@@ -110,6 +110,9 @@ pub fn default_configuration(
         mounts: Vec::new(),
         method,
         mount: MechanicalMount::Tray,
+        architecture: None,
+        attachments: ModularAttachments::default(),
+        exterior_profile: ExteriorProfileSpec::default(),
         plate_thickness,
         plate_foam_thickness,
         pcb_thickness,
@@ -223,6 +226,9 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::SetBottomStyle(_)
         | MechanicalChange::SetMiddleFrame(_)
         | MechanicalChange::SetIntegratedPlateFrame(_)
+        | MechanicalChange::SetArchitecture(_)
+        | MechanicalChange::SetAttachments(_)
+        | MechanicalChange::SetExteriorProfile(_)
         | MechanicalChange::SetGasketSupportDimension { .. }
         | MechanicalChange::SetGasketSupportUnlinked { .. }
         | MechanicalChange::AddProcessOverride { .. }

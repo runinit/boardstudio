@@ -607,36 +607,10 @@ fn pair_configuration(
             instance.id
         )
     })?;
-    shared_spec_from_construction(&pair.construction).apply_to(&mut configuration);
+    pair.construction.apply_to(&mut configuration);
     configuration.board_id = instance.board_id.clone();
     configuration.pcb_thickness = board_thickness;
     Ok(configuration)
-}
-
-fn shared_spec_from_construction(construction: &MechanicalConstruction) -> SharedEnclosureSpec {
-    SharedEnclosureSpec {
-        method: construction.method.clone(),
-        mount: construction.mount.clone(),
-        architecture: None,
-        integrated_plate_frame: construction.integrated_plate_frame,
-        bottom_style: construction.bottom_style.clone(),
-        middle_frame: construction.middle_frame,
-        plate_thickness: construction.plate_thickness,
-        plate_foam_thickness: construction.plate_foam_thickness,
-        bottom_foam_thickness: construction.bottom_foam_thickness,
-        bottom_thickness: construction.bottom_thickness,
-        plate_to_pcb: construction.plate_to_pcb,
-        wall_thickness: construction.wall_thickness,
-        clearance: construction.clearance,
-        gasket: construction.gasket.clone(),
-        gasket_travel: construction.gasket_travel,
-        opening_allowance: construction.opening_allowance,
-        part_processes: construction.part_processes.clone(),
-        internal_gasket: construction.internal_gasket.clone(),
-        gasket_layout: construction.gasket_layout.clone(),
-        attachments: ModularAttachments::default(),
-        exterior_profile: ExteriorProfileSpec::default(),
-    }
 }
 
 fn owning_pair<'a>(

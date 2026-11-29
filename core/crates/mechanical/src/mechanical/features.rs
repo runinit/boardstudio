@@ -225,35 +225,8 @@ pub fn mirror_support(
 /// `hardware` and `critical_fits`. The gasket layout's `supports` are local too,
 /// because each half resolves its own anchors against its own contours; they are
 /// not captured here.
-pub fn shared_construction(configuration: &MechanicalConfiguration) -> MechanicalConstruction {
-    MechanicalConstruction {
-        method: configuration.method.clone(),
-        mount: configuration.mount.clone(),
-        integrated_plate_frame: configuration.integrated_plate_frame,
-        bottom_style: configuration.bottom_style.clone(),
-        middle_frame: configuration.middle_frame,
-        plate_thickness: configuration.plate_thickness,
-        plate_foam_thickness: configuration.plate_foam_thickness,
-        bottom_foam_thickness: configuration.bottom_foam_thickness,
-        bottom_thickness: configuration.bottom_thickness,
-        plate_to_pcb: configuration.plate_to_pcb,
-        wall_thickness: configuration.wall_thickness,
-        clearance: configuration.clearance,
-        gasket: configuration.gasket.clone(),
-        gasket_travel: configuration.gasket_travel,
-        opening_allowance: configuration.opening_allowance,
-        part_processes: configuration.part_processes.clone(),
-        internal_gasket: configuration.internal_gasket.clone(),
-        gasket_layout: shared_gasket_layout(configuration.gasket_layout.as_ref()),
-    }
-}
-
-fn shared_gasket_layout(layout: Option<&MechanicalGasketLayout>) -> Option<MechanicalGasketLayout> {
-    layout.map(|layout| {
-        let mut shared = layout.clone();
-        shared.supports.clear();
-        shared
-    })
+pub fn shared_construction(configuration: &MechanicalConfiguration) -> SharedEnclosureSpec {
+    SharedEnclosureSpec::from_configuration(configuration)
 }
 
 /// Writes a pair's shared construction subset onto a member configuration.
@@ -266,48 +239,9 @@ fn shared_gasket_layout(layout: Option<&MechanicalGasketLayout>) -> Option<Mecha
 /// matching the pair read path in [`super::inputs`].
 pub fn apply_construction(
     configuration: &mut MechanicalConfiguration,
-    construction: &MechanicalConstruction,
+    construction: &SharedEnclosureSpec,
 ) {
-    configuration.method = construction.method.clone();
-    configuration.mount = construction.mount.clone();
-    configuration.integrated_plate_frame = construction.integrated_plate_frame;
-    configuration.plate_thickness = construction.plate_thickness;
-    configuration.plate_foam_thickness = construction.plate_foam_thickness;
-    configuration.bottom_foam_thickness = construction.bottom_foam_thickness;
-    configuration.bottom_thickness = construction.bottom_thickness;
-    configuration.plate_to_pcb = construction.plate_to_pcb;
-    configuration.wall_thickness = construction.wall_thickness;
-    configuration.clearance = construction.clearance;
-    if construction.bottom_style.is_some() {
-        configuration.bottom_style = construction.bottom_style.clone();
-    }
-    if construction.middle_frame.is_some() {
-        configuration.middle_frame = construction.middle_frame;
-    }
-    if construction.gasket.is_some() {
-        configuration.gasket = construction.gasket.clone();
-    }
-    if construction.gasket_travel.is_some() {
-        configuration.gasket_travel = construction.gasket_travel;
-    }
-    if construction.opening_allowance.is_some() {
-        configuration.opening_allowance = construction.opening_allowance;
-    }
-    if construction.part_processes.is_some() {
-        configuration.part_processes = construction.part_processes.clone();
-    }
-    if construction.internal_gasket.is_some() {
-        configuration.internal_gasket = construction.internal_gasket.clone();
-    }
-    if let Some(layout) = construction.gasket_layout.as_ref() {
-        let mut applied = layout.clone();
-        applied.supports = configuration
-            .gasket_layout
-            .as_ref()
-            .map(|local| local.supports.clone())
-            .unwrap_or_default();
-        configuration.gasket_layout = Some(applied);
-    }
+    construction.apply_to(configuration);
 }
 
 /// The state a member holds for one of its features, addressed by the member's

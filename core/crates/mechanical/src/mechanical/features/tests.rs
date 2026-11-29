@@ -599,6 +599,36 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     internal_gasket.support_count = 7;
     configuration.internal_gasket = Some(internal_gasket);
     configuration.gasket_layout = Some(gasket_layout(vec![anchor("support-1")]));
+    configuration.architecture = Some(EnclosureArchitecture::TwoPiece {
+        spec: TwoPieceSpec {
+            bezel_top_height: 8.5,
+            bezel_margin: 3.0,
+            parting_seam_z: Some(0.0),
+            lip: Some(AlignmentLipSpec {
+                width: 1.2,
+                height: 1.5,
+                radial_clearance: 0.15,
+                vertical_clearance: 0.2,
+            }),
+            blocker: None,
+        },
+    });
+    configuration.attachments.weights.push(WeightBaySpec {
+        id: "weight-1".into(),
+        name: "Brass weight".into(),
+        exposed: true,
+        width: 80.0,
+        depth: 30.0,
+        thickness: 4.0,
+        offset: Vec2 { x: 0.0, y: 0.0 },
+    });
+    configuration.exterior_profile = ExteriorProfileSpec {
+        typing_angle_deg: 6.5,
+        front_chin_height_mm: Some(18.0),
+        top_chamfer_mm: 1.0,
+        bottom_chamfer_mm: 1.5,
+        cherry_lip: None,
+    };
     // Local fields.
     configuration.battery = Some(battery());
     configuration.battery_height = 6.0;
@@ -651,6 +681,9 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     applied.opening_allowance = None;
     applied.part_processes = None;
     applied.internal_gasket = None;
+    applied.architecture = None;
+    applied.attachments = ModularAttachments::default();
+    applied.exterior_profile = ExteriorProfileSpec::default();
     // The member keeps its own gasket layout, including its own supports.
     apply_construction(&mut applied, &construction);
 

@@ -1212,3 +1212,126 @@ fn ordinary_first_edit_on_auto_tray_preserves_suggested_suspension_mounts() {
         );
     }
 }
+
+#[test]
+fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
+    let mut doc = linked_document();
+    let arch = EnclosureArchitecture::Sandwich {
+        layers: vec![
+            StackLayerSpec {
+                id: "bottom-layer".into(),
+                name: "Bottom".into(),
+                kind: StackLayerKind::ClosedPlate,
+                thickness: 3.0,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "mid-layer".into(),
+                name: "Mid frame".into(),
+                kind: StackLayerKind::OpenMidFrame,
+                thickness: 5.0,
+                inset: Some(2.0),
+            },
+        ],
+    };
+    let attachments = ModularAttachments {
+        weights: vec![WeightBaySpec {
+            id: "main-weight".into(),
+            name: "Main weight".into(),
+            exposed: true,
+            width: 60.0,
+            depth: 25.0,
+            thickness: 3.5,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        }],
+        ..ModularAttachments::default()
+    };
+    let profile = ExteriorProfileSpec {
+        typing_angle_deg: 6.0,
+        front_chin_height_mm: Some(17.5),
+        top_chamfer_mm: 0.8,
+        bottom_chamfer_mm: 1.2,
+        cherry_lip: Some(CherryLipSpec {
+            height_mm: 4.0,
+            depth_mm: 3.0,
+            angle_deg: 30.0,
+        }),
+    };
+
+    for change in [
+        MechanicalChange::SetArchitecture(Some(arch.clone())),
+        MechanicalChange::SetAttachments(attachments.clone()),
+        MechanicalChange::SetExteriorProfile(profile.clone()),
+    ] {
+        apply(
+            &mut doc,
+            &[],
+            &MechanicalEdit {
+                target: MechanicalTarget::Instance {
+                    instance_id: "left".into(),
+                },
+                mounting_hole: None,
+                change,
+            },
+        )
+        .unwrap();
+    }
+
+    let pair_construction = &doc.hardware.as_ref().unwrap().pairs[0].construction;
+    assert_eq!(pair_construction.architecture.as_ref(), Some(&arch));
+    assert_eq!(pair_construction.attachments, attachments);
+    assert_eq!(pair_construction.exterior_profile, profile);
+
+    let right_inputs = crate::mechanical::inputs::effective_inputs(
+        &doc,
+        &[],
+        &MechanicalTarget::Instance {
+            instance_id: "right".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        right_inputs.configuration.architecture.as_ref(),
+        Some(&arch)
+    );
+    assert_eq!(right_inputs.configuration.attachments, attachments);
+    assert_eq!(right_inputs.configuration.exterior_profile, profile);
+
+    // Invalid payloads are rejected without mutating the document.
+    let snapshot = doc.clone();
+    for invalid in [
+        MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Sandwich { layers: vec![] })),
+        MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+            typing_angle_deg: 45.0,
+            ..ExteriorProfileSpec::default()
+        }),
+        MechanicalChange::SetAttachments(ModularAttachments {
+            weights: vec![WeightBaySpec {
+                id: "".into(),
+                name: "Bad".into(),
+                exposed: false,
+                width: 10.0,
+                depth: 10.0,
+                thickness: 2.0,
+                offset: Vec2::default(),
+            }],
+            ..ModularAttachments::default()
+        }),
+    ] {
+        assert!(
+            apply(
+                &mut doc,
+                &[],
+                &MechanicalEdit {
+                    target: MechanicalTarget::Instance {
+                        instance_id: "left".into(),
+                    },
+                    mounting_hole: None,
+                    change: invalid,
+                },
+            )
+            .is_err()
+        );
+        assert_eq!(doc, snapshot);
+    }
+}

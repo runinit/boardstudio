@@ -368,7 +368,7 @@ pub(crate) fn mirror_pair(
     id: &str,
     members: [&str; 2],
     mapping: Pose2,
-    construction: MechanicalConstruction,
+    construction: SharedEnclosureSpec,
     features: Vec<MechanicalFeature>,
 ) -> MechanicalMirrorPair {
     MechanicalMirrorPair {
@@ -383,7 +383,7 @@ pub(crate) fn mirror_pair(
 }
 
 /// Pair construction used by the inputs-suite overlay tests.
-pub(crate) fn pair_construction() -> MechanicalConstruction {
+pub(crate) fn pair_construction() -> SharedEnclosureSpec {
     serde_json::from_value(json!({
         "method": "cnc", "mount": "rigid", "integratedPlateFrame": true,
         "plateThickness": 7.0, "plateFoamThickness": 0.5,

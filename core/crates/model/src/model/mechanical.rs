@@ -1035,6 +1035,12 @@ pub struct MechanicalConfiguration {
     pub mounts: Vec<Mount>,
     pub method: PlateMethod,
     pub mount: MechanicalMount,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<EnclosureArchitecture>,
+    #[serde(default, skip_serializing_if = "ModularAttachments::is_empty")]
+    pub attachments: ModularAttachments,
+    #[serde(default, skip_serializing_if = "ExteriorProfileSpec::is_default")]
+    pub exterior_profile: ExteriorProfileSpec,
     pub plate_thickness: f64,
     pub plate_foam_thickness: f64,
     pub pcb_thickness: f64,
@@ -1077,6 +1083,9 @@ impl Clone for MechanicalConfiguration {
             mounts: self.mounts.clone(),
             method: self.method.clone(),
             mount: self.mount.clone(),
+            architecture: self.architecture.clone(),
+            attachments: self.attachments.clone(),
+            exterior_profile: self.exterior_profile.clone(),
             plate_thickness: self.plate_thickness,
             plate_foam_thickness: self.plate_foam_thickness,
             pcb_thickness: self.pcb_thickness,

@@ -206,7 +206,7 @@ fn validate_construction(
 
 fn construction_matches(
     configuration: &MechanicalConfiguration,
-    construction: &MechanicalConstruction,
+    construction: &SharedEnclosureSpec,
 ) -> bool {
     let mut expected = construction.clone();
     if let Some(layout) = expected.gasket_layout.as_mut() {

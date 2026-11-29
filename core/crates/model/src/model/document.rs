@@ -305,7 +305,7 @@ pub struct MechanicalMirrorPair {
     /// `q = R(rotation) * (-p.x, p.y) + at`. `rotation` uses the project's degree
     /// convention, and the exact inverse maps the second member back to the first.
     pub mapping: Pose2,
-    pub construction: MechanicalConstruction,
+    pub construction: SharedEnclosureSpec,
     /// The member whose geometry authors the pair's construction and closure proposals. Absent
     /// on pairs linked before format 5, where the first member is the source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -515,46 +515,6 @@ pub enum HalfExceptionState {
     Local,
     Omitted,
     Linked,
-}
-
-/// The rigid map from the first member's Case frame to the second's.
-///
-/// The map is a `Pose2` composed with a fixed X reflection:
-/// `q = R(rotation) * (-p.x, p.y) + at`. `rotation` uses the project's degree
-/// convention, and the exact inverse maps the second member back to the first.
-/// The shared construction subset of a mechanical pair.
-///
-/// Board identity/thickness, batteries, part profiles, stabilizer overrides and
-/// hardware-specific fits/specifications stay local on each instance.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MechanicalConstruction {
-    pub method: PlateMethod,
-    pub mount: MechanicalMount,
-    pub integrated_plate_frame: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bottom_style: Option<MechanicalBottomStyle>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub middle_frame: Option<bool>,
-    pub plate_thickness: f64,
-    pub plate_foam_thickness: f64,
-    pub bottom_foam_thickness: f64,
-    pub bottom_thickness: f64,
-    pub plate_to_pcb: f64,
-    pub wall_thickness: f64,
-    pub clearance: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket: Option<Gasket>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket_travel: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opening_allowance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub part_processes: Option<Vec<MechanicalPartProcess>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub internal_gasket: Option<InternalGasketConfiguration>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket_layout: Option<MechanicalGasketLayout>,
 }
 
 /// One linked mechanical feature of a pair.

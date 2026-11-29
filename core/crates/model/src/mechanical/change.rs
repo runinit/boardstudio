@@ -213,6 +213,9 @@ pub enum MechanicalChange {
     SetBottomStyle(MechanicalBottomStyle),
     SetMiddleFrame(bool),
     SetIntegratedPlateFrame(bool),
+    SetArchitecture(Option<EnclosureArchitecture>),
+    SetAttachments(ModularAttachments),
+    SetExteriorProfile(ExteriorProfileSpec),
     SetDimension {
         field: MechanicalDimension,
         value: f64,

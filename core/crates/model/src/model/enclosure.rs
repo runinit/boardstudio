@@ -190,6 +190,16 @@ pub struct ModularAttachments {
     pub side_panels: Vec<SidePanelSpec>,
 }
 
+impl ModularAttachments {
+    pub fn is_empty(&self) -> bool {
+        self.weights.is_empty()
+            && self.badges.is_empty()
+            && self.daughterboard.is_none()
+            && self.port_inserts.is_empty()
+            && self.side_panels.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CherryLipSpec {
@@ -211,6 +221,16 @@ pub struct ExteriorProfileSpec {
     pub bottom_chamfer_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cherry_lip: Option<CherryLipSpec>,
+}
+
+impl ExteriorProfileSpec {
+    pub fn is_default(&self) -> bool {
+        self.typing_angle_deg == 0.0
+            && self.front_chin_height_mm.is_none()
+            && self.top_chamfer_mm == 0.0
+            && self.bottom_chamfer_mm == 0.0
+            && self.cherry_lip.is_none()
+    }
 }
 
 /// Shared enclosure construction owned once by a mechanical pair (or single board).
@@ -247,27 +267,26 @@ pub struct SharedEnclosureSpec {
     pub internal_gasket: Option<InternalGasketConfiguration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gasket_layout: Option<MechanicalGasketLayout>,
-    #[serde(default, skip_serializing_if = "is_default_attachments")]
+    #[serde(default, skip_serializing_if = "ModularAttachments::is_empty")]
     pub attachments: ModularAttachments,
-    #[serde(default, skip_serializing_if = "is_default_exterior_profile")]
+    #[serde(default, skip_serializing_if = "ExteriorProfileSpec::is_default")]
     pub exterior_profile: ExteriorProfileSpec,
-}
-
-fn is_default_attachments(value: &ModularAttachments) -> bool {
-    value == &ModularAttachments::default()
-}
-
-fn is_default_exterior_profile(value: &ExteriorProfileSpec) -> bool {
-    value == &ExteriorProfileSpec::default()
 }
 
 impl SharedEnclosureSpec {
     /// Extract the shared construction subset from a `MechanicalConfiguration`.
+    ///
+    /// Local gasket support anchors belong to each half and are cleared here.
     pub fn from_configuration(config: &MechanicalConfiguration) -> Self {
+        let gasket_layout = config.gasket_layout.as_ref().map(|layout| {
+            let mut shared = layout.clone();
+            shared.supports.clear();
+            shared
+        });
         Self {
             method: config.method.clone(),
             mount: config.mount.clone(),
-            architecture: None,
+            architecture: config.architecture.clone(),
             integrated_plate_frame: config.integrated_plate_frame,
             bottom_style: config.bottom_style.clone(),
             middle_frame: config.middle_frame,
@@ -283,22 +302,24 @@ impl SharedEnclosureSpec {
             opening_allowance: config.opening_allowance,
             part_processes: config.part_processes.clone(),
             internal_gasket: config.internal_gasket.clone(),
-            gasket_layout: config.gasket_layout.clone(),
-            attachments: ModularAttachments::default(),
-            exterior_profile: ExteriorProfileSpec::default(),
+            gasket_layout,
+            attachments: config.attachments.clone(),
+            exterior_profile: config.exterior_profile.clone(),
         }
     }
 
     /// Overlay only the shared construction fields onto `target`, keeping board-local
     /// fields (`board_id`, `pcb_thickness`, `battery`, `mounts`, `closure_mounts`,
     /// `openings`, `disabled_auto_ports`, `stabilizers`, `hardware`, `critical_fits`,
-    /// `profiles`, and identity counters) untouched.
+    /// `profiles`, local gasket supports, and identity counters) untouched.
+    ///
+    /// Absent optional legacy fields leave `target`'s stored values in place,
+    /// matching the pair read path.
     pub fn apply_to(&self, target: &mut MechanicalConfiguration) {
         target.method = self.method.clone();
         target.mount = self.mount.clone();
+        target.architecture = self.architecture.clone();
         target.integrated_plate_frame = self.integrated_plate_frame;
-        target.bottom_style = self.bottom_style.clone();
-        target.middle_frame = self.middle_frame;
         target.plate_thickness = self.plate_thickness;
         target.plate_foam_thickness = self.plate_foam_thickness;
         target.bottom_foam_thickness = self.bottom_foam_thickness;
@@ -306,12 +327,28 @@ impl SharedEnclosureSpec {
         target.plate_to_pcb = self.plate_to_pcb;
         target.wall_thickness = self.wall_thickness;
         target.clearance = self.clearance;
-        target.gasket = self.gasket.clone();
-        target.gasket_travel = self.gasket_travel;
-        target.opening_allowance = self.opening_allowance;
-        target.part_processes = self.part_processes.clone();
-        target.internal_gasket = self.internal_gasket.clone();
-        if let Some(layout) = &self.gasket_layout {
+        if self.bottom_style.is_some() {
+            target.bottom_style = self.bottom_style.clone();
+        }
+        if self.middle_frame.is_some() {
+            target.middle_frame = self.middle_frame;
+        }
+        if self.gasket.is_some() {
+            target.gasket = self.gasket.clone();
+        }
+        if self.gasket_travel.is_some() {
+            target.gasket_travel = self.gasket_travel;
+        }
+        if self.opening_allowance.is_some() {
+            target.opening_allowance = self.opening_allowance;
+        }
+        if self.part_processes.is_some() {
+            target.part_processes = self.part_processes.clone();
+        }
+        if self.internal_gasket.is_some() {
+            target.internal_gasket = self.internal_gasket.clone();
+        }
+        if let Some(layout) = self.gasket_layout.as_ref() {
             let local_supports = target
                 .gasket_layout
                 .as_ref()
@@ -320,9 +357,9 @@ impl SharedEnclosureSpec {
             let mut merged = layout.clone();
             merged.supports = local_supports;
             target.gasket_layout = Some(merged);
-        } else {
-            target.gasket_layout = None;
         }
+        target.attachments = self.attachments.clone();
+        target.exterior_profile = self.exterior_profile.clone();
     }
 }
 
