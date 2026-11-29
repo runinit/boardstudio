@@ -10,10 +10,8 @@ use boardstudio_contracts::polygon_contains;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Band {
-    Plate,
     PcbTop,
     PcbBottom,
-    FullStack,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,11 +31,8 @@ pub(super) enum KeepoutKind {
 pub(super) struct Keepout {
     pub(super) owner: String,
     pub(super) kind: KeepoutKind,
-    pub(super) band: Band,
     pub(super) points: Vec<Vec2>,
     pub(super) z_range: (f64, f64),
-    // Compatibility for the legacy port resolver during the port-interface migration.
-    pub(super) z: Option<(f64, f64)>,
     bounds: (Vec2, Vec2),
     circle: Option<(Vec2, f64)>,
 }
@@ -119,22 +114,6 @@ impl KeepoutMap {
             .any(|entry| entry.intersects_z_range(z_min, z_max) && entry.overlaps(points, bounds))
     }
 
-    /// Reserves a legacy port corridor whose caller supplies only its XY sweep.
-    pub(super) fn add(&mut self, owner: &str, kind: KeepoutKind, band: Band, points: Vec<Vec2>) {
-        let z_range = match band {
-            Band::Plate => self.datums.plate_range(),
-            Band::PcbTop => (self.datums.pcb_top, self.datums.plate_bottom),
-            Band::PcbBottom => (
-                self.datums
-                    .floor_z
-                    .min(self.datums.pcb_bottom - UNSPECIFIED_UNDER_PCB_DEPTH),
-                self.datums.pcb_bottom,
-            ),
-            Band::FullStack => self.stack_range,
-        };
-        self.add_with_z(owner, kind, points, z_range);
-    }
-
     pub(super) fn add_with_z(
         &mut self,
         owner: &str,
@@ -162,11 +141,9 @@ impl KeepoutMap {
             self.entries.push(Keepout {
                 owner: owner.into(),
                 kind,
-                band: band_for_z_range(z_range, &self.datums),
                 bounds: points_bounds(&points),
                 points,
                 z_range,
-                z: Some(z_range),
                 circle,
             });
         }
@@ -286,20 +263,8 @@ impl KeepoutMap {
     }
 }
 
-fn band_for_z_range((lo, hi): (f64, f64), datums: &EnclosureDatums) -> Band {
-    if hi <= datums.pcb_bottom {
-        Band::PcbBottom
-    } else if lo >= datums.plate_bottom {
-        Band::Plate
-    } else if lo >= datums.pcb_top && hi <= datums.plate_bottom {
-        Band::PcbTop
-    } else {
-        Band::FullStack
-    }
-}
-
 impl Keepout {
-    fn intersects_z_range(&self, z_min: f64, z_max: f64) -> bool {
+    pub(super) fn intersects_z_range(&self, z_min: f64, z_max: f64) -> bool {
         self.z_range.0 < z_max - 1e-6 && self.z_range.1 > z_min + 1e-6
     }
 

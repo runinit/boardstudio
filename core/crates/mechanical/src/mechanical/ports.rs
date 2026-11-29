@@ -289,13 +289,7 @@ pub(super) fn openings(
         let swept = rectangle(half_width, reserved_reach);
         let bounds = points_bounds(&swept);
         if map.entries().iter().any(|obstacle| {
-            let same_layer = obstacle.z.map_or(
-                obstacle.band == band
-                    || obstacle.band == Band::FullStack
-                    || (obstacle.band == Band::Plate && top > config.plate_to_pcb),
-                |(lo, hi)| lo < top && hi > bottom,
-            );
-            same_layer
+            obstacle.intersects_z_range(bottom, top)
                 && obstacle.owner != part.id
                 && obstacle.kind != KeepoutKind::KeycapEnvelope
                 && obstacle.overlaps(&swept, bounds)
@@ -325,11 +319,11 @@ pub(super) fn openings(
                 height: top - z,
             },
         });
-        map.add(
+        map.add_with_z(
             &part.id,
             KeepoutKind::PortAccessCorridor,
-            Band::FullStack,
             rectangle(half_width + minimum_web(config), reserved_reach),
+            (z, top),
         );
     }
     openings

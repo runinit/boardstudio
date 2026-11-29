@@ -1,5 +1,5 @@
 use crate::geometry2d::{inside_outline, overlaps, points_bounds};
-use crate::mechanical::keepouts::{Band, KeepoutKind, KeepoutMap};
+use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
 use crate::model::*;
 use crate::test_support::{
     configuration, definition, generator_definition, hardware, part_at, rectangle, switch_document,
@@ -135,7 +135,6 @@ fn keepout_entries_have_finite_z_extents() {
             entry.owner
         );
         assert_ne!(entry.owner, "invalid");
-        assert_eq!(entry.z, Some(entry.z_range));
     }
     for (owner, kind, z_range) in [
         ("key", KeepoutKind::SwitchCutout, (3.5, 5.0)),
@@ -735,7 +734,7 @@ fn automatic_battery_uses_free_underside_between_dense_switches() {
         assert!(
             map.entries()
                 .iter()
-                .filter(|entry| entry.band == Band::PcbBottom)
+                .filter(|entry| entry.z_range.1 <= -config.pcb_thickness + 1e-6)
                 .all(|entry| { !overlaps(&entry.points, &envelope) })
         );
     }
