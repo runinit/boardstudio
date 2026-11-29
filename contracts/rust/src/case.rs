@@ -62,6 +62,8 @@ pub enum FeatureSemantic {
     GasketSeat,
     ReliefSlot,
     CrossBore,
+    ExteriorChamfer,
+    TypingWedge,
 }
 
 /// Right-handed rigid 3D frame locating a body's local XY construction plane in world coordinates.
@@ -275,6 +277,27 @@ pub enum BodyOp {
         z_min: f64,
         z_max: f64,
         inset: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+    /// Trim the solid against an oriented half-space plane: keeps points `p`
+    /// satisfying `dot(p - origin, normal) <= 0.0` (`normal` points outward into
+    /// the removed half-space).
+    ClipPlane {
+        id: String,
+        origin: Vec3,
+        normal: Vec3,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+    /// Subtract a finite-depth cylindrical bore along an arbitrary 3D axis
+    /// starting at `origin` and extending along `axis` for `depth` mm.
+    CrossBore {
+        id: String,
+        origin: Vec3,
+        axis: Vec3,
+        radius: f64,
+        depth: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         semantic: Option<FeatureSemantic>,
     },

@@ -457,7 +457,9 @@ fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
             | BodyOp::UnionCylinder { id, .. }
             | BodyOp::SubtractCylinder { id, .. }
             | BodyOp::SubtractCone { id, .. }
-            | BodyOp::StepRabbet { id, .. } => id.as_str(),
+            | BodyOp::StepRabbet { id, .. }
+            | BodyOp::ClipPlane { id, .. }
+            | BodyOp::CrossBore { id, .. } => id.as_str(),
         };
         if !op_id.is_empty() && !seen_ids.insert(op_id) {
             return Err(format!(
@@ -560,6 +562,70 @@ fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
                 if !inset.is_finite() || *inset == 0.0 || inset.abs() > MAX_COORDINATE_MM {
                     return Err(format!(
                         "Case body '{body_id}' op '{id}' rabbet inset must be finite and non-zero"
+                    ));
+                }
+            }
+            BodyOp::ClipPlane {
+                id, origin, normal, ..
+            } => {
+                if id.is_empty() {
+                    return Err(format!("Case body '{body_id}' op id must not be empty"));
+                }
+                if ![origin.x, origin.y, origin.z]
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE_MM)
+                {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{id}' clip plane origin is invalid"
+                    ));
+                }
+                let norm = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+                if ![normal.x, normal.y, normal.z].iter().all(|v| v.is_finite())
+                    || !norm.is_finite()
+                    || norm <= 1e-6
+                {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{id}' clip plane normal must be finite and non-zero"
+                    ));
+                }
+            }
+            BodyOp::CrossBore {
+                id,
+                origin,
+                axis,
+                radius,
+                depth,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err(format!("Case body '{body_id}' op id must not be empty"));
+                }
+                if ![origin.x, origin.y, origin.z]
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE_MM)
+                {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{id}' cross-bore origin is invalid"
+                    ));
+                }
+                let norm = (axis.x * axis.x + axis.y * axis.y + axis.z * axis.z).sqrt();
+                if ![axis.x, axis.y, axis.z].iter().all(|v| v.is_finite())
+                    || !norm.is_finite()
+                    || norm <= 1e-6
+                {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{id}' cross-bore axis must be finite and non-zero"
+                    ));
+                }
+                if !radius.is_finite()
+                    || *radius <= 0.0
+                    || *radius > MAX_COORDINATE_MM
+                    || !depth.is_finite()
+                    || *depth <= 0.0
+                    || *depth > MAX_COORDINATE_MM
+                {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{id}' cross-bore requires positive finite radius and depth"
                     ));
                 }
             }

@@ -1314,7 +1314,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     compilers::attachments::compile_attachments(&ctx, &mut compiled);
     let extra_ports = std::mem::take(&mut compiled.extra_ports);
     let pending_exact_shells = std::mem::take(&mut compiled.pending_exact_shells);
-    let mut all_auto_ports = auto_openings;
+    let mut all_auto_ports = auto_openings.clone();
     all_auto_ports.extend(extra_ports.iter().cloned());
     resolver.result.case.bodies = compiled.bodies;
     resolver.result.stack.extend(compiled.stack);
@@ -1371,6 +1371,11 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     compilers::two_piece::lower_pending_exact_shells(
         &mut resolver.result.case.bodies,
         pending_exact_shells,
+    );
+    compilers::sculpting::compile_sculpting(
+        &ctx,
+        &mut resolver.result.case.bodies,
+        &mut resolver.result.diagnostics,
     );
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.

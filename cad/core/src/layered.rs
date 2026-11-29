@@ -385,6 +385,31 @@ fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
                 check_exact_ring_points(&op_ctx, ring)?;
                 check_values(&op_ctx, [*z_min, *z_max, *inset])?;
             }
+            BodyOp::ClipPlane {
+                id, origin, normal, ..
+            } => {
+                let op_ctx = format!("{context}, op '{id}'");
+                check_values(
+                    &op_ctx,
+                    [origin.x, origin.y, origin.z, normal.x, normal.y, normal.z],
+                )?;
+            }
+            BodyOp::CrossBore {
+                id,
+                origin,
+                axis,
+                radius,
+                depth,
+                ..
+            } => {
+                let op_ctx = format!("{context}, op '{id}'");
+                check_values(
+                    &op_ctx,
+                    [
+                        origin.x, origin.y, origin.z, axis.x, axis.y, axis.z, *radius, *depth,
+                    ],
+                )?;
+            }
         }
     }
     Ok(())
@@ -853,7 +878,9 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             | BodyOp::UnionCylinder { id, .. }
             | BodyOp::SubtractCylinder { id, .. }
             | BodyOp::SubtractCone { id, .. }
-            | BodyOp::StepRabbet { id, .. } => id.as_str(),
+            | BodyOp::StepRabbet { id, .. }
+            | BodyOp::ClipPlane { id, .. }
+            | BodyOp::CrossBore { id, .. } => id.as_str(),
         };
         if id.is_empty() {
             return Err("Op id must not be empty".into());
@@ -1103,6 +1130,16 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                     inset: *inset,
                 });
                 spans.push([*z_min, *z_max]);
+            }
+            BodyOp::ClipPlane { id, .. } => {
+                return Err(format!(
+                    "BodyOp::ClipPlane '{id}' requires Wave 6A 3D B-rep trimming"
+                ));
+            }
+            BodyOp::CrossBore { id, .. } => {
+                return Err(format!(
+                    "BodyOp::CrossBore '{id}' requires Wave 6A 3D B-rep cross-bore subtraction"
+                ));
             }
         }
     }

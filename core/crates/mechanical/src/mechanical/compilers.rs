@@ -14,6 +14,7 @@ mod gasket;
 mod mounts;
 mod rigid;
 mod sandwich;
+pub(super) mod sculpting;
 mod tray;
 pub(super) mod two_piece;
 
