@@ -445,12 +445,26 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         }
         for body in input.bodies {
             let keycap = is_keycap_id(&body.id);
-            if hidden(&body.id) || (keycap && (hidden("Keycaps") || hidden("Models"))) {
+            let layer_index = stack_index(&input.mechanical_stack, &body.id);
+            let is_component = !keycap
+                && layer_index < 0
+                && !body.id.starts_with("gasket:")
+                && !input.mechanical_stack.is_empty();
+            if hidden(&body.id)
+                || (!body.name.is_empty() && hidden(&body.name))
+                || (keycap && (hidden("Keycaps") || hidden("Models")))
+                || (is_component && hidden("Models"))
+            {
                 continue;
             }
-            let layer_index = stack_index(&input.mechanical_stack, &body.id);
             let offset = if input.view == "exploded" {
-                explode_offset(layer_index)
+                if keycap && !input.mechanical_stack.is_empty() {
+                    12.0
+                } else if is_component {
+                    explode_offset(stack_index(&input.mechanical_stack, "pcb"))
+                } else {
+                    explode_offset(layer_index)
+                }
             } else {
                 0.0
             };
@@ -466,6 +480,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 .unwrap_or(fallback);
             let (roughness, metallic) = if keycap { (0.46, 0.04) } else { (0.64, 0.04) };
             let body_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, offset));
+            let body_name = body.name.clone();
             push_mesh(
                 &mut output,
                 &body.id,
@@ -475,6 +490,12 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 roughness,
                 metallic,
             )?;
+            if is_component && let Some(object) = output.objects.last_mut() {
+                object.groups.push("Models".into());
+                if !body_name.is_empty() && !object.groups.contains(&body_name) {
+                    object.groups.push(body_name);
+                }
+            }
             if let Some(lines) = body.lines {
                 let object = output
                     .objects
@@ -541,12 +562,21 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         {
             object.groups.push("PCB".into());
         }
-        let layer = if object.groups.iter().any(|g| g == "Models") || object.id.starts_with("pcb") {
-            "pcb"
+        if is_keycap_id(&object.id) {
+            object.explode = if input.mechanical_stack.is_empty() {
+                0.0
+            } else {
+                12.0
+            };
         } else {
-            &object.id
-        };
-        object.explode = explode_offset(stack_index(&input.mechanical_stack, layer));
+            let layer =
+                if object.groups.iter().any(|g| g == "Models") || object.id.starts_with("pcb") {
+                    "pcb"
+                } else {
+                    &object.id
+                };
+            object.explode = explode_offset(stack_index(&input.mechanical_stack, layer));
+        }
     }
     batch_surfaces(&mut output.objects);
     let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);

@@ -81,6 +81,45 @@ pub(super) fn project_source(
                         layers.push((body.id.clone(), label));
                     }
                 }
+                // Populate procedural component housings (switches, MCUs, diodes, keycaps)
+                // on the Case PCB immediately; delivered STEP/CAD models replace them per part.
+                let delivered_refs: BTreeSet<&str> = preview
+                    .into_iter()
+                    .flat_map(|p| {
+                        let delivered_ids: BTreeSet<&str> = model_rows
+                            .into_iter()
+                            .flat_map(|rows| &rows.delivered)
+                            .filter(|model| model.matrix.is_none())
+                            .map(|model| model.id.as_str())
+                            .collect();
+                        p.preview
+                            .models
+                            .iter()
+                            .filter(move |m| delivered_ids.contains(m.id.as_str()))
+                            .map(|m| m.reference.as_str())
+                    })
+                    .collect();
+                let delivered_parts: BTreeSet<&str> = document
+                    .parts
+                    .iter()
+                    .filter(|part| delivered_refs.contains(part.reference.as_str()))
+                    .map(|part| part.id.as_str())
+                    .collect();
+                let proc_top = if stack.is_empty() {
+                    preview.map_or(board.thickness, |p| p.preview.thickness)
+                } else {
+                    0.0
+                };
+                bodies.extend(procedural_layout_bodies_filtered(
+                    document,
+                    Some(&captured.1.transforms),
+                    false,
+                    &scene.scope.board_id,
+                    proc_top,
+                    theme,
+                    &delivered_parts,
+                    &cad_keycap_parts(keycaps_preview),
+                ));
                 if let Some(preview) = preview {
                     reference = preview.board_reference.as_ref();
                     (

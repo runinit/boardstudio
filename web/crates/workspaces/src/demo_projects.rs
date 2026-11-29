@@ -202,7 +202,15 @@ fn split42(name: &str) -> ProjectDoc {
         .expect("bundled ceoloide/mcu_nice_nano definition"))
     .clone();
     let mcu_def_id = mcu_def.id.clone();
-    shell.definitions = vec![switch_def, mcu_def];
+    let diode_def = (*load_generator_definition("ceoloide/diode_tht_sod123", false)
+        .expect("bundled ceoloide/diode_tht_sod123 definition"))
+    .clone();
+    let diode_def_id = diode_def.id.clone();
+    let reset_def = (*load_generator_definition("ceoloide/reset_switch_smd_side", false)
+        .expect("bundled ceoloide/reset_switch_smd_side definition"))
+    .clone();
+    let reset_def_id = reset_def.id.clone();
+    shell.definitions = vec![switch_def, mcu_def, diode_def, reset_def];
 
     let mut b = DemoBuilder::open(shell).expect("open split42");
     // Column-staggered 3×6 left half in Y-up world coordinates (row 0 = bottom,
@@ -318,12 +326,77 @@ fn split42(name: &str) -> ProjectDoc {
             ..Default::default()
         },
     ];
-    let (mut doc, _) = b
+    let (mut doc, left_transforms) = b
         .commit(EditOperation::SetMatrix {
             matrix: lt,
             definitions: None,
         })
         .expect("left-thumb");
+    // Populate one diode per left-half switch plus a side reset switch below the MCU
+    // (all mirror automatically to the right half via the `right` MirroredPair).
+    let mut extra_part_ids = Vec::new();
+    let switch_poses: Vec<(Pose2, usize)> = doc
+        .parts
+        .iter()
+        .filter(|part| part.definition_id == doc.definitions[0].id)
+        .enumerate()
+        .map(|(index, part)| {
+            let pose = left_transforms
+                .iter()
+                .find(|t| t.id == part.id)
+                .map_or(part.pose, |t| t.pose);
+            (pose, index + 1)
+        })
+        .collect();
+    for (pose, index) in switch_poses {
+        let rad = pose.rotation.to_radians();
+        let dx = 6.5 * rad.sin();
+        let dy = -6.5 * rad.cos();
+        let id = format!("diode-left-{index}");
+        doc.parts.push(Part {
+            id: id.clone(),
+            reference: format!("D{index}"),
+            definition_id: diode_def_id.clone(),
+            pose: Pose2 {
+                at: Vec2 {
+                    x: pose.at.x + dx,
+                    y: pose.at.y + dy,
+                },
+                rotation: pose.rotation,
+            },
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            anchor: None,
+            locked: None,
+            generator_parameters: Default::default(),
+            properties: Default::default(),
+        });
+        extra_part_ids.push(id);
+    }
+    doc.parts.push(Part {
+        id: "reset-left".into(),
+        reference: "RST1".into(),
+        definition_id: reset_def_id,
+        pose: Pose2 {
+            at: Vec2 { x: -24.5, y: -6.5 },
+            rotation: 90.0,
+        },
+        side: Side::Front,
+        keycap: None,
+        outline: None,
+        anchor: None,
+        locked: None,
+        generator_parameters: Default::default(),
+        properties: Default::default(),
+    });
+    extra_part_ids.push("reset-left".into());
+    if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
+        board.part_ids.extend(extra_part_ids.iter().cloned());
+    }
+    if let Some(layout) = doc.layouts.iter_mut().find(|layout| layout.id == "left") {
+        layout.part_ids.extend(extra_part_ids);
+    }
     doc.layouts.push(Layout {
         id: "right".into(),
         name: "Right".into(),
@@ -342,12 +415,14 @@ fn split42(name: &str) -> ProjectDoc {
         },
         overrides: vec![],
     });
-    // Include the MCU in the generated PartEnvelope alongside the switch matrices.
+    // Include the MCU and reset switch in the generated PartEnvelope alongside the switch matrices.
     for feature in &mut doc.outline {
-        if let OutlineFeature::PartEnvelope { part_ids, .. } = feature
-            && !part_ids.iter().any(|id| id == "mcu-left")
-        {
-            part_ids.push("mcu-left".into());
+        if let OutlineFeature::PartEnvelope { part_ids, .. } = feature {
+            for id in ["mcu-left", "reset-left"] {
+                if !part_ids.iter().any(|existing| existing == id) {
+                    part_ids.push(id.into());
+                }
+            }
         }
     }
     let (mut doc, transforms) = b
