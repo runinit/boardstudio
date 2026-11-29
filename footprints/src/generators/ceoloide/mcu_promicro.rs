@@ -8,12 +8,17 @@
 //! Copyright (c) 2023 Marco Massarelli
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0
 //! Author: @infused-kim + @ceoloide improvements
+use std::collections::BTreeMap;
+
 use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::error::GeneratorError;
 use crate::generators::util::emit_courtyard_rect;
 use crate::number::js_number as n;
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
+use crate::types::Vec2;
+use boardstudio_contracts::PortInterface;
+use serde_json::Value;
 
 pub(crate) const PIN_NAMES: [[&str; 2]; 12] = [
     ["P1", "RAW"],
@@ -38,6 +43,24 @@ const CHEV_OB: &str = "-0.5 0.625 -0.25 0.625 0.25 0 -0.25 -0.625 -0.5 -0.625";
 const CHEV_IB: &str = "-0.65 0.625 0.5 0.625 0.5 -0.625 -0.65 -0.625 -0.15 0";
 const PAD_F: &str = "\"F.Cu\" \"F.Paste\" \"F.Mask\"";
 const PAD_B: &str = "\"B.Cu\" \"B.Paste\" \"B.Mask\"";
+
+/// USB access interface for the legacy shared `ceoloide/mcu_promicro` source.
+/// Unlike its USB-C callers this module declares no standalone `SPEC`; the
+/// interface still describes the shared board edge for saved definitions that
+/// reference the source directly.
+pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    vec![PortInterface {
+        id: "usb".into(),
+        label: "USB".into(),
+        at: Vec2 { x: 0.0, y: 16.51 },
+        out: Vec2 { x: 0.0, y: 1.0 },
+        width: 9.0,
+        z_bottom: 1.5,
+        height: 4.5,
+        corner_radius: 1.2,
+        max_reach: None,
+    }]
+}
 
 pub(crate) fn pin_label(p: &RenderContext<'_>, pin: &str) -> String {
     let label = p.text(&format!("{pin}_label"));

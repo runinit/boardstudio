@@ -4,12 +4,16 @@
 //! Copyright (c) 2023 Marco Massarelli
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0
 //! Authors: @infused-kim + @ceoloide improvements
+use std::collections::BTreeMap;
+
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
-use crate::types::PartKind;
+use crate::types::{PartKind, Vec2};
+use boardstudio_contracts::PortInterface;
+use serde_json::Value;
 
 static PARAMS: &[ParamSpec] = param_specs!(
     side, str("designator", "PWR"), bool("reversible", false), bool("invert_behavior", false),
@@ -31,6 +35,21 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     },
     body: crate::registry::Body::Text(body),
 };
+
+/// Power switch actuator-tip access interface.
+pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    vec![PortInterface {
+        id: "power-switch".into(),
+        label: "Power switch".into(),
+        at: Vec2 { x: 2.845, y: 0.0 },
+        out: Vec2 { x: 1.0, y: 0.0 },
+        width: 7.0,
+        z_bottom: 0.0,
+        height: 2.5,
+        corner_radius: 0.5,
+        max_reach: None,
+    }]
+}
 
 const FAB_F: &str = "-1.305 -3.35 -1.305 3.35; 1.295 -3.35 -1.305 -3.35; 1.295 3.35 1.295 -3.35; -1.305 3.35 1.295 3.35; 2.595 0.1 1.295 0.1; 2.645 0.15 2.595 0.1; 2.845 0.35 2.645 0.15; 2.845 1.2 2.845 0.35; 2.645 1.4 2.845 1.2; 1.345 1.4 2.645 1.4";
 const FAB_B: &str = "2.595 -0.1 1.295 -0.1; -1.305 3.35 -1.305 -3.35; 2.645 -0.15 2.595 -0.1; 2.845 -1.2 2.845 -0.35; 1.345 -1.4 2.645 -1.4; 2.845 -0.35 2.645 -0.15; 2.645 -1.4 2.845 -1.2; 1.295 -3.35 1.295 3.35; 1.295 3.35 -1.305 3.35; -1.305 -3.35 1.295 -3.35";

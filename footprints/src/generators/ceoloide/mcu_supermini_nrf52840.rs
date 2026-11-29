@@ -4,13 +4,17 @@
 //! Copyright (c) 2023 Marco Massarelli
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0
 //! Author: @infused-kim + @ceoloide improvements
+use std::collections::BTreeMap;
+
 use super::mcu_promicro;
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::Drill;
-use crate::types::PartKind;
+use crate::types::{PartKind, Vec2};
+use boardstudio_contracts::PortInterface;
+use serde_json::Value;
 
 static PARAMS: &[ParamSpec] = param_specs!(
     side, str("designator", "MCU"), bool("reversible", false), bool("reverse_mount", false),
@@ -50,6 +54,24 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     },
     body: crate::registry::Body::Text(body),
 };
+
+/// USB-C access interface at the connector drawing edge.
+pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    vec![PortInterface {
+        id: "usb-c".into(),
+        label: "USB-C".into(),
+        at: Vec2 {
+            x: -0.127,
+            y: 17.20,
+        },
+        out: Vec2 { x: 0.0, y: 1.0 },
+        width: 10.0,
+        z_bottom: 1.5,
+        height: 4.5,
+        corner_radius: 1.5,
+        max_reach: None,
+    }]
+}
 
 const USB_LINES: &str =
     "3.556 -17.20 3.556 -16.51; -3.81 -16.51 -3.81 -17.20; -3.81 -17.20 3.556 -17.20";

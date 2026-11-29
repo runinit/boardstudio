@@ -4,12 +4,16 @@
 //! Copyright (c) 2023 Marco Massarelli
 //! SPDX-License-Identifier: MIT
 //! Authors: @ceoloide
+use std::collections::BTreeMap;
+
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
-use crate::types::PartKind;
+use crate::types::{PartKind, Vec2};
+use boardstudio_contracts::PortInterface;
+use serde_json::Value;
 
 static PARAMS: &[ParamSpec] = param_specs!(
     side, str("designator", "RST"), bool("reversible", false), bool("include_bosses", false),
@@ -31,6 +35,21 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     },
     body: crate::registry::Body::Text(body),
 };
+
+/// Reset switch actuator-tip access interface.
+pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    vec![PortInterface {
+        id: "reset-switch".into(),
+        label: "Reset switch".into(),
+        at: Vec2 { x: 0.0, y: 2.75 },
+        out: Vec2 { x: 0.0, y: 1.0 },
+        width: 4.0,
+        z_bottom: 0.0,
+        height: 2.2,
+        corner_radius: 0.5,
+        max_reach: None,
+    }]
+}
 
 const DWGS: &str = "-2.35 -1.75 -2.35 1.75; -2.35 -1.75 2.35 -1.75; -2.35 1.75 2.35 1.75; -1.3 -2.75 -1.3 -1.75; -1.3 -2.75 1.3 -2.75; 1.3 -2.75 1.3 -1.75; 2.35 -1.75 2.35 1.75";
 const SILK: &str = "-2.35 -1.5 -2.35 -1.75; -2.35 1.5 -2.35 1.75; -2.1 -1.75 -2.35 -1.75; -2.1 1.75 -2.35 1.75; 2.1 -1.75 2.35 -1.75; 2.1 1.75 2.35 1.75; 2.35 -1.5 2.35 -1.75; 2.35 1.5 2.35 1.75";
