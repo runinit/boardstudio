@@ -149,6 +149,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
     // their independent positions intentionally lie outside the floating plate.
     let internal_closures = config.mount == crate::model::MechanicalMount::Gasket;
     let rigid_mounts = config.mount == crate::model::MechanicalMount::Rigid;
+    let monolithic_tray = crate::mechanical::is_monolithic_tray(config);
     let plate_mounts: Vec<_> = config
         .mounts
         .iter()
@@ -158,7 +159,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 .closure_mounts
                 .iter()
                 .flatten()
-                .filter(|_| !internal_closures),
+                .filter(|_| !internal_closures && !monolithic_tray),
         )
         .collect();
     for mount in &plate_mounts {

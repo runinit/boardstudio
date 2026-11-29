@@ -237,7 +237,9 @@ mod tests {
                     Vec2 { x: 8., y: 8. },
                     Vec2 { x: -8., y: 8. },
                 ];
-                document.mechanical = Some(default_mech_config("board"));
+                let mut config = default_mech_config("board");
+                config.mount = boardstudio_model::model::MechanicalMount::Rigid;
+                document.mechanical = Some(config);
             })
             .build()
     }
@@ -342,7 +344,11 @@ mod tests {
                 controller_part_id: None,
                 construction_ownership:
                     boardstudio_model::model::MechanicalConstructionOwnership::Local,
-                mechanical: Some(default_mech_config("board")),
+                mechanical: Some({
+                    let mut config = default_mech_config("board");
+                    config.mount = boardstudio_model::model::MechanicalMount::Rigid;
+                    config
+                }),
                 mechanical_disabled: false,
                 mechanical_identity_reservation: None,
             }],

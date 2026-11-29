@@ -257,6 +257,29 @@ fn enabling_a_legacy_second_half_initializes_its_closure_mounts() {
 
     let (mut document, accepted) = two_unconfigured_halves();
     apply(&mut document, &accepted, &enable_edit("a")).unwrap();
+    apply(
+        &mut document,
+        &accepted,
+        &with_template(
+            instance_target("a"),
+            MechanicalChange::SetMount(boardstudio_core::model::MechanicalMount::Rigid),
+        ),
+    )
+    .unwrap();
+    if let Some(inst) = document
+        .hardware
+        .as_mut()
+        .and_then(|h| h.instances.iter_mut().find(|i| i.id == "a"))
+        .and_then(|i| i.mechanical.as_mut())
+    {
+        inst.closure_mounts = None;
+    }
+    apply(
+        &mut document,
+        &accepted,
+        &with_template(instance_target("a"), MechanicalChange::InitializeClosures),
+    )
+    .unwrap();
     let first = stored_closure_mounts(&document, "a").expect("the first half proposes mounts");
     assert!(!first.is_empty());
 

@@ -122,7 +122,7 @@ pub(super) const TRAY_PLATE_DRIVER_HOLE_MM: f64 = 4.4;
 /// A monolithic printed/CNC tray tub: the plate drops inside the cavity and no
 /// shell-to-shell closure exists. Stacked (sheet + middle-frame) and integrated
 /// trays keep their legacy shared-silhouette stack behavior.
-pub(super) fn is_monolithic_tray(config: &MechanicalConfiguration) -> bool {
+pub(crate) fn is_monolithic_tray(config: &MechanicalConfiguration) -> bool {
     is_tray_architecture(config)
         && !config.integrated_plate_frame
         && !(super::rules::uses_sheet_bottom(config) && config.middle_frame.unwrap_or(false))

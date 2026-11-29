@@ -18,17 +18,7 @@
             "clearance": 0.0,
             "id": "plate",
             "kind": "plate",
-            "mounts": [
-              {
-                "at": {
-                  "x": 30.0,
-                  "y": 64.0
-                },
-                "holeDiameter": 2.2,
-                "id": "closure-1",
-                "kind": "hole"
-              }
-            ],
+            "mounts": [],
             "name": "plate",
             "role": "plate",
             "thickness": 1.5,
@@ -40,33 +30,23 @@
               "cavities": [],
               "gaskets": [],
               "holes": [],
-              "mounts": [
-                {
-                  "at": {
-                    "x": 30.0,
-                    "y": 64.0
-                  },
-                  "holeDiameter": 2.2,
-                  "id": "closure-1",
-                  "kind": "hole"
-                }
-              ],
+              "mounts": [],
               "outer": [
                 {
-                  "x": -84.3,
-                  "y": 68.3
+                  "x": -76.0,
+                  "y": 60.0
                 },
                 {
-                  "x": -84.3,
-                  "y": -68.3
+                  "x": -76.0,
+                  "y": -60.0
                 },
                 {
-                  "x": 92.3,
-                  "y": -68.3
+                  "x": 84.0,
+                  "y": -60.0
                 },
                 {
-                  "x": 92.3,
-                  "y": 68.3
+                  "x": 84.0,
+                  "y": 60.0
                 }
               ]
             }
@@ -82,17 +62,6 @@
             "mounts": [
               {
                 "at": {
-                  "x": 30.0,
-                  "y": 64.0
-                },
-                "bossDiameter": 6.0,
-                "height": 4.0,
-                "holeDiameter": 2.2,
-                "id": "closure-1",
-                "kind": "boss"
-              },
-              {
-                "at": {
                   "x": -30.0,
                   "y": 15.0
                 },
@@ -105,7 +74,7 @@
             "openings": [],
             "role": "bottom-case",
             "thickness": 3.0,
-            "wallHeight": 5.1,
+            "wallHeight": 9.6,
             "wallThickness": 8.0,
             "z": -4.6
           },
@@ -134,17 +103,6 @@
               "gaskets": [],
               "holes": [],
               "mounts": [
-                {
-                  "at": {
-                    "x": 30.0,
-                    "y": 64.0
-                  },
-                  "bossDiameter": 6.0,
-                  "height": 4.0,
-                  "holeDiameter": 2.2,
-                  "id": "closure-1",
-                  "kind": "boss"
-                },
                 {
                   "at": {
                     "x": -30.0,
@@ -198,20 +156,20 @@
               "mounts": [],
               "outer": [
                 {
-                  "x": -84.3,
-                  "y": 68.3
+                  "x": -76.0,
+                  "y": 60.0
                 },
                 {
-                  "x": -84.3,
-                  "y": -68.3
+                  "x": -76.0,
+                  "y": -60.0
                 },
                 {
-                  "x": 92.3,
-                  "y": -68.3
+                  "x": 84.0,
+                  "y": -60.0
                 },
                 {
-                  "x": 92.3,
-                  "y": 68.3
+                  "x": 84.0,
+                  "y": 60.0
                 }
               ]
             }
@@ -262,7 +220,266 @@
             {
               "cavities": [],
               "gaskets": [],
-              "holes": [],
+              "holes": [
+                [
+                  {
+                    "x": -27.810593601321166,
+                    "y": 14.784362291274967
+                  },
+                  {
+                    "x": -27.842272383112892,
+                    "y": 14.570801291564516
+                  },
+                  {
+                    "x": -27.89473126138914,
+                    "y": 14.361373710040182
+                  },
+                  {
+                    "x": -27.967465028475168,
+                    "y": 14.158096448796801
+                  },
+                  {
+                    "x": -28.05977321843362,
+                    "y": 13.962927178982804
+                  },
+                  {
+                    "x": -28.1707668529344,
+                    "y": 13.777745487356874
+                  },
+                  {
+                    "x": -28.29937700260198,
+                    "y": 13.604334774839979
+                  },
+                  {
+                    "x": -28.444365081389595,
+                    "y": 13.444365081389595
+                  },
+                  {
+                    "x": -28.60433477483998,
+                    "y": 13.299377002601979
+                  },
+                  {
+                    "x": -28.777745487356874,
+                    "y": 13.170766852934399
+                  },
+                  {
+                    "x": -28.962927178982806,
+                    "y": 13.05977321843362
+                  },
+                  {
+                    "x": -29.1580964487968,
+                    "y": 12.96746502847517
+                  },
+                  {
+                    "x": -29.361373710040183,
+                    "y": 12.89473126138914
+                  },
+                  {
+                    "x": -29.570801291564518,
+                    "y": 12.842272383112892
+                  },
+                  {
+                    "x": -29.784362291274967,
+                    "y": 12.810593601321166
+                  },
+                  {
+                    "x": -30.0,
+                    "y": 12.8
+                  },
+                  {
+                    "x": -30.215637708725033,
+                    "y": 12.810593601321166
+                  },
+                  {
+                    "x": -30.429198708435482,
+                    "y": 12.842272383112894
+                  },
+                  {
+                    "x": -30.638626289959817,
+                    "y": 12.89473126138914
+                  },
+                  {
+                    "x": -30.8419035512032,
+                    "y": 12.96746502847517
+                  },
+                  {
+                    "x": -31.037072821017194,
+                    "y": 13.05977321843362
+                  },
+                  {
+                    "x": -31.222254512643126,
+                    "y": 13.1707668529344
+                  },
+                  {
+                    "x": -31.39566522516002,
+                    "y": 13.299377002601979
+                  },
+                  {
+                    "x": -31.555634918610405,
+                    "y": 13.444365081389595
+                  },
+                  {
+                    "x": -31.70062299739802,
+                    "y": 13.60433477483998
+                  },
+                  {
+                    "x": -31.8292331470656,
+                    "y": 13.777745487356876
+                  },
+                  {
+                    "x": -31.94022678156638,
+                    "y": 13.962927178982806
+                  },
+                  {
+                    "x": -32.03253497152483,
+                    "y": 14.158096448796803
+                  },
+                  {
+                    "x": -32.10526873861086,
+                    "y": 14.361373710040183
+                  },
+                  {
+                    "x": -32.15772761688711,
+                    "y": 14.570801291564518
+                  },
+                  {
+                    "x": -32.189406398678834,
+                    "y": 14.784362291274967
+                  },
+                  {
+                    "x": -32.2,
+                    "y": 15.0
+                  },
+                  {
+                    "x": -32.189406398678834,
+                    "y": 15.215637708725033
+                  },
+                  {
+                    "x": -32.15772761688711,
+                    "y": 15.429198708435482
+                  },
+                  {
+                    "x": -32.10526873861086,
+                    "y": 15.638626289959817
+                  },
+                  {
+                    "x": -32.03253497152483,
+                    "y": 15.841903551203197
+                  },
+                  {
+                    "x": -31.94022678156638,
+                    "y": 16.037072821017194
+                  },
+                  {
+                    "x": -31.8292331470656,
+                    "y": 16.222254512643126
+                  },
+                  {
+                    "x": -31.70062299739802,
+                    "y": 16.39566522516002
+                  },
+                  {
+                    "x": -31.555634918610405,
+                    "y": 16.555634918610405
+                  },
+                  {
+                    "x": -31.39566522516002,
+                    "y": 16.70062299739802
+                  },
+                  {
+                    "x": -31.222254512643126,
+                    "y": 16.8292331470656
+                  },
+                  {
+                    "x": -31.037072821017194,
+                    "y": 16.94022678156638
+                  },
+                  {
+                    "x": -30.8419035512032,
+                    "y": 17.032534971524832
+                  },
+                  {
+                    "x": -30.638626289959817,
+                    "y": 17.10526873861086
+                  },
+                  {
+                    "x": -30.429198708435482,
+                    "y": 17.157727616887108
+                  },
+                  {
+                    "x": -30.215637708725033,
+                    "y": 17.189406398678834
+                  },
+                  {
+                    "x": -30.0,
+                    "y": 17.2
+                  },
+                  {
+                    "x": -29.784362291274967,
+                    "y": 17.189406398678834
+                  },
+                  {
+                    "x": -29.570801291564518,
+                    "y": 17.157727616887108
+                  },
+                  {
+                    "x": -29.361373710040183,
+                    "y": 17.10526873861086
+                  },
+                  {
+                    "x": -29.1580964487968,
+                    "y": 17.032534971524832
+                  },
+                  {
+                    "x": -28.962927178982806,
+                    "y": 16.94022678156638
+                  },
+                  {
+                    "x": -28.777745487356874,
+                    "y": 16.8292331470656
+                  },
+                  {
+                    "x": -28.60433477483998,
+                    "y": 16.70062299739802
+                  },
+                  {
+                    "x": -28.444365081389595,
+                    "y": 16.555634918610405
+                  },
+                  {
+                    "x": -28.29937700260198,
+                    "y": 16.39566522516002
+                  },
+                  {
+                    "x": -28.1707668529344,
+                    "y": 16.222254512643126
+                  },
+                  {
+                    "x": -28.05977321843362,
+                    "y": 16.037072821017194
+                  },
+                  {
+                    "x": -27.967465028475168,
+                    "y": 15.841903551203197
+                  },
+                  {
+                    "x": -27.89473126138914,
+                    "y": 15.638626289959817
+                  },
+                  {
+                    "x": -27.842272383112892,
+                    "y": 15.429198708435482
+                  },
+                  {
+                    "x": -27.810593601321166,
+                    "y": 15.215637708725033
+                  },
+                  {
+                    "x": -27.8,
+                    "y": 15.0
+                  }
+                ]
+              ],
               "mounts": [
                 {
                   "at": {
@@ -3890,6 +4107,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:0:lower",
             "kind": "plate",
             "name": "gasket outline-0 0 lower",
@@ -3929,6 +4147,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:0:upper",
             "kind": "plate",
             "name": "gasket outline-0 0 upper",
@@ -3968,6 +4187,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:1:lower",
             "kind": "plate",
             "name": "gasket outline-0 1 lower",
@@ -4007,6 +4227,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:1:upper",
             "kind": "plate",
             "name": "gasket outline-0 1 upper",
@@ -4046,6 +4267,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:2:lower",
             "kind": "plate",
             "name": "gasket outline-0 2 lower",
@@ -4085,6 +4307,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:2:upper",
             "kind": "plate",
             "name": "gasket outline-0 2 upper",
@@ -4124,6 +4347,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:3:lower",
             "kind": "plate",
             "name": "gasket outline-0 3 lower",
@@ -4163,6 +4387,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:3:upper",
             "kind": "plate",
             "name": "gasket outline-0 3 upper",
@@ -4202,6 +4427,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:4:lower",
             "kind": "plate",
             "name": "gasket outline-0 4 lower",
@@ -4241,6 +4467,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:4:upper",
             "kind": "plate",
             "name": "gasket outline-0 4 upper",
@@ -4280,6 +4507,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:5:lower",
             "kind": "plate",
             "name": "gasket outline-0 5 lower",
@@ -4319,6 +4547,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:5:upper",
             "kind": "plate",
             "name": "gasket outline-0 5 upper",
@@ -4358,6 +4587,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:6:lower",
             "kind": "plate",
             "name": "gasket outline-0 6 lower",
@@ -4397,6 +4627,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:6:upper",
             "kind": "plate",
             "name": "gasket outline-0 6 upper",
@@ -4436,6 +4667,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:7:lower",
             "kind": "plate",
             "name": "gasket outline-0 7 lower",
@@ -4475,6 +4707,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:7:upper",
             "kind": "plate",
             "name": "gasket outline-0 7 upper",
@@ -4514,6 +4747,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:8:lower",
             "kind": "plate",
             "name": "gasket outline-0 8 lower",
@@ -4553,6 +4787,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:8:upper",
             "kind": "plate",
             "name": "gasket outline-0 8 upper",
@@ -4592,6 +4827,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:9:lower",
             "kind": "plate",
             "name": "gasket outline-0 9 lower",
@@ -4631,6 +4867,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:9:upper",
             "kind": "plate",
             "name": "gasket outline-0 9 upper",
@@ -6552,6 +6789,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:0:lower",
             "kind": "plate",
             "name": "gasket outline-0 0 lower",
@@ -6591,6 +6829,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:0:upper",
             "kind": "plate",
             "name": "gasket outline-0 0 upper",
@@ -6630,6 +6869,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:1:lower",
             "kind": "plate",
             "name": "gasket outline-0 1 lower",
@@ -6669,6 +6909,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:1:upper",
             "kind": "plate",
             "name": "gasket outline-0 1 upper",
@@ -6708,6 +6949,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:2:lower",
             "kind": "plate",
             "name": "gasket outline-0 2 lower",
@@ -6747,6 +6989,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:2:upper",
             "kind": "plate",
             "name": "gasket outline-0 2 upper",
@@ -6786,6 +7029,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:3:lower",
             "kind": "plate",
             "name": "gasket outline-0 3 lower",
@@ -6825,6 +7069,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:3:upper",
             "kind": "plate",
             "name": "gasket outline-0 3 upper",
@@ -6864,6 +7109,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:4:lower",
             "kind": "plate",
             "name": "gasket outline-0 4 lower",
@@ -6903,6 +7149,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:4:upper",
             "kind": "plate",
             "name": "gasket outline-0 4 upper",
@@ -6942,6 +7189,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:5:lower",
             "kind": "plate",
             "name": "gasket outline-0 5 lower",
@@ -6981,6 +7229,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:5:upper",
             "kind": "plate",
             "name": "gasket outline-0 5 upper",
@@ -7020,6 +7269,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:6:lower",
             "kind": "plate",
             "name": "gasket outline-0 6 lower",
@@ -7059,6 +7309,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:6:upper",
             "kind": "plate",
             "name": "gasket outline-0 6 upper",
@@ -7098,6 +7349,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:7:lower",
             "kind": "plate",
             "name": "gasket outline-0 7 lower",
@@ -7137,6 +7389,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:7:upper",
             "kind": "plate",
             "name": "gasket outline-0 7 upper",
@@ -7176,6 +7429,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:8:lower",
             "kind": "plate",
             "name": "gasket outline-0 8 lower",
@@ -7215,6 +7469,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:8:upper",
             "kind": "plate",
             "name": "gasket outline-0 8 upper",
@@ -7254,6 +7509,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "lower-gasket",
             "id": "gasket:outline-0:9:lower",
             "kind": "plate",
             "name": "gasket outline-0 9 lower",
@@ -7293,6 +7549,7 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "upper-gasket",
             "id": "gasket:outline-0:9:upper",
             "kind": "plate",
             "name": "gasket outline-0 9 upper",

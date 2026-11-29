@@ -119,6 +119,29 @@ fn closure_proposals_use_the_recorded_source_or_the_first_member() {
     for (recorded, author) in [(Some("b"), "b"), (None, "a")] {
         let (mut document, accepted) = two_unconfigured_halves();
         apply(&mut document, &accepted, &enable_edit("a")).unwrap();
+        apply(
+            &mut document,
+            &accepted,
+            &with_template(
+                instance_target("a"),
+                MechanicalChange::SetMount(boardstudio_core::model::MechanicalMount::Rigid),
+            ),
+        )
+        .unwrap();
+        if let Some(inst) = document
+            .hardware
+            .as_mut()
+            .and_then(|h| h.instances.iter_mut().find(|i| i.id == "a"))
+            .and_then(|i| i.mechanical.as_mut())
+        {
+            inst.closure_mounts = None;
+        }
+        apply(
+            &mut document,
+            &accepted,
+            &with_template(instance_target("a"), MechanicalChange::InitializeClosures),
+        )
+        .unwrap();
         let proposed =
             stored_closure_mounts(&document, "a").expect("the first half proposes mounts");
         assert!(!proposed.is_empty());

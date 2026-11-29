@@ -14,6 +14,7 @@ pub use edit::{MechanicalEditDisposition, evaluate_edit};
 pub use inputs::{MechanicalInputs, effective_inputs};
 
 mod compilers;
+pub(crate) use compilers::is_monolithic_tray;
 mod construction;
 mod datums;
 pub(crate) mod dfm;
