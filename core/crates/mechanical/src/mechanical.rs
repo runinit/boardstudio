@@ -1128,7 +1128,31 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     else {
         return resolver.result;
     };
-    let datums = datums::EnclosureDatums::solve(resolver.config, floor_z, battery_height);
+    let occupied_floor_z = component_volumes
+        .iter()
+        .map(|(_, volume)| volume.z)
+        .fold(-resolver.config.pcb_thickness, f64::min);
+    let datums = datums::EnclosureDatums::solve_with_occupied(
+        resolver.config,
+        floor_z,
+        occupied_floor_z,
+        battery_height,
+    );
+    if !resolver.result.generation_blocked
+        && !resolver
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+        && !datums.is_valid()
+    {
+        resolver.issue(
+            "dimensions",
+            Severity::Error,
+            "Resolved enclosure vertical datums are inconsistent; review plate, foam, battery, and gasket heights.",
+            vec![],
+        );
+    }
     let gasket = compilers::is_gasket_architecture(resolver.config);
     let sheet = construction::uses_sheet_bottom(resolver.config);
     if !gasket {
@@ -1250,6 +1274,12 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     );
 
     // Stage 2: Architecture Compilation.
+    let prior_blocked = resolver.result.generation_blocked
+        || resolver
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error);
     let ctx = compilers::CompileContext {
         document,
         config: resolver.config,
@@ -1264,6 +1294,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         keepouts: &keepouts,
         datums: &datums,
         suspension_bosses: &suspension_bosses,
+        prior_blocked,
     };
     let compiled = compilers::select_compiler(resolver.config).compile(&ctx);
     resolver.result.case.bodies = compiled.bodies;

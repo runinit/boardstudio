@@ -40,14 +40,61 @@ struct PortSpec<'a> {
     max_reach: f64,
 }
 
-fn spec<'a>(part: &Part, definition: &'a PartDefinition) -> Option<PortSpec<'a>> {
-    if let Some(interface) = definition.port_interfaces.first() {
-        return Some(interface_spec(part, definition, interface));
+fn validate_interface(interface: &PortInterface) -> Result<Vec2, &'static str> {
+    if ![
+        interface.at.x,
+        interface.at.y,
+        interface.out.x,
+        interface.out.y,
+        interface.width,
+        interface.z_bottom,
+        interface.height,
+        interface.corner_radius,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+        || interface.width <= 0.0
+        || interface.height <= 0.0
+        || interface.corner_radius < 0.0
+        || interface
+            .max_reach
+            .is_some_and(|reach| !reach.is_finite() || reach <= 0.0)
+    {
+        return Err("the declared port interface has non-finite or non-positive dimensions.");
     }
-    legacy_spec(part, definition)
+    let len = interface.out.x.hypot(interface.out.y);
+    if !len.is_finite() || len <= 1e-9 {
+        return Err("the declared port interface has a zero-length outward direction.");
+    }
+    Ok(Vec2 {
+        x: interface.out.x / len,
+        y: interface.out.y / len,
+    })
 }
 
-/// A declared interface, with live generator flags applied.
+fn specs<'a>(
+    part: &Part,
+    definition: &'a PartDefinition,
+) -> Vec<Result<PortSpec<'a>, &'static str>> {
+    if !definition.port_interfaces.is_empty() {
+        return definition
+            .port_interfaces
+            .iter()
+            .map(|interface| {
+                let out = validate_interface(interface)?;
+                Ok(interface_spec(part, definition, interface, out))
+            })
+            .collect();
+    }
+    legacy_spec(part, definition).into_iter().map(Ok).collect()
+}
+
+#[cfg(test)]
+fn spec<'a>(part: &Part, definition: &'a PartDefinition) -> Option<PortSpec<'a>> {
+    specs(part, definition).into_iter().find_map(Result::ok)
+}
+
+/// A declared interface, with live generator flags applied and normalized `out`.
 ///
 /// The catalogue computes `port_interfaces` at default parameters, but the
 /// part's merged parameters can shift the physical connector: the staggered
@@ -57,6 +104,7 @@ fn interface_spec<'a>(
     part: &Part,
     definition: &PartDefinition,
     interface: &'a PortInterface,
+    out: Vec2,
 ) -> PortSpec<'a> {
     let mut at = interface.at;
     if source(definition) == Some("trrs_pj320a") && interface.id == "trrs" {
@@ -69,7 +117,7 @@ fn interface_spec<'a>(
     PortSpec {
         label: interface.label.as_str(),
         at,
-        out: interface.out,
+        out,
         width: interface.width,
         bottom: interface.z_bottom,
         height: interface.height,
@@ -130,23 +178,35 @@ pub fn auto_port_candidates<'a>(
     document: &'a ProjectDoc,
     board_id: &str,
 ) -> impl Iterator<Item = (&'a Part, &'a str)> + use<'a> {
-    port_parts(document, board_id).map(|(part, _, spec)| (part, spec.label))
+    port_parts(document, board_id).filter_map(|(part, _, spec)| Some((part, spec.ok()?.label)))
 }
 
 fn port_parts<'a>(
     document: &'a ProjectDoc,
     board_id: &str,
-) -> impl Iterator<Item = (&'a Part, &'a PartDefinition, PortSpec<'a>)> + use<'a> {
+) -> impl Iterator<
+    Item = (
+        &'a Part,
+        &'a PartDefinition,
+        Result<PortSpec<'a>, &'static str>,
+    ),
+> + use<'a> {
     let board = document.boards.iter().find(|board| board.id == board_id);
-    document.parts.iter().filter_map(move |part| {
+    document.parts.iter().flat_map(move |part| {
         if !board.is_some_and(|board| board.part_ids.contains(&part.id)) {
-            return None;
+            return Vec::new();
         }
-        let definition = document
+        let Some(definition) = document
             .definitions
             .iter()
-            .find(|def| def.id == part.definition_id)?;
-        Some((part, definition, spec(part, definition)?))
+            .find(|def| def.id == part.definition_id)
+        else {
+            return Vec::new();
+        };
+        specs(part, definition)
+            .into_iter()
+            .map(move |spec| (part, definition, spec))
+            .collect()
     })
 }
 
@@ -228,11 +288,18 @@ pub(super) fn openings(
         || ["bottom", "plate", "middle-frame"]
             .iter()
             .any(|id| super::dfm::cavity_corner_radius(config, id, 0.).is_some());
-    for (part, definition, spec) in port_parts(document, &config.board_id) {
+    for (part, definition, spec_result) in port_parts(document, &config.board_id) {
         if config.disabled_auto_ports.contains(&part.id) {
             continue;
         }
         let mut skip = |reason| findings.push(skipped(&part.id, reason));
+        let spec = match spec_result {
+            Ok(spec) => spec,
+            Err(reason) => {
+                skip(reason);
+                continue;
+            }
+        };
         if open_sides {
             skip("the sheet bottom has no perimeter wall.");
             continue;
@@ -363,29 +430,65 @@ pub(super) fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInte
     }
 }
 
-/// Vertical span a body occupies: its base `z` through its wall, or through
-/// its plate thickness when it has no wall.
+/// Vertical span a body occupies: `[z, z + thickness + wall_height]` for walled
+/// bodies (matching CAD `layered.rs` and `part_descriptor_for_body`), or
+/// `[z, z + thickness]` for planar plates.
 fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
     let z = body.body.z?;
-    let top = body
-        .body
-        .wall_height
-        .map_or(z + body.body.thickness, |height| z + height);
+    let wall_height = if body.body.kind == CaseKind::Plate {
+        0.0
+    } else {
+        body.body.wall_height.unwrap_or(0.0)
+    };
+    let top = z + body.body.thickness + wall_height;
     (top > z).then_some((z, top))
+}
+
+/// Extends a 4-point port opening polygon so its outer edge crosses `contours`
+/// within `max_reach`. Returns `false` if the polygon is malformed or the wall
+/// is unreachable within `max_reach`.
+fn fit_port_to_contours(points: &mut [Vec2], contours: &[Contour], max_reach: f64) -> bool {
+    let [start, end, other_end, other_start] = points else {
+        return false;
+    };
+    let length = distance(*start, *end);
+    if !length.is_finite() || length <= 1e-9 {
+        return false;
+    }
+    let out = scale(sub(*end, *start), 1.0 / length);
+    let first = add(*start, scale(out, THROUGH_WALL));
+    let last = add(*other_start, scale(out, THROUGH_WALL));
+    let mid = scale(add(first, last), 0.5);
+    let Some(reach) = wall_reach([first, mid, last], out, contours, max_reach) else {
+        return false;
+    };
+    let through = scale(out, reach + THROUGH_WALL);
+    *end = add(first, through);
+    *other_end = add(last, through);
+    true
 }
 
 /// Walled enclosure bodies straddled by `port`, with their exact Z overlaps.
 ///
 /// A body straddles the port when its role is `BottomCase`/`TopCase`/`MidLayer`,
 /// the port's Z span overlaps the body's span, and the port corridor crosses
-/// the body's outer wall within reach. Returns body indices with their exact
-/// `[overlap_lo, overlap_hi]`.
-fn straddled_bodies(bodies: &[CaseIR], port: &CaseOpening) -> Vec<(usize, f64, f64)> {
+/// the body's outer wall within `max_reach`. Returns body indices with their
+/// exact `[overlap_lo, overlap_hi]`.
+fn straddled_bodies(
+    bodies: &[CaseIR],
+    port: &CaseOpening,
+    max_reach: f64,
+) -> Vec<(usize, f64, f64)> {
     let [start, end, _, other_start] = port.points.as_slice() else {
         return Vec::new();
     };
     let length = distance(*start, *end);
-    if !length.is_finite() || length <= 1e-9 {
+    if !length.is_finite()
+        || length <= 1e-9
+        || !port.z.is_finite()
+        || !port.height.is_finite()
+        || port.height <= 0.0
+    {
         return Vec::new();
     }
     let out = scale(sub(*end, *start), 1.0 / length);
@@ -409,7 +512,7 @@ fn straddled_bodies(bodies: &[CaseIR], port: &CaseOpening) -> Vec<(usize, f64, f
             if overlap_hi <= overlap_lo {
                 return None;
             }
-            wall_reach([first, mid, last], out, &body.contours, MAX_REACH)?;
+            wall_reach([first, mid, last], out, &body.contours, max_reach)?;
             Some((index, overlap_lo, overlap_hi))
         })
         .collect()
@@ -418,53 +521,56 @@ fn straddled_bodies(bodies: &[CaseIR], port: &CaseOpening) -> Vec<(usize, f64, f
 /// Split a port opening across every enclosure body its Z span straddles.
 ///
 /// When a port's Z span crosses the parting seam between two or more walled
-/// enclosure bodies, each straddled body receives its exact Z-clipped share
-/// tagged `FeatureSemantic::PortCutout`. With `insert`, each housing cutout
+/// enclosure bodies, each straddled body receives its exact Z-clipped, wall-fitted
+/// share tagged `FeatureSemantic::PortCutout` (replacing any pre-populated
+/// unclipped copy of `port` on that body). With `insert`, each housing cutout
 /// widens to the interchangeable insert pocket and the pre-allocated
 /// `PortInsert` body is settled (see [`emit_port_insert`]).
-///
-/// The solver stays out of the way of construction that already distributes
-/// openings: a single straddled body, or any body that already carries this
-/// exact opening (tray bottoms, gasket bottom/top-case clones, middle frames),
-/// keeps the existing single-body behavior untouched.
 pub(super) fn split_port_across_bodies(
     bodies: &mut [CaseIR],
     port: &CaseOpening,
+    max_reach: f64,
     insert: Option<&PortInsertSpec>,
     diagnostics: &mut Vec<Finding>,
 ) {
-    let straddled = straddled_bodies(bodies, port);
+    let straddled = straddled_bodies(bodies, port, max_reach);
     if straddled.len() < 2 {
         return;
     }
-    if straddled.iter().any(|&(index, _, _)| {
-        bodies[index]
-            .body
-            .openings
-            .iter()
-            .flatten()
-            .any(|opening| opening == port)
-    }) {
-        return;
-    }
+    let mut fitted_reference: Option<CaseOpening> = None;
     for &(index, overlap_lo, overlap_hi) in &straddled {
         let mut opening = CaseOpening {
             points: port.points.clone(),
             z: overlap_lo,
             height: overlap_hi - overlap_lo,
         };
+        fit_port_to_contours(&mut opening.points, &bodies[index].contours, max_reach);
+        if fitted_reference.is_none() {
+            fitted_reference = Some(CaseOpening {
+                points: opening.points.clone(),
+                z: port.z,
+                height: port.height,
+            });
+        }
         if let Some(insert) = insert.filter(|insert| valid_insert(insert)) {
             widen_to_pocket(&mut opening, insert);
         }
         let body = &mut bodies[index].body;
         let openings = body.openings.get_or_insert_with(Vec::new);
-        let position = openings.len();
-        openings.push(opening);
-        body.feature_semantics
-            .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
+        if let Some(position) = openings.iter().position(|existing| existing == port) {
+            openings[position] = opening;
+            body.feature_semantics
+                .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
+        } else {
+            let position = openings.len();
+            openings.push(opening);
+            body.feature_semantics
+                .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
+        }
     }
     if let Some(insert) = insert {
-        emit_port_insert(bodies, &straddled, port, insert, diagnostics);
+        let insert_ref = fitted_reference.as_ref().unwrap_or(port);
+        emit_port_insert(bodies, &straddled, insert_ref, insert, diagnostics);
     }
 }
 
@@ -564,17 +670,23 @@ fn emit_port_insert(
     let [start, end, other_end, other_start] = port.points.as_slice() else {
         return;
     };
-    let center = scale(add(add(*start, *end), add(*other_end, *other_start)), 0.25);
     let lateral = unit_or(sub(*other_start, *start), Vec2 { x: 1.0, y: 0.0 });
     let outward = unit_or(sub(*end, *start), Vec2 { x: 0.0, y: 1.0 });
     let half_width = scale(lateral, insert.width / 2.0);
     let half_depth = scale(outward, insert.depth / 2.0);
+    // `end` and `other_end` extend `THROUGH_WALL` past the outer wall face;
+    // anchor the insert flush with that outer face, extending `depth` inward.
+    let outer_face = sub(
+        scale(add(*end, *other_end), 0.5),
+        scale(outward, THROUGH_WALL),
+    );
+    let center = sub(outer_face, half_depth);
     slot.contours = vec![Contour {
         points: vec![
             sub(sub(center, half_width), half_depth),
             add(sub(center, half_depth), half_width),
             add(add(center, half_width), half_depth),
-            sub(add(center, half_width), half_depth),
+            sub(add(center, half_depth), half_width),
         ],
         hole: false,
     }];
@@ -582,22 +694,16 @@ fn emit_port_insert(
     slot.body.thickness = insert.height;
 }
 
-/// Fit reserved ports to walls extended by the gasket perimeter or CNC corner clearance.
-///
-/// Multi-body enclosures split seam-straddling ports across their walled
-/// bodies first (a no-op for single-body and gasket assemblies, which already
-/// carry their openings); the existing reach fit below then settles the
-/// single-body openings exactly as before.
+/// Fit reserved ports to walls extended by the gasket perimeter or CNC corner
+/// clearance, then split any seam-straddling ports across their walled bodies.
 pub(super) fn fit_openings(
     bodies: &mut [CaseIR],
     automatic: &[AutoPort],
     gasket: bool,
     findings: &mut Vec<Finding>,
 ) {
-    for port in automatic {
-        split_port_across_bodies(bodies, &port.opening, None, findings);
-    }
     let mut reported = std::collections::BTreeSet::new();
+    let mut fitted: Vec<CaseOpening> = automatic.iter().map(|port| port.opening.clone()).collect();
     for body in bodies.iter_mut().filter(|body| {
         body.body.cavity_corner_radius.is_some()
             || (gasket && matches!(body.body.id.as_str(), "bottom" | "top-case"))
@@ -606,18 +712,12 @@ pub(super) fn fit_openings(
             continue;
         };
         openings.retain_mut(|opening| {
-            let Some(port) = automatic.iter().find(|port| port.opening == *opening) else {
+            let Some(port_index) = automatic.iter().position(|port| port.opening == *opening)
+            else {
                 return true;
             };
-            let [start, end, other_end, other_start] = opening.points.as_mut_slice() else {
-                return false;
-            };
-            let out = scale(sub(*end, *start), 1. / distance(*start, *end));
-            let first = add(*start, scale(out, THROUGH_WALL));
-            let last = add(*other_start, scale(out, THROUGH_WALL));
-            let mid = scale(add(first, last), 0.5);
-            let Some(reach) = wall_reach([first, mid, last], out, &body.contours, port.max_reach)
-            else {
+            let port = &automatic[port_index];
+            if !fit_port_to_contours(&mut opening.points, &body.contours, port.max_reach) {
                 if reported.insert(&port.part_id) {
                     findings.push(skipped(
                         &port.part_id,
@@ -625,12 +725,15 @@ pub(super) fn fit_openings(
                     ));
                 }
                 return false;
-            };
-            let through = scale(out, reach + THROUGH_WALL);
-            *end = add(first, through);
-            *other_end = add(last, through);
+            }
+            fitted[port_index] = opening.clone();
             true
         });
+    }
+    if !gasket {
+        for (port, current) in automatic.iter().zip(&fitted) {
+            split_port_across_bodies(bodies, current, port.max_reach, None, findings);
+        }
     }
 }
 
@@ -855,14 +958,16 @@ mod tests {
 
     #[test]
     fn seam_ports_split_across_two_bodies_with_exact_clips() {
+        // bottom: z=-4, thickness=2, wall_height=5.5 => top = -4 + 2 + 5.5 = 3.5.
+        // top-case: z=3.5, thickness=2, wall_height=5.5 => top = 11.0.
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
             // Soft elements never take wall cutouts even when Z-overlapping.
             walled_body("foam", BodyRole::Foam, -4.0, None, 15.0),
         ];
         let mut diagnostics = Vec::new();
-        split_port_across_bodies(&mut bodies, &seam_port(), None, &mut diagnostics);
+        split_port_across_bodies(&mut bodies, &seam_port(), MAX_REACH, None, &mut diagnostics);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let bottom = clips(&bodies[0]);
         assert_eq!(bottom.len(), 1);
@@ -884,12 +989,15 @@ mod tests {
 
     #[test]
     fn seam_ports_split_across_three_stacked_layers() {
+        // bottom: [-4, 2.5] (z=-4, t=2, wall=4.5); mid: [2.5, 4.5] (Plate); top: [4.5, 11.0]
+        let mut mid = walled_body("middle-frame", BodyRole::MidLayer, 2.5, None, 2.0);
+        mid.body.kind = CaseKind::Plate;
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(6.5), 2.0),
-            walled_body("middle-frame", BodyRole::MidLayer, 2.5, None, 2.0),
-            walled_body("top-case", BodyRole::TopCase, 4.5, Some(6.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(4.5), 2.0),
+            mid,
+            walled_body("top-case", BodyRole::TopCase, 4.5, Some(4.5), 2.0),
         ];
-        split_port_across_bodies(&mut bodies, &seam_port(), None, &mut Vec::new());
+        split_port_across_bodies(&mut bodies, &seam_port(), MAX_REACH, None, &mut Vec::new());
         let spans: Vec<(f64, f64)> = bodies
             .iter()
             .map(|body| {
@@ -917,51 +1025,59 @@ mod tests {
             Some(15.0),
             2.0,
         )];
-        split_port_across_bodies(&mut bodies, &seam_port(), None, &mut Vec::new());
+        split_port_across_bodies(&mut bodies, &seam_port(), MAX_REACH, None, &mut Vec::new());
         assert!(bodies[0].body.openings.is_none());
     }
 
     #[test]
-    fn predistributed_ports_are_left_untouched() {
+    fn pre_populated_bottom_port_still_splits_and_clips_across_two_piece_bodies() {
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
         ];
-        for body in &mut bodies {
-            body.body.openings = Some(vec![seam_port()]);
-        }
+        // Simulates build_base_enclosure pre-populating bottom with the unclipped port.
+        bodies[0].body.openings = Some(vec![seam_port()]);
         let mut diagnostics = Vec::new();
-        split_port_across_bodies(&mut bodies, &seam_port(), None, &mut diagnostics);
+        split_port_across_bodies(&mut bodies, &seam_port(), MAX_REACH, None, &mut diagnostics);
         assert!(diagnostics.is_empty());
+        assert_eq!(clips(&bodies[0]).len(), 1);
+        assert_eq!(clips(&bodies[0])[0].z, 1.5);
+        assert_eq!(clips(&bodies[0])[0].height, 2.0);
+        assert_eq!(clips(&bodies[1]).len(), 1);
+        assert_eq!(clips(&bodies[1])[0].z, 3.5);
+        assert_eq!(clips(&bodies[1])[0].height, 2.5);
         for body in &bodies {
-            assert_eq!(body.body.openings.as_ref().unwrap().len(), 1);
-            assert!(body.body.feature_semantics.is_empty());
+            assert_eq!(
+                body.body.feature_semantics.get("opening:0"),
+                Some(&FeatureSemantic::PortCutout)
+            );
         }
     }
 
     #[test]
     fn degenerate_ports_do_not_split() {
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
         ];
         let mut triangle = seam_port();
         triangle.points.pop();
-        split_port_across_bodies(&mut bodies, &triangle, None, &mut Vec::new());
+        split_port_across_bodies(&mut bodies, &triangle, MAX_REACH, None, &mut Vec::new());
         assert!(bodies.iter().all(|body| body.body.openings.is_none()));
     }
 
     #[test]
     fn inserts_widen_the_pocket_and_settle_the_insert_body() {
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
             insert_body(),
         ];
         let mut diagnostics = Vec::new();
         split_port_across_bodies(
             &mut bodies,
             &seam_port(),
+            MAX_REACH,
             Some(&insert_spec()),
             &mut diagnostics,
         );
@@ -980,16 +1096,32 @@ mod tests {
         let slot = &bodies[2];
         assert_eq!(slot.body.z, Some(1.5));
         assert_eq!(slot.body.thickness, 4.5);
-        let (lo, hi) = points_bounds(&slot.contours[0].points);
-        assert_close(hi.x - lo.x, 14.0);
-        assert_close(hi.y - lo.y, 3.0);
+        let pts = &slot.contours[0].points;
+        assert_eq!(pts.len(), 4);
+        // Verify non-degenerate polygon area (width * depth = 14 * 3 = 42 mm²)
+        // and outer face anchored flush with the y = 10.0 wall.
+        let area: f64 = (0..pts.len())
+            .map(|i| {
+                let a = pts[i];
+                let b = pts[(i + 1) % pts.len()];
+                a.x * b.y - b.x * a.y
+            })
+            .sum::<f64>()
+            .abs()
+            * 0.5;
+        assert_close(area, 42.0);
+        let (lo, hi) = points_bounds(pts);
+        assert_close(lo.x, -7.0);
+        assert_close(hi.x, 7.0);
+        assert_close(lo.y, 7.0);
+        assert_close(hi.y, 10.0);
     }
 
     #[test]
     fn oversize_inserts_warn_but_still_cut_pockets() {
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
             insert_body(),
         ];
         let tall = PortInsertSpec {
@@ -997,7 +1129,13 @@ mod tests {
             ..insert_spec()
         };
         let mut diagnostics = Vec::new();
-        split_port_across_bodies(&mut bodies, &seam_port(), Some(&tall), &mut diagnostics);
+        split_port_across_bodies(
+            &mut bodies,
+            &seam_port(),
+            MAX_REACH,
+            Some(&tall),
+            &mut diagnostics,
+        );
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(
             diagnostics[0].id,
@@ -1012,8 +1150,8 @@ mod tests {
     #[test]
     fn invalid_inserts_keep_exact_pockets() {
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
             insert_body(),
         ];
         let broken = PortInsertSpec {
@@ -1021,7 +1159,13 @@ mod tests {
             ..insert_spec()
         };
         let mut diagnostics = Vec::new();
-        split_port_across_bodies(&mut bodies, &seam_port(), Some(&broken), &mut diagnostics);
+        split_port_across_bodies(
+            &mut bodies,
+            &seam_port(),
+            MAX_REACH,
+            Some(&broken),
+            &mut diagnostics,
+        );
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(
             diagnostics[0].id,
@@ -1034,13 +1178,14 @@ mod tests {
     #[test]
     fn missing_insert_bodies_warn() {
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
         ];
         let mut diagnostics = Vec::new();
         split_port_across_bodies(
             &mut bodies,
             &seam_port(),
+            MAX_REACH,
             Some(&insert_spec()),
             &mut diagnostics,
         );
@@ -1061,8 +1206,8 @@ mod tests {
     #[test]
     fn fit_openings_splits_undistributed_multi_body_ports() {
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
         ];
         let automatic = vec![AutoPort {
             part_id: "mcu".into(),
@@ -1081,8 +1226,8 @@ mod tests {
     #[test]
     fn fit_openings_keeps_predistributed_clones_unsplit() {
         let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(7.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(7.5), 2.0),
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
         ];
         for body in &mut bodies {
             body.body.openings = Some(vec![seam_port()]);
@@ -1098,5 +1243,47 @@ mod tests {
         for body in &bodies {
             assert_eq!(body.body.openings.as_ref().unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn invalid_declared_port_interfaces_are_skipped_and_out_is_normalized() {
+        let mut bad_def = definition("bad-usb", "connector", None);
+        bad_def.port_interfaces = vec![
+            PortInterface {
+                id: "nan-height".into(),
+                label: "Broken".into(),
+                at: Vec2 { x: 0.0, y: 10.0 },
+                out: Vec2 { x: 0.0, y: 1.0 },
+                width: 9.0,
+                z_bottom: 1.0,
+                height: f64::NAN,
+                corner_radius: 0.0,
+                max_reach: None,
+            },
+            PortInterface {
+                id: "scaled-out".into(),
+                label: "USB-C".into(),
+                at: Vec2 { x: 0.0, y: 10.0 },
+                out: Vec2 { x: 0.0, y: 2.0 },
+                width: 9.0,
+                z_bottom: 1.0,
+                height: 4.0,
+                corner_radius: 0.0,
+                max_reach: None,
+            },
+        ];
+        let doc = switch_document(vec![part_at("jack", "bad-usb", 36.0, 30.0)], vec![bad_def]);
+        let config = configuration("board");
+        let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
+        let mut floor = -4.1;
+        let mut map = KeepoutMap::from_configuration(&config);
+        let mut findings = Vec::new();
+        let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "mechanical:auto-port-skipped:jack");
+        assert_eq!(ports.len(), 1);
+        // Width must not be doubled by non-unit `out=(0, 2)`.
+        let (lo, hi) = points_bounds(&ports[0].opening.points);
+        assert_close(hi.x - lo.x, 9.0 + 2.0 * config.clearance.max(0.2));
     }
 }

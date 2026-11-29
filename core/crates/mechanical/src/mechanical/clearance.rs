@@ -205,7 +205,7 @@ pub(super) fn reconcile_pcb_requirements(
     document: &ProjectDoc,
     contours: &[Contour],
     configuration: &MechanicalConfiguration,
-    raw: &[PcbMountRequirement],
+    raw: &[super::joints::CompiledPcbRequirement],
 ) -> Vec<PcbMountRequirement> {
     let board = document
         .boards
@@ -213,35 +213,22 @@ pub(super) fn reconcile_pcb_requirements(
         .find(|board| board.id == configuration.board_id);
     let mut requirements = Vec::<PcbMountRequirement>::new();
     let mut index_by_key = HashMap::<String, usize>::new();
-    for req in raw {
+    for entry in raw {
+        let req = &entry.requirement;
         if req.drill_diameter <= 0.0 {
             continue;
         }
-        let suspension_mount = configuration.mounts.iter().find(|m| m.id == req.id);
-        let closure_mount = configuration
-            .closure_mounts
-            .iter()
-            .flatten()
-            .find(|m| m.id == req.id);
-        let keepout = closure_mount
-            .filter(|m| m.kind == MountKind::Hole && m.boss_diameter.is_some())
-            .map_or(req.keepout_diameter, |m| {
-                boss_clearance(m, configuration.clearance)
-            });
-        if suspension_mount.is_some() {
+        if entry.is_suspension {
             if board.is_none() {
                 continue;
             }
             if !req.id.starts_with(super::placement::AUTO_SUSPENSION_PREFIX)
-                && !overlaps_pcb(req.at, keepout, contours)
+                && !overlaps_pcb(req.at, req.keepout_diameter, contours)
             {
                 continue;
             }
         }
-        let is_boss_or_suspension = suspension_mount.is_some()
-            || closure_mount.is_some_and(|m| m.kind == MountKind::Boss)
-            || req.drill_diameter > 0.0 && closure_mount.is_none();
-        if is_boss_or_suspension
+        if entry.is_boss_or_suspension
             && board.is_some_and(|board| {
                 has_pcb_hole(document, board, req.at, req.drill_diameter, true)
             })
@@ -254,7 +241,7 @@ pub(super) fn reconcile_pcb_requirements(
             &req.id,
             req.at,
             req.drill_diameter,
-            keepout,
+            req.keepout_diameter,
         );
     }
     requirements

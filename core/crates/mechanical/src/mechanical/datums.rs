@@ -19,8 +19,37 @@ pub(super) struct EnclosureDatums {
     pub(super) battery_height: f64,
     pub(super) floor_z: f64,
     pub(super) bottom_z: f64,
+    pub(super) bottom_thickness: f64,
     pub(super) parting_seam_z: f64,
     pub(super) gasket_travel: f64,
+}
+
+/// Compressed thickness of a gasket pad including optional adhesive.
+pub(super) fn gasket_compressed_thickness(foam: &MechanicalGasketLayout) -> f64 {
+    foam.thickness * (1.0 - foam.compression) + foam.adhesive_thickness.unwrap_or(0.0)
+}
+
+/// Canonical parting seam Z for an internal gasket enclosure (top of the upper
+/// compressed gasket pad resting on top of the switch plate).
+pub(super) fn gasket_seam_z(plate_top: f64, foam: &MechanicalGasketLayout) -> f64 {
+    plate_top + gasket_compressed_thickness(foam)
+}
+
+/// Shared gasket cavity floor and bottom-shell base Z solver used by both
+/// `EnclosureDatums` and `gasket::internal::envelope`.
+pub(super) fn gasket_floor_and_bottom(
+    config: &MechanicalConfiguration,
+    settings: &InternalGasketConfiguration,
+    nominal_floor: f64,
+    occupied_bottom: f64,
+    travel: f64,
+) -> (f64, f64) {
+    let floor_z = nominal_floor.min(occupied_bottom - travel - settings.tolerance);
+    let bottom_thickness = config
+        .bottom_thickness
+        .max(settings.hardware.head_height + settings.hardware.bearing_thickness);
+    let bottom_z = floor_z - bottom_thickness;
+    (floor_z, bottom_z)
 }
 
 #[allow(dead_code)]
@@ -30,6 +59,18 @@ impl EnclosureDatums {
     pub(super) fn solve(
         config: &MechanicalConfiguration,
         component_floor_z: f64,
+        battery_height: f64,
+    ) -> Self {
+        Self::solve_with_occupied(config, component_floor_z, component_floor_z, battery_height)
+    }
+
+    /// Solves canonical vertical datums distinguishing the nominal case floor
+    /// (which may include fixed case-mounted module supports) from the moving
+    /// PCB/component occupied floor that requires gasket travel clearance.
+    pub(super) fn solve_with_occupied(
+        config: &MechanicalConfiguration,
+        nominal_floor_z: f64,
+        occupied_floor_z: f64,
         battery_height: f64,
     ) -> Self {
         let pcb_top = 0.0;
@@ -45,20 +86,73 @@ impl EnclosureDatums {
         } else {
             bottom_foam_z - battery_height
         };
-        let floor_z = component_floor_z.min(bottom_foam_z).min(battery_z);
-        let bottom_z = floor_z - config.bottom_thickness;
         let is_gasket = match &config.architecture {
             Some(architecture) => matches!(architecture, EnclosureArchitecture::Gasket { .. }),
             None => config.mount == MechanicalMount::Gasket,
         };
         let gasket_travel = if is_gasket {
-            config.gasket_travel.unwrap_or(0.0)
+            config
+                .gasket_travel
+                .unwrap_or(super::gasket::INTERNAL_GASKET_TRAVEL)
         } else {
             0.0
         };
+        let nominal_floor = nominal_floor_z.min(bottom_foam_z).min(battery_z);
+        let occupied_bottom = occupied_floor_z
+            .min(pcb_bottom)
+            .min(bottom_foam_z)
+            .min(battery_z);
+        let (floor_z, bottom_z, bottom_thickness, default_seam_z) = if is_gasket {
+            let default_settings;
+            let settings = match config.internal_gasket.as_ref() {
+                Some(settings) => settings,
+                None => {
+                    default_settings = super::default_internal_gasket();
+                    &default_settings
+                }
+            };
+            let default_foam;
+            let foam = match config.gasket_layout.as_ref() {
+                Some(foam) => foam,
+                None => {
+                    default_foam = super::default_gasket_layout();
+                    &default_foam
+                }
+            };
+            let (floor_z, bottom_z) = gasket_floor_and_bottom(
+                config,
+                settings,
+                nominal_floor,
+                occupied_bottom,
+                gasket_travel,
+            );
+            let bottom_thickness = config
+                .bottom_thickness
+                .max(settings.hardware.head_height + settings.hardware.bearing_thickness);
+            let seam = if foam.thickness.is_finite()
+                && foam.thickness > 0.0
+                && foam.compression.is_finite()
+                && (0.0..1.0).contains(&foam.compression)
+                && foam
+                    .adhesive_thickness
+                    .is_none_or(|a| a.is_finite() && a >= 0.0)
+            {
+                gasket_seam_z(plate_top, foam)
+            } else {
+                plate_bottom - gasket_travel
+            };
+            (floor_z, bottom_z, bottom_thickness, seam)
+        } else {
+            (
+                nominal_floor,
+                nominal_floor - config.bottom_thickness,
+                config.bottom_thickness,
+                plate_bottom,
+            )
+        };
         let parting_seam_z = two_piece_spec(config.architecture.as_ref())
             .and_then(|spec| spec.parting_seam_z)
-            .unwrap_or(plate_bottom - gasket_travel);
+            .unwrap_or(default_seam_z);
         Self {
             pcb_top,
             pcb_bottom,
@@ -72,6 +166,7 @@ impl EnclosureDatums {
             battery_height,
             floor_z,
             bottom_z,
+            bottom_thickness,
             parting_seam_z,
             gasket_travel,
         }
@@ -114,7 +209,7 @@ impl EnclosureDatums {
             let height: f64 = layers.iter().map(|layer| layer.thickness).sum();
             return self.plate_top.max(self.bottom_z + height);
         }
-        self.plate_top
+        self.plate_top.max(self.parting_seam_z)
     }
 
     /// Checks the solved stack before a compiler consumes it.
@@ -179,8 +274,8 @@ mod tests {
             lip: None,
             blocker: None,
         };
-        for (architecture, seam, travel, height) in [
-            (EnclosureArchitecture::Tray, 3.5, 0.0, 15.0),
+        for (architecture, seam, travel, floor_z, bottom_z, height) in [
+            (EnclosureArchitecture::Tray, 3.5, 0.0, -8.0, -10.0, 15.0),
             (
                 EnclosureArchitecture::Rigid {
                     integrated_plate_frame: false,
@@ -189,6 +284,8 @@ mod tests {
                 },
                 3.5,
                 0.0,
+                -8.0,
+                -10.0,
                 15.0,
             ),
             (
@@ -196,14 +293,18 @@ mod tests {
                     style: GasketStyle::PoronStrip,
                     two_piece: None,
                 },
-                3.25,
+                6.7,
                 0.25,
-                15.0,
+                -8.3,
+                -10.8,
+                17.5,
             ),
             (
                 EnclosureArchitecture::TwoPiece { spec: two_piece },
                 1.0,
                 0.0,
+                -8.0,
+                -10.0,
                 18.0,
             ),
         ] {
@@ -214,15 +315,80 @@ mod tests {
             assert_eq!(datums.plate_range(), (3.5, 5.0));
             assert_eq!(datums.bottom_foam_z, -2.1);
             assert_eq!(datums.battery_z, -6.1);
-            assert_eq!(datums.under_pcb_range(), (-8.0, -1.6));
-            assert_eq!(datums.cavity_range(), (-8.0, 3.5 - travel));
-            assert_eq!(datums.parting_seam_z, seam);
+            assert!((datums.floor_z - floor_z).abs() < 1e-9);
+            assert!((datums.bottom_z - bottom_z).abs() < 1e-9);
+            assert_eq!(datums.under_pcb_range(), (datums.floor_z, -1.6));
+            assert_eq!(datums.cavity_range(), (datums.floor_z, 3.5 - travel));
+            assert!((datums.parting_seam_z - seam).abs() < 1e-9);
             assert_eq!(datums.gasket_travel, travel);
-            assert_eq!(datums.top_case_range(8.0), (seam, 8.0));
-            assert_eq!(
-                datums.total_height_for_architecture(config.architecture.as_ref()),
-                height
+            assert_eq!(datums.top_case_range(8.0), (datums.parting_seam_z, 8.0));
+            assert!(
+                (datums.total_height_for_architecture(config.architecture.as_ref()) - height).abs()
+                    < 1e-9
             );
+        }
+    }
+
+    #[test]
+    fn datums_match_built_gasket_and_tray_bodies() {
+        use crate::test_support::{rectangle, switch_document};
+        let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
+        for mount in [
+            MechanicalMount::Tray,
+            MechanicalMount::Rigid,
+            MechanicalMount::Gasket,
+        ] {
+            let mut doc = switch_document(Vec::new(), Vec::new());
+            let mut cfg = configuration("board");
+            cfg.method = PlateMethod::Printed;
+            cfg.mount = mount.clone();
+            if mount == MechanicalMount::Gasket {
+                cfg.gasket_travel = Some(0.2);
+                cfg.gasket_layout = Some(super::super::default_gasket_layout());
+                cfg.internal_gasket = Some(super::super::default_internal_gasket());
+            }
+            doc.mechanical = Some(cfg.clone());
+            let assembly = super::super::resolve(&doc, &contours);
+            assert!(
+                !assembly.generation_blocked,
+                "{mount:?}: {:?}",
+                assembly.diagnostics
+            );
+            let bottom = assembly
+                .case
+                .bodies
+                .iter()
+                .find(|body| body.body.id == "bottom")
+                .expect("bottom body");
+            let datums =
+                EnclosureDatums::solve(&cfg, -cfg.pcb_thickness - cfg.bottom_foam_thickness, 0.0);
+            assert!(
+                (bottom.body.z.unwrap() - datums.bottom_z).abs() < 1e-9,
+                "{mount:?}: bottom.z={} datums.bottom_z={}",
+                bottom.body.z.unwrap(),
+                datums.bottom_z
+            );
+            let built_floor = bottom.body.z.unwrap() + bottom.body.thickness;
+            assert!(
+                (built_floor - datums.floor_z).abs() < 1e-9,
+                "{mount:?}: floor={} datums.floor_z={}",
+                built_floor,
+                datums.floor_z
+            );
+            if mount == MechanicalMount::Gasket {
+                let top = assembly
+                    .case
+                    .bodies
+                    .iter()
+                    .find(|body| body.body.id == "top-case")
+                    .expect("top-case body");
+                assert!(
+                    (top.body.z.unwrap() - datums.parting_seam_z).abs() < 1e-9,
+                    "top.z={} datums.parting_seam_z={}",
+                    top.body.z.unwrap(),
+                    datums.parting_seam_z
+                );
+            }
         }
     }
 

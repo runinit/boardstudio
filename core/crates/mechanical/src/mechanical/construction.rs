@@ -11,7 +11,7 @@ pub(super) fn finalize_assembly(
     document: &ProjectDoc,
     contours: &[Contour],
     config: &MechanicalConfiguration,
-    compiled_pcb_requirements: &[PcbMountRequirement],
+    compiled_pcb_requirements: &[super::joints::CompiledPcbRequirement],
     result: &mut MechanicalAssembly,
 ) {
     // Stage 4: Single preparation, DFM screening, module case findings, and mechanical checks.

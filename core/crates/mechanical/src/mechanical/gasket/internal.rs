@@ -407,11 +407,11 @@ fn resolve_internal_envelope(
 ) -> Result<(InternalEnvelope, Vec<Vec<Vec2>>), String> {
     let hardware = &settings.hardware;
     let clearance = config.clearance.max(settings.tolerance);
-    let compressed =
-        foam.thickness * (1. - foam.compression) + foam.adhesive_thickness.unwrap_or(0.);
+    let compressed = super::super::datums::gasket_compressed_thickness(foam);
     let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);
     let front = settings.support_clearance.unwrap_or(config.clearance) + settings.tolerance;
-    let seam = config.plate_to_pcb + config.plate_thickness + compressed;
+    let seam =
+        super::super::datums::gasket_seam_z(config.plate_to_pcb + config.plate_thickness, foam);
     let mut caps = keycap_envelopes(document, config)?;
     let mut component_envelopes = vec![];
     for (_, volume) in component_volumes {
@@ -453,12 +453,14 @@ fn resolve_internal_envelope(
         .map(|layer| layer.z)
         .chain(component_volumes.iter().map(|(_, volume)| volume.z))
         .fold(-config.pcb_thickness, f64::min);
-    let nominal_floor = old_bottom.body.z.unwrap_or(0.) + config.bottom_thickness;
-    let floor_z = nominal_floor.min(occupied_bottom - travel - settings.tolerance);
-    let bottom_z = floor_z
-        - config
-            .bottom_thickness
-            .max(hardware.head_height + hardware.bearing_thickness);
+    let nominal_floor = old_bottom.body.z.unwrap_or(0.) + old_bottom.body.thickness;
+    let (floor_z, bottom_z) = super::super::datums::gasket_floor_and_bottom(
+        config,
+        settings,
+        nominal_floor,
+        occupied_bottom,
+        travel,
+    );
     if contact <= floor_z {
         return Err("Lower pad leaves no positive support tower above the floor.".into());
     }

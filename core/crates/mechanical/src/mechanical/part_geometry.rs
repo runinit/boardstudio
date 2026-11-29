@@ -522,7 +522,9 @@ pub(super) fn collect_part_geometry(
             };
             use super::keepouts::KeepoutKind;
             let (kind, z_range) = if index >= profile_cutout_count {
-                (KeepoutKind::Stabilizer, (datums.pcb_top, datums.plate_top))
+                // PCB-mount stabilizer screws/clips protrude below the PCB while
+                // housings span up through the plate; reserve the full stack.
+                (KeepoutKind::Stabilizer, (datums.bottom_z, datums.plate_top))
             } else if is_switch {
                 (KeepoutKind::SwitchCutout, datums.plate_range())
             } else {

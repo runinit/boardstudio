@@ -682,3 +682,96 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
         })
     );
 }
+
+#[test]
+fn middle_frame_supports_multi_region_cnc_fillets_and_split_dumbbell_cavities() {
+    let mut doc = ProjectDoc::empty("mid-multi", "MiddleMulti");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut cfg = config();
+    cfg.bottom_style = Some(MechanicalBottomStyle::Sheet);
+    cfg.middle_frame = Some(true);
+    cfg.wall_thickness = 4.0;
+    cfg.clearance = 0.2;
+    cfg.part_processes = Some(vec![MechanicalPartProcess {
+        profile: Some(ManufacturingProcessProfile::JlcCncMetal),
+        ..default_layer_process("middle-frame", PlateMethod::Cnc, 1.0)
+    }]);
+    doc.mechanical = Some(cfg);
+
+    // Two disjoint regions: both cavities must be filleted (M1).
+    let two_regions = [
+        rectangle(0.0, 0.0, 30.0, 30.0),
+        rectangle(60.0, 0.0, 90.0, 30.0),
+    ];
+    let multi = resolve(&doc, &two_regions);
+    assert!(!multi.generation_blocked, "{:?}", multi.diagnostics);
+    let mid = multi
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "middle-frame")
+        .unwrap();
+    let holes: Vec<_> = mid.contours.iter().filter(|c| c.hole).collect();
+    assert_eq!(holes.len(), 2);
+    assert!(holes.iter().all(|hole| hole.points.len() > 4));
+
+    // Narrow-neck dumbbell polygon where inward `-wall_thickness` splits one outer ring
+    // into two inner cavities (M2): verify multi-result offset_polygon and solid collapse.
+    let dumbbell_points = vec![
+        Vec2 { x: 0.0, y: 0.0 },
+        Vec2 { x: 24.0, y: 0.0 },
+        Vec2 { x: 24.0, y: 9.0 },
+        Vec2 { x: 36.0, y: 9.0 },
+        Vec2 { x: 36.0, y: 0.0 },
+        Vec2 { x: 60.0, y: 0.0 },
+        Vec2 { x: 60.0, y: 24.0 },
+        Vec2 { x: 36.0, y: 24.0 },
+        Vec2 { x: 36.0, y: 15.0 },
+        Vec2 { x: 24.0, y: 15.0 },
+        Vec2 { x: 24.0, y: 24.0 },
+        Vec2 { x: 0.0, y: 24.0 },
+    ];
+    let split_holes =
+        crate::case::offset_polygon(&dumbbell_points, -4.0, "middle-frame").expect("offset");
+    assert_eq!(
+        split_holes.len(),
+        2,
+        "narrow-neck dumbbell should split into two inner cavities"
+    );
+    let collapsed =
+        crate::case::offset_polygon(&rectangle(0.0, 0.0, 6.0, 6.0).points, -4.0, "middle-frame")
+            .expect("collapse");
+    assert!(
+        collapsed.is_empty(),
+        "narrow region should collapse cleanly to a solid middle frame"
+    );
+}
+
+#[test]
+fn gasket_saved_closure_mounts_report_pcb_mount_requirements() {
+    let mut doc = ProjectDoc::empty("gasket-req", "GasketReq");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut cfg = config();
+    cfg.mount = MechanicalMount::Gasket;
+    cfg.gasket_travel = Some(0.25);
+    cfg.gasket_layout = Some(default_gasket_layout());
+    cfg.internal_gasket = Some(default_internal_gasket());
+    cfg.closure_mounts = Some(vec![Mount {
+        id: "gc-1".into(),
+        at: Vec2 { x: 20.0, y: 20.0 },
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(5.0),
+        height: Some(4.0),
+    }]);
+    doc.mechanical = Some(cfg);
+    let outline = [rectangle(0.0, 0.0, 80.0, 40.0)];
+    let assembly = resolve(&doc, &outline);
+    assert!(
+        assembly
+            .pcb_mount_requirements
+            .iter()
+            .any(|req| req.id == "gc-1"),
+        "saved gasket closure mounts must appear in pcb_mount_requirements"
+    );
+}

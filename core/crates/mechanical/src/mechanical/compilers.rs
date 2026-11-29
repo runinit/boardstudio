@@ -27,6 +27,7 @@ pub(super) struct CompileContext<'a> {
     pub(super) keepouts: &'a KeepoutMap,
     pub(super) datums: &'a EnclosureDatums,
     pub(super) suspension_bosses: &'a [Mount],
+    pub(super) prior_blocked: bool,
 }
 
 #[derive(Default)]
@@ -273,7 +274,7 @@ fn build_base_enclosure(
                 CaseKind::Plate
             },
             if integrated {
-                datums.bottom_z + config.bottom_thickness
+                datums.bottom_z + datums.bottom_thickness
             } else {
                 config.plate_to_pcb
             },
@@ -289,7 +290,7 @@ fn build_base_enclosure(
                 CaseKind::Tray
             },
             datums.bottom_z,
-            config.bottom_thickness,
+            datums.bottom_thickness,
             ctx.frame_contours.to_vec(),
         ),
         (
@@ -366,114 +367,13 @@ fn build_base_enclosure(
     }
 }
 
-fn fillet_ring_points(points: &[Vec2], radius: f64) -> Vec<Vec2> {
-    const CASE_CHORD_ERROR_MM: f64 = 0.005;
-    if points.len() < 3 || radius <= 0.0 {
-        return points.to_vec();
-    }
-    let mut out = Vec::new();
-    let count = points.len();
-    for i in 0..count {
-        let p = points[i];
-        let prev = points[(i + count - 1) % count];
-        let next = points[(i + 1) % count];
-        let a = Vec2 {
-            x: prev.x - p.x,
-            y: prev.y - p.y,
-        };
-        let b = Vec2 {
-            x: next.x - p.x,
-            y: next.y - p.y,
-        };
-        let la = a.x.hypot(a.y);
-        let lb = b.x.hypot(b.y);
-        if la <= 1e-9 || lb <= 1e-9 {
-            continue;
-        }
-        let u = [a.x / la, a.y / la];
-        let v = [b.x / lb, b.y / lb];
-        let theta = (u[0] * v[0] + u[1] * v[1]).clamp(-1.0, 1.0).acos();
-        if (std::f64::consts::PI - theta).abs() < 1e-6 || (theta / 2.0).sin().abs() < 1e-9 {
-            out.push(p);
-            continue;
-        }
-        let requested = radius / (theta / 2.0).tan();
-        let tangent = requested.min(la * 0.45).min(lb * 0.45);
-        let start = [p.x + u[0] * tangent, p.y + u[1] * tangent];
-        let end = [p.x + v[0] * tangent, p.y + v[1] * tangent];
-        let r = tangent * (theta / 2.0).tan();
-        let bisector = [u[0] + v[0], u[1] + v[1]];
-        let l = bisector[0].hypot(bisector[1]);
-        if l <= 1e-9 || r <= 1e-9 {
-            out.push(p);
-            continue;
-        }
-        let center = [
-            p.x + bisector[0] / l * r / (theta / 2.0).sin(),
-            p.y + bisector[1] / l * r / (theta / 2.0).sin(),
-        ];
-        let a0 = (start[1] - center[1]).atan2(start[0] - center[0]);
-        let a1 = (end[1] - center[1]).atan2(end[0] - center[0]);
-        let mut sweep = a1 - a0;
-        while sweep > std::f64::consts::PI {
-            sweep -= std::f64::consts::TAU;
-        }
-        while sweep < -std::f64::consts::PI {
-            sweep += std::f64::consts::TAU;
-        }
-        let step = 2.0 * (1.0 - CASE_CHORD_ERROR_MM / r).clamp(-1.0, 1.0).acos();
-        let segments = ((sweep.abs() / step).ceil() as usize).max(1);
-        for j in 0..=segments {
-            let angle = a0 + sweep * j as f64 / segments as f64;
-            out.push(Vec2 {
-                x: center[0] + r * angle.cos(),
-                y: center[1] + r * angle.sin(),
-            });
-        }
-    }
-    out.dedup();
-    if out.len() > 1 && out.first() == out.last() {
-        out.pop();
-    }
-    out
-}
-
-fn fillet_inner_cavities(
-    outer_contours: &[Contour],
-    inner: Vec<Contour>,
-    radius: f64,
-) -> Vec<Contour> {
-    let Some(first_outer) = outer_contours.first() else {
-        return inner;
-    };
-    let outer_path: Vec<[f64; 2]> = first_outer.points.iter().map(|p| [p.x, p.y]).collect();
-    for attempt in 0..8 {
-        let r = radius * 0.5_f64.powi(attempt);
-        let rounded: Vec<Contour> = inner
-            .iter()
-            .map(|c| Contour {
-                hole: true,
-                points: fillet_ring_points(&c.points, r),
-            })
-            .collect();
-        let holes_paths: Vec<Vec<[f64; 2]>> = rounded
-            .iter()
-            .map(|c| c.points.iter().map(|p| [p.x, p.y]).collect())
-            .collect();
-        if boardstudio_contracts::normalize_case_profile_region(&outer_path, &holes_paths).is_ok() {
-            return rounded;
-        }
-    }
-    inner
-}
-
 /// Pure single-pass middle-frame ring builder (outer perimeter + inward `-wall_thickness` cutout),
 /// replacing the former clone-bottom / CaseKind::Tray / case::prepare / mutate-to-Plate hack.
 pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
     let config = ctx.config;
     let revision = ctx.document.revision;
-    let frame_z = ctx.datums.bottom_z + config.bottom_thickness;
-    let frame_thickness = config.plate_to_pcb - ctx.datums.bottom_z - config.bottom_thickness;
+    let frame_z = ctx.datums.floor_z;
+    let frame_thickness = config.plate_to_pcb - frame_z;
     let cavity_corner_radius = dfm::cavity_corner_radius(config, "middle-frame", frame_thickness);
     let outer_only_raw: Vec<Contour> = ctx
         .frame_contours
@@ -485,24 +385,34 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
         cnc_body_contours(config, revision, outer_only_raw, cavity_corner_radius, out);
     let mut holes = Vec::new();
     for outer in &outer_contours {
-        let Some(inner_points) = crate::case::offset_opening(&outer.points, -config.wall_thickness)
-        else {
-            push_issue(
-                out,
-                "middle-frame-preparation",
-                Severity::Error,
-                "Middle frame wall thickness collapses or splits the inner frame cavity.",
-                vec!["middle-frame".into()],
-            );
-            return;
+        let region_holes = match crate::case::offset_polygon(
+            &outer.points,
+            -config.wall_thickness,
+            "middle-frame",
+        ) {
+            Ok(rings) => rings,
+            Err(message) => {
+                push_issue(
+                    out,
+                    "middle-frame-preparation",
+                    Severity::Error,
+                    &message,
+                    vec!["middle-frame".into()],
+                );
+                return;
+            }
         };
-        holes.push(Contour {
-            hole: true,
-            points: inner_points,
-        });
-    }
-    if let Some(radius) = cavity_corner_radius {
-        holes = fillet_inner_cavities(&outer_contours, holes, radius);
+        let final_holes = if let Some(radius) = cavity_corner_radius
+            && !region_holes.is_empty()
+        {
+            crate::case::fillet_profile(&outer.points, &region_holes, &outer.points, radius, false)
+                .map_or(region_holes, |(_, rounded)| rounded)
+        } else {
+            region_holes
+        };
+        for points in final_holes {
+            holes.push(Contour { hole: true, points });
+        }
     }
     let mut rings = outer_contours;
     rings.extend(holes);
@@ -574,8 +484,10 @@ fn push_spacer_bodies(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
     }
 }
 
-fn closure_joint(
+pub(super) fn closure_joint(
     mount: &Mount,
+    datums: &EnclosureDatums,
+    clearance: f64,
     receiver_body_id: &str,
     pass_through_body_ids: Vec<String>,
     needs_pcb_hole: bool,
@@ -586,6 +498,9 @@ fn closure_joint(
     } else {
         0.0
     };
+    let pcb_keepout_diameter = mount
+        .boss_diameter
+        .map(|diameter| diameter + 2.0 * clearance);
     JointSpec {
         id: mount.id.clone(),
         kind: JointKind::ClosureScrew,
@@ -595,17 +510,24 @@ fn closure_joint(
             y: 0.0,
             z: 1.0,
         },
-        z_from: 0.0,
-        z_to: height,
+        z_from: datums.floor_z,
+        z_to: datums.floor_z + height,
         hole_diameter: mount.hole_diameter,
         boss_diameter: if boss { mount.boss_diameter } else { None },
         receiver_body_id: receiver_body_id.into(),
         pass_through_body_ids,
         needs_pcb_hole,
+        pcb_keepout_diameter,
+        hardware: None,
     }
 }
 
-fn suspension_joint(mount: &Mount, kind: JointKind, datums: &EnclosureDatums) -> JointSpec {
+fn suspension_joint(
+    mount: &Mount,
+    kind: JointKind,
+    datums: &EnclosureDatums,
+    config: &MechanicalConfiguration,
+) -> JointSpec {
     let z_to = if mount.kind == MountKind::Boss {
         match kind {
             JointKind::TrayStandoff => datums.pcb_bottom,
@@ -614,6 +536,15 @@ fn suspension_joint(mount: &Mount, kind: JointKind, datums: &EnclosureDatums) ->
     } else {
         datums.floor_z
     };
+    // Preserve the configured boss clearance on the PCB even for zero-standoff mounts
+    // whose mechanical body feature downgraded to a plain hole.
+    let pcb_keepout_diameter = config
+        .mounts
+        .iter()
+        .find(|configured| configured.id == mount.id)
+        .and_then(|configured| configured.boss_diameter)
+        .or(mount.boss_diameter)
+        .map(|diameter| diameter + 2.0 * config.clearance);
     JointSpec {
         id: mount.id.clone(),
         kind,
@@ -634,6 +565,8 @@ fn suspension_joint(mount: &Mount, kind: JointKind, datums: &EnclosureDatums) ->
             Vec::new()
         },
         needs_pcb_hole: true,
+        pcb_keepout_diameter,
+        hardware: None,
     }
 }
 
@@ -647,16 +580,32 @@ fn emit_suspension_and_closure_joints(
     let closures = ctx.config.closure_mounts.iter().flatten();
     if integrated {
         for mount in closures.clone() {
-            out.joints
-                .push(closure_joint(mount, "bottom", Vec::new(), true));
+            out.joints.push(closure_joint(
+                mount,
+                ctx.datums,
+                ctx.config.clearance,
+                "bottom",
+                Vec::new(),
+                true,
+            ));
         }
         for mount in ctx.suspension_bosses {
-            out.joints
-                .push(suspension_joint(mount, suspension_kind, ctx.datums));
+            out.joints.push(suspension_joint(
+                mount,
+                suspension_kind,
+                ctx.datums,
+                ctx.config,
+            ));
         }
         for mount in closures {
-            out.joints
-                .push(closure_joint(mount, "plate", Vec::new(), false));
+            out.joints.push(closure_joint(
+                mount,
+                ctx.datums,
+                ctx.config.clearance,
+                "plate",
+                Vec::new(),
+                false,
+            ));
         }
     } else {
         let mut pass_through = vec!["plate".to_string()];
@@ -664,12 +613,22 @@ fn emit_suspension_and_closure_joints(
             pass_through.push("middle-frame".to_string());
         }
         for mount in closures {
-            out.joints
-                .push(closure_joint(mount, "bottom", pass_through.clone(), true));
+            out.joints.push(closure_joint(
+                mount,
+                ctx.datums,
+                ctx.config.clearance,
+                "bottom",
+                pass_through.clone(),
+                true,
+            ));
         }
         for mount in ctx.suspension_bosses {
-            out.joints
-                .push(suspension_joint(mount, suspension_kind, ctx.datums));
+            out.joints.push(suspension_joint(
+                mount,
+                suspension_kind,
+                ctx.datums,
+                ctx.config,
+            ));
         }
     }
 }

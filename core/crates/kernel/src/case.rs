@@ -272,7 +272,7 @@ fn clean_unoffset_contours(
 
 type ProfileRegion = (Vec<Vec2>, Vec<Vec<Vec2>>);
 
-fn fillet_profile(
+pub fn fillet_profile(
     exterior: &[Vec2],
     cuts: &[Vec<Vec2>],
     owner: &[Vec2],
@@ -828,6 +828,12 @@ pub fn offset_opening(points: &[Vec2], distance: f64) -> Option<Vec<Vec2>> {
         return None;
     }
     Some(from_path(&shapes[0][0]))
+}
+
+/// Offset one closed polygon on the 0.001 mm grid, returning zero, one, or
+/// multiple resulting rings (for collapsed solids or narrow-neck splits).
+pub fn offset_polygon(path: &[Vec2], distance: f64, id: &str) -> Result<Vec<Vec<Vec2>>, String> {
+    offset_single(path, distance, id)
 }
 
 fn offset_single(path: &[Vec2], distance: f64, id: &str) -> Result<Vec<Vec<Vec2>>, String> {

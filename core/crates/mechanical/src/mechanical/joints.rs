@@ -22,18 +22,90 @@ pub(super) enum JointKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(super) struct JointHardwareSpec {
+    pub(super) designation: String,
+    pub(super) thread: String,
+    pub(super) thread_diameter: f64,
+    pub(super) pilot_diameter: f64,
+    pub(super) seat_depth: f64,
+    pub(super) head_diameter: f64,
+    pub(super) head_height: f64,
+    pub(super) head_profile: ScrewHeadProfile,
+    pub(super) screw_length: f64,
+}
+
+impl JointHardwareSpec {
+    fn default_for_hole(hole_diameter: f64, span: f64, semantic: Option<FeatureSemantic>) -> Self {
+        let thread_diameter: f64 = if hole_diameter <= 2.4 {
+            2.0
+        } else if hole_diameter <= 2.8 {
+            2.5
+        } else {
+            3.0
+        };
+        let thread = if (thread_diameter - 2.0).abs() < 1e-6 {
+            "M2 × 0.4"
+        } else if (thread_diameter - 2.5).abs() < 1e-6 {
+            "M2.5 × 0.45"
+        } else {
+            "M3 × 0.5"
+        };
+        let pilot_diameter = match semantic {
+            Some(FeatureSemantic::HeatSetInsert) => {
+                (thread_diameter + 1.2).min(hole_diameter + 1.2)
+            }
+            Some(FeatureSemantic::TappedHole) => (thread_diameter * 0.85).max(1.0),
+            _ => hole_diameter,
+        };
+        let seat_depth = span.clamp(0.5, 3.5);
+        Self {
+            designation: format!("{thread} socket head screw"),
+            thread: thread.into(),
+            thread_diameter,
+            pilot_diameter,
+            seat_depth,
+            head_diameter: hole_diameter * 1.8,
+            head_height: 1.5,
+            head_profile: ScrewHeadProfile::Flat,
+            screw_length: (span + 2.0).ceil().max(4.0),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct JointSpec {
     pub(super) id: String,
     pub(super) kind: JointKind,
     pub(super) at: Vec2,
+    /// Unit direction of fastener travel from entry body toward receiver body.
+    /// `axis.z >= 0.0` enters from the underside moving `+Z`; `axis.z < 0.0` enters
+    /// from above moving `-Z`.
     pub(super) axis: Vec3,
+    /// Absolute world Z (`pcb_top = 0.0`) of the mating start.
     pub(super) z_from: f64,
+    /// Absolute world Z (`pcb_top = 0.0`) of the mating end.
     pub(super) z_to: f64,
     pub(super) hole_diameter: f64,
     pub(super) boss_diameter: Option<f64>,
+    /// Empty string for PCB-only requirements whose mechanical bodies are emitted separately
+    /// (e.g., internal gasket closure mounts).
     pub(super) receiver_body_id: String,
     pub(super) pass_through_body_ids: Vec<String>,
     pub(super) needs_pcb_hole: bool,
+    /// Explicit PCB keepout diameter override (e.g., when a zero-standoff tray mount or
+    /// hole-kind closure retains a larger boss clearance envelope on the PCB).
+    pub(super) pcb_keepout_diameter: Option<f64>,
+    /// Optional explicit fastener hardware specification for seat sizing, counterbore vs
+    /// countersink selection, and BOM hardware specification emission.
+    pub(super) hardware: Option<JointHardwareSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CompiledPcbRequirement {
+    pub(super) requirement: PcbMountRequirement,
+    pub(super) is_suspension: bool,
+    pub(super) is_boss_or_suspension: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,7 +113,7 @@ pub(super) struct CompiledJoints {
     pub(super) mounts_by_body: BTreeMap<String, Vec<Mount>>,
     pub(super) features_by_body: BTreeMap<String, Vec<CaseFeature>>,
     pub(super) semantics_by_body: BTreeMap<String, BTreeMap<String, FeatureSemantic>>,
-    pub(super) pcb_requirements: Vec<PcbMountRequirement>,
+    pub(super) pcb_requirements: Vec<CompiledPcbRequirement>,
     pub(super) hardware: Vec<MechanicalHardwareSpecification>,
 }
 
@@ -140,28 +212,33 @@ pub(super) fn compile_joints(
         .collect();
 
     for joint in joints {
-        let receiver = bodies_by_id.get(joint.receiver_body_id.as_str()).copied();
         let span = (joint.z_to - joint.z_from).abs();
+        let has_receiver = !joint.receiver_body_id.is_empty();
+        let receiver = has_receiver
+            .then(|| bodies_by_id.get(joint.receiver_body_id.as_str()).copied())
+            .flatten();
         let receiver_accepts_boss = body_accepts_boss(receiver, config);
+        let is_boss = receiver_accepts_boss && joint.boss_diameter.is_some() && span > 0.0;
 
-        let receiver_mount = if receiver_accepts_boss && joint.boss_diameter.is_some() && span > 0.0
-        {
-            Mount {
-                id: joint.id.clone(),
-                at: joint.at,
-                kind: MountKind::Boss,
-                hole_diameter: joint.hole_diameter,
-                boss_diameter: joint.boss_diameter,
-                height: Some(span),
-            }
-        } else {
-            hole_mount(joint)
-        };
-        compiled
-            .mounts_by_body
-            .entry(joint.receiver_body_id.clone())
-            .or_default()
-            .push(receiver_mount);
+        if has_receiver {
+            let receiver_mount = if is_boss {
+                Mount {
+                    id: joint.id.clone(),
+                    at: joint.at,
+                    kind: MountKind::Boss,
+                    hole_diameter: joint.hole_diameter,
+                    boss_diameter: joint.boss_diameter,
+                    height: Some(span),
+                }
+            } else {
+                hole_mount(joint)
+            };
+            compiled
+                .mounts_by_body
+                .entry(joint.receiver_body_id.clone())
+                .or_default()
+                .push(receiver_mount);
+        }
 
         for pass_id in &joint.pass_through_body_ids {
             compiled
@@ -172,11 +249,26 @@ pub(super) fn compile_joints(
         }
 
         if emits_seat_features(joint.kind) {
-            if receiver_accepts_boss
+            let semantic = has_receiver
+                .then(|| seat_semantic_for_body(config, &joint.receiver_body_id))
+                .flatten();
+            let hw = joint.hardware.clone().unwrap_or_else(|| {
+                JointHardwareSpec::default_for_hole(joint.hole_diameter, span, semantic)
+            });
+            let upward = joint.axis.z >= 0.0;
+
+            if has_receiver
+                && receiver_accepts_boss
                 && span > 0.0
-                && let Some(semantic) = seat_semantic_for_body(config, &joint.receiver_body_id)
+                && let Some(semantic) = semantic
             {
                 let seat_id = format!("seat:{}", joint.id);
+                let z_lo = joint.z_from.min(joint.z_to);
+                let z_hi = joint.z_from.max(joint.z_to);
+                let seat_height = hw.seat_depth.min(span).max(0.0);
+                // Anchor the pilot/insert seat at the mating face of the receiver along `axis`:
+                // upward screws enter the receiver from `z_lo`, downward screws from `z_hi`.
+                let seat_z = if upward { z_lo } else { z_hi - seat_height };
                 compiled
                     .features_by_body
                     .entry(joint.receiver_body_id.clone())
@@ -184,9 +276,9 @@ pub(super) fn compile_joints(
                     .push(CaseFeature::RoundSeat {
                         id: seat_id.clone(),
                         at: joint.at,
-                        z: joint.z_from.min(joint.z_to),
-                        height: span,
-                        diameter: joint.hole_diameter,
+                        z: seat_z,
+                        height: seat_height,
+                        diameter: hw.pilot_diameter,
                     });
                 compiled
                     .semantics_by_body
@@ -199,9 +291,24 @@ pub(super) fn compile_joints(
                 && let Some(entry_body) = bodies_by_id.get(entry_id.as_str()).copied()
                 && entry_body.body.thickness >= 2.0
             {
-                let cb_id = format!("counterbore:{}", joint.id);
-                let cb_height = (entry_body.body.thickness * 0.4).min(1.5);
-                let cb_z = entry_body.body.z.unwrap_or(0.0);
+                let head_semantic = match hw.head_profile {
+                    ScrewHeadProfile::Countersunk => FeatureSemantic::Countersink,
+                    ScrewHeadProfile::Flat => FeatureSemantic::Counterbore,
+                };
+                let prefix = match head_semantic {
+                    FeatureSemantic::Countersink => "countersink",
+                    _ => "counterbore",
+                };
+                let cb_id = format!("{prefix}:{}", joint.id);
+                let cb_height = hw.head_height.min(entry_body.body.thickness * 0.6).min(1.5);
+                let entry_z = entry_body.body.z.unwrap_or(0.0);
+                // Upward screw enters the lower face (`entry_z`); downward screw enters the
+                // upper face (`entry_z + thickness - cb_height`).
+                let cb_z = if upward {
+                    entry_z
+                } else {
+                    entry_z + entry_body.body.thickness - cb_height
+                };
                 compiled
                     .features_by_body
                     .entry(entry_id.clone())
@@ -211,25 +318,49 @@ pub(super) fn compile_joints(
                         at: joint.at,
                         z: cb_z,
                         height: cb_height,
-                        diameter: joint.hole_diameter * 1.8,
+                        diameter: hw.head_diameter,
                     });
                 compiled
                     .semantics_by_body
                     .entry(entry_id.clone())
                     .or_default()
-                    .insert(cb_id, FeatureSemantic::Counterbore);
+                    .insert(cb_id, head_semantic);
+            }
+            if joint.hardware.is_some() && has_receiver {
+                compiled.hardware.push(MechanicalHardwareSpecification {
+                    id: format!("joint:{}", joint.id),
+                    part_id: joint.receiver_body_id.clone(),
+                    feature_id: joint.id.clone(),
+                    designation: hw.designation,
+                    thread: hw.thread,
+                    length: hw.screw_length,
+                    quantity: 1,
+                    notes: None,
+                    tolerance: None,
+                });
             }
         }
 
         if joint.needs_pcb_hole {
-            let keepout_diameter =
-                joint.boss_diameter.unwrap_or(joint.hole_diameter) + 2.0 * config.clearance;
+            let keepout_diameter = joint.pcb_keepout_diameter.unwrap_or_else(|| {
+                joint.boss_diameter.unwrap_or(joint.hole_diameter) + 2.0 * config.clearance
+            });
             let drill_diameter = pcb_drill_diameter(joint, config.clearance);
-            compiled.pcb_requirements.push(PcbMountRequirement {
-                id: joint.id.clone(),
-                at: joint.at,
-                drill_diameter,
-                keepout_diameter,
+            let is_suspension = matches!(
+                joint.kind,
+                JointKind::TrayStandoff | JointKind::RigidSupport
+            );
+            let is_boss_or_suspension =
+                is_suspension || is_boss || (!has_receiver && joint.boss_diameter.is_some());
+            compiled.pcb_requirements.push(CompiledPcbRequirement {
+                requirement: PcbMountRequirement {
+                    id: joint.id.clone(),
+                    at: joint.at,
+                    drill_diameter,
+                    keepout_diameter,
+                },
+                is_suspension,
+                is_boss_or_suspension,
             });
         }
     }
@@ -304,6 +435,8 @@ mod tests {
             receiver_body_id: receiver.into(),
             pass_through_body_ids: pass_through.into_iter().map(String::from).collect(),
             needs_pcb_hole: true,
+            pcb_keepout_diameter: None,
+            hardware: None,
         }
     }
 
@@ -335,8 +468,8 @@ mod tests {
         assert_eq!(plate_mount.height, None);
 
         assert_eq!(compiled.pcb_requirements.len(), 1);
-        assert!((compiled.pcb_requirements[0].drill_diameter - 6.4).abs() < 1e-9);
-        assert!((compiled.pcb_requirements[0].keepout_diameter - 6.4).abs() < 1e-9);
+        assert!((compiled.pcb_requirements[0].requirement.drill_diameter - 6.4).abs() < 1e-9);
+        assert!((compiled.pcb_requirements[0].requirement.keepout_diameter - 6.4).abs() < 1e-9);
     }
 
     #[test]
@@ -363,8 +496,15 @@ mod tests {
             MountKind::Boss
         );
         assert!(!tray_compiled.mounts_by_body.contains_key("plate"));
-        assert!((tray_compiled.pcb_requirements[0].drill_diameter - 2.2).abs() < 1e-9);
-        assert!((tray_compiled.pcb_requirements[0].keepout_diameter - 6.4).abs() < 1e-9);
+        assert!((tray_compiled.pcb_requirements[0].requirement.drill_diameter - 2.2).abs() < 1e-9);
+        assert!(
+            (tray_compiled.pcb_requirements[0]
+                .requirement
+                .keepout_diameter
+                - 6.4)
+                .abs()
+                < 1e-9
+        );
 
         let rigid_cfg = config();
         let rigid_compiled = compile_joints(
@@ -385,7 +525,14 @@ mod tests {
             rigid_compiled.mounts_by_body["plate"][0].kind,
             MountKind::Hole
         );
-        assert!((rigid_compiled.pcb_requirements[0].drill_diameter - 6.4).abs() < 1e-9);
+        assert!(
+            (rigid_compiled.pcb_requirements[0]
+                .requirement
+                .drill_diameter
+                - 6.4)
+                .abs()
+                < 1e-9
+        );
     }
 
     #[test]
@@ -412,6 +559,14 @@ mod tests {
             bodies[0].body.feature_semantics.get("counterbore:top-1"),
             Some(&FeatureSemantic::Counterbore)
         );
+        // Pilot diameter for heat-set M2 insert is 3.2 mm (not clearance 2.2 mm).
+        let CaseFeature::RoundSeat { diameter, z, .. } =
+            &bodies[1].body.features.as_ref().unwrap()[0]
+        else {
+            panic!("expected round seat");
+        };
+        assert!((*diameter - 3.2).abs() < 1e-9);
+        assert!((*z - 5.0).abs() < 1e-9);
         assert!(compiled.pcb_requirements.is_empty());
 
         cfg.method = PlateMethod::Cnc;
@@ -420,6 +575,64 @@ mod tests {
             cnc_compiled.semantics_by_body["top-case"].get("seat:top-1"),
             Some(&FeatureSemantic::TappedHole)
         );
+        let CaseFeature::RoundSeat { diameter, .. } = &cnc_compiled.features_by_body["top-case"][0]
+        else {
+            panic!("expected round seat");
+        };
+        assert!((*diameter - 1.7).abs() < 1e-9);
+    }
+
+    #[test]
+    fn downward_axis_and_flat_head_emit_upper_face_countersink_and_hardware() {
+        let cfg = config();
+        let bodies = vec![
+            body_with_role("plate", BodyRole::Plate, CaseKind::Plate, 3.5, 2.5),
+            body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0),
+        ];
+        let mut joint = base_joint(JointKind::BottomMountScrew, "bm-1", "bottom", vec!["plate"]);
+        joint.axis = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: -1.0,
+        };
+        joint.z_from = 3.5;
+        joint.z_to = -4.0;
+        joint.hardware = Some(JointHardwareSpec {
+            designation: "M2 × 6 flat head".into(),
+            thread: "M2 × 0.4".into(),
+            thread_diameter: 2.0,
+            pilot_diameter: 1.6,
+            seat_depth: 3.0,
+            head_diameter: 4.0,
+            head_height: 1.2,
+            head_profile: ScrewHeadProfile::Countersunk,
+            screw_length: 6.0,
+        });
+        let compiled = compile_joints(&[joint], &bodies, &cfg);
+        assert_eq!(
+            compiled.semantics_by_body["plate"].get("countersink:bm-1"),
+            Some(&FeatureSemantic::Countersink)
+        );
+        let CaseFeature::RoundSeat { z, height, .. } = &compiled.features_by_body["plate"][0]
+        else {
+            panic!("expected countersink seat");
+        };
+        // Entry body is plate [3.5, 6.0]; downward screw enters from top face (6.0 - 1.2 = 4.8).
+        assert!((*z - 4.8).abs() < 1e-9);
+        assert!((*height - 1.2).abs() < 1e-9);
+        // Receiver seat sits at top end of bottom boss [3.5 - 3.0 = 0.5, 3.5].
+        let CaseFeature::RoundSeat {
+            z: seat_z,
+            diameter,
+            ..
+        } = &compiled.features_by_body["bottom"][0]
+        else {
+            panic!("expected receiver seat");
+        };
+        assert!((*seat_z - 0.5).abs() < 1e-9);
+        assert!((*diameter - 1.6).abs() < 1e-9);
+        assert_eq!(compiled.hardware.len(), 1);
+        assert_eq!(compiled.hardware[0].thread, "M2 × 0.4");
     }
 
     #[test]

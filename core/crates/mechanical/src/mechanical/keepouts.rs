@@ -419,11 +419,9 @@ pub(super) fn add_part(
     } else {
         let courtyard = definition.effective_courtyard(part.keycap);
         if super::rules::is_imported_mx_stabilizer(definition) {
-            add(
-                KeepoutKind::Stabilizer,
-                on_part_side((pcb_top, plate_top)),
-                &courtyard.points,
-            );
+            // PCB-mount stabilizers occupy both the upper housing/plate zone
+            // and the under-PCB screw/clip footprint, so reserve the full stack.
+            add(KeepoutKind::Stabilizer, stack_range, &courtyard.points);
         } else if definition.kind == PartKind::Utility {
             add(
                 KeepoutKind::ExistingHardware,

@@ -141,7 +141,7 @@ fn keepout_entries_have_finite_z_extents() {
         ("key", KeepoutKind::SwitchHousing, (-1.6, 5.0)),
         ("key", KeepoutKind::HotswapSocket, (-3.6, -1.6)),
         ("key", KeepoutKind::KeycapEnvelope, (5.0, 17.0)),
-        ("stab", KeepoutKind::Stabilizer, (0.0, 5.0)),
+        ("stab", KeepoutKind::Stabilizer, (-9.6, 5.0)),
         ("controller", KeepoutKind::ComponentBody, (0.0, 3.5)),
         ("battery", KeepoutKind::BatteryAndCable, (-7.6, -1.6)),
         ("boss", KeepoutKind::ExistingHardware, (-4.6, -1.6)),

@@ -1,5 +1,7 @@
 //! Gasket-mount enclosure architecture compiler (delegates to internal gasket generator).
-use super::{ArchitectureCompiler, CompileContext, CompiledEnclosure, build_base_enclosure};
+use super::{
+    ArchitectureCompiler, CompileContext, CompiledEnclosure, build_base_enclosure, closure_joint,
+};
 use crate::model::{Finding, GasketStyle, Scope, Severity};
 
 pub(super) struct GasketCompiler {
@@ -32,7 +34,7 @@ impl ArchitectureCompiler for GasketCompiler {
         staging.case.bodies = std::mem::take(&mut out.bodies);
         staging.stack = std::mem::take(&mut out.stack);
         staging.diagnostics = std::mem::take(&mut out.diagnostics);
-        staging.generation_blocked = out.generation_blocked;
+        staging.generation_blocked = ctx.prior_blocked || out.generation_blocked;
 
         crate::mechanical_checks::apply_allowance(ctx.config, &mut staging);
         if !staging.generation_blocked
@@ -53,6 +55,19 @@ impl ArchitectureCompiler for GasketCompiler {
                 message,
                 target_ids: vec!["plate".into()],
             });
+        }
+
+        // Preserve PCB mount requirements for any saved gasket closure mounts
+        // without adding duplicate mechanical mounts onto the gasket shells.
+        for mount in ctx.config.closure_mounts.iter().flatten() {
+            out.joints.push(closure_joint(
+                mount,
+                ctx.datums,
+                ctx.config.clearance,
+                "",
+                Vec::new(),
+                true,
+            ));
         }
 
         out.bodies = staging.case.bodies;
