@@ -545,3 +545,129 @@ fn stabilizer_defaults_propose_wide_keys_and_preserve_authored_geometry() {
         );
     }
 }
+
+fn linked_fit_document(
+    kind: MechanicalFeatureKind,
+    id: &str,
+    value: MechanicalFeatureValue,
+) -> ProjectDoc {
+    let members = ["left", "right"];
+    let mut hardware = hardware(
+        members
+            .map(|member| {
+                instance(
+                    member,
+                    "board",
+                    MechanicalConstructionOwnership::Local,
+                    Some(configuration("board")),
+                )
+            })
+            .into(),
+        None,
+        HardwareTransport::None,
+    );
+    hardware.pairs.push(mirror_pair(
+        "pair-left-right",
+        members,
+        pose(0.0, 0.0, 0.0),
+        pair_construction(),
+        vec![MechanicalFeature {
+            id: id.into(),
+            kind,
+            author: "left".into(),
+            value,
+            members: members
+                .map(|member| MechanicalFeatureMember {
+                    instance_id: member.into(),
+                    feature_id: id.into(),
+                    state: MechanicalFeatureState::Linked,
+                })
+                .into(),
+        }],
+    ));
+    document_with(board("board", vec![], 1.6), hardware)
+}
+
+fn right_fit_inputs(document: &ProjectDoc) -> MechanicalInputs {
+    effective_inputs(
+        document,
+        &[BoardContours {
+            board_id: "board".into(),
+            contours: vec![rectangle(-10.0, -10.0, 10.0, 10.0)],
+        }],
+        &MechanicalTarget::Instance {
+            instance_id: "right".into(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_linked_wall_opening_can_cross_the_board_edge_and_overlap_a_local_opening() {
+    let mut port = opening("port");
+    for vertex in &mut port.vertices {
+        vertex.point.x += 9.0;
+    }
+    let mut document = linked_fit_document(
+        MechanicalFeatureKind::Opening,
+        "port",
+        MechanicalFeatureValue::Opening { opening: port },
+    );
+    for overlaps_local in [false, true] {
+        if overlaps_local {
+            let mut local = opening("local-port");
+            for vertex in &mut local.vertices {
+                vertex.point.x = -9.0 - vertex.point.x;
+            }
+            document.hardware.as_mut().unwrap().instances[1]
+                .mechanical
+                .as_mut()
+                .unwrap()
+                .openings = Some(vec![local]);
+        }
+        let inputs = right_fit_inputs(&document);
+        let openings = inputs.configuration.openings.as_ref().unwrap();
+        let port = openings
+            .iter()
+            .find(|opening| opening.id == "port")
+            .unwrap();
+        assert_eq!(openings.len(), 1 + usize::from(overlaps_local));
+        assert!(port.vertices.iter().any(|vertex| vertex.point.x < -10.0));
+        assert!(port.vertices.iter().any(|vertex| vertex.point.x > -10.0));
+        assert!(inputs.case_findings_are_clear(), "{:?}", inputs.findings);
+        assert!(inputs.findings.is_empty(), "{:?}", inputs.findings);
+    }
+}
+
+#[test]
+fn linked_mount_fit_uses_the_envelope_for_case_and_the_drill_for_pcb() {
+    use MechanicalFeatureKind::{ClosureMount, Mount};
+    for (kind, hole_diameter, expected) in [
+        (ClosureMount, 2.0, None),
+        (Mount, 2.0, Some(Scope::Case)),
+        (ClosureMount, 5.0, Some(Scope::Pcb)),
+    ] {
+        // The center is 2 mm from the edge. The 6 mm boss always crosses it.
+        let mut linked = mount("edge-mount", 8.0, 0.0);
+        linked.kind = crate::model::MountKind::Boss;
+        linked.boss_diameter = Some(6.0);
+        linked.hole_diameter = hole_diameter;
+        let document = linked_fit_document(
+            kind,
+            "edge-mount",
+            MechanicalFeatureValue::Mount { mount: linked },
+        );
+        let inputs = right_fit_inputs(&document);
+        let reflected = match kind {
+            ClosureMount => inputs.configuration.closure_mounts.as_deref().unwrap(),
+            _ => &inputs.configuration.mounts,
+        };
+        assert!((reflected[0].at.x + 8.0).abs() < 1e-9);
+        assert_eq!(inputs.findings.len(), usize::from(expected.is_some()));
+        if let Some(scope) = expected {
+            let finding = &inputs.findings[0];
+            assert_eq!(finding.scope, scope);
+            assert_eq!(finding.target_ids, ["board", "right", "edge-mount"]);
+        }
+    }
+}

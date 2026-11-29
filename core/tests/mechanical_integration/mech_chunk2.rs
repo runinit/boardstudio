@@ -610,3 +610,269 @@ fn pair_dissolution_refuses_an_exhausted_linked_identity_and_keeps_the_pair() {
     assert!(error.contains("exhausted"), "{error}");
     assert_eq!(document, before, "a refused dissolution changed the pair");
 }
+
+fn add_board_outline(document: &mut ProjectDoc, index: usize, center: Vec2, size: Vec2) {
+    let board = &mut document.boards[index];
+    let id = format!("outline-{}", board.id);
+    board.outline_ids.push(id.clone());
+    document.outline.push(OutlineFeature::Rect {
+        anchor_part_id: None,
+        id,
+        center,
+        size,
+        radius: 0.0,
+        rotation: None,
+        operation: Operation::Add,
+    });
+}
+
+#[test]
+fn a_linked_gasket_support_is_generated_on_the_destination_layout() {
+    use boardstudio_core::mechanical::inputs::effective_document;
+    use boardstudio_core::mechanical::{default_internal_gasket, resolve};
+    use boardstudio_core::model::{Layout, PartKind};
+
+    for internal in [false, true] {
+        let (mut document, mut accepted) = gasket_pair("board-left", "board-right", (80.0, 60.0));
+        accepted[0].contours = vec![rect_contour(80.0, 60.0)];
+        document.definitions.push(fixture::part_definition(
+            "component",
+            "Layout marker",
+            PartKind::Custom,
+        ));
+        for (index, half) in ["left", "right"].into_iter().enumerate() {
+            add_board_outline(
+                &mut document,
+                index,
+                Vec2::default(),
+                Vec2 { x: 160.0, y: 120.0 },
+            );
+            let part_id = format!("component-{half}");
+            document.parts.push(fixture::part(
+                &part_id,
+                "component",
+                format!("U{}", index + 1),
+            ));
+            let board = &mut document.boards[index];
+            board.part_ids.push(part_id.clone());
+            let id = format!("layout-{half}");
+            document.layouts.push(Layout {
+                id: id.clone(),
+                name: id,
+                board_id: board.id.clone(),
+                matrix_ids: vec![],
+                part_ids: vec![part_id],
+                mirror_link: None,
+            });
+
+            let config = document.hardware.as_mut().unwrap().instances[index]
+                .mechanical
+                .as_mut()
+                .unwrap();
+            config.internal_gasket = internal.then(default_internal_gasket);
+            let layout = config.gasket_layout.as_mut().unwrap();
+            layout.auto_size = Some(false);
+            layout.length = 20.0;
+        }
+
+        let author = link_gasket_support(&mut document, &accepted, "left", "board-left");
+        assert_eq!(author.region_id, "layout-left");
+        let target = instance_target("right");
+        let (effective, contours) = effective_document(&document, &target).unwrap();
+        let assembly = resolve(&effective, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "internal={internal}: {:?}",
+            assembly.diagnostics
+        );
+        let reflected = assembly
+            .gasket_supports
+            .iter()
+            .find(|support| {
+                support.pair_id.as_deref() == Some(pair(&document).features[0].id.as_str())
+            })
+            .expect("generation must retain the linked support");
+        assert_eq!(reflected.id, author.id);
+        assert_eq!(reflected.region_id, "layout-right");
+        assert_close(
+            reflected.at,
+            Vec2 {
+                x: -author.at.x,
+                y: author.at.y,
+            },
+            "reflected support",
+        );
+        assert!(reflected.fit_error.is_none(), "{reflected:?}");
+        let slot = reflected.id.rsplit_once(':').unwrap().1;
+        assert!(assembly.gasket_supports.iter().all(|support| {
+            support.id == reflected.id || support.id.rsplit_once(':').unwrap().1 != slot
+        }));
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .all(|finding| !finding.message.contains("destination slot"))
+        );
+    }
+}
+
+#[test]
+fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
+    use boardstudio_core::mechanical::inputs::effective_document;
+    use boardstudio_core::mechanical::{default_gasket_layout, default_internal_gasket, resolve};
+    use boardstudio_core::model::{
+        HardwareTopology::Split,
+        MechanicalBattery,
+        MechanicalBottomStyle::{Sheet, Shell},
+        MechanicalMount::{Gasket, Rigid, Tray},
+        Vec3,
+    };
+
+    let mut document = cross_board_closure_document();
+    let hardware = document.hardware.as_mut().unwrap();
+    hardware.topology = Split;
+    for index in 0..document.boards.len() {
+        add_board_outline(
+            &mut document,
+            index,
+            Vec2 { x: 4.0, y: 0.0 },
+            Vec2 { x: 160.0, y: 120.0 },
+        );
+    }
+    let target = instance_target("right");
+    for (mount_style, internal) in [
+        (Tray, false),
+        (Rigid, false),
+        (Gasket, false),
+        (Gasket, true),
+    ] {
+        for (bottom_style, middle_frame, integrated) in [
+            (Shell, false, false),
+            (Shell, false, true),
+            (Shell, true, false),
+            (Shell, true, true),
+            (Sheet, false, false),
+            (Sheet, false, true),
+            (Sheet, true, false),
+            (Sheet, true, true),
+        ] {
+            for (has_battery, foam, flipped) in [
+                (false, 0.0, false),
+                (false, 0.0, true),
+                (false, 2.0, false),
+                (false, 2.0, true),
+                (true, 0.0, false),
+                (true, 0.0, true),
+                (true, 2.0, false),
+                (true, 2.0, true),
+            ] {
+                let right = &mut document.hardware.as_mut().unwrap().instances[1];
+                right.flipped = flipped;
+                let config = right.mechanical.as_mut().unwrap();
+                config.mount = mount_style.clone();
+                config.bottom_style = Some(bottom_style.clone());
+                config.middle_frame = Some(middle_frame);
+                config.integrated_plate_frame = integrated;
+                config.gasket_layout = (mount_style == Gasket).then(|| {
+                    let mut layout = default_gasket_layout();
+                    layout.auto_size = Some(false);
+                    layout.length = 20.0;
+                    layout
+                });
+                config.internal_gasket = internal.then(default_internal_gasket);
+                config.bottom_foam_thickness = foam;
+                config.battery = has_battery.then_some(MechanicalBattery {
+                    cable_width: None,
+                    size: Vec3 {
+                        x: 24.0,
+                        y: 16.0,
+                        z: 3.0,
+                    },
+                    at: Vec2::default(),
+                    cable_exit: Vec2 { x: 16.0, y: 0.0 },
+                });
+                // An authored closure must pass through the frame wall on sheet cases.
+                config.wall_thickness = if mount_style == Gasket { 2.0 } else { 8.0 };
+                let mut closure = mount("closure-1", 30.0, 64.0);
+                closure.kind = MountKind::Boss;
+                closure.boss_diameter = Some(6.0);
+                closure.height = Some(4.0);
+                config.closure_mounts = Some(if mount_style == Gasket {
+                    vec![]
+                } else {
+                    vec![closure]
+                });
+                let mut suspension = mount("suspension-1", -30.0, 15.0);
+                suspension.boss_diameter = Some(6.0);
+                config.mounts = if mount_style == Gasket {
+                    vec![]
+                } else {
+                    vec![suspension]
+                };
+
+                let label = format!(
+                    "{mount_style:?} internal={internal} {bottom_style:?} middle={middle_frame} integrated={integrated} battery={has_battery} foam={foam} flipped={flipped}"
+                );
+                let (effective, contours) = effective_document(&document, &target).unwrap();
+                let assembly = resolve(&effective, &contours);
+                let invalid: Vec<_> = [
+                    (
+                        middle_frame && (bottom_style == Shell || integrated),
+                        "mechanical:middle-frame-configuration",
+                    ),
+                    (
+                        integrated && mount_style == Gasket,
+                        "mechanical:gasket-rigid-frame",
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(invalid, id)| invalid.then_some(id))
+                .collect();
+                if !invalid.is_empty() {
+                    assert!(assembly.generation_blocked, "{label}");
+                    for id in invalid {
+                        assert!(
+                            assembly.diagnostics.iter().any(|finding| finding.id == id),
+                            "{label}: missing {id}: {:?}",
+                            assembly.diagnostics
+                        );
+                    }
+                    continue;
+                }
+
+                assert!(
+                    !assembly.generation_blocked,
+                    "{label}: {:?}",
+                    assembly.diagnostics
+                );
+                let prepared = boardstudio_core::CoreEngine::prepare_case(&assembly.case)
+                    .unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert!(!prepared.bodies.is_empty(), "{label}");
+                for body in &prepared.bodies {
+                    assert!(!body.regions.is_empty(), "{label}: {}", body.body.id);
+                    if body.body.id == "middle-frame" {
+                        let mounts = body.body.mounts.as_deref().unwrap_or_default();
+                        assert!(
+                            mounts.iter().all(|mount| mount.kind != MountKind::Boss),
+                            "{label}"
+                        );
+                        if mount_style != Gasket {
+                            assert!(
+                                mounts.iter().any(|mount| mount.id == "closure-1"),
+                                "{label}"
+                            );
+                        }
+                    }
+                }
+                assert_eq!(
+                    prepared
+                        .bodies
+                        .iter()
+                        .any(|body| body.body.id == "middle-frame"),
+                    middle_frame,
+                    "{label}"
+                );
+            }
+        }
+    }
+}

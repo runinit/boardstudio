@@ -856,3 +856,29 @@ fn unknown_pair_feature_and_instance_ids_error_and_mutate_nothing() {
     );
     assert_eq!(doc, before);
 }
+
+#[test]
+fn one_invalid_saved_opening_can_be_repaired_while_another_remains_invalid() {
+    let mut doc = document();
+    let mut first = opening("opening-1");
+    first.height = 0.0;
+    let mut second = opening("opening-2");
+    second.height = -1.0;
+    doc.mechanical.as_mut().unwrap().openings = Some(vec![first.clone(), second.clone()]);
+
+    let changed = apply_change(
+        &mut doc,
+        MechanicalChange::SetOpeningDimension {
+            opening_id: first.id.clone(),
+            vertex_id: None,
+            field: MechanicalDimension::OpeningHeight,
+            value: 3.5,
+        },
+    )
+    .unwrap();
+
+    assert!(changed.contains(&first.id));
+    assert!(!changed.contains(&second.id));
+    first.height = 3.5;
+    assert_eq!(stored(&doc).openings.as_deref().unwrap(), [first, second]);
+}

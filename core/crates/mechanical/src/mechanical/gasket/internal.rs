@@ -773,11 +773,11 @@ impl InternalGasket<'_> {
                 .next()
                 .map(|(c, length)| (c, length, None))
                 .or_else(|| {
-                    let prefix = format!("{}:", region.id);
-                    let occupied: Vec<_> = chosen
+                    let occupied: Vec<_> = result
+                        .gasket_supports
                         .iter()
-                        .filter(|(name, _, _, _)| name.starts_with(&prefix))
-                        .map(|(_, c, _, _)| compass_side(c))
+                        .filter(|support| support.region_id == region.id)
+                        .map(|support| compass_side(support.normal))
                         .collect();
                     let target_side = (0..4)
                         .min_by_key(|s| occupied.iter().filter(|other| *other == s).count())
@@ -788,7 +788,7 @@ impl InternalGasket<'_> {
                         .filter_map(|track| {
                             on_track(region, (track.start_anchor + track.end_anchor) / 2.)
                         })
-                        .find(|c| compass_side(c) == target_side)
+                        .find(|c| compass_side(c.normal) == target_side)
                         .or_else(|| on_track(region, 0.5))
                         .map(|candidate| {
                             (
@@ -861,21 +861,18 @@ impl InternalGasket<'_> {
                     .map(|(chosen_id, candidate, _, _)| (chosen_id.as_str(), candidate.clone()))
             })
             .collect();
+        // A linked support retains its member ID after being assigned to a
+        // different region. Its suffix still reserves that region's slot.
+        let slot_of = |id: &str| {
+            id.rsplit_once(':')
+                .and_then(|(_, n)| n.parse::<usize>().ok())
+        };
+        let linked_slots: Vec<_> = linked.iter().filter_map(|(id, _)| slot_of(id)).collect();
         let local: Vec<_> = foam
             .supports
             .iter()
             .filter(|s| s.region_id == id && s.placement != Some(GasketPlacement::Generated))
-            .filter(|s| {
-                let s_slot = s.id.rsplit_once(':').and_then(|(_, n)| n.parse::<usize>().ok());
-                !linked.iter().any(|(id, _)| {
-                    *id == s.id
-                        || s_slot.is_some()
-                            && id
-                                .rsplit_once(':')
-                                .and_then(|(_, n)| n.parse::<usize>().ok())
-                                == s_slot
-                })
-            })
+            .filter(|s| !slot_of(&s.id).is_some_and(|slot| linked_slots.contains(&slot)))
             .filter_map(|s| on_track(&region, s.anchor).map(|c| (s, c)))
             .collect();
         let pinned: Vec<_> = local
@@ -930,9 +927,10 @@ impl InternalGasket<'_> {
             },
         );
         let slots: Vec<usize> = if automatic_count {
-            let mut taken: Vec<usize> = pinned
+            let mut taken: Vec<usize> = local
                 .iter()
-                .filter_map(|(id, _)| id.strip_prefix(&prefix)?.parse().ok())
+                .filter_map(|(support, _)| support.id.strip_prefix(&prefix)?.parse().ok())
+                .chain(linked_slots.iter().copied())
                 .filter(|slot| *slot < MAX_SUPPORTS)
                 .collect();
             let mut slot = 0;
@@ -960,9 +958,10 @@ impl InternalGasket<'_> {
         });
         let mut planned = plan.into_iter();
         for (_, slot) in indexed {
-            if !chosen
-                .iter()
-                .any(|(id, ..)| *id == format!("{prefix}{slot}"))
+            if !linked_slots.contains(&slot)
+                && !chosen
+                    .iter()
+                    .any(|(id, ..)| *id == format!("{prefix}{slot}"))
             {
                 self.resolve_slot(&region, &mut planned, chosen, slot, result)?;
             }
@@ -1224,11 +1223,11 @@ impl InternalGasket<'_> {
         }
         for (index, ring) in self.rings.iter().enumerate() {
             let id = region_id(self.document, &self.config.board_id, ring, index);
-            let prefix = format!("{id}:");
-            let sides: std::collections::HashSet<_> = chosen
+            let sides: std::collections::HashSet<_> = result
+                .gasket_supports
                 .iter()
-                .filter(|(name, _, _, _)| name.starts_with(&prefix))
-                .map(|(_, c, _, _)| compass_side(c))
+                .filter(|support| support.region_id == id)
+                .map(|support| compass_side(support.normal))
                 .collect();
             if sides.len() < 4 {
                 result.diagnostics.push(case_finding(

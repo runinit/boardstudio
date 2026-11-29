@@ -462,3 +462,30 @@ fn error_findings_block_generation_while_web_review_remains_advisory() {
         )
     );
 }
+
+#[test]
+fn a_project_profile_overrides_the_definition_profile() {
+    let mut document = ProjectDoc::empty("profile-override", "Profile override");
+    document
+        .boards
+        .push(board("board", vec!["part".into()], 1.6));
+    document
+        .parts
+        .push(part_at("part", "component", 10.0, 10.0));
+
+    let mut inherited = profile("component");
+    inherited.cutouts = vec![rectangle(-1.0, -1.0, 1.0, 1.0).points];
+    let mut definition = definition("component", "controller", None);
+    definition.mechanical_profile = Some(inherited.clone());
+    document.definitions.push(definition);
+
+    let mut configuration = config();
+    let fallback = super::super::stack::resolve_profiles(&document, &configuration).unwrap();
+    assert_eq!(fallback.config.profiles, [inherited.clone()]);
+
+    let mut project = inherited;
+    project.cutouts = vec![rectangle(-2.0, -2.0, 2.0, 2.0).points];
+    configuration.profiles.push(project.clone());
+    let effective = super::super::stack::resolve_profiles(&document, &configuration).unwrap();
+    assert_eq!(effective.config.profiles, [project]);
+}

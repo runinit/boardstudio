@@ -163,3 +163,27 @@ fn overlapping_cutouts_make_one_preparable_plate_aperture() {
             .any(|f| f.id.starts_with("mechanical:outside:"))
     );
 }
+
+#[test]
+fn a_single_plate_cutout_crossing_the_edge_blocks_generation() {
+    let mut doc = ProjectDoc::empty("plate-edge", "Plate edge");
+    doc.boards.push(board("board", vec!["part".into()], 1.6));
+    // The tray plate extends beyond the board, so cross the expanded edge too.
+    doc.parts.push(part_at("part", "component", -1.0, 10.0));
+    let mut configuration = config();
+    let mut profile = profile("component");
+    profile.cutouts = vec![rectangle(-2.0, -2.0, 2.0, 2.0).points];
+    configuration.profiles.push(profile);
+    doc.mechanical = Some(configuration);
+
+    let result = resolve(&doc, &[rectangle(0.0, 0.0, 30.0, 30.0)]);
+    assert!(result.generation_blocked);
+    assert!(
+        result.diagnostics.iter().any(|finding| {
+            finding.id.starts_with("mechanical:process:outside:")
+                && finding.severity == Severity::Error
+        }),
+        "{:?}",
+        result.diagnostics
+    );
+}

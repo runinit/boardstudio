@@ -248,10 +248,10 @@ pub(super) fn anchor_distance(a: f64, b: f64) -> f64 {
     d.min(1. - d)
 }
 
-pub(super) fn compass_side(c: &Candidate) -> usize {
-    if c.normal.x.abs() > c.normal.y.abs() {
-        if c.normal.x > 0. { 0 } else { 1 }
-    } else if c.normal.y > 0. {
+pub(super) fn compass_side(normal: Vec2) -> usize {
+    if normal.x.abs() > normal.y.abs() {
+        if normal.x > 0. { 0 } else { 1 }
+    } else if normal.y > 0. {
         2
     } else {
         3

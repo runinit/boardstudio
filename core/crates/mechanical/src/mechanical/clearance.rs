@@ -628,6 +628,59 @@ mod tests {
     }
 
     #[test]
+    fn an_unresolvable_instance_does_not_abort_other_boards_clearance_projection() {
+        use crate::model::HardwareTransport;
+
+        let mut document = ProjectDoc::empty("doc", "Fixture");
+        let healthy = [("left", "board-left", 3.0), ("right", "board-right", 7.0)];
+        document.boards = healthy
+            .iter()
+            .map(|(_, board_id, _)| board(board_id, vec![], 1.6))
+            .collect();
+        let mut instances = healthy
+            .map(|(id, board_id, x)| {
+                instance(
+                    id,
+                    board_id,
+                    MechanicalConstructionOwnership::Local,
+                    Some(configuration(
+                        board_id,
+                        vec![mount(Vec2 { x, y: 2.0 }, MountKind::Hole, 2.2, None)],
+                        0.0,
+                    )),
+                )
+            })
+            .to_vec();
+        // A legacy member can use another instance's construction, so this
+        // member reaches input resolution even without saved local settings.
+        instances.insert(
+            1,
+            instance(
+                "broken",
+                "missing-board",
+                MechanicalConstructionOwnership::Legacy,
+                None,
+            ),
+        );
+        document.hardware = Some(hardware(instances, None, HardwareTransport::None));
+
+        let projected = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
+        assert_eq!(projected.parts.len(), 2);
+        for (board, x) in projected.boards.iter().zip([3.0, 7.0]) {
+            let [part_id] = board.part_ids.as_slice() else {
+                panic!("expected one clearance part for {}", board.id);
+            };
+            assert!(part_id.starts_with(&format!("{PART_PREFIX}{}/", board.id)));
+            let part = projected
+                .parts
+                .iter()
+                .find(|part| part.id == *part_id)
+                .unwrap();
+            assert_eq!(part.pose.at, Vec2 { x, y: 2.0 });
+        }
+    }
+
+    #[test]
     fn positive_and_negative_zero_deduplicate_to_one_js_compatible_key() {
         let mut document = ProjectDoc::empty("doc", "Doc");
         document.boards.push(board("board", vec![], 1.6));
