@@ -220,3 +220,46 @@ fn blocked_case_preparation_preserves_the_assembly_diagnostics() {
     };
     assert!(reason.lines().any(|line| line == foam.message));
 }
+
+#[test]
+fn legacy_authored_case_capture_preserves_saved_bodies_with_auto_enabled() {
+    let mut document = ProjectDoc::empty("doc", "Fixture");
+    let mut board = board_json();
+    board["outlineIds"] = serde_json::json!(["outline"]);
+    document.boards.push(serde_json::from_value(board).unwrap());
+    document.outline.push(OutlineFeature::Rect {
+        id: "outline".into(),
+        center: Vec2 { x: 25., y: 30. },
+        size: Vec2 { x: 42., y: 31. },
+        radius: 0.,
+        operation: Operation::Add,
+        rotation: None,
+        anchor_part_id: None,
+    });
+    document.case_bodies.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "saved-lid", "name": "Saved lid", "boardId": "board", "kind": "plate",
+            "thickness": 2.0, "clearance": 0.0, "z": 7.0,
+        }))
+        .unwrap(),
+    );
+    let opened = CoreEngine::new().open(document).unwrap();
+    let snapshot = AcceptedSnapshot {
+        token: SnapshotToken(1),
+        session_epoch: SessionEpoch(1),
+        document: Arc::new(opened.document),
+        scene: Arc::new(opened.scene),
+    };
+    let board_scope = scope("board", None);
+    assert!(!snapshot.document.mechanical_disabled);
+    let (_, captured, _, configured) = preparation_inputs(&snapshot, &board_scope).unwrap();
+    assert!(!configured);
+    assert_eq!(captured.case_bodies, snapshot.document.case_bodies);
+    let prepared = prepare_captured_case(&snapshot, &board_scope, false).unwrap();
+    assert!(prepared.mechanical_assembly.is_none());
+    let [body] = prepared.prepared.bodies.as_slice() else {
+        panic!("expected exactly the saved lid");
+    };
+    assert_eq!(body.body, snapshot.document.case_bodies[0]);
+    assert!(!body.regions.is_empty());
+}

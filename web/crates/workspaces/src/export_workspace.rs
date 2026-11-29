@@ -1,5 +1,7 @@
 //! Export vertical-slice workspace root and direct `WorkspaceChrome` composition.
-use crate::runtime::{MechanicalPackageScope, Runtime};
+use crate::runtime::{
+    MechanicalPackageBlocker, MechanicalPackageScope, Runtime, SAVE_PCB_HOLES_MESSAGE,
+};
 use crate::zmk_firmware_export::{
     ZmkFirmwareExportPanelInput, ZmkFirmwareExportRow, use_export_panel_input,
 };
@@ -7,7 +9,7 @@ use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode};
 use boardstudio_model::case_readiness::authored_case_geometry_ready;
 use boardstudio_model::model::OutlineExportFormat;
 use boardstudio_web_ui_model::mechanical_export::{
-    MechanicalExportReadiness, mechanical_export_readiness,
+    MechanicalExportReadiness, mechanical_export_options,
 };
 use boardstudio_web_ui_model::{
     AppStore, Workspace, selection::SelectionAdapter, store::SnapshotMeta, use_app_store,
@@ -160,6 +162,10 @@ pub fn ExportWorkspace(
     let return_workspace = store.return_workspace;
     let panels = store.panels;
     let back = return_workspace();
+    let open_case = use_callback(move |()| {
+        select_panel(panels, Some(PanelSide::Inspector));
+        workspace.set(Workspace::Case);
+    });
     let _escape_listener = use_hook(|| {
         let mut ws = workspace;
         Rc::new(dom::on_escape_key(move || {
@@ -209,7 +215,7 @@ pub fn ExportWorkspace(
             h2 { class: "col-start-1 mt-2 border-b border-border pb-2.5 text-lg", "Design files" }
             div { class: "col-start-1 grid gap-0",
                 for row in rows {
-                    ExportRowView { row, zmk_firmware: Some(zmk_firmware.clone()) }
+                    ExportRowView { row, zmk_firmware: Some(zmk_firmware.clone()), open_case }
                 }
             }
             div { class: "col-start-1 flex flex-wrap gap-2.5",
@@ -233,10 +239,7 @@ pub fn ExportWorkspace(
                 }
                 Button {
                     variant: ButtonVariant::Secondary,
-                    onclick: move |_| {
-                        select_panel(panels, Some(PanelSide::Inspector));
-                        workspace.set(Workspace::Case);
-                    },
+                    onclick: move |_| open_case.call(()),
                     "Review case"
                 }
             }
@@ -263,10 +266,15 @@ struct ExportRow {
     ready: bool,
     reason: Option<&'static str>,
     on_export: Option<EventHandler<()>>,
+    needs_pcb_holes: bool,
 }
 
 #[component]
-fn ExportRowView(row: ExportRow, zmk_firmware: Option<ZmkFirmwareExportPanelInput>) -> Element {
+fn ExportRowView(
+    row: ExportRow,
+    zmk_firmware: Option<ZmkFirmwareExportPanelInput>,
+    open_case: Callback<()>,
+) -> Element {
     if let (true, Some(fw)) = (row.label == "ZMK firmware", zmk_firmware) {
         return rsx! { ZmkFirmwareExportRow { ready: fw.ready, on_export: fw.on_export } };
     }
@@ -279,14 +287,21 @@ fn ExportRowView(row: ExportRow, zmk_firmware: Option<ZmkFirmwareExportPanelInpu
                     ItemDescription { "{row.detail}" }
                     if let Some(reason) = row.reason { Callout { variant: CalloutVariant::Warning, "{reason}" } }
                 }
-                Button {
-                    variant: ButtonVariant::Secondary,
-                    class: "min-h-9 min-w-[104px]",
-                    button_type: "button",
-                    aria_label: format!("Export {}", row.label),
-                    disabled: !row.ready,
-                    onclick: move |_| if let Some(cb) = row.on_export { cb.call(()); },
-                    "{row.action}"
+                div { class: "grid content-start justify-items-end gap-2",
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        class: "min-h-9 min-w-[104px]",
+                        button_type: "button",
+                        aria_label: format!("Export {}", row.label),
+                        disabled: !row.ready,
+                        onclick: move |_| if let Some(cb) = row.on_export { cb.call(()); },
+                        "{row.action}"
+                    }
+                    if row.needs_pcb_holes {
+                        Button { variant: ButtonVariant::Secondary, onclick: move |_| open_case.call(()),
+                            "Save mounting holes to PCB"
+                        }
+                    }
                 }
             }
         }
@@ -311,6 +326,7 @@ impl ExportRow {
             ready,
             reason: (!ready).then_some(blocked_reason),
             on_export,
+            needs_pcb_holes: false,
         }
     }
 }
@@ -333,22 +349,29 @@ fn export_rows(
     let outline_msg = "Review the board outline and layout findings.";
     let wire_msg = "Review the layout and resolve controller wiring in PCB.";
     let case_ready = authored_case_geometry_ready(doc, scene, bid);
-    let mechanical = scope.map_or(MechanicalExportReadiness::Unavailable, |scope| {
-        mechanical_export_readiness(snap, scope)
-    });
+    let mechanical = scope.and_then(|scope| mechanical_export_options(snap, scope));
+    let needs_pcb_holes = mechanical.is_some_and(|options| options.needs_pcb_holes());
     let keycaps_ready = scene.revision == doc.revision && doc.boards.iter().any(|b| b.id == bid);
     let mut rows = vec![
         ExportRow::new(
             "KiCad board",
             "Placements, resolved wiring, and board edges for KiCad",
             "Export KiCad",
-            pcb_ready && wiring_ready,
-            if !wiring_ready {
+            pcb_ready && wiring_ready && !needs_pcb_holes,
+            if needs_pcb_holes {
+                "Needs mounting holes"
+            } else if !wiring_ready {
                 "Needs controller wiring"
             } else {
                 "Needs board review"
             },
-            if wiring_ready { outline_msg } else { wire_msg },
+            if needs_pcb_holes {
+                SAVE_PCB_HOLES_MESSAGE
+            } else if wiring_ready {
+                outline_msg
+            } else {
+                wire_msg
+            },
             Some(callbacks.kicad),
         ),
         ExportRow::new(
@@ -406,11 +429,7 @@ fn export_rows(
             Some(callbacks.dxf),
         ),
         ExportRow::new(
-            if mechanical != MechanicalExportReadiness::Unavailable {
-                "Authored Case STEP"
-            } else {
-                "Case STEP"
-            },
+            "Authored Case STEP",
             "Saved authored case bodies",
             "Export STEP",
             case_ready,
@@ -419,52 +438,55 @@ fn export_rows(
             Some(callbacks.step),
         ),
     ];
-    if mechanical != MechanicalExportReadiness::Unavailable {
+    rows[0].needs_pcb_holes = needs_pcb_holes;
+    if let Some(options) = mechanical {
         use MechanicalExportReadiness::*;
-        let (status, reason) = match mechanical {
-            DfmBlocked => (
-                "DFM blocked",
-                Some("Resolve the blocking Manufacturing DFM findings in Case."),
-            ),
-            Blocked => (
-                "Needs case review",
-                Some("Resolve the blocking mechanical findings in Case."),
-            ),
-            ReadyWithWarnings => (
-                "Available with warnings",
-                Some("Review the Case findings included with the download."),
-            ),
-            Ready | Unavailable => ("Available", None),
-        };
+        use MechanicalPackageBlocker::*;
+        use MechanicalPackageScope::*;
         rows.extend(
             [
                 (
+                    Jlc3dpStl,
                     "3D Print STLs (JLC3DP)",
                     "Verified binary STLs and a DFM report",
                     "Export STLs",
                     callbacks.jlc3dp,
                 ),
                 (
+                    JlcCncStep,
                     "CNC STEPs (JLCCNC)",
                     "STEP geometry and a DFM report",
                     "Export STEPs",
                     callbacks.jlccnc,
                 ),
                 (
+                    Full,
                     "Full Mechanical Package",
                     "STEP and STL parts, outlines, specifications and any FR-4 plate project",
                     "Export package",
                     callbacks.mechanical,
                 ),
             ]
-            .map(|(label, detail, action, callback)| ExportRow {
-                label,
-                detail,
-                action,
-                status,
-                reason,
-                ready: mechanical.ready(),
-                on_export: Some(callback),
+            .map(|(scope, label, detail, action, callback)| {
+                let readiness = options.readiness(scope);
+                let status = match readiness {
+                    Blocked(UnsavedPcbHoles) => "Needs mounting holes",
+                    Blocked(NoParts) => "No matching parts",
+                    Blocked(Assembly) => "Needs case review",
+                    Blocked(Dfm) => "DFM blocked",
+                    ReadyWithWarnings => "Available with warnings",
+                    Ready => "Available",
+                };
+                ExportRow {
+                    label,
+                    detail,
+                    action,
+                    status,
+                    reason: readiness.reason(scope),
+                    ready: readiness.ready(),
+                    on_export: Some(callback),
+                    needs_pcb_holes,
+                }
             }),
         );
     }
@@ -474,11 +496,12 @@ fn export_rows(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use boardstudio_model::model::Vec2;
+    use boardstudio_core_mechanical::mechanical::default_layer_process;
+    use boardstudio_model::model::{PlateMethod, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 
     #[test]
-    fn all_mechanical_exports_are_ready_on_an_incomplete_board_before_case_preview() {
+    fn mechanical_export_rows_track_process_presence_and_errors_without_case_preview() {
         let runtime = Runtime::new().unwrap();
         let document = TestDoc::new("direct-exports")
             .board("board", &["switch"])
@@ -492,11 +515,36 @@ mod tests {
                 ];
             })
             .build();
-        for (blocked, authored) in [(false, false), (true, true)] {
+        for (unsaved, bottom_cnc, bottom_error) in [
+            (true, false, false),
+            (false, false, false),
+            (false, true, false),
+            (false, true, true),
+        ] {
             let mut document = document.clone();
-            if authored {
+            if !unsaved {
                 let mut configuration = default_mech_config("board");
-                configuration.bottom_thickness = 0.5;
+                configuration.closure_mounts = Some(Vec::new());
+                if bottom_cnc {
+                    if bottom_error {
+                        configuration.bottom_thickness = 0.5;
+                    }
+                    let mut process = default_layer_process(
+                        "bottom",
+                        PlateMethod::Cnc,
+                        configuration.bottom_thickness,
+                    );
+                    if bottom_error {
+                        process.profile =
+                            boardstudio_model::model::ManufacturingProcessProfile::from_material(
+                                &process.method,
+                                &process.material,
+                            );
+                    }
+                    let processes = configuration.part_processes.as_mut().unwrap();
+                    processes.retain(|entry| entry.part_id != "bottom");
+                    processes.push(process);
+                }
                 document.mechanical = Some(configuration);
             }
             runtime.open_project(document).unwrap();
@@ -537,21 +585,37 @@ mod tests {
                 assert_eq!(
                     mechanical,
                     [
-                        ("3D Print STLs (JLC3DP)", !exports.blocked),
-                        ("CNC STEPs (JLCCNC)", !exports.blocked),
-                        ("Full Mechanical Package", !exports.blocked),
+                        ("3D Print STLs (JLC3DP)", !exports.unsaved),
+                        (
+                            "CNC STEPs (JLCCNC)",
+                            exports.bottom_cnc && !exports.bottom_error
+                        ),
+                        (
+                            "Full Mechanical Package",
+                            !exports.unsaved && !exports.bottom_error
+                        ),
                     ]
                 );
-                if exports.blocked {
-                    assert!(
-                        rows.iter()
-                            .rev()
-                            .take(3)
-                            .all(|row| row.status == "DFM blocked")
-                    );
+                let cnc = rows
+                    .iter()
+                    .find(|row| row.label == "CNC STEPs (JLCCNC)")
+                    .unwrap();
+                if exports.unsaved {
+                    assert!(cnc.needs_pcb_holes);
+                    let pcb = rows.iter().find(|row| row.label == "KiCad board").unwrap();
+                    assert!(pcb.needs_pcb_holes);
+                    let draft = rows
+                        .iter()
+                        .find(|row| row.label == "Draft KiCad board")
+                        .unwrap();
+                    assert!(!draft.needs_pcb_holes);
+                } else if exports.bottom_error {
+                    assert_eq!(cnc.status, "DFM blocked");
+                } else if !exports.bottom_cnc {
+                    assert!(cnc.reason.unwrap().contains("No CNC parts"));
                 }
                 rsx! {
-                    for row in rows { ExportRowView { row, zmk_firmware: None } }
+                    for row in rows { ExportRowView { row, zmk_firmware: None, open_case: noop } }
                 }
             }
 
@@ -559,14 +623,18 @@ mod tests {
             struct ExportFixture {
                 snapshot: AcceptedSnapshot,
                 scope: Scope,
-                blocked: bool,
+                unsaved: bool,
+                bottom_cnc: bool,
+                bottom_error: bool,
             }
 
             let mut dom = VirtualDom::new(export_host);
             dom.provide_root_context(ExportFixture {
                 snapshot,
                 scope,
-                blocked,
+                unsaved,
+                bottom_cnc,
+                bottom_error,
             });
             dom.rebuild_to_vec();
             assert!(runtime.cad_scene().is_none());

@@ -4,7 +4,7 @@ use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
 use boardstudio_application::{Durability, GenerationStatus};
 use boardstudio_web_ui_model::mechanical_export::{
-    MechanicalExportReadiness, mechanical_export_readiness,
+    MechanicalExportOptions, mechanical_export_options,
 };
 use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_primitives::{
@@ -121,8 +121,8 @@ struct CaseActions {
     saved: bool,
     generation_enabled: bool,
     has_reusable_result: bool,
-    mechanical_export_configured: bool,
-    mechanical_export_ready: bool,
+    mechanical_exports: Option<MechanicalExportOptions>,
+    export_current: bool,
     current_scene: Option<Rc<CadScene>>,
     title: String,
     on_generate: Callback<()>,
@@ -252,14 +252,10 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
         .as_ref()
         .zip(current_scene.as_deref())
         .is_some_and(|(owner, scene)| exact_scene(owner, scene));
-    let export_readiness = current_scope
+    let mechanical_exports = current_scope
         .as_ref()
-        .map_or(MechanicalExportReadiness::Unavailable, |scope| {
-            mechanical_export_readiness(snapshot, scope)
-        });
-    let mechanical_export_configured = export_readiness != MechanicalExportReadiness::Unavailable;
-    let mechanical_export_ready = export_readiness.ready()
-        && saved
+        .and_then(|scope| mechanical_export_options(snapshot, scope));
+    let export_current = saved
         && instance_selection.is_current(&model)
         && model.gesture.is_none()
         && model.display_preview.is_none();
@@ -285,8 +281,8 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
         saved,
         generation_enabled,
         has_reusable_result,
-        mechanical_export_configured,
-        mechanical_export_ready,
+        mechanical_exports,
+        export_current,
         current_scene,
         title,
         on_generate,
@@ -410,8 +406,8 @@ pub fn use_case_toolbar_parts(
                 onclick: move |_| on_cancel.call(()),
                 "Cancel"
             }
-            if actions.mechanical_export_configured {
-                MechanicalExportButtons { ready: actions.mechanical_export_ready, on_export: actions.on_export }
+            if let Some(exports) = actions.mechanical_exports {
+                MechanicalExportButtons { exports, export_current: actions.export_current, on_export: actions.on_export }
             }
         },
         Some("camera") => {
@@ -466,15 +462,34 @@ pub fn use_case_toolbar_parts(
 }
 
 #[component]
-fn MechanicalExportButtons(ready: bool, on_export: Callback<MechanicalPackageScope>) -> Element {
+fn MechanicalExportButtons(
+    exports: MechanicalExportOptions,
+    export_current: bool,
+    on_export: Callback<MechanicalPackageScope>,
+) -> Element {
     rsx! {
         for (scope, label) in [
             (MechanicalPackageScope::Jlc3dpStl, "JLC3DP STLs"),
             (MechanicalPackageScope::JlcCncStep, "JLCCNC STEPs"),
             (MechanicalPackageScope::Full, "Full package"),
         ] {
-            Button { key: "{label}", variant: ButtonVariant::Ghost, class: "layout-toolbar-control",
-                disabled: !ready, onclick: move |_| on_export.call(scope), "{label}" }
+            {
+                let readiness = exports.readiness(scope);
+                let reason = readiness.reason(scope);
+                rsx! {
+                    span { key: "{label}", title: reason,
+                        Button { variant: ButtonVariant::Ghost, class: "layout-toolbar-control",
+                            disabled: !export_current || !readiness.ready(),
+                            onclick: move |_| on_export.call(scope), "{label}" }
+                        if let Some(reason) = reason.filter(|_| !readiness.ready() && !exports.needs_pcb_holes()) {
+                            span { class: "sr-only", "{label}: {reason}" }
+                        }
+                    }
+                }
+            }
+        }
+        if exports.needs_pcb_holes() {
+            crate::mechanical_settings::SavePcbMountingHoles {}
         }
     }
 }
@@ -519,8 +534,8 @@ pub fn CaseToolbar() -> Element {
                 onclick: move |_| on_cancel.call(()),
                 "Cancel"
             }
-            if actions.mechanical_export_configured {
-                MechanicalExportButtons { ready: actions.mechanical_export_ready, on_export: actions.on_export }
+            if let Some(exports) = actions.mechanical_exports {
+                MechanicalExportButtons { exports, export_current: actions.export_current, on_export: actions.on_export }
             }
         }
     }

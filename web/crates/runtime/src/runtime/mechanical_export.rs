@@ -1,5 +1,8 @@
 //! PCB handoff, physical STEP assembly and mechanical package exports.
 use super::*;
+use crate::mechanical_package::body_process_method;
+use boardstudio_model::model::{PlateMethod, Severity};
+use boardstudio_web_host::cad_jobs::{captured_case_inputs_cached, resolved_mechanical_cached};
 
 fn reject_plan_errors(plan: &ElectricalPlan, draft: bool) -> Result<(), String> {
     if draft {
@@ -46,6 +49,7 @@ impl Runtime {
                 .ok_or_else(|| handoff_msg.to_owned())
         };
         ensure(&capture)?;
+        reject_unsaved_pcb_holes(initial_snapshot, scope, draft)?;
         let mut snapshot = initial_snapshot.clone();
         let mut plan =
             self.resolve_pcb_handoff_plan(operation_id, &snapshot, scope, None, &capture)?;
@@ -62,6 +66,7 @@ impl Runtime {
             snapshot = self
                 .accepted_snapshot()
                 .ok_or_else(|| "Accepted board snapshot disappeared after wiring.".to_owned())?;
+            reject_unsaved_pcb_holes(&snapshot, scope, draft)?;
             plan = self.resolve_pcb_handoff_plan(operation_id, &snapshot, scope, None, &capture)?;
             reject_plan_errors(&plan, draft)?;
         }
@@ -155,84 +160,100 @@ impl Runtime {
         scope: &Scope,
         package_scope: MechanicalPackageScope,
     ) -> Result<Vec<u8>, String> {
-        use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
-
         let ensure_current = || self.require_export_current(operation_id, initial_snapshot, scope);
         ensure_current()?;
+        let (assembly, configuration) = resolved_mechanical_cached(initial_snapshot, scope)
+            .map_err(|error| format!("Mechanical assembly resolution failed: {error:?}"))?;
+        let revision = initial_snapshot.document.revision;
+        if assembly.revision != revision || assembly.case.revision != revision {
+            return Err("Mechanical assembly belongs to another revision.".into());
+        }
+        package_scope.check(&assembly, &configuration).map_err(|blocker| {
+            match blocker {
+                MechanicalPackageBlocker::UnsavedPcbHoles =>
+                    "Save automatic closure locations in Case before exporting for manufacturing so mounting bosses receive PCB holes.".into(),
+                MechanicalPackageBlocker::NoParts => package_scope.missing_parts_message().into(),
+                MechanicalPackageBlocker::Assembly | MechanicalPackageBlocker::Dfm => {
+                    let errors = package_scope.findings(&assembly, &configuration)
+                        .filter(|finding| finding.severity == Severity::Error)
+                        .map(|finding| finding.message.as_str())
+                        .collect::<Vec<_>>();
+                    if errors.is_empty() {
+                        "Mechanical findings block fabrication. Review the Case diagnostics.".into()
+                    } else {
+                        errors.join("\n")
+                    }
+                }
+            }
+        })?;
+        let selected = assembly
+            .case
+            .bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(index, body)| {
+                let method = body_process_method(&configuration, &body.body.id);
+                package_scope
+                    .includes_body(method)
+                    .then_some((index, body, method))
+            })
+            .collect::<Vec<_>>();
         let captured = captured_case_inputs_cached(initial_snapshot, scope)
             .map_err(|error| format!("Could not capture mechanical inputs: {error:?}"))?;
         let (document, scene) = &*captured;
-        let configuration = document
-            .mechanical
-            .as_ref()
-            .filter(|configuration| configuration.board_id == scope.board_id)
-            .ok_or_else(|| {
-                "Enable a mechanical assembly for the selected board before export.".to_owned()
-            })?;
-        let contours = scene
-            .board_contours
-            .iter()
-            .find(|item| {
-                item.board_id == scope.board_id && item.contours.iter().any(|ring| !ring.hole)
-            })
-            .map(|item| item.contours.as_slice())
-            .ok_or_else(|| "The selected board has no resolved outline contours.".to_owned())?;
-        let PhysicalStepAssembly {
-            prepared,
-            pcb_source,
-            pcb_source_thickness,
-        } = if package_scope.includes_step() {
+        let full = package_scope == MechanicalPackageScope::Full;
+        let (identity, prepared, pcb_source, pcb_source_thickness) = if full {
             let runtime = self.clone();
             let token = initial_snapshot.token;
             let captured_scope = scope.clone();
-            self.prepare_physical_step_assembly(
-                &format!("mechanical-export-{}", operation_id.0),
-                initial_snapshot,
-                scope,
-                Rc::new(move || runtime.export_current(operation_id, token, &captured_scope)),
+            let physical = self
+                .prepare_physical_step_assembly(
+                    &format!("mechanical-export-{}", operation_id.0),
+                    initial_snapshot,
+                    scope,
+                    Rc::new(move || runtime.export_current(operation_id, token, &captured_scope)),
+                )
+                .await?;
+            (
+                physical.prepared.identity,
+                physical.prepared.prepared,
+                physical.pcb_source,
+                physical.pcb_source_thickness,
             )
-            .await?
         } else {
-            PhysicalStepAssembly {
-                prepared: prepare_captured_case(initial_snapshot, scope, false)
-                    .map_err(|error| format!("Mechanical assembly resolution failed: {error:?}"))?,
-                pcb_source: None,
-                pcb_source_thickness: None,
+            if !boardstudio_web_host::cad_jobs::revision_supported_by_cad_boundary(revision) {
+                return Err(
+                    "Case revision exceeds the exact integer range of the CAD boundary.".into(),
+                );
             }
+            let prepared = CoreEngine::prepare_case(&CaseAssemblyIR {
+                revision,
+                bodies: selected
+                    .iter()
+                    .map(|(_, body, _)| (*body).clone())
+                    .collect(),
+            })?;
+            (
+                super::export_bytes::snapshot_identity(initial_snapshot, scope),
+                prepared,
+                None,
+                None,
+            )
         };
         ensure_current()?;
-        let assembly = prepared
-            .mechanical_assembly
-            .as_ref()
-            .ok_or_else(|| "Core did not resolve a generated mechanical assembly.".to_owned())?;
-        if assembly.revision != initial_snapshot.document.revision
-            || assembly.case.revision != initial_snapshot.document.revision
-            || assembly.generation_blocked
-        {
-            return Err("Mechanical assembly is blocked or belongs to another revision.".into());
-        }
-        let errors = assembly
-            .diagnostics
-            .iter()
-            .filter(|finding| finding.severity == boardstudio_model::model::Severity::Error)
-            .map(|finding| finding.message.clone())
-            .collect::<Vec<_>>();
-        if !errors.is_empty() {
-            return Err(errors.join("\n"));
-        }
 
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         let mut paths = BTreeSet::new();
         let mut verified_stls = Vec::new();
-        let plate_method = configuration
-            .part_processes
-            .as_ref()
-            .and_then(|processes| processes.iter().find(|process| process.part_id == "plate"))
-            .map(|process| &process.method)
-            .unwrap_or(&configuration.method);
-        if package_scope == MechanicalPackageScope::Full
-            && matches!(plate_method, boardstudio_model::model::PlateMethod::PcbFr4)
-        {
+        if full && *body_process_method(&configuration, "plate") == PlateMethod::PcbFr4 {
+            let contours = scene
+                .board_contours
+                .iter()
+                .find(|item| {
+                    item.board_id == scope.board_id && item.contours.iter().any(|ring| !ring.hole)
+                })
+                .map(|item| item.contours.as_slice())
+                .ok_or_else(|| "The selected board has no resolved outline contours.".to_owned())?;
             let result = boardstudio_core::artifact::export_mechanical_plate(document, contours)
                 .map_err(|error| error.format_with_diagnostics())?;
             if result.revision != initial_snapshot.document.revision {
@@ -250,21 +271,26 @@ impl Runtime {
 
         self.with_export_worker(operation_id, async |worker| {
             ensure_current()?;
-            if package_scope.includes_step() {
+            if full || package_scope == MechanicalPackageScope::JlcCncStep {
                 let assembled = request_mechanical_cad(
                     worker,
                     operation_id,
                     "assembly-step",
-                    &prepared.identity,
+                    &identity,
                     CadOperation::ExportStep,
-                    prepared.prepared.clone(),
+                    prepared.clone(),
                 )
                 .await?;
                 ensure_current()?;
                 push_mechanical_file(
                     &mut files,
                     &mut paths,
-                    "cnc-step/assembly.step".into(),
+                    if full {
+                        "parts/assembly.step"
+                    } else {
+                        "cnc-step/assembly.step"
+                    }
+                    .into(),
                     assembled.step,
                 )?;
             }
@@ -274,10 +300,9 @@ impl Runtime {
                 .iter()
                 .find(|board| board.id == scope.board_id)
                 .ok_or_else(|| "The selected board is no longer available.".to_owned())?;
-            for (index, source) in assembly.case.bodies.iter().enumerate() {
+            for (index, source, method) in selected {
                 ensure_current()?;
                 let prepared_body = prepared
-                    .prepared
                     .bodies
                     .iter()
                     .find(|body| body.body.id == source.body.id)
@@ -289,17 +314,17 @@ impl Runtime {
                     mechanical_filename_component(&source.body.name)
                 );
                 let part = PreparedCaseAssemblyIR {
-                    revision: prepared.identity.revision,
+                    revision,
                     bodies: vec![prepared_body],
                 };
-                if package_scope.includes_stl() {
+                if *method == PlateMethod::Printed {
                     let result = request_mechanical_cad(
                         worker,
                         operation_id,
                         &format!("part-{index}-stl"),
-                        &prepared.identity,
+                        &identity,
                         CadOperation::ExportStl,
-                        part.clone(),
+                        part,
                     )
                     .await?;
                     ensure_current()?;
@@ -313,26 +338,32 @@ impl Runtime {
                         path,
                         report,
                     });
+                    if !full {
+                        continue;
+                    }
+                } else {
+                    let result = request_mechanical_cad(
+                        worker,
+                        operation_id,
+                        &format!("part-{index}-step"),
+                        &identity,
+                        CadOperation::ExportStep,
+                        part,
+                    )
+                    .await?;
+                    ensure_current()?;
+                    let directory = if *method == PlateMethod::Cnc {
+                        "cnc-step"
+                    } else {
+                        "parts"
+                    };
+                    push_mechanical_file(
+                        &mut files,
+                        &mut paths,
+                        format!("{directory}/{part_name}.step"),
+                        result.step,
+                    )?;
                 }
-                if !package_scope.includes_step() {
-                    continue;
-                }
-                let result = request_mechanical_cad(
-                    worker,
-                    operation_id,
-                    &format!("part-{index}-step"),
-                    &prepared.identity,
-                    CadOperation::ExportStep,
-                    part,
-                )
-                .await?;
-                ensure_current()?;
-                push_mechanical_file(
-                    &mut files,
-                    &mut paths,
-                    format!("cnc-step/{part_name}.step"),
-                    result.step,
-                )?;
 
                 let mut outline_contours = source.contours.clone();
                 for mount in source.body.mounts.iter().flatten() {
@@ -391,21 +422,21 @@ impl Runtime {
             &mut files,
             &mut paths,
             "FABRICATION.md".into(),
-            mechanical_fabrication_notes(document, assembly, package_scope, &verified_stls)
+            mechanical_fabrication_notes(document, &assembly, package_scope, &verified_stls)
                 .into_bytes(),
         )?;
         push_mechanical_file(
             &mut files,
             &mut paths,
             "dfm-report.json".into(),
-            dfm_report(assembly, package_scope, &verified_stls)?,
+            dfm_report(&assembly, &configuration, package_scope, &verified_stls)?,
         )?;
-        if package_scope == MechanicalPackageScope::Full {
+        if full {
             push_mechanical_file(
                 &mut files,
                 &mut paths,
                 "critical-fit.svg".into(),
-                critical_fit_drawing(assembly, configuration)?.into_bytes(),
+                critical_fit_drawing(&assembly, &configuration)?.into_bytes(),
             )?;
             let assembly_json = serde_json::json!({
                 "revision": initial_snapshot.document.revision,
@@ -510,6 +541,20 @@ impl Runtime {
         )
         .await
     }
+}
+
+fn reject_unsaved_pcb_holes(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    draft: bool,
+) -> Result<(), String> {
+    if !draft
+        && resolved_mechanical_cached(snapshot, scope)
+            .is_ok_and(|(assembly, _)| assembly.closure_holes_blocking_fabrication())
+    {
+        return Err(SAVE_PCB_HOLES_MESSAGE.into());
+    }
+    Ok(())
 }
 
 async fn request_mechanical_cad(

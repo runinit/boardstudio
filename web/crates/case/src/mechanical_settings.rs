@@ -32,10 +32,10 @@ use boardstudio_core_mechanical::mechanical::{
     MechanicalEditDisposition, dfm_dimension_fix, evaluate_edit,
 };
 use boardstudio_model::model::{
-    EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalBottomStyle,
-    MechanicalConfiguration, MechanicalConstructionOwnership, MechanicalGasketAnchor,
-    MechanicalGasketSupport, MechanicalMount, Mount, MountKind, PartDefinition, PlateMethod,
-    Severity,
+    EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalAssembly,
+    MechanicalBottomStyle, MechanicalConfiguration, MechanicalConstructionOwnership,
+    MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalMount, Mount, MountKind,
+    PartDefinition, PlateMethod, Severity,
 };
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
@@ -244,6 +244,7 @@ struct SourceKey {
 enum MechanicalState {
     Auto,
     Authored,
+    LegacyCase,
     Disabled,
 }
 
@@ -284,7 +285,14 @@ fn project_source(
     let contours = &accepted.scene.board_contours;
     let projection = instance_id.and_then(|id| pair_projection(&accepted.document, contours, id));
     let stored = &accepted.document;
-    let mechanical_state = if let Some(id) = instance_id {
+    let mechanical_state = if configuration.is_none()
+        && stored
+            .case_bodies
+            .iter()
+            .any(|body| body.board_id == key.scope.board_id)
+    {
+        MechanicalState::LegacyCase
+    } else if let Some(id) = instance_id {
         let hardware = stored.hardware.as_ref()?;
         let instance = hardware
             .instances
@@ -972,6 +980,32 @@ pub fn MechanicalSettings(
     }
 }
 
+#[component]
+pub(crate) fn SavePcbMountingHoles() -> Element {
+    let slot = use_context::<MechanicalSettingsSlot>();
+    let state = slot.current();
+    let status = state.status;
+    let enabled = status.as_ref().is_some_and(|status| status.editable)
+        && state
+            .source
+            .as_ref()
+            .is_some_and(|source| source.hole_loaded);
+    rsx! {
+        Button {
+            variant: ButtonVariant::Secondary,
+            disabled: !enabled,
+            onclick: move |_| {
+                if let Some(status) = status.as_ref() {
+                    let change = MechanicalSettingsPatch::InitializeClosures;
+                    submit_settings_request(&status.identity, status.request_sequence, status.on_request,
+                        change.field_id(), MechanicalSettingsEdit::Change(change));
+                }
+            },
+            "Save mounting holes to PCB"
+        }
+    }
+}
+
 /// Mounted only while edit status, source and scene all resolve, so the sender
 /// memo below never runs conditionally.
 #[component]
@@ -995,6 +1029,9 @@ fn MechanicalSettingsBody(
         "Wireless battery envelopes are managed by the wireless configuration.".to_owned()
     });
     if basics_only {
+        if source.mechanical_state == MechanicalState::LegacyCase {
+            return rsx! { Callout { "This board uses saved authored case bodies." } };
+        }
         if source.mechanical_state == MechanicalState::Disabled {
             return rsx! {
                 Button { variant: ButtonVariant::Secondary, disabled: !status.editable,
@@ -1131,7 +1168,13 @@ fn MechanicalSettingsBody(
         .iter()
         .cloned()
         .partition(|finding| finding.id.starts_with("mechanical:dfm:"));
-    let closure_init_available = config.closure_mounts.is_none()
+    let unsaved_pcb_holes = other_findings.iter().any(|finding| {
+        finding
+            .id
+            .starts_with(MechanicalAssembly::UNSAVED_PCB_HOLES)
+    });
+    let closure_init_available = !unsaved_pcb_holes
+        && config.closure_mounts.is_none()
         && config.mount != MechanicalMount::Gasket
         && !suggested.is_empty();
     let gasket_supports = scene.gasket_supports.clone();
@@ -1149,6 +1192,10 @@ fn MechanicalSettingsBody(
                         badge: scene.findings.len().to_string(),
                     }
                     {finding_list(&other_findings, on_show_finding, false)}
+                    if unsaved_pcb_holes {
+                        Button { variant: ButtonVariant::Secondary, disabled: !editable || !source.hole_loaded,
+                            onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save mounting holes to PCB" }
+                    }
                     if !dfm_findings.is_empty() {
                         ManufacturingFindings { findings: dfm_findings, config: config.clone(), editable, send, on_show_finding }
                     }

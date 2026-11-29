@@ -159,97 +159,92 @@ fn authored_step_worker_receives_the_same_reflected_outline_as_case_preview() {
 }
 
 #[test]
-fn mechanical_packages_export_from_an_incomplete_snapshot_without_preview() {
-    use boardstudio_web_host::cad_jobs::{ExportMeshQuality, StlVerificationReport};
+fn mechanical_packages_export_only_the_requested_process_from_an_incomplete_snapshot() {
+    use boardstudio_core_mechanical::mechanical::default_layer_process;
+    use boardstudio_model::model::{ManufacturingProcessProfile, PlateMethod};
 
-    let runtime = open(
-        TestDoc::new("auto-case")
-            .board("board", &["switch"])
-            .part("switch", 20., 20.)
-            .with(|doc| {
-                doc.definitions[0].courtyard = vec![
-                    Vec2 { x: -8., y: -8. },
-                    Vec2 { x: 8., y: -8. },
-                    Vec2 { x: 8., y: 8. },
-                    Vec2 { x: -8., y: 8. },
-                ];
-            })
-            .build(),
-    );
-    let snapshot = runtime.accepted_snapshot().unwrap();
-    assert!(!snapshot.scene.readiness.pcb);
-    assert!(runtime.cad_scene().is_none());
-
-    for (mode, suffix, stl, step, full) in [
-        (MechanicalPackageScope::Full, "mechanical", true, true, true),
-        (
-            MechanicalPackageScope::Jlc3dpStl,
-            "jlc3dp-stl",
-            true,
-            false,
-            false,
-        ),
-        (
-            MechanicalPackageScope::JlcCncStep,
-            "jlccnc-step",
-            false,
-            true,
-            false,
-        ),
+    let document = TestDoc::new("auto-case")
+        .board("board", &["switch"])
+        .part("switch", 20., 20.)
+        .with(|doc| {
+            doc.definitions[0].courtyard = vec![
+                Vec2 { x: -8., y: -8. },
+                Vec2 { x: 8., y: -8. },
+                Vec2 { x: 8., y: 8. },
+                Vec2 { x: -8., y: 8. },
+            ];
+        })
+        .build();
+    use MechanicalPackageScope::*;
+    for (bottom_cnc, bottom_error, mode) in [
+        (false, false, Jlc3dpStl),
+        (false, false, JlcCncStep),
+        (true, false, Jlc3dpStl),
+        (true, false, JlcCncStep),
+        (true, false, Full),
+        (true, true, Jlc3dpStl),
+        (true, true, JlcCncStep),
+        (true, true, Full),
     ] {
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let worker = Rc::new(CadWorker::mock({
-            let seen = seen.clone();
-            move |request| {
-                let bodies = &request.prepared.as_ref().unwrap().bodies;
-                let ids: Vec<_> = bodies.iter().map(|body| body.body.id.clone()).collect();
-                assert!(bodies.iter().all(|body| !body.regions.is_empty()));
-                let mut result = CadResult {
-                    revision: request.identity.revision,
-                    ..CadResult::default()
-                };
-                match request.operation {
-                    CadOperation::ExportStep => {
-                        assert!(step);
-                        result.step = b"ISO-10303-21;\nEND-ISO-10303-21;".to_vec();
-                    }
-                    CadOperation::ExportStl => {
-                        assert!(stl);
-                        assert_eq!(ids.len(), 1);
-                        let options = ExportMeshQuality::StandardPrint.options();
-                        assert_eq!(request.stl_options, Some(options));
-                        let mut bytes = vec![0; 84 + 50 * 4];
-                        bytes[80..84].copy_from_slice(&4_u32.to_le_bytes());
-                        result.stl = Some(bytes);
-                        result.stl_report = Some(StlVerificationReport {
-                            triangles: 4,
-                            bounds_mm: [[0.; 3], [1.; 3]],
-                            volume_cm3: 0.001,
-                            watertight_f32: true,
-                            manifold_f32: true,
-                            deflection_mm: options.deflection_mm,
-                        });
-                    }
-                    operation => panic!("unexpected export operation {operation:?}"),
-                }
-                seen.borrow_mut().push((request.operation, ids));
-                Ok(success_reply(request, Some(result)))
+        let mut document = document.clone();
+        let mut configuration = crate::test_support::default_mech_config("board");
+        // This fixture isolates process selection from closure adoption.
+        configuration.closure_mounts = Some(Vec::new());
+        if bottom_cnc {
+            if bottom_error {
+                configuration.bottom_thickness = 0.5;
             }
-        }));
-        *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
-        if full {
-            runtime.export_mechanical();
-        } else {
-            runtime.export_mechanical_package(mode);
+            let mut process =
+                default_layer_process("bottom", PlateMethod::Cnc, configuration.bottom_thickness);
+            if bottom_error {
+                process.profile =
+                    ManufacturingProcessProfile::from_material(&process.method, &process.material);
+                assert!(process.profile.is_some());
+            }
+            let processes = configuration.part_processes.as_mut().unwrap();
+            processes.retain(|entry| entry.part_id != "bottom");
+            processes.push(process);
         }
-        let [download]: [_; 1] = runtime.files.take_downloads().try_into().unwrap_or_else(
-            |downloads| {
-                panic!(
-                    "expected one download for {mode:?}, got {downloads:?}; runtime status {:?}",
+        document.mechanical = Some(configuration);
+        let runtime = open(document);
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        assert!(!snapshot.scene.readiness.pcb);
+        assert!(runtime.cad_scene().is_none());
+
+        let (worker, seen) = recording_package_worker();
+        *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+        runtime.export_mechanical_package(mode);
+        let downloads = runtime.files.take_downloads();
+        if !bottom_cnc && mode == JlcCncStep || bottom_error && mode != Jlc3dpStl {
+            assert!(downloads.is_empty(), "{mode:?}");
+            assert!(seen.borrow().is_empty(), "blocked before CAD");
+            if !bottom_cnc {
+                assert!(
+                    runtime.status().contains("No CNC parts"),
+                    "{}",
                     runtime.status()
-                )
-            },
-        );
+                );
+            } else {
+                assert!(
+                    !runtime.status().contains("No CNC parts"),
+                    "{}",
+                    runtime.status()
+                );
+                assert!(runtime.status_is_alert());
+            }
+            continue;
+        }
+        let [download]: [_; 1] = downloads.try_into().unwrap_or_else(|downloads| {
+            panic!(
+                "expected one download for {mode:?}, got {downloads:?}; runtime status {}",
+                runtime.status()
+            )
+        });
+        let suffix = match mode {
+            Full => "mechanical",
+            Jlc3dpStl => "jlc3dp-stl",
+            JlcCncStep => "jlccnc-step",
+        };
         assert_eq!(download.filename, format!("auto-case-{suffix}.zip"));
         assert_eq!(download.media_type.as_deref(), Some("application/zip"));
         let contains = |name: &str| {
@@ -259,27 +254,251 @@ fn mechanical_packages_export_from_an_incomplete_snapshot_without_preview() {
                 .any(|bytes| bytes == name.as_bytes())
         };
         assert!(contains("dfm-report.json") && contains("FABRICATION.md"));
-        assert_eq!(contains("3d-print-stl/"), stl);
-        assert_eq!(contains("cnc-step/assembly.step"), step);
-        assert_eq!(contains("outlines/"), step);
-        assert_eq!(contains("critical-fit.svg"), full);
-        assert_eq!(contains("assembly.json"), full);
+        assert_eq!(contains("3d-print-stl/"), mode != JlcCncStep);
+        assert_eq!(contains("cnc-step/assembly.step"), mode == JlcCncStep);
+        assert_eq!(contains("parts/assembly.step"), mode == Full);
+        assert_eq!(contains("outlines/"), mode != Jlc3dpStl);
+        assert_eq!(contains("critical-fit.svg"), mode == Full);
+        assert_eq!(contains("assembly.json"), mode == Full);
+        let seen = seen.borrow();
+        let stl_ids = seen
+            .iter()
+            .filter(|(operation, _)| *operation == CadOperation::ExportStl)
+            .flat_map(|(_, bodies)| bodies.iter().map(String::as_str))
+            .collect::<BTreeSet<_>>();
         assert_eq!(
-            seen.borrow()
-                .iter()
-                .any(|(op, ids)| *op == CadOperation::ExportStep
-                    && ids.iter().any(|id| id == "pcb-reference")),
-            step
+            stl_ids,
+            match (mode, bottom_cnc) {
+                (JlcCncStep, _) => BTreeSet::new(),
+                (_, true) => BTreeSet::from(["plate"]),
+                (_, false) => BTreeSet::from(["bottom", "plate"]),
+            }
         );
+        let steps = seen
+            .iter()
+            .filter(|(operation, _)| *operation == CadOperation::ExportStep)
+            .map(|(_, bodies)| bodies.iter().map(String::as_str).collect::<BTreeSet<_>>())
+            .collect::<Vec<_>>();
         assert_eq!(
-            seen.borrow()
-                .iter()
-                .any(|(op, ids)| *op == CadOperation::ExportStl
-                    && ids.iter().any(|id| id == "plate")),
-            stl
+            steps,
+            match mode {
+                Jlc3dpStl => vec![],
+                JlcCncStep => vec![BTreeSet::from(["bottom"]); 2],
+                Full => vec![
+                    BTreeSet::from(["bottom", "pcb-reference", "plate"]),
+                    BTreeSet::from(["bottom"])
+                ],
+            }
         );
         assert!(worker.is_closed());
         assert!(runtime.cad_scene().is_none());
         assert_eq!(runtime.accepted_snapshot().unwrap().token, snapshot.token);
     }
+}
+
+type PackageRequests = Rc<RefCell<Vec<(CadOperation, Vec<String>)>>>;
+
+fn recording_package_worker() -> (Rc<CadWorker>, PackageRequests) {
+    use boardstudio_web_host::cad_jobs::{ExportMeshQuality, StlVerificationReport};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let worker = Rc::new(CadWorker::mock({
+        let seen = seen.clone();
+        move |request| {
+            let bodies = &request.prepared.as_ref().unwrap().bodies;
+            let ids: Vec<_> = bodies.iter().map(|body| body.body.id.clone()).collect();
+            assert!(bodies.iter().all(|body| !body.regions.is_empty()));
+            let mut result = CadResult {
+                revision: request.identity.revision,
+                ..CadResult::default()
+            };
+            match request.operation {
+                CadOperation::ExportStep => {
+                    result.step = b"ISO-10303-21;\nEND-ISO-10303-21;".to_vec();
+                }
+                CadOperation::ExportStl => {
+                    assert_eq!(ids.len(), 1);
+                    let options = ExportMeshQuality::StandardPrint.options();
+                    assert_eq!(request.stl_options, Some(options));
+                    let mut bytes = vec![0; 84 + 50 * 4];
+                    bytes[80..84].copy_from_slice(&4_u32.to_le_bytes());
+                    result.stl = Some(bytes);
+                    result.stl_report = Some(StlVerificationReport {
+                        triangles: 4,
+                        bounds_mm: [[0.; 3], [1.; 3]],
+                        volume_cm3: 0.001,
+                        watertight_f32: true,
+                        manifold_f32: true,
+                        deflection_mm: options.deflection_mm,
+                    });
+                }
+                operation => panic!("unexpected export operation {operation:?}"),
+            }
+            seen.borrow_mut().push((request.operation, ids));
+            Ok(success_reply(request, Some(result)))
+        }
+    }));
+    (worker, seen)
+}
+
+#[test]
+fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
+    use boardstudio_application::Resolution;
+    use boardstudio_core_mechanical::mechanical::change::{
+        MechanicalChange, MechanicalEdit, MechanicalTarget,
+    };
+    use boardstudio_model::model::EditOperation;
+    use boardstudio_web_host::cad_jobs::resolved_mechanical_cached;
+
+    let catalogue = boardstudio_core_kernel::generators::catalogue().unwrap();
+    let definition = |source: &str| {
+        catalogue
+            .iter()
+            .find(|definition| {
+                definition
+                    .generator
+                    .as_ref()
+                    .is_some_and(|generator| generator.source == source)
+            })
+            .unwrap()
+            .clone()
+    };
+    let hole = definition("ceoloide/mounting_hole_npth");
+    let document = TestDoc::new("auto-holes")
+        .board("board", &["controller", "matrix/matrix/r0c0"])
+        .rect_outline("board", Vec2 { x: 0., y: 0. }, Vec2 { x: 80., y: 55. })
+        .part("controller", 22., 0.)
+        .part("matrix/matrix/r0c0", 0., 0.)
+        .with(|document| {
+            // Keep the native handoff fixture independent of hosted STEP assets.
+            let mut switch = definition("ceoloide/switch_mx");
+            switch.models = None;
+            let parameters = &mut switch.generator.as_mut().unwrap().parameters;
+            for model in ["switch", "hotswap", "keycap"] {
+                parameters.insert(format!("{model}_3dmodel_filename"), serde_json::json!(""));
+            }
+            document.parts[1].definition_id = switch.id.clone();
+            let mut controller = definition("ceoloide/mcu_nice_nano");
+            controller.models = None;
+            controller
+                .generator
+                .as_mut()
+                .unwrap()
+                .parameters
+                .insert("mcu_3dmodel_filename".into(), serde_json::json!(""));
+            document.parts[0].definition_id = controller.id.clone();
+            document.matrices.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "matrix", "boardId": "board", "definitionId": switch.id,
+                    "rows": 1, "columns": 1, "origin": {"x": 0.0, "y": 0.0},
+                    "pitch": {"x": 19.0, "y": 19.0}, "partIds": ["matrix/matrix/r0c0"],
+                }))
+                .unwrap(),
+            );
+            document.definitions.extend([controller, switch]);
+            document.hardware = Some(boardstudio_model::model::HardwareConfiguration {
+                boards: vec![boardstudio_model::model::ElectricalBoardConfiguration {
+                    board_id: "board".into(),
+                    mode: ElectricalMode::Direct,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        })
+        .build();
+    let runtime = open(document);
+    let scope = runtime.scope().unwrap();
+    let before = runtime.accepted_snapshot().unwrap();
+    assert!(
+        block_on(crate::bundled_models::footprint_export_model_ids(
+            &before.document
+        ))
+        .unwrap()
+        .is_empty()
+    );
+    let (assembly, _) = resolved_mechanical_cached(&before, &scope).unwrap();
+    assert!(
+        assembly.closure_holes_blocking_fabrication(),
+        "{:?}",
+        assembly.diagnostics
+    );
+    let preview = prepare_captured_case(&before, &scope, false).unwrap();
+    assert!(!preview.prepared.bodies.is_empty());
+
+    for mode in [
+        MechanicalPackageScope::Jlc3dpStl,
+        MechanicalPackageScope::JlcCncStep,
+        MechanicalPackageScope::Full,
+    ] {
+        runtime.export_mechanical_package(mode);
+        assert!(runtime.files.take_downloads().is_empty());
+        assert!(
+            runtime
+                .status()
+                .contains("Save automatic closure locations"),
+            "{}",
+            runtime.status()
+        );
+    }
+    runtime.export_kicad_board(false);
+    assert!(runtime.files.take_downloads().is_empty());
+    assert!(
+        runtime.status().contains(SAVE_PCB_HOLES_MESSAGE),
+        "{}",
+        runtime.status()
+    );
+    runtime.export_kicad_board(true);
+    let draft = runtime.files.take_downloads();
+    assert_eq!(
+        draft.len(),
+        1,
+        "{} {:?}",
+        runtime.status(),
+        runtime.take_notifications()
+    );
+
+    let adopted = runtime
+        .commit_with("Save mounting holes to PCB", |_| {
+            Resolution::submit(
+                vec![scope.board_id.clone()],
+                EditOperation::ApplyMechanicalEdit {
+                    edit: Box::new(MechanicalEdit {
+                        target: MechanicalTarget::Board {
+                            board_id: scope.board_id.clone(),
+                        },
+                        mounting_hole: Some(Box::new(hole)),
+                        change: MechanicalChange::InitializeClosures,
+                    }),
+                },
+            )
+        })
+        .unwrap();
+    let (assembly, _) = resolved_mechanical_cached(&adopted, &scope).unwrap();
+    assert!(
+        !assembly.closure_holes_blocking_fabrication(),
+        "{:?}",
+        assembly.diagnostics
+    );
+    assert!(
+        adopted
+            .document
+            .parts
+            .iter()
+            .any(|part| part.reference.starts_with("MH"))
+    );
+    let (worker, _) = recording_package_worker();
+    *runtime.test.export_worker.borrow_mut() = Some(worker);
+    runtime.export_mechanical_package(MechanicalPackageScope::Jlc3dpStl);
+    assert_eq!(
+        runtime.files.take_downloads().len(),
+        1,
+        "{}",
+        runtime.status()
+    );
+    runtime.export_kicad_board(false);
+    assert_eq!(
+        runtime.files.take_downloads().len(),
+        1,
+        "{}",
+        runtime.status()
+    );
 }

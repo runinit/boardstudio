@@ -1,14 +1,13 @@
 //! Mechanical package availability from the accepted board and physical instance.
 
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_model::{case_readiness::case_outline_available, model::Severity};
+use boardstudio_model::case_readiness::case_outline_available;
 use boardstudio_web_host::cad_jobs::resolved_mechanical_cached;
+use boardstudio_web_runtime::runtime::{MechanicalPackageBlocker, MechanicalPackageScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MechanicalExportReadiness {
-    Unavailable,
-    Blocked,
-    DfmBlocked,
+    Blocked(MechanicalPackageBlocker),
     ReadyWithWarnings,
     Ready,
 }
@@ -17,38 +16,61 @@ impl MechanicalExportReadiness {
     pub fn ready(self) -> bool {
         matches!(self, Self::Ready | Self::ReadyWithWarnings)
     }
+
+    pub fn reason(self, scope: MechanicalPackageScope) -> Option<&'static str> {
+        use MechanicalPackageBlocker::*;
+        match self {
+            Self::Blocked(UnsavedPcbHoles) => {
+                Some("Save automatic closure locations so mounting bosses receive PCB holes.")
+            }
+            Self::Blocked(NoParts) => Some(scope.missing_parts_message()),
+            Self::Blocked(Assembly) => Some("Resolve the blocking mechanical findings in Case."),
+            Self::Blocked(Dfm) => Some("Resolve the blocking Manufacturing DFM findings in Case."),
+            Self::ReadyWithWarnings => Some("Review the Case findings included with the download."),
+            Self::Ready => None,
+        }
+    }
 }
 
-pub fn mechanical_export_readiness(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MechanicalExportOptions {
+    full: MechanicalExportReadiness,
+    printed: MechanicalExportReadiness,
+    cnc: MechanicalExportReadiness,
+}
+
+impl MechanicalExportOptions {
+    pub fn readiness(self, scope: MechanicalPackageScope) -> MechanicalExportReadiness {
+        match scope {
+            MechanicalPackageScope::Full => self.full,
+            MechanicalPackageScope::Jlc3dpStl => self.printed,
+            MechanicalPackageScope::JlcCncStep => self.cnc,
+        }
+    }
+
+    pub fn needs_pcb_holes(self) -> bool {
+        self.full == MechanicalExportReadiness::Blocked(MechanicalPackageBlocker::UnsavedPcbHoles)
+    }
+}
+
+pub fn mechanical_export_options(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
-) -> MechanicalExportReadiness {
-    use MechanicalExportReadiness::*;
+) -> Option<MechanicalExportOptions> {
     if !case_outline_available(&snapshot.document, &snapshot.scene, &scope.board_id) {
-        return Unavailable;
+        return None;
     }
-    let Ok((assembly, _)) = resolved_mechanical_cached(snapshot, scope) else {
-        return Unavailable;
+    let (assembly, configuration) = resolved_mechanical_cached(snapshot, scope).ok()?;
+    let readiness = |scope: MechanicalPackageScope| match scope.check(&assembly, &configuration) {
+        Err(blocker) => MechanicalExportReadiness::Blocked(blocker),
+        Ok(()) if scope.has_warnings(&assembly, &configuration) => {
+            MechanicalExportReadiness::ReadyWithWarnings
+        }
+        Ok(()) => MechanicalExportReadiness::Ready,
     };
-    if assembly.diagnostics.iter().any(|finding| {
-        finding.severity == Severity::Error && finding.id.starts_with("mechanical:dfm:")
-    }) {
-        DfmBlocked
-    } else if assembly.generation_blocked
-        || assembly.case.bodies.is_empty()
-        || assembly
-            .diagnostics
-            .iter()
-            .any(|finding| finding.severity == Severity::Error)
-    {
-        Blocked
-    } else if assembly
-        .diagnostics
-        .iter()
-        .any(|finding| finding.severity == Severity::Warning)
-    {
-        ReadyWithWarnings
-    } else {
-        Ready
-    }
+    Some(MechanicalExportOptions {
+        full: readiness(MechanicalPackageScope::Full),
+        printed: readiness(MechanicalPackageScope::Jlc3dpStl),
+        cnc: readiness(MechanicalPackageScope::JlcCncStep),
+    })
 }

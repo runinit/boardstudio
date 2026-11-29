@@ -108,18 +108,6 @@ fn hardware_board_configured(document: &ProjectDoc, board_id: &str) -> bool {
     })
 }
 
-fn case_board_configured(document: &ProjectDoc, board_id: &str) -> bool {
-    !document.mechanical_disabled
-        || document
-            .mechanical
-            .as_ref()
-            .is_some_and(|config| config.board_id == board_id)
-        || document
-            .case_bodies
-            .iter()
-            .any(|body| body.board_id == board_id)
-}
-
 pub fn stage_readiness(
     document: &ProjectDoc,
     board_id: &str,
@@ -231,14 +219,27 @@ pub fn stage_readiness(
                 .all(|net| current_nets.contains(&net) && board.net_ids.contains(&net.id))
     });
     let wiring_stage_ready = wiring_current && wiring_ready && wiring_applied;
-    let case_configured = case_board_configured(document, board_id);
-    let case_ready = scene
-        .board_readiness
+    let authored_bodies = document
+        .case_bodies
         .iter()
-        .find(|readiness| readiness.board_id == board_id)
-        .is_some_and(|readiness| readiness.case_ready);
-    let review_ready =
-        board.is_some() && layout_ready && wiring_stage_ready && (!case_configured || case_ready);
+        .any(|body| body.board_id == board_id);
+    let stored_stack = document
+        .mechanical
+        .as_ref()
+        .is_some_and(|config| config.board_id == board_id);
+    let configured = stored_stack || (!document.mechanical_disabled && !authored_bodies);
+    let case_ready = if configured {
+        scene
+            .board_readiness
+            .iter()
+            .any(|readiness| readiness.board_id == board_id && readiness.case_ready)
+    } else {
+        boardstudio_model::case_readiness::authored_case_geometry_ready(document, scene, board_id)
+    };
+    let review_ready = board.is_some()
+        && layout_ready
+        && wiring_stage_ready
+        && (!(configured || authored_bodies) || case_ready);
 
     [
         project_ready,

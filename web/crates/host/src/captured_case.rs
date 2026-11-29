@@ -569,6 +569,7 @@ fn preparation_inputs(
         ));
     }
     let (effective_document, effective_scene) = captured_case_inputs(snapshot, scope)?;
+    // Core leaves the stack unset for a legacy board with saved authored bodies.
     let configured = effective_document
         .mechanical
         .as_ref()

@@ -6,7 +6,9 @@ use crate::case_preview::{
 use crate::layout_viewer_source::{
     LayoutPreviewSnapshot, LayoutPreviewState, LayoutSourceCapture, LayoutSourceIdentity,
 };
-pub use crate::mechanical_package::MechanicalPackageScope;
+pub use crate::mechanical_package::{
+    MechanicalPackageBlocker, MechanicalPackageScope, SAVE_PCB_HOLES_MESSAGE,
+};
 use crate::mechanical_package::{
     VerifiedStl, critical_fit_drawing, dfm_report, mechanical_fabrication_notes,
     mechanical_filename_component, push_mechanical_file,

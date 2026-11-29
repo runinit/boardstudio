@@ -427,6 +427,19 @@ class Smoke:
 
     def prepare_collision(self):
         self.button("Open Case workspace")
+        settings = wait_for(lambda: self.evaluate("""(() => {
+            const buttons = [...document.querySelectorAll('button,[role="button"]')]
+                .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
+            if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
+                return 'guide';
+            }
+            if (buttons.some(button => button.getAttribute('aria-label') === 'Mount style')) {
+                return 'full';
+            }
+            return null;
+        })()"""), "Auto Case or Setup Guide settings")
+        if settings == "guide":
+            self.button("Open full case settings")
         self.button("Build")
         selector = '[aria-label="Live preview"]'
         checked = wait_for(lambda: self.evaluate(
@@ -438,12 +451,9 @@ class Smoke:
                 "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')") == "false",
                 "Live preview disabled")
         before = self.project()
-        self.button("Configure mechanical stack")
-        configured = wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
-                                       and mechanical_mounts(project) else None), "mechanical stack save", 60)
-        if mechanical_mounts(configured) != ["rigid"]:
+        if mechanical_mounts(before) != ["rigid"]:
             self.select_option("Mount style", "Rigid mount")
-            wait_for(lambda: (project if (project := self.persisted_after(configured["revision"]))
+            wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                               and mechanical_mounts(project) == ["rigid"] else None),
                      "rigid mount save", 60)
         # Wait for readiness instead of treating an initially disabled button as no action.

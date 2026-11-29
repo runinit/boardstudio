@@ -1,6 +1,8 @@
 //! Native-testable formatting for mechanical export package files.
 
-use boardstudio_model::model::{MechanicalAssembly, ProjectDoc};
+use boardstudio_model::model::{
+    Finding, MechanicalAssembly, MechanicalConfiguration, PlateMethod, ProjectDoc, Severity,
+};
 use boardstudio_web_host::cad_jobs::StlVerificationReport;
 use std::collections::BTreeSet;
 
@@ -13,13 +15,123 @@ pub enum MechanicalPackageScope {
 }
 
 impl MechanicalPackageScope {
-    pub(crate) fn includes_stl(self) -> bool {
-        matches!(self, Self::Full | Self::Jlc3dpStl)
+    pub(crate) fn includes_body(self, method: &PlateMethod) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Jlc3dpStl => *method == PlateMethod::Printed,
+            Self::JlcCncStep => *method == PlateMethod::Cnc,
+        }
     }
 
-    pub(crate) fn includes_step(self) -> bool {
-        matches!(self, Self::Full | Self::JlcCncStep)
+    pub fn missing_parts_message(self) -> &'static str {
+        match self {
+            Self::Full => "The selected board has no mechanical parts.",
+            Self::Jlc3dpStl => {
+                "No printed parts are configured. Set a part to 3D printing in Case."
+            }
+            Self::JlcCncStep => "No CNC parts are configured. Set Bottom or Plate to CNC in Case.",
+        }
     }
+
+    pub(crate) fn findings<'a>(
+        self,
+        assembly: &'a MechanicalAssembly,
+        configuration: &'a MechanicalConfiguration,
+    ) -> impl Iterator<Item = &'a Finding> {
+        assembly.diagnostics.iter().filter(move |finding| {
+            self == Self::Full
+                || !is_dfm(finding)
+                // Core emits the body ID first and any feature ID second.
+                || finding.target_ids.first().is_none_or(|id| {
+                    self.includes_body(body_process_method(configuration, id))
+                        && assembly.case.bodies.iter().any(|body| body.body.id == *id)
+                })
+        })
+    }
+
+    pub fn check(
+        self,
+        assembly: &MechanicalAssembly,
+        configuration: &MechanicalConfiguration,
+    ) -> Result<(), MechanicalPackageBlocker> {
+        if assembly.closure_holes_blocking_fabrication() {
+            return Err(MechanicalPackageBlocker::UnsavedPcbHoles);
+        }
+        let errors = self
+            .findings(assembly, configuration)
+            .filter(|finding| finding.severity == Severity::Error)
+            .collect::<Vec<_>>();
+        // Core folds all DFM errors into generation_blocked, including errors
+        // outside this package. A blocker without an error still blocks export.
+        let unexplained_block = assembly.generation_blocked
+            && !assembly
+                .diagnostics
+                .iter()
+                .any(|finding| is_dfm(finding) && finding.severity == Severity::Error);
+        if unexplained_block || errors.iter().any(|finding| !is_dfm(finding)) {
+            return Err(MechanicalPackageBlocker::Assembly);
+        }
+        if !assembly
+            .case
+            .bodies
+            .iter()
+            .any(|body| self.includes_body(body_process_method(configuration, &body.body.id)))
+        {
+            return Err(MechanicalPackageBlocker::NoParts);
+        }
+        if !errors.is_empty() {
+            return Err(MechanicalPackageBlocker::Dfm);
+        }
+        Ok(())
+    }
+
+    pub fn has_warnings(
+        self,
+        assembly: &MechanicalAssembly,
+        configuration: &MechanicalConfiguration,
+    ) -> bool {
+        self.findings(assembly, configuration)
+            .any(|finding| finding.severity == Severity::Warning)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MechanicalPackageBlocker {
+    UnsavedPcbHoles,
+    NoParts,
+    Assembly,
+    Dfm,
+}
+
+pub const SAVE_PCB_HOLES_MESSAGE: &str = "Save automatic closure locations in Case before exporting the PCB so mounting bosses receive PCB holes.";
+
+fn is_dfm(finding: &Finding) -> bool {
+    finding.id.starts_with("mechanical:dfm:")
+}
+
+pub(crate) fn body_process_method<'a>(
+    configuration: &'a MechanicalConfiguration,
+    id: &str,
+) -> &'a PlateMethod {
+    if id.ends_with("-foam") || id.starts_with("gasket:") {
+        return &PlateMethod::CutSheet;
+    }
+    let process = |id| {
+        configuration
+            .part_processes
+            .iter()
+            .flatten()
+            .find(|process| process.part_id == id)
+    };
+    process(id)
+        .or_else(|| {
+            if matches!(id, "retainer" | "middle-frame") || id.starts_with("spacer:") {
+                process("plate")
+            } else {
+                None
+            }
+        })
+        .map_or(&configuration.method, |process| &process.method)
 }
 
 #[derive(serde::Serialize)]
@@ -32,13 +144,14 @@ pub(crate) struct VerifiedStl {
 
 pub(crate) fn dfm_report(
     assembly: &MechanicalAssembly,
+    configuration: &MechanicalConfiguration,
     scope: MechanicalPackageScope,
     verified_stls: &[VerifiedStl],
 ) -> Result<Vec<u8>, String> {
     serde_json::to_vec_pretty(&serde_json::json!({
         "revision": assembly.revision,
         "scope": scope,
-        "findings": assembly.diagnostics,
+        "findings": scope.findings(assembly, configuration).collect::<Vec<_>>(),
         "verifiedStls": verified_stls,
     }))
     .map_err(|error| format!("Could not serialize mechanical DFM report: {error}"))
@@ -313,23 +426,22 @@ pub(crate) fn mechanical_fabrication_notes(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let diagnostics = if assembly.diagnostics.is_empty() {
+    let diagnostics = scope
+        .findings(assembly, configuration)
+        .map(|finding| {
+            format!(
+                "- {}: {}",
+                serialized_enum_label(&finding.severity),
+                finding.message
+            )
+        })
+        .collect::<Vec<_>>();
+    let diagnostics = if diagnostics.is_empty() {
         "- No resolver diagnostics.".to_owned()
     } else {
-        assembly
-            .diagnostics
-            .iter()
-            .map(|finding| {
-                format!(
-                    "- {}: {}",
-                    serialized_enum_label(&finding.severity),
-                    finding.message
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        diagnostics.join("\n")
     };
-    let pcb_note = if scope.includes_step() {
+    let pcb_note = if scope == MechanicalPackageScope::Full {
         "\nThe assembled STEP includes an unpopulated PCB reference. Component solids are excluded. The PCB reference is provided for assembly fit review.\n"
     } else {
         ""
@@ -571,9 +683,22 @@ mod tests {
     fn dfm_manifest_links_findings_and_verification_to_the_exported_part() {
         use boardstudio_model::model::{Finding, Scope, Severity};
 
-        let mut document = ProjectDoc::empty("test", "Fixture");
+        let mut document = crate::test_support::TestDoc::new("test")
+            .board("board", &[])
+            .build();
         document.revision = 12;
-        let mut assembly = boardstudio_application::CoreEngine::resolve_mechanical(&document, &[]);
+        let configuration = crate::test_support::default_mech_config("board");
+        document.mechanical = Some(configuration.clone());
+        let mut assembly = boardstudio_application::CoreEngine::resolve_mechanical(
+            &document,
+            &[boardstudio_model::model::Contour {
+                hole: false,
+                points: [(0., 0.), (60., 0.), (60., 40.), (0., 40.)]
+                    .map(|(x, y)| boardstudio_model::model::Vec2 { x, y })
+                    .to_vec(),
+            }],
+        );
+        assembly.diagnostics.clear();
         assembly.diagnostics.push(Finding {
             id: "mechanical:dfm:wall:bottom".into(),
             scope: Scope::Case,
@@ -594,7 +719,13 @@ mod tests {
             },
         }];
         let manifest: serde_json::Value = serde_json::from_slice(
-            &dfm_report(&assembly, MechanicalPackageScope::Jlc3dpStl, &verified).unwrap(),
+            &dfm_report(
+                &assembly,
+                &configuration,
+                MechanicalPackageScope::Jlc3dpStl,
+                &verified,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(manifest["revision"], 12);
