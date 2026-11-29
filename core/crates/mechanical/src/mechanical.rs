@@ -908,6 +908,7 @@ pub(crate) fn propose_mounts(config: &MechanicalConfiguration, contours: &[Conto
         keepouts: &KeepoutMap::from_configuration(config),
         clearance: config.clearance,
         rim_margin: config.clearance.max(0.2),
+        upper_clearance: None,
     }
     .mounts(
         3.,
@@ -1118,14 +1119,16 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             .iter()
             .any(|entry| entry.kind == KeepoutKind::SwitchHousing)
     {
+        let hole = 2.2;
         let search = placement::MountSearch {
             material: contours,
             pcb: None,
             keepouts: &keepouts,
             clearance: effective_config.clearance,
             rim_margin: effective_config.clearance.max(0.2),
+            upper_clearance: (effective_config.mount == MechanicalMount::Tray)
+                .then(|| hole / 2.0 + effective_config.clearance.max(0.2)),
         };
-        let hole = 2.2;
         effective_config.mounts = search.mounts(
             hole,
             hole / 2.0 + placement::radial_wall(&effective_config),

@@ -141,6 +141,23 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             add("plate-process".into(), Severity::Error, "The plate process record must match the assembly plate method and thickness; change the shared plate settings to regenerate its geometry.".into());
         }
     }
+    // Internal closures are validated against their case lands by the generator;
+    // their independent positions intentionally lie outside the floating plate.
+    let internal_closures =
+        config.internal_gasket.is_some() && config.mount == crate::model::MechanicalMount::Gasket;
+    let rigid_mounts = config.mount == crate::model::MechanicalMount::Rigid;
+    let plate_mounts: Vec<_> = config
+        .mounts
+        .iter()
+        .filter(|_| rigid_mounts)
+        .chain(
+            config
+                .closure_mounts
+                .iter()
+                .flatten()
+                .filter(|_| !internal_closures),
+        )
+        .collect();
     if config.method == PlateMethod::PcbFr4 {
         let rules = dfm::DfmRuleSet::for_profile(ManufacturingProcessProfile::JlcPcbFr4);
         let Some(slot) = rules.routed_slot else {
@@ -156,7 +173,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 "JLC PCB capability snapshot {LEGACY_VERSION}: documented minimum NPTH {min_hole:.1} mm, non-plated slot {min_slot:.1} mm; slot tolerance ±{tolerance:.1} mm. Supplier review is required for routing shape and stock selection."
             ),
         );
-        for mount in &config.mounts {
+        for mount in &plate_mounts {
             if mount.hole_diameter < min_hole {
                 add(
                     format!("drill:{}", mount.id),
@@ -190,22 +207,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             }
         }
     }
-    // Internal closures are validated against their case lands by the generator;
-    // their independent positions intentionally lie outside the floating plate.
-    let internal_closures =
-        config.internal_gasket.is_some() && config.mount == crate::model::MechanicalMount::Gasket;
-    let mounts: Vec<_> = config
-        .mounts
-        .iter()
-        .chain(
-            config
-                .closure_mounts
-                .iter()
-                .flatten()
-                .filter(|_| !internal_closures),
-        )
-        .collect();
-    for (index, mount) in mounts.iter().enumerate() {
+    for mount in &plate_mounts {
         let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
         let material = contours
             .iter()
@@ -232,7 +234,22 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 ),
             );
         }
-        for other in mounts.iter().skip(index + 1) {
+    }
+    let all_mounts: Vec<_> = config
+        .mounts
+        .iter()
+        .filter(|_| config.mount != crate::model::MechanicalMount::Gasket)
+        .chain(
+            config
+                .closure_mounts
+                .iter()
+                .flatten()
+                .filter(|_| !internal_closures),
+        )
+        .collect();
+    for (index, mount) in all_mounts.iter().enumerate() {
+        let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
+        for other in all_mounts.iter().skip(index + 1) {
             let other_radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
             if distance(mount.at, other.at) < radius + other_radius + config.clearance {
                 add(

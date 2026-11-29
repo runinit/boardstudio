@@ -155,9 +155,54 @@ pub(in crate::mechanical) struct MountSearch<'a> {
     pub(super) keepouts: &'a KeepoutMap,
     pub(super) clearance: f64,
     pub(super) rim_margin: f64,
+    /// When set (for under-PCB Tray standoffs), upper-layer keepouts check this
+    /// smaller fastener radius and keycap envelopes are ignored because M2 screws
+    /// fasten the PCB underneath the plate and keycaps.
+    pub(super) upper_clearance: Option<f64>,
 }
 
 impl MountSearch<'_> {
+    fn interstice_seeds(&self) -> Vec<Vec2> {
+        if self.upper_clearance.is_none() {
+            return Vec::new();
+        }
+        let centers: Vec<Vec2> = self
+            .keepouts
+            .entries()
+            .iter()
+            .filter(|entry| entry.kind == KeepoutKind::SwitchHousing)
+            .map(|entry| {
+                let (min, max) = crate::geometry2d::points_bounds(&entry.points);
+                Vec2 {
+                    x: (min.x + max.x) * 0.5,
+                    y: (min.y + max.y) * 0.5,
+                }
+            })
+            .collect();
+        let mut seeds = Vec::new();
+        for (i, a) in centers.iter().enumerate() {
+            for b in &centers[i + 1..] {
+                let dx = (b.x - a.x).abs();
+                let dy = (b.y - a.y).abs();
+                if (15.0..=24.0).contains(&dx) && (15.0..=24.0).contains(&dy) {
+                    let mid = Vec2 {
+                        x: (a.x + b.x) * 0.5,
+                        y: (a.y + b.y) * 0.5,
+                    };
+                    for sy in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                        for sx in [-0.5, 0.0, 0.5] {
+                            seeds.push(Vec2 {
+                                x: mid.x + sx,
+                                y: mid.y + sy,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        seeds
+    }
+
     pub(super) fn mounts(
         &self,
         hole_diameter: f64,
@@ -172,6 +217,7 @@ impl MountSearch<'_> {
             y: (min.y + max.y) / 2.,
         };
         let candidates: Vec<_> = grid(self.material, radius + setback)
+            .chain(self.interstice_seeds())
             .filter_map(|at| {
                 if !inside_outline(at, self.material) {
                     return None;
@@ -182,13 +228,20 @@ impl MountSearch<'_> {
                     .map(|ring| edge_distance(&ring.points, at))
                     .fold(f64::INFINITY, f64::min)
                     - radius;
-                if margin + 1e-7 < setback
-                    || !self
-                        .keepouts
-                        .entries()
-                        .iter()
-                        .all(|entry| entry.clears_circle(at, radius + setback))
-                {
+                let clears_keepouts = self.keepouts.entries().iter().all(|entry| {
+                    let required = match self.upper_clearance {
+                        Some(_) if entry.kind == KeepoutKind::KeycapEnvelope => return true,
+                        Some(upper)
+                            if !matches!(entry.band, Band::PcbBottom | Band::FullStack)
+                                && entry.kind != KeepoutKind::PortAccessCorridor =>
+                        {
+                            upper
+                        }
+                        _ => radius + setback,
+                    };
+                    entry.clears_circle(at, required)
+                });
+                if margin + 1e-7 < setback || !clears_keepouts {
                     return None;
                 }
                 let rim = self.pcb.is_some_and(|pcb| {
@@ -279,6 +332,7 @@ pub(super) fn closures(
         rim_margin: config
             .clearance
             .max(crate::mechanical_checks::minimum_wall(config)),
+        upper_clearance: None,
     };
     let mut best = Vec::new();
     let count = target_count(pcb);

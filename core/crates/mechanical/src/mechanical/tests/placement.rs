@@ -649,3 +649,42 @@ fn side_switch_is_blocked_by_switch_housing_while_reverse_usb_passes_underneath(
         finding.id == "mechanical:auto-port-skipped:pwr" && finding.severity == Severity::Warning
     }));
 }
+
+#[test]
+fn auto_tray_finds_inter_switch_standoffs_on_standard_ortho_mx_hotswap_matrix() {
+    use crate::mechanical::{MechanicalTarget, inputs::effective_document, resolve};
+    let mut parts = Vec::new();
+    for row in 0..5 {
+        for column in 0..6 {
+            parts.push(part_at(
+                &format!("key-{row}-{column}"),
+                "mx",
+                column as f64 * 19.05,
+                row as f64 * 19.05,
+            ));
+        }
+    }
+    let mut doc = switch_document(parts, vec![mx()]);
+    doc.mechanical = None;
+    let target = MechanicalTarget::Board {
+        board_id: "board".into(),
+    };
+    let (effective, contours) = effective_document(&doc, &target).unwrap();
+    let assembly = resolve(&effective, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert_eq!(
+        assembly.suggested_suspension_mounts.len(),
+        4,
+        "expected 4 tray standoffs on 5x6 MX hotswap matrix, got {:?} ({:?})",
+        assembly.suggested_suspension_mounts,
+        assembly.diagnostics
+    );
+    assert!(
+        !assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:mounts"),
+        "unexpected missing-mounts warning: {:?}",
+        assembly.diagnostics
+    );
+}
