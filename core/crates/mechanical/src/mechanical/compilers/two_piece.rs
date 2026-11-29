@@ -1,10 +1,20 @@
-//! Two-piece top + bottom enclosure compiler (bezel margins, blocker top frames,
-//! stepped alignment lips/rabbets, and configurable parting seam Z).
-use super::{ArchitectureCompiler, CompileContext, CompiledEnclosure, rigid};
-use crate::model::TwoPieceSpec;
+//! Two-piece enclosure geometry shared by the plate mounting architectures.
+
+use super::{
+    ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
+    closure_joint, cnc_body_contours, enclosure_openings, push_issue, suspension_joint,
+};
+use crate::geometry::{BooleanOverlayRule, overlay, part_to_world};
+use crate::geometry2d::{
+    add, centered_rect, convex_hull, distance, inside_outline, intersect_contours, paths,
+    regular_polygon, scale, shapes_ref_to_contours, sub, subtract_polygon,
+};
+use crate::mechanical::{
+    dfm, expanded_outline, is_switch_position, joints, placement, plate_case_ir, ports, stack,
+};
+use crate::model::*;
 
 pub(super) struct TwoPieceCompiler {
-    #[allow(dead_code)]
     pub(super) spec: TwoPieceSpec,
 }
 
@@ -14,9 +24,996 @@ impl ArchitectureCompiler for TwoPieceCompiler {
     }
 
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        rigid::RigidCompiler {
-            pending_architecture: Some("two-piece"),
+        build_two_piece(ctx, &self.spec, PlateMount::Separate)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlateMount {
+    Separate,
+    Top,
+    Bottom,
+    Integrated,
+}
+
+pub(super) fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
+    contours.iter().filter(|ring| !ring.hole).cloned().collect()
+}
+
+pub(super) fn inset_windows(
+    outer: &[Contour],
+    inset: f64,
+    id: &str,
+) -> Result<Vec<Contour>, String> {
+    let mut windows = Vec::new();
+    for ring in outer {
+        windows.extend(
+            crate::case::offset_polygon(&ring.points, -inset, id)?
+                .into_iter()
+                .map(|points| Contour {
+                    points,
+                    hole: false,
+                }),
+        );
+    }
+    if windows.is_empty() {
+        return Err(format!("The wall inset leaves no opening in '{id}'."));
+    }
+    Ok(windows)
+}
+
+/// Windows are already clipped to the interior. Keep the shared exterior coordinates
+/// verbatim, including when a window contains a solid blocker island.
+pub(super) fn frame_profile(outer: &[Contour], windows: &[Contour]) -> Vec<Contour> {
+    let mut contours = outer.to_vec();
+    contours.extend(windows.iter().cloned().map(|mut ring| {
+        ring.hole = !ring.hole;
+        ring
+    }));
+    contours
+}
+
+fn difference(subject: &[Contour], clip: &[Contour]) -> Vec<Contour> {
+    shapes_ref_to_contours(&overlay(
+        &paths(subject),
+        &paths(clip),
+        BooleanOverlayRule::Difference,
+    ))
+}
+
+fn blocker_windows(
+    ctx: &CompileContext<'_>,
+    blocker: &BlockerSpec,
+    cavity: &[Contour],
+) -> Vec<Contour> {
+    let mut windows = Vec::new();
+    if let Some(board) = ctx
+        .document
+        .boards
+        .iter()
+        .find(|board| board.id == ctx.config.board_id)
+    {
+        for part in ctx
+            .document
+            .parts
+            .iter()
+            .filter(|part| board.part_ids.contains(&part.id))
+        {
+            let Some(definition) = ctx
+                .document
+                .definitions
+                .iter()
+                .find(|definition| definition.id == part.definition_id)
+            else {
+                continue;
+            };
+            if !is_switch_position(part, definition) {
+                continue;
+            }
+            let size = part
+                .keycap
+                .or(definition.keycap)
+                .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
+            let gap = 2.0 * blocker.gap_mm;
+            let points = centered_rect(Vec2 {
+                x: size.x + gap,
+                y: size.y + gap,
+            })
+            .map(|point| part_to_world(point, &part.pose, part.side.clone()))
+            .to_vec();
+            windows = shapes_ref_to_contours(&overlay(
+                &paths(&windows),
+                &paths(&[Contour {
+                    points,
+                    hole: false,
+                }]),
+                BooleanOverlayRule::Union,
+            ));
         }
-        .compile(ctx)
+    }
+    if windows.is_empty() {
+        windows = cavity.to_vec();
+    } else {
+        windows = intersect_contours(&windows, cavity);
+    }
+    for region in &blocker.blocked_regions {
+        windows = subtract_polygon(&windows, region);
+    }
+    windows
+}
+
+/// Reserve a connected pad wherever a fastener would otherwise land in a window.
+/// The pad reaches the nearest edge so a window never leaves a loose island at a bolt.
+pub(super) fn reserve_fastener_material(windows: &mut Vec<Contour>, mount: &Mount) {
+    let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter + 1.6) / 2.0;
+    let pad = regular_polygon(mount.at, radius, radius, 16, true);
+    if !inside_outline(mount.at, windows) {
+        *windows = subtract_polygon(windows, &pad);
+        return;
+    }
+    let nearest = windows
+        .iter()
+        .flat_map(|ring| {
+            ring.points
+                .iter()
+                .zip(ring.points.iter().cycle().skip(1))
+                .filter_map(|(&a, &b)| {
+                    let delta = sub(b, a);
+                    let length_sq = delta.x * delta.x + delta.y * delta.y;
+                    let offset = sub(mount.at, a);
+                    (length_sq > 0.0).then(|| {
+                        add(
+                            a,
+                            scale(
+                                delta,
+                                ((offset.x * delta.x + offset.y * delta.y) / length_sq)
+                                    .clamp(0.0, 1.0),
+                            ),
+                        )
+                    })
+                })
+        })
+        .min_by(|a, b| distance(*a, mount.at).total_cmp(&distance(*b, mount.at)));
+    if let Some(edge) = nearest {
+        let bridge = convex_hull(
+            pad.into_iter()
+                .chain(regular_polygon(edge, radius, radius, 16, true))
+                .collect(),
+        );
+        *windows = subtract_polygon(windows, &bridge);
+    }
+}
+
+pub(super) fn build_two_piece(
+    ctx: &CompileContext<'_>,
+    spec: &TwoPieceSpec,
+    mode: PlateMount,
+) -> CompiledEnclosure {
+    match build_shells(ctx, spec, mode) {
+        Ok(out) => out,
+        Err((id, message)) => {
+            let mut out = CompiledEnclosure::default();
+            push_issue(
+                &mut out,
+                id,
+                Severity::Error,
+                &message,
+                vec!["bottom".into(), "top-case".into()],
+            );
+            out
+        }
+    }
+}
+
+fn build_shells(
+    ctx: &CompileContext<'_>,
+    spec: &TwoPieceSpec,
+    mode: PlateMount,
+) -> Result<CompiledEnclosure, (&'static str, String)> {
+    spec.validate()
+        .map_err(|message| ("two-piece-spec", message))?;
+    let d = ctx.datums;
+    let config = ctx.config;
+    let integrated = mode == PlateMount::Integrated;
+    let seam = spec.parting_seam_z.unwrap_or(d.parting_seam_z);
+    let top_z = d.plate_top.max(spec.bezel_top_height);
+    if !(seam > d.floor_z && seam < top_z) {
+        return Err((
+            "parting-seam",
+            "The parting seam must be above the case floor and below the top of the bezel.".into(),
+        ));
+    }
+    if integrated && seam >= d.plate_top {
+        return Err((
+            "parting-seam",
+            "The integrated plate must meet the top case at or above its parting seam.".into(),
+        ));
+    }
+    let geometry_error = |message| ("two-piece-profile", message);
+    let revision = ctx.document.revision;
+    let wall = config.wall_thickness.max(spec.bezel_margin);
+    let wall_height = (seam - d.floor_z).max(0.0);
+    let mut out = CompiledEnclosure::default();
+    let outer = outer_rings(ctx.frame_contours);
+    let outer = if wall > config.wall_thickness {
+        expanded_outline(&outer, wall - config.wall_thickness, revision).map_err(geometry_error)?
+    } else {
+        outer
+    };
+    let radius = dfm::cavity_corner_radius(config, "bottom", wall_height);
+    let outer = cnc_body_contours(config, revision, outer, radius, &mut out);
+    let cavity = inset_windows(&outer, wall, "top-case").map_err(geometry_error)?;
+    let mut window = spec.blocker.as_ref().map_or_else(
+        || cavity.clone(),
+        |blocker| blocker_windows(ctx, blocker, &cavity),
+    );
+
+    let closures = config.closure_mounts.clone().unwrap_or_else(|| {
+        placement::closures(config, ctx.contours, &outer, ctx.keepouts, wall_height)
+    });
+    for mount in &closures {
+        reserve_fastener_material(&mut window, mount);
+        let mut joint = closure_joint(
+            mount,
+            d,
+            config.clearance,
+            "top-case",
+            vec!["bottom".into()],
+            false,
+        );
+        joint.z_from = d.bottom_z;
+        joint.z_to = top_z;
+        joint.boss_diameter = None;
+        out.joints.push(joint);
+    }
+
+    apply_opening_allowance(ctx, &mut out);
+
+    let mut bottom = plate_case_ir(
+        revision,
+        "bottom",
+        "Bottom case",
+        &config.board_id,
+        Some(d.bottom_z),
+        d.bottom_thickness,
+        outer.clone(),
+    );
+    bottom.body.kind = CaseKind::Tray;
+    bottom.body.role = Some(BodyRole::BottomCase);
+    bottom.body.wall_height = Some(wall_height);
+    bottom.body.wall_thickness = Some(wall);
+    bottom.body.cavity_corner_radius = radius;
+
+    let plate_mounts =
+        super::mounts::emit_plate_mounts(ctx, mode, &closures, &cavity, top_z, &mut out);
+    for mount in &plate_mounts {
+        if mode == PlateMount::Top {
+            reserve_fastener_material(&mut window, mount);
+        }
+    }
+
+    let plate_contours = out.plate_contours.as_deref().unwrap_or(ctx.plate_contours);
+    // On a raised bezel, the upper rim and fastening pads sit on top of the plate.
+    // The lower skirt opens to the full plate cavity.
+    let lower_skirt = !integrated && seam < d.plate_top && d.plate_top < top_z;
+    if !integrated {
+        let plate_window = if seam < d.plate_top && !lower_skirt {
+            &window
+        } else {
+            &cavity
+        };
+        let mut plate = plate_case_ir(
+            revision,
+            "plate",
+            "Switch plate",
+            &config.board_id,
+            Some(d.plate_bottom),
+            config.plate_thickness,
+            intersect_contours(plate_contours, plate_window),
+        );
+        plate.body.role = Some(BodyRole::Plate);
+        out.bodies.push(plate);
+    }
+    let top_profile = frame_profile(&outer, &window);
+    let mut top = plate_case_ir(
+        revision,
+        "top-case",
+        "Top case",
+        &config.board_id,
+        Some(seam),
+        top_z - if lower_skirt { d.plate_top } else { seam },
+        top_profile,
+    );
+    if lower_skirt {
+        top.body.kind = CaseKind::Lid;
+        top.body.wall_height = Some(d.plate_top - seam);
+    }
+    top.body.role = Some(BodyRole::TopCase);
+    top.body.wall_thickness = Some(wall);
+    let (manual, _) = enclosure_openings(ctx, false);
+    add_openings(
+        ctx,
+        &mut bottom,
+        &mut top,
+        seam,
+        top_z,
+        manual,
+        &mut out.diagnostics,
+    );
+
+    if mode == PlateMount::Separate {
+        for mount in ctx.suspension_bosses {
+            out.joints.push(suspension_joint(
+                mount,
+                joints::JointKind::RigidSupport,
+                d,
+                config,
+            ));
+        }
+    }
+
+    out.stack = stack::build_stack(
+        config,
+        d.pcb_bottom,
+        d.bottom_foam_z,
+        d.battery_z,
+        d.battery_height,
+        d.bottom_z,
+    );
+    if integrated {
+        out.stack.retain(|layer| layer.id != "plate");
+    }
+    out.stack.push(MechanicalStackLayer {
+        id: "top-case".into(),
+        z: seam,
+        thickness: top_z - seam,
+    });
+    for (id, z, thickness, contours) in [
+        (
+            "plate-foam",
+            d.plate_foam_z,
+            d.plate_foam_thickness,
+            ctx.plate_foam_contours,
+        ),
+        (
+            "bottom-foam",
+            d.bottom_foam_z,
+            d.bottom_foam_thickness,
+            ctx.bottom_foam_contours,
+        ),
+    ] {
+        if thickness > 0.0 {
+            let mut foam = plate_case_ir(
+                revision,
+                id,
+                id,
+                &config.board_id,
+                Some(z),
+                thickness,
+                contours.to_vec(),
+            );
+            foam.body.role = Some(BodyRole::Foam);
+            out.bodies.push(foam);
+        }
+    }
+    let shells = out.bodies.len();
+    out.bodies.extend([bottom, top]);
+    if integrated || spec.lip.is_some() {
+        let (bottom_ops, top_ops) = shell_ops(
+            ctx,
+            &out.bodies[shells..],
+            &outer,
+            &cavity,
+            plate_contours,
+            spec.lip.as_ref(),
+            integrated,
+        )
+        .map_err(geometry_error)?;
+        finish_exact_shells(ctx, &mut out, shells, [bottom_ops, top_ops]);
+    }
+    Ok(out)
+}
+
+fn add_openings(
+    ctx: &CompileContext<'_>,
+    bottom: &mut CaseIR,
+    top: &mut CaseIR,
+    seam: f64,
+    top_z: f64,
+    manual: Vec<CaseOpening>,
+    diagnostics: &mut Vec<Finding>,
+) {
+    for opening in manual {
+        for (body, low, high) in [
+            (&mut *bottom, ctx.datums.bottom_z, seam),
+            (&mut *top, seam, top_z),
+        ] {
+            let z = opening.z.max(low);
+            let end = (opening.z + opening.height).min(high);
+            if end > z {
+                body.body
+                    .openings
+                    .get_or_insert_with(Vec::new)
+                    .push(CaseOpening {
+                        points: opening.points.clone(),
+                        z,
+                        height: end - z,
+                    });
+            }
+        }
+    }
+    for port in ctx.auto_openings {
+        let opening = &port.opening;
+        let crosses_seam = opening.z < seam && opening.z + opening.height > seam;
+        let body = if opening.z < seam {
+            &mut *bottom
+        } else {
+            &mut *top
+        };
+        let openings = body.body.openings.get_or_insert_with(Vec::new);
+        let index = openings.len();
+        openings.push(opening.clone());
+        body.body
+            .feature_semantics
+            .insert(format!("opening:{index}"), FeatureSemantic::PortCutout);
+        if !crosses_seam {
+            // Refit single-body ports to the actual bezel. Stage 3 owns multi-body clipping.
+            ports::fit_openings(
+                std::slice::from_mut(body),
+                std::slice::from_ref(port),
+                &[],
+                true,
+                diagnostics,
+            );
+        }
+    }
+}
+
+fn profile_extrusions(
+    template: &CaseIR,
+    contours: Vec<Contour>,
+    id: &str,
+    z_min: f64,
+    z_max: f64,
+) -> Result<Vec<BodyOp>, String> {
+    if z_max <= z_min {
+        return Ok(Vec::new());
+    }
+    let body = plate_case_ir(
+        template.revision,
+        id,
+        id,
+        &template.body.board_id,
+        Some(z_min),
+        z_max - z_min,
+        contours,
+    );
+    let prepared = crate::case::prepare(&CaseAssemblyIR {
+        revision: template.revision,
+        bodies: vec![body],
+    })?;
+    Ok(prepared
+        .bodies
+        .into_iter()
+        .flat_map(|body| body.regions)
+        .enumerate()
+        .map(|(i, region)| BodyOp::Extrude {
+            id: format!("{id}:{i}"),
+            outer: ExactRing::from_polygon(&region.outer),
+            holes: region
+                .holes
+                .iter()
+                .map(|hole| ExactRing::from_polygon(hole))
+                .collect(),
+            z_min,
+            z_max,
+            semantic: None,
+        })
+        .collect())
+}
+
+fn shell_ops(
+    ctx: &CompileContext<'_>,
+    shells: &[CaseIR],
+    outer: &[Contour],
+    cavity: &[Contour],
+    plate: &[Contour],
+    lip: Option<&AlignmentLipSpec>,
+    integrated: bool,
+) -> Result<(Vec<BodyOp>, Vec<BodyOp>), String> {
+    let [bottom, top] = shells else {
+        return Err("The enclosure requires a bottom and a top shell.".into());
+    };
+    let d = ctx.datums;
+    let seam = top.body.z.unwrap_or(d.parting_seam_z);
+    let top_z = seam + top.body.thickness + top.body.wall_height.unwrap_or(0.0);
+    let lip_height = lip.map_or(0.0, |lip| lip.height);
+    let mut bottom_ops = profile_extrusions(
+        bottom,
+        outer.to_vec(),
+        "bottom-stock",
+        d.bottom_z,
+        seam + lip_height,
+    )?;
+    let cavity = if let Some(radius) = bottom.body.cavity_corner_radius {
+        outer
+            .iter()
+            .flat_map(|ring| {
+                let owned: Vec<_> = cavity
+                    .iter()
+                    .filter(|hole| {
+                        boardstudio_contracts::polygon_contains(&ring.points, hole.points[0])
+                    })
+                    .map(|hole| hole.points.clone())
+                    .collect();
+                crate::case::fillet_profile(&ring.points, &owned, &ring.points, radius, false)
+                    .map_or(owned, |(_, rounded)| rounded)
+                    .into_iter()
+                    .map(|points| Contour {
+                        points,
+                        hole: false,
+                    })
+            })
+            .collect()
+    } else {
+        cavity.to_vec()
+    };
+    bottom_ops.extend(
+        cavity
+            .iter()
+            .enumerate()
+            .map(|(i, window)| BodyOp::SubtractPrism {
+                id: format!("cavity:{i}"),
+                ring: ExactRing::from_polygon(&window.points),
+                z_min: d.floor_z,
+                z_max: seam + lip_height,
+                semantic: None,
+            }),
+    );
+
+    let mut top_ops = if integrated {
+        let mut ops = profile_extrusions(
+            top,
+            difference(outer, &cavity),
+            "lower-bezel",
+            seam,
+            d.plate_bottom,
+        )?;
+        let switch_holes: Vec<_> = plate
+            .iter()
+            .filter(|ring| ring.hole)
+            .map(|ring| Contour {
+                hole: false,
+                points: ring.points.clone(),
+            })
+            .collect();
+        ops.extend(profile_extrusions(
+            top,
+            difference(outer, &switch_holes),
+            "integrated-plate",
+            seam.max(d.plate_bottom),
+            d.plate_top,
+        )?);
+        ops.extend(profile_extrusions(
+            top,
+            top.contours.clone(),
+            "upper-bezel",
+            d.plate_top,
+            top_z,
+        )?);
+        ops
+    } else {
+        let ledge_z = seam + top.body.wall_height.unwrap_or(0.0);
+        let mut ops = profile_extrusions(
+            top,
+            frame_profile(outer, &cavity),
+            "lower-skirt",
+            seam,
+            ledge_z,
+        )?;
+        ops.extend(profile_extrusions(
+            top,
+            top.contours.clone(),
+            "top-bezel",
+            ledge_z,
+            top_z,
+        )?);
+        ops
+    };
+
+    if let Some(lip) = lip {
+        let inset = lip.width + lip.radial_clearance;
+        let depth = lip.height + lip.vertical_clearance;
+        if lip.width >= bottom.body.wall_thickness.unwrap_or(0.0)
+            || lip.radial_clearance >= lip.width
+            || seam + depth >= top_z
+        {
+            return Err("The alignment lip and its clearance must fit within the mating wall and bezel height.".into());
+        }
+        let rabbet_rings = if lip.radial_clearance == 0.0 {
+            outer.to_vec()
+        } else {
+            expanded_outline(outer, 2.0 * lip.radial_clearance, ctx.document.revision)?
+        };
+        for (i, ring) in outer.iter().enumerate() {
+            bottom_ops.push(BodyOp::StepRabbet {
+                id: format!("alignment-lip:{i}"),
+                ring: ExactRing::from_polygon(&ring.points),
+                z_min: seam,
+                z_max: seam + lip.height,
+                inset: lip.width,
+                semantic: Some(FeatureSemantic::AlignmentLip),
+            });
+        }
+        for (i, ring) in rabbet_rings.iter().enumerate() {
+            top_ops.push(BodyOp::StepRabbet {
+                id: format!("alignment-rabbet:{i}"),
+                ring: ExactRing::from_polygon(&ring.points),
+                z_min: seam,
+                z_max: seam + depth,
+                inset: -inset,
+                semantic: Some(FeatureSemantic::AlignmentLip),
+            });
+        }
+    }
+    Ok((bottom_ops, top_ops))
+}
+
+fn finish_exact_shells(
+    ctx: &CompileContext<'_>,
+    out: &mut CompiledEnclosure,
+    shells: usize,
+    ops: [Vec<BodyOp>; 2],
+) {
+    // Stage 3 writes legacy fields, so settle cuts before converting both shells.
+    // Empty contours identify self-contained bodies and keep the later port pass from recutting them.
+    ports::fit_openings(
+        &mut out.bodies[shells..],
+        ctx.auto_openings,
+        &[],
+        false,
+        &mut out.diagnostics,
+    );
+    let [mut bottom_ops, top_ops] = ops;
+    if let Some(lip_top) = bottom_ops.iter().find_map(|op| match op {
+        BodyOp::StepRabbet { z_max, .. } => Some(*z_max),
+        _ => None,
+    }) {
+        let top = &out.bodies[shells + 1].body;
+        for (index, opening) in top.openings.iter().flatten().enumerate() {
+            let z_max = (opening.z + opening.height).min(lip_top);
+            if z_max > opening.z {
+                bottom_ops.push(BodyOp::SubtractPrism {
+                    id: format!("lip-clearance:{index}"),
+                    ring: ExactRing::from_polygon(&opening.points),
+                    z_min: opening.z,
+                    z_max,
+                    semantic: None,
+                });
+            }
+        }
+    }
+    let compiled = joints::compile_joints(&out.joints, &out.bodies, ctx.config);
+    joints::apply_compiled_joints(&mut out.bodies, &compiled);
+    out.generated_hardware.extend(compiled.hardware);
+    out.joints.retain_mut(|joint| {
+        joint.receiver_body_id.clear();
+        joint.pass_through_body_ids.clear();
+        joint.needs_pcb_hole
+    });
+    for (shell, mut ops) in out.bodies[shells..].iter_mut().zip([bottom_ops, top_ops]) {
+        let body = &mut shell.body;
+        let base = body.z.unwrap_or(0.0);
+        let top = base + body.thickness + body.wall_height.unwrap_or(0.0);
+        for mount in body.mounts.take().into_iter().flatten() {
+            let mut drill_top = top;
+            if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
+                let boss_base = base + body.thickness;
+                drill_top = drill_top.max(boss_base + height);
+                ops.push(BodyOp::UnionCylinder {
+                    id: format!("boss:{}", mount.id),
+                    at: mount.at,
+                    radius: diameter / 2.0,
+                    z_min: boss_base,
+                    z_max: boss_base + height,
+                    semantic: None,
+                });
+            }
+            ops.push(BodyOp::SubtractCylinder {
+                id: format!("hole:{}", mount.id),
+                at: mount.at,
+                radius: mount.hole_diameter / 2.0,
+                z_min: base,
+                z_max: drill_top,
+                semantic: None,
+            });
+        }
+        for feature in body.features.take().into_iter().flatten() {
+            // The joint compiler emits round seats for the mount architectures.
+            if let CaseFeature::RoundSeat {
+                id,
+                at,
+                z,
+                height,
+                diameter,
+            } = feature
+            {
+                ops.push(BodyOp::SubtractCylinder {
+                    semantic: body.feature_semantics.remove(&id),
+                    id,
+                    at,
+                    radius: diameter / 2.0,
+                    z_min: z,
+                    z_max: z + height,
+                });
+            }
+        }
+        for (index, opening) in body.openings.take().into_iter().flatten().enumerate() {
+            let id = format!("opening:{index}");
+            ops.push(BodyOp::SubtractPrism {
+                semantic: body.feature_semantics.remove(&id),
+                id,
+                ring: ExactRing::from_polygon(&opening.points),
+                z_min: opening.z,
+                z_max: opening.z + opening.height,
+            });
+        }
+        body.allow_multi_shell = shell
+            .contours
+            .iter()
+            .filter(|ring| !ring.hole)
+            .nth(1)
+            .is_some();
+        body.cavity_corner_radius = None;
+        body.ops = ops;
+        shell.contours.clear();
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
+    use crate::test_support::{configuration, definition, part_at, rectangle, switch_document};
+
+    pub(in crate::mechanical::compilers) fn spec() -> TwoPieceSpec {
+        TwoPieceSpec {
+            bezel_top_height: 8.0,
+            bezel_margin: 4.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+        }
+    }
+
+    pub(in crate::mechanical::compilers) fn document(
+        architecture: EnclosureArchitecture,
+    ) -> ProjectDoc {
+        let mut doc = switch_document(vec![], vec![]);
+        let mut config = configuration("board");
+        config.architecture = Some(architecture);
+        config.closure_mounts = Some(vec![fastener("case-screw", 2.0, 8.0)]);
+        doc.mechanical = Some(config);
+        doc
+    }
+
+    pub(in crate::mechanical::compilers) fn fastener(id: &str, x: f64, y: f64) -> Mount {
+        Mount {
+            id: id.into(),
+            at: Vec2 { x, y },
+            kind: MountKind::Hole,
+            hole_diameter: 2.0,
+            boss_diameter: Some(5.0),
+            height: None,
+        }
+    }
+
+    pub(in crate::mechanical::compilers) fn compile(
+        doc: &ProjectDoc,
+        pcb: &[Contour],
+        compiler: impl ArchitectureCompiler,
+    ) -> CompiledEnclosure {
+        let config = doc.mechanical.as_ref().unwrap();
+        let frame =
+            expanded_outline(pcb, config.wall_thickness + config.clearance, doc.revision).unwrap();
+        let d = EnclosureDatums::solve(config, -config.pcb_thickness, config.battery_height);
+        compiler.compile(&CompileContext {
+            document: doc,
+            config,
+            contours: pcb,
+            plate_contours: &frame,
+            frame_contours: &frame,
+            plate_foam_contours: pcb,
+            bottom_foam_contours: pcb,
+            profile_openings: &[],
+            auto_openings: &[],
+            component_volumes: &[],
+            keepouts: &KeepoutMap::from_configuration(config),
+            datums: &d,
+            suspension_bosses: &[],
+            prior_blocked: false,
+        })
+    }
+
+    pub(in crate::mechanical::compilers) fn body(
+        assembly: &MechanicalAssembly,
+        id: &str,
+    ) -> CaseIR {
+        assembly
+            .case
+            .bodies
+            .iter()
+            .find(|entry| entry.body.id == id)
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn two_piece_bezel_and_blocker_windows_keep_unoccupied_slots_solid() {
+        let mut two_piece = spec();
+        two_piece.blocker = Some(BlockerSpec {
+            gap_mm: 1.0,
+            blocked_regions: vec![rectangle(12.0, 8.0, 16.0, 25.0).points],
+        });
+        let mut switch = definition("switch", "switch", None);
+        switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+        let mut doc = switch_document(
+            vec![
+                part_at("a", "switch", 20.0, 20.0),
+                part_at("b", "switch", 39.05, 20.0),
+                part_at("c", "switch", 77.15, 20.0),
+            ],
+            vec![switch],
+        );
+        doc.parts.push(part_at("off-board", "switch", 58.1, 20.0));
+        doc.mechanical = document(EnclosureArchitecture::TwoPiece { spec: two_piece }).mechanical;
+        let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 96.0, 40.0)]);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let bottom = body(&assembly, "bottom");
+        let top = body(&assembly, "top-case");
+        assert_eq!(top.body.kind, CaseKind::Lid);
+        assert_eq!(top.body.wall_height, Some(1.5));
+        assert_eq!(bottom.body.wall_thickness, Some(4.0));
+        assert_eq!(
+            bottom.body.z.unwrap() + bottom.body.thickness + bottom.body.wall_height.unwrap(),
+            top.body.z.unwrap()
+        );
+        assert_eq!(
+            top.body.z.unwrap() + top.body.thickness + top.body.wall_height.unwrap_or(0.0),
+            8.0
+        );
+        assert_eq!(
+            crate::geometry2d::contour_bounds(&bottom.contours),
+            crate::geometry2d::contour_bounds(&top.contours)
+        );
+        for x in [20.0, 29.525, 39.05, 77.15] {
+            assert!(
+                !inside_outline(Vec2 { x, y: 20.0 }, &top.contours),
+                "window at x={x}"
+            );
+        }
+        for x in [14.0, 58.1] {
+            assert!(
+                inside_outline(Vec2 { x, y: 20.0 }, &top.contours),
+                "blocker at x={x}"
+            );
+        }
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+    }
+
+    #[test]
+    fn usb_cutout_follows_the_parting_seam_with_and_without_an_alignment_lip() {
+        let mut usb = definition("usb", "connector", None);
+        usb.port_interfaces.push(PortInterface {
+            id: "usb".into(),
+            label: "USB-C".into(),
+            at: Vec2 { x: 0.0, y: 0.0 },
+            out: Vec2 { x: 0.0, y: 1.0 },
+            width: 9.0,
+            z_bottom: 1.5,
+            height: 4.5,
+            corner_radius: 0.0,
+            max_reach: None,
+        });
+        let mut doc = switch_document(vec![part_at("jack", "usb", 30.0, 35.0)], vec![usb]);
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let lip = AlignmentLipSpec {
+            width: 1.0,
+            height: 0.8,
+            radial_clearance: 0.2,
+            vertical_clearance: 0.15,
+        };
+        for alignment in [None, Some(lip.clone())] {
+            let mut spec = spec();
+            spec.parting_seam_z = Some(3.0);
+            spec.lip = alignment.clone();
+            doc.mechanical = document(EnclosureArchitecture::TwoPiece { spec }).mechanical;
+            let assembly = resolve(&doc, &pcb);
+            assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+            assert!(crate::case::prepare(&assembly.case).is_ok());
+            for (id, low, high) in [("bottom", 1.3, 3.0), ("top-case", 3.0, 6.2)] {
+                let shell = body(&assembly, id);
+                let span = if alignment.is_some() {
+                    let mut ops = shell.body.ops.iter();
+                    let Some(BodyOp::StepRabbet {
+                        z_min,
+                        z_max,
+                        inset,
+                        ..
+                    }) = ops.find(|op| {
+                        matches!(
+                            op,
+                            BodyOp::StepRabbet {
+                                semantic: Some(FeatureSemantic::AlignmentLip),
+                                ..
+                            }
+                        )
+                    })
+                    else {
+                        panic!("missing lip or rabbet on {id}");
+                    };
+                    assert_eq!(*z_min, 3.0);
+                    let (expected_inset, expected_depth) = if id == "bottom" {
+                        (1.0, 0.8)
+                    } else {
+                        (-1.2, 0.95)
+                    };
+                    assert_eq!(*inset, expected_inset);
+                    assert!((z_max - z_min - expected_depth).abs() < 1e-9);
+                    let spans: Vec<_> = shell
+                        .body
+                        .ops
+                        .iter()
+                        .filter_map(|op| match op {
+                            BodyOp::SubtractPrism {
+                                z_min,
+                                z_max,
+                                semantic: Some(FeatureSemantic::PortCutout),
+                                ..
+                            } => Some((*z_min, *z_max)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(spans.len(), 1);
+                    if id == "bottom" {
+                        assert!(shell.body.ops.iter().any(|op| matches!(
+                            op, BodyOp::SubtractPrism { id, z_min, z_max, .. }
+                                if id.starts_with("lip-clearance:") && (*z_min, *z_max) == (3.0, 3.8)
+                        )));
+                    }
+                    assert!(shell.body.openings.is_none());
+                    spans[0]
+                } else {
+                    let openings = shell.body.openings.unwrap();
+                    assert_eq!(openings.len(), 1);
+                    (openings[0].z, openings[0].z + openings[0].height)
+                };
+                assert!(
+                    (span.0 - low).abs() < 1e-9 && (span.1 - high).abs() < 1e-9,
+                    "{id}: {span:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seam_must_be_strictly_between_floor_and_bezel_top() {
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        for seam in [-3.0, 8.0] {
+            let spec = TwoPieceSpec {
+                parting_seam_z: Some(seam),
+                ..spec()
+            };
+            let doc = document(EnclosureArchitecture::TwoPiece { spec });
+            let assembly = resolve(&doc, &pcb);
+            assert!(assembly.generation_blocked);
+            assert!(
+                assembly
+                    .diagnostics
+                    .iter()
+                    .any(|finding| finding.id == "mechanical:parting-seam"
+                        && finding.severity == Severity::Error)
+            );
+        }
     }
 }
