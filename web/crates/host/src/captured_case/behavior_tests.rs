@@ -110,8 +110,24 @@ fn preparation_refuses_boards_that_are_not_ready_or_beyond_the_cad_integer_range
 fn blocked_case_preparation_preserves_the_assembly_diagnostics() {
     use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
     let (mut snapshot, scope) = snapshot_with_reference(&"0".repeat(64), 0.0);
+    let doc = Arc::make_mut(&mut snapshot.document);
+    doc.outline.push(
+        serde_json::from_value(serde_json::json!({
+            "kind": "polygon",
+            "id": "board-outline",
+            "operation": "add",
+            "points": [
+                {"x": 0.0, "y": 0.0},
+                {"x": 60.0, "y": 0.0},
+                {"x": 60.0, "y": 40.0},
+                {"x": 0.0, "y": 40.0}
+            ]
+        }))
+        .unwrap(),
+    );
+    doc.boards[0].outline_ids.push("board-outline".into());
     let mut config = effective_inputs(
-        &snapshot.document,
+        doc,
         &snapshot.scene.board_contours,
         &MechanicalTarget::Board {
             board_id: scope.board_id.clone(),
@@ -120,7 +136,10 @@ fn blocked_case_preparation_preserves_the_assembly_diagnostics() {
     .unwrap()
     .configuration;
     config.plate_foam_thickness = config.plate_to_pcb + 10.0;
-    Arc::make_mut(&mut snapshot.document).mechanical = Some(config);
+    doc.mechanical = Some(config);
+    let opened = CoreEngine::new().open(doc.clone()).expect("fixture opens");
+    snapshot.document = Arc::new(opened.document);
+    snapshot.scene = Arc::new(opened.scene);
     let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
     let foam = assembly
         .diagnostics

@@ -233,13 +233,11 @@ pub fn resolved_pair_gasket_supports(
         if member.state != MechanicalFeatureState::Linked {
             continue;
         }
-        let author_support = author_resolved_gasket_support(document, board_contours, feature)?
-            .ok_or_else(|| {
-                format!(
-                    "The author of linked gasket support {} has no resolved placement.",
-                    feature.id
-                )
-            })?;
+        let Some(author_support) =
+            author_resolved_gasket_support(document, board_contours, feature)?
+        else {
+            continue;
+        };
         let mut support = if feature.author == *instance_id {
             author_support
         } else {
