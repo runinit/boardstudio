@@ -164,9 +164,6 @@ impl Runtime {
     typed_commands!(self, self: &Rc<Self>);
 
     pub fn start_generation(self: &Rc<Self>, scope: Scope) -> bool {
-        if !self.allow_generation() {
-            return false;
-        }
         let operation_id = self.operation();
         let before = self.session_identity();
         let step = self
@@ -179,16 +176,6 @@ impl Runtime {
             .any(|effect| matches!(effect, Effect::RunGeneration { .. }));
         self.apply_step(step, before);
         admitted
-    }
-
-    fn allow_generation(&self) -> bool {
-        if self.mechanical_mount_initialization_pending() {
-            self.report(
-                "Finish preparing mounting locations before generating the mechanical assembly.",
-            );
-            return false;
-        }
-        true
     }
 
     pub(super) fn apply_sync<T>(

@@ -944,3 +944,91 @@ fn material_selection_activates_profiles_and_method_changes_reconcile_them() {
     );
     assert_eq!(bottom(&doc).constraints_version, JLC_VERSION);
 }
+
+#[test]
+fn manufacturing_presets_atomically_choose_method_material_and_jlc_rules() {
+    use crate::model::ManufacturingProcessProfile as Profile;
+    let mut doc = document();
+    doc.mechanical = None;
+    for profile in Profile::ALL {
+        assert!(profile.material_options().iter().all(|material| {
+            Profile::from_material(&profile.method(), material) == Some(profile)
+        }));
+        apply(
+            &mut doc,
+            &[],
+            &MechanicalEdit {
+                target: board_target(),
+                change: MechanicalChange::SetManufacturingPreset {
+                    part_id: "plate".into(),
+                    profile,
+                },
+                mounting_hole: None,
+            },
+        )
+        .unwrap();
+        let config = stored(&doc);
+        let process = config
+            .part_processes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|process| process.part_id == "plate")
+            .unwrap();
+        assert_eq!(config.method, profile.method());
+        assert_eq!(process.method, profile.method());
+        assert_eq!(process.profile, Some(profile));
+        assert!(
+            profile
+                .material_options()
+                .contains(&process.material.as_str())
+        );
+        assert_eq!(
+            process.constraints_version,
+            crate::mechanical::dfm::JLC_VERSION
+        );
+        assert!(config.closure_mounts.is_none());
+        assert_eq!(
+            config
+                .part_processes
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|process| process.part_id == "bottom")
+                .unwrap()
+                .profile,
+            Some(Profile::Jlc3dpFdm)
+        );
+    }
+}
+
+#[test]
+fn auto_port_preferences_stay_local_on_a_mirrored_pair() {
+    let mut doc = linked_document();
+    doc.parts.push(part_at("usb", "nano", 0., 0.));
+    doc.definitions.push(definition(
+        "nano",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", json!({}))),
+    ));
+    doc.boards[0].part_ids.push("usb".into());
+    let pair = doc.hardware.as_ref().unwrap().pairs[0].clone();
+    let right = stored_instance(&doc, "right").clone();
+    let changed = apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: instance_target(),
+            change: MechanicalChange::SetAutoPortEnabled {
+                part_id: "usb".into(),
+                enabled: false,
+            },
+            mounting_hole: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(changed, ["left"]);
+    assert_eq!(stored_instance(&doc, "left").disabled_auto_ports, ["usb"]);
+    assert_eq!(stored_instance(&doc, "right"), &right);
+    assert_eq!(doc.hardware.as_ref().unwrap().pairs[0], pair);
+}

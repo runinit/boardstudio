@@ -27,11 +27,15 @@ pub use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange as MechanicalSettingsPatch, MechanicalDimension, MechanicalMountCollection,
 };
 use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
-use boardstudio_core_mechanical::mechanical::{MechanicalEditDisposition, evaluate_edit};
+use boardstudio_core_mechanical::mechanical::edit::default_configuration;
+use boardstudio_core_mechanical::mechanical::{
+    MechanicalEditDisposition, dfm_dimension_fix, evaluate_edit,
+};
 use boardstudio_model::model::{
     EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalBottomStyle,
-    MechanicalConfiguration, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalMount,
-    Mount, MountKind, PartDefinition, PlateMethod, Severity,
+    MechanicalConfiguration, MechanicalConstructionOwnership, MechanicalGasketAnchor,
+    MechanicalGasketSupport, MechanicalMount, Mount, MountKind, PartDefinition, PlateMethod,
+    Severity,
 };
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
@@ -236,13 +240,11 @@ struct SourceKey {
     hole_loaded: bool,
 }
 
-fn closure_init_ready(key: &SourceKey, eligible: bool, durability: &Durability) -> bool {
-    eligible
-        && key.hole_loaded
-        && *durability
-            == Durability::Saved {
-                revision: key.revision,
-            }
+#[derive(Clone, Copy, PartialEq)]
+enum MechanicalState {
+    Auto,
+    Authored,
+    Disabled,
 }
 
 /// Everything projected from the accepted document for one scope, token and revision.
@@ -250,6 +252,9 @@ fn closure_init_ready(key: &SourceKey, eligible: bool, durability: &Durability) 
 pub(crate) struct Source {
     configuration: Option<Rc<MechanicalConfiguration>>,
     preview: Option<Rc<MechanicalConfiguration>>,
+    mechanical_state: MechanicalState,
+    auto_ports: Rc<[AutoPortRow]>,
+    hole_loaded: bool,
     profiles: Rc<[MechanicalProfileChoice]>,
     profile_targets: Rc<[MechanicalProfileTargetChoice]>,
     process_targets: Rc<[MechanicalProcessTarget]>,
@@ -278,17 +283,59 @@ fn project_source(
     let instance_id = key.scope.instance_id.as_deref();
     let contours = &accepted.scene.board_contours;
     let projection = instance_id.and_then(|id| pair_projection(&accepted.document, contours, id));
-    let preview = configuration.is_none().then(|| {
-        boardstudio_core_mechanical::mechanical::effective_inputs(
-            &resolved,
-            contours,
-            &MechanicalTarget::Board {
-                board_id: key.scope.board_id.clone(),
-            },
-        )
-        .ok()
-        .map(|inputs| Rc::new(inputs.configuration))
-    });
+    let stored = &accepted.document;
+    let mechanical_state = if let Some(id) = instance_id {
+        let hardware = stored.hardware.as_ref()?;
+        let instance = hardware
+            .instances
+            .iter()
+            .find(|instance| instance.id == id)?;
+        if instance.mechanical.is_some()
+            || (configuration.is_some()
+                && instance.construction_ownership == MechanicalConstructionOwnership::Legacy
+                && (hardware.shared_construction.is_some()
+                    || hardware
+                        .instances
+                        .iter()
+                        .any(|member| member.mechanical.is_some())))
+        {
+            MechanicalState::Authored
+        } else if instance.mechanical_disabled || stored.mechanical_disabled {
+            MechanicalState::Disabled
+        } else {
+            MechanicalState::Auto
+        }
+    } else if stored.mechanical.is_some() {
+        MechanicalState::Authored
+    } else if stored.mechanical_disabled {
+        MechanicalState::Disabled
+    } else {
+        MechanicalState::Auto
+    };
+    let configuration = if instance_id.is_none() {
+        stored
+            .mechanical
+            .as_ref()
+            .filter(|config| config.board_id != key.scope.board_id)
+            .map(|config| Rc::new(config.clone()))
+            .or(configuration)
+    } else {
+        configuration
+    };
+    let outline_available = boardstudio_model::case_readiness::case_outline_available(
+        &resolved,
+        &accepted.scene,
+        &key.scope.board_id,
+    );
+    let configuration =
+        configuration.filter(|_| mechanical_state != MechanicalState::Auto || outline_available);
+    let preview = (mechanical_state == MechanicalState::Disabled)
+        .then(|| {
+            default_configuration(&resolved, &key.scope.board_id)
+                .ok()
+                .map(Rc::new)
+        })
+        .flatten();
     let (document, board_contours, hole_template) =
         (accepted.document.clone(), contours.clone(), hole.clone());
     Some(Source {
@@ -319,7 +366,13 @@ fn project_source(
         pair_port: Some(MechanicalPairProjectionPort(Rc::new(move |change| {
             link_preview(&document, &board_contours, change, hole_template.as_deref())
         }))),
-        preview: preview.flatten(),
+        auto_ports: configuration
+            .as_ref()
+            .map_or_else(Vec::new, |config| auto_port_rows(effective, config))
+            .into(),
+        mechanical_state,
+        hole_loaded: key.hole_loaded,
+        preview,
         configuration,
     })
 }
@@ -353,7 +406,7 @@ pub fn use_mechanical_settings(
         let _cad_scene = store.previews.cad_scene.read().clone();
         let _model_delivery_tick = (store.previews.model_delivery_tick)();
     }
-    let mut request_sequence = case_state.request_sequence();
+    let request_sequence = case_state.request_sequence();
     let mut feedback = case_state.feedback();
     let mut hole = use_signal(|| None::<Rc<PartDefinition>>);
     let mut hole_error = use_signal(|| None::<String>);
@@ -470,17 +523,6 @@ pub fn use_mechanical_settings(
         .map(|assembly| assembly.suggested_mounts.clone())
         .unwrap_or_default()
         .into();
-    let needs_closures = configuration.as_ref().is_some_and(|config| {
-        config.closure_mounts.is_none()
-            && config.mount != MechanicalMount::Gasket
-            && !suggested.is_empty()
-    }) && exact_scene.as_ref().is_some_and(|scene| {
-        scene
-            .mechanical
-            .as_ref()
-            .is_some_and(|assembly| !assembly.suggested_mounts.is_empty())
-    });
-
     let commit: ScopedCommit = use_scoped_commit(runtime.clone());
     // Stable across renders: `commit`, `hole` and `feedback` are hook-owned
     // handles, and the body re-reads live runtime state per request.
@@ -526,28 +568,6 @@ pub fn use_mechanical_settings(
         }
     });
 
-    // Closure mounts are suggested once generation finds them; adopt them as soon as the
-    // accepted snapshot is saved and editable.
-    let init_key = key
-        .clone()
-        .filter(|key| closure_init_ready(key, editable && needs_closures, &model.durability));
-    let mut last_closure_init = use_signal(|| None::<SourceKey>);
-    use_effect(use_reactive((&init_key,), move |(init,)| {
-        let Some(key) = init else { return };
-        if last_closure_init.peek().as_ref() == Some(&key) {
-            return;
-        }
-        last_closure_init.set(Some(key.clone()));
-        let id = request_sequence.peek().saturating_add(1);
-        request_sequence.set(id);
-        on_request.call(MechanicalSettingsRequest {
-            identity: ScopedOwner::new(key.scope, key.token, key.revision),
-            request_id: id,
-            field_id: "InitializeClosures".into(),
-            edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::InitializeClosures),
-        });
-    }));
-
     let generation_ready = current.as_ref().is_some_and(|(accepted, scope)| {
         let resolved = store.resolved_document_or(accepted);
         let configured = configuration
@@ -577,7 +597,6 @@ pub fn use_mechanical_settings(
             )
             && model.display_preview.is_none()
             && model.gesture.is_none()
-            && !needs_closures
     });
 
     // Stable across renders; the scope is read live so layer selection never
@@ -976,7 +995,13 @@ fn MechanicalSettingsBody(
         "Wireless battery envelopes are managed by the wireless configuration.".to_owned()
     });
     if basics_only {
-        let Some(config) = source.configuration.or(source.preview) else {
+        if source.mechanical_state == MechanicalState::Disabled {
+            return rsx! {
+                Button { variant: ButtonVariant::Secondary, disabled: !status.editable,
+                    onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
+            };
+        }
+        let Some(config) = source.configuration.filter(|_| status.mismatch.is_none()) else {
             return rsx! { p { role: "status", "Case settings are loading." } };
         };
         let reason = (!status.editable).then(|| "Read-only right now.".to_owned());
@@ -1010,10 +1035,10 @@ fn MechanicalSettingsBody(
         if let Some(reason) = disabled { div { role: "status", Callout { "{reason}" } } }
         if let Some(message) = failure { Alert { variant: AlertVariant::Destructive, "{message}" } }
         if let Some(error) = state.hole_error.as_ref() {
-            Alert { variant: AlertVariant::Destructive, "Mounting hole definition could not be loaded. {error}" }
+            Callout { variant: CalloutVariant::Warning, "Saving closure locations requires the mounting-hole definition. {error}" }
             Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| state.retry_hole.call(()), "Retry loading mounting hole" }
         } else if failed_init {
-            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Retry mounting locations" }
+            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable || !source.hole_loaded, onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Retry mounting locations" }
         }
     };
 
@@ -1037,8 +1062,11 @@ fn MechanicalSettingsBody(
                     StackupPreview { configuration: preview }
                     p { class: "od-hint", "Suggested stack from this board and its switch profiles. Configure to save these settings." }
                 }
-                p { class: "od-hint", "Configure a mechanical stack from the current board and represented switch fit profiles." }
-                Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
+                if source.mechanical_state == MechanicalState::Disabled {
+                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
+                } else {
+                    Callout { "Place a component or add a board outline to build the case." }
+                }
             }
         };
     };
@@ -1098,6 +1126,14 @@ fn MechanicalSettingsBody(
     let scope = &status.identity.scope;
     let openings = config.openings.clone().unwrap_or_default();
     let suggested = scene.suggested_mounts.clone();
+    let (dfm_findings, other_findings): (Vec<_>, Vec<_>) = scene
+        .findings
+        .iter()
+        .cloned()
+        .partition(|finding| finding.id.starts_with("mechanical:dfm:"));
+    let closure_init_available = config.closure_mounts.is_none()
+        && config.mount != MechanicalMount::Gasket
+        && !suggested.is_empty();
     let gasket_supports = scene.gasket_supports.clone();
     rsx! {
         div { class: "grid min-w-0 gap-3.5 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
@@ -1112,12 +1148,18 @@ fn MechanicalSettingsBody(
                         title: "Mechanical diagnostics".to_owned(),
                         badge: scene.findings.len().to_string(),
                     }
-                    {finding_list(&scene.findings, on_show_finding, false)}
+                    {finding_list(&other_findings, on_show_finding, false)}
+                    if !dfm_findings.is_empty() {
+                        ManufacturingFindings { findings: dfm_findings, config: config.clone(), editable, send, on_show_finding }
+                    }
                 }
             }
             section { class: "od-panel-section", "aria-label": "Construction",
                 SectionHeading { title: "Construction".to_owned() }
                 {banner}
+                if source.mechanical_state == MechanicalState::Auto {
+                    Callout { "Auto-generated defaults · edits save to project" }
+                }
                 Fields { editable,
                     SelectField::<PlateMethod> { label: "Plate method", value: config.method.clone(), options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
                     SelectField::<MechanicalMount> { label: "Mount style", value: config.mount.clone(), options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
@@ -1226,6 +1268,14 @@ fn MechanicalSettingsBody(
                     default_open: false,
                     div { "data-case-finding": "opening", tabindex: "-1",
                         Fields { editable,
+                            if !source.auto_ports.is_empty() {
+                                h4 { "Automatic port openings" }
+                                p { class: "od-hint", "Enabled openings are generated where the port can reach the case wall with clearance." }
+                                for port in source.auto_ports.iter().cloned() {
+                                    ToggleField { key: "{port.part_id}", label: port.label, checked: port.enabled,
+                                        on_commit: move |enabled| send.send(MechanicalSettingsPatch::SetAutoPortEnabled { part_id: port.part_id.clone(), enabled }) }
+                                }
+                            }
                             Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
                             for (index, opening) in openings.into_iter().enumerate() {
                                 fieldset { key: "{opening.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
@@ -1255,6 +1305,10 @@ fn MechanicalSettingsBody(
                 }
                 if config.mount != MechanicalMount::Gasket {
                     MountSection { collection: MechanicalMountCollection::Suspension, label: "Suspension mounts", mounts: config.mounts.clone(), allow_add: true, editable, send }
+                }
+                if closure_init_available {
+                    Button { variant: ButtonVariant::Secondary, disabled: !editable || !source.hole_loaded,
+                        onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save automatic closure locations" }
                 }
                 MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.closure_mounts.clone().unwrap_or_default(), allow_add: config.internal_gasket.is_none(), editable, send }
                 boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
@@ -1318,6 +1372,37 @@ fn MechanicalSettingsBody(
                 if let Some(counterpart) = counterpart {
                     p { class: "od-hint", "This half is linked with {counterpart}. Disabling removes that link and disables only this half's mechanical stack; the other half keeps its geometry and settings." }
                     PairMemberRemoval { counterpart, editable, send }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ManufacturingFindings(
+    findings: Vec<Finding>,
+    config: Rc<MechanicalConfiguration>,
+    editable: bool,
+    send: Sender,
+    on_show_finding: EventHandler<String>,
+) -> Element {
+    rsx! {
+        InspectorSection { title: "Manufacturing DFM", default_open: true, badge: findings.len().to_string(),
+            for finding in findings {
+                div { key: "{finding.id}", class: "grid gap-1",
+                    FindingCard {
+                        title: format!("{:?}", finding.severity),
+                        message: finding.message.clone(),
+                        is_error: finding.severity == Severity::Error,
+                    }
+                    if let Some((field, value)) = dfm_dimension_fix(&config, &finding) {
+                        Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, disabled: !editable,
+                            onclick: move |_| send.send(MechanicalSettingsPatch::SetDimension { field, value }),
+                            if field == MechanicalDimension::WallThickness { "Set wall to {value} mm" } else { "Set bottom to {value} mm" }
+                        }
+                    }
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
+                        onclick: move |_| on_show_finding.call(finding.id.clone()), "Show affected layer" }
                 }
             }
         }

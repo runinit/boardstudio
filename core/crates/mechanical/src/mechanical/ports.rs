@@ -25,6 +25,7 @@ pub(super) fn is_controller(definition: &PartDefinition) -> bool {
 }
 
 struct PortSpec {
+    label: &'static str,
     at: Vec2,
     out: Vec2,
     width: f64,
@@ -37,27 +38,63 @@ fn spec(part: &Part, definition: &PartDefinition) -> Option<PortSpec> {
     // Anchors follow the USB drawing edge, TRRS barrel, and actuator tips.
     // KiCad generator Y is inverted in BoardStudio's footprint coordinates.
     // Width and height include plug or fingertip access.
-    let (x, y, dx, dy, width, bottom, height) = match name {
-        "mcu_nice_nano" => (-0.127, 18.034, 0., 1., 10., 1.5, 4.5),
-        "mcu_supermini_nrf52840" => (-0.127, 17.20, 0., 1., 10., 1.5, 4.5),
+    let (label, x, y, dx, dy, width, bottom, height) = match name {
+        "mcu_nice_nano" => ("USB-C", -0.127, 18.034, 0., 1., 10., 1.5, 4.5),
+        "mcu_supermini_nrf52840" => ("USB-C", -0.127, 17.20, 0., 1., 10., 1.5, 4.5),
         // The shared ProMicro source supplies the board edge. Unlike its USB-C
         // callers it does not declare a standalone connector drawing.
-        "mcu_promicro" => (0., 16.51, 0., 1., 9., 1.5, 4.5),
+        "mcu_promicro" => ("USB", 0., 16.51, 0., 1., 9., 1.5, 4.5),
         "trrs_pj320a" => {
             let stagger = part.generator_flag(definition, "reversible", false)
                 && !part.generator_flag(definition, "symmetric", false);
-            (if stagger { 1.15 } else { 0. }, 2., 0., 1., 6.5, 0., 6.5)
+            (
+                "TRRS",
+                if stagger { 1.15 } else { 0. },
+                2.,
+                0.,
+                1.,
+                6.5,
+                0.,
+                6.5,
+            )
         }
-        "power_switch_smd_side" => (2.845, 0., 1., 0., 7., 0., 2.5),
-        "reset_switch_smd_side" => (0., 2.75, 0., 1., 4., 0., 2.2),
+        "power_switch_smd_side" => ("Power switch", 2.845, 0., 1., 0., 7., 0., 2.5),
+        "reset_switch_smd_side" => ("Reset switch", 0., 2.75, 0., 1., 4., 0., 2.2),
         _ => return None,
     };
     Some(PortSpec {
+        label,
         at: Vec2 { x, y },
         out: Vec2 { x: dx, y: dy },
         width,
         bottom,
         height,
+    })
+}
+
+/// Supported access interfaces on this board, including disabled or currently
+/// obstructed candidates so the user can control the same part across edits.
+pub fn auto_port_candidates<'a>(
+    document: &'a ProjectDoc,
+    board_id: &str,
+) -> impl Iterator<Item = (&'a Part, &'static str)> + use<'a> {
+    port_parts(document, board_id).map(|(part, _, spec)| (part, spec.label))
+}
+
+fn port_parts<'a>(
+    document: &'a ProjectDoc,
+    board_id: &str,
+) -> impl Iterator<Item = (&'a Part, &'a PartDefinition, PortSpec)> + use<'a> {
+    let board = document.boards.iter().find(|board| board.id == board_id);
+    document.parts.iter().filter_map(move |part| {
+        if !board.is_some_and(|board| board.part_ids.contains(&part.id)) {
+            return None;
+        }
+        let definition = document
+            .definitions
+            .iter()
+            .find(|def| def.id == part.definition_id)?;
+        Some((part, definition, spec(part, definition)?))
     })
 }
 
@@ -107,24 +144,10 @@ pub(super) fn openings(
     {
         return openings;
     }
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| board.part_ids.contains(&part.id))
-    {
+    for (part, definition, spec) in port_parts(document, &board.id) {
         if config.disabled_auto_ports.contains(&part.id) {
             continue;
         }
-        let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|def| def.id == part.definition_id)
-        else {
-            continue;
-        };
-        let Some(spec) = spec(part, definition) else {
-            continue;
-        };
         let part = crate::matrix::layout::evaluated_part(document, part);
         let world = |point| crate::geometry::part_to_world(point, &part.pose, part.side.clone());
         let at = world(spec.at);

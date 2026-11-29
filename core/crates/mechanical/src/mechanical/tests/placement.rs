@@ -146,13 +146,38 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     );
 
     doc.mechanical.as_mut().unwrap().openings = None;
-    doc.mechanical
-        .as_mut()
-        .unwrap()
-        .disabled_auto_ports
-        .push("mcu".into());
+    use crate::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+    let mut edit = MechanicalEdit {
+        target: MechanicalTarget::Board {
+            board_id: "board".into(),
+        },
+        change: MechanicalChange::SetAutoPortEnabled {
+            part_id: "mcu".into(),
+            enabled: false,
+        },
+        mounting_hole: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&edit.change).unwrap(),
+        json!({"set-auto-port-enabled": {"partId": "mcu", "enabled": false}})
+    );
+    crate::mechanical::edit::apply(&mut doc, &[], &edit).unwrap();
     let disabled = crate::mechanical::resolve(&doc, &pcb);
     assert!(bottom(&disabled).body.openings.as_ref().unwrap().is_empty());
+    assert_eq!(
+        doc.mechanical.as_ref().unwrap().disabled_auto_ports,
+        ["mcu"]
+    );
+    edit.change = MechanicalChange::SetAutoPortEnabled {
+        part_id: "mcu".into(),
+        enabled: true,
+    };
+    crate::mechanical::edit::apply(&mut doc, &[], &edit).unwrap();
+    let enabled = crate::mechanical::resolve(&doc, &pcb);
+    assert_eq!(
+        bottom(&enabled).body.openings.as_deref(),
+        Some(std::slice::from_ref(opening))
+    );
 }
 
 #[test]

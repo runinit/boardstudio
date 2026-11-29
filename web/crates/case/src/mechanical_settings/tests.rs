@@ -76,44 +76,13 @@ fn only_rejoin_and_mirror_link_patches_are_reviewed_link_actions() {
     )));
 }
 
-#[test]
-fn closure_initialization_becomes_eligible_when_its_revision_finishes_saving() {
-    let key = SourceKey {
-        scope: Scope {
-            session_epoch: boardstudio_application::SessionEpoch(1),
-            scope_epoch: 0,
-            document_id: "keyboard".into(),
-            board_id: "board".into(),
-            instance_id: None,
-        },
-        token: SnapshotToken(7),
-        revision: 3,
-        hole_loaded: true,
-    };
-    assert!(!closure_init_ready(
-        &key,
-        true,
-        &Durability::Saving { revision: 3 }
-    ));
-    assert!(!closure_init_ready(
-        &key,
-        true,
-        &Durability::Saved { revision: 2 }
-    ));
-    assert!(closure_init_ready(
-        &key,
-        true,
-        &Durability::Saved { revision: 3 }
-    ));
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 mod render_tests {
     use super::*;
     use boardstudio_model::model::{HardwareConfiguration, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
     use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
-    use dioxus::core::{AttributeValue, Mutation};
+    use dioxus::core::{AttributeValue, DynamicNode, Mutation, TemplateNode, VNode};
     use std::cell::Cell;
 
     fn settings_host() -> Element {
@@ -127,7 +96,16 @@ mod render_tests {
         ready.set(Some(state.generation_ready));
         let slot = use_reactive_slot(state);
         use_context_provider(|| MechanicalSettingsSlot(slot));
-        rsx! { MechanicalSettings { basics_only: true } }
+        let basics_only = try_use_context::<bool>().unwrap_or(true);
+        use_context_provider(|| store.instance_selection);
+        boardstudio_web_ui_model::state::use_test_case_generation_state();
+        rsx! {
+            MechanicalSettings { basics_only }
+            if !basics_only {
+                crate::cad_presentation::CaseBuildReadinessCard { generation_ready: ready.get().unwrap() }
+                crate::cad_presentation::CasePanel { generation_ready: ready.get(), show_inline_controls: true }
+            }
+        }
     }
 
     fn mount_settings(transport: HardwareTransport, blocked: bool) -> (bool, Vec<Mutation>) {
@@ -169,6 +147,165 @@ mod render_tests {
             ready.get().expect("settings state was projected"),
             changes.edits,
         )
+    }
+
+    fn contains_rendered_text(dom: &VirtualDom, node: &VNode, expected: &str) -> bool {
+        fn static_text(nodes: &[TemplateNode], expected: &str) -> bool {
+            nodes.iter().any(|node| match node {
+                TemplateNode::Text { text } => *text == expected,
+                TemplateNode::Element { children, .. } => static_text(children, expected),
+                TemplateNode::Dynamic { .. } => false,
+            })
+        }
+        static_text(node.template.roots, expected)
+            || node
+                .dynamic_nodes
+                .iter()
+                .enumerate()
+                .any(|(index, child)| match child {
+                    DynamicNode::Text(text) => text.value == expected,
+                    DynamicNode::Component(child) => {
+                        child.mounted_scope(index, node, dom).is_some_and(|scope| {
+                            contains_rendered_text(dom, scope.root_node(), expected)
+                        })
+                    }
+                    DynamicNode::Fragment(nodes) => nodes
+                        .iter()
+                        .any(|child| contains_rendered_text(dom, child, expected)),
+                    DynamicNode::Placeholder(_) => false,
+                })
+    }
+
+    #[test]
+    fn auto_matrix_mounts_the_inspector_and_live_case_panel_without_a_hole_template() {
+        let document = TestDoc::new("auto-matrix")
+            .board("board", &["switch"])
+            .part("switch", 20., 20.)
+            .with(|doc| {
+                doc.definitions[0].courtyard = vec![
+                    Vec2 { x: -8., y: -8. },
+                    Vec2 { x: 8., y: -8. },
+                    Vec2 { x: 8., y: 8. },
+                    Vec2 { x: -8., y: 8. },
+                ];
+                doc.matrices.push(serde_json::from_value(serde_json::json!({
+                    "id": "matrix", "rows": 1, "columns": 1,
+                    "pitch": {"x": 19., "y": 19.}, "origin": {"x": 20., "y": 20.},
+                    "definitionId": doc.definitions[0].id, "boardId": "board", "partIds": ["switch"]
+                })).unwrap());
+            })
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).unwrap();
+        let before = runtime.model().accepted.unwrap();
+        assert!(!before.scene.readiness.pcb);
+        assert!(runtime.cad_scene().is_none());
+        let ready = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new(settings_host);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context(ready.clone());
+        dom.provide_root_context(false);
+        dom.rebuild_to_vec();
+        assert_eq!(ready.get(), Some(true));
+        let rendered = |text| contains_rendered_text(&dom, dom.base_scope().root_node(), text);
+        for required in [
+            "Auto-generated defaults · edits save to project",
+            "Disable mechanical stack",
+            "Needs build",
+            "JLC3DP STLs",
+            "JLCCNC STEPs",
+        ] {
+            assert!(rendered(required), "missing {required:?}");
+        }
+        assert!(!rendered("Configure mechanical stack"));
+        assert_eq!(runtime.model().accepted.unwrap().token, before.token);
+        assert!(
+            runtime
+                .model()
+                .accepted
+                .unwrap()
+                .document
+                .mechanical
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn preset_and_port_requests_share_undo_and_preserve_auto_until_the_first_edit() {
+        use boardstudio_application::{Scope, SnapshotToken};
+        use boardstudio_model::model::{ManufacturingProcessProfile, PartGenerator, PartKind};
+        let document = TestDoc::new("edit-auto")
+            .board("board", &["mcu"])
+            .part("mcu", 20., 20.)
+            .with(|doc| {
+                doc.definitions[0].kind = PartKind::Controller;
+                doc.definitions[0].generator = Some(PartGenerator {
+                    source: "ceoloide/mcu_nice_nano".into(),
+                    version: "1".into(),
+                    parameters: Default::default(),
+                });
+            })
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).unwrap();
+        let apply = |edit| {
+            let accepted = runtime.model().accepted.unwrap();
+            let scope: Scope = runtime.scope().unwrap();
+            let token: SnapshotToken = accepted.token;
+            let request = MechanicalSettingsRequest {
+                identity: ScopedOwner::new(scope, token, accepted.document.revision),
+                request_id: 1,
+                field_id: "test".into(),
+                edit: MechanicalSettingsEdit::Change(edit),
+            };
+            runtime
+                .commit(
+                    "mechanical-settings",
+                    plan_patch(&request, None, &accepted).unwrap(),
+                )
+                .unwrap()
+        };
+        let preset = apply(MechanicalSettingsPatch::SetManufacturingPreset {
+            part_id: "plate".into(),
+            profile: ManufacturingProcessProfile::Jlc3dpSla,
+        });
+        let config = preset.document.mechanical.as_ref().unwrap();
+        let plate = config
+            .part_processes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|process| process.part_id == "plate")
+            .unwrap();
+        assert_eq!(
+            (&plate.method, plate.material.as_str(), plate.profile),
+            (
+                &PlateMethod::Printed,
+                "Resin",
+                Some(ManufacturingProcessProfile::Jlc3dpSla)
+            )
+        );
+
+        let port = apply(MechanicalSettingsPatch::SetAutoPortEnabled {
+            part_id: "mcu".into(),
+            enabled: false,
+        });
+        let disabled = port.document.mechanical.as_ref().unwrap();
+        assert_eq!(disabled.disabled_auto_ports, ["mcu"]);
+        assert!(disabled.closure_mounts.is_none());
+        assert_eq!(
+            runtime.undo().unwrap().document.mechanical.as_ref(),
+            Some(config)
+        );
+        assert!(runtime.undo().unwrap().document.mechanical.is_none());
+        assert_eq!(
+            runtime.redo().unwrap().document.mechanical.as_ref(),
+            Some(config)
+        );
+        assert_eq!(
+            runtime.redo().unwrap().document.mechanical.as_ref(),
+            Some(disabled)
+        );
     }
 
     #[test]

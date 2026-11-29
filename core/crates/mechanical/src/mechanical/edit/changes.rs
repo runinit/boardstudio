@@ -229,6 +229,7 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::RemoveProcessOverride { .. }
         | MechanicalChange::SetProcessMethod { .. }
         | MechanicalChange::SetProcessMaterial { .. }
+        | MechanicalChange::SetManufacturingPreset { .. }
         | MechanicalChange::SetProcessThickness { .. } => (true, false),
         // Geometry that does both: mounts, closure mounts, profiles and the pair
         // lifecycle (whose normalization arm is unreachable but kept normalizing).
@@ -256,7 +257,8 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::RejoinFeatureMember { .. } => (true, true),
         // Pure settings that do neither: battery, closure hardware, critical
         // fits, hardware items and stabilizers.
-        MechanicalChange::SetBatteryEnabled(_)
+        MechanicalChange::SetAutoPortEnabled { .. }
+        | MechanicalChange::SetBatteryEnabled(_)
         | MechanicalChange::SetClosureInsertPreset(_)
         | MechanicalChange::SetClosureDrive(_)
         | MechanicalChange::SetClosureInstallation(_)

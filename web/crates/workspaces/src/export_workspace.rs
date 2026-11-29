@@ -1,11 +1,14 @@
 //! Export vertical-slice workspace root and direct `WorkspaceChrome` composition.
-use crate::runtime::{CadScene, Runtime};
+use crate::runtime::{MechanicalPackageScope, Runtime};
 use crate::zmk_firmware_export::{
     ZmkFirmwareExportPanelInput, ZmkFirmwareExportRow, use_export_panel_input,
 };
-use boardstudio_application::{AcceptedSnapshot, GenerationStatus, Scope, SelectionMode};
+use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode};
 use boardstudio_model::case_readiness::authored_case_geometry_ready;
-use boardstudio_model::model::{OutlineExportFormat, Severity};
+use boardstudio_model::model::OutlineExportFormat;
+use boardstudio_web_ui_model::mechanical_export::{
+    MechanicalExportReadiness, mechanical_export_readiness,
+};
 use boardstudio_web_ui_model::{
     AppStore, Workspace, selection::SelectionAdapter, store::SnapshotMeta, use_app_store,
     wiring::PcbWiringSource,
@@ -38,6 +41,8 @@ struct ExportCallbacks {
     dxf: Callback<()>,
     step: Callback<()>,
     mechanical: Callback<()>,
+    jlc3dp: Callback<()>,
+    jlccnc: Callback<()>,
 }
 
 fn use_guarded_export_callback(
@@ -124,6 +129,12 @@ pub fn ExportWorkspace(
             snap_meta,
             Runtime::export_mechanical,
         ),
+        jlc3dp: use_guarded_export_callback(store, scope.clone(), snap_meta, |runtime| {
+            runtime.export_mechanical_package(MechanicalPackageScope::Jlc3dpStl);
+        }),
+        jlccnc: use_guarded_export_callback(store, scope.clone(), snap_meta, |runtime| {
+            runtime.export_mechanical_package(MechanicalPackageScope::JlcCncStep);
+        }),
     };
 
     let board_name = snap
@@ -132,18 +143,10 @@ pub fn ExportWorkspace(
         .map_or_else(|| "this board".into(), |b| b.name.clone());
     let durability = durability_label(&store.durability.read());
     let embed_used_models = store.status.read().embed_used_models;
-    let generating = matches!(
-        &*store.generation.read(),
-        GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
-    );
-    let _cad_scene_slice = store.previews.cad_scene.read();
-    let cad_scene = store.runtime().cad_scene();
     let rows = export_rows(
         snap.as_ref(),
         scope.as_ref(),
         active_board_id,
-        cad_scene.as_ref(),
-        generating,
         zmk_firmware.ready,
         zmk_firmware.wiring_ready,
         callbacks,
@@ -272,7 +275,7 @@ fn ExportRowView(row: ExportRow, zmk_firmware: Option<ZmkFirmwareExportPanelInpu
             Item { class: "grid grid-cols-[minmax(0,1fr)_auto] gap-3 bg-card p-4 max-[760px]:grid-cols-1",
                 ItemContent { class: "flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1",
                     strong { "{row.label}" }
-                    Badge { variant: if row.ready { BadgeVariant::Success } else { BadgeVariant::Warning }, "{row.status}" }
+                    Badge { variant: if row.ready && row.reason.is_none() { BadgeVariant::Success } else { BadgeVariant::Warning }, "{row.status}" }
                     ItemDescription { "{row.detail}" }
                     if let Some(reason) = row.reason { Callout { variant: CalloutVariant::Warning, "{reason}" } }
                 }
@@ -312,13 +315,10 @@ impl ExportRow {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn export_rows(
     snap: Option<&AcceptedSnapshot>,
     scope: Option<&Scope>,
     bid: &str,
-    cad_scene: Option<&Rc<CadScene>>,
-    generating: bool,
     firmware_ready: bool,
     wiring_ready: bool,
     callbacks: ExportCallbacks,
@@ -333,10 +333,9 @@ fn export_rows(
     let outline_msg = "Review the board outline and layout findings.";
     let wire_msg = "Review the layout and resolve controller wiring in PCB.";
     let case_ready = authored_case_geometry_ready(doc, scene, bid);
-    let gen_case = scope
-        .and_then(|s| boardstudio_web_host::cad_jobs::captured_case_document(snap, s).ok())
-        .and_then(|d| d.mechanical)
-        .is_some_and(|c| c.board_id == bid);
+    let mechanical = scope.map_or(MechanicalExportReadiness::Unavailable, |scope| {
+        mechanical_export_readiness(snap, scope)
+    });
     let keycaps_ready = scene.revision == doc.revision && doc.boards.iter().any(|b| b.id == bid);
     let mut rows = vec![
         ExportRow::new(
@@ -407,7 +406,7 @@ fn export_rows(
             Some(callbacks.dxf),
         ),
         ExportRow::new(
-            if gen_case {
+            if mechanical != MechanicalExportReadiness::Unavailable {
                 "Authored Case STEP"
             } else {
                 "Case STEP"
@@ -420,28 +419,157 @@ fn export_rows(
             Some(callbacks.step),
         ),
     ];
-    if gen_case {
-        let ready = outline_ready
-            && cad_scene.is_some_and(|c| {
-                Some(&c.scope) == scope
-                    && c.token == snap.token
-                    && c.exact
-                    && !generating
-                    && c.mechanical.as_ref().is_some_and(|a| {
-                        a.revision == doc.revision
-                            && !a.generation_blocked
-                            && !a.diagnostics.iter().any(|f| f.severity == Severity::Error)
-                    })
-            });
-        rows.push(ExportRow::new(
-            "Generated mechanical package",
-            "STEP/STL parts, outlines, specifications and FR4 plate project",
-            "Export package",
-            ready,
-            "Preview needs update",
-            "Update the current mechanical preview before export.",
-            Some(callbacks.mechanical),
-        ));
+    if mechanical != MechanicalExportReadiness::Unavailable {
+        use MechanicalExportReadiness::*;
+        let (status, reason) = match mechanical {
+            DfmBlocked => (
+                "DFM blocked",
+                Some("Resolve the blocking Manufacturing DFM findings in Case."),
+            ),
+            Blocked => (
+                "Needs case review",
+                Some("Resolve the blocking mechanical findings in Case."),
+            ),
+            ReadyWithWarnings => (
+                "Available with warnings",
+                Some("Review the Case findings included with the download."),
+            ),
+            Ready | Unavailable => ("Available", None),
+        };
+        rows.extend(
+            [
+                (
+                    "3D Print STLs (JLC3DP)",
+                    "Verified binary STLs and a DFM report",
+                    "Export STLs",
+                    callbacks.jlc3dp,
+                ),
+                (
+                    "CNC STEPs (JLCCNC)",
+                    "STEP geometry and a DFM report",
+                    "Export STEPs",
+                    callbacks.jlccnc,
+                ),
+                (
+                    "Full Mechanical Package",
+                    "STEP and STL parts, outlines, specifications and any FR-4 plate project",
+                    "Export package",
+                    callbacks.mechanical,
+                ),
+            ]
+            .map(|(label, detail, action, callback)| ExportRow {
+                label,
+                detail,
+                action,
+                status,
+                reason,
+                ready: mechanical.ready(),
+                on_export: Some(callback),
+            }),
+        );
     }
     rows
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use boardstudio_model::model::Vec2;
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+
+    #[test]
+    fn all_mechanical_exports_are_ready_on_an_incomplete_board_before_case_preview() {
+        let runtime = Runtime::new().unwrap();
+        let document = TestDoc::new("direct-exports")
+            .board("board", &["switch"])
+            .part("switch", 20., 20.)
+            .with(|document| {
+                document.definitions[0].courtyard = vec![
+                    Vec2 { x: -8., y: -8. },
+                    Vec2 { x: 8., y: -8. },
+                    Vec2 { x: 8., y: 8. },
+                    Vec2 { x: -8., y: 8. },
+                ];
+            })
+            .build();
+        for (blocked, authored) in [(false, false), (true, true)] {
+            let mut document = document.clone();
+            if authored {
+                let mut configuration = default_mech_config("board");
+                configuration.bottom_thickness = 0.5;
+                document.mechanical = Some(configuration);
+            }
+            runtime.open_project(document).unwrap();
+            let snapshot = runtime.model().accepted.unwrap();
+            let scope = runtime.scope().unwrap();
+            assert!(!snapshot.scene.readiness.pcb);
+            assert!(runtime.cad_scene().is_none());
+
+            fn export_host() -> Element {
+                let exports = use_context::<ExportFixture>();
+                let noop = use_callback(|()| {});
+                let rows = export_rows(
+                    Some(&exports.snapshot),
+                    Some(&exports.scope),
+                    "board",
+                    false,
+                    false,
+                    ExportCallbacks {
+                        kicad: noop,
+                        draft_kicad: noop,
+                        keycaps_stl: noop,
+                        footprints: noop,
+                        svg: noop,
+                        dxf: noop,
+                        step: noop,
+                        mechanical: noop,
+                        jlc3dp: noop,
+                        jlccnc: noop,
+                    },
+                );
+                let mechanical: Vec<_> = rows
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .rev()
+                    .map(|row| (row.label, row.ready))
+                    .collect();
+                assert_eq!(
+                    mechanical,
+                    [
+                        ("3D Print STLs (JLC3DP)", !exports.blocked),
+                        ("CNC STEPs (JLCCNC)", !exports.blocked),
+                        ("Full Mechanical Package", !exports.blocked),
+                    ]
+                );
+                if exports.blocked {
+                    assert!(
+                        rows.iter()
+                            .rev()
+                            .take(3)
+                            .all(|row| row.status == "DFM blocked")
+                    );
+                }
+                rsx! {
+                    for row in rows { ExportRowView { row, zmk_firmware: None } }
+                }
+            }
+
+            #[derive(Clone)]
+            struct ExportFixture {
+                snapshot: AcceptedSnapshot,
+                scope: Scope,
+                blocked: bool,
+            }
+
+            let mut dom = VirtualDom::new(export_host);
+            dom.provide_root_context(ExportFixture {
+                snapshot,
+                scope,
+                blocked,
+            });
+            dom.rebuild_to_vec();
+            assert!(runtime.cad_scene().is_none());
+        }
+    }
 }

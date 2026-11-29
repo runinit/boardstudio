@@ -44,7 +44,11 @@ pub(super) fn apply_settings(
             .as_ref()
             .is_none_or(|config| config.board_id != board_id),
     };
-    let needs_initialization = (!materializing || edit.mounting_hole.is_some())
+    let needs_initialization = !matches!(
+        change,
+        MechanicalChange::SetAutoPortEnabled { .. }
+            | MechanicalChange::SetManufacturingPreset { .. }
+    ) && edit.mounting_hole.is_some()
         && configuration.closure_mounts.is_none()
         && configuration.mount != MechanicalMount::Gasket;
     if configuration == before && !needs_initialization && !materializing {

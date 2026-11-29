@@ -7,9 +7,9 @@ use crate::mechanical_settings::{
     Fields, MechanicalDimension, MechanicalSettingsPatch, Sender, dimension, method_options,
 };
 use boardstudio_model::model::{
-    CaseOpening, MechanicalBuiltinProfile, MechanicalExtraction, MechanicalGeometry,
-    MechanicalPartProfile, MechanicalPurpose, MechanicalPurposeMapping, MechanicalStabilizerKind,
-    MechanicalSwitchFamily, Vec2,
+    CaseOpening, ManufacturingProcessProfile, MechanicalBuiltinProfile, MechanicalExtraction,
+    MechanicalGeometry, MechanicalPartProfile, MechanicalPurpose, MechanicalPurposeMapping,
+    MechanicalStabilizerKind, MechanicalSwitchFamily, Vec2,
 };
 use boardstudio_web_ui_shared::inspector_fields::{InspectorSection, NumericField, SelectField};
 use boardstudio_web_ui_shared::ui::{
@@ -53,6 +53,25 @@ fn constraint_version(version: &str) -> &str {
 }
 
 const CONSTRAINT_VERSION: &str = "2026-09-24";
+const JLC_CONSTRAINT_VERSION: &str = "2026-11-jlc-v1";
+
+fn preset_options() -> Vec<(Option<ManufacturingProcessProfile>, String)> {
+    use ManufacturingProcessProfile as Profile;
+    Profile::ALL
+        .into_iter()
+        .map(|profile| {
+            let label = match profile {
+                Profile::Jlc3dpFdm => "JLC3DP · FDM",
+                Profile::Jlc3dpSla => "JLC3DP · SLA",
+                Profile::Jlc3dpMjfSls => "JLC3DP · MJF / SLS",
+                Profile::JlcCncMetal => "JLCCNC · Metal",
+                Profile::JlcCncPlastic => "JLCCNC · Plastic",
+                Profile::JlcPcbFr4 => "JLCPCB · FR-4",
+            };
+            (Some(profile), label.to_owned())
+        })
+        .collect()
+}
 
 fn family_options() -> Vec<(Option<MechanicalSwitchFamily>, String)> {
     FAMILIES
@@ -359,6 +378,20 @@ pub(crate) fn ManufacturingSection(
             for target in targets.iter() {
                 article { key: "{target.part_id}", class: "grid gap-1.5",
                     strong { "{target.name}" }
+                    if matches!(target.part_id.as_str(), "plate" | "bottom") {
+                        SelectField::<Option<ManufacturingProcessProfile>> {
+                            label: "JLCPCB Manufacturing Preset",
+                            aria_label: "JLCPCB Manufacturing Preset for {target.name}",
+                            value: target.process.as_ref().and_then(|process| process.profile),
+                            placeholder: "Choose a preset",
+                            options: preset_options(),
+                            on_commit: { let part_id = target.part_id.clone(); move |profile| {
+                                if let Some(profile) = profile {
+                                    send.send(MechanicalSettingsPatch::SetManufacturingPreset { part_id: part_id.clone(), profile });
+                                }
+                            } },
+                        }
+                    }
                     if let Some(process) = target.process.clone() {
                         if target.part_id.ends_with("foam") {
                             output { "Cut sheet" }
@@ -367,7 +400,7 @@ pub(crate) fn ManufacturingSection(
                                 on_commit: { let id = target.part_id.clone(); move |method| send.send(MechanicalSettingsPatch::SetProcessMethod { part_id: id.clone(), method }) } }
                         }
                         SelectField::<String> { label: "Material", value: process.material.clone(),
-                            options: process_material_options(&target.part_id, &process.method).iter().map(|material| ((*material).to_owned(), (*material).to_owned())).collect::<Vec<_>>(),
+                            options: process_material_options(&process),
                             on_commit: { let id = target.part_id.clone(); move |material| send.send(MechanicalSettingsPatch::SetProcessMaterial { part_id: id.clone(), material }) } }
                         NumericField { label: "Finished thickness", unit: "mm", step: 0.1,
                             value: if process.thickness >= 0.0 { process.thickness } else { target.default_thickness },
@@ -376,7 +409,7 @@ pub(crate) fn ManufacturingSection(
                             max: boardstudio_model::model::MAX_COORDINATE_MM,
                             on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::SetProcessThickness { part_id: id.clone(), thickness }) } }
                         p { class: "text-muted-foreground text-sm", "Constraint set " code { "{constraint_version(&process.constraints_version)}" } }
-                        if !process.constraints_version.is_empty() && process.constraints_version != CONSTRAINT_VERSION {
+                        if !matches!(process.constraints_version.as_str(), "" | CONSTRAINT_VERSION | JLC_CONSTRAINT_VERSION) {
                             Alert { variant: AlertVariant::Destructive, "Unsupported constraint set. Diagnostics will block export." }
                         }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove process override for {target.name}",
@@ -387,7 +420,6 @@ pub(crate) fn ManufacturingSection(
                     }
                 }
             }
-            p { class: "text-muted-foreground text-sm", "Supported constraint set: {CONSTRAINT_VERSION}." }
             h4 { "Stabilizer fit · {stabilizers.len()} wide keys" }
             for stabilizer in stabilizers.iter() {
                 article { key: "{stabilizer.part_id}", class: "grid gap-1.5",

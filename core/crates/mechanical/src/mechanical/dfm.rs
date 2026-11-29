@@ -61,6 +61,24 @@ pub(crate) fn bottom_rules(config: &MechanicalConfiguration) -> Option<DfmRuleSe
         .then(|| DfmRuleSet::for_profile(process.profile))
 }
 
+/// A direct dimension edit for findings tied to the configured bottom wall or floor.
+pub fn dfm_dimension_fix(
+    config: &MechanicalConfiguration,
+    finding: &Finding,
+) -> Option<(super::change::MechanicalDimension, f64)> {
+    use super::change::MechanicalDimension;
+    let rules = DfmRuleSet::for_profile(process(config, "bottom")?.profile);
+    match finding.id.as_str() {
+        "mechanical:dfm:wall:bottom" => {
+            Some((MechanicalDimension::WallThickness, rules.min_wall?.1))
+        }
+        "mechanical:dfm:floor:bottom" => {
+            Some((MechanicalDimension::BottomThickness, rules.min_floor.1))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn cavity_corner_radius(config: &MechanicalConfiguration, part_id: &str) -> Option<f64> {
     DfmRuleSet::for_profile(process(config, part_id)?.profile)
         .pocket_tool

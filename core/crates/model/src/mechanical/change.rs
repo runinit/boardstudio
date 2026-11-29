@@ -266,6 +266,16 @@ pub enum MechanicalChange {
         part_id: String,
         material: String,
     },
+    #[serde(rename_all = "camelCase")]
+    SetManufacturingPreset {
+        part_id: String,
+        profile: ManufacturingProcessProfile,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetAutoPortEnabled {
+        part_id: String,
+        enabled: bool,
+    },
     SetProcessThickness {
         part_id: String,
         thickness: f64,

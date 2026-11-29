@@ -13,33 +13,6 @@ impl Runtime {
         source
     }
 
-    /// An existing resolved stack with suggested mounts must finish its saved initialization
-    /// before a dependent generation or STEP capture. Archive saving remains independent.
-    pub(super) fn mechanical_mount_initialization_pending(&self) -> bool {
-        let Some((accepted, scope)) = self.accepted_snapshot().zip(self.scope()) else {
-            return false;
-        };
-        let scene = self.cad_scene();
-        if !scene.as_ref().is_some_and(|scene| {
-            scene.scope == scope
-                && scene.token == accepted.token
-                && scene.exact
-                && scene
-                    .mechanical
-                    .as_ref()
-                    .is_some_and(|assembly| !assembly.suggested_mounts.is_empty())
-        }) {
-            return false;
-        }
-        captured_case_document(&accepted, &scope).is_ok_and(|document| {
-            document.mechanical.as_ref().is_some_and(|configuration| {
-                configuration.board_id == scope.board_id
-                    && configuration.closure_mounts.is_none()
-                    && configuration.mount != boardstudio_model::model::MechanicalMount::Gasket
-            })
-        })
-    }
-
     fn start_export(self: &Rc<Self>, kind: ExportKind, snapshot: &AcceptedSnapshot, scope: Scope) {
         if !matches!(
             kind,

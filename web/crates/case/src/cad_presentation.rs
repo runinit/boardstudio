@@ -1,8 +1,11 @@
 //! Canvas lifetime and case controls consume immutable session snapshots.
-use crate::runtime::{CadScene, Runtime};
+use crate::runtime::{CadScene, MechanicalPackageScope, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
 use boardstudio_application::{Durability, GenerationStatus};
+use boardstudio_web_ui_model::mechanical_export::{
+    MechanicalExportReadiness, mechanical_export_readiness,
+};
 use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_primitives::{
     SectionHeading, StatusBadgeTone, SummaryCard,
@@ -124,7 +127,7 @@ struct CaseActions {
     title: String,
     on_generate: Callback<()>,
     on_cancel: Callback<()>,
-    on_export: Callback<()>,
+    on_export: Callback<MechanicalPackageScope>,
     on_toggle_live_preview: Callback<CheckboxState>,
 }
 
@@ -217,7 +220,7 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     let export_mechanical = runtime.clone();
     let export_owner = generation_owner.clone();
     let export_instance_selection = instance_selection;
-    let on_export = use_callback(move |()| {
+    let on_export = use_callback(move |package| {
         let model = export_mechanical.model();
         if let Some(owner) = export_owner.as_ref()
             && export_mechanical.scope().as_ref() == Some(&owner.scope)
@@ -227,11 +230,8 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
                     && accepted.document.revision == owner.revision
                     && accepted.session_epoch == owner.scope.session_epoch
             })
-            && export_mechanical
-                .cad_scene()
-                .is_some_and(|scene| exact_scene(owner, &scene))
         {
-            export_mechanical.export_mechanical();
+            export_mechanical.export_mechanical_package(package);
         }
     });
     let mut toggle_live_preview = live_preview;
@@ -252,41 +252,17 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
         .as_ref()
         .zip(current_scene.as_deref())
         .is_some_and(|(owner, scene)| exact_scene(owner, scene));
-    let mechanical_export_configured = current_scope.as_ref().is_some_and(|scope| {
-        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(snapshot, scope)
-            .ok()
-            .and_then(|captured| {
-                captured
-                    .0
-                    .mechanical
-                    .as_ref()
-                    .map(|configuration| configuration.board_id == scope.board_id)
-            })
-            .unwrap_or(false)
-    });
-    let export_outline_ready = snapshot
-        .scene
-        .board_readiness
-        .iter()
-        .find(|item| item.board_id == model.active_board_id)
-        .map_or(
-            snapshot.document.boards.len() <= 1 && snapshot.scene.readiness.outline,
-            |item| item.outline,
-        );
-    let mechanical_export_ready = mechanical_export_configured
-        && generation_ready
-        && !generation_busy
-        && export_outline_ready
-        && has_reusable_result
-        && current_scene.as_ref().is_some_and(|scene| {
-            scene.mechanical.as_ref().is_some_and(|assembly| {
-                assembly.revision == snapshot.document.revision
-                    && !assembly.generation_blocked
-                    && !assembly.diagnostics.iter().any(|finding| {
-                        finding.severity == boardstudio_model::model::Severity::Error
-                    })
-            })
+    let export_readiness = current_scope
+        .as_ref()
+        .map_or(MechanicalExportReadiness::Unavailable, |scope| {
+            mechanical_export_readiness(snapshot, scope)
         });
+    let mechanical_export_configured = export_readiness != MechanicalExportReadiness::Unavailable;
+    let mechanical_export_ready = export_readiness.ready()
+        && saved
+        && instance_selection.is_current(&model)
+        && model.gesture.is_none()
+        && model.display_preview.is_none();
     let stale = current_scene
         .as_ref()
         .is_some_and(|scene| scene.token != snapshot.token);
@@ -352,7 +328,6 @@ pub fn use_case_toolbar_parts(
     let on_toggle = actions.on_toggle_live_preview;
     let on_generate = actions.on_generate;
     let on_cancel = actions.on_cancel;
-    let on_export = actions.on_export;
     let checked = if actions.generation_enabled {
         CheckboxState::Checked
     } else {
@@ -436,13 +411,7 @@ pub fn use_case_toolbar_parts(
                 "Cancel"
             }
             if actions.mechanical_export_configured {
-                button {
-                    r#type: "button",
-                    class: "layout-toolbar-control",
-                    disabled: !actions.mechanical_export_ready,
-                    onclick: move |_| on_export.call(()),
-                    "Export geometry"
-                }
+                MechanicalExportButtons { ready: actions.mechanical_export_ready, on_export: actions.on_export }
             }
         },
         Some("camera") => {
@@ -496,6 +465,20 @@ pub fn use_case_toolbar_parts(
     })
 }
 
+#[component]
+fn MechanicalExportButtons(ready: bool, on_export: Callback<MechanicalPackageScope>) -> Element {
+    rsx! {
+        for (scope, label) in [
+            (MechanicalPackageScope::Jlc3dpStl, "JLC3DP STLs"),
+            (MechanicalPackageScope::JlcCncStep, "JLCCNC STEPs"),
+            (MechanicalPackageScope::Full, "Full package"),
+        ] {
+            Button { key: "{label}", variant: ButtonVariant::Ghost, class: "layout-toolbar-control",
+                disabled: !ready, onclick: move |_| on_export.call(scope), "{label}" }
+        }
+    }
+}
+
 /// Inline build strip shown only when the Setup Guide covers the main stage toolbar.
 #[component]
 pub fn CaseToolbar() -> Element {
@@ -506,7 +489,6 @@ pub fn CaseToolbar() -> Element {
     let on_toggle = actions.on_toggle_live_preview;
     let on_generate = actions.on_generate;
     let on_cancel = actions.on_cancel;
-    let on_export = actions.on_export;
     let checked = if actions.generation_enabled {
         CheckboxState::Checked
     } else {
@@ -538,13 +520,7 @@ pub fn CaseToolbar() -> Element {
                 "Cancel"
             }
             if actions.mechanical_export_configured {
-                button {
-                    r#type: "button",
-                    class: "layout-toolbar-control",
-                    disabled: !actions.mechanical_export_ready,
-                    onclick: move |_| on_export.call(()),
-                    "Export geometry"
-                }
+                MechanicalExportButtons { ready: actions.mechanical_export_ready, on_export: actions.on_export }
             }
         }
     }

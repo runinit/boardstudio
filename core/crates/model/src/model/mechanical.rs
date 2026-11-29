@@ -1211,6 +1211,33 @@ impl ManufacturingProcessProfile {
         }
     }
 
+    pub const ALL: [Self; 6] = [
+        Self::Jlc3dpFdm,
+        Self::Jlc3dpSla,
+        Self::Jlc3dpMjfSls,
+        Self::JlcCncMetal,
+        Self::JlcCncPlastic,
+        Self::JlcPcbFr4,
+    ];
+
+    pub fn material_options(self) -> &'static [&'static str] {
+        match self {
+            Self::Jlc3dpFdm => &["PLA", "ABS", "PETG", "ASA", "TPU"],
+            Self::Jlc3dpSla => &["Resin"],
+            Self::Jlc3dpMjfSls => &["PA12", "PA11"],
+            Self::JlcCncMetal => &[
+                "Aluminium",
+                "Steel",
+                "Stainless steel",
+                "Brass",
+                "Copper",
+                "Titanium",
+            ],
+            Self::JlcCncPlastic => &["Acrylic", "ABS", "POM", "Nylon", "PC", "PEEK"],
+            Self::JlcPcbFr4 => &["FR-4"],
+        }
+    }
+
     pub fn method(self) -> PlateMethod {
         match self {
             Self::Jlc3dpFdm | Self::Jlc3dpSla | Self::Jlc3dpMjfSls => PlateMethod::Printed,

@@ -19,6 +19,8 @@ mod keepouts;
 mod part_geometry;
 mod placement;
 mod ports;
+pub use dfm::dfm_dimension_fix;
+pub use ports::auto_port_candidates;
 mod stack;
 
 use construction::{ConstructionGeometry, construct_bodies, finalize_assembly};
@@ -256,13 +258,8 @@ fn material_is_valid(part_id: &str, method: &PlateMethod, material: &str) -> boo
 
 fn normalize_process_profile(process: &mut MechanicalPartProcess) {
     if process.profile.is_some() || process.constraints_version == dfm::JLC_VERSION {
-        if process
-            .profile
-            .is_none_or(|profile| profile.method() != process.method)
-        {
-            process.profile =
-                ManufacturingProcessProfile::from_material(&process.method, &process.material);
-        }
+        process.profile =
+            ManufacturingProcessProfile::from_material(&process.method, &process.material);
         if process.constraints_version.is_empty()
             || process.constraints_version == dfm::LEGACY_VERSION
             || process.constraints_version == dfm::JLC_VERSION

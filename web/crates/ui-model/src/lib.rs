@@ -13,6 +13,7 @@ pub(crate) use boardstudio_web_runtime::runtime;
 pub mod finding_navigation;
 pub mod handoffs;
 pub mod instance_selection;
+pub mod mechanical_export;
 pub mod owner;
 pub use owner::ScopedOwner;
 pub mod physical_setup;

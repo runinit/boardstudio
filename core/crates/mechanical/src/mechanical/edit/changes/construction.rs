@@ -146,6 +146,57 @@ pub(super) fn try_apply(
             }
             changed.push(part_id.clone());
         }
+        MechanicalChange::SetManufacturingPreset { part_id, profile } => {
+            if !is_process_target(document, part_id) || part_id.ends_with("foam") {
+                return Err(
+                    "The selected manufacturing preset is not available for this part.".into(),
+                );
+            }
+            let method = profile.method();
+            let thickness = process_default_thickness(configuration, part_id);
+            let processes = configuration.part_processes.get_or_insert_with(Vec::new);
+            let existing = processes.iter().find(|process| process.part_id == *part_id);
+            let thickness = existing.map_or(thickness, |process| process.thickness);
+            let material = existing
+                .filter(|process| {
+                    ManufacturingProcessProfile::from_material(&method, &process.material)
+                        == Some(*profile)
+                })
+                .map_or_else(
+                    || profile.material_options()[0].into(),
+                    |process| process.material.clone(),
+                );
+            upsert_item(
+                processes,
+                MechanicalPartProcess {
+                    part_id: part_id.clone(),
+                    method: method.clone(),
+                    material,
+                    thickness,
+                    constraints_version: crate::mechanical::dfm::JLC_VERSION.into(),
+                    profile: Some(*profile),
+                },
+                |process| &process.part_id,
+            );
+            if part_id == "plate" {
+                configuration.method = method;
+            }
+            changed.push(part_id.clone());
+        }
+        MechanicalChange::SetAutoPortEnabled { part_id, enabled } => {
+            if !crate::mechanical::auto_port_candidates(document, board_id)
+                .any(|(part, _)| part.id == *part_id)
+            {
+                return Err("The selected automatic port is no longer available.".into());
+            }
+            let disabled = &mut configuration.disabled_auto_ports;
+            if *enabled {
+                disabled.retain(|id| id != part_id);
+            } else if !disabled.contains(part_id) {
+                disabled.push(part_id.clone());
+                disabled.sort();
+            }
+        }
         MechanicalChange::SetProcessThickness { part_id, thickness } => {
             let min = if part_id.ends_with("foam") { 0.0 } else { 0.1 };
             if !thickness.is_finite() || *thickness < min {

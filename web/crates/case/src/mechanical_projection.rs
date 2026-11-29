@@ -2,9 +2,10 @@
 //! mechanical inspector renders, so the field tables stay declarative and natively testable.
 use boardstudio_core_mechanical::mechanical::change::MechanicalDimension;
 use boardstudio_model::model::{
-    MechanicalAssembly, MechanicalBottomStyle, MechanicalConfiguration, MechanicalPartProcess,
-    MechanicalPartProfile, MechanicalStabilizerKind, MechanicalStabilizerOverride,
-    MechanicalSwitchFamily, Mount, MountKind, Part, PartKind, PlateMethod, ProjectDoc, Vec2,
+    ManufacturingProcessProfile, MechanicalAssembly, MechanicalBottomStyle,
+    MechanicalConfiguration, MechanicalPartProcess, MechanicalPartProfile,
+    MechanicalStabilizerKind, MechanicalStabilizerOverride, MechanicalSwitchFamily, Mount,
+    MountKind, Part, PartKind, ProjectDoc, Vec2,
 };
 use std::collections::HashSet;
 
@@ -433,14 +434,45 @@ pub fn hardware_mount_choices(
     suspension.chain(closure).collect()
 }
 
-pub fn process_material_options(part_id: &str, method: &PlateMethod) -> &'static [&'static str] {
-    match (part_id.ends_with("foam"), method) {
-        (true, _) => &["EVA"],
-        (_, PlateMethod::Printed) => &["PLA", "ABS"],
-        (_, PlateMethod::Cnc) => &["Aluminium"],
-        (_, PlateMethod::CutSheet) => &["Acrylic"],
-        (_, PlateMethod::PcbFr4) => &["FR-4"],
+#[derive(Clone, PartialEq)]
+pub(crate) struct AutoPortRow {
+    pub(crate) part_id: String,
+    pub(crate) label: String,
+    pub(crate) enabled: bool,
+}
+
+pub(crate) fn auto_port_rows(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+) -> Vec<AutoPortRow> {
+    boardstudio_core_mechanical::mechanical::auto_port_candidates(document, &config.board_id)
+        .map(|(part, label)| AutoPortRow {
+            part_id: part.id.clone(),
+            label: format!("{} · {label}", part.reference),
+            enabled: !config.disabled_auto_ports.contains(&part.id),
+        })
+        .collect()
+}
+
+pub(crate) fn process_material_options(process: &MechanicalPartProcess) -> Vec<(String, String)> {
+    let profile = process
+        .profile
+        .or_else(|| ManufacturingProcessProfile::from_material(&process.method, &process.material));
+    let mut materials = profile.map_or_else(Vec::new, |profile| {
+        profile
+            .material_options()
+            .iter()
+            .map(|material| (*material).to_owned())
+            .collect()
+    });
+    // Keep a legacy material alias visibly selected until the user changes it.
+    if !materials.contains(&process.material) {
+        materials.insert(0, process.material.clone());
     }
+    materials
+        .into_iter()
+        .map(|material| (material.clone(), material))
+        .collect()
 }
 
 /// The thickness the dimensions behind one layer click edit, as `(field, label, value)`.
@@ -534,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn process_targets_default_to_the_layer_thickness_and_foam_is_eva() {
+    fn process_targets_default_to_the_layer_thickness() {
         let c = configuration();
         let doc = ProjectDoc::empty("d", "d");
         let targets = process_targets(&doc, &c);
@@ -547,14 +579,6 @@ mod tests {
             3.0
         );
         assert!(targets.iter().all(|t| t.process.is_none()));
-        assert_eq!(
-            process_material_options("plate-foam", &PlateMethod::Cnc),
-            ["EVA"]
-        );
-        assert_eq!(
-            process_material_options("plate", &PlateMethod::Printed),
-            ["PLA", "ABS"]
-        );
         assert!(profile_targets(&doc, "board", Some(&c)).is_empty());
         assert!(stabilizer_fits(&doc, &c).is_empty());
     }

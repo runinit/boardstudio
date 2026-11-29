@@ -109,10 +109,15 @@ fn hardware_board_configured(document: &ProjectDoc, board_id: &str) -> bool {
 }
 
 fn case_board_configured(document: &ProjectDoc, board_id: &str) -> bool {
-    document
-        .case_bodies
-        .iter()
-        .any(|body| body.board_id == board_id)
+    !document.mechanical_disabled
+        || document
+            .mechanical
+            .as_ref()
+            .is_some_and(|config| config.board_id == board_id)
+        || document
+            .case_bodies
+            .iter()
+            .any(|body| body.board_id == board_id)
 }
 
 pub fn stage_readiness(
@@ -361,6 +366,60 @@ mod tests {
         assert!(
             readiness(&document, &scene)[3],
             "case readiness is read from the board scene"
+        );
+    }
+
+    #[test]
+    fn auto_case_review_tracks_board_readiness_without_saved_case_bodies() {
+        use boardstudio_model::model::{
+            BoardReadiness, ElectricalBoardConfiguration, HardwareConfiguration,
+        };
+        use boardstudio_web_runtime::test_support::{TestDoc, empty_scene};
+        use serde_json::{from_value, json};
+
+        let configuration = ElectricalBoardConfiguration {
+            board_id: "b".into(),
+            ..Default::default()
+        };
+        let plan: ElectricalPlan = from_value(json!({
+            "jumpers": [], "moduleAliases": {}, "mode": configuration.mode,
+            "assignments": [], "rowPins": [], "columnPins": [], "diagnostics": [],
+            "fingerprint": "", "boardId": "b", "revision": 0, "freePins": [], "nets": [],
+            "diodeDirection": "", "peripherals": [], "peripheralPins": {}, "peripheralTerminals": {}
+        }))
+        .unwrap();
+        let mut document = TestDoc::new("auto-review")
+            .board("b", &["key"])
+            .part("key", 0., 0.)
+            .with(|doc| {
+                doc.hardware = Some(HardwareConfiguration {
+                    boards: vec![configuration],
+                    ..Default::default()
+                });
+            })
+            .build();
+        assert!(document.case_bodies.is_empty());
+        assert!(document.mechanical.is_none());
+        let mut scene = (*empty_scene(0)).clone();
+        scene.board_readiness = vec![BoardReadiness {
+            board_id: "b".into(),
+            outline: false,
+            pcb: false,
+            case_ready: true,
+        }];
+        assert_eq!(
+            stage_readiness(&document, "b", &scene, Some(&plan)),
+            [true; 5]
+        );
+        scene.board_readiness[0].case_ready = false;
+        assert_eq!(
+            stage_readiness(&document, "b", &scene, Some(&plan)),
+            [true, true, true, false, false]
+        );
+        document.mechanical_disabled = true;
+        assert_eq!(
+            stage_readiness(&document, "b", &scene, Some(&plan)),
+            [true, true, true, false, true]
         );
     }
 
