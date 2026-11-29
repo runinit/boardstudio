@@ -4,8 +4,9 @@ use super::*;
 use crate::matrix::splay::rotate;
 use crate::model::{
     CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
-    CasePcbSourcePrimitive, Mount, MountKind,
+    CasePcbSourcePrimitive, Contour, Mount, MountKind,
 };
+use crate::preview::{OUTLINE_DEVIATION_MM, gasket_tab_diagnostics, gasket_tabs};
 use std::collections::BTreeSet;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -88,6 +89,16 @@ pub fn extract_board_source(
         }
     }
     ownership::assign(&mut contours)?;
+    if gasket_tabs(root).next().is_some() {
+        let regions = contours
+            .iter()
+            .map(tab_validation_contour)
+            .collect::<Result<Vec<_>, _>>()?;
+        let diagnostics = gasket_tab_diagnostics(root, &regions);
+        if !diagnostics.is_empty() {
+            return Err(validation(diagnostics.join(" ")));
+        }
+    }
     for contour in &mut contours {
         for primitive in &mut contour.primitives {
             translate_primitive(primitive, center);
@@ -96,6 +107,40 @@ pub fn extract_board_source(
     let mut slots = Vec::new();
     let round_drills = extract_drills(root, center, &mut slots)?;
     Ok((CasePcbSource { contours, slots }, round_drills))
+}
+
+fn tab_validation_contour(contour: &CasePcbSourceContour) -> Result<Contour, ArtifactError> {
+    let mut points = Vec::new();
+    for primitive in &contour.primitives {
+        match primitive.geometry {
+            MechanicalShape::Line { start, .. } => points.push(start),
+            MechanicalShape::Arc {
+                start,
+                mid,
+                end,
+                angle_degrees,
+                ..
+            } => {
+                let mut samples =
+                    tessellate_arc(start, mid, end, angle_degrees, OUTLINE_DEVIATION_MM)?;
+                samples[0] = start;
+                samples.pop();
+                points.extend(samples);
+            }
+            MechanicalShape::Circle { center, end, .. } => {
+                points.extend(tessellate_circle(center, end, OUTLINE_DEVIATION_MM)?);
+            }
+            _ => {
+                return Err(validation(
+                    "PCB gasket tab validation needs a normalized Edge.Cuts contour",
+                ));
+            }
+        }
+    }
+    Ok(Contour {
+        points,
+        hole: contour.outer_id.is_some(),
+    })
 }
 
 fn validate_outline_inventory(root: &Node) -> Result<(), ArtifactError> {

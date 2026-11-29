@@ -2,12 +2,12 @@
 use super::mechanical_extract::circular_arc_parameters;
 use super::parsed_board::{BoardParseError, ParsedBoard};
 use super::sexpr::{
-    NumberError, atom, atom_at, chain_loop_from, child, children, decoded_text, head,
-    is_back_layer, items, parse_finite, rect_corners, sample_arc, three_point_arc,
+    NumberError, arc_subdivision_count, atom, atom_at, chain_loop_from, child, children,
+    decoded_text, field, head, is_back_layer, items, parse_finite, rect_corners, sample_arc,
 };
-use crate::geometry2d::{add, distance, regular_polygon, rotate_point};
+use crate::geometry2d::{add, distance, polygon_within_contours, regular_polygon, rotate_point};
 use crate::model::*;
-use boardstudio_contracts::polygon_contains;
+use boardstudio_contracts::{polygon_contains, polygon_signed_area};
 use kiutils_sexpr::Node;
 use std::f64::consts::PI;
 
@@ -89,27 +89,53 @@ fn round_rect(size: Vec2, radius: f64) -> Vec<Vec2> {
         })
         .collect()
 }
-fn arc(n: &Node) -> Result<Vec<Vec2>, ArtifactError> {
-    let a = xy(n, "start")?;
-    let c = xy(n, "end")?;
-    let (o, start, sweep, radius) = if let Some(legacy) = child(n, "angle") {
-        if child(n, "mid").is_some() {
-            return Err(error("Arc needs either a midpoint or a legacy angle"));
-        }
-        let degrees = number(legacy, 1, 0.)?;
-        if degrees == 0. || degrees.abs() > 360. {
-            return Err(error("Invalid legacy board arc"));
-        }
-        circular_arc_parameters(a, None, c, Some(degrees))
-            .map_err(|_| error("Invalid legacy board arc"))?
-    } else {
-        let b = child(n, "mid")
-            .map(point)
-            .ok_or_else(|| error("Arc needs either a midpoint or a legacy angle"))??;
-        three_point_arc(a, b, c, 1e-10).ok_or_else(|| error("Degenerate board arc"))?
+fn arc(n: &Node, is_outline: bool) -> Result<Vec<Vec2>, ArtifactError> {
+    let required = |key| {
+        child(n, key)
+            .ok_or_else(|| error(format!("Arc needs {key}")))
+            .and_then(point)
     };
-    let steps = ((radius * sweep.abs() / 0.1).ceil() as usize).clamp(8, 2048);
-    Ok(sample_arc(o, start, sweep, radius, steps))
+    let a = required("start")?;
+    let c = required("end")?;
+    let mid = child(n, "mid").map(point).transpose()?;
+    let degrees = child(n, "angle")
+        .map(|angle| number(angle, 1, 0.))
+        .transpose()?;
+    if degrees.is_some_and(|degrees| degrees == 0. || degrees.abs() > 360.) {
+        return Err(error("Invalid legacy board arc"));
+    }
+    let (o, start, sweep, radius) =
+        circular_arc_parameters(a, mid, c, degrees).map_err(|failure| error(failure.message))?;
+    let sample = |start, sweep: f64| {
+        let steps = if is_outline {
+            arc_subdivision_count(sweep, radius, OUTLINE_DEVIATION_MM, 2)
+        } else {
+            ((radius * sweep.abs() / 0.1).ceil() as usize).clamp(8, 2048)
+        };
+        sample_arc(o, start, sweep, radius, steps)
+    };
+    if let Some(mid) = mid {
+        let middle = (mid.y - o.y).atan2(mid.x - o.x);
+        let first_sweep =
+            ((middle - start) * sweep.signum()).rem_euclid(std::f64::consts::TAU) * sweep.signum();
+        let mut points = sample(start, first_sweep);
+        // Keep all three source coordinates exactly, including the vertex that
+        // selects the major/minor arc and its direction.
+        points[0] = a;
+        if let Some(last) = points.last_mut() {
+            *last = mid;
+        }
+        let mut tail = sample(middle, sweep - first_sweep);
+        if let Some(last) = tail.last_mut() {
+            *last = c;
+        }
+        points.extend(tail.into_iter().skip(1));
+        Ok(points)
+    } else {
+        let mut points = sample(start, sweep);
+        points[0] = c;
+        Ok(points)
+    }
 }
 
 fn surface(layer: String, points: Vec<Vec2>, width: f64, filled: bool) -> PcbSurface {
@@ -158,25 +184,8 @@ fn graphic(
         scalar(n, "width", 0.15)?
     };
     let filled = child(n, "fill").is_some_and(|n| value(n, 1) == "solid");
-    let mut closed = false;
-    let pts = if tag.ends_with("_line") || tag == "segment" {
-        vec![xy(n, "start")?, xy(n, "end")?]
-    } else if tag.ends_with("_arc") || tag == "arc" {
-        arc(n)?
-    } else if tag.ends_with("_circle") {
-        closed = true;
-        let c = xy(n, "center")?;
-        let e = xy(n, "end")?;
-        let r = distance(e, c);
-        regular_polygon(c, r, r, 64, true)
-    } else if tag.ends_with("_rect") {
-        closed = true;
-        rect_corners(xy(n, "start")?, xy(n, "end")?).to_vec()
-    } else if tag.ends_with("_poly") {
-        closed = true;
-        child(n, "pts")
-            .map(|n| children(n, "xy").map(point).collect())
-            .unwrap_or(Ok(vec![]))?
+    let (pts, closed) = if let Some(outline) = graphic_outline(n, tag, layer == "Edge.Cuts")? {
+        outline
     } else if tag.ends_with("_text") || tag == "property" {
         if items(n)
             .unwrap_or(&[])
@@ -231,8 +240,44 @@ fn graphic(
     }
     Ok(())
 }
-fn pad(n: &Node, fp: &Pose2, out: &mut PcbPreview) -> Result<(), ArtifactError> {
-    let kind = value(n, 2);
+pub(crate) const OUTLINE_DEVIATION_MM: f64 = 0.0005;
+
+fn graphic_outline(
+    n: &Node,
+    tag: &str,
+    is_outline: bool,
+) -> Result<Option<(Vec<Vec2>, bool)>, ArtifactError> {
+    let (points, closed) = if tag.ends_with("_line") || tag == "segment" {
+        (vec![xy(n, "start")?, xy(n, "end")?], false)
+    } else if tag.ends_with("_arc") || tag == "arc" {
+        (arc(n, is_outline)?, false)
+    } else if tag.ends_with("_circle") {
+        let c = xy(n, "center")?;
+        let r = distance(xy(n, "end")?, c);
+        let steps = if is_outline {
+            arc_subdivision_count(std::f64::consts::TAU, r, OUTLINE_DEVIATION_MM, 12)
+        } else {
+            64
+        };
+        (regular_polygon(c, r, r, steps, true), true)
+    } else if tag.ends_with("_rect") {
+        (rect_corners(xy(n, "start")?, xy(n, "end")?).to_vec(), true)
+    } else if tag.ends_with("_poly") {
+        let points = child(n, "pts")
+            .map(|n| children(n, "xy").map(point).collect())
+            .unwrap_or(Ok(vec![]))?;
+        (points, true)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some((points, closed)))
+}
+
+fn pad_outline(
+    n: &Node,
+    fp: &Pose2,
+    diagnostics: &mut Vec<String>,
+) -> Result<(Pose2, Vec<Vec2>), ArtifactError> {
     let shape = value(n, 3);
     let at = pose(n)?;
     let size = child(n, "size").ok_or_else(|| error("Pad has no size"))?;
@@ -262,16 +307,20 @@ fn pad(n: &Node, fp: &Pose2, out: &mut PcbPreview) -> Result<(), ArtifactError> 
                         .map(|n| children(n, "xy").map(point).collect())
                         .unwrap_or(Ok(points))?;
                 } else {
-                    out.diagnostics
-                        .push("Custom pad primitive approximated by its anchor".into());
+                    diagnostics.push("Custom pad primitive approximated by its anchor".into());
                 }
             }
         }
     } else if !matches!(shape, "rect" | "roundrect" | "circle" | "oval") {
-        out.diagnostics
-            .push(format!("Pad shape {shape} approximated by rectangle"));
+        diagnostics.push(format!("Pad shape {shape} approximated by rectangle"));
     }
     let points: Vec<_> = points.into_iter().map(|v| transform(v, &p)).collect();
+    Ok((p, points))
+}
+
+fn pad(n: &Node, fp: &Pose2, out: &mut PcbPreview) -> Result<(), ArtifactError> {
+    let kind = value(n, 2);
+    let (p, points) = pad_outline(n, fp, &mut out.diagnostics)?;
     if kind != "np_thru_hole" {
         for layer in layers(n) {
             if layer.ends_with(".Cu") || layer.ends_with(".Mask") {
@@ -345,6 +394,133 @@ fn contours(mut edges: Vec<Vec<Vec2>>) -> Result<Vec<Contour>, ArtifactError> {
         })
         .collect())
 }
+fn is_gasket_tab(node: &Node) -> bool {
+    matches!(head(node), Some("footprint" | "module"))
+        && matches!(value(node, 1), "BoardStudio:GasketTab" | "GasketTab")
+}
+
+pub(crate) fn gasket_tabs(root: &Node) -> impl Iterator<Item = &Node> {
+    items(root)
+        .into_iter()
+        .flatten()
+        .filter(|node| is_gasket_tab(node))
+}
+
+fn component_reference(node: &Node) -> Option<&str> {
+    children(node, "property")
+        .find(|n| value(n, 1) == "Reference")
+        .or_else(|| children(node, "fp_text").find(|n| value(n, 1) == "reference"))
+        .and_then(|n| atom_at(n, 2))
+}
+
+fn gasket_regions(tab: &Node, placement: &Pose2) -> Result<Vec<Vec<Vec2>>, ArtifactError> {
+    let mut regions = Vec::new();
+    for pad in children(tab, "pad") {
+        regions.push(pad_outline(pad, placement, &mut Vec::new())?.1);
+    }
+    // Generated tabs may carry closed contact guides instead of KiCad pads.
+    // A clearance courtyard can extend past the contact material around reliefs.
+    for node in items(tab)
+        .into_iter()
+        .flatten()
+        .filter(|node| matches!(field(node, "layer"), Some("F.Fab" | "B.Fab")))
+    {
+        if let Some((points, true)) = graphic_outline(node, head(node).unwrap_or(""), true)? {
+            regions.push(
+                points
+                    .into_iter()
+                    .map(|p| transform(p, placement))
+                    .collect(),
+            );
+        }
+    }
+    if regions.is_empty() {
+        for layer in ["F.CrtYd", "B.CrtYd"] {
+            let mut edges = Vec::new();
+            for node in items(tab)
+                .into_iter()
+                .flatten()
+                .filter(|node| field(node, "layer") == Some(layer))
+            {
+                if let Some((mut points, closed)) =
+                    graphic_outline(node, head(node).unwrap_or(""), true)?
+                {
+                    if closed && let Some(&first) = points.first() {
+                        points.push(first);
+                    }
+                    edges.push(points);
+                }
+            }
+            for ring in contours(edges)? {
+                regions.push(
+                    ring.points
+                        .into_iter()
+                        .map(|p| transform(p, placement))
+                        .collect(),
+                );
+            }
+        }
+    }
+    Ok(regions)
+}
+
+pub(crate) fn gasket_tab_diagnostics(root: &Node, contours: &[Contour]) -> Vec<String> {
+    let mut tabs = gasket_tabs(root).peekable();
+    if tabs.peek().is_none() {
+        return Vec::new();
+    }
+    let outer: Vec<_> = contours.iter().filter(|contour| !contour.hole).collect();
+    let main = outer.iter().copied().max_by(|a, b| {
+        polygon_signed_area(&a.points)
+            .abs()
+            .total_cmp(&polygon_signed_area(&b.points).abs())
+    });
+    let other_parts: Vec<_> = items(root)
+        .into_iter()
+        .flatten()
+        .filter(|n| matches!(head(n), Some("footprint" | "module")) && !is_gasket_tab(n))
+        .filter_map(|n| pose(n).ok().map(|pose| pose.at))
+        .collect();
+    tabs.enumerate().filter_map(|(index, tab)| {
+        let label = component_reference(tab)
+            .map_or_else(|| format!("placement {}", index + 1), str::to_owned);
+        let diagnostic = |reason: &str| {
+            format!("BoardStudio:GasketTab {label} {reason}. In KiCad, place its contact region and inward root on the same connected PCB material inside Edge.Cuts.")
+        };
+        let Ok(placement) = pose(tab) else {
+            return Some(diagnostic("has an invalid placement"));
+        };
+        let Ok(regions) = gasket_regions(tab, &placement) else {
+            return Some(diagnostic("has invalid pad or courtyard geometry"));
+        };
+        if regions.is_empty() {
+            return Some(diagnostic("needs a pad, closed contact guide, or closed courtyard to verify containment"));
+        }
+
+        // The tab's local +Y points out of the board. Its centerline must
+        // overlap the body by 1 mm, with material on both sides of the seam.
+        // Back-side KiCad graphics are already mirrored in the source.
+        let neck = rect_corners(Vec2 { x: -0.001, y: -1.0 }, Vec2 { x: 0.001, y: 0.001 })
+            .map(|p| transform(p, &placement));
+        let Some(owner) = outer.iter().copied().filter(|ring| polygon_contains(&ring.points, neck[0]))
+            .min_by(|a, b| polygon_signed_area(&a.points).abs().total_cmp(&polygon_signed_area(&b.points).abs()))
+        else {
+            return Some(diagnostic("floats outside Edge.Cuts or lacks inward root overlap"));
+        };
+        let is_main = main.is_some_and(|main| std::ptr::eq(main, owner));
+        // A tab-only secondary island is detached. A secondary board half
+        // with its own placed components may legitimately carry its own tabs.
+        if !is_main && !other_parts.iter().any(|&point| polygon_contains(&owner.points, point)) {
+            return Some(diagnostic("sits on a disconnected Edge.Cuts island"));
+        }
+        let contained = std::iter::once(neck.as_slice())
+            .chain(regions.iter().map(Vec::as_slice))
+            .all(|region| polygon_within_contours(region, std::slice::from_ref(owner))
+                && polygon_within_contours(region, contours));
+        (!contained).then(|| diagnostic("crosses Edge.Cuts or lacks a connected root neck"))
+    }).collect()
+}
+
 pub fn board(source: &str, revision: u64) -> Result<PcbPreview, ArtifactError> {
     board_source(source, revision).map(|(preview, _)| preview)
 }
@@ -411,16 +587,7 @@ pub fn board_parsed(
                 } else {
                     Side::Front
                 };
-                let reference = children(n, "property")
-                    .find(|n| value(n, 1) == "Reference")
-                    .map(|n| value(n, 2))
-                    .or_else(|| {
-                        children(n, "fp_text")
-                            .find(|n| value(n, 1) == "reference")
-                            .map(|n| value(n, 2))
-                    })
-                    .unwrap_or("Component")
-                    .to_owned();
+                let reference = component_reference(n).unwrap_or("Component").to_owned();
                 for node in items(n).unwrap_or(&[]).iter().skip(1) {
                     match head(node).unwrap_or("") {
                         "pad" => pad(node, &fp, &mut out)?,
@@ -486,6 +653,8 @@ pub fn board_parsed(
     if out.contours.is_empty() {
         return Err(error("PCB has no closed Edge.Cuts outline"));
     }
+    out.diagnostics
+        .extend(gasket_tab_diagnostics(root, &out.contours));
     out.diagnostics.sort();
     out.diagnostics.dedup();
     Ok((out, source_thickness))
@@ -536,6 +705,7 @@ pub fn footprint_surfaces(source: &str) -> Result<Vec<PcbSurface>, ArtifactError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mechanical_extract::extract_board_source;
     const EDGE: &str =
         "(gr_rect (start 0 0) (end 20 10) (layer \"Edge.Cuts\") (stroke (width 0.05)))";
     #[test]
@@ -620,5 +790,74 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.contours.iter().filter(|c| c.hole).count(), 1);
+    }
+
+    #[test]
+    fn modern_arc_preview_preserves_the_three_authored_points_in_each_direction() {
+        let s = "12 -10";
+        let e = "10 -12";
+        for (a, b, probe) in [
+            (s, e, Vec2 { x: 12.0, y: 10.0 }),
+            (e, s, Vec2 { x: 10.0, y: 12.0 }),
+        ] {
+            let source =
+                format!("(gr_arc (start {a}) (mid 8 -10) (end {b}) (layer \"Edge.Cuts\"))");
+            let parsed = kiutils_sexpr::parse_one(&source).unwrap();
+            let points = arc(&parsed.nodes[0], true).unwrap();
+            assert_eq!(points[0], probe);
+            assert!(points.contains(&Vec2 { x: 8.0, y: 10.0 }));
+            assert!(points.iter().any(|p| p.y < 8.001)); // midpoint selects the major arc
+            assert!(
+                points
+                    .iter()
+                    .all(|&p| (distance(p, Vec2 { x: 10.0, y: 10.0 }) - 2.0).abs() < 1e-10)
+            );
+        }
+    }
+
+    #[test]
+    fn external_gasket_tabs_report_detached_contact_and_missing_root() {
+        let footprint = |name, reference, at, geometry| {
+            format!(
+                r#"(footprint "{name}" (layer "B.Cu") (at {at}) (property "Reference" "{reference}") {geometry})"#
+            )
+        };
+        let perimeter = r#"(gr_rect (start 0 0) (end 20 -10) (layer "Edge.Cuts") (uuid main))"#;
+        let pad = r#"(pad "1" smd rect (at 0 -1 90) (size 1 2) (layers "B.Cu"))"#;
+        let courtyard = r#"(fp_rect (start -1 -2) (end 1 0) (layer "B.CrtYd"))"#;
+        for (at, geometry, extra, expected) in [
+            ("2 -4 90", pad, "", None),
+            ("10 -4 180", courtyard, "", None),
+            ("30 -4 90", pad, "", Some("outside Edge.Cuts")),
+            (
+                "30 -4 90",
+                pad,
+                r#"(gr_rect (start 26 0) (end 34 -8) (layer "Edge.Cuts") (uuid island))"#,
+                Some("disconnected"),
+            ),
+            ("0.3 -4", pad, "", Some("crosses Edge.Cuts")),
+            ("10 -0.5", courtyard, "", Some("root overlap")),
+        ] {
+            let valid = footprint("BoardStudio:GasketTab", "GT1", "12 -6", pad);
+            let candidate = footprint("GasketTab", "GT2", at, geometry);
+            let text = format!("(kicad_pcb {perimeter} {extra} {valid} {candidate})");
+            let parsed = parse_board(&text).unwrap();
+            let (preview, _) = board_parsed(&parsed, 0).unwrap();
+            let extracted = extract_board_source(&parsed, Vec2::default());
+            if let Some(reason) = expected {
+                assert_eq!(preview.diagnostics.len(), 1, "{at}");
+                let diagnostic = &preview.diagnostics[0];
+                assert!(
+                    diagnostic.contains("GT2") && diagnostic.contains(reason),
+                    "{diagnostic}"
+                );
+                assert!(diagnostic.contains("In KiCad"));
+                assert_eq!(extracted.unwrap_err().message, *diagnostic);
+            } else {
+                assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
+                let (source, _) = extracted.unwrap();
+                assert_eq!(source.contours.len(), 1);
+            }
+        }
     }
 }

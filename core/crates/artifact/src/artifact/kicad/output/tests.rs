@@ -712,3 +712,174 @@ fn placed_keycap_override_exports_its_inferred_courtyard() {
     .unwrap();
     assert!(preview.diagnostics.contains(&BARE_WARNING.to_owned()));
 }
+
+#[test]
+fn tessellated_board_and_slot_round_trip_as_native_edge_cuts() {
+    use crate::geometry2d::{distance, point_segment_distance};
+    use boardstudio_core_kicad_source::{mechanical_extract, preview};
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    let point = |x, y| Vec2 { x, y };
+    let arc = |center: Vec2, radius, first, sweep, chords| {
+        sexpr::sample_arc(center, first, sweep, radius, chords)
+            .into_iter()
+            .map(|p| {
+                point(
+                    (p.x * 1000.0).round() / 1000.0,
+                    (p.y * 1000.0).round() / 1000.0,
+                )
+            })
+    };
+    let mut perimeter = Vec::new();
+    for (center, start) in [
+        (point(28.0, 18.0), 0.0),
+        (point(2.0, 18.0), FRAC_PI_2),
+        (point(2.0, 2.0), PI),
+        (point(28.0, 2.0), 3.0 * FRAC_PI_2),
+    ] {
+        perimeter.extend(arc(center, 2.0, start, FRAC_PI_2, 4));
+    }
+    perimeter.extend([point(30.0, 7.0), point(33.0, 7.0)]);
+    perimeter.extend(arc(point(33.0, 9.0), 2.0, -FRAC_PI_2, PI, 12));
+    perimeter.extend([point(30.0, 11.0)]);
+    perimeter.rotate_left(2); // The input seam bisects the first fillet.
+    let mut slot: Vec<_> = arc(point(17.0, 9.0), 0.5, FRAC_PI_2, -PI, 6).collect();
+    slot.extend(arc(point(13.0, 9.0), 0.5, -FRAC_PI_2, -PI, 6));
+
+    let document = board_document();
+    let contours = vec![
+        Contour {
+            points: perimeter,
+            hole: false,
+        },
+        Contour {
+            points: slot,
+            hole: true,
+        },
+    ];
+    let plan = prepare_export(PrepareExportRequest {
+        snapshot_token: "arc-round-trip".into(),
+        expected_revision: document.revision,
+        document,
+        target: ExportTarget::Board {
+            board_id: "board".into(),
+        },
+        contours: contours.clone(),
+        model_paths: BTreeMap::new(),
+    })
+    .unwrap();
+    let artifact = finish_export(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
+    .unwrap();
+    let content = &artifact.files[0].content;
+    assert_eq!(content.matches("(gr_arc ").count(), 7);
+    assert_eq!(content.matches("(gr_line ").count(), 9);
+    let parsed = preview::parse_board(content).unwrap();
+    let (source, _) = mechanical_extract::extract_board_source(&parsed, Vec2::default()).unwrap();
+    assert_eq!(source.contours.len(), 2);
+    assert_eq!(
+        source
+            .contours
+            .iter()
+            .filter(|c| c.outer_id.is_none())
+            .count(),
+        1
+    );
+    let mut unique = BTreeSet::new();
+    for (ring, expected) in source.contours.iter().zip(&contours) {
+        let endpoints: Vec<_> = ring
+            .primitives
+            .iter()
+            .map(|primitive| {
+                let (start, mid, end) = match primitive.geometry {
+                    MechanicalShape::Line { start, end, .. } => (start, None, end),
+                    MechanicalShape::Arc {
+                        start,
+                        mid: Some(mid),
+                        end,
+                        ..
+                    } => {
+                        let support = primitive.curve_support.unwrap();
+                        let expected_radius = if expected.hole { 0.5 } else { 2.0 };
+                        assert!((support.radius_mm - expected_radius).abs() <= 0.001);
+                        assert_eq!(support.sweep_radians.is_sign_negative(), expected.hole);
+                        (start, Some(xy(mid).unwrap()), end)
+                    }
+                    _ => panic!("expected native lines and three-point arcs"),
+                };
+                assert!(distance(start, end) > 0.001);
+                let mut key = [xy(start).unwrap(), xy(end).unwrap()];
+                key.sort();
+                assert!(unique.insert((key, mid)));
+                (start, end)
+            })
+            .collect();
+        for i in 0..endpoints.len() {
+            assert!(distance(endpoints[i].1, endpoints[(i + 1) % endpoints.len()].0) <= 0.001);
+        }
+    }
+
+    let (round_trip, _) = preview::board_parsed(&parsed, 0).unwrap();
+    for expected in &contours {
+        let actual = round_trip
+            .contours
+            .iter()
+            .find(|c| c.hole == expected.hole)
+            .unwrap();
+        for &point in &expected.points {
+            let gap = actual
+                .points
+                .iter()
+                .zip(actual.points.iter().cycle().skip(1))
+                .map(|(&a, &b)| point_segment_distance(point, a, b))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                gap <= 0.001,
+                "{point:?} missed the imported perimeter by {gap} mm"
+            );
+        }
+    }
+}
+
+#[test]
+fn authored_small_rounded_rectangle_exports_arcs_even_with_one_chord_per_corner() {
+    use boardstudio_core_kernel::geometry::{board_contours, outlines};
+
+    let mut document = board_document();
+    document.boards[0].outline_ids.push("rounded".into());
+    document.outline.push(OutlineFeature::Rect {
+        id: "rounded".into(),
+        center: Vec2 { x: 8.0, y: 9.0 },
+        size: Vec2 { x: 12.0, y: 10.0 },
+        radius: 0.15,
+        rotation: None,
+        anchor_part_id: None,
+        operation: Operation::Add,
+    });
+    let (cache, _, _) = outlines(&document, None, &[]);
+    let (mut boards, _, _) = board_contours(&document, &cache);
+    let contours = boards.remove(0).contours;
+    assert_eq!(contours[0].points.len(), 8);
+    let plan = prepare_export(PrepareExportRequest {
+        snapshot_token: "small-rounded-board".into(),
+        expected_revision: document.revision,
+        document,
+        target: ExportTarget::Board {
+            board_id: "board".into(),
+        },
+        contours,
+        model_paths: BTreeMap::new(),
+    })
+    .unwrap();
+    let artifact = finish_export(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
+    .unwrap();
+    let content = &artifact.files[0].content;
+    assert_eq!(content.matches("(gr_arc ").count(), 4);
+    assert_eq!(content.matches("(gr_line ").count(), 4);
+    assert!(content.contains("(mid 13.956066 -13.956066)"));
+}

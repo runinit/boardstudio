@@ -1,6 +1,8 @@
 use super::*;
 use crate::hash::sha256_hex;
 
+mod edges;
+
 pub fn finish_export(request: FinishExportRequest) -> Result<ExportArtifact, ArtifactError> {
     finish(request, false)
 }
@@ -877,7 +879,7 @@ fn finish_board(
             uuid_text(&board.id, "via", &via.id)?
         ))?);
     }
-    let edges = edge_forms(&plan.contours, &board.id)?;
+    let edges = edges::edge_forms(&plan.contours, doc, board)?;
     let mut all_nets = BTreeMap::<u32, String>::new();
     for id in &board.net_ids {
         let net = net_by_id(&doc.nets, id)
@@ -927,21 +929,6 @@ fn module_mount_hole_footprint(
         uuid_text(board_id, "module-support-drill", &id)?,
         uuid_text(board_id, "module-support-footprint", &id)?,
     ))
-}
-
-fn edge_forms(contours: &[Contour], scope: &str) -> Result<Vec<String>, ArtifactError> {
-    let mut forms = Vec::new();
-    for (contour_index, contour) in contours.iter().enumerate() {
-        for index in 0..contour.points.len() {
-            let start = contour.points[index];
-            let end = contour.points[(index + 1) % contour.points.len()];
-            if start == end {
-                continue;
-            }
-            forms.push(render(&format!("(gr_line (start {}) (end {}) (stroke (width {}) (type solid)) (layer \"Edge.Cuts\") (uuid {}))", xy(start)?, xy(end)?, num(EDGE_WIDTH)?, uuid_text(scope, "edge", &format!("{contour_index}:{index}"))?))?);
-        }
-    }
-    Ok(forms)
 }
 
 #[cfg(test)]
