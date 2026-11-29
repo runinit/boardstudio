@@ -37,7 +37,97 @@ struct PortSpec<'a> {
     width: f64,
     bottom: f64,
     height: f64,
+    corner_radius: f64,
     max_reach: f64,
+}
+
+/// Vertical sweep envelope applied to board-mounted edge ports (e.g. gasket
+/// typing travel or future socket/stack tolerance).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct PortVerticalSweep {
+    pub(super) down: f64,
+    pub(super) up: f64,
+    pub(super) tolerance: f64,
+}
+
+impl PortVerticalSweep {
+    pub(super) fn for_config(config: &MechanicalConfiguration) -> Self {
+        match &config.architecture {
+            Some(EnclosureArchitecture::Gasket {
+                compression: Some(spec),
+                ..
+            }) => Self {
+                down: spec.downward_travel_mm.max(0.0),
+                up: spec.upward_travel_mm.max(0.0),
+                tolerance: spec.tolerance_mm.max(0.0),
+            },
+            Some(EnclosureArchitecture::Gasket { .. }) => {
+                let travel = config.gasket_travel.unwrap_or(0.25).max(0.0);
+                Self {
+                    down: travel,
+                    up: travel,
+                    tolerance: 0.05,
+                }
+            }
+            None if config.mount == MechanicalMount::Gasket => {
+                let travel = config.gasket_travel.unwrap_or(0.25).max(0.0);
+                Self {
+                    down: travel,
+                    up: travel,
+                    tolerance: 0.05,
+                }
+            }
+            _ => Self::default(),
+        }
+    }
+
+    pub(super) fn is_active(self) -> bool {
+        self.down > 0.0 || self.up > 0.0 || self.tolerance > 0.0
+    }
+}
+
+/// Upper Z bound of the final combined enclosure perimeter wall so valid
+/// upper-shell or recessed-rim ports are never rejected against plate height.
+fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
+    let plate_top = config.plate_to_pcb + config.plate_thickness;
+    match &config.architecture {
+        Some(
+            EnclosureArchitecture::TwoPiece { spec }
+            | EnclosureArchitecture::TopMount { two_piece: spec }
+            | EnclosureArchitecture::BottomMount { two_piece: spec }
+            | EnclosureArchitecture::IntegratedPlate { two_piece: spec },
+        ) => spec.bezel_top_height.max(plate_top),
+        Some(EnclosureArchitecture::Gasket {
+            two_piece: Some(spec),
+            ..
+        }) => spec.bezel_top_height.max(plate_top),
+        Some(EnclosureArchitecture::Gasket { .. }) => (plate_top + 3.5).max(8.0),
+        Some(EnclosureArchitecture::Sandwich { layers }) => {
+            if let Some(anchor) = layers
+                .iter()
+                .position(|layer| layer.kind == StackLayerKind::SwitchPlate)
+            {
+                let above: f64 = layers[anchor..].iter().map(|layer| layer.thickness).sum();
+                config.plate_to_pcb + above
+            } else {
+                plate_top
+            }
+        }
+        Some(EnclosureArchitecture::Tray) | None
+            if super::compilers::is_monolithic_tray(config) =>
+        {
+            match config.tray_profile.unwrap_or_default() {
+                TrayProfile::Recessed => config
+                    .tray_rim_height
+                    .unwrap_or(super::compilers::TRAY_RECESSED_RIM_TOP_MM),
+                TrayProfile::LowProfile => config
+                    .tray_rim_height
+                    .unwrap_or((plate_top - 0.5).max(config.plate_to_pcb)),
+            }
+        }
+        None if config.mount == MechanicalMount::Gasket => (plate_top + 3.5).max(8.0),
+        _ => config.plate_to_pcb,
+    }
 }
 
 fn validate_interface(interface: &PortInterface) -> Result<Vec2, &'static str> {
@@ -121,6 +211,7 @@ fn interface_spec<'a>(
         width: interface.width,
         bottom: interface.z_bottom,
         height: interface.height,
+        corner_radius: interface.corner_radius,
         max_reach: interface.max_reach.unwrap_or(MAX_REACH),
     }
 }
@@ -168,6 +259,7 @@ fn legacy_spec<'a>(part: &Part, definition: &'a PartDefinition) -> Option<PortSp
         width,
         bottom,
         height,
+        corner_radius: 0.0,
         max_reach: MAX_REACH,
     })
 }
@@ -245,6 +337,7 @@ fn wall_reach(anchors: [Vec2; 3], out: Vec2, wall: &[Contour], max_reach: f64) -
 pub(super) struct AutoPort {
     pub(super) part_id: String,
     pub(super) max_reach: f64,
+    pub(super) corner_radius: f64,
     pub(super) opening: CaseOpening,
 }
 
@@ -314,7 +407,16 @@ pub(super) fn openings(
             y: out.x,
         };
         let band = component_band(&part, definition);
-        let pad = config.clearance.max(0.2);
+        let sweep = if config.attachments.daughterboard.is_some() {
+            PortVerticalSweep::default()
+        } else {
+            PortVerticalSweep::for_config(config)
+        };
+        let pad = if sweep.is_active() {
+            config.clearance.max(0.50)
+        } else {
+            config.clearance.max(0.2)
+        };
         let half_width = spec.width / 2.0 + pad;
         // Check both jambs as well as the center, so an oblique cut actually
         // crosses the wall for its full width, even on a chamfered outline.
@@ -337,18 +439,17 @@ pub(super) fn openings(
         // Gasket walls are built after the support layout. Reserve the full
         // bounded continuation so a later lobe or tower cannot close the port.
         let reserved_reach = if extends_wall { spec.max_reach } else { reach };
-        let (bottom, top) = if band == Band::PcbBottom {
+        let (mut bottom, mut top) = if band == Band::PcbBottom {
             let top = -config.pcb_thickness - spec.bottom + pad;
             (top - spec.height - 2.0 * pad, top)
         } else {
             (spec.bottom - pad, spec.bottom + spec.height + pad)
         };
-        let wall_top = config.plate_to_pcb
-            - if config.mount == MechanicalMount::Gasket {
-                config.gasket_travel.unwrap_or(0.)
-            } else {
-                0.
-            };
+        if sweep.is_active() {
+            bottom -= sweep.down + sweep.tolerance;
+            top += sweep.up + sweep.tolerance;
+        }
+        let wall_top = enclosure_wall_top(config);
         if bottom >= wall_top {
             skip("the access opening is above the perimeter wall.");
             continue;
@@ -378,9 +479,11 @@ pub(super) fn openings(
             continue;
         }
         *floor = candidate_floor;
+        let max_corner = ((top - z) / 2.0).min(half_width);
         openings.push(AutoPort {
             part_id: part.id.clone(),
             max_reach: spec.max_reach,
+            corner_radius: spec.corner_radius.min(max_corner).max(0.0),
             opening: CaseOpening {
                 points,
                 z,
@@ -527,10 +630,77 @@ fn straddled_bodies(
 /// unclipped copy of `port` on that body). With `insert`, each housing cutout
 /// widens to the interchangeable insert pocket and the pre-allocated
 /// `PortInsert` body is settled (see [`emit_port_insert`]).
+/// Build an `ExactRing` for a 4-corner port prism, rounding its corners by
+/// `corner_radius` when positive and geometrically valid.
+fn rounded_opening_ring(points: &[Vec2], corner_radius: f64) -> ExactRing {
+    if !corner_radius.is_finite() || corner_radius <= 1e-6 || points.len() != 4 {
+        return ExactRing::from_polygon(points);
+    }
+    let edges: Vec<f64> = (0..4)
+        .map(|i| distance(points[i], points[(i + 1) % 4]))
+        .collect();
+    let min_edge = edges.iter().copied().fold(f64::INFINITY, f64::min);
+    let r = corner_radius.min(min_edge * 0.45);
+    if r <= 1e-6 {
+        return ExactRing::from_polygon(points);
+    }
+    let mut area2 = 0.0;
+    for i in 0..4 {
+        let a = points[i];
+        let b = points[(i + 1) % 4];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    let ccw = area2 >= 0.0;
+    let mut segments = Vec::with_capacity(8);
+    let mut start = None;
+    for i in 0..4 {
+        let prev = points[(i + 3) % 4];
+        let curr = points[i];
+        let next = points[(i + 1) % 4];
+        let d_in = distance(prev, curr);
+        let d_out = distance(curr, next);
+        if d_in <= 1e-9 || d_out <= 1e-9 {
+            return ExactRing::from_polygon(points);
+        }
+        let u_in = scale(sub(prev, curr), 1.0 / d_in);
+        let u_out = scale(sub(next, curr), 1.0 / d_out);
+        let p_in = add(curr, scale(u_in, r));
+        let p_out = add(curr, scale(u_out, r));
+        let center = add(p_in, scale(u_out, r));
+        if start.is_none() {
+            start = Some(p_in);
+        } else {
+            segments.push(RingSegment::Line { end: p_in });
+        }
+        segments.push(RingSegment::Arc {
+            end: p_out,
+            center,
+            ccw,
+        });
+    }
+    let Some(start) = start else {
+        return ExactRing::from_polygon(points);
+    };
+    segments.push(RingSegment::Line { end: start });
+    ExactRing { start, segments }
+}
+
+#[cfg(test)]
 pub(super) fn split_port_across_bodies(
     bodies: &mut [CaseIR],
     port: &CaseOpening,
     max_reach: f64,
+    insert: Option<&PortInsertSpec>,
+    diagnostics: &mut Vec<Finding>,
+) {
+    split_port_across_bodies_with_radius(bodies, port, max_reach, 0.0, insert, diagnostics);
+}
+
+fn split_port_across_bodies_with_radius(
+    bodies: &mut [CaseIR],
+    port: &CaseOpening,
+    max_reach: f64,
+    corner_radius: f64,
     insert: Option<&PortInsertSpec>,
     diagnostics: &mut Vec<Finding>,
 ) {
@@ -561,7 +731,7 @@ pub(super) fn split_port_across_bodies(
             let op_id = format!("port:{}", body.ops.len());
             body.ops.push(BodyOp::SubtractPrism {
                 id: op_id,
-                ring: ExactRing::from_polygon(&opening.points),
+                ring: rounded_opening_ring(&opening.points, corner_radius),
                 z_min: opening.z,
                 z_max: opening.z + opening.height,
                 semantic: Some(FeatureSemantic::PortCutout),
@@ -733,7 +903,14 @@ pub(super) fn apply_extra_ports(
                 let insert = port_inserts
                     .iter()
                     .find(|spec| spec.port_id == port.part_id);
-                split_port_across_bodies(bodies, &port.opening, port.max_reach, insert, findings);
+                split_port_across_bodies_with_radius(
+                    bodies,
+                    &port.opening,
+                    port.max_reach,
+                    port.corner_radius,
+                    insert,
+                    findings,
+                );
             }
             continue;
         }
@@ -749,7 +926,7 @@ pub(super) fn apply_extra_ports(
             let op_id = format!("port:{}", body.ops.len());
             body.ops.push(BodyOp::SubtractPrism {
                 id: op_id,
-                ring: ExactRing::from_polygon(&opening.points),
+                ring: rounded_opening_ring(&opening.points, port.corner_radius),
                 z_min: opening.z,
                 z_max: opening.z + opening.height,
                 semantic: Some(FeatureSemantic::PortCutout),
@@ -808,7 +985,14 @@ pub(super) fn fit_openings(
             let insert = port_inserts
                 .iter()
                 .find(|spec| spec.port_id == port.part_id);
-            split_port_across_bodies(bodies, current, port.max_reach, insert, findings);
+            split_port_across_bodies_with_radius(
+                bodies,
+                current,
+                port.max_reach,
+                port.corner_radius,
+                insert,
+                findings,
+            );
         }
     }
 }
@@ -1288,6 +1472,7 @@ mod tests {
         let automatic = vec![AutoPort {
             part_id: "mcu".into(),
             max_reach: MAX_REACH,
+            corner_radius: 0.0,
             opening: seam_port(),
         }];
         let mut findings = Vec::new();
@@ -1311,6 +1496,7 @@ mod tests {
         let automatic = vec![AutoPort {
             part_id: "mcu".into(),
             max_reach: MAX_REACH,
+            corner_radius: 0.0,
             opening: seam_port(),
         }];
         let mut findings = Vec::new();
@@ -1361,5 +1547,92 @@ mod tests {
         // Width must not be doubled by non-unit `out=(0, 2)`.
         let (lo, hi) = points_bounds(&ports[0].opening.points);
         assert_close(hi.x - lo.x, 9.0 + 2.0 * config.clearance.max(0.2));
+    }
+
+    #[test]
+    fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_upper_wall_ports()
+    {
+        let mut usb_def = definition("usb", "connector", None);
+        usb_def.port_interfaces = vec![PortInterface {
+            id: "usb-c".into(),
+            label: "USB-C".into(),
+            at: Vec2 { x: 0.0, y: 10.0 },
+            out: Vec2 { x: 0.0, y: 1.0 },
+            width: 9.0,
+            z_bottom: 1.5,
+            height: 3.5,
+            corner_radius: 1.25,
+            max_reach: None,
+        }];
+        let doc = switch_document(vec![part_at("mcu", "usb", 36.0, 30.0)], vec![usb_def]);
+        let mut config = configuration("board");
+        config.mount = MechanicalMount::Gasket;
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: Some(GasketCompressionSpec {
+                free_thickness_mm: 2.0,
+                preload_ratio: 0.15,
+                downward_travel_mm: 0.40,
+                upward_travel_mm: 0.25,
+                tolerance_mm: 0.10,
+                max_compression_ratio: 0.50,
+                lateral_clearance_mm: 0.50,
+                hard_stop_clearance_mm: 0.40,
+            }),
+            closure: None,
+            two_piece: None,
+        });
+        let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
+        let mut floor = -4.85;
+        let mut map = KeepoutMap::from_configuration(&config);
+        let mut findings = Vec::new();
+        let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(ports.len(), 1);
+        assert_close(ports[0].corner_radius, 1.25);
+        // Nominal 1.5..5.0 expanded by 0.50 fit + 0.40 down + 0.10 tol below, and 0.50 fit + 0.25 up + 0.10 tol above.
+        assert_close(ports[0].opening.z, 1.5 - 0.50 - 0.40 - 0.10);
+        assert_close(
+            ports[0].opening.z + ports[0].opening.height,
+            5.0 + 0.50 + 0.25 + 0.10,
+        );
+
+        // Upper-wall port above plate_to_pcb (z_bottom = 4.2) must NOT be skipped on +8.0 mm Recessed Tray.
+        let mut high_def = definition("high-port", "connector", None);
+        high_def.port_interfaces = vec![PortInterface {
+            id: "aux".into(),
+            label: "Aux".into(),
+            at: Vec2 { x: 0.0, y: 10.0 },
+            out: Vec2 { x: 0.0, y: 1.0 },
+            width: 6.0,
+            z_bottom: 4.2,
+            height: 2.0,
+            corner_radius: 0.5,
+            max_reach: None,
+        }];
+        let high_doc = switch_document(
+            vec![part_at("aux", "high-port", 36.0, 30.0)],
+            vec![high_def],
+        );
+        let mut tray_cfg = configuration("board");
+        tray_cfg.mount = MechanicalMount::Tray;
+        tray_cfg.architecture = Some(EnclosureArchitecture::Tray);
+        tray_cfg.tray_profile = Some(TrayProfile::Recessed);
+        let mut tray_floor = -4.6;
+        let mut tray_map = KeepoutMap::from_configuration(&tray_cfg);
+        let mut tray_findings = Vec::new();
+        let tray_ports = openings(
+            &high_doc,
+            &tray_cfg,
+            &wall,
+            &mut tray_floor,
+            &mut tray_map,
+            &mut tray_findings,
+        );
+        assert!(tray_findings.is_empty(), "{tray_findings:?}");
+        assert_eq!(tray_ports.len(), 1);
+        assert_close(tray_ports[0].corner_radius, 0.5);
     }
 }

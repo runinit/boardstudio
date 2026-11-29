@@ -680,6 +680,33 @@ fn compile_daughterboard(
             hardware: None,
         });
     }
+    if let Some(EnclosureArchitecture::Gasket {
+        carrier: GasketCarrier::Pcb,
+        compression,
+        ..
+    }) = &ctx.config.architecture
+    {
+        let downward_travel = compression
+            .as_ref()
+            .map_or(ctx.config.gasket_travel.unwrap_or(0.25), |c| {
+                c.downward_travel_mm
+            })
+            .max(0.0);
+        let ffc_clearance =
+            (ctx.datums.pcb_bottom - downward_travel) - (bay_floor_z + spec.thickness);
+        if ffc_clearance < 2.0 - 1e-6 {
+            push_issue(
+                out,
+                "daughterboard-ffc-clearance",
+                Severity::Warning,
+                &format!(
+                    "Floating-PCB daughterboard bay '{}' leaves only {ffc_clearance:.2} mm of vertical FFC/JST-SH routing clearance below max PCB travel (requires >= 2.00 mm).",
+                    spec.id
+                ),
+                vec![format!("daughterboard:{}", spec.id)],
+            );
+        }
+    }
     push_daughterboard_port(ctx, out, frame, spec, bay_floor_z);
 }
 
@@ -744,6 +771,7 @@ fn push_daughterboard_port(
     out.extra_ports.push(AutoPort {
         part_id: format!("{}:usb-c", spec.id),
         max_reach: (reach + PORT_THROUGH_WALL + 4.0).max(18.0),
+        corner_radius: interface.corner_radius,
         opening: CaseOpening {
             points: vec![
                 Vec2 {
@@ -1818,6 +1846,7 @@ mod tests {
         let automatic = vec![AutoPort {
             part_id: "mcu".into(),
             max_reach: 24.0,
+            corner_radius: 0.0,
             opening: CaseOpening {
                 points: vec![
                     Vec2 { x: 35.0, y: 20.0 },
