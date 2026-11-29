@@ -65,9 +65,21 @@ pub(super) fn select_compiler(config: &MechanicalConfiguration) -> Box<dyn Archi
         Some(EnclosureArchitecture::Rigid { .. }) => Box::new(rigid::RigidCompiler {
             pending_architecture: None,
         }),
-        Some(EnclosureArchitecture::Gasket { style, .. }) => {
-            Box::new(gasket::GasketCompiler { style: *style })
-        }
+        Some(EnclosureArchitecture::Gasket {
+            style,
+            carrier,
+            plate_mode,
+            compression,
+            closure,
+            two_piece,
+        }) => Box::new(gasket::GasketCompiler {
+            style: *style,
+            carrier: *carrier,
+            plate_mode: *plate_mode,
+            compression: compression.clone(),
+            closure: closure.clone(),
+            two_piece: two_piece.clone(),
+        }),
         Some(EnclosureArchitecture::TopMount { two_piece }) => Box::new(mounts::TopMountCompiler {
             two_piece: two_piece.clone(),
         }),
@@ -94,6 +106,11 @@ pub(super) fn select_compiler(config: &MechanicalConfiguration) -> Box<dyn Archi
             }),
             MechanicalMount::Gasket => Box::new(gasket::GasketCompiler {
                 style: GasketStyle::PoronStrip,
+                carrier: GasketCarrier::Plate,
+                plate_mode: PlateMode::Plated,
+                compression: None,
+                closure: None,
+                two_piece: None,
             }),
         },
     }

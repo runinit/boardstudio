@@ -1,12 +1,15 @@
 //! Case-body construction, battery, process and profile-engagement changes.
 use super::*;
+use crate::mechanical::gasket::{canonical_tab_sites, outer_rings};
 use crate::mechanical::material_is_valid;
+use std::collections::BTreeSet;
 
 /// Applies one change in this domain, or `None` when another domain owns it.
 pub(super) fn try_apply(
     configuration: &mut MechanicalConfiguration,
     change: &MechanicalChange,
-    document: &ProjectDoc,
+    document: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     board_id: &str,
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
@@ -84,6 +87,15 @@ pub(super) fn try_apply(
                 }
             }
             configuration.architecture = architecture.clone();
+            if matches!(
+                architecture,
+                Some(EnclosureArchitecture::Gasket {
+                    carrier: GasketCarrier::Pcb,
+                    ..
+                })
+            ) {
+                auto_place_gasket_tabs(document, board_contours, board_id, changed)?;
+            }
         }
         MechanicalChange::SetAttachments(attachments) => {
             attachments.validate()?;
@@ -275,4 +287,340 @@ pub(super) fn try_apply(
         _ => return Ok(None),
     };
     Ok(Some(()))
+}
+
+fn is_gasket_tab_definition(definition: &PartDefinition) -> bool {
+    !definition.mounting_tabs.is_empty()
+        || definition
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == "boardstudio/gasket_tab")
+}
+
+/// Locked-In Decision #3: switching a board to a floating-PCB gasket mounts
+/// editable `BoardStudio:GasketTab` parts (`SimpleRounded` defaults) along
+/// opposing perimeter edges of each physical half, avoiding switches, ports,
+/// and MCUs, and adds the catalogue definition when absent. The parts are
+/// ordinary board members, so they stay editable and removable afterwards.
+/// Boards that already carry tab parts keep their authored placements
+/// untouched; boards without a usable outline place nothing (the compiler's
+/// synthesis still resolves them).
+fn auto_place_gasket_tabs(
+    document: &mut ProjectDoc,
+    board_contours: &[BoardContours],
+    board_id: &str,
+    changed: &mut Vec<String>,
+) -> Result<(), String> {
+    let Some(board_index) = document
+        .boards
+        .iter()
+        .position(|board| board.id == board_id)
+    else {
+        return Ok(());
+    };
+    let has_tabs = document.parts.iter().any(|part| {
+        document.boards[board_index].part_ids.contains(&part.id)
+            && document.definitions.iter().any(|definition| {
+                definition.id == part.definition_id && is_gasket_tab_definition(definition)
+            })
+    });
+    if has_tabs {
+        return Ok(());
+    }
+    let (contours, _) =
+        crate::mechanical::inputs::case_contours(document, board_contours, board_id);
+    let rings = outer_rings(&contours);
+    if rings.is_empty() {
+        return Ok(());
+    }
+    // Obstacle boxes around board parts (switches, ports, MCUs) in world XY.
+    let obstacles: Vec<(Vec2, Vec2)> = document.boards[board_index]
+        .part_ids
+        .clone()
+        .into_iter()
+        .filter_map(|part_id| {
+            let part = document.parts.iter().find(|part| part.id == part_id)?;
+            if part.is_visual_only() {
+                return None;
+            }
+            let definition = document
+                .definitions
+                .iter()
+                .find(|definition| definition.id == part.definition_id);
+            let pose = crate::matrix::layout::evaluated_part_pose(document, part);
+            let margin = 1.;
+            if let Some(size) = part
+                .keycap
+                .or_else(|| definition.and_then(|definition| definition.keycap))
+            {
+                let half = size.x.max(size.y) / 2. + margin;
+                return Some((
+                    Vec2 {
+                        x: pose.at.x - half,
+                        y: pose.at.y - half,
+                    },
+                    Vec2 {
+                        x: pose.at.x + half,
+                        y: pose.at.y + half,
+                    },
+                ));
+            }
+            if let Some(courtyard) = definition
+                .map(|definition| &definition.courtyard)
+                .filter(|courtyard| !courtyard.is_empty())
+            {
+                let mut min = Vec2 {
+                    x: f64::INFINITY,
+                    y: f64::INFINITY,
+                };
+                let mut max = Vec2 {
+                    x: f64::NEG_INFINITY,
+                    y: f64::NEG_INFINITY,
+                };
+                for point in courtyard.iter() {
+                    let world = crate::geometry::part_to_world(*point, &pose, part.side.clone());
+                    min.x = min.x.min(world.x);
+                    min.y = min.y.min(world.y);
+                    max.x = max.x.max(world.x);
+                    max.y = max.y.max(world.y);
+                }
+                return Some((
+                    Vec2 {
+                        x: min.x - margin,
+                        y: min.y - margin,
+                    },
+                    Vec2 {
+                        x: max.x + margin,
+                        y: max.y + margin,
+                    },
+                ));
+            }
+            let half = 4. + margin;
+            Some((
+                Vec2 {
+                    x: pose.at.x - half,
+                    y: pose.at.y - half,
+                },
+                Vec2 {
+                    x: pose.at.x + half,
+                    y: pose.at.y + half,
+                },
+            ))
+        })
+        .collect();
+    let sites = canonical_tab_sites(&rings, &|solid| {
+        let mut min = Vec2 {
+            x: f64::INFINITY,
+            y: f64::INFINITY,
+        };
+        let mut max = Vec2 {
+            x: f64::NEG_INFINITY,
+            y: f64::NEG_INFINITY,
+        };
+        for point in solid {
+            min.x = min.x.min(point.x);
+            min.y = min.y.min(point.y);
+            max.x = max.x.max(point.x);
+            max.y = max.y.max(point.y);
+        }
+        !obstacles.iter().any(|(omin, omax)| {
+            min.x < omax.x && max.x > omin.x && min.y < omax.y && max.y > omin.y
+        })
+    });
+    if sites.is_empty() {
+        return Ok(());
+    }
+    let definition_id = match document
+        .definitions
+        .iter()
+        .find(|definition| is_gasket_tab_definition(definition))
+    {
+        Some(existing) => existing.id.clone(),
+        None => {
+            let entry = crate::generators::catalogue()
+                .map_err(|message| format!("Cannot auto-place gasket tabs: {message}"))?
+                .into_iter()
+                .find(|entry| {
+                    entry
+                        .generator
+                        .as_ref()
+                        .is_some_and(|generator| generator.source == "boardstudio/gasket_tab")
+                })
+                .ok_or_else(|| {
+                    "Cannot auto-place gasket tabs: the boardstudio/gasket_tab generator is unavailable."
+                        .to_string()
+                })?;
+            let normalized = crate::generators::normalize_definition(entry)
+                .map_err(|message| format!("Cannot auto-place gasket tabs: {message}"))?;
+            let id = normalized.id.clone();
+            document.definitions.push(normalized);
+            changed.push(id.clone());
+            id
+        }
+    };
+    let mut taken_ids: BTreeSet<String> =
+        document.parts.iter().map(|part| part.id.clone()).collect();
+    let mut taken_refs: BTreeSet<String> = document
+        .parts
+        .iter()
+        .map(|part| part.reference.clone())
+        .collect();
+    let mut counter = 1u32;
+    for (_, site) in sites {
+        let (id, reference) = loop {
+            let id = format!("gasket-tab/{counter}");
+            let reference = format!("GT{counter}");
+            counter += 1;
+            if !taken_ids.contains(&id) && !taken_refs.contains(&reference) {
+                break (id, reference);
+            }
+        };
+        taken_ids.insert(id.clone());
+        taken_refs.insert(reference.clone());
+        // Footprint-local +Y (tab outward) must map to the site outward:
+        // `part_to_world` sends (0, 1) to (-sin θ, cos θ).
+        let rotation = (-site.outward.x)
+            .atan2(site.outward.y)
+            .to_degrees()
+            .rem_euclid(360.);
+        document.parts.push(Part {
+            id: id.clone(),
+            definition_id: definition_id.clone(),
+            reference,
+            pose: Pose2 {
+                at: site.at,
+                rotation,
+            },
+            side: Side::Front,
+            anchor: None,
+            locked: None,
+            keycap: None,
+            outline: None,
+            properties: None,
+            generator_parameters: None,
+        });
+        document.boards[board_index].part_ids.push(id.clone());
+        changed.push(id);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mechanical::change::{MechanicalEdit, MechanicalTarget};
+    use crate::test_support::{board, configuration, definition, part_at, rectangle};
+
+    fn untabbed_split() -> (ProjectDoc, Vec<BoardContours>) {
+        let mut switch = definition("switch", "switch", None);
+        switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        doc.boards
+            .push(board("board", vec!["a".into(), "b".into()], 1.6));
+        doc.parts = vec![
+            part_at("a", "switch", 30.0, 20.0),
+            part_at("b", "switch", 100.0, 20.0),
+        ];
+        doc.definitions = vec![switch];
+        doc.mechanical = Some(configuration("board"));
+        let contours = vec![BoardContours {
+            board_id: "board".into(),
+            contours: vec![
+                rectangle(0.0, 0.0, 60.0, 40.0),
+                rectangle(70.0, 0.0, 130.0, 40.0),
+            ],
+        }];
+        (doc, contours)
+    }
+
+    fn switch_to_carrier(
+        doc: &mut ProjectDoc,
+        contours: &[BoardContours],
+        carrier: GasketCarrier,
+    ) -> Vec<String> {
+        crate::mechanical::edit::apply(
+            doc,
+            contours,
+            &MechanicalEdit {
+                target: MechanicalTarget::Board {
+                    board_id: "board".into(),
+                },
+                change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
+                    style: GasketStyle::PoronStrip,
+                    carrier,
+                    plate_mode: PlateMode::Plated,
+                    compression: None,
+                    closure: None,
+                    two_piece: None,
+                })),
+                mounting_hole: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn tab_parts(doc: &ProjectDoc) -> Vec<&Part> {
+        doc.parts
+            .iter()
+            .filter(|part| part.id.starts_with("gasket-tab/"))
+            .collect()
+    }
+
+    #[test]
+    fn switching_to_floating_pcb_gasket_auto_places_tabs_on_each_half() {
+        let (mut doc, contours) = untabbed_split();
+        let changed = switch_to_carrier(&mut doc, &contours, GasketCarrier::Pcb);
+        // Four canonical tabs per physical half, all reported as changed.
+        let tabs = tab_parts(&doc);
+        assert_eq!(tabs.len(), 8);
+        for tab in &tabs {
+            assert!(changed.contains(&tab.id), "changed reports {}", tab.id);
+            assert!(doc.boards[0].part_ids.contains(&tab.id));
+        }
+        let left = tabs.iter().filter(|tab| tab.pose.at.x < 65.).count();
+        let right = tabs.len() - left;
+        assert_eq!((left, right), (4, 4));
+        // The catalogue definition arrives with the first placement.
+        let definition = doc
+            .definitions
+            .iter()
+            .find(|definition| is_gasket_tab_definition(definition))
+            .unwrap();
+        assert!(changed.contains(&definition.id));
+        assert_eq!(
+            definition
+                .generator
+                .as_ref()
+                .map(|generator| generator.source.as_str()),
+            Some("boardstudio/gasket_tab")
+        );
+        // Tabs sit on board edges pointing outward.
+        for tab in &tabs {
+            let on_edge = [0., 40.]
+                .iter()
+                .any(|edge| (tab.pose.at.y - edge).abs() < 1e-9)
+                || [0., 60., 70., 130.].iter().any(|edge| {
+                    (tab.pose.at.x - edge).abs() < 1e-9 && tab.pose.at.y > 0. && tab.pose.at.y < 40.
+                });
+            assert!(on_edge, "tab {} sits on an edge", tab.id);
+        }
+        // Switching away and back never duplicates authored placements.
+        switch_to_carrier(&mut doc, &contours, GasketCarrier::Plate);
+        assert_eq!(tab_parts(&doc).len(), 8);
+        let definitions = doc.definitions.len();
+        switch_to_carrier(&mut doc, &contours, GasketCarrier::Pcb);
+        assert_eq!(tab_parts(&doc).len(), 8);
+        assert_eq!(doc.definitions.len(), definitions);
+    }
+
+    #[test]
+    fn other_architectures_do_not_auto_place_tabs() {
+        let (mut doc, contours) = untabbed_split();
+        switch_to_carrier(&mut doc, &contours, GasketCarrier::Plate);
+        assert!(tab_parts(&doc).is_empty());
+        assert!(
+            !doc.definitions.iter().any(is_gasket_tab_definition),
+            "no definition without a floating-PCB switch"
+        );
+    }
 }
