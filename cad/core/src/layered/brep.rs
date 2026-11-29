@@ -155,6 +155,26 @@ impl Region {
             check_shell(&topology, &shell)?;
             shells.push(shell);
         }
+        if shells.len() > 1 {
+            // Two distinct shells sharing a vertex are non-manifold at STL export.
+            let mut vertex_owner: Vec<Option<usize>> = vec![None; topology.vertices.len()];
+            for (shell_index, shell) in shells.iter().enumerate() {
+                for edge in shell.iter().flat_map(|face| face.rings.iter().flatten()) {
+                    for vertex in edge.vertices(&topology) {
+                        match vertex_owner[vertex] {
+                            Some(other) if other != shell_index => {
+                                return Err(format!(
+                                    "layered exact solid has touching shells sharing non-manifold vertex {:?}",
+                                    topology.vertices[vertex]
+                                ));
+                            }
+                            None => vertex_owner[vertex] = Some(shell_index),
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+        }
         Ok(Self { topology, shells })
     }
 }

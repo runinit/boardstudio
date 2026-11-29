@@ -83,7 +83,7 @@
 ### Wave 5 — Full 2.5D+ Enclosure Compilers & Modular Attachments
 - **Lane 5A (`compilers/gasket/`):** Lift `sides.len() < 4` restriction; implement `PoronStrip`, `GasketSock`, `Tadpole`, `ORing`, and `LeafSpring` styles.
 - **Lane 5B (`compilers/enclosures/`):** `TopMount`, `BottomMount`, `IntegratedPlate`, N-layer `Sandwich` + full-stack through-bolts, and `TwoPiece` vertical (bezel margins, auto-derived WKL/HHKB/cluster blocker top frames, `StepRabbet` alignment lips, parting seam Z).
-- **Lane 5C (`compilers/attachments/`, `web/crates/case/`):** Underside `WeightBaySpec`, `BadgeSpec`, `DaughterboardSpec`, `PortInsertSpec`, local-frame `Pose3` `SidePanelSpec`, and metadata-driven Case UI pickers + Sandwich layer list controls.
+- **Lane 5C (`compilers/attachments/`, `web/crates/case/`):** Underside `WeightBaySpec`, `BadgeSpec`, `DaughterboardSpec`, `PortInsertSpec`, local-frame `Pose3` `SidePanelSpec`, and metadata-driven Case UI pickers + Sandwich layer list controls. *(Prerequisite before emitting non-identity `Pose3` bodies: update `cad/core/src/qualification/final_trace/` to prove posed bodies in local space with transform error bound — Wave 2 review M3.)*
 
 ### Wave 6 — CAD Kernel Tier B (3D B-Rep Primitives), Sloped/Sculpted Housings, & Multi-Setup DFM
 - **Coordinator prep commit:** Add `BodyOp::ClipPlane` and `BodyOp::CrossBore` to `contracts/rust/src/case.rs`.

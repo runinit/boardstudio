@@ -1742,3 +1742,109 @@ fn ops_allow_multi_shell_gates_disconnected_extrusions() {
     assert!((total_volume - 512.).abs() < 1e-6);
     assert_eq!(step_text(&model).matches("MANIFOLD_SOLID_BREP(").count(), 2);
 }
+
+#[test]
+fn ops_reject_constrained_union_without_extrude_mixed_legacy_and_duplicate_ids() {
+    // M1: allow_exterior=false requires an Extrude op even when other additive ops exist.
+    let no_extrude = vec![
+        BodyOp::UnionCylinder {
+            id: "base".into(),
+            at: Vec2 { x: 5., y: 5. },
+            radius: 4.,
+            z_min: 0.,
+            z_max: 4.,
+            semantic: None,
+        },
+        BodyOp::UnionPrism {
+            id: "protrude".into(),
+            ring: exact_rect(0., 0., 20., 10.),
+            z_min: 0.,
+            z_max: 4.,
+            allow_exterior: false,
+            semantic: None,
+        },
+    ];
+    assert_rejected(
+        build_layered_case(&ops_case(no_extrude, false)),
+        "requires at least one Extrude",
+        "allow_exterior=false without Extrude must error",
+    );
+
+    // M2: ops cannot be silently mixed with legacy openings/features.
+    let mut mixed = ops_case(
+        vec![BodyOp::Extrude {
+            id: "base".into(),
+            outer: exact_rect(0., 0., 20., 10.),
+            holes: vec![],
+            z_min: 0.,
+            z_max: 4.,
+            semantic: None,
+        }],
+        false,
+    );
+    mixed.body.openings = Some(vec![boardstudio_contracts::CaseOpening {
+        points: vec![
+            Vec2 { x: 2., y: 2. },
+            Vec2 { x: 6., y: 2. },
+            Vec2 { x: 6., y: 6. },
+            Vec2 { x: 2., y: 6. },
+        ],
+        z: 0.,
+        height: 4.,
+    }]);
+    assert_rejected(
+        build_layered_case(&mixed),
+        "cannot combine BodyOp ops with legacy",
+        "mixed ops + legacy openings must error",
+    );
+
+    // L5: duplicate op ids are rejected.
+    let dup = vec![
+        BodyOp::Extrude {
+            id: "same".into(),
+            outer: exact_rect(0., 0., 20., 10.),
+            holes: vec![],
+            z_min: 0.,
+            z_max: 4.,
+            semantic: None,
+        },
+        BodyOp::SubtractCylinder {
+            id: "same".into(),
+            at: Vec2 { x: 10., y: 5. },
+            radius: 2.,
+            z_min: 0.,
+            z_max: 4.,
+            semantic: None,
+        },
+    ];
+    assert_rejected(
+        build_layered_case(&ops_case(dup, false)),
+        "Duplicate op id",
+        "duplicate op ids must error",
+    );
+
+    // L2: touching multi-shells sharing a vertex are rejected at build time.
+    let touching = vec![
+        BodyOp::Extrude {
+            id: "a".into(),
+            outer: exact_rect(0., 0., 5., 5.),
+            holes: vec![],
+            z_min: 0.,
+            z_max: 3.,
+            semantic: None,
+        },
+        BodyOp::Extrude {
+            id: "b".into(),
+            outer: exact_rect(5., 5., 10., 10.),
+            holes: vec![],
+            z_min: 3.,
+            z_max: 6.,
+            semantic: None,
+        },
+    ];
+    assert_rejected(
+        build_layered_case(&ops_case(touching, true)),
+        "non-manifold vertex",
+        "touching shells sharing a vertex must be rejected at build time",
+    );
+}

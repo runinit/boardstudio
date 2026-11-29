@@ -824,9 +824,43 @@ fn check_op_span(id: &str, z_min: f64, z_max: f64) -> Result<(), String> {
 }
 
 fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
-    let ops = &input.body.ops;
+    let body = &input.body;
+    let ops = &body.ops;
     if ops.is_empty() {
         return Err("Case body has no ops".into());
+    }
+    if body.pcb_source.is_some()
+        || body.gasket.is_some()
+        || body.features.as_ref().is_some_and(|f| !f.is_empty())
+        || body.openings.as_ref().is_some_and(|o| !o.is_empty())
+        || body.mounts.as_ref().is_some_and(|m| !m.is_empty())
+        || input
+            .regions
+            .iter()
+            .any(|r| !r.mounts.is_empty() || !r.cavities.is_empty() || !r.gaskets.is_empty())
+    {
+        return Err(
+            "Case body cannot combine BodyOp ops with legacy features, openings, mounts, gasket, or pcb_source"
+                .into(),
+        );
+    }
+    let mut seen_ids = std::collections::BTreeSet::new();
+    for op in ops {
+        let id = match op {
+            BodyOp::Extrude { id, .. }
+            | BodyOp::UnionPrism { id, .. }
+            | BodyOp::SubtractPrism { id, .. }
+            | BodyOp::UnionCylinder { id, .. }
+            | BodyOp::SubtractCylinder { id, .. }
+            | BodyOp::SubtractCone { id, .. }
+            | BodyOp::StepRabbet { id, .. } => id.as_str(),
+        };
+        if id.is_empty() {
+            return Err("Op id must not be empty".into());
+        }
+        if !seen_ids.insert(id) {
+            return Err(format!("Duplicate op id '{id}'"));
+        }
     }
     let mut features = Vec::with_capacity(ops.len());
     let mut prepared_ops = Vec::with_capacity(ops.len());
@@ -1083,7 +1117,15 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     }
     let frame = contours::frame(frame_rings.iter())?;
 
-    if !constrained_unions.is_empty() && !extrude_outer_rings.is_empty() {
+    // Constrained unions (`allow_exterior == false`) must stay inside the 2D footprint
+    // formed by the union of all `Extrude` outers in this body.
+    if !constrained_unions.is_empty() {
+        if extrude_outer_rings.is_empty() {
+            return Err(format!(
+                "UnionPrism '{}' with allow_exterior=false requires at least one Extrude op",
+                constrained_unions[0].0
+            ));
+        }
         let mut extrude_outers = Vec::new();
         for outer in &extrude_outer_rings {
             extrude_outers = union(&extrude_outers, outer, &frame)?;

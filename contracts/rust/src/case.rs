@@ -263,6 +263,12 @@ pub enum BodyOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         semantic: Option<FeatureSemantic>,
     },
+    /// Stepped alignment lip/rabbet cut along `ring` on `[z_min, z_max]`.
+    /// Both signs offset `ring` inward by `|inset|`:
+    /// - `inset > 0.0`: subtracts the outer annular strip `ring \ offset(ring, -inset)`,
+    ///   leaving an inner raised alignment lip.
+    /// - `inset < 0.0`: subtracts the inner pocket `offset(ring, inset)`,
+    ///   leaving an outer raised rabbet rim of width `|inset|`.
     StepRabbet {
         id: String,
         ring: ExactRing,

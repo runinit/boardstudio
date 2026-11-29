@@ -418,7 +418,21 @@ fn validate_exact_ring(ring: &ExactRing, body_id: &str, op_id: &str) -> Result<(
 }
 
 fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
+    if body.ops.is_empty() {
+        return Ok(());
+    }
     let body_id = &body.id;
+    if body.pcb_source.is_some()
+        || body.gasket.is_some()
+        || body.features.as_ref().is_some_and(|f| !f.is_empty())
+        || body.openings.as_ref().is_some_and(|o| !o.is_empty())
+        || body.mounts.as_ref().is_some_and(|m| !m.is_empty())
+    {
+        return Err(format!(
+            "Case body '{body_id}' cannot combine BodyOp ops with legacy features, openings, mounts, gasket, or pcb_source"
+        ));
+    }
+    let mut seen_ids = std::collections::BTreeSet::new();
     let check_span = |op_id: &str, z_min: f64, z_max: f64| -> Result<(), String> {
         if op_id.is_empty() {
             return Err(format!("Case body '{body_id}' op id must not be empty"));
@@ -436,6 +450,20 @@ fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
         Ok(())
     };
     for op in &body.ops {
+        let op_id = match op {
+            BodyOp::Extrude { id, .. }
+            | BodyOp::UnionPrism { id, .. }
+            | BodyOp::SubtractPrism { id, .. }
+            | BodyOp::UnionCylinder { id, .. }
+            | BodyOp::SubtractCylinder { id, .. }
+            | BodyOp::SubtractCone { id, .. }
+            | BodyOp::StepRabbet { id, .. } => id.as_str(),
+        };
+        if !op_id.is_empty() && !seen_ids.insert(op_id) {
+            return Err(format!(
+                "Case body '{body_id}' has duplicate op id '{op_id}'"
+            ));
+        }
         match op {
             BodyOp::Extrude {
                 id,
