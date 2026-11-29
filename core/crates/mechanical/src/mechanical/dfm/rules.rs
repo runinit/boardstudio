@@ -1,6 +1,7 @@
 //! Dimensional limits for the versioned JLCPCB capability profiles.
 
-use crate::model::ManufacturingProcessProfile;
+use crate::model::{BodyOp, CaseBody, FeatureSemantic, ManufacturingProcessProfile, Vec3};
+use std::f64::consts::FRAC_1_SQRT_2;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Minimum(pub(crate) f64, pub(super) f64);
@@ -100,4 +101,45 @@ impl DfmRuleSet {
             pocket_tool: tool,
         }
     }
+}
+
+fn normalized_z(axis: Vec3) -> Option<f64> {
+    let norm = (axis.x * axis.x + axis.y * axis.y + axis.z * axis.z).sqrt();
+    (norm.is_finite() && norm > 1e-9).then(|| axis.z / norm)
+}
+
+/// Horizontal/angled cross-bores or oblique bevels and typing wedges need
+/// multi-setup fixturing or 5-axis CNC machining.
+pub(super) fn requires_multi_setup(body: &CaseBody) -> bool {
+    if body.feature_semantics.values().any(|semantic| {
+        matches!(
+            semantic,
+            FeatureSemantic::CrossBore | FeatureSemantic::TypingWedge
+        )
+    }) {
+        return true;
+    }
+    body.ops.iter().any(|op| match op {
+        BodyOp::CrossBore { axis, .. } => normalized_z(*axis).is_some_and(|az| az.abs() < 0.99),
+        BodyOp::ClipPlane { normal, .. } => {
+            normalized_z(*normal).is_some_and(|nz| nz.abs() > 0.001 && nz.abs() < 0.999)
+        }
+        _ => false,
+    })
+}
+
+/// Downward-facing clip planes steeper than 45 degrees from vertical (a flat
+/// downward ceiling has `normal.z = -1`, so the overhang band is
+/// `normal.z < -1/sqrt(2)`) and large horizontal bores need print support or
+/// reorientation on the build plate.
+pub(super) fn requires_print_support(body: &CaseBody) -> bool {
+    body.ops.iter().any(|op| match op {
+        BodyOp::ClipPlane { normal, .. } => {
+            normalized_z(*normal).is_some_and(|nz| nz < -FRAC_1_SQRT_2)
+        }
+        BodyOp::CrossBore { axis, radius, .. } => {
+            normalized_z(*axis).is_some_and(|az| az.abs() < 0.99) && *radius * 2.0 > 4.0
+        }
+        _ => false,
+    })
 }

@@ -198,6 +198,45 @@ fn attachment_helpers_add_valid_entries_and_keep_ids_unique() {
 }
 
 #[test]
+fn exterior_profile_helpers_toggle_valid_features_and_count_them() {
+    use super::exterior_profile::*;
+    use boardstudio_model::model::ExteriorProfileSpec;
+    let empty = ExteriorProfileSpec::default();
+    assert!(empty.is_default());
+    assert_eq!(active_feature_count(&empty), 0);
+
+    let lipped = with_cherry_lip(&empty, true);
+    lipped.validate().expect("valid cherry lip default");
+    assert_eq!(active_feature_count(&lipped), 1);
+    let unlipped = with_cherry_lip(&lipped, false);
+    assert!(unlipped.cherry_lip.is_none());
+
+    // Re-enabling around tuned dimensions keeps them.
+    let mut tuned = lipped.clone();
+    tuned.cherry_lip.as_mut().unwrap().angle_deg = 30.0;
+    let kept = with_cherry_lip(&tuned, true);
+    assert_eq!(kept.cherry_lip.as_ref().unwrap().angle_deg, 30.0);
+    kept.validate().expect("valid tuned lip");
+
+    let chinned = with_front_chin(&empty, true);
+    chinned.validate().expect("valid chin default");
+    assert_eq!(active_feature_count(&chinned), 1);
+    assert!(
+        with_front_chin(&chinned, false)
+            .front_chin_height_mm
+            .is_none()
+    );
+
+    let mut full = chinned.clone();
+    full.typing_angle_deg = 6.0;
+    full.top_chamfer_mm = 0.8;
+    full.bottom_chamfer_mm = 1.2;
+    full.cherry_lip = lipped.cherry_lip.clone();
+    full.validate().expect("valid combined profile");
+    assert_eq!(active_feature_count(&full), 5);
+}
+
+#[test]
 fn attachment_port_options_list_part_ports_and_the_daughterboard_corridor() {
     let rows = vec![AutoPortRow {
         part_id: "mcu".into(),
