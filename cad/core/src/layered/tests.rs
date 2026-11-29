@@ -1205,3 +1205,540 @@ fn opening_that_clips_a_conical_wall_identifies_both_features() {
         "a conical seat cannot flare upward",
     );
 }
+
+fn ops_case(ops: Vec<BodyOp>, allow_multi_shell: bool) -> PreparedCaseIR {
+    PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id: "ops-body".into(),
+            name: "Ops Body".into(),
+            board_id: "board".into(),
+            kind: CaseKind::Plate,
+            ops,
+            allow_multi_shell,
+            ..CaseBody::default()
+        },
+        regions: Vec::new(),
+    }
+}
+
+fn exact_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> ExactRing {
+    ExactRing::from_polygon(&[
+        Vec2 { x: x0, y: y0 },
+        Vec2 { x: x1, y: y0 },
+        Vec2 { x: x1, y: y1 },
+        Vec2 { x: x0, y: y1 },
+    ])
+}
+
+fn exact_rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> ExactRing {
+    ExactRing {
+        start: Vec2 { x: x0 + r, y: y0 },
+        segments: vec![
+            RingSegment::Line {
+                end: Vec2 { x: x1 - r, y: y0 },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x1, y: y0 + r },
+                center: Vec2 {
+                    x: x1 - r,
+                    y: y0 + r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x1, y: y1 - r },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x1 - r, y: y1 },
+                center: Vec2 {
+                    x: x1 - r,
+                    y: y1 - r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x0 + r, y: y1 },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x0, y: y1 - r },
+                center: Vec2 {
+                    x: x0 + r,
+                    y: y1 - r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x0, y: y0 + r },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x0 + r, y: y0 },
+                center: Vec2 {
+                    x: x0 + r,
+                    y: y0 + r,
+                },
+                ccw: true,
+            },
+        ],
+    }
+}
+
+fn check_ops_model_volume(model: &ExactModel, expected_volume: f64) -> PolygonMesh {
+    assert_eq!(model.test_solids().len(), 1);
+    let direct = direct_analysis(model, None);
+    assert_eq!(direct.len(), 1);
+    let solid = &model.test_solids()[0];
+    check_solid(solid);
+    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
+    assert!(
+        (mesh.volume() - expected_volume).abs() < 0.08,
+        "volume {} != {expected_volume}",
+        mesh.volume()
+    );
+    let face_count = model.shells().next().unwrap().1.len();
+    let step = step_text(model);
+    assert_step_round_trip(
+        &step,
+        point_bounds(mesh.positions().iter().copied()),
+        face_count,
+    );
+    mesh
+}
+
+#[test]
+fn ops_ordered_csg_cavity_boss_and_bore_respects_authored_order() {
+    let base = BodyOp::Extrude {
+        id: "base".into(),
+        outer: exact_rect(0., 0., 20., 16.),
+        holes: vec![],
+        z_min: 0.,
+        z_max: 4.,
+        semantic: None,
+    };
+    let cavity = BodyOp::SubtractPrism {
+        id: "cavity".into(),
+        ring: exact_rect(4., 4., 16., 12.),
+        z_min: 2.,
+        z_max: 4.,
+        semantic: None,
+    };
+    let boss = BodyOp::UnionCylinder {
+        id: "boss".into(),
+        at: Vec2 { x: 10., y: 8. },
+        radius: 2.0,
+        z_min: 2.,
+        z_max: 4.,
+        semantic: None,
+    };
+    let bore = BodyOp::SubtractCylinder {
+        id: "bore".into(),
+        at: Vec2 { x: 10., y: 8. },
+        radius: 0.8,
+        z_min: 0.,
+        z_max: 4.,
+        semantic: None,
+    };
+
+    // Order 1: cavity -> boss -> bore keeps the boss standing inside the cavity.
+    let model = build_layered_case(&ops_case(
+        vec![base.clone(), cavity.clone(), boss.clone(), bore.clone()],
+        false,
+    ))
+    .unwrap();
+    let expected =
+        1280. - 12. * 8. * 2. + 2. * std::f64::consts::PI * 4.0 - 4. * std::f64::consts::PI * 0.64;
+    let mesh = check_ops_model_volume(&model, expected);
+    material(&mesh, [10., 8., 3.], false);
+    material(&mesh, [11.5, 8., 3.], true);
+    material(&mesh, [14., 8., 3.], false);
+    assert_cylinder_senses(
+        &model,
+        &[(0.8, false), (2.0, true)],
+        "bore inward, boss outward",
+    );
+
+    // Order 2: boss -> cavity -> bore cuts the boss away inside the cavity.
+    let cut_order = build_layered_case(&ops_case(vec![base, boss, cavity, bore], false)).unwrap();
+    let expected_no_boss = 1280. - 12. * 8. * 2. - 2. * std::f64::consts::PI * 0.64;
+    let mesh2 = check_ops_model_volume(&cut_order, expected_no_boss);
+    material(&mesh2, [11.5, 8., 3.], false);
+    assert_cylinder_senses(&cut_order, &[(0.8, false)], "only lower bore remains");
+}
+
+#[test]
+fn ops_arc_preserving_exact_ring_emits_analytic_round_faces() {
+    let full_circle_hole = ExactRing {
+        start: Vec2 { x: 12., y: 8. },
+        segments: vec![RingSegment::Arc {
+            end: Vec2 { x: 12., y: 8. },
+            center: Vec2 { x: 10., y: 8. },
+            ccw: true,
+        }],
+    };
+    let model = build_layered_case(&ops_case(
+        vec![BodyOp::Extrude {
+            id: "rounded-plate".into(),
+            outer: exact_rounded_rect(0., 0., 20., 16., 2.0),
+            holes: vec![full_circle_hole],
+            z_min: 0.,
+            z_max: 4.,
+            semantic: None,
+        }],
+        false,
+    ))
+    .unwrap();
+    let expected = 4. * (320. - (16. - 4. * std::f64::consts::PI) - 4. * std::f64::consts::PI);
+    check_ops_model_volume(&model, expected);
+    let step = step_text(&model);
+    assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 5);
+    assert!(!step.contains("B_SPLINE_SURFACE"));
+
+    // >180 degree (270 degree) arc ring closed by two straight legs.
+    let pac_man = ExactRing {
+        start: Vec2 { x: 4., y: 0. },
+        segments: vec![
+            RingSegment::Arc {
+                end: Vec2 { x: 0., y: -4. },
+                center: Vec2 { x: 0., y: 0. },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: 0., y: 0. },
+            },
+            RingSegment::Line {
+                end: Vec2 { x: 4., y: 0. },
+            },
+        ],
+    };
+    let arc_model = build_layered_case(&ops_case(
+        vec![BodyOp::Extrude {
+            id: "major-arc".into(),
+            outer: pac_man,
+            holes: vec![],
+            z_min: 0.,
+            z_max: 2.,
+            semantic: None,
+        }],
+        false,
+    ))
+    .unwrap();
+    let expected_arc = 2. * (0.75 * std::f64::consts::PI * 16.0);
+    check_ops_model_volume(&arc_model, expected_arc);
+    assert_eq!(
+        step_text(&arc_model)
+            .matches("CYLINDRICAL_SURFACE(")
+            .count(),
+        1
+    );
+
+    // Reject open ring and mismatched arc radii (> 1e-5 mm).
+    let open = ExactRing {
+        start: Vec2 { x: 0., y: 0. },
+        segments: vec![
+            RingSegment::Line {
+                end: Vec2 { x: 4., y: 0. },
+            },
+            RingSegment::Line {
+                end: Vec2 { x: 4., y: 4. },
+            },
+            RingSegment::Line {
+                end: Vec2 { x: 0., y: 1e-3 },
+            },
+        ],
+    };
+    assert!(
+        build_layered_case(&ops_case(
+            vec![BodyOp::Extrude {
+                id: "open".into(),
+                outer: open,
+                holes: vec![],
+                z_min: 0.,
+                z_max: 1.,
+                semantic: None,
+            }],
+            false,
+        ))
+        .is_err()
+    );
+
+    let bad_arc = ExactRing {
+        start: Vec2 { x: 2., y: 0. },
+        segments: vec![
+            RingSegment::Arc {
+                end: Vec2 { x: 0., y: 2.1 },
+                center: Vec2 { x: 0., y: 0. },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: 0., y: 0. },
+            },
+            RingSegment::Line {
+                end: Vec2 { x: 2., y: 0. },
+            },
+        ],
+    };
+    assert!(
+        build_layered_case(&ops_case(
+            vec![BodyOp::Extrude {
+                id: "bad-arc".into(),
+                outer: bad_arc,
+                holes: vec![],
+                z_min: 0.,
+                z_max: 1.,
+                semantic: None,
+            }],
+            false,
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn ops_union_prism_allow_exterior_controls_protrusions() {
+    let base = BodyOp::Extrude {
+        id: "base".into(),
+        outer: exact_rect(0., 0., 20., 16.),
+        holes: vec![],
+        z_min: 0.,
+        z_max: 4.,
+        semantic: None,
+    };
+    let ear = exact_rect(18., 5., 24., 11.);
+
+    let allowed = build_layered_case(&ops_case(
+        vec![
+            base.clone(),
+            BodyOp::UnionPrism {
+                id: "ear".into(),
+                ring: ear.clone(),
+                z_min: 0.,
+                z_max: 2.,
+                allow_exterior: true,
+                semantic: None,
+            },
+        ],
+        false,
+    ))
+    .unwrap();
+    let mesh = check_ops_model_volume(&allowed, 1280. + 4. * 6. * 2.);
+    material(&mesh, [22., 8., 1.], true);
+    material(&mesh, [22., 8., 3.], false);
+
+    let forbidden = build_layered_case(&ops_case(
+        vec![
+            base,
+            BodyOp::UnionPrism {
+                id: "ear".into(),
+                ring: ear,
+                z_min: 0.,
+                z_max: 2.,
+                allow_exterior: false,
+                semantic: None,
+            },
+        ],
+        false,
+    ));
+    assert_rejected(
+        forbidden,
+        "allow_exterior=false",
+        "protruding UnionPrism must fail",
+    );
+}
+
+#[test]
+fn ops_arbitrary_z_union_cylinders_support_ceiling_boss_and_mid_standoff() {
+    let lid = BodyOp::Extrude {
+        id: "lid".into(),
+        outer: exact_rect(0., 0., 20., 16.),
+        holes: vec![],
+        z_min: 6.,
+        z_max: 8.,
+        semantic: None,
+    };
+    let ceiling_boss = BodyOp::UnionCylinder {
+        id: "ceiling-boss".into(),
+        at: Vec2 { x: 5., y: 8. },
+        radius: 1.5,
+        z_min: 3.,
+        z_max: 6.,
+        semantic: None,
+    };
+    let standoff = BodyOp::UnionCylinder {
+        id: "standoff".into(),
+        at: Vec2 { x: 15., y: 8. },
+        radius: 1.5,
+        z_min: 2.,
+        z_max: 6.,
+        semantic: None,
+    };
+    let model = build_layered_case(&ops_case(vec![lid, ceiling_boss, standoff], false)).unwrap();
+    let expected = 20. * 16. * 2. + std::f64::consts::PI * 2.25 * (3. + 4.);
+    let mesh = check_ops_model_volume(&model, expected);
+    material(&mesh, [5., 8., 4.5], true);
+    material(&mesh, [5., 8., 2.5], false);
+    material(&mesh, [15., 8., 2.5], true);
+    material(&mesh, [10., 8., 7.], true);
+    assert_eq!(step_text(&model).matches("CYLINDRICAL_SURFACE(").count(), 2);
+}
+
+#[test]
+fn ops_subtract_cone_supports_both_taper_directions() {
+    let base = BodyOp::Extrude {
+        id: "plate".into(),
+        outer: exact_rect(0., 0., 20., 16.),
+        holes: vec![],
+        z_min: 0.,
+        z_max: 4.,
+        semantic: None,
+    };
+    let frustum_vol = std::f64::consts::PI * 4. * (9. + 4.5 + 2.25) / 3.;
+    let expected = 1280. - frustum_vol;
+
+    for (name, r_bottom, r_top) in [("narrow-up", 3.0, 1.5), ("flare-up", 1.5, 3.0)] {
+        let model = build_layered_case(&ops_case(
+            vec![
+                base.clone(),
+                BodyOp::SubtractCone {
+                    id: name.into(),
+                    at: Vec2 { x: 10., y: 8. },
+                    r_bottom,
+                    r_top,
+                    z_min: 0.,
+                    z_max: 4.,
+                    semantic: None,
+                },
+            ],
+            false,
+        ))
+        .unwrap();
+        let mesh = check_ops_model_volume(&model, expected);
+        material(&mesh, [10., 8., 2.], false);
+        material(&mesh, [12.2, 8., 3.5], r_bottom > r_top);
+        material(&mesh, [12.2, 8., 0.5], r_top > r_bottom);
+        assert_eq!(step_text(&model).matches("CONICAL_SURFACE(").count(), 1);
+    }
+}
+
+#[test]
+fn ops_step_rabbet_supports_positive_inner_lip_and_negative_outer_rim() {
+    let rect_outline = exact_rect(0., 0., 20., 16.);
+    let base = BodyOp::Extrude {
+        id: "base".into(),
+        outer: rect_outline.clone(),
+        holes: vec![],
+        z_min: 0.,
+        z_max: 5.,
+        semantic: None,
+    };
+
+    // Positive inset -> inner alignment lip (outer 2mm annular strip removed on z=3..5).
+    let lip_model = build_layered_case(&ops_case(
+        vec![
+            base.clone(),
+            BodyOp::StepRabbet {
+                id: "inner-lip".into(),
+                ring: rect_outline.clone(),
+                z_min: 3.,
+                z_max: 5.,
+                inset: 2.0,
+                semantic: None,
+            },
+        ],
+        false,
+    ))
+    .unwrap();
+    let lip_mesh = check_ops_model_volume(&lip_model, 20. * 16. * 3. + 16. * 12. * 2.);
+    material(&lip_mesh, [1., 1., 4.], false);
+    material(&lip_mesh, [3., 3., 4.], true);
+
+    // Negative inset -> outer raised rabbet rim (inner pocket removed on z=3..5).
+    let rim_model = build_layered_case(&ops_case(
+        vec![
+            base,
+            BodyOp::StepRabbet {
+                id: "outer-rim".into(),
+                ring: rect_outline,
+                z_min: 3.,
+                z_max: 5.,
+                inset: -2.0,
+                semantic: None,
+            },
+        ],
+        false,
+    ))
+    .unwrap();
+    let rim_mesh = check_ops_model_volume(&rim_model, 20. * 16. * 5. - 16. * 12. * 2.);
+    material(&rim_mesh, [1., 1., 4.], true);
+    material(&rim_mesh, [10., 8., 4.], false);
+
+    // Arc-preserving rounded rectangle StepRabbet keeps analytic cylindrical corners.
+    let rounded = exact_rounded_rect(0., 0., 20., 16., 3.0);
+    let rounded_rabbet = build_layered_case(&ops_case(
+        vec![
+            BodyOp::Extrude {
+                id: "rounded-base".into(),
+                outer: rounded.clone(),
+                holes: vec![],
+                z_min: 0.,
+                z_max: 4.,
+                semantic: None,
+            },
+            BodyOp::StepRabbet {
+                id: "rounded-lip".into(),
+                ring: rounded,
+                z_min: 2.,
+                z_max: 4.,
+                inset: 1.5,
+                semantic: None,
+            },
+        ],
+        false,
+    ))
+    .unwrap();
+    let step = step_text(&rounded_rabbet);
+    assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 8);
+    assert!(!step.contains("B_SPLINE_SURFACE"));
+}
+
+#[test]
+fn ops_allow_multi_shell_gates_disconnected_extrusions() {
+    let left = BodyOp::Extrude {
+        id: "left".into(),
+        outer: exact_rect(0., 0., 8., 8.),
+        holes: vec![],
+        z_min: 0.,
+        z_max: 4.,
+        semantic: None,
+    };
+    let right = BodyOp::Extrude {
+        id: "right".into(),
+        outer: exact_rect(12., 0., 20., 8.),
+        holes: vec![],
+        z_min: 0.,
+        z_max: 4.,
+        semantic: None,
+    };
+
+    assert_rejected(
+        build_layered_case(&ops_case(vec![left.clone(), right.clone()], false)),
+        "allow_multi_shell",
+        "disconnected extrusions must fail when allow_multi_shell is false",
+    );
+
+    let model = build_layered_case(&ops_case(vec![left, right], true)).unwrap();
+    assert_eq!(model.test_solids().len(), 2);
+    let direct = direct_analysis(&model, None);
+    assert_eq!(direct.len(), 2);
+    let total_volume: f64 = model
+        .test_solids()
+        .iter()
+        .map(|s| {
+            check_solid(s);
+            shell_to_polygon_strict(&s.boundaries()[0], 1e-3)
+                .unwrap()
+                .volume()
+        })
+        .sum();
+    assert!((total_volume - 512.).abs() < 1e-6);
+    assert_eq!(step_text(&model).matches("MANIFOLD_SOLID_BREP(").count(), 2);
+}
