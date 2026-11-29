@@ -653,18 +653,28 @@ fn side_switch_is_blocked_by_switch_housing_while_reverse_usb_passes_underneath(
 #[test]
 fn auto_tray_finds_inter_switch_standoffs_on_standard_ortho_mx_hotswap_matrix() {
     use crate::mechanical::{MechanicalTarget, inputs::effective_document, resolve};
+    let mut catalogue_mx = crate::generators::catalogue()
+        .unwrap()
+        .into_iter()
+        .find(|def| {
+            def.generator
+                .as_ref()
+                .is_some_and(|generator| generator.source == "ceoloide/switch_mx")
+        })
+        .unwrap();
+    catalogue_mx.models = None;
     let mut parts = Vec::new();
     for row in 0..5 {
         for column in 0..6 {
             parts.push(part_at(
                 &format!("key-{row}-{column}"),
-                "mx",
+                &catalogue_mx.id,
                 column as f64 * 19.05,
                 row as f64 * 19.05,
             ));
         }
     }
-    let mut doc = switch_document(parts, vec![mx()]);
+    let mut doc = switch_document(parts, vec![catalogue_mx]);
     doc.mechanical = None;
     let target = MechanicalTarget::Board {
         board_id: "board".into(),
