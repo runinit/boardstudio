@@ -1,10 +1,12 @@
 //! Pure projections from the accepted document and resolved assembly into the rows the Case
 //! mechanical inspector renders, so the field tables stay declarative and natively testable.
+use crate::mechanical_rules::dimension_range;
 use boardstudio_core_mechanical::mechanical::change::MechanicalDimension;
 use boardstudio_model::model::{
-    ManufacturingProcessProfile, MechanicalAssembly, MechanicalBottomStyle,
+    BodyRole, DfmQuickFix, ManufacturingProcessProfile, MechanicalAssembly, MechanicalBottomStyle,
     MechanicalConfiguration, MechanicalMount, MechanicalPartProcess, MechanicalPartProfile,
-    MechanicalStabilizerOverride, MechanicalSwitchFamily, Mount, MountKind, Part, ProjectDoc, Vec2,
+    MechanicalStabilizerOverride, MechanicalSwitchFamily, Mount, MountKind, Part, PartDescriptor,
+    PartFieldDescriptor, ProjectDoc, Vec2,
 };
 use std::collections::HashSet;
 
@@ -36,6 +38,9 @@ pub struct MechanicalProcessTarget {
     pub name: String,
     pub default_thickness: f64,
     pub process: Option<MechanicalPartProcess>,
+    pub role: BodyRole,
+    pub preset_configurable: bool,
+    pub thickness_configurable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +62,13 @@ pub struct MechanicalLayerRow {
     pub resolved_body_thickness: Option<f64>,
     /// Retained from the last completed same-owner assembly while the inputs have changed.
     pub is_previous: bool,
+    /// Core-emitted role; `None` for reference rows (PCB, battery) that are not case parts.
+    pub role: Option<BodyRole>,
+    /// Core-emitted editable fields; empty for reference rows without dimensions.
+    pub editable_fields: Vec<PartFieldDescriptor>,
+    pub process_configurable: bool,
+    pub preset_configurable: bool,
+    pub thickness_configurable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +97,6 @@ pub struct MechanicalSceneRows {
 
 pub fn mechanical_layer_label(id: &str, _internal_gasket: bool) -> String {
     match id {
-        "top-case" => "Top case".into(),
         "pcb" => "PCB".into(),
         _ => {
             let label = id.replace('-', " ");
@@ -107,23 +118,36 @@ pub fn project_scene_rows(
     let (layer_assembly, layers_previous) =
         current.map_or((display, is_previous), |a| (Some(a), false));
     let layer_assembly = layer_assembly?;
-    let layers = layer_assembly
-        .stack
-        .iter()
-        .map(|layer| MechanicalLayerRow {
-            id: layer.id.clone(),
-            label: mechanical_layer_label(&layer.id, internal_gasket),
-            z: layer.z,
-            thickness: layer.thickness,
-            resolved_body_thickness: layer_assembly
-                .case
-                .bodies
-                .iter()
-                .find(|body| body.body.id == layer.id)
-                .map(|body| body.body.thickness),
-            is_previous: layers_previous,
-        })
-        .collect();
+    let layers = if layer_assembly.part_descriptors.is_empty() {
+        layer_assembly
+            .stack
+            .iter()
+            .map(|layer| MechanicalLayerRow {
+                id: layer.id.clone(),
+                label: mechanical_layer_label(&layer.id, internal_gasket),
+                z: layer.z,
+                thickness: layer.thickness,
+                resolved_body_thickness: layer_assembly
+                    .case
+                    .bodies
+                    .iter()
+                    .find(|body| body.body.id == layer.id)
+                    .map(|body| body.body.thickness),
+                is_previous: layers_previous,
+                role: None,
+                editable_fields: Vec::new(),
+                process_configurable: false,
+                preset_configurable: false,
+                thickness_configurable: false,
+            })
+            .collect()
+    } else {
+        let mut rows = visible_mechanical_layers(layer_assembly);
+        for row in &mut rows {
+            row.is_previous = layers_previous;
+        }
+        rows
+    };
     let bodies = || {
         current
             .into_iter()
@@ -161,6 +185,141 @@ pub fn project_scene_rows(
             })
             .collect(),
     })
+}
+
+/// Stack rows from Core-emitted part metadata: every descriptor becomes a row carrying
+/// its role, editable fields and configurability flags, the PCB stack entry becomes a
+/// reference row carrying `PcbThickness`, and any other undescribed stack entry (battery)
+/// is carried as a bare reference row. Rows sort top-down by Z maximum so arbitrary
+/// N-layer stacks display in true Z order.
+pub fn visible_mechanical_layers(assembly: &MechanicalAssembly) -> Vec<MechanicalLayerRow> {
+    let mut rows: Vec<MechanicalLayerRow> = assembly
+        .part_descriptors
+        .iter()
+        .map(|descriptor| MechanicalLayerRow {
+            id: descriptor.id.clone(),
+            label: descriptor.label.clone(),
+            z: descriptor.z_min,
+            thickness: descriptor.thickness,
+            resolved_body_thickness: assembly
+                .case
+                .bodies
+                .iter()
+                .find(|body| body.body.id == descriptor.id)
+                .map(|body| body.body.thickness),
+            is_previous: false,
+            role: Some(descriptor.role),
+            editable_fields: descriptor.editable_fields.clone(),
+            process_configurable: descriptor.process_configurable,
+            preset_configurable: descriptor.preset_configurable,
+            thickness_configurable: descriptor.thickness_configurable,
+        })
+        .collect();
+    for layer in &assembly.stack {
+        if rows.iter().any(|row| row.id == layer.id) {
+            continue;
+        }
+        // The PCB is the electrical reference plane, not a case part, so it carries no
+        // BodyRole; its row still edits the configured PCB thickness.
+        let editable_fields = if layer.id == "pcb" {
+            let (min, max, step) = dimension_range(MechanicalDimension::PcbThickness);
+            vec![PartFieldDescriptor {
+                field: MechanicalDimension::PcbThickness,
+                label: "PCB thickness".to_owned(),
+                value: layer.thickness,
+                min,
+                max,
+                step,
+                unit: "mm".to_owned(),
+            }]
+        } else {
+            Vec::new()
+        };
+        rows.push(MechanicalLayerRow {
+            id: layer.id.clone(),
+            label: mechanical_layer_label(&layer.id, false),
+            z: layer.z,
+            thickness: layer.thickness,
+            resolved_body_thickness: None,
+            is_previous: false,
+            role: None,
+            editable_fields,
+            process_configurable: false,
+            preset_configurable: false,
+            thickness_configurable: false,
+        });
+    }
+    rows.sort_by(|a, b| (b.z + b.thickness).total_cmp(&(a.z + a.thickness)));
+    rows
+}
+
+/// One row of the stackup preview: a resolved part plus the PCB reference plane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackupPreviewRow {
+    pub id: String,
+    pub label: String,
+    /// `None` for the PCB reference row, which is not a case part.
+    pub role: Option<BodyRole>,
+    pub thickness: f64,
+    pub z_max: f64,
+}
+
+/// Preview rows for resolved descriptors with the PCB reference plane inserted at its true
+/// Z position (`z_max == 0`), sorted top-down so arbitrary N-layer stacks render in order.
+pub fn stackup_preview_rows(
+    descriptors: &[PartDescriptor],
+    pcb_thickness: f64,
+) -> Vec<StackupPreviewRow> {
+    let mut rows: Vec<StackupPreviewRow> = descriptors
+        .iter()
+        .filter(|descriptor| descriptor.thickness > 0.0)
+        .map(|descriptor| StackupPreviewRow {
+            id: descriptor.id.clone(),
+            label: descriptor.label.clone(),
+            role: Some(descriptor.role),
+            thickness: descriptor.thickness,
+            z_max: descriptor.z_max,
+        })
+        .collect();
+    if pcb_thickness > 0.0 {
+        rows.push(StackupPreviewRow {
+            id: "pcb".to_owned(),
+            label: "PCB".to_owned(),
+            role: None,
+            thickness: pcb_thickness,
+            z_max: 0.0,
+        });
+    }
+    rows.sort_by(|a, b| b.z_max.total_cmp(&a.z_max));
+    rows
+}
+
+/// Stable `data-role` slug for a stackup row; the PCB reference row reports `"pcb"`.
+pub fn body_role_slug(role: Option<BodyRole>) -> &'static str {
+    match role {
+        None => "pcb",
+        Some(BodyRole::Plate) => "plate",
+        Some(BodyRole::TopCase) => "top-case",
+        Some(BodyRole::BottomCase) => "bottom-case",
+        Some(BodyRole::MidLayer) => "mid-layer",
+        Some(BodyRole::Weight) => "weight",
+        Some(BodyRole::SidePanel) => "side-panel",
+        Some(BodyRole::Badge) => "badge",
+        Some(BodyRole::PortInsert) => "port-insert",
+        Some(BodyRole::Foam) => "foam",
+        Some(BodyRole::GasketElement) => "gasket-element",
+        Some(BodyRole::Spacer) => "spacer",
+    }
+}
+
+/// Core-emitted quick fixes for one finding, in emission order.
+pub fn dfm_quick_fixes_for_finding<'a>(
+    quick_fixes: &'a [DfmQuickFix],
+    finding_id: &'a str,
+) -> impl Iterator<Item = &'a DfmQuickFix> + 'a {
+    quick_fixes
+        .iter()
+        .filter(move |fix| fix.finding_id == finding_id)
 }
 
 fn is_switch(document: &ProjectDoc, definition_id: &str) -> bool {
@@ -255,40 +414,96 @@ pub fn profile_targets(
         .collect()
 }
 
-pub fn process_targets(configuration: &MechanicalConfiguration) -> Vec<MechanicalProcessTarget> {
-    let target = |part_id: &str, name: String| MechanicalProcessTarget {
-        part_id: part_id.to_owned(),
-        name,
-        default_thickness: match part_id {
-            "plate-foam" => configuration.plate_foam_thickness,
-            "bottom-foam" => configuration.bottom_foam_thickness,
-            "bottom" => configuration.bottom_thickness,
-            _ => configuration.plate_thickness,
-        },
-        process: configuration
+/// Per-part manufacturing targets: resolved Core-emitted descriptors win whenever the
+/// assembly is available, so arbitrary new enclosure parts (mid layers, weights, side
+/// panels, sandwich layers) appear with zero UI changes; otherwise a minimal
+/// configuration-derived fallback keeps the section usable before first resolution.
+pub fn process_targets(
+    configuration: &MechanicalConfiguration,
+    assembly: Option<&MechanicalAssembly>,
+) -> Vec<MechanicalProcessTarget> {
+    let process = |part_id: &str| {
+        configuration
             .part_processes
             .iter()
             .flatten()
             .find(|process| process.part_id == part_id)
-            .cloned(),
+            .cloned()
     };
-    let internal_gasket = configuration.internal_gasket.is_some();
-    let mut targets: Vec<_> = ["plate", "plate-foam", "bottom-foam", "bottom"]
-        .into_iter()
-        .map(|part_id| target(part_id, part_id.replace('-', " ")))
-        .collect();
+    if let Some(assembly) = assembly.filter(|assembly| !assembly.part_descriptors.is_empty()) {
+        return assembly
+            .part_descriptors
+            .iter()
+            .filter(|descriptor| descriptor.process_configurable)
+            .map(|descriptor| MechanicalProcessTarget {
+                part_id: descriptor.id.clone(),
+                name: descriptor.label.clone(),
+                default_thickness: descriptor.thickness,
+                process: process(&descriptor.id),
+                role: descriptor.role,
+                preset_configurable: descriptor.preset_configurable,
+                thickness_configurable: descriptor.thickness_configurable,
+            })
+            .collect();
+    }
+    let mut seeds = vec![
+        (
+            BodyRole::Plate,
+            "plate",
+            "plate",
+            configuration.plate_thickness,
+        ),
+        (
+            BodyRole::Foam,
+            "plate-foam",
+            "plate foam",
+            configuration.plate_foam_thickness,
+        ),
+        (
+            BodyRole::Foam,
+            "bottom-foam",
+            "bottom foam",
+            configuration.bottom_foam_thickness,
+        ),
+        (
+            BodyRole::BottomCase,
+            "bottom",
+            "bottom",
+            configuration.bottom_thickness,
+        ),
+    ];
     if configuration.mount == MechanicalMount::Gasket {
-        targets.push(target(
+        seeds.push((
+            BodyRole::TopCase,
             "top-case",
-            mechanical_layer_label("top-case", internal_gasket),
+            BodyRole::TopCase.default_label(),
+            configuration.plate_thickness,
         ));
     }
     if boardstudio_core_mechanical::mechanical::rules::uses_sheet_bottom(configuration)
         && configuration.middle_frame == Some(true)
     {
-        targets.push(target("middle-frame", "Middle frame".into()));
+        seeds.push((
+            BodyRole::MidLayer,
+            "middle-frame",
+            BodyRole::MidLayer.default_label(),
+            configuration.plate_thickness,
+        ));
     }
-    targets
+    seeds
+        .into_iter()
+        .map(
+            |(role, part_id, name, default_thickness)| MechanicalProcessTarget {
+                part_id: part_id.to_owned(),
+                name: name.to_owned(),
+                default_thickness,
+                process: process(part_id),
+                role,
+                preset_configurable: !role.is_soft_element(),
+                thickness_configurable: !matches!(role, BodyRole::TopCase | BodyRole::MidLayer),
+            },
+        )
+        .collect()
 }
 
 /// Wide MX keys on the board that still need a stabilizer decision.
@@ -426,34 +641,6 @@ pub(crate) fn process_material_options(process: &MechanicalPartProcess) -> Vec<(
         .collect()
 }
 
-/// The thickness the dimensions behind one layer click edit, as `(field, label, value)`.
-pub fn contextual_layer_fields(
-    id: &str,
-    c: &MechanicalConfiguration,
-) -> Option<Vec<(MechanicalDimension, &'static str, f64)>> {
-    use MechanicalDimension as D;
-    Some(match id {
-        "plate" => vec![(D::PlateThickness, "Plate thickness", c.plate_thickness)],
-        "pcb" => vec![(D::PcbThickness, "PCB thickness", c.pcb_thickness)],
-        "plate-foam" => vec![(D::PlateFoamThickness, "Plate foam", c.plate_foam_thickness)],
-        "bottom-foam" => vec![(
-            D::BottomFoamThickness,
-            "Bottom foam",
-            c.bottom_foam_thickness,
-        )],
-        "bottom" => vec![
-            (D::BottomThickness, "Bottom thickness", c.bottom_thickness),
-            (D::WallThickness, "Wall thickness", c.wall_thickness),
-            (D::Clearance, "Clearance", c.clearance),
-        ],
-        "top-case" => vec![
-            (D::WallThickness, "Wall thickness", c.wall_thickness),
-            (D::Clearance, "Clearance", c.clearance),
-        ],
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,7 +717,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let targets = process_targets(&c);
+        let targets = process_targets(&c, None);
         assert_eq!(
             targets
                 .iter()
@@ -550,7 +737,7 @@ mod tests {
         c.mount = MechanicalMount::Gasket;
         c.internal_gasket =
             Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-        let gasket_targets = process_targets(&c);
+        let gasket_targets = process_targets(&c, None);
         assert_eq!(
             gasket_targets
                 .iter()
@@ -568,7 +755,7 @@ mod tests {
             ),
         ]);
         assert!(
-            process_targets(&c)
+            process_targets(&c, None)
                 .iter()
                 .any(|t| t.part_id == "middle-frame"),
             "sheet-process bottom with middle_frame should expose middle-frame target"

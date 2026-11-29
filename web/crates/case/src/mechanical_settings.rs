@@ -28,11 +28,9 @@ pub use boardstudio_core_mechanical::mechanical::change::{
 };
 use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
 use boardstudio_core_mechanical::mechanical::edit::{default_configuration, requires_projection};
-use boardstudio_core_mechanical::mechanical::{
-    MechanicalEditDisposition, dfm_dimension_fix, evaluate_edit,
-};
+use boardstudio_core_mechanical::mechanical::{MechanicalEditDisposition, evaluate_edit};
 use boardstudio_model::model::{
-    EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalAssembly,
+    DfmQuickFix, EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalAssembly,
     MechanicalBottomStyle, MechanicalConfiguration, MechanicalConstructionOwnership,
     MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalMount, Mount, MountKind,
     PartDefinition, PlateMethod, Severity,
@@ -159,6 +157,8 @@ pub(crate) struct MechanicalSceneData {
     pub(crate) suggested_mounts: Rc<[Mount]>,
     pub(crate) suggested_suspension_mounts: Rc<[Mount]>,
     pub(crate) findings: Rc<[Finding]>,
+    pub(crate) assembly: Option<Rc<MechanicalAssembly>>,
+    pub(crate) quick_fixes: Rc<[DfmQuickFix]>,
 }
 
 #[derive(Clone)]
@@ -348,7 +348,7 @@ fn project_source(
             .into(),
         process_targets: configuration
             .as_deref()
-            .map_or_else(Vec::new, process_targets)
+            .map_or_else(Vec::new, |config| process_targets(config, None))
             .into(),
         stabilizer_fits: configuration
             .as_deref()
@@ -638,7 +638,17 @@ pub fn use_mechanical_settings(
         }
     });
 
-    let active = current.filter(|_| in_case).zip(source).map(|((accepted, scope), source)| {
+    let active = current.filter(|_| in_case).zip(source).map(|((accepted, scope), mut source)| {
+        // The resolved assembly drives per-part process targets; the projected fallback
+        // stands until the first resolution lands.
+        let derived_targets = source
+            .configuration
+            .as_deref()
+            .zip(current_assembly.as_deref())
+            .map(|(config, assembly)| process_targets(config, Some(assembly)));
+        if let Some(targets) = derived_targets {
+            source.process_targets = targets.into();
+        }
         let mismatch = configuration
             .as_ref()
             .filter(|config| config.board_id != scope.board_id)
@@ -708,6 +718,12 @@ pub fn use_mechanical_settings(
                 .map(|assembly| assembly.diagnostics.clone())
                 .unwrap_or_default()
                 .into(),
+            quick_fixes: current_assembly
+                .as_ref()
+                .map(|assembly| assembly.dfm_quick_fixes.clone())
+                .unwrap_or_default()
+                .into(),
+            assembly: current_assembly.clone(),
         };
         (status, source, extract_port(&runtime), scene_data)
     });
@@ -1125,7 +1141,7 @@ fn MechanicalSettingsBody(
                 SectionHeading { title: "Construction".to_owned() }
                 {banner}
                 if let Some(preview) = source.preview {
-                    StackupPreview { configuration: preview }
+                    StackupPreview { configuration: preview, assembly: None }
                     p { class: "od-hint", "Suggested stack from this board and its switch profiles. Configure to save these settings." }
                 }
                 if source.mechanical_state == MechanicalState::Disabled {
@@ -1153,7 +1169,7 @@ fn MechanicalSettingsBody(
         .layers
         .iter()
         .find(|layer| layer.id == selected_layer)
-        .filter(|layer| contextual_layer_fields(&layer.id, &config).is_some())
+        .filter(|layer| !layer.editable_fields.is_empty())
     {
         return rsx! {
             ContextualLayerInspector {
@@ -1226,7 +1242,7 @@ fn MechanicalSettingsBody(
                             onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save mounting holes to PCB" }
                     }
                     if !dfm_findings.is_empty() {
-                        ManufacturingFindings { findings: dfm_findings, config: config.clone(), editable, send, on_show_finding }
+                        ManufacturingFindings { findings: dfm_findings, quick_fixes: scene.quick_fixes.clone(), editable, send, on_show_finding }
                     }
                 }
             }
@@ -1307,7 +1323,7 @@ fn MechanicalSettingsBody(
                 boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                     title: "Stackup diagram".to_owned(),
                     default_open: false,
-                    StackupPreview { configuration: config.clone() }
+                    StackupPreview { configuration: config.clone(), assembly: scene.assembly.clone() }
                 }
 
             }
@@ -1470,7 +1486,7 @@ fn MechanicalSettingsBody(
 #[component]
 fn ManufacturingFindings(
     findings: Vec<Finding>,
-    config: Rc<MechanicalConfiguration>,
+    quick_fixes: Rc<[DfmQuickFix]>,
     editable: bool,
     send: Sender,
     on_show_finding: EventHandler<String>,
@@ -1484,11 +1500,10 @@ fn ManufacturingFindings(
                         message: finding.message.clone(),
                         is_error: finding.severity == Severity::Error,
                     }
-                    if let Some((field, value)) = dfm_dimension_fix(&config, &finding) {
+                    for fix in dfm_quick_fixes_for_finding(&quick_fixes, &finding.id) {
                         Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, disabled: !editable,
-                            onclick: move |_| send.send(MechanicalSettingsPatch::SetDimension { field, value }),
-                            if field == MechanicalDimension::WallThickness { "Set wall to {value} mm" } else { "Set bottom to {value} mm" }
-                        }
+                            onclick: { let (field, value) = (fix.field, fix.value); move |_| send.send(MechanicalSettingsPatch::SetDimension { field, value }) },
+                            "{fix.label}" }
                     }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
                         onclick: move |_| on_show_finding.call(finding.id.clone()), "Show affected layer" }

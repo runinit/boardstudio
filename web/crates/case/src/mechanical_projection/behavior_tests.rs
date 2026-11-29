@@ -1,4 +1,5 @@
 use super::*;
+use boardstudio_model::model::Pose3;
 
 fn configuration() -> MechanicalConfiguration {
     serde_json::from_value(serde_json::json!({
@@ -11,37 +12,305 @@ fn configuration() -> MechanicalConfiguration {
     .expect("configuration parses")
 }
 
+fn field(field: MechanicalDimension, label: &str, value: f64) -> PartFieldDescriptor {
+    PartFieldDescriptor {
+        field,
+        label: label.into(),
+        value,
+        min: 0.0,
+        max: None,
+        step: 0.1,
+        unit: "mm".into(),
+    }
+}
+
+fn descriptor(
+    id: &str,
+    label: &str,
+    role: BodyRole,
+    z_min: f64,
+    z_max: f64,
+    thickness: f64,
+) -> PartDescriptor {
+    PartDescriptor {
+        id: id.into(),
+        label: label.into(),
+        role,
+        z_min,
+        z_max,
+        thickness,
+        pose: Pose3::IDENTITY,
+        process_configurable: true,
+        preset_configurable: !role.is_soft_element(),
+        thickness_configurable: true,
+        editable_fields: vec![field(MechanicalDimension::PlateThickness, label, thickness)],
+    }
+}
+
+fn assembly_with(stack: serde_json::Value, descriptors: Vec<PartDescriptor>) -> MechanicalAssembly {
+    let mut assembly: MechanicalAssembly = serde_json::from_value(serde_json::json!({
+        "revision": 1, "case": { "revision": 1, "bodies": [] },
+        "stack": stack,
+        "suggestedMounts": [], "nominalPlateContours": [], "plateContours": [], "diagnostics": []
+    }))
+    .expect("assembly parses");
+    assembly.part_descriptors = descriptors;
+    assembly
+}
+
 #[test]
-fn layer_clicks_edit_the_dimensions_behind_that_layer() {
-    use MechanicalDimension as D;
+fn visible_layers_carry_descriptor_roles_fields_and_flags_in_z_order() {
+    let mut top = descriptor("top-case", "Top case", BodyRole::TopCase, 5.0, 12.0, 2.0);
+    top.editable_fields = vec![
+        field(MechanicalDimension::WallThickness, "Wall thickness", 2.0),
+        field(MechanicalDimension::Clearance, "Clearance", 0.3),
+    ];
+    let mid = descriptor("mid-1", "Sandwich mid", BodyRole::MidLayer, 0.5, 2.5, 2.0);
+    let mut weight = descriptor(
+        "weight-1",
+        "Brass weight",
+        BodyRole::Weight,
+        -8.0,
+        -5.0,
+        3.0,
+    );
+    weight.preset_configurable = false;
+    weight.thickness_configurable = false;
+    let plate = descriptor("plate", "Plate", BodyRole::Plate, 3.5, 5.0, 1.5);
+    let assembly = assembly_with(
+        serde_json::json!([
+            {"id": "plate", "z": 3.5, "thickness": 1.5},
+            {"id": "pcb", "z": -1.6, "thickness": 1.6},
+            {"id": "battery", "z": -6.0, "thickness": 2.0},
+        ]),
+        vec![weight, mid, plate, top],
+    );
+    let rows = visible_mechanical_layers(&assembly);
+    let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["top-case", "plate", "mid-1", "pcb", "battery", "weight-1"]
+    );
+
+    let row = |id: &str| rows.iter().find(|row| row.id == id).unwrap();
+    let top_row = row("top-case");
+    assert_eq!(top_row.role, Some(BodyRole::TopCase));
+    assert_eq!(
+        top_row
+            .editable_fields
+            .iter()
+            .map(|field| (field.field, field.label.as_str(), field.value))
+            .collect::<Vec<_>>(),
+        [
+            (MechanicalDimension::WallThickness, "Wall thickness", 2.0),
+            (MechanicalDimension::Clearance, "Clearance", 0.3),
+        ]
+    );
+    // Descriptor rows win over stack entries with the same id.
+    let plate_row = row("plate");
+    assert_eq!(plate_row.label.as_str(), "Plate");
+    assert_eq!(plate_row.role, Some(BodyRole::Plate));
+    assert_eq!(plate_row.editable_fields.len(), 1);
+    assert!(plate_row.process_configurable && plate_row.preset_configurable);
+
+    let weight_row = row("weight-1");
+    assert_eq!(weight_row.role, Some(BodyRole::Weight));
+    assert!(!weight_row.preset_configurable && !weight_row.thickness_configurable);
+
+    let pcb_row = row("pcb");
+    assert_eq!(pcb_row.label.as_str(), "PCB");
+    assert_eq!(pcb_row.role, None);
+    assert_eq!(
+        pcb_row
+            .editable_fields
+            .iter()
+            .map(|field| (field.field, field.value))
+            .collect::<Vec<_>>(),
+        [(MechanicalDimension::PcbThickness, 1.6)]
+    );
+    let battery_row = row("battery");
+    assert_eq!(battery_row.label.as_str(), "Battery");
+    assert_eq!(battery_row.role, None);
+    assert!(battery_row.editable_fields.is_empty());
+}
+
+#[test]
+fn stackup_preview_rows_sort_by_z_max_with_pcb_at_its_true_position() {
+    let mut zero_foam = descriptor("plate-foam", "Plate foam", BodyRole::Foam, 0.0, 0.0, 0.0);
+    zero_foam.editable_fields.clear();
+    let rows = stackup_preview_rows(
+        &[
+            descriptor(
+                "weight-1",
+                "Brass weight",
+                BodyRole::Weight,
+                -8.0,
+                -5.0,
+                3.0,
+            ),
+            descriptor("layer-1", "Sandwich 1", BodyRole::MidLayer, 0.5, 1.5, 1.0),
+            descriptor("layer-2", "Sandwich 2", BodyRole::MidLayer, 1.5, 2.5, 1.0),
+            descriptor("top-case", "Top case", BodyRole::TopCase, 5.0, 12.0, 2.0),
+            zero_foam,
+        ],
+        1.6,
+    );
+    let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["top-case", "layer-2", "layer-1", "pcb", "weight-1"]);
+    let pcb = rows.iter().find(|row| row.id == "pcb").unwrap();
+    assert_eq!((pcb.thickness, pcb.z_max, pcb.role), (1.6, 0.0, None));
+    let slugs: Vec<_> = rows.iter().map(|row| body_role_slug(row.role)).collect();
+    assert_eq!(
+        slugs,
+        ["top-case", "mid-layer", "mid-layer", "pcb", "weight"]
+    );
+}
+
+#[test]
+fn process_targets_derive_arbitrary_descriptor_parts() {
+    let mut c = configuration();
+    c.part_processes = Some(vec![
+        boardstudio_core_mechanical::mechanical::default_layer_process(
+            "weight-1",
+            boardstudio_model::model::PlateMethod::Cnc,
+            3.0,
+        ),
+    ]);
+    let mut foam = descriptor("plate-foam", "Plate foam", BodyRole::Foam, 0.0, 3.0, 3.0);
+    foam.preset_configurable = false;
+    let mut gasket = descriptor(
+        "gasket-element",
+        "Gasket",
+        BodyRole::GasketElement,
+        0.0,
+        1.0,
+        1.0,
+    );
+    gasket.process_configurable = false;
+    let assembly = assembly_with(
+        serde_json::json!([]),
+        vec![
+            descriptor("plate", "Plate", BodyRole::Plate, 3.5, 5.0, 1.5),
+            foam,
+            descriptor(
+                "weight-1",
+                "Brass weight",
+                BodyRole::Weight,
+                -8.0,
+                -5.0,
+                3.0,
+            ),
+            descriptor(
+                "side-left",
+                "Side panel",
+                BodyRole::SidePanel,
+                -5.0,
+                5.0,
+                2.0,
+            ),
+            gasket,
+        ],
+    );
+    let targets = process_targets(&c, Some(&assembly));
+    let ids: Vec<_> = targets
+        .iter()
+        .map(|target| target.part_id.as_str())
+        .collect();
+    assert_eq!(ids, ["plate", "plate-foam", "weight-1", "side-left"]);
+
+    let target = |id: &str| targets.iter().find(|target| target.part_id == id).unwrap();
+    let foam_target = target("plate-foam");
+    assert_eq!(foam_target.role, BodyRole::Foam);
+    assert!(!foam_target.preset_configurable && foam_target.thickness_configurable);
+    let weight_target = target("weight-1");
+    assert_eq!(weight_target.name.as_str(), "Brass weight");
+    assert_eq!(weight_target.role, BodyRole::Weight);
+    assert_eq!(weight_target.default_thickness, 3.0);
+    assert!(weight_target.process.is_some());
+    assert!(target("plate").process.is_none());
+    assert_eq!(target("side-left").role, BodyRole::SidePanel);
+}
+
+#[test]
+fn process_targets_fall_back_to_configuration_roles_before_resolution() {
     let c = configuration();
-    let dimensions = |id: &str| -> Option<Vec<(D, f64)>> {
-        contextual_layer_fields(id, &c)
-            .map(|rows| rows.into_iter().map(|(d, _, value)| (d, value)).collect())
-    };
-    assert_eq!(dimensions("plate"), Some(vec![(D::PlateThickness, 1.5)]));
-    assert_eq!(dimensions("pcb"), Some(vec![(D::PcbThickness, 1.6)]));
+    let targets = process_targets(&c, None);
+    let ids: Vec<_> = targets
+        .iter()
+        .map(|target| target.part_id.as_str())
+        .collect();
     assert_eq!(
-        dimensions("plate-foam"),
-        Some(vec![(D::PlateFoamThickness, 3.0)])
+        ids,
+        [
+            "plate",
+            "plate-foam",
+            "bottom-foam",
+            "bottom",
+            "middle-frame"
+        ]
     );
+    let target = |id: &str| targets.iter().find(|target| target.part_id == id).unwrap();
+    let foam_target = target("plate-foam");
+    assert_eq!(foam_target.role, BodyRole::Foam);
+    assert!(!foam_target.preset_configurable && foam_target.thickness_configurable);
+    let frame_target = target("middle-frame");
+    assert_eq!(frame_target.role, BodyRole::MidLayer);
+    assert!(frame_target.preset_configurable && !frame_target.thickness_configurable);
+
+    let mut gasket = configuration();
+    gasket.mount = MechanicalMount::Gasket;
+    let top = process_targets(&gasket, None)
+        .into_iter()
+        .find(|target| target.part_id == "top-case")
+        .unwrap();
     assert_eq!(
-        dimensions("bottom-foam"),
-        Some(vec![(D::BottomFoamThickness, 0.0)])
+        (top.name.as_str(), top.role),
+        ("Top case", BodyRole::TopCase)
     );
+    assert!(top.preset_configurable && !top.thickness_configurable);
+}
+
+#[test]
+fn quick_fixes_filter_to_their_finding_in_emission_order() {
+    use MechanicalDimension as D;
+    let fixes = vec![
+        DfmQuickFix {
+            finding_id: "mechanical:dfm:wall:bottom".into(),
+            part_id: "bottom".into(),
+            field: D::WallThickness,
+            value: 1.2,
+            label: "Set wall thickness to 1.20 mm".into(),
+        },
+        DfmQuickFix {
+            finding_id: "mechanical:dfm:floor:bottom".into(),
+            part_id: "bottom".into(),
+            field: D::BottomThickness,
+            value: 2.0,
+            label: "Set thickness to 2.00 mm".into(),
+        },
+        DfmQuickFix {
+            finding_id: "mechanical:dfm:wall:bottom".into(),
+            part_id: "bottom".into(),
+            field: D::WallThickness,
+            value: 1.4,
+            label: "Set wall thickness to 1.40 mm".into(),
+        },
+    ];
+    let matched: Vec<_> =
+        dfm_quick_fixes_for_finding(&fixes, "mechanical:dfm:wall:bottom").collect();
     assert_eq!(
-        dimensions("bottom"),
-        Some(vec![
-            (D::BottomThickness, 3.0),
-            (D::WallThickness, 2.0),
-            (D::Clearance, 0.3)
-        ])
+        matched
+            .iter()
+            .map(|fix| (fix.field, fix.value))
+            .collect::<Vec<_>>(),
+        [(D::WallThickness, 1.2), (D::WallThickness, 1.4)]
     );
-    assert_eq!(
-        dimensions("top-case"),
-        Some(vec![(D::WallThickness, 2.0), (D::Clearance, 0.3)])
+    assert_eq!(matched[0].label.as_str(), "Set wall thickness to 1.20 mm");
+    assert!(
+        dfm_quick_fixes_for_finding(&fixes, "mechanical:dfm:wall:plate")
+            .next()
+            .is_none()
     );
-    assert_eq!(dimensions("battery"), None);
 }
 
 #[test]
