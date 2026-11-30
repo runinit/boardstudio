@@ -10,13 +10,13 @@
 mod fingerprint;
 pub use fingerprint::reviewed_fingerprint;
 
-use boardstudio_application::CoreEngine;
+use boardstudio_application::{AcceptedSnapshot, CoreEngine, Scope};
 use boardstudio_core_mechanical::mechanical::MechanicalTarget;
 use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange, MechanicalEdit, MechanicalFeatureCorrespondence,
 };
 use boardstudio_core_mechanical::mechanical::features;
-use boardstudio_core_mechanical::mechanical::inputs::effective_inputs;
+use boardstudio_core_mechanical::mechanical::inputs::{MechanicalInputs, effective_inputs};
 /// `MechanicalFeatureMember` is built directly only by the suite (reached through
 /// `use super::*`); production code resolves members through `features::feature_member`.
 #[allow(unused_imports)]
@@ -25,6 +25,7 @@ use boardstudio_model::model::{
     MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureMember, MechanicalFeatureState,
     MechanicalFeatureValue, MechanicalMirrorPair, PartDefinition, Pose2, ProjectDoc, Vec2,
 };
+use boardstudio_web_host::cad_jobs::effective_inputs_cached;
 use std::rc::Rc;
 
 /// One linked feature of the selected half's pair, as the accepted document stores it.
@@ -69,6 +70,29 @@ pub fn pair_projection(
     board_contours: &[BoardContours],
     instance_id: &str,
 ) -> Option<MechanicalPairProjection> {
+    pair_projection_with_inputs(document, board_contours, instance_id, &|id| {
+        uncached_member_inputs(document, board_contours, id)
+    })
+}
+
+pub(crate) fn pair_projection_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Option<MechanicalPairProjection> {
+    pair_projection_with_inputs(
+        &snapshot.document,
+        &snapshot.scene.board_contours,
+        scope.instance_id.as_deref()?,
+        &|id| cached_member_inputs(snapshot, scope, id),
+    )
+}
+
+fn pair_projection_with_inputs(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    instance_id: &str,
+    inputs: &dyn Fn(&str) -> Option<Rc<MechanicalInputs>>,
+) -> Option<MechanicalPairProjection> {
     let hardware = document.hardware.as_ref()?;
     let pair = hardware
         .pairs
@@ -91,8 +115,8 @@ pub fn pair_projection(
                 instance_id: instance_id.to_owned(),
                 counterpart_instance_id: counterpart.clone(),
                 counterpart_feature_id: counterpart_member.feature_id.clone(),
-                preview: rejoin_preview(document, board_contours, pair, feature, counterpart),
-                own_geometry: rejoin_preview(document, board_contours, pair, feature, instance_id),
+                preview: rejoin_preview(inputs, feature, counterpart),
+                own_geometry: rejoin_preview(inputs, feature, instance_id),
                 rejoin_fingerprint: reviewed_fingerprint(
                     document,
                     board_contours,
@@ -171,6 +195,39 @@ pub fn pair_link_options(
     instance_id: &str,
     mounting_hole: Option<&PartDefinition>,
 ) -> Vec<MechanicalPairLinkOption> {
+    pair_link_options_with_inputs(
+        document,
+        board_contours,
+        instance_id,
+        mounting_hole,
+        &|id| uncached_member_inputs(document, board_contours, id),
+    )
+}
+
+pub(crate) fn pair_link_options_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    mounting_hole: Option<&PartDefinition>,
+) -> Vec<MechanicalPairLinkOption> {
+    let Some(id) = scope.instance_id.as_deref() else {
+        return Vec::new();
+    };
+    pair_link_options_with_inputs(
+        &snapshot.document,
+        &snapshot.scene.board_contours,
+        id,
+        mounting_hole,
+        &|id| cached_member_inputs(snapshot, scope, id),
+    )
+}
+
+fn pair_link_options_with_inputs(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    instance_id: &str,
+    mounting_hole: Option<&PartDefinition>,
+    inputs: &dyn Fn(&str) -> Option<Rc<MechanicalInputs>>,
+) -> Vec<MechanicalPairLinkOption> {
     let Some(hardware) = document.hardware.as_ref() else {
         return Vec::new();
     };
@@ -202,15 +259,7 @@ pub fn pair_link_options(
                 .iter()
                 .map(|correspondence| {
                     let geometry = |half: &str, feature_id: &str| {
-                        effective_inputs(
-                            document,
-                            board_contours,
-                            &MechanicalTarget::Instance {
-                                instance_id: half.to_owned(),
-                            },
-                        )
-                        .ok()
-                        .and_then(|inputs| {
+                        inputs(half).and_then(|inputs| {
                             configuration_feature(
                                 &inputs.configuration,
                                 correspondence.kind,
@@ -528,12 +577,9 @@ fn matched_features(correspondences: &[MechanicalFeatureCorrespondence]) -> Stri
 ///
 /// The source half's visible geometry is read through Core's effective-input path, so
 /// the preview describes exactly the value the rejoin will install rather than a
-/// second copy of Core's linked-value rules. `pair` is unused beyond documenting the
-/// relationship the two halves share.
+/// second copy of Core's linked-value rules.
 fn rejoin_preview(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    _pair: &MechanicalMirrorPair,
+    inputs: &dyn Fn(&str) -> Option<Rc<MechanicalInputs>>,
     feature: &MechanicalFeature,
     source_instance_id: &str,
 ) -> Option<String> {
@@ -541,14 +587,7 @@ fn rejoin_preview(
     if source.state == MechanicalFeatureState::Omitted {
         return None;
     }
-    let inputs = effective_inputs(
-        document,
-        board_contours,
-        &MechanicalTarget::Instance {
-            instance_id: source_instance_id.to_owned(),
-        },
-    )
-    .ok()?;
+    let inputs = inputs(source_instance_id)?;
     // A gasket support's reviewed geometry is its resolved placement, not the authored
     // fraction it is anchored at; a support that is not resolved yet still names its
     // feature rather than inventing a placement.
@@ -576,6 +615,48 @@ fn rejoin_preview(
 }
 
 /// A short human-readable description of the geometry a feature carries.
+fn uncached_member_inputs(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    id: &str,
+) -> Option<Rc<MechanicalInputs>> {
+    effective_inputs(
+        document,
+        board_contours,
+        &MechanicalTarget::Instance {
+            instance_id: id.into(),
+        },
+    )
+    .ok()
+    .map(Rc::new)
+}
+
+fn cached_member_inputs(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    id: &str,
+) -> Option<Rc<MechanicalInputs>> {
+    if scope.instance_id.as_deref() == Some(id) {
+        return effective_inputs_cached(snapshot, scope).ok();
+    }
+    let instance = snapshot
+        .document
+        .hardware
+        .as_ref()?
+        .instances
+        .iter()
+        .find(|instance| instance.id == id)?;
+    effective_inputs_cached(
+        snapshot,
+        &Scope {
+            board_id: instance.board_id.clone(),
+            instance_id: Some(id.into()),
+            ..scope.clone()
+        },
+    )
+    .ok()
+}
+
 fn describe_value(kind: MechanicalFeatureKind, value: &MechanicalFeatureValue) -> String {
     let label = feature_label(kind);
     match value {

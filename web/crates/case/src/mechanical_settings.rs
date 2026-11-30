@@ -10,7 +10,7 @@ use crate::mechanical_layers::{
 };
 use crate::mechanical_pair::{
     MechanicalPairFeatureRow, MechanicalPairLinkOption, MechanicalPairProjectionPort, link_preview,
-    pair_link_options, pair_projection, reviewed_fingerprint,
+    pair_link_options_cached, pair_projection_cached, reviewed_fingerprint,
 };
 pub use crate::mechanical_profiles::MechanicalProfileExtractionPort;
 use crate::mechanical_profiles::{ManufacturingSection, ProfileSection};
@@ -38,6 +38,9 @@ use boardstudio_model::model::{
     MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalMount, Mount, MountKind,
     PartDefinition, PlateMethod, Severity,
 };
+use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
+#[cfg(target_arch = "wasm32")]
+use boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, ToggleField,
@@ -244,11 +247,18 @@ impl MechanicalSettingsState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct SourceKey {
+struct SnapshotKey {
     scope: Scope,
     token: SnapshotToken,
     revision: u64,
-    hole_loaded: bool,
+}
+
+impl SnapshotKey {
+    fn accepted(&self, runtime: &Runtime) -> Option<AcceptedSnapshot> {
+        let accepted = runtime.model().accepted?;
+        (accepted.token == self.token && accepted.document.revision == self.revision)
+            .then_some(accepted)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -280,21 +290,14 @@ pub(crate) struct Source {
 fn project_source(
     runtime: &Runtime,
     store: boardstudio_web_ui_model::AppStore,
-    key: &SourceKey,
-    hole: Option<Rc<PartDefinition>>,
+    key: &SnapshotKey,
 ) -> Option<Source> {
-    let accepted = runtime.model().accepted?;
-    if accepted.token != key.token {
-        return None;
-    }
-    let captured =
-        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(&accepted, &key.scope).ok()?;
+    let accepted = key.accepted(runtime)?;
+    let captured = captured_case_inputs_cached(&accepted, &key.scope).ok()?;
     let effective = &captured.0;
     let resolved = store.resolved_document_or(&accepted);
     let configuration = effective.mechanical.clone().map(Rc::new);
     let instance_id = key.scope.instance_id.as_deref();
-    let contours = &accepted.scene.board_contours;
-    let projection = instance_id.and_then(|id| pair_projection(&accepted.document, contours, id));
     let stored = &accepted.document;
     let mechanical_state = if let Some(id) = instance_id {
         let hardware = stored.hardware.as_ref()?;
@@ -348,8 +351,6 @@ fn project_source(
                 .map(Rc::new)
         })
         .flatten();
-    let (document, board_contours, hole_template) =
-        (accepted.document.clone(), contours.clone(), hole.clone());
     Some(Source {
         profiles: configuration
             .as_deref()
@@ -371,28 +372,100 @@ fn project_source(
             .as_deref()
             .map_or_else(Vec::new, |config| stabilizer_fits(&resolved, config))
             .into(),
-        pair_counterpart: projection.as_ref().and_then(|projection| {
-            projection
-                .members
-                .iter()
-                .find(|member| Some(member.as_str()) != instance_id)
-                .cloned()
-        }),
-        pair_features: projection.map(|projection| projection.features.into()),
-        pair_link_options: instance_id
-            .map(|id| pair_link_options(&accepted.document, contours, id, hole.as_deref()).into()),
-        pair_port: Some(MechanicalPairProjectionPort(Rc::new(move |change| {
-            link_preview(&document, &board_contours, change, hole_template.as_deref())
-        }))),
+        pair_counterpart: None,
+        pair_features: None,
+        pair_link_options: None,
+        pair_port: None,
         auto_ports: configuration
             .as_ref()
             .map_or_else(Vec::new, |config| auto_port_rows(effective, config))
             .into(),
         mechanical_state,
-        hole_loaded: key.hole_loaded,
+        hole_loaded: false,
         preview,
         configuration,
     })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static SETTINGS_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn use_accepted_resolution(
+    key: &Option<SnapshotKey>,
+    runtime: &Rc<Runtime>,
+    _workspace: Signal<Workspace>,
+) -> (bool, Option<Rc<MechanicalAssembly>>) {
+    let runtime = runtime.clone();
+    let resolution = use_memo(use_reactive((key,), move |(key,)| {
+        let key = key?;
+        let accepted = key.accepted(&runtime)?;
+        #[cfg(test)]
+        SETTINGS_RESOLVES.with(|count| count.set(count.get() + 1));
+        runtime
+            .resolve_accepted_mechanical_settings(accepted, key.scope)
+            .ok()
+            .map(|(assembly, _)| assembly)
+    }))();
+    (true, resolution)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn use_accepted_resolution(
+    key: &Option<SnapshotKey>,
+    runtime: &Rc<Runtime>,
+    workspace: Signal<Workspace>,
+) -> (bool, Option<Rc<MechanicalAssembly>>) {
+    let mut deferred = use_signal(|| None::<(SnapshotKey, Option<Rc<MechanicalAssembly>>)>);
+    let warm = use_memo(use_reactive((key,), {
+        let runtime = runtime.clone();
+        move |(key,)| {
+            let key = key?;
+            try_resolved_mechanical_cached(&key.accepted(&runtime)?, &key.scope)
+                .map(|(assembly, _)| assembly)
+        }
+    }))();
+    let pending_key = key.as_ref().filter(|_| warm.is_none()).cloned();
+    let task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
+    let runtime = runtime.clone();
+    use_effect(use_reactive((&pending_key,), move |(pending_key,)| {
+        if let Some(task) = task.take() {
+            task.cancel();
+        }
+        let Some(key) = pending_key else {
+            return;
+        };
+        let runtime = runtime.clone();
+        task.set(Some(spawn(async move {
+            boardstudio_web_runtime::platform::yield_for_paint().await;
+            if *workspace.peek() != Workspace::Case || runtime.scope().as_ref() != Some(&key.scope)
+            {
+                return;
+            }
+            let Some(accepted) = key.accepted(&runtime) else {
+                return;
+            };
+            let assembly = runtime
+                .resolve_accepted_mechanical_settings(accepted, key.scope.clone())
+                .ok()
+                .map(|(assembly, _)| assembly);
+            deferred.set(Some((key, assembly)));
+        })));
+    }));
+    if let Some(assembly) = warm {
+        return (true, Some(assembly));
+    }
+    // A completed miss also unblocks legacy admission, which can have no assembly.
+    let deferred = deferred.read();
+    match deferred
+        .as_ref()
+        .filter(|(resolved, _)| Some(resolved) == key.as_ref())
+    {
+        Some((_, assembly)) => (true, assembly.clone()),
+        None => (false, None),
+    }
 }
 
 /// Project mechanical settings state for the Case workspace and Setup Guide.
@@ -436,6 +509,8 @@ pub fn use_mechanical_settings(
         hole_loading.set(true);
         hole_error.set(None);
         spawn(async move {
+            #[cfg(target_arch = "wasm32")]
+            boardstudio_web_runtime::platform::yield_for_paint().await;
             match parts::load_mounting_hole_definition().await {
                 Ok(definition) => hole.set(Some(definition)),
                 Err(error) => hole_error.set(Some(error)),
@@ -466,27 +541,68 @@ pub fn use_mechanical_settings(
     let key = current
         .as_ref()
         .filter(|_| in_case)
-        .map(|(accepted, scope)| SourceKey {
+        .map(|(accepted, scope)| SnapshotKey {
             scope: scope.clone(),
             token: accepted.token,
             revision: accepted.document.revision,
-            hole_loaded: hole().is_some(),
         });
-    let source = use_memo(use_reactive((&key,), {
+    let (resolution_settled, resolution) = use_accepted_resolution(&key, &runtime, workspace);
+    let mut source = use_memo(use_reactive((&key,), {
         let runtime = runtime.clone();
-        move |(key,)| project_source(&runtime, store, &key?, hole.peek().clone())
+        move |(key,)| project_source(&runtime, store, &key?)
     }))();
-    let resolution = use_memo(use_reactive((&key,), {
+
+    // Both pair review and admission can resolve linked gaskets. Keep them off
+    // the cold render as well, but changing the hole only refreshes link options.
+    let pair_key = key
+        .as_ref()
+        .filter(|key| resolution_settled && key.scope.instance_id.is_some())
+        .cloned();
+    let pair = use_memo(use_reactive((&pair_key,), {
         let runtime = runtime.clone();
         move |(key,)| {
             let key = key?;
-            let accepted = runtime.model().accepted?;
-            let (assembly, _) = runtime
-                .resolve_accepted_mechanical_settings(accepted, key.scope)
-                .ok()?;
-            Some(assembly)
+            let projection = pair_projection_cached(&key.accepted(&runtime)?, &key.scope)?;
+            let counterpart = projection
+                .members
+                .into_iter()
+                .find(|member| key.scope.instance_id.as_ref() != Some(member));
+            let features: Rc<[MechanicalPairFeatureRow]> = projection.features.into();
+            Some((counterpart, features))
         }
     }))();
+    let hole_loaded = hole().is_some();
+    let link_key = pair_key.as_ref().filter(|_| pair.is_none());
+    let links = use_memo(use_reactive((&link_key.cloned(), &hole_loaded), {
+        let runtime = runtime.clone();
+        move |(key, _)| {
+            let key = key?;
+            let accepted = key.accepted(&runtime)?;
+            let hole = hole.peek().clone();
+            let options: Rc<[MechanicalPairLinkOption]> =
+                pair_link_options_cached(&accepted, &key.scope, hole.as_deref()).into();
+            let port = MechanicalPairProjectionPort(Rc::new(move |change| {
+                link_preview(
+                    &accepted.document,
+                    &accepted.scene.board_contours,
+                    change,
+                    hole.as_deref(),
+                )
+            }));
+            Some((options, port))
+        }
+    }))();
+    if let Some(source) = source.as_mut() {
+        source.hole_loaded = hole_loaded;
+        if let Some((counterpart, features)) = pair {
+            source.pair_counterpart = counterpart;
+            source.pair_features = Some(features);
+        }
+        if let Some((options, port)) = links {
+            source.pair_link_options = Some(options);
+            source.pair_port = Some(port);
+        }
+    }
     let configuration = source
         .as_ref()
         .and_then(|source| source.configuration.clone());
@@ -495,28 +611,19 @@ pub fn use_mechanical_settings(
             .as_deref()
             .is_some_and(|config| config.board_id == scope.board_id)
     });
-    let admission_key = key
-        .as_ref()
-        .map(|k| (k.scope.clone(), k.token, k.revision, configured));
-    let admission_ready = use_memo(use_reactive((&admission_key,), {
+    let admission_key = key.as_ref().filter(|_| resolution_settled).cloned();
+    let admission_ready = use_memo(use_reactive((&admission_key, &configured), {
         let runtime = runtime.clone();
-        move |(admission_key,)| {
-            let Some((scope, token, revision, configured)) = admission_key else {
+        move |(key, configured)| {
+            let Some(key) = key else {
                 return false;
             };
-            let Some(accepted) = runtime.model().accepted else {
+            let Some(accepted) = key.accepted(&runtime) else {
                 return false;
             };
-            if accepted.token != token || accepted.document.revision != revision {
-                return false;
-            }
             let resolved = store.resolved_document_or(&accepted);
-            crate::case_generation_admission::is_ready(
-                &resolved,
-                &accepted.scene,
-                &scope.board_id,
-                configured,
-                scope.instance_id.as_deref(),
+            crate::case_generation_admission::is_ready_for_snapshot(
+                &accepted, &resolved, &key.scope, configured,
             )
         }
     }))();
@@ -1194,24 +1301,15 @@ fn MechanicalSettingsBody(
     let on_show_finding = on_show_finding.unwrap_or(state.on_show_finding);
     let editable = status.editable;
     let disabled = status.disabled_reason.clone().filter(|_| !editable);
-    let feedback_entries = state.feedback.read().clone();
-    let failure = feedback_entries
-        .iter()
-        .rev()
-        .find(|entry| entry.state == MechanicalSettingsFeedbackState::Failed)
-        .and_then(|entry| entry.message.clone());
-    let failed_init = feedback_entries.iter().any(|entry| {
-        entry.field_id == "InitializeClosures"
-            && entry.state == MechanicalSettingsFeedbackState::Failed
-    });
     let banner = rsx! {
-        if let Some(reason) = disabled { div { role: "status", Callout { "{reason}" } } }
-        if let Some(message) = failure { Alert { variant: AlertVariant::Destructive, "{message}" } }
-        if let Some(error) = state.hole_error.as_ref() {
-            Callout { variant: CalloutVariant::Warning, "Saving closure locations requires the mounting-hole definition. {error}" }
-            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| state.retry_hole.call(()), "Retry loading mounting hole" }
-        } else if failed_init {
-            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable || !source.hole_loaded, onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Retry mounting locations" }
+        SettingsBanner {
+            disabled,
+            feedback: state.feedback,
+            hole_error: state.hole_error,
+            retry_hole: state.retry_hole,
+            hole_loaded: source.hole_loaded,
+            editable,
+            send,
         }
     };
 
@@ -1296,15 +1394,7 @@ fn MechanicalSettingsBody(
     }
 
     let counterpart = source.pair_counterpart.clone();
-    let scope = &status.identity.scope;
-    let openings = config.openings.clone().unwrap_or_default();
-    let suggested = scene.suggested_mounts.clone();
-    let (dfm_findings, other_findings): (Vec<_>, Vec<_>) = scene
-        .findings
-        .iter()
-        .cloned()
-        .partition(|finding| finding.id.starts_with("mechanical:dfm:"));
-    let unsaved_pcb_holes = other_findings.iter().any(|finding| {
+    let unsaved_pcb_holes = scene.findings.iter().any(|finding| {
         finding
             .id
             .starts_with(MechanicalAssembly::UNSAVED_PCB_HOLES)
@@ -1312,162 +1402,28 @@ fn MechanicalSettingsBody(
     let closure_init_available = !unsaved_pcb_holes
         && config.closure_mounts.is_none()
         && config.mount != MechanicalMount::Gasket
-        && !suggested.is_empty();
-    let gasket_supports = scene.gasket_supports.clone();
-    let plate_gap = config.plate_to_pcb;
-    let plate_foam_on = config.plate_foam_thickness > 0.0;
-    let bottom_foam_on = config.bottom_foam_thickness > 0.0;
+        && !scene.suggested_mounts.is_empty();
     rsx! {
         div { class: "grid min-w-0 gap-3.5 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
-            section { class: "od-panel-section", "aria-label": "Mechanical diagnostics",
-                if scene.findings.is_empty() {
-                    boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                        title: "Mechanical diagnostics".to_owned(),
-                        Callout { "No current mechanical findings." }
-                    }
-                } else {
-                    SectionHeading {
-                        title: "Mechanical diagnostics".to_owned(),
-                        badge: scene.findings.len().to_string(),
-                    }
-                    {finding_list(&other_findings, on_show_finding, false)}
-                    if unsaved_pcb_holes {
-                        Button { variant: ButtonVariant::Secondary, disabled: !editable || !source.hole_loaded,
-                            onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save mounting holes to PCB" }
-                    }
-                    if !dfm_findings.is_empty() {
-                        ManufacturingFindings { findings: dfm_findings, quick_fixes: scene.quick_fixes.clone(), editable, send, on_show_finding }
-                    }
-                }
+            DiagnosticsSection {
+                findings: scene.findings,
+                quick_fixes: scene.quick_fixes,
+                unsaved_pcb_holes,
+                hole_loaded: source.hole_loaded,
+                editable,
+                send,
+                on_show_finding,
             }
-            section { class: "od-panel-section", "aria-label": "Construction",
-                SectionHeading { title: "Construction".to_owned() }
-                {banner}
-                if source.mechanical_state == MechanicalState::Auto {
-                    Callout { "Auto-generated defaults · edits save to project" }
-                }
-                Fields { editable,
-                    SelectField::<PlateMethod> { label: "Plate method", value: config.method.clone(), options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
-                    SelectField::<MechanicalMount> { label: "Mount style", value: config.mount.clone(), options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
-                    SelectField::<MechanicalBottomStyle> { label: "Bottom construction", value: config.bottom_style.clone().unwrap_or(MechanicalBottomStyle::Shell), disabled: config.mount == MechanicalMount::Gasket,
-                        options: vec![(MechanicalBottomStyle::Shell, "Tray shell".into()), (MechanicalBottomStyle::Sheet, "Flat sheet".into())],
-                        on_commit: move |v| send.send(MechanicalSettingsPatch::SetBottomStyle(v)) }
-                    if config.bottom_style == Some(MechanicalBottomStyle::Sheet) {
-                        ToggleField { label: "Add middle frame", checked: config.middle_frame.unwrap_or(false), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMiddleFrame(v)) }
-                    }
-                    ToggleField { label: "Integrate plate frame into case", checked: config.integrated_plate_frame,
-                        disabled_reason: (config.mount == MechanicalMount::Gasket).then(|| "Not available for a gasket mount.".to_owned()),
-                        on_commit: move |v| send.send(MechanicalSettingsPatch::SetIntegratedPlateFrame(v)) }
-                    architecture::ArchitectureSection { architecture: config.architecture.clone(), tray_profile: config.tray_profile, tray_rim_height: config.tray_rim_height, send }
-                }
-                boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                    title: "Linked halves".to_owned(),
-                    default_open: false,
-                    div { "data-case-finding": "pair", tabindex: "-1",
-                        if let Some(features) = source.pair_features.clone().filter(|features| !features.is_empty()) {
-                            PairRowControls { key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}", features, editable, send }
-                        } else if let Some(options) = source.pair_link_options.clone().filter(|options| !options.is_empty()) {
-                            PairLinkControls { key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}", options, editable, port: source.pair_port.clone(), snapshot: status.identity.token.0, send }
-                    } else {
-                            p { class: "od-hint", "This half has no mirror pair or link candidates." }
-                    }
-                    }
-                }
-                boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                    title: "Switch fit profiles".to_owned(),
-                    default_open: false,
-                    div { "data-case-finding": "profile", tabindex: "-1",
-                        ProfileSection { profiles: source.profiles.clone(), targets: source.profile_targets.clone(), extract: state.extract_profile.clone(), plate_thickness: config.plate_thickness, plate_to_pcb: config.plate_to_pcb, editable, send }
-                    }
-                }
-                attachments::AttachmentsSection {
-                    attachments: config.attachments.clone(),
-                    port_options: attachment_port_options(
-                        &source.auto_ports,
-                        config.attachments.daughterboard.as_ref().map(|spec| spec.id.as_str()),
-                    ),
-                    editable,
-                    send,
-                }
-                exterior_profile::ExteriorProfileSection {
-                    profile: config.exterior_profile.clone(),
-                    editable,
-                    send,
-                }
-                if !source.part_mounting.is_empty() {
-                    part_mounting::PartMountingSection {
-                        rows: source.part_mounting.clone(),
-                        editable,
-                        send,
-                    }
-                }
-
+            ConstructionSection {
+                config: config.clone(),
+                source: source.clone(),
+                owner: status.identity,
+                extract_profile: state.extract_profile,
+                banner,
+                editable,
+                send,
             }
-
-            section { class: "od-panel-section", "aria-label": "Dimensions & clearances",
-                SectionHeading { title: "Dimensions & clearances".to_owned() }
-                Fields { editable,
-                    div { class: "od-field-row",
-                        {dimension("Plate thickness", MechanicalDimension::PlateThickness, config.plate_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateThickness, value }))}
-                        {dimension("Wall thickness", MechanicalDimension::WallThickness, config.wall_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::WallThickness, value }))}
-                    }
-                    div { class: "od-field-row",
-                        {dimension("Clearance", MechanicalDimension::Clearance, config.clearance, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::Clearance, value }))}
-                        {dimension("Bottom thickness", MechanicalDimension::BottomThickness, config.bottom_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomThickness, value }))}
-                    }
-                    boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                        title: "Foam, PCB & opening allowances".to_owned(),
-                        default_open: false,
-                        {
-                            let is_sandwich = matches!(
-                                config.architecture,
-                                Some(boardstudio_model::model::EnclosureArchitecture::Sandwich { .. })
-                            );
-                            let is_plateless = matches!(
-                                config.architecture,
-                                Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
-                                    plate_mode: boardstudio_model::model::PlateMode::Plateless,
-                                    ..
-                                })
-                            );
-                            let plate_foam_disabled_reason = if is_sandwich {
-                                Some("Foam layers are not generated for stacked sandwich cases.".to_owned())
-                            } else if is_plateless {
-                                Some("Plate foam is omitted in plateless builds.".to_owned())
-                            } else {
-                                None
-                            };
-                            let bottom_foam_disabled_reason = is_sandwich
-                                .then(|| "Foam layers are not generated for stacked sandwich cases.".to_owned());
-                            rsx! {
-                                ToggleField {
-                                    label: "Plate foam",
-                                    checked: plate_foam_on && plate_foam_disabled_reason.is_none(),
-                                    disabled_reason: plate_foam_disabled_reason.clone(),
-                                    on_commit: move |enabled| send.send(plate_foam_toggle_patch(enabled, plate_gap))
-                                }
-                                if plate_foam_on && plate_foam_disabled_reason.is_none() {
-                                    {dimension("Plate foam thickness", MechanicalDimension::PlateFoamThickness, config.plate_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateFoamThickness, value }))}
-                                }
-                                ToggleField {
-                                    label: "Bottom foam",
-                                    checked: bottom_foam_on && bottom_foam_disabled_reason.is_none(),
-                                    disabled_reason: bottom_foam_disabled_reason.clone(),
-                                    on_commit: move |enabled| send.send(bottom_foam_toggle_patch(enabled))
-                                }
-                                if bottom_foam_on && bottom_foam_disabled_reason.is_none() {
-                                    {dimension("Bottom foam thickness", MechanicalDimension::BottomFoamThickness, config.bottom_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomFoamThickness, value }))}
-                                }
-                            }
-                        }
-                        div { class: "od-field-row",
-                            {dimension("PCB thickness", MechanicalDimension::PcbThickness, config.pcb_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PcbThickness, value }))}
-                            {dimension("Opening allowance", MechanicalDimension::OpeningAllowance, config.opening_allowance.unwrap_or(0.0), move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::OpeningAllowance, value }))}
-                        }
-                    }
-                }
-            }
-
+            DimensionsSection { config: config.clone(), editable, send }
             section { class: "od-panel-section", "aria-label": "Resolved stack height",
                 SectionHeading {
                     title: "Resolved stack height".to_owned(),
@@ -1482,140 +1438,23 @@ fn MechanicalSettingsBody(
 
             }
 
-            section { class: "od-panel-section", "aria-label": "Openings & hardware",
-                SectionHeading { title: "Openings & hardware".to_owned() }
-                boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                    title: "Battery".to_owned(),
-                    badge: config.battery.is_some().then(|| "Enabled".to_owned()),
-                    default_open: false,
-                    div { "data-case-finding": "battery", tabindex: "-1",
-                        Fields { editable,
-                            ToggleField { label: "Include a battery envelope", checked: config.battery.is_some(), disabled_reason: wireless_battery, on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
-                            if let Some(battery) = config.battery.clone() {
-                                for (label, field, value) in [
-                                    ("Width", MechanicalDimension::BatteryWidth, battery.size.x),
-                                    ("Depth", MechanicalDimension::BatteryDepth, battery.size.y),
-                                    ("Height", MechanicalDimension::BatteryHeight, battery.size.z),
-                                    ("Cable width", MechanicalDimension::BatteryCableWidth, battery.cable_width.unwrap_or(2.0)),
-                                    ("Position X", MechanicalDimension::BatteryPositionX, battery.at.x),
-                                    ("Position Y", MechanicalDimension::BatteryPositionY, battery.at.y),
-                                    ("Cable exit X", MechanicalDimension::BatteryCableExitX, battery.cable_exit.x),
-                                    ("Cable exit Y", MechanicalDimension::BatteryCableExitY, battery.cable_exit.y),
-                                ] {
-                                    {dimension(label, field, value, move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value }))}
-                                }
-                            }
-                        }
-                    }
-                }
-                boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                    title: "Case openings".to_owned(),
-                    badge: (!openings.is_empty()).then(|| openings.len().to_string()),
-                    default_open: false,
-                    div { "data-case-finding": "opening", tabindex: "-1",
-                        Fields { editable,
-                            if !source.auto_ports.is_empty() {
-                                h4 { "Automatic port openings" }
-                                p { class: "od-hint", "Enabled openings are generated where the port can reach the case wall with clearance." }
-                                for port in source.auto_ports.iter().cloned() {
-                                    ToggleField { key: "{port.part_id}", label: port.label, checked: port.enabled,
-                                        on_commit: move |enabled| send.send(MechanicalSettingsPatch::SetAutoPortEnabled { part_id: port.part_id.clone(), enabled }) }
-                                }
-                            }
-                            Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
-                            for (index, opening) in openings.into_iter().enumerate() {
-                                fieldset { key: "{opening.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                                    legend { "Volume {index + 1}" }
-                                    for (label, field, value) in [("Bottom Z", MechanicalDimension::OpeningBottomZ, opening.z), ("Height", MechanicalDimension::OpeningHeight, opening.height)] {
-                                        {dimension(label, field, value, { let id = opening.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: None, field, value }) })}
-                                    }
-                                    for (point, vertex) in opening.vertices.iter().cloned().enumerate() {
-                                        div { key: "{vertex.id}", class: "grid gap-1",
-                                            span { "Vertex {point + 1}" }
-                                            for (label, field, value) in [("X", MechanicalDimension::OpeningPointX, vertex.point.x), ("Y", MechanicalDimension::OpeningPointY, vertex.point.y)] {
-                                                {dimension(label, field, value, { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: Some(vertex_id.clone()), field, value }) })}
-                                            }
-                                            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, disabled: opening.vertices.len() <= 3, aria_label: "Remove access opening {index + 1} vertex {point + 1}",
-                                                onclick: { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |_| send.send(MechanicalSettingsPatch::RemoveOpeningVertex { opening_id: id.clone(), vertex_id: vertex_id.clone() }) }, "Remove vertex" }
-                                        }
-                                    }
-                                    if opening.vertices.len() < 3 { Alert { variant: AlertVariant::Destructive, "An opening footprint needs at least three vertices." } }
-                                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Add vertex to volume {index + 1}",
-                                        onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::AddOpeningVertex { opening_id: id.clone() }) }, "Add vertex" }
-                                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove volume {index + 1}",
-                                        onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveOpening { opening_id: id.clone() }) }, "Remove" }
-                                }
-                            }
-                        }
-                    }
-                }
-                if config.mount != MechanicalMount::Gasket {
-                    MountSection {
-                        collection: MechanicalMountCollection::Suspension,
-                        label: "Suspension mounts",
-                        mounts: if config.mounts.is_empty()
-                            && source.mechanical_state == MechanicalState::Auto
-                        {
-                            scene.suggested_suspension_mounts.to_vec()
-                        } else {
-                            config.mounts.clone()
-                        },
-                        allow_add: true,
-                        editable,
-                        send,
-                    }
-                }
-                if closure_init_available {
-                    Button { variant: ButtonVariant::Secondary, disabled: !editable || !source.hole_loaded,
-                        onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save automatic closure locations" }
-                }
-                MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.closure_mounts.clone().unwrap_or_default(), allow_add: config.internal_gasket.is_none(), editable, send }
-                boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                    title: "Suggested mount locations".to_owned(),
-                    badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),
-                    default_open: false,
-                    Fields { editable,
-                        if suggested.is_empty() {
-                            p { class: "od-hint", "Resolve the current geometry to see clearance-tested mounting locations." }
-                        } else {
-                            for (index, mount) in suggested.iter().enumerate() { span { key: "{mount.id}", class: "text-xs tabular-nums", "{index + 1}: X {mount.at.x:.1}, Y {mount.at.y:.1} mm" } }
-                            if config.internal_gasket.is_some() {
-                                Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AdoptClosurePositions(mounts.clone())) }, "Adopt closure positions" }
-                            } else {
-                                Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection: MechanicalMountCollection::Suspension, mounts: mounts.clone() }) }, "Adopt suggested mounts" }
-                                Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AddSuggestedClosureMounts(mounts.clone())) }, "Add suggested closure screws" }
-                            }
-                        }
-                    }
-                }
-                if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
-                    boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                        title: "Gasket supports".to_owned(),
-                        badge: gasket_supports.len().to_string(),
-                        default_open: false,
-                        Fields { editable,
-                            Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::ResetGasketPlacement), "Reset gasket placement" }
-                            p { class: "od-hint", "Reset releases manually positioned supports. Closure positions stay fixed." }
-                            for (index, support) in gasket_supports.iter().enumerate() {
-                                Button { key: "{support.id}", variant: ButtonVariant::Ghost, class: "justify-start",
-                                    onclick: { let layer = format!("gasket:{}:lower", support.id); move |_| state.on_select_layer.call(layer.clone()) }, "Gasket {index + 1}" }
-                            }
-                        }
-                    }
-                }
-                if let Some(internal) = config.internal_gasket.as_ref() {
-                    ClosureHardwareSection { hardware: internal.hardware.clone(), editable, send }
-                }
-                HardwareAndFitsSection {
-                    configuration: config.clone(),
-                    fit_parts: scene.fit_parts.clone(),
-                    fit_parts_resolved: scene.fit_parts_resolved,
-                    hardware_mounts: scene.hardware_mounts,
-                    editable,
-                    send,
-                }
+            OpeningsHardwareSection {
+                config: config.clone(),
+                auto_ports: source.auto_ports,
+                mechanical_state: source.mechanical_state,
+                hole_loaded: source.hole_loaded,
+                closure_init_available,
+                suggested: scene.suggested_mounts,
+                suggested_suspension_mounts: scene.suggested_suspension_mounts,
+                gasket_supports: scene.gasket_supports,
+                fit_parts: scene.fit_parts,
+                fit_parts_resolved: scene.fit_parts_resolved,
+                hardware_mounts: scene.hardware_mounts,
+                on_select_layer: state.on_select_layer,
+                wireless_battery,
+                editable,
+                send,
             }
-
             section { class: "od-panel-section", "aria-label": "Manufacturing overrides",
                 boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                     title: "Manufacturing overrides".to_owned(),
@@ -1632,6 +1471,385 @@ fn MechanicalSettingsBody(
                     p { class: "od-hint", "This half is linked with {counterpart}. Disabling removes that link and disables only this half's mechanical stack; the other half keeps its geometry and settings." }
                     PairMemberRemoval { counterpart, editable, send }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn SettingsBanner(
+    disabled: Option<String>,
+    feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
+    hole_error: Option<String>,
+    retry_hole: EventHandler<()>,
+    hole_loaded: bool,
+    editable: bool,
+    send: Sender,
+) -> Element {
+    let feedback_entries = feedback.read().clone();
+    let failure = feedback_entries
+        .iter()
+        .rev()
+        .find(|entry| entry.state == MechanicalSettingsFeedbackState::Failed)
+        .and_then(|entry| entry.message.clone());
+    let failed_init = feedback_entries.iter().any(|entry| {
+        entry.field_id == "InitializeClosures"
+            && entry.state == MechanicalSettingsFeedbackState::Failed
+    });
+    rsx! {
+        if let Some(reason) = disabled { div { role: "status", Callout { "{reason}" } } }
+        if let Some(message) = failure { Alert { variant: AlertVariant::Destructive, "{message}" } }
+        if let Some(error) = hole_error.as_ref() {
+            Callout { variant: CalloutVariant::Warning, "Saving closure locations requires the mounting-hole definition. {error}" }
+            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| retry_hole.call(()), "Retry loading mounting hole" }
+        } else if failed_init {
+            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable || !hole_loaded, onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Retry mounting locations" }
+        }
+    }
+}
+
+#[component]
+fn DiagnosticsSection(
+    findings: Rc<[Finding]>,
+    quick_fixes: Rc<[DfmQuickFix]>,
+    unsaved_pcb_holes: bool,
+    hole_loaded: bool,
+    editable: bool,
+    send: Sender,
+    on_show_finding: EventHandler<String>,
+) -> Element {
+    let (dfm_findings, other_findings): (Vec<_>, Vec<_>) = findings
+        .iter()
+        .cloned()
+        .partition(|finding| finding.id.starts_with("mechanical:dfm:"));
+    rsx! {
+        section { class: "od-panel-section", "aria-label": "Mechanical diagnostics",
+            if findings.is_empty() {
+                boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                    title: "Mechanical diagnostics".to_owned(),
+                    Callout { "No current mechanical findings." }
+                }
+            } else {
+                SectionHeading {
+                    title: "Mechanical diagnostics".to_owned(),
+                    badge: findings.len().to_string(),
+                }
+                {finding_list(&other_findings, on_show_finding, false)}
+                if unsaved_pcb_holes {
+                    Button { variant: ButtonVariant::Secondary, disabled: !editable || !hole_loaded,
+                        onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save mounting holes to PCB" }
+                }
+                if !dfm_findings.is_empty() {
+                    ManufacturingFindings { findings: dfm_findings, quick_fixes: quick_fixes, editable, send, on_show_finding }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ConstructionSection(
+    config: Rc<MechanicalConfiguration>,
+    source: Source,
+    owner: ScopedOwner,
+    extract_profile: Option<MechanicalProfileExtractionPort>,
+    banner: Element,
+    editable: bool,
+    send: Sender,
+) -> Element {
+    let scope = &owner.scope;
+    rsx! {
+        section { class: "od-panel-section", "aria-label": "Construction",
+            SectionHeading { title: "Construction".to_owned() }
+            {banner}
+            if source.mechanical_state == MechanicalState::Auto {
+                Callout { "Auto-generated defaults · edits save to project" }
+            }
+            Fields { editable,
+                SelectField::<PlateMethod> { label: "Plate method", value: config.method.clone(), options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
+                SelectField::<MechanicalMount> { label: "Mount style", value: config.mount.clone(), options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
+                SelectField::<MechanicalBottomStyle> { label: "Bottom construction", value: config.bottom_style.clone().unwrap_or(MechanicalBottomStyle::Shell), disabled: config.mount == MechanicalMount::Gasket,
+                    options: vec![(MechanicalBottomStyle::Shell, "Tray shell".into()), (MechanicalBottomStyle::Sheet, "Flat sheet".into())],
+                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetBottomStyle(v)) }
+                if config.bottom_style == Some(MechanicalBottomStyle::Sheet) {
+                    ToggleField { label: "Add middle frame", checked: config.middle_frame.unwrap_or(false), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMiddleFrame(v)) }
+                }
+                ToggleField { label: "Integrate plate frame into case", checked: config.integrated_plate_frame,
+                    disabled_reason: (config.mount == MechanicalMount::Gasket).then(|| "Not available for a gasket mount.".to_owned()),
+                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetIntegratedPlateFrame(v)) }
+                architecture::ArchitectureSection { architecture: config.architecture.clone(), tray_profile: config.tray_profile, tray_rim_height: config.tray_rim_height, send }
+            }
+            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                title: "Linked halves".to_owned(),
+                default_open: false,
+                div { "data-case-finding": "pair", tabindex: "-1",
+                    if let Some(features) = source.pair_features.clone().filter(|features| !features.is_empty()) {
+                        PairRowControls { key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}", features, editable, send }
+                    } else if let Some(options) = source.pair_link_options.clone().filter(|options| !options.is_empty()) {
+                        PairLinkControls { key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}", options, editable, port: source.pair_port.clone(), snapshot: owner.token.0, send }
+                    } else if scope.instance_id.is_none() || source.pair_features.is_some() || source.pair_link_options.is_some() {
+                        p { class: "od-hint", "This half has no mirror pair or link candidates." }
+                    } else {
+                        p { role: "status", "Loading linked halves." }
+                    }
+                }
+            }
+            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                title: "Switch fit profiles".to_owned(),
+                default_open: false,
+                div { "data-case-finding": "profile", tabindex: "-1",
+                    ProfileSection { profiles: source.profiles.clone(), targets: source.profile_targets.clone(), extract: extract_profile, plate_thickness: config.plate_thickness, plate_to_pcb: config.plate_to_pcb, editable, send }
+                }
+            }
+            attachments::AttachmentsSection {
+                attachments: config.attachments.clone(),
+                port_options: attachment_port_options(
+                    &source.auto_ports,
+                    config.attachments.daughterboard.as_ref().map(|spec| spec.id.as_str()),
+                ),
+                editable,
+                send,
+            }
+            exterior_profile::ExteriorProfileSection {
+                profile: config.exterior_profile.clone(),
+                editable,
+                send,
+            }
+            if !source.part_mounting.is_empty() {
+                part_mounting::PartMountingSection {
+                    rows: source.part_mounting.clone(),
+                    editable,
+                    send,
+                }
+            }
+
+        }
+    }
+}
+
+#[component]
+fn DimensionsSection(config: Rc<MechanicalConfiguration>, editable: bool, send: Sender) -> Element {
+    let plate_gap = config.plate_to_pcb;
+    let plate_foam_on = config.plate_foam_thickness > 0.0;
+    let bottom_foam_on = config.bottom_foam_thickness > 0.0;
+    rsx! {
+        section { class: "od-panel-section", "aria-label": "Dimensions & clearances",
+            SectionHeading { title: "Dimensions & clearances".to_owned() }
+            Fields { editable,
+                div { class: "od-field-row",
+                    {dimension("Plate thickness", MechanicalDimension::PlateThickness, config.plate_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateThickness, value }))}
+                    {dimension("Wall thickness", MechanicalDimension::WallThickness, config.wall_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::WallThickness, value }))}
+                }
+                div { class: "od-field-row",
+                    {dimension("Clearance", MechanicalDimension::Clearance, config.clearance, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::Clearance, value }))}
+                    {dimension("Bottom thickness", MechanicalDimension::BottomThickness, config.bottom_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomThickness, value }))}
+                }
+                boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                    title: "Foam, PCB & opening allowances".to_owned(),
+                    default_open: false,
+                    {
+                        let is_sandwich = matches!(
+                            config.architecture,
+                            Some(boardstudio_model::model::EnclosureArchitecture::Sandwich { .. })
+                        );
+                        let is_plateless = matches!(
+                            config.architecture,
+                            Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+                                plate_mode: boardstudio_model::model::PlateMode::Plateless,
+                                ..
+                            })
+                        );
+                        let plate_foam_disabled_reason = if is_sandwich {
+                            Some("Foam layers are not generated for stacked sandwich cases.".to_owned())
+                        } else if is_plateless {
+                            Some("Plate foam is omitted in plateless builds.".to_owned())
+                        } else {
+                            None
+                        };
+                        let bottom_foam_disabled_reason = is_sandwich
+                            .then(|| "Foam layers are not generated for stacked sandwich cases.".to_owned());
+                        rsx! {
+                            ToggleField {
+                                label: "Plate foam",
+                                checked: plate_foam_on && plate_foam_disabled_reason.is_none(),
+                                disabled_reason: plate_foam_disabled_reason.clone(),
+                                on_commit: move |enabled| send.send(plate_foam_toggle_patch(enabled, plate_gap))
+                            }
+                            if plate_foam_on && plate_foam_disabled_reason.is_none() {
+                                {dimension("Plate foam thickness", MechanicalDimension::PlateFoamThickness, config.plate_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateFoamThickness, value }))}
+                            }
+                            ToggleField {
+                                label: "Bottom foam",
+                                checked: bottom_foam_on && bottom_foam_disabled_reason.is_none(),
+                                disabled_reason: bottom_foam_disabled_reason.clone(),
+                                on_commit: move |enabled| send.send(bottom_foam_toggle_patch(enabled))
+                            }
+                            if bottom_foam_on && bottom_foam_disabled_reason.is_none() {
+                                {dimension("Bottom foam thickness", MechanicalDimension::BottomFoamThickness, config.bottom_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomFoamThickness, value }))}
+                            }
+                        }
+                    }
+                    div { class: "od-field-row",
+                        {dimension("PCB thickness", MechanicalDimension::PcbThickness, config.pcb_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PcbThickness, value }))}
+                        {dimension("Opening allowance", MechanicalDimension::OpeningAllowance, config.opening_allowance.unwrap_or(0.0), move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::OpeningAllowance, value }))}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn OpeningsHardwareSection(
+    config: Rc<MechanicalConfiguration>,
+    auto_ports: Rc<[AutoPortRow]>,
+    mechanical_state: MechanicalState,
+    hole_loaded: bool,
+    closure_init_available: bool,
+    suggested: Rc<[Mount]>,
+    suggested_suspension_mounts: Rc<[Mount]>,
+    gasket_supports: Rc<[MechanicalGasketSupportRow]>,
+    fit_parts: Rc<[MechanicalFitPart]>,
+    fit_parts_resolved: bool,
+    hardware_mounts: Rc<[MechanicalMountChoice]>,
+    on_select_layer: EventHandler<String>,
+    wireless_battery: Option<String>,
+    editable: bool,
+    send: Sender,
+) -> Element {
+    let openings = config.openings.as_deref().unwrap_or_default();
+    rsx! {
+        section { class: "od-panel-section", "aria-label": "Openings & hardware",
+            SectionHeading { title: "Openings & hardware".to_owned() }
+            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                title: "Battery".to_owned(),
+                badge: config.battery.is_some().then(|| "Enabled".to_owned()),
+                default_open: false,
+                div { "data-case-finding": "battery", tabindex: "-1",
+                    Fields { editable,
+                        ToggleField { label: "Include a battery envelope", checked: config.battery.is_some(), disabled_reason: wireless_battery, on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
+                        if let Some(battery) = config.battery.clone() {
+                            for (label, field, value) in [
+                                ("Width", MechanicalDimension::BatteryWidth, battery.size.x),
+                                ("Depth", MechanicalDimension::BatteryDepth, battery.size.y),
+                                ("Height", MechanicalDimension::BatteryHeight, battery.size.z),
+                                ("Cable width", MechanicalDimension::BatteryCableWidth, battery.cable_width.unwrap_or(2.0)),
+                                ("Position X", MechanicalDimension::BatteryPositionX, battery.at.x),
+                                ("Position Y", MechanicalDimension::BatteryPositionY, battery.at.y),
+                                ("Cable exit X", MechanicalDimension::BatteryCableExitX, battery.cable_exit.x),
+                                ("Cable exit Y", MechanicalDimension::BatteryCableExitY, battery.cable_exit.y),
+                            ] {
+                                {dimension(label, field, value, move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value }))}
+                            }
+                        }
+                    }
+                }
+            }
+            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                title: "Case openings".to_owned(),
+                badge: (!openings.is_empty()).then(|| openings.len().to_string()),
+                default_open: false,
+                div { "data-case-finding": "opening", tabindex: "-1",
+                    Fields { editable,
+                        if !auto_ports.is_empty() {
+                            h4 { "Automatic port openings" }
+                            p { class: "od-hint", "Enabled openings are generated where the port can reach the case wall with clearance." }
+                            for port in auto_ports.iter().cloned() {
+                                ToggleField { key: "{port.part_id}", label: port.label, checked: port.enabled,
+                                    on_commit: move |enabled| send.send(MechanicalSettingsPatch::SetAutoPortEnabled { part_id: port.part_id.clone(), enabled }) }
+                            }
+                        }
+                        Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
+                        for (index, opening) in openings.iter().enumerate() {
+                            fieldset { key: "{opening.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
+                                legend { "Volume {index + 1}" }
+                                for (label, field, value) in [("Bottom Z", MechanicalDimension::OpeningBottomZ, opening.z), ("Height", MechanicalDimension::OpeningHeight, opening.height)] {
+                                    {dimension(label, field, value, { let id = opening.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: None, field, value }) })}
+                                }
+                                for (point, vertex) in opening.vertices.iter().cloned().enumerate() {
+                                    div { key: "{vertex.id}", class: "grid gap-1",
+                                        span { "Vertex {point + 1}" }
+                                        for (label, field, value) in [("X", MechanicalDimension::OpeningPointX, vertex.point.x), ("Y", MechanicalDimension::OpeningPointY, vertex.point.y)] {
+                                            {dimension(label, field, value, { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: Some(vertex_id.clone()), field, value }) })}
+                                        }
+                                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, disabled: opening.vertices.len() <= 3, aria_label: "Remove access opening {index + 1} vertex {point + 1}",
+                                            onclick: { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |_| send.send(MechanicalSettingsPatch::RemoveOpeningVertex { opening_id: id.clone(), vertex_id: vertex_id.clone() }) }, "Remove vertex" }
+                                    }
+                                }
+                                if opening.vertices.len() < 3 { Alert { variant: AlertVariant::Destructive, "An opening footprint needs at least three vertices." } }
+                                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Add vertex to volume {index + 1}",
+                                    onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::AddOpeningVertex { opening_id: id.clone() }) }, "Add vertex" }
+                                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove volume {index + 1}",
+                                    onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveOpening { opening_id: id.clone() }) }, "Remove" }
+                            }
+                        }
+                    }
+                }
+            }
+            if config.mount != MechanicalMount::Gasket {
+                MountSection {
+                    collection: MechanicalMountCollection::Suspension,
+                    label: "Suspension mounts",
+                    mounts: if config.mounts.is_empty()
+                        && mechanical_state == MechanicalState::Auto
+                    {
+                        suggested_suspension_mounts.to_vec()
+                    } else {
+                        config.mounts.clone()
+                    },
+                    allow_add: true,
+                    editable,
+                    send,
+                }
+            }
+            if closure_init_available {
+                Button { variant: ButtonVariant::Secondary, disabled: !editable || !hole_loaded,
+                    onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save automatic closure locations" }
+            }
+            MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.closure_mounts.clone().unwrap_or_default(), allow_add: config.internal_gasket.is_none(), editable, send }
+            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                title: "Suggested mount locations".to_owned(),
+                badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),
+                default_open: false,
+                Fields { editable,
+                    if suggested.is_empty() {
+                        p { class: "od-hint", "Resolve the current geometry to see clearance-tested mounting locations." }
+                    } else {
+                        for (index, mount) in suggested.iter().enumerate() { span { key: "{mount.id}", class: "text-xs tabular-nums", "{index + 1}: X {mount.at.x:.1}, Y {mount.at.y:.1} mm" } }
+                        if config.internal_gasket.is_some() {
+                            Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AdoptClosurePositions(mounts.clone())) }, "Adopt closure positions" }
+                        } else {
+                            Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection: MechanicalMountCollection::Suspension, mounts: mounts.clone() }) }, "Adopt suggested mounts" }
+                            Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AddSuggestedClosureMounts(mounts.clone())) }, "Add suggested closure screws" }
+                        }
+                    }
+                }
+            }
+            if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
+                boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                    title: "Gasket supports".to_owned(),
+                    badge: gasket_supports.len().to_string(),
+                    default_open: false,
+                    Fields { editable,
+                        Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::ResetGasketPlacement), "Reset gasket placement" }
+                        p { class: "od-hint", "Reset releases manually positioned supports. Closure positions stay fixed." }
+                        for (index, support) in gasket_supports.iter().enumerate() {
+                            Button { key: "{support.id}", variant: ButtonVariant::Ghost, class: "justify-start",
+                                onclick: { let layer = format!("gasket:{}:lower", support.id); move |_| on_select_layer.call(layer.clone()) }, "Gasket {index + 1}" }
+                        }
+                    }
+                }
+            }
+            if let Some(internal) = config.internal_gasket.as_ref() {
+                ClosureHardwareSection { hardware: internal.hardware.clone(), editable, send }
+            }
+            HardwareAndFitsSection {
+                configuration: config.clone(),
+                fit_parts: fit_parts,
+                fit_parts_resolved: fit_parts_resolved,
+                hardware_mounts: hardware_mounts,
+                editable,
+                send,
             }
         }
     }

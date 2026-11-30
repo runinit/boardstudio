@@ -2,7 +2,7 @@
 
 use boardstudio_application::CoreEngine;
 use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
-use boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot;
+use boardstudio_core_mechanical::mechanical::{LiveClearanceSnapshot, MechanicalInputs};
 use boardstudio_model::model::*;
 use boardstudio_web_worker_host::cad_jobs::CadJobError;
 use boardstudio_web_worker_host::cad_jobs::PreparedCadSnapshot;
@@ -52,9 +52,28 @@ impl CacheIdentity {
     }
 }
 
-struct CapturedCaseCacheEntry {
-    identity: CacheIdentity,
-    value: Rc<(ProjectDoc, SceneDelta)>,
+struct CaseCache<T>(VecDeque<(CacheIdentity, Rc<T>)>);
+
+impl<T> CaseCache<T> {
+    const fn new() -> Self {
+        Self(VecDeque::new())
+    }
+
+    fn get(&self, snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<Rc<T>> {
+        self.0
+            .iter()
+            .find(|(identity, _)| identity.matches(snapshot, scope))
+            .map(|(_, value)| value.clone())
+    }
+
+    fn insert(&mut self, snapshot: &AcceptedSnapshot, scope: &Scope, value: Rc<T>) {
+        self.0.retain(|(identity, _)| identity.is_alive());
+        if self.0.len() >= 4 {
+            self.0.pop_front();
+        }
+        self.0
+            .push_back((CacheIdentity::new(snapshot, scope), value));
+    }
 }
 
 struct ResolvedMechanicalCacheEntry {
@@ -64,18 +83,29 @@ struct ResolvedMechanicalCacheEntry {
     prepared: Option<Result<Rc<PreparedCaseAssemblyIR>, String>>,
 }
 
-struct LiveClearanceCacheEntry {
-    identity: CacheIdentity,
-    value: Rc<LiveClearanceSnapshot>,
-}
-
 thread_local! {
-    static CAPTURED_CASE_CACHE: RefCell<VecDeque<CapturedCaseCacheEntry>> =
-        const { RefCell::new(VecDeque::new()) };
+    static CAPTURED_CASE_CACHE: RefCell<CaseCache<(ProjectDoc, SceneDelta)>> =
+        const { RefCell::new(CaseCache::new()) };
+    static EFFECTIVE_INPUTS_CACHE: RefCell<CaseCache<MechanicalInputs>> =
+        const { RefCell::new(CaseCache::new()) };
     static RESOLVED_MECHANICAL_CACHE: RefCell<VecDeque<ResolvedMechanicalCacheEntry>> =
         const { RefCell::new(VecDeque::new()) };
-    static LIVE_CLEARANCE_CACHE: RefCell<VecDeque<LiveClearanceCacheEntry>> =
-        const { RefCell::new(VecDeque::new()) };
+    static LIVE_CLEARANCE_CACHE: RefCell<CaseCache<LiveClearanceSnapshot>> =
+        const { RefCell::new(CaseCache::new()) };
+}
+
+/// Read a resolved assembly for this accepted identity without resolving on a miss.
+pub fn try_resolved_mechanical_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Option<(Rc<MechanicalAssembly>, MechanicalConfiguration)> {
+    RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| entry.identity.matches(snapshot, scope))
+            .map(|entry| (entry.assembly.clone(), entry.configuration.clone()))
+    })
 }
 
 /// Resolve and cache the accepted snapshot's mechanical assembly for `scope`, sharing one
@@ -90,13 +120,7 @@ pub fn resolved_mechanical_cached(
         scope,
         "case scene scope or accepted revision changed",
     )?;
-    if let Some(hit) = RESOLVED_MECHANICAL_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .iter()
-            .find(|entry| entry.identity.matches(snapshot, scope))
-            .map(|entry| (entry.assembly.clone(), entry.configuration.clone()))
-    }) {
+    if let Some(hit) = try_resolved_mechanical_cached(snapshot, scope) {
         return Ok(hit);
     }
     let captured = captured_case_inputs_cached(snapshot, scope)?;
@@ -127,14 +151,15 @@ pub fn resolved_mechanical_cached(
         .hardware
         .as_ref()
         .is_some_and(|hardware| !hardware.pairs.is_empty())
-        && let Ok(inputs) = target_case_inputs(snapshot, scope)
+        && let Ok(inputs) = effective_inputs_cached(snapshot, scope)
     {
         assembly.generation_blocked |= !inputs.case_findings_are_clear();
         assembly.diagnostics.extend(
             inputs
                 .findings
-                .into_iter()
-                .filter(|finding| finding.scope == boardstudio_model::model::Scope::Case),
+                .iter()
+                .filter(|finding| finding.scope == boardstudio_model::model::Scope::Case)
+                .cloned(),
         );
     }
     let assembly = Rc::new(assembly);
@@ -169,25 +194,14 @@ pub fn live_clearance_snapshot_cached(
         scope,
         "case scene scope or accepted revision changed",
     )?;
-    if let Some(hit) = LIVE_CLEARANCE_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .iter()
-            .find(|entry| entry.identity.matches(snapshot, scope))
-            .map(|entry| entry.value.clone())
-    }) {
+    if let Some(hit) = LIVE_CLEARANCE_CACHE.with(|cache| cache.borrow().get(snapshot, scope)) {
         return Ok(hit);
     }
     let (assembly, _) = resolved_mechanical_cached(snapshot, scope)?;
     let captured = captured_case_inputs_cached(snapshot, scope)?;
     // Same effective-inputs read the compiler resolves against (already
     // mirrored for the active scope), so live hits cannot drift from commit.
-    let inputs = boardstudio_core_mechanical::mechanical::effective_inputs(
-        &snapshot.document,
-        &snapshot.scene.board_contours,
-        &mechanical_target(scope),
-    )
-    .map_err(CadJobError::Blocked)?;
+    let inputs = effective_inputs_cached(snapshot, scope)?;
     let value = Rc::new(
         boardstudio_core_mechanical::mechanical::build_live_snapshot(
             &captured.0,
@@ -195,17 +209,7 @@ pub fn live_clearance_snapshot_cached(
             &assembly,
         ),
     );
-    LIVE_CLEARANCE_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.retain(|entry| entry.identity.is_alive());
-        if cache.len() >= 4 {
-            cache.pop_front();
-        }
-        cache.push_back(LiveClearanceCacheEntry {
-            identity: CacheIdentity::new(snapshot, scope),
-            value: value.clone(),
-        });
-    });
+    LIVE_CLEARANCE_CACHE.with(|cache| cache.borrow_mut().insert(snapshot, scope, value.clone()));
     Ok(value)
 }
 
@@ -220,13 +224,7 @@ pub fn captured_case_inputs_cached(
         scope,
         "case scene scope or accepted revision changed",
     )?;
-    if let Some(hit) = CAPTURED_CASE_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .iter()
-            .find(|entry| entry.identity.matches(snapshot, scope))
-            .map(|entry| entry.value.clone())
-    }) {
+    if let Some(hit) = CAPTURED_CASE_CACHE.with(|cache| cache.borrow().get(snapshot, scope)) {
         return Ok(hit);
     }
     // `effective_document` resolves `mirrored_pairs` internally; pass the canonical
@@ -236,17 +234,7 @@ pub fn captured_case_inputs_cached(
         &snapshot.scene,
         scope,
     )?);
-    CAPTURED_CASE_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.retain(|entry| entry.identity.is_alive());
-        if cache.len() >= 4 {
-            cache.pop_front();
-        }
-        cache.push_back(CapturedCaseCacheEntry {
-            identity: CacheIdentity::new(snapshot, scope),
-            value: computed.clone(),
-        });
-    });
+    CAPTURED_CASE_CACHE.with(|cache| cache.borrow_mut().insert(snapshot, scope, computed.clone()));
     Ok(computed)
 }
 
@@ -630,16 +618,35 @@ fn mechanical_target(scope: &Scope) -> boardstudio_core_mechanical::mechanical::
     }
 }
 
-/// Resolve target findings against the accepted contours before any physical reflection.
-fn target_case_inputs(
+/// Share effective settings and findings resolved against the accepted board contours.
+pub fn effective_inputs_cached(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
-) -> Result<boardstudio_core_mechanical::mechanical::MechanicalInputs, String> {
-    boardstudio_core_mechanical::mechanical::effective_inputs(
-        &snapshot.document,
-        &snapshot.scene.board_contours,
-        &mechanical_target(scope),
-    )
+) -> Result<Rc<MechanicalInputs>, CadJobError> {
+    check_scope_current(
+        snapshot,
+        scope,
+        "case scene scope or accepted revision changed",
+    )?;
+    if let Some(hit) = EFFECTIVE_INPUTS_CACHE.with(|cache| cache.borrow().get(snapshot, scope)) {
+        return Ok(hit);
+    }
+    // The target read performs its own physical-instance reflection.
+    let value = Rc::new(
+        boardstudio_core_mechanical::mechanical::effective_inputs(
+            &snapshot.document,
+            &snapshot.scene.board_contours,
+            &mechanical_target(scope),
+        )
+        .map_err(CadJobError::Blocked)?,
+    );
+    if value.board_id != scope.board_id {
+        return Err(CadJobError::Stale(
+            "mechanical inputs resolved another board".into(),
+        ));
+    }
+    EFFECTIVE_INPUTS_CACHE.with(|cache| cache.borrow_mut().insert(snapshot, scope, value.clone()));
+    Ok(value)
 }
 
 type PreparationInputs = (CadSnapshotIdentity, Rc<(ProjectDoc, SceneDelta)>, bool);
@@ -847,8 +854,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn live_clearance_snapshot_hits_only_the_exact_accepted_identity() {
+    fn cache_fixture() -> (AcceptedSnapshot, Scope) {
         let mut document = ProjectDoc::empty("doc", "Fixture");
         document.boards.push(
             serde_json::from_value(serde_json::json!({
@@ -890,6 +896,12 @@ mod tests {
             board_id: "board".into(),
             instance_id: None,
         };
+        (snapshot, scope)
+    }
+
+    #[test]
+    fn live_clearance_snapshot_hits_only_the_exact_accepted_identity() {
+        let (snapshot, scope) = cache_fixture();
         let first = live_clearance_snapshot_cached(&snapshot, &scope).unwrap();
         let again = live_clearance_snapshot_cached(&snapshot, &scope).unwrap();
         assert!(Rc::ptr_eq(&first, &again), "same identity reuses the build");
@@ -932,49 +944,57 @@ mod tests {
     }
 
     #[test]
-    fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
-        let mut document = ProjectDoc::empty("doc", "Fixture");
-        document.boards.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "board", "name": "Board", "outlineIds": [], "partIds": ["switch"],
-                "netIds": [], "thickness": 1.6, "traces": [], "vias": []
-            }))
-            .unwrap(),
-        );
-        document.definitions.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "switch-def", "name": "Switch", "kind": "switch", "pads": [],
-                "courtyard": [
-                    {"x": -8., "y": -8.}, {"x": 8., "y": -8.},
-                    {"x": 8., "y": 8.}, {"x": -8., "y": 8.}
-                ],
-            }))
-            .unwrap(),
-        );
-        document.parts.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "switch", "definitionId": "switch-def", "reference": "SW1",
-                "side": "front", "pose": {"at": {"x": 25., "y": 30.}, "rotation": 0.},
-            }))
-            .unwrap(),
-        );
-        let opened = CoreEngine::new()
-            .open(document)
-            .expect("prepared cache fixture must open");
-        let snapshot = AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: SessionEpoch(1),
-            document: std::sync::Arc::new(opened.document),
-            scene: std::sync::Arc::new(opened.scene),
-        };
-        let scope = Scope {
-            session_epoch: SessionEpoch(1),
-            scope_epoch: 0,
-            document_id: "doc".into(),
-            board_id: "board".into(),
-            instance_id: None,
-        };
+    fn effective_inputs_and_resolved_peek_follow_the_accepted_identity() {
+        let (snapshot, scope) = cache_fixture();
+        assert!(try_resolved_mechanical_cached(&snapshot, &scope).is_none());
+        let inputs = effective_inputs_cached(&snapshot, &scope).unwrap();
+        assert!(Rc::ptr_eq(
+            &inputs,
+            &effective_inputs_cached(&snapshot, &scope).unwrap()
+        ));
+        assert!(try_resolved_mechanical_cached(&snapshot, &scope).is_none());
 
+        let (assembly, configuration) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
+        let (peeked, peeked_configuration) =
+            try_resolved_mechanical_cached(&snapshot, &scope).unwrap();
+        assert!(Rc::ptr_eq(&assembly, &peeked));
+        assert_eq!(configuration, peeked_configuration);
+
+        let mut new_token = snapshot.clone();
+        new_token.token = SnapshotToken(2);
+        let mut new_revision = snapshot.clone();
+        Arc::make_mut(&mut new_revision.document).revision += 1;
+        Arc::make_mut(&mut new_revision.scene).revision += 1;
+        let mut new_document = snapshot.clone();
+        new_document.document = Arc::new((*snapshot.document).clone());
+        let new_scope = Scope {
+            scope_epoch: 1,
+            ..scope.clone()
+        };
+        for (snapshot, scope) in [
+            (&new_token, &scope),
+            (&new_revision, &scope),
+            (&new_document, &scope),
+            (&snapshot, &new_scope),
+        ] {
+            assert!(try_resolved_mechanical_cached(snapshot, scope).is_none());
+            assert!(!Rc::ptr_eq(
+                &inputs,
+                &effective_inputs_cached(snapshot, scope).unwrap()
+            ));
+        }
+        let mut stale = snapshot.clone();
+        Arc::make_mut(&mut stale.scene).revision += 1;
+        assert!(matches!(
+            effective_inputs_cached(&stale, &scope),
+            Err(CadJobError::Stale(_))
+        ));
+        assert!(try_resolved_mechanical_cached(&stale, &scope).is_none());
+    }
+
+    #[test]
+    fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
+        let (snapshot, scope) = cache_fixture();
         let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
         let first = prepared_case_cached(&snapshot, &scope, &assembly).unwrap();
         let again = prepared_case_cached(&snapshot, &scope, &assembly).unwrap();

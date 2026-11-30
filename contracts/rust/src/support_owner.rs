@@ -1,41 +1,91 @@
 use num_rational::BigRational;
 use num_traits::{One, Zero};
+use std::cell::OnceCell;
+use std::cmp::Ordering;
 
 type Rat = BigRational;
-#[derive(Clone, Debug)]
+
 struct Pt {
-    x: Rat,
-    y: Rat,
     input_xy: Option<[f64; 2]>,
+    exact: OnceCell<(Rat, Rat)>,
 }
-impl PartialEq for Pt {
-    fn eq(&self, other: &Self) -> bool {
-        self.x == other.x && self.y == other.y
-    }
-}
-impl Eq for Pt {}
+
 impl Pt {
+    fn from_finite(input_xy: [f64; 2]) -> Self {
+        Self {
+            input_xy: Some(input_xy),
+            exact: OnceCell::new(),
+        }
+    }
+
+    fn from_exact(x: Rat, y: Rat) -> Self {
+        Self {
+            input_xy: None,
+            exact: OnceCell::from((x, y)),
+        }
+    }
+
+    fn rat(&self) -> &(Rat, Rat) {
+        self.exact.get_or_init(|| {
+            // Input points are validated before construction; constructed points
+            // already carry their exact coordinates.
+            let Some([x, y]) = self.input_xy else {
+                unreachable!("constructed points have exact coordinates")
+            };
+            match (Rat::from_float(x), Rat::from_float(y)) {
+                (Some(x), Some(y)) => (x, y),
+                _ => unreachable!("validated input coordinates are finite"),
+            }
+        })
+    }
+
     fn sub(&self, b: &Pt) -> Pt {
-        Pt {
-            x: &self.x - &b.x,
-            y: &self.y - &b.y,
-            input_xy: None,
-        }
+        let (x, y) = self.rat();
+        let (bx, by) = b.rat();
+        Pt::from_exact(x - bx, y - by)
     }
+
     fn add_scaled(&self, v: &Pt, t: &Rat) -> Pt {
-        Pt {
-            x: &self.x + &v.x * t,
-            y: &self.y + &v.y * t,
-            input_xy: None,
-        }
+        let (x, y) = self.rat();
+        let (vx, vy) = v.rat();
+        Pt::from_exact(x + vx * t, y + vy * t)
     }
 }
+
 fn cross(a: &Pt, b: &Pt) -> Rat {
-    &a.x * &b.y - &a.y * &b.x
+    let (ax, ay) = a.rat();
+    let (bx, by) = b.rat();
+    ax * by - ay * bx
 }
+
 fn orient(a: &Pt, b: &Pt, c: &Pt) -> Rat {
     cross(&b.sub(a), &c.sub(a))
 }
+
+fn dot(a: &Pt, b: &Pt) -> Rat {
+    let (ax, ay) = a.rat();
+    let (bx, by) = b.rat();
+    ax * bx + ay * by
+}
+
+// Original f64 coordinates are exact dyadic values. Use the computed sign
+// only when the determinant exceeds both its roundoff bound and underflow.
+fn orient_sign_fast(a: &Pt, b: &Pt, c: &Pt) -> Option<Ordering> {
+    let [ax, ay] = a.input_xy?;
+    let [bx, by] = b.input_xy?;
+    let [cx, cy] = c.input_xy?;
+    let left = (bx - ax) * (cy - ay);
+    let right = (by - ay) * (cx - ax);
+    let det = left - right;
+    let err = 4.0 * f64::EPSILON * (left.abs() + right.abs());
+    (det.is_finite() && err.is_finite() && det.abs() > err && det.abs() > f64::MIN_POSITIVE * 16.0)
+        .then(|| det.total_cmp(&0.0))
+}
+
+fn orient_sign(a: &Pt, b: &Pt, c: &Pt) -> Ordering {
+    orient_sign_fast(a, b, c).unwrap_or_else(|| orient(a, b, c).cmp(&Rat::zero()))
+}
+
 fn half() -> Rat {
     Rat::new(1.into(), 2.into())
 }
@@ -47,90 +97,167 @@ fn area2(p: &[Pt]) -> Rat {
     }
     s
 }
-fn point_from_f64(p: [f64; 2]) -> Result<Pt, String> {
-    let x = Rat::from_float(p[0]).ok_or("nonfinite x")?;
-    let y = Rat::from_float(p[1]).ok_or("nonfinite y")?;
-    Ok(Pt {
-        x,
-        y,
-        input_xy: Some(p),
-    })
+// Winding only needs the sign. Retain exact area for the area-producing paths.
+fn area2_sign(points: &[Pt]) -> Ordering {
+    fn fast(points: &[Pt]) -> Option<Ordering> {
+        let mut sum = 0.0;
+        let mut magnitude = 0.0;
+        for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            let [ax, ay] = a.input_xy?;
+            let [bx, by] = b.input_xy?;
+            let left = ax * by;
+            let right = ay * bx;
+            sum += left - right;
+            magnitude += left.abs() + right.abs();
+        }
+        let n = points.len() as f64;
+        let error = (2.0 * n * f64::EPSILON) * magnitude;
+        // The absolute floor also covers accumulated underflow across the ring.
+        (sum.is_finite()
+            && error.is_finite()
+            && sum.abs() > error
+            && sum.abs() > n * (16.0 * f64::MIN_POSITIVE))
+            .then(|| sum.total_cmp(&0.0))
+    }
+    fast(points).unwrap_or_else(|| area2(points).cmp(&Rat::zero()))
 }
+
 fn between(a: &Rat, b: &Rat, x: &Rat) -> bool {
     a.min(b) <= x && x <= a.max(b)
 }
+
 fn on_segment(a: &Pt, b: &Pt, p: &Pt) -> bool {
-    if let (Some([ax, ay]), Some([bx, by]), Some([px, py])) = (a.input_xy, b.input_xy, p.input_xy) {
-        if px < ax.min(bx) || px > ax.max(bx) || py < ay.min(by) || py > ay.max(by) {
-            return false;
-        }
-    } else if !between(&a.x, &b.x, &p.x) || !between(&a.y, &b.y, &p.y) {
-        return false;
-    }
-    orient(a, b, p).is_zero()
-}
-fn input_segment_bounds_disjoint(a: &Pt, b: &Pt, c: &Pt, d: &Pt) -> bool {
-    let (Some([ax, ay]), Some([bx, by]), Some([cx, cy]), Some([dx, dy])) =
-        (a.input_xy, b.input_xy, c.input_xy, d.input_xy)
-    else {
-        return false;
+    let within_bounds = if let (Some([ax, ay]), Some([bx, by]), Some([px, py])) =
+        (a.input_xy, b.input_xy, p.input_xy)
+    {
+        ax.min(bx) <= px && px <= ax.max(bx) && ay.min(by) <= py && py <= ay.max(by)
+    } else {
+        let (ax, ay) = a.rat();
+        let (bx, by) = b.rat();
+        let (px, py) = p.rat();
+        between(ax, bx, px) && between(ay, by, py)
     };
-    ax.max(bx) < cx.min(dx)
-        || cx.max(dx) < ax.min(bx)
-        || ay.max(by) < cy.min(dy)
-        || cy.max(dy) < ay.min(by)
+    within_bounds && orient_sign(a, b, p) == Ordering::Equal
 }
-fn segment_hits(a: &Pt, b: &Pt, c: &Pt, d: &Pt) -> Result<Vec<(Rat, Rat, Pt)>, String> {
-    // Original finite f64 endpoints are exact dyadic values, so their native
-    // total ordering and interval extrema are exact. Strictly disjoint boxes
-    // prove segment disjointness; touching boxes continue through exact math.
-    if input_segment_bounds_disjoint(a, b, c, d) {
-        return Ok(Vec::new());
+
+#[derive(Clone, Copy)]
+struct EdgeBox {
+    idx: usize,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl EdgeBox {
+    fn new(idx: usize, [ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> Self {
+        Self {
+            idx,
+            min_x: ax.min(bx),
+            min_y: ay.min(by),
+            max_x: ax.max(bx),
+            max_y: ay.max(by),
+        }
     }
+
+    fn overlaps_y(self, other: Self) -> bool {
+        self.min_y <= other.max_y && other.min_y <= self.max_y
+    }
+}
+
+struct Ring {
+    points: Vec<Pt>,
+    edges: Vec<EdgeBox>,
+    bounds: EdgeBox,
+}
+
+impl Ring {
+    fn edge(&self, i: usize) -> (&Pt, &Pt) {
+        (&self.points[i], &self.points[(i + 1) % self.points.len()])
+    }
+}
+
+// Each direction visits pairs whose later start falls within the earlier X interval.
+// Assign equal starts to the first direction only. Box ordering and inclusive
+// overlap are exact for finite f64s, including signed zeros and touching edges.
+fn cross_ring_candidates<'a>(
+    a: &'a [EdgeBox],
+    b: &'a [EdgeBox],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    fn from_earlier<'a>(
+        earlier: &'a [EdgeBox],
+        later: &'a [EdgeBox],
+        skip_equal: bool,
+    ) -> impl Iterator<Item = (usize, usize)> + 'a {
+        earlier.iter().flat_map(move |a| {
+            let start =
+                later.partition_point(|b| b.min_x < a.min_x || (skip_equal && b.min_x == a.min_x));
+            later[start..]
+                .iter()
+                .take_while(move |b| b.min_x <= a.max_x)
+                .filter(move |b| a.overlaps_y(**b))
+                .map(move |b| (a.idx, b.idx))
+        })
+    }
+    from_earlier(a, b, false).chain(from_earlier(b, a, true).map(|(j, i)| (i, j)))
+}
+
+// The caller already established inclusive overlap on both axes. Within these
+// boxes, collinear segments touch and the straddling test includes endpoint hits.
+fn segments_touch((a, b): (&Pt, &Pt), (c, d): (&Pt, &Pt)) -> bool {
+    let straddles = |a, b, c, d| {
+        let first = orient_sign(a, b, c);
+        let second = orient_sign(a, b, d);
+        first != second || first == Ordering::Equal
+    };
+    straddles(a, b, c, d) && straddles(c, d, a, b)
+}
+
+fn segment_hits(a: &Pt, b: &Pt, c: &Pt, d: &Pt) -> Vec<(Rat, Rat)> {
     let r = b.sub(a);
     let s = d.sub(c);
     let denom = cross(&r, &s);
     let q = c.sub(a);
     if denom.is_zero() {
         if !cross(&q, &r).is_zero() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         // Collinear contact is valid input. Split both segments at the exact
         // endpoints of their overlap; integration handles coincident spans.
-        let use_x = !r.x.is_zero();
-        let (a0, a1, c0, c1) = if use_x {
-            (&a.x, &b.x, &c.x, &d.x)
+        let (ax, ay) = a.rat();
+        let (bx, by) = b.rat();
+        let (cx, cy) = c.rat();
+        let (dx, dy) = d.rat();
+        let (rx, ry) = r.rat();
+        let (sx, sy) = s.rat();
+        let (a0, a1, c0, c1, ad, cd) = if !rx.is_zero() {
+            (ax, bx, cx, dx, rx, sx)
         } else {
-            (&a.y, &b.y, &c.y, &d.y)
+            (ay, by, cy, dy, ry, sy)
         };
         let lo = a0.min(a1).max(c0.min(c1)).clone();
         let hi = a0.max(a1).min(c0.max(c1)).clone();
         if lo > hi {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         let coordinates = if lo == hi { vec![lo] } else { vec![lo, hi] };
-        let mut out: Vec<(Rat, Rat, Pt)> = Vec::with_capacity(coordinates.len());
+        let mut out = Vec::with_capacity(coordinates.len());
         for coordinate in coordinates {
-            let (av, ad, cv, cd) = if use_x {
-                (&a.x, &r.x, &c.x, &s.x)
-            } else {
-                (&a.y, &r.y, &c.y, &s.y)
-            };
-            let t = (&coordinate - av) / ad;
-            let u = (&coordinate - cv) / cd;
-            out.push((t.clone(), u, a.add_scaled(&r, &t)));
+            let t = (&coordinate - a0) / ad;
+            let u = (&coordinate - c0) / cd;
+            out.push((t, u));
         }
-        return Ok(out);
+        return out;
     }
     let t = &cross(&q, &s) / &denom;
     let u = &cross(&q, &r) / &denom;
     if t >= Rat::zero() && t <= Rat::one() && u >= Rat::zero() && u <= Rat::one() {
-        Ok(vec![(t.clone(), u, a.add_scaled(&r, &t))])
+        vec![(t, u)]
     } else {
-        Ok(Vec::new())
+        Vec::new()
     }
 }
-fn validate_poly(p: &[[f64; 2]]) -> Result<Vec<Pt>, String> {
+fn validate_poly(p: &[[f64; 2]]) -> Result<Ring, String> {
     if let Some(point) = p.iter().find(|point| point.iter().any(|x| !x.is_finite())) {
         return Err(format!("nonfinite coordinate at {point:?}"));
     }
@@ -151,53 +278,80 @@ fn validate_poly(p: &[[f64; 2]]) -> Result<Vec<Pt>, String> {
             "ring has fewer than three vertices after exact duplicate normalization".into(),
         );
     }
-    let mut q = normalized
-        .into_iter()
-        .map(point_from_f64)
-        .collect::<Result<Vec<_>, _>>()?;
-    let signed = area2(&q);
-    if signed.is_zero() {
-        return Err("zero-area ring".into());
+    let mut points: Vec<_> = normalized.iter().copied().map(Pt::from_finite).collect();
+    match area2_sign(&points) {
+        Ordering::Equal => return Err("zero-area ring".into()),
+        Ordering::Less => {
+            normalized.reverse();
+            points.reverse();
+        }
+        Ordering::Greater => {}
     }
-    if signed < Rat::zero() {
-        q.reverse();
-    }
-    // This narrow reference only claims simple rings with no self-touch or self-cross.
-    let n = q.len();
+
     // Adjacent edges may be collinear when they continue straight through a
     // vertex. Reject only a reversal, where the adjacent segments overlap.
+    let n = points.len();
     for i in 0..n {
-        let prev = &q[(i + n - 1) % n];
-        let here = &q[i];
-        let next = &q[(i + 1) % n];
-        if orient(prev, here, next).is_zero() {
-            let back = prev.sub(here);
-            let forward = next.sub(here);
-            if (&back.x * &forward.x + &back.y * &forward.y) > Rat::zero() {
-                return Err(format!(
-                    "adjacent collinear backtracking unsupported at {:?}",
-                    here.input_xy
-                ));
-            }
+        let prev = &points[(i + n - 1) % n];
+        let here = &points[i];
+        let next = &points[(i + 1) % n];
+        if orient_sign(prev, here, next) == Ordering::Equal
+            && dot(&prev.sub(here), &next.sub(here)) > Rat::zero()
+        {
+            return Err(format!(
+                "adjacent collinear backtracking unsupported at {:?}",
+                here.input_xy
+            ));
         }
     }
-    for i in 0..n {
-        for j in i + 1..n {
-            if j == i + 1 || (i == 0 && j == n - 1) {
+    let mut bounds = EdgeBox::new(0, normalized[0], normalized[0]);
+    let mut edges: Vec<_> = normalized
+        .iter()
+        .zip(normalized.iter().cycle().skip(1))
+        .enumerate()
+        .map(|(i, (&a, &b))| {
+            let edge = EdgeBox::new(i, a, b);
+            bounds.min_x = bounds.min_x.min(edge.min_x);
+            bounds.min_y = bounds.min_y.min(edge.min_y);
+            bounds.max_x = bounds.max_x.max(edge.max_x);
+            bounds.max_y = bounds.max_y.max(edge.max_y);
+            edge
+        })
+        .collect();
+    edges.sort_unstable_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    let ring = Ring {
+        points,
+        edges,
+        bounds,
+    };
+
+    // Preserve the original edge-order diagnostic if more than one pair intersects.
+    let mut first_contact = None;
+    for (pos, a) in ring.edges.iter().enumerate() {
+        for b in ring.edges[pos + 1..]
+            .iter()
+            .take_while(|b| b.min_x <= a.max_x)
+        {
+            let (i, j) = (a.idx.min(b.idx), a.idx.max(b.idx));
+            if j == i + 1 || (i == 0 && j == n - 1) || !a.overlaps_y(*b) {
                 continue;
             }
-            if !segment_hits(&q[i], &q[(i + 1) % n], &q[j], &q[(j + 1) % n])?.is_empty() {
-                return Err(format!(
-                    "self-intersecting/touching ring unsupported on edges {:?} to {:?} and {:?} to {:?}",
-                    q[i].input_xy,
-                    q[(i + 1) % n].input_xy,
-                    q[j].input_xy,
-                    q[(j + 1) % n].input_xy
-                ));
+            if first_contact.is_none_or(|first| (i, j) < first)
+                && segments_touch(ring.edge(i), ring.edge(j))
+            {
+                first_contact = Some((i, j));
             }
         }
     }
-    Ok(q)
+    if let Some((i, j)) = first_contact {
+        let (a, b) = ring.edge(i);
+        let (c, d) = ring.edge(j);
+        return Err(format!(
+            "self-intersecting/touching ring unsupported on edges {:?} to {:?} and {:?} to {:?}",
+            a.input_xy, b.input_xy, c.input_xy, d.input_xy
+        ));
+    }
+    Ok(ring)
 }
 /// Validate one operand in unit tests without measuring area.
 #[cfg(test)]
@@ -210,45 +364,25 @@ enum Location {
     Outside,
     Boundary { same_direction: bool },
 }
-fn ring_f64_bounds(ring: &[Pt]) -> Option<[f64; 4]> {
-    if ring.is_empty() {
-        return None;
-    }
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for pt in ring {
-        let [x, y] = pt.input_xy?;
-        min_x = min_x.min(x);
-        min_y = min_y.min(y);
-        max_x = max_x.max(x);
-        max_y = max_y.max(y);
-    }
-    Some([min_x, min_y, max_x, max_y])
-}
-fn f64_bounds_strictly_disjoint(a: [f64; 4], b: [f64; 4]) -> bool {
-    a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]
-}
-fn locate(p: &Pt, poly: &[Pt], reference_edge: Option<(&Pt, &Pt)>) -> Location {
-    // Check the query point first: midpoint queries carry no `input_xy`, so they must
-    // not pay for an O(n) bounds scan of `poly` before falling through to exact math.
+fn locate(p: &Pt, ring: &Ring, reference_edge: Option<(&Pt, &Pt)>) -> Location {
+    let EdgeBox {
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+        ..
+    } = ring.bounds;
     if let Some([px, py]) = p.input_xy
-        && let Some([min_x, min_y, max_x, max_y]) = ring_f64_bounds(poly)
         && (px < min_x || px > max_x || py < min_y || py > max_y)
     {
         return Location::Outside;
     }
     let mut result = false;
-    for i in 0..poly.len() {
-        let a = &poly[i];
-        let b = &poly[(i + 1) % poly.len()];
+    for i in 0..ring.points.len() {
+        let (a, b) = ring.edge(i);
         if on_segment(a, b, p) {
-            let same_direction = reference_edge.is_some_and(|(c, d)| {
-                let u = b.sub(a);
-                let v = d.sub(c);
-                (&u.x * &v.x + &u.y * &v.y) > Rat::zero()
-            });
+            let same_direction =
+                reference_edge.is_some_and(|(c, d)| dot(&b.sub(a), &d.sub(c)) > Rat::zero());
             return Location::Boundary { same_direction };
         }
         let (up, down) = if let (Some([_, ay]), Some([_, by]), Some([_, py])) =
@@ -256,9 +390,19 @@ fn locate(p: &Pt, poly: &[Pt], reference_edge: Option<(&Pt, &Pt)>) -> Location {
         {
             (ay <= py && py < by, by <= py && py < ay)
         } else {
-            (a.y <= p.y && p.y < b.y, b.y <= p.y && p.y < a.y)
+            let (_, ay) = a.rat();
+            let (_, by) = b.rat();
+            let (_, py) = p.rat();
+            (ay <= py && py < by, by <= py && py < ay)
         };
-        if up && orient(a, b, p) > Rat::zero() || down && orient(a, b, p) < Rat::zero() {
+        if (up || down)
+            && orient_sign(a, b, p)
+                == if up {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+        {
             result = !result;
         }
     }
@@ -268,39 +412,32 @@ fn locate(p: &Pt, poly: &[Pt], reference_edge: Option<(&Pt, &Pt)>) -> Location {
         Location::Outside
     }
 }
-fn add_breaks(
-    a: &[Pt],
-    b: &[Pt],
-    ba: &mut [Vec<Rat>],
-    bb: &mut [Vec<Rat>],
-) -> Result<bool, String> {
+fn add_breaks(a: &Ring, b: &Ring, ba: &mut [Vec<Rat>], bb: &mut [Vec<Rat>]) -> bool {
     let mut any_hit = false;
-    for i in 0..a.len() {
-        for j in 0..b.len() {
-            for (t, u, _) in
-                segment_hits(&a[i], &a[(i + 1) % a.len()], &b[j], &b[(j + 1) % b.len()])?
-            {
+    for (i, j) in cross_ring_candidates(&a.edges, &b.edges) {
+        let (p, q) = a.edge(i);
+        let (r, s) = b.edge(j);
+        if segments_touch((p, q), (r, s)) {
+            for (t, u) in segment_hits(p, q, r, s) {
                 any_hit = true;
                 ba[i].push(t);
                 bb[j].push(u);
             }
         }
     }
-    Ok(any_hit)
+    any_hit
 }
 fn integrate(
-    poly: &[Pt],
-    other: &[Pt],
+    poly: &Ring,
+    other: &Ring,
     breaks: &mut [Vec<Rat>],
     keep_outside: bool,
     subject_boundary: bool,
-) -> Result<Rat, String> {
+) -> Rat {
     let mut sum = Rat::zero();
-    for i in 0..poly.len() {
-        let a = &poly[i];
-        let b = &poly[(i + 1) % poly.len()];
+    for (i, ts) in breaks.iter_mut().enumerate() {
+        let (a, b) = poly.edge(i);
         let v = b.sub(a);
-        let ts = &mut breaks[i];
         ts.sort();
         ts.dedup();
         for w in ts.windows(2) {
@@ -309,11 +446,9 @@ fn integrate(
             }
             let p = a.add_scaled(&v, &w[0]);
             let q = a.add_scaled(&v, &w[1]);
-            let mid = Pt {
-                x: (&p.x + &q.x) * &half(),
-                y: (&p.y + &q.y) * &half(),
-                input_xy: None,
-            };
+            let (px, py) = p.rat();
+            let (qx, qy) = q.rat();
+            let mid = Pt::from_exact((px + qx) * half(), (py + qy) * half());
             let location = locate(&mid, other, Some((&p, &q)));
             let include = match location {
                 Location::Outside => keep_outside,
@@ -329,7 +464,7 @@ fn integrate(
             }
         }
     }
-    Ok(sum)
+    sum
 }
 /// Exact area of `subject \ clip` for two simple, finite rings.
 /// Fails closed for self intersections/touches and adjacent backtracking. Valid
@@ -340,26 +475,27 @@ fn difference_area(subject: &[[f64; 2]], clip: &[[f64; 2]]) -> Result<Rat, Strin
     difference_area_validated(&a, &b)
 }
 
-fn difference_area_validated(a: &[Pt], b: &[Pt]) -> Result<Rat, String> {
-    if let (Some(ba_box), Some(bb_box)) = (ring_f64_bounds(a), ring_f64_bounds(b))
-        && f64_bounds_strictly_disjoint(ba_box, bb_box)
+fn difference_area_validated(a: &Ring, b: &Ring) -> Result<Rat, String> {
+    if a.bounds.max_x < b.bounds.min_x
+        || b.bounds.max_x < a.bounds.min_x
+        || !a.bounds.overlaps_y(b.bounds)
     {
-        return Ok(area2(a) * half());
+        return Ok(area2(&a.points) * half());
     }
-    let mut ba = vec![vec![Rat::zero(), Rat::one()]; a.len()];
-    let mut bb = vec![vec![Rat::zero(), Rat::one()]; b.len()];
-    if !add_breaks(a, b, &mut ba, &mut bb)? {
+    let mut ba = vec![vec![Rat::zero(), Rat::one()]; a.points.len()];
+    let mut bb = vec![vec![Rat::zero(), Rat::one()]; b.points.len()];
+    if !add_breaks(a, b, &mut ba, &mut bb) {
         // Simple rings whose boundaries never touch or cross are either nested or disjoint.
-        if locate(&a[0], b, None) == Location::Inside {
+        if locate(&a.points[0], b, None) == Location::Inside {
             return Ok(Rat::zero());
         }
-        if locate(&b[0], a, None) == Location::Inside {
-            return Ok((area2(a) - area2(b)) * half());
+        if locate(&b.points[0], a, None) == Location::Inside {
+            return Ok((area2(&a.points) - area2(&b.points)) * half());
         }
-        return Ok(area2(a) * half());
+        return Ok(area2(&a.points) * half());
     }
-    let a_sum = integrate(a, b, &mut ba, true, true)?;
-    let b_sum = integrate(b, a, &mut bb, false, false)?;
+    let a_sum = integrate(a, b, &mut ba, true, true);
+    let b_sum = integrate(b, a, &mut bb, false, false);
     let result = (a_sum.clone() - b_sum.clone()) * half();
     if result < Rat::zero() {
         return Err(format!(
@@ -378,16 +514,8 @@ pub(super) fn outside_area_below_owner_cutoff(
     Ok(area < cutoff)
 }
 
-fn rings_intersect(a: &[Pt], b: &[Pt]) -> Result<bool, String> {
-    for i in 0..a.len() {
-        for j in 0..b.len() {
-            if !segment_hits(&a[i], &a[(i + 1) % a.len()], &b[j], &b[(j + 1) % b.len()])?.is_empty()
-            {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+fn rings_intersect(a: &Ring, b: &Ring) -> bool {
+    cross_ring_candidates(&a.edges, &b.edges).any(|(i, j)| segments_touch(a.edge(i), b.edge(j)))
 }
 
 fn input_vertices(ring: &[Pt]) -> Result<Vec<[f64; 2]>, String> {
@@ -407,40 +535,52 @@ pub(super) fn normalize_case_profile_region(
     holes: &[Vec<[f64; 2]>],
 ) -> Result<super::NormalizedProfileRegion, String> {
     let exterior = validate_poly(exterior).map_err(|error| format!("exterior: {error}"))?;
-    let mut validated_holes: Vec<(Vec<Pt>, Option<[f64; 4]>)> = Vec::with_capacity(holes.len());
-    for (index, source) in holes.iter().enumerate() {
-        let hole = validate_poly(source).map_err(|error| format!("hole {index}: {error}"))?;
-        let hole_bounds = ring_f64_bounds(&hole);
-        if rings_intersect(&exterior, &hole)? {
+    let mut validated_holes = Vec::with_capacity(holes.len());
+    let hole_validation = holes.iter().enumerate().try_for_each(|(index, source)| {
+        let mut hole = validate_poly(source).map_err(|error| format!("hole {index}: {error}"))?;
+        if rings_intersect(&exterior, &hole) {
             return Err(format!("hole {index} intersects or touches the exterior"));
         }
-        if locate(&hole[0], &exterior, None) != Location::Inside {
+        if locate(&hole.points[0], &exterior, None) != Location::Inside {
             return Err(format!("hole {index} must be strictly inside the exterior"));
         }
-        for (previous, prev_bounds) in &validated_holes {
-            if let (Some(pb), Some(hb)) = (*prev_bounds, hole_bounds)
-                && f64_bounds_strictly_disjoint(pb, hb)
-            {
+        hole.bounds.idx = index;
+        validated_holes.push(hole);
+        Ok(())
+    });
+
+    let mut bounds: Vec<_> = validated_holes.iter().map(|hole| hole.bounds).collect();
+    bounds.sort_unstable_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    // The sweep uses spatial order. Report the first failing pair in input order,
+    // before any later hole that failed its individual validation.
+    let mut first_error = None;
+    for (pos, a) in bounds.iter().enumerate() {
+        for b in bounds[pos + 1..].iter().take_while(|b| b.min_x <= a.max_x) {
+            let order = (a.idx.max(b.idx), a.idx.min(b.idx));
+            if !a.overlaps_y(*b) || first_error.is_some_and(|(first, _)| order >= first) {
                 continue;
             }
-            if rings_intersect(previous, &hole)? {
-                return Err("case profile holes intersect or touch".into());
-            }
-            if locate(&hole[0], previous, None) == Location::Inside
-                || locate(&previous[0], &hole, None) == Location::Inside
+            let (a, b) = (&validated_holes[a.idx], &validated_holes[b.idx]);
+            if rings_intersect(a, b) {
+                first_error = Some((order, "case profile holes intersect or touch"));
+            } else if locate(&a.points[0], b, None) == Location::Inside
+                || locate(&b.points[0], a, None) == Location::Inside
             {
-                return Err("case profile holes must not be nested".into());
+                first_error = Some((order, "case profile holes must not be nested"));
             }
         }
-        validated_holes.push((hole, hole_bounds));
     }
+    if let Some((_, error)) = first_error {
+        return Err(error.into());
+    }
+    hole_validation?;
 
-    let exterior = input_vertices(&exterior)?;
+    let exterior = input_vertices(&exterior.points)?;
     let holes = validated_holes
         .into_iter()
-        .map(|(mut hole, _)| {
-            hole.reverse();
-            input_vertices(&hole)
+        .map(|mut hole| {
+            hole.points.reverse();
+            input_vertices(&hole.points)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((exterior, holes))
@@ -450,23 +590,234 @@ pub(super) fn normalize_case_profile_region(
 mod tests {
     use super::*;
 
+    fn brute_force_region(
+        exterior: &[[f64; 2]],
+        holes: &[Vec<[f64; 2]>],
+    ) -> Option<super::super::NormalizedProfileRegion> {
+        fn edges(points: &[Pt]) -> impl Iterator<Item = (&Pt, &Pt)> {
+            points.iter().zip(points.iter().cycle().skip(1))
+        }
+
+        fn hit((a, b): (&Pt, &Pt), (c, d): (&Pt, &Pt)) -> bool {
+            let (ax, ay) = a.rat();
+            let (bx, by) = b.rat();
+            let (cx, cy) = c.rat();
+            let (dx, dy) = d.rat();
+            if ax.max(bx) < cx.min(dx)
+                || cx.max(dx) < ax.min(bx)
+                || ay.max(by) < cy.min(dy)
+                || cy.max(dy) < ay.min(by)
+            {
+                return false;
+            }
+            !segment_hits(a, b, c, d).is_empty()
+        }
+
+        fn ring(source: &[[f64; 2]]) -> Option<Vec<Pt>> {
+            if source.iter().flatten().any(|v| !v.is_finite()) {
+                return None;
+            }
+            let mut vertices = source.to_vec();
+            vertices.dedup();
+            if vertices.first() == vertices.last() {
+                vertices.pop();
+            }
+            if vertices.len() < 3 {
+                return None;
+            }
+            let mut points: Vec<_> = vertices.into_iter().map(Pt::from_finite).collect();
+            match area2(&points).cmp(&Rat::zero()) {
+                Ordering::Equal => return None,
+                Ordering::Less => points.reverse(),
+                Ordering::Greater => {}
+            }
+            let n = points.len();
+            for (i, (a, b)) in edges(&points).enumerate() {
+                let prev = &points[(i + n - 1) % n];
+                if orient(prev, a, b).is_zero() && dot(&prev.sub(a), &b.sub(a)) > Rat::zero() {
+                    return None;
+                }
+                for (j, other) in edges(&points).enumerate().skip(i + 2) {
+                    if (i != 0 || j != n - 1) && hit((a, b), other) {
+                        return None;
+                    }
+                }
+            }
+            Some(points)
+        }
+
+        fn strictly_inside(p: &Pt, points: &[Pt]) -> bool {
+            let (_, py) = p.rat();
+            edges(points).fold(false, |inside, (a, b)| {
+                let (_, ay) = a.rat();
+                let (_, by) = b.rat();
+                inside
+                    ^ ((ay <= py && py < by && orient(a, b, p) > Rat::zero())
+                        || (by <= py && py < ay && orient(a, b, p) < Rat::zero()))
+            })
+        }
+
+        fn intersects(a: &[Pt], b: &[Pt]) -> bool {
+            edges(a).any(|edge| edges(b).any(|other| hit(edge, other)))
+        }
+
+        let exterior = ring(exterior)?;
+        let mut accepted: Vec<Vec<Pt>> = Vec::new();
+        for source in holes {
+            let hole = ring(source)?;
+            if intersects(&exterior, &hole) || !strictly_inside(&hole[0], &exterior) {
+                return None;
+            }
+            for other in &accepted {
+                if intersects(other, &hole)
+                    || strictly_inside(&hole[0], other)
+                    || strictly_inside(&other[0], &hole)
+                {
+                    return None;
+                }
+            }
+            accepted.push(hole);
+        }
+        Some((
+            input_vertices(&exterior).unwrap(),
+            accepted
+                .into_iter()
+                .map(|mut hole| {
+                    hole.reverse();
+                    input_vertices(&hole).unwrap()
+                })
+                .collect(),
+        ))
+    }
+
+    #[test]
+    fn swept_profile_normalization_matches_brute_force_rational_oracle() {
+        let rect = |x, y, w, h| vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+        let plate = rect(0., 0., 41., 33.);
+        let grid = (0..8)
+            .flat_map(|row| {
+                (0..10).map(move |col| rect(1. + 4. * col as f64, 1. + 4. * row as f64, 2., 2.))
+            })
+            .collect();
+        let cases = [
+            ("80-hole plate", plate.clone(), grid, true),
+            (
+                "touching AABBs, separated triangles",
+                plate.clone(),
+                vec![
+                    vec![[2., 2.], [4., 2.], [2., 4.]],
+                    vec![[4., 4.], [6., 4.], [4., 6.]],
+                ],
+                true,
+            ),
+            (
+                "single-vertex hole contact",
+                plate.clone(),
+                vec![rect(2., 2., 2., 2.), rect(4., 4., 2., 2.)],
+                false,
+            ),
+            (
+                "hole vertex touches exterior",
+                plate.clone(),
+                vec![vec![[0., 0.], [3., 1.], [1., 3.]]],
+                false,
+            ),
+            (
+                "nested holes",
+                plate.clone(),
+                vec![rect(2., 2., 6., 6.), rect(4., 4., 1., 1.)],
+                false,
+            ),
+            (
+                "collinear backtracking",
+                vec![[0., 0.], [4., 0.], [2., 0.], [4., 4.], [0., 4.]],
+                vec![],
+                false,
+            ),
+            (
+                "self-crossing with nonzero area",
+                vec![[0., 0.], [4., 4.], [0., 3.], [3., 0.]],
+                vec![],
+                false,
+            ),
+            (
+                "overflow-sized area",
+                rect(-1e200, -1e200, 2e200, 2e200),
+                vec![rect(-1., -1., 2., 2.)],
+                true,
+            ),
+            (
+                "underflow-sized area",
+                rect(0., 0., 1e-200, 1e-200),
+                vec![rect(1e-201, 1e-201, 2e-201, 2e-201)],
+                true,
+            ),
+            (
+                "translated 1e-8 sliver",
+                rect(1e6, 1e6, 1e-8, 1.).into_iter().rev().collect(),
+                vec![],
+                true,
+            ),
+            (
+                "1025 vertices",
+                regular_test_ring(1025),
+                vec![rect(-0.1, -0.1, 0.2, 0.2)],
+                true,
+            ),
+        ];
+        for (label, exterior, holes, valid) in cases {
+            let expected = brute_force_region(&exterior, &holes);
+            assert_eq!(expected.is_some(), valid, "{label}");
+            let actual = normalize_case_profile_region(&exterior, &holes);
+            assert_eq!(actual.ok(), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn orientation_filter_matches_exact_sign_near_cancellation_and_at_extreme_scales() {
+        let mut state = 42_u64;
+        let mut sample = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 11) as f64) * 2f64.powi(-53) - 0.5
+        };
+        for scale in [1e-300, 1e-150, 1e-8, 1.0, 1e150, 1e200] {
+            for _ in 0..48 {
+                let [ax, ay, bx, by, t, offset] = std::array::from_fn(|_| sample());
+                let a = Pt::from_finite([scale * ax, scale * ay]);
+                let b = Pt::from_finite([scale * bx, scale * by]);
+                let c = Pt::from_finite([
+                    scale * (ax + t * (bx - ax)),
+                    scale * (ay + t * (by - ay) + offset * f64::EPSILON),
+                ]);
+                assert_eq!(
+                    orient_sign(&a, &b, &c),
+                    orient(&a, &b, &c).cmp(&Rat::zero())
+                );
+            }
+        }
+    }
+
     #[test]
     fn collinear_overlap_chain_and_point_contact_report_expected_splits() {
-        let a = point_from_f64([0.0, 3.0]).unwrap();
-        let b = point_from_f64([10.0, 3.0]).unwrap();
+        let a = Pt::from_finite([0.0, 3.0]);
+        let b = Pt::from_finite([10.0, 3.0]);
         for (label, c_x, d_x, expected) in [
             ("partial overlap", 0.0, 5.0, vec![0.0, 5.0]),
             ("chain first", 0.0, 2.0, vec![0.0, 2.0]),
             ("chain second", 2.0, 5.0, vec![2.0, 5.0]),
             ("single point contact", 10.0, 15.0, vec![10.0]),
         ] {
-            let c = point_from_f64([c_x, 3.0]).unwrap();
-            let d = point_from_f64([d_x, 3.0]).unwrap();
-            let hits = segment_hits(&a, &b, &c, &d).unwrap();
-            let actual: Vec<_> = hits.into_iter().map(|hit| hit.2).collect();
+            let c = Pt::from_finite([c_x, 3.0]);
+            let d = Pt::from_finite([d_x, 3.0]);
+            let hits = segment_hits(&a, &b, &c, &d);
+            let direction = b.sub(&a);
+            let actual: Vec<_> = hits
+                .into_iter()
+                .map(|(t, _)| a.add_scaled(&direction, &t).rat().clone())
+                .collect();
             let want: Vec<_> = expected
                 .into_iter()
-                .map(|x| point_from_f64([x, 3.0]).unwrap())
+                .map(|x| Pt::from_finite([x, 3.0]).rat().clone())
                 .collect();
             assert_eq!(actual, want, "{label}");
         }
@@ -482,7 +833,13 @@ mod tests {
             validate_simple_ring(&[[0.0, 0.0], [1.0e200, 0.0], [1.0e200, 1.0], [0.0, 1.0]]).is_ok()
         );
         let more_than_v4_limit = regular_test_ring(1025);
-        assert!(validate_simple_ring(&more_than_v4_limit).is_ok());
+        let validated = validate_poly(&more_than_v4_limit).unwrap();
+        assert!(
+            validated
+                .points
+                .iter()
+                .all(|point| point.exact.get().is_none())
+        );
         let distant = [[3.0, 3.0], [4.0, 3.0], [4.0, 4.0], [3.0, 4.0]];
         assert!(difference_area(&more_than_v4_limit, &distant).unwrap() > Rat::zero());
     }
@@ -549,9 +906,9 @@ mod tests {
         for (subject, clip) in [(&big, &small), (&small, &big)] {
             let a = validate_poly(subject).unwrap();
             let b = validate_poly(clip).unwrap();
-            let mut ba = vec![vec![Rat::zero(), Rat::one()]; a.len()];
-            let mut bb = vec![vec![Rat::zero(), Rat::one()]; b.len()];
-            assert!(!add_breaks(&a, &b, &mut ba, &mut bb).unwrap());
+            let mut ba = vec![vec![Rat::zero(), Rat::one()]; a.points.len()];
+            let mut bb = vec![vec![Rat::zero(), Rat::one()]; b.points.len()];
+            assert!(!add_breaks(&a, &b, &mut ba, &mut bb));
         }
     }
 
@@ -561,9 +918,9 @@ mod tests {
         let b = [[2.0, 2.0], [4.0, 2.0], [4.0, 4.0], [2.0, 4.0]];
         let pa = validate_poly(&a).unwrap();
         let pb = validate_poly(&b).unwrap();
-        let mut ba = vec![vec![Rat::zero(), Rat::one()]; pa.len()];
-        let mut bb = vec![vec![Rat::zero(), Rat::one()]; pb.len()];
-        assert!(add_breaks(&pa, &pb, &mut ba, &mut bb).unwrap());
+        let mut ba = vec![vec![Rat::zero(), Rat::one()]; pa.points.len()];
+        let mut bb = vec![vec![Rat::zero(), Rat::one()]; pb.points.len()];
+        assert!(add_breaks(&pa, &pb, &mut ba, &mut bb));
         // A point touch removes no area.
         assert_eq!(
             difference_area(&a, &b).unwrap(),
