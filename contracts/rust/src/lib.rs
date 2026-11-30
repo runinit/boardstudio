@@ -1,7 +1,5 @@
 //! Wire types and lightweight input-topology predicates shared by the document engine and CAD adapter.
 //! No geometry engine, worker, or platform dependencies belong in this crate.
-use num_rational::BigRational;
-use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod case;
@@ -206,111 +204,11 @@ pub struct KeycapSpec {
 /// signs are exact for the represented f64 coordinates; no grid or tolerance
 /// is applied. Non-finite points fail closed as `true`. Callers remain
 /// responsible for vertex-count, area, and height checks.
+///
+/// Delegates to the X-sweep cached exact predicate in
+/// `support_owner` so both entry points share one collinear-touching semantic.
 pub fn support_polygon_has_self_intersection(points: &[[f64; 2]]) -> bool {
-    let mut ring = Vec::with_capacity(points.len());
-    for point in points {
-        if !point[0].is_finite() || !point[1].is_finite() {
-            return true;
-        }
-        if ring
-            .last()
-            .is_none_or(|last: &[f64; 2]| last[0] != point[0] || last[1] != point[1])
-        {
-            ring.push(*point);
-        }
-    }
-    if ring.len() > 1
-        && ring.first().is_some_and(|first| {
-            ring.last()
-                .is_some_and(|last| first[0] == last[0] && first[1] == last[1])
-        })
-    {
-        ring.pop();
-    }
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-
-    // Adjacent edges may meet at their shared endpoint, but a collinear
-    // reversal overlaps beyond it and is not a valid support boundary.
-    for i in 0..n {
-        let previous = ring[(i + n - 1) % n];
-        let shared = ring[i];
-        let next = ring[(i + 1) % n];
-        if orientation(previous, shared, next) == 0
-            && ((previous[0] < shared[0] && next[0] < shared[0])
-                || (previous[0] > shared[0] && next[0] > shared[0])
-                || (previous[1] < shared[1] && next[1] < shared[1])
-                || (previous[1] > shared[1] && next[1] > shared[1]))
-        {
-            return true;
-        }
-    }
-
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        for j in i + 1..n {
-            if j == i + 1 || (i == 0 && j == n - 1) {
-                continue;
-            }
-            let c = ring[j];
-            let d = ring[(j + 1) % n];
-            if segments_intersect(a, b, c, d) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn orientation(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> i8 {
-    let exact = |value: f64| BigRational::from_float(value).expect("finite support coordinate");
-    let ax = exact(a[0]);
-    let ay = exact(a[1]);
-    let bx = exact(b[0]);
-    let by = exact(b[1]);
-    let cx = exact(c[0]);
-    let cy = exact(c[1]);
-    let determinant = (&bx - &ax) * (&cy - &ay) - (&by - &ay) * (&cx - &ax);
-    if determinant > BigRational::zero() {
-        1
-    } else if determinant < BigRational::zero() {
-        -1
-    } else {
-        0
-    }
-}
-
-fn between(a: f64, b: f64, p: f64) -> bool {
-    a.min(b) <= p && p <= a.max(b)
-}
-
-fn point_on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
-    between(a[0], b[0], p[0]) && between(a[1], b[1], p[1]) && orientation(a, b, p) == 0
-}
-
-fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
-    if a[0].max(b[0]) < c[0].min(d[0])
-        || c[0].max(d[0]) < a[0].min(b[0])
-        || a[1].max(b[1]) < c[1].min(d[1])
-        || c[1].max(d[1]) < a[1].min(b[1])
-    {
-        return false;
-    }
-    let ab_c = orientation(a, b, c);
-    let ab_d = orientation(a, b, d);
-    let cd_a = orientation(c, d, a);
-    let cd_b = orientation(c, d, b);
-    if ab_c == 0 && point_on_segment(a, b, c)
-        || ab_d == 0 && point_on_segment(a, b, d)
-        || cd_a == 0 && point_on_segment(c, d, a)
-        || cd_b == 0 && point_on_segment(c, d, b)
-    {
-        return true;
-    }
-    (ab_c < 0 && ab_d > 0 || ab_c > 0 && ab_d < 0) && (cd_a < 0 && cd_b > 0 || cd_a > 0 && cd_b < 0)
+    support_owner::ring_has_self_intersection(points)
 }
 
 /// A normalized profile region: counter-clockwise exterior and clockwise holes.
@@ -392,17 +290,70 @@ mod support_polygon_tests {
 
     #[test]
     fn exact_orientation_covers_subnormal_products_and_large_finite_inputs() {
-        use super::orientation;
-        assert_eq!(orientation([0.0, 0.0], [1e-200, 0.0], [0.0, 1e-200]), 1);
-        assert_eq!(orientation([0.0, 0.0], [1e200, 0.0], [0.0, 1e200]), 1);
+        fn exact_sign(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> i8 {
+            use num_rational::BigRational;
+            use num_traits::Zero;
+            let exact =
+                |value: f64| BigRational::from_float(value).expect("finite test coordinate");
+            let (ax, ay) = (exact(a[0]), exact(a[1]));
+            let (bx, by) = (exact(b[0]), exact(b[1]));
+            let (cx, cy) = (exact(c[0]), exact(c[1]));
+            let determinant = (&bx - &ax) * (&cy - &ay) - (&by - &ay) * (&cx - &ax);
+            if determinant > BigRational::zero() {
+                1
+            } else if determinant < BigRational::zero() {
+                -1
+            } else {
+                0
+            }
+        }
+        assert_eq!(exact_sign([0.0, 0.0], [1e-200, 0.0], [0.0, 1e-200]), 1);
+        assert_eq!(exact_sign([0.0, 0.0], [1e200, 0.0], [0.0, 1e200]), 1);
         assert_eq!(
-            orientation(
+            exact_sign(
                 [1e16, 1e16],
                 [1e16 + 2.0, 1e16 + 2.0],
                 [1e16 + 4.0, 1e16 + 6.0]
             ),
             1
         );
+        // Axis-aligned collinear triples hit the exact fast path and report a
+        // reversal; non-degenerate subnormal/large triangles stay simple.
+        assert!(self_intersects(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]));
+        assert!(self_intersects(&[[0.0, 0.0], [0.0, 1.0], [0.0, 2.0]]));
+        assert!(!self_intersects(&[[0.0, 0.0], [1e-200, 0.0], [0.0, 1e-200]]));
+        assert!(!self_intersects(&[[0.0, 0.0], [1e200, 0.0], [0.0, 1e200]]));
+    }
+
+    #[test]
+    fn near_touch_and_collinear_contact_match_exact_semantics() {
+        // Near-touch with a 1e-12 gap stays valid; exact vertex contact fails.
+        assert!(!self_intersects(&[
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [2.0, 1e-12],
+            [0.0, 4.0],
+        ]));
+        assert!(self_intersects(&[
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [2.0, 0.0],
+            [0.0, 4.0],
+        ]));
+        // Shared collinear overlap beyond an endpoint is a touch.
+        assert!(self_intersects(&[
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 1.0],
+            [2.0, 1.0],
+            [2.0, 0.0],
+            [0.0, 1.0],
+        ]));
+        // Fewer than three distinct vertices never self-intersect.
+        assert!(!self_intersects(&[[0.0, 0.0], [1.0, 0.0]]));
+        assert!(!self_intersects(&[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]));
     }
 
     #[test]
