@@ -56,8 +56,9 @@ pub(super) struct CadWorkerPool {
     case_preview_pool: RefCell<Option<(Scope, CasePreviewSlots)>>,
     model_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
     pub(super) cad_jobs: RefCell<BTreeMap<JobId, Rc<Cell<bool>>>>,
-    pub(super) keycaps_preview_generation: Cell<u64>,
-    pub(super) keycaps_preview_worker: RefCell<Option<(u64, Rc<CadWorker>)>>,
+    keycaps_preview_generation: Cell<u64>,
+    active_keycaps_preview: Cell<Option<u64>>,
+    keycaps_preview_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
     pub(super) export_workers: RefCell<BTreeMap<OperationId, Rc<CadWorker>>>,
     pub(super) latest_firmware_export: Cell<Option<OperationId>>,
     pub(super) exports: RefCell<BTreeMap<OperationId, ExportState>>,
@@ -106,12 +107,23 @@ impl CadWorkerPool {
     }
 
     pub(super) fn model_worker(&self, scope: &Scope) -> Result<Rc<CadWorker>, String> {
+        Self::warm_worker(&self.model_worker, scope)
+    }
+
+    pub(super) fn keycaps_preview_worker(&self, scope: &Scope) -> Result<Rc<CadWorker>, String> {
+        Self::warm_worker(&self.keycaps_preview_worker, scope)
+    }
+
+    fn warm_worker(
+        slot: &RefCell<Option<(Scope, Rc<CadWorker>)>>,
+        scope: &Scope,
+    ) -> Result<Rc<CadWorker>, String> {
         crate::model_delivery::reuse_worker_slot(
-            &self.model_worker,
+            slot,
             scope,
             |worker| !worker.is_closed(),
             || {
-                Self::close_slot(&self.model_worker);
+                Self::close_slot(slot);
                 new_cad_worker()
             },
         )
@@ -172,10 +184,40 @@ impl CadWorkerPool {
         self.cancel_case_job(&format!("case-{}", job_id.0));
     }
 
-    pub(super) fn cancel_keycaps_preview(&self) {
-        let next = self.keycaps_preview_generation.get().saturating_add(1);
-        self.keycaps_preview_generation.set(next);
-        Self::close_slot(&self.keycaps_preview_worker);
+    pub(super) fn begin_keycaps_preview(&self) -> Result<KeycapsPreviewJob<'_>, String> {
+        let generation = self
+            .keycaps_preview_generation
+            .get()
+            .checked_add(1)
+            .ok_or("Keycap CAD preview identity exhausted")?;
+        self.cancel_keycaps_preview();
+        self.keycaps_preview_generation.set(generation);
+        self.active_keycaps_preview.set(Some(generation));
+        Ok(KeycapsPreviewJob {
+            pool: self,
+            generation,
+        })
+    }
+
+    fn cancel_keycaps_preview(&self) {
+        if let Some(generation) = self.active_keycaps_preview.take()
+            && let Some((_, worker)) = self.keycaps_preview_worker.borrow().as_ref()
+        {
+            let _ = worker.cancel(&keycaps_job_id(generation));
+        }
+    }
+
+    pub(super) fn retire_failed_keycaps_worker(&self, failed: &Rc<CadWorker>) {
+        if failed.is_closed() {
+            self.keycaps_preview_worker
+                .borrow_mut()
+                .take_if(|(_, worker)| Rc::ptr_eq(worker, failed));
+        }
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn inject_keycaps_preview_worker(&self, scope: Scope, worker: Rc<CadWorker>) {
+        *self.keycaps_preview_worker.borrow_mut() = Some((scope, worker));
     }
 
     pub(super) fn cancel_export(&self, operation_id: OperationId) {
@@ -186,10 +228,47 @@ impl CadWorkerPool {
     }
 
     pub(super) fn close_all(&self) {
+        self.cancel_keycaps_preview();
         Self::close_slot(&self.keycaps_preview_worker);
         self.close_case_workers();
         for (_, worker) in std::mem::take(&mut *self.export_workers.borrow_mut()) {
             worker.close();
+        }
+    }
+}
+
+fn keycaps_job_id(generation: u64) -> String {
+    format!("keycaps-preview-job-{generation}")
+}
+
+/// Dropping the caller's future cancels only the job it still owns.
+pub(super) struct KeycapsPreviewJob<'a> {
+    pool: &'a CadWorkerPool,
+    pub(super) generation: u64,
+}
+
+impl KeycapsPreviewJob<'_> {
+    pub(super) fn id(&self) -> String {
+        keycaps_job_id(self.generation)
+    }
+
+    pub(super) fn is_current(&self) -> bool {
+        self.pool.active_keycaps_preview.get() == Some(self.generation)
+    }
+
+    pub(super) fn finish(self) -> Result<(), String> {
+        if !self.is_current() {
+            return Err("Keycap CAD preview was cancelled or superseded.".into());
+        }
+        self.pool.active_keycaps_preview.set(None);
+        Ok(())
+    }
+}
+
+impl Drop for KeycapsPreviewJob<'_> {
+    fn drop(&mut self) {
+        if self.is_current() {
+            self.pool.cancel_keycaps_preview();
         }
     }
 }
@@ -211,6 +290,9 @@ pub(super) struct LiveClearanceCache {
 #[derive(Default)]
 pub(super) struct PreviewState {
     pub(super) cad_scene: RefCell<Option<Rc<CadScene>>>,
+    pub(super) cached_keycaps_cad_preview:
+        RefCell<Option<(KeycapsPreviewInput, Rc<KeycapsCadPreview>)>>,
+    pub(super) last_pcb_preview: RefCell<Option<(PrepareExportRequest, PcbPreview)>>,
     pub(super) live_clearance: RefCell<Option<LiveClearanceCache>>,
     pub(super) native_case_preview: NativePreviewState,
     pub(super) case_model_delivery: ModelDeliveryAdapter,
@@ -249,10 +331,14 @@ impl PreviewState {
         workers: &CadWorkerPool,
         session: &RefCell<Session>,
     ) -> bool {
+        // Closed sessions retain their last accepted document for the library.
+        let closed = session.borrow().read_model().lifecycle == Lifecycle::Closed;
+        let scope_changed = scope_changed || closed;
         let mut previews_changed = self.native_case_preview.is_stale(|owner| {
-            session
-                .borrow()
-                .snapshot_is_current(owner.snapshot_token, &owner.scope)
+            !closed
+                && session
+                    .borrow()
+                    .snapshot_is_current(owner.snapshot_token, &owner.scope)
                 && self.native_case_preview.generation() == owner.projection_generation
         });
         if previews_changed {
@@ -260,8 +346,21 @@ impl PreviewState {
         }
         if scope_changed || snapshot_changed {
             workers.cancel_keycaps_preview();
+            self.cached_keycaps_cad_preview.borrow_mut().take();
+            self.last_pcb_preview.borrow_mut().take();
+            if self.layout_preview.is_stale(|owner| {
+                !closed
+                    && session
+                        .borrow()
+                        .snapshot_is_current(owner.snapshot_token, &owner.scope)
+            }) {
+                self.layout_preview.retire();
+                self.layout_model_rows.borrow_mut().take();
+                previews_changed = true;
+            }
         }
         if scope_changed {
+            CadWorkerPool::close_slot(&workers.keycaps_preview_worker);
             previews_changed |= self.cad_scene.borrow_mut().take().is_some();
             workers.close_case_workers();
         }

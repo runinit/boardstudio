@@ -2249,3 +2249,81 @@ fn non_blind_seat_keeps_full_mount_drill() {
         0,
     );
 }
+
+#[test]
+fn choc_top_mount_skirt_bezel_and_blind_seat_form_one_oriented_shell() {
+    let outer = exact_rect(-12., -11., 30., 28.);
+    let cavity = exact_rect(-9.123, -8.456, 27.123, 25.456);
+    // A 4.6 mm bearing pad projects into the opening while three cavity
+    // walls continue through the ledge at exactly the same coordinates.
+    let window = ExactRing::from_polygon(&[
+        Vec2 {
+            x: -9.123,
+            y: -8.456,
+        },
+        Vec2 {
+            x: 27.123,
+            y: -8.456,
+        },
+        Vec2 {
+            x: 27.123,
+            y: 25.456,
+        },
+        Vec2 {
+            x: -9.123,
+            y: 25.456,
+        },
+        Vec2 { x: -9.123, y: 10.3 },
+        Vec2 { x: -4.523, y: 10.3 },
+        Vec2 { x: -4.523, y: 5.7 },
+        Vec2 { x: -9.123, y: 5.7 },
+    ]);
+    let at = Vec2 { x: -7.0, y: 8.0 };
+    let mut input = ops_case(
+        vec![
+            BodyOp::Extrude {
+                id: "lower-skirt".into(),
+                outer: outer.clone(),
+                holes: vec![cavity],
+                z_min: 3.0,
+                z_max: 3.5,
+                semantic: None,
+            },
+            BodyOp::Extrude {
+                id: "top-bezel".into(),
+                outer,
+                holes: vec![window],
+                z_min: 3.5,
+                z_max: 8.0,
+                semantic: None,
+            },
+            BodyOp::UnionCylinder {
+                id: "blind-boss".into(),
+                at,
+                radius: 2.0,
+                z_min: 3.5,
+                z_max: 8.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "seat".into(),
+                at,
+                radius: 1.2,
+                z_min: 3.5,
+                z_max: 6.5,
+                semantic: None,
+            },
+        ],
+        false,
+    );
+    input.body.id = "top-case".into();
+    let model = crate::build_case(&input).expect("Top Mount top-case");
+    let solids = model.test_solids();
+    assert_eq!(solids.len(), 1);
+    check_solid(&solids[0]);
+    let mesh = shell_to_polygon_strict(&solids[0].boundaries()[0], 1e-3).unwrap();
+    material(&mesh, [-7., 8., 4.5], false);
+    material(&mesh, [-7., 8., 7.], true);
+    material(&mesh, [-5.5, 8., 3.25], false);
+    material(&mesh, [-5.5, 8., 4.5], true);
+}

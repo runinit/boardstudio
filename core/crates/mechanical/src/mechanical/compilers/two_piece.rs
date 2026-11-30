@@ -4,10 +4,10 @@ use super::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
     closure_joint, cnc_body_contours, enclosure_openings, mounts, push_issue, suspension_joint,
 };
-use crate::geometry::{BooleanOverlayRule, overlay, part_to_world};
+use crate::geometry::{BooleanOverlayRule, overlay, overlay_fixed_scale, part_to_world};
 use crate::geometry2d::{
     add, centered_rect, convex_hull, distance, inside_outline, intersect_contours, paths,
-    polygon_within_contours, regular_polygon, scale, shapes_ref_to_contours, sub, subtract_polygon,
+    polygon_within_contours, regular_polygon, scale, shapes_ref_to_contours, sub,
 };
 use crate::mechanical::{
     clearance::overlaps_pcb, dfm, expanded_outline, is_switch_position, joints,
@@ -75,12 +75,26 @@ pub(super) fn frame_profile(outer: &[Contour], windows: &[Contour]) -> Vec<Conto
     contours
 }
 
+fn profile_overlay(
+    subject: &[Contour],
+    clip: &[Contour],
+    rule: BooleanOverlayRule,
+) -> Vec<Contour> {
+    shapes_ref_to_contours(&overlay_fixed_scale(&paths(subject), &paths(clip), rule))
+}
+
 pub(super) fn difference(subject: &[Contour], clip: &[Contour]) -> Vec<Contour> {
-    shapes_ref_to_contours(&overlay(
-        &paths(subject),
-        &paths(clip),
-        BooleanOverlayRule::Difference,
-    ))
+    profile_overlay(subject, clip, BooleanOverlayRule::Difference)
+}
+
+fn cut_window(windows: &[Contour], points: Vec<Vec2>) -> Vec<Contour> {
+    difference(
+        windows,
+        &[Contour {
+            points,
+            hole: false,
+        }],
+    )
 }
 
 fn blocker_windows(
@@ -123,23 +137,23 @@ fn blocker_windows(
             })
             .map(|point| part_to_world(point, &part.pose, part.side.clone()))
             .to_vec();
-            windows = shapes_ref_to_contours(&overlay(
-                &paths(&windows),
-                &paths(&[Contour {
+            windows = profile_overlay(
+                &windows,
+                &[Contour {
                     points,
                     hole: false,
-                }]),
+                }],
                 BooleanOverlayRule::Union,
-            ));
+            );
         }
     }
     if windows.is_empty() {
         windows = cavity.to_vec();
     } else {
-        windows = intersect_contours(&windows, cavity);
+        windows = profile_overlay(&windows, cavity, BooleanOverlayRule::Intersect);
     }
     for region in &blocker.blocked_regions {
-        windows = subtract_polygon(&windows, region);
+        windows = cut_window(&windows, region.clone());
     }
     windows
 }
@@ -153,7 +167,7 @@ pub(super) fn reserve_fastener_material(windows: &mut Vec<Contour>, mount: &Moun
     } else {
         &[]
     };
-    *windows = subtract_polygon(windows, &connected_pad(mount.at, radius, bridge_to));
+    *windows = cut_window(windows, connected_pad(mount.at, radius, bridge_to));
 }
 
 fn connected_pad(at: Vec2, radius: f64, bridge_to: &[Contour]) -> Vec<Vec2> {
@@ -385,6 +399,10 @@ fn build_shells(
     } else {
         core.clone()
     };
+
+    // The lower skirt and every bezel boolean start on the same grid, even
+    // when no closure pad was cut into the cavity.
+    cavity = difference(&cavity, &[]);
 
     // The resolver may have filled the effective configuration with generic
     // proposals before the precision rim was built. Use only saved anchors.
@@ -1332,6 +1350,95 @@ pub(super) mod tests {
             .find(|entry| entry.body.id == id)
             .unwrap()
             .clone()
+    }
+
+    #[test]
+    fn choc_top_mount_keeps_untouched_cavity_walls_exact_across_the_ledge() {
+        let choc = crate::generators::catalogue()
+            .unwrap()
+            .into_iter()
+            .find(|def| def.id == "generator:ceoloide/switch_choc_v1_v2")
+            .unwrap();
+        let parts = [0.0, 17.0]
+            .into_iter()
+            .flat_map(|y| {
+                let id = &choc.id;
+                [0.0, 18.0]
+                    .into_iter()
+                    .map(move |x| part_at(&format!("sw-{x}-{y}"), id, x, y))
+            })
+            .collect();
+        let mut doc = switch_document(parts, vec![choc]);
+        let mut config = configuration("board");
+        config.mount = MechanicalMount::Rigid;
+        config.plate_thickness = 1.3;
+        config.plate_to_pcb = 2.2;
+        config.architecture = Some(EnclosureArchitecture::TopMount {
+            two_piece: TwoPieceSpec {
+                bezel_margin: 2.0,
+                parting_seam_z: Some(3.0),
+                ..spec()
+            },
+        });
+        doc.mechanical = Some(config);
+        let pcb = [rectangle(-9.123, -8.456, 27.123, 25.456)];
+        doc.boards[0].outline_ids.push("choc-outline".into());
+        doc.outline.push(OutlineFeature::Polygon {
+            anchor_part_id: None,
+            id: "choc-outline".into(),
+            points: pcb[0].points.clone(),
+            operation: Operation::Add,
+        });
+        let assembly = resolve(&doc, &pcb);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let top = body(&assembly, "top-case");
+        let profile = |prefix: &str, expected| {
+            top.body
+                .ops
+                .iter()
+                .find_map(|op| match op {
+                    BodyOp::Extrude {
+                        id,
+                        holes,
+                        z_min,
+                        z_max,
+                        ..
+                    } if id.starts_with(prefix) => {
+                        assert_eq!((*z_min, *z_max), expected);
+                        Some(&holes[0])
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let lower = profile("lower-skirt", (3.0, 3.5));
+        let upper = profile("top-bezel", (3.5, 8.0));
+        let vertices = |ring: &ExactRing| {
+            std::iter::once(ring.start)
+                .chain(ring.segments.iter().map(|edge| match edge {
+                    RingSegment::Line { end } | RingSegment::Arc { end, .. } => *end,
+                }))
+                .map(|p| (p.x.to_bits(), p.y.to_bits()))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let lower = vertices(lower);
+        let upper = vertices(upper);
+        assert!(
+            upper.len() > lower.len(),
+            "bearing pads should modify the bezel window"
+        );
+        assert!(
+            lower.is_subset(&upper),
+            "untouched cavity corners drifted: {:?}",
+            lower.difference(&upper).collect::<Vec<_>>()
+        );
+        let prepared = crate::case::prepare(&assembly.case).unwrap();
+        assert!(
+            prepared
+                .bodies
+                .iter()
+                .any(|entry| entry.body.id == "top-case")
+        );
     }
 
     #[test]
