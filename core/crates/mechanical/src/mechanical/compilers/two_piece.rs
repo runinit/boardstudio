@@ -6,12 +6,12 @@ use super::{
 };
 use crate::geometry::{BooleanOverlayRule, overlay_fixed_scale, part_to_world};
 use crate::geometry2d::{
-    add, centered_rect, convex_hull, distance, inside_outline, paths, regular_polygon, scale,
-    shapes_ref_to_contours, sub,
+    add, centered_rect, convex_hull, distance, inside_outline, paths, points_bounds,
+    regular_polygon, scale, shapes_ref_to_contours, sub,
 };
 use crate::mechanical::{
     clearance::overlaps_pcb, dfm, expanded_outline, is_switch_position, joints,
-    keepouts::KeepoutKind, placement, plate_case_ir, ports, stack,
+    keepouts::{KeepoutKind, edge_distance}, placement, plate_case_ir, ports, stack,
 };
 use crate::model::*;
 use std::collections::BTreeMap;
@@ -92,16 +92,14 @@ pub(super) fn difference(subject: &[Contour], clip: &[Contour]) -> Result<Vec<Co
     profile_overlay(subject, clip, BooleanOverlayRule::Difference)
 }
 
-/// Check the whole fastener footprint on the same grid used to cut the profile.
-fn profile_contains(contours: &[Contour], points: Vec<Vec2>) -> Result<bool, String> {
-    Ok(difference(
-        &[Contour {
-            points,
-            hole: false,
-        }],
-        contours,
-    )?
-    .is_empty())
+/// Check the whole fastener footprint against the profile without building a
+/// throwaway 16-gon boolean: the disc lies inside exactly when its center is
+/// inside and every ring stays at least a radius away.
+fn profile_contains(contours: &[Contour], at: Vec2, radius: f64) -> bool {
+    inside_outline(at, contours)
+        && contours
+            .iter()
+            .all(|ring| edge_distance(&ring.points, at) >= radius)
 }
 
 fn cut_window(windows: &[Contour], points: Vec<Vec2>) -> Result<Vec<Contour>, String> {
@@ -119,7 +117,28 @@ fn blocker_windows(
     blocker: &BlockerSpec,
     cavity: &[Contour],
 ) -> Result<Vec<Contour>, String> {
-    let mut windows = Vec::new();
+    let mut windows: Vec<Contour> = Vec::new();
+    // Running AABB of the accumulated windows. A new keycap rectangle strictly
+    // outside it unions by concatenation with no overlay call; overlapping
+    // rectangles fall back to the boolean union. Touching rectangles also
+    // take the overlay path so shared edges merge exactly as before.
+    let mut bounds: Option<(Vec2, Vec2)> = None;
+    let extend_bounds = |bounds: &mut Option<(Vec2, Vec2)>, points: &[Vec2]| {
+        let (lo, hi) = points_bounds(points);
+        *bounds = Some(match *bounds {
+            Some((blo, bhi)) => (
+                Vec2 {
+                    x: blo.x.min(lo.x),
+                    y: blo.y.min(lo.y),
+                },
+                Vec2 {
+                    x: bhi.x.max(hi.x),
+                    y: bhi.y.max(hi.y),
+                },
+            ),
+            None => (lo, hi),
+        });
+    };
     if let Some(board) = ctx
         .document
         .boards
@@ -154,14 +173,30 @@ fn blocker_windows(
             })
             .map(|point| part_to_world(point, &part.pose, part.side.clone()))
             .to_vec();
-            windows = profile_overlay(
-                &windows,
-                &[Contour {
+            let disjoint = match bounds {
+                Some((blo, bhi)) => {
+                    let (lo, hi) = points_bounds(&points);
+                    hi.x < blo.x || lo.x > bhi.x || hi.y < blo.y || lo.y > bhi.y
+                }
+                None => true,
+            };
+            if disjoint {
+                extend_bounds(&mut bounds, &points);
+                windows.push(Contour {
                     points,
                     hole: false,
-                }],
-                BooleanOverlayRule::Union,
-            )?;
+                });
+            } else {
+                windows = profile_overlay(
+                    &windows,
+                    &[Contour {
+                        points: points.clone(),
+                        hole: false,
+                    }],
+                    BooleanOverlayRule::Union,
+                )?;
+                extend_bounds(&mut bounds, &points);
+            }
         }
     }
     if windows.is_empty() {
@@ -463,8 +498,7 @@ fn build_shells(
             let envelope = diameter + 2.0 * config.clearance;
             let radius = envelope / 2.0;
             if overlaps_pcb(mount.at, envelope, &protected)
-                || !profile_contains(&outer, regular_polygon(mount.at, radius, radius, 16, true))
-                    .map_err(geometry_error)?
+                || !profile_contains(&outer, mount.at, radius)
             {
                 return Err((
                     "closure-land",
@@ -553,9 +587,7 @@ fn build_shells(
         for mount in &mut plate_mounts {
             let diameter = mounts::boss_diameter(config, mount);
             let radius = diameter / 2.0;
-            if !profile_contains(&cavity, regular_polygon(mount.at, radius, radius, 16, true))
-                .map_err(geometry_error)?
-            {
+            if !profile_contains(&cavity, mount.at, radius) {
                 return Err((
                     "plate-mount-land",
                     format!(
@@ -609,11 +641,7 @@ fn build_shells(
         .map_err(geometry_error)?;
         for mount in &plate_mounts {
             let radius = mount.hole_diameter / 2.0 + config.clearance;
-            if !profile_contains(
-                &plate_profile,
-                regular_polygon(mount.at, radius, radius, 16, true),
-            )
-            .map_err(geometry_error)?
+            if !profile_contains(&plate_profile, mount.at, radius)
                 || overlaps_pcb(mount.at, 1.8 * mount.hole_diameter, &cutouts)
             {
                 return Err((

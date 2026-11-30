@@ -82,6 +82,9 @@ impl ArchitectureCompiler for SandwichCompiler {
         let bolts = config.closure_mounts.clone().unwrap_or_else(|| {
             placement::closures(config, ctx.contours, &outer, ctx.keepouts, high - low)
         });
+        // Manual/profile openings do not vary per layer; clip the same set
+        // into every overlapping sandwich layer.
+        let (manual_openings, _) = super::enclosure_openings(ctx, false);
 
         for (index, spec) in self.layers.iter().enumerate() {
             let (id, role, inset) = match spec.kind {
@@ -196,8 +199,7 @@ impl ArchitectureCompiler for SandwichCompiler {
                 _ => None,
             };
             // Clip manual/profile openings into each overlapping sandwich layer (B2).
-            let (manual_openings, _) = super::enclosure_openings(ctx, false);
-            for opening in manual_openings {
+            for opening in &manual_openings {
                 let lo = opening.z.max(z);
                 let hi = (opening.z + opening.height).min(z + spec.thickness);
                 if hi > lo {
@@ -206,7 +208,7 @@ impl ArchitectureCompiler for SandwichCompiler {
                         .openings
                         .get_or_insert_with(Vec::new)
                         .push(CaseOpening {
-                            points: opening.points,
+                            points: opening.points.clone(),
                             z: lo,
                             height: hi - lo,
                         });

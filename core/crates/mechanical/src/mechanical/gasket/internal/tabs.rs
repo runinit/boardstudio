@@ -81,19 +81,37 @@ pub(super) fn keycap_envelopes(
         if !size.x.is_finite() || !size.y.is_finite() || size.x <= 0. || size.y <= 0. {
             return Err(format!("Keycap {} needs positive finite bounds", part.id));
         }
-        let local = crate::geometry2d::centered_rect(size);
-        let evaluated = crate::matrix::layout::evaluated_part(document, part);
-        let outline = Contour {
-            points: transform_part_points(&evaluated, &local),
-            hole: false,
+        // Expand the axis-aligned footprint analytically before placing it: the
+        // uniform clearance commutes with the rigid part transform, and the
+        // sharp-corner expansion conservatively covers the rounded outline
+        // offset without a per-part `expanded_outline` case preparation.
+        let inflated = Vec2 {
+            x: size.x + 2. * config.clearance,
+            y: size.y + 2. * config.clearance,
         };
-        caps.extend(
-            expanded_outline(&[outline], config.clearance, document.revision)?
-                .into_iter()
-                .map(|c| c.points),
-        );
+        let local = crate::geometry2d::centered_rect(inflated);
+        let evaluated = crate::matrix::layout::evaluated_part(document, part);
+        caps.push(transform_part_points(&evaluated, &local));
     }
     Ok(caps)
+}
+
+/// Polygon containment reusing one [`OutlineClipper`] across the whole offset
+/// search instead of allocating a fresh overlay adapter per check.
+fn contained_reused(
+    clipper: &mut crate::geometry::OutlineClipper,
+    points: &[Vec2],
+    contours: &[Contour],
+) -> bool {
+    if !crate::geometry2d::is_finite_polygon(points) {
+        return false;
+    }
+    clipper
+        .difference(
+            &crate::geometry2d::polygon_path(points),
+            &crate::geometry2d::paths(contours),
+        )
+        .is_empty()
 }
 
 pub(super) fn required_offset(
@@ -101,14 +119,58 @@ pub(super) fn required_offset(
     envelopes: &[Vec<Vec2>],
     revision: u64,
 ) -> Result<f64, String> {
-    if envelopes.iter().all(|p| contained(p, rings)) {
+    let mut clipper = crate::geometry::OutlineClipper::default();
+    // Envelopes already inside the rings can never affect the search.
+    let need: Vec<&Vec<Vec2>> = envelopes
+        .iter()
+        .filter(|points| !contained_reused(&mut clipper, points, rings))
+        .collect();
+    if need.is_empty() {
         return Ok(0.);
     }
-    let mut upper = 1.;
-    let mut lower = 0.;
+    // Tight initial lower bound: any feasible offset must reach every outside
+    // vertex, so the search starts at the maximum vertex-to-ring distance.
+    let mut lower: f64 = 0.;
+    for points in &need {
+        for vertex in points.iter() {
+            if inside_outline(*vertex, rings) {
+                continue;
+            }
+            let distance: f64 = rings
+                .iter()
+                .map(|ring| crate::mechanical::keepouts::edge_distance(&ring.points, *vertex))
+                .fold(f64::INFINITY, f64::min);
+            lower = lower.max(distance);
+        }
+    }
+    if !lower.is_finite() {
+        lower = 0.;
+    }
+    let mut upper = lower.max(1.);
+    // The analytic bound assumes a disc offset; bounded-miter spikes can cover
+    // a vertex from slightly closer, so back off exponentially until the lower
+    // bound is provably infeasible before growing.
+    while lower > 0. {
+        let offset = expanded_outline(rings, lower, revision)?;
+        if !need
+            .iter()
+            .all(|points| contained_reused(&mut clipper, points, &offset))
+        {
+            break;
+        }
+        upper = lower;
+        lower /= 2.;
+        if lower < 0.0005 {
+            lower = 0.;
+            break;
+        }
+    }
     loop {
         let offset = expanded_outline(rings, upper, revision)?;
-        if envelopes.iter().all(|p| contained(p, &offset)) {
+        if need
+            .iter()
+            .all(|points| contained_reused(&mut clipper, points, &offset))
+        {
             break;
         }
         lower = upper;
@@ -120,7 +182,10 @@ pub(super) fn required_offset(
     while upper - lower > 0.001 {
         let middle = (upper + lower) / 2.;
         let offset = expanded_outline(rings, middle, revision)?;
-        if envelopes.iter().all(|p| contained(p, &offset)) {
+        if need
+            .iter()
+            .all(|points| contained_reused(&mut clipper, points, &offset))
+        {
             upper = middle;
         } else {
             lower = middle;

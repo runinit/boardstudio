@@ -70,6 +70,12 @@ pub(super) fn collect_part_geometry(
         .collect();
     let mut verified_source_hashes: std::collections::HashMap<&str, bool> =
         std::collections::HashMap::new();
+    // Switch footprints repeat identically across rows: validate each profile
+    // cutout polygon once per (definition, cutout) instead of per part. The
+    // key owns the definition id because the borrowed profile may be a
+    // per-part provisional that drops at the end of its iteration.
+    let mut opening_validity: std::collections::HashMap<(String, usize), bool> =
+        std::collections::HashMap::new();
     let mut expanded_foam_cache = FoamClearanceCache::default();
     for part in document
         .parts
@@ -529,7 +535,17 @@ pub(super) fn collect_part_geometry(
             }
         }
         for (index, polygon) in polygons.iter().enumerate() {
-            if !crate::case::valid_opening_polygon(polygon) {
+            // Stabilizer customs appended past `profile_cutout_count` vary per
+            // part and must be validated every time; profile cutouts are
+            // identical for a definition and validate once.
+            let valid = if index < profile_cutout_count {
+                *opening_validity
+                    .entry((profile.definition_id.clone(), index))
+                    .or_insert_with(|| crate::case::valid_opening_polygon(polygon))
+            } else {
+                crate::case::valid_opening_polygon(polygon)
+            };
+            if !valid {
                 reporter.report(
                     "polygon",
                     Severity::Error,
