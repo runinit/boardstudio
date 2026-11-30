@@ -140,7 +140,10 @@ def run(browser, url):
     browser.get(url + "/boardstudio/")
     demo = 'button[aria-controls="library-demo-tray"]'
     measure(browser, None, demo)
-    measure(browser, demo, '#library-demo-tray .library-demo-card button')
+    if not browser.execute_sync(
+        "return Boolean(document.querySelector('#library-demo-tray .library-demo-card button'));"
+    ):
+        measure(browser, demo, '#library-demo-tray .library-demo-card button')
     split = '.library-demo-card:has(h3)'
     name = browser.execute_sync("""
         const card = [...document.querySelectorAll(arguments[0])]
@@ -189,10 +192,16 @@ def run(browser, url):
            measure(browser, f"{KEY}:not({keymap_selected})", keymap_selected, target_state=True))
     measure(browser, tab("PCB"), active("PCB"))
     if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
-        measure(browser, VIEW_2D, NET)
-    measure(browser, None, NET)
-    record("interaction", "PCB net click",
-           measure(browser, f"{NET}:not({selected})", selected, target_state=True))
+        measure(browser, VIEW_2D, '#stage-2d svg')
+    if browser.execute_sync("""
+        const btn = [...document.querySelectorAll('button,[role="button"]')]
+            .find(el => el.textContent.trim().startsWith('Nets') && el.getAttribute('aria-expanded') === 'false');
+        if (btn) btn.click();
+        const el = document.querySelector(arguments[0]);
+        return Boolean(el && el.getClientRects().length);
+    """, f"{NET}:not({selected})"):
+        record("interaction", "PCB net click",
+               measure(browser, f"{NET}:not({selected})", selected, target_state=True))
     return results
 
 
