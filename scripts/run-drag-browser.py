@@ -555,6 +555,15 @@ class Smoke:
                         if (accepted && probe.armed) probe.scenes += 1;
                         return accepted;
                     };
+                    const patchBodies = Renderer.prototype.patchBodies;
+                    if (typeof patchBodies === 'function') {
+                        Renderer.prototype.patchBodies = function(packet) {
+                            const accepted = patchBodies.call(this, packet);
+                            probe.renderer = this;
+                            if (accepted && probe.armed) probe.scenes += 1;
+                            return accepted;
+                        };
+                    }
                     const setLivePreview = Renderer.prototype.setLivePreview;
                     Renderer.prototype.setLivePreview = function(packet) {
                         const started = performance.now();
