@@ -738,7 +738,7 @@ pub fn effective_document(
     effective_document_with_contours(document, target, &[])
 }
 
-pub(super) fn effective_document_with_contours(
+pub fn effective_document_with_contours(
     document: &ProjectDoc,
     target: &MechanicalTarget,
     accepted: &[BoardContours],

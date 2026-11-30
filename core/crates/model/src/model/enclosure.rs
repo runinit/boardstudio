@@ -614,6 +614,10 @@ pub struct SharedEnclosureSpec {
     pub bottom_style: Option<MechanicalBottomStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub middle_frame: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_profile: Option<TrayProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_rim_height: Option<f64>,
     pub plate_thickness: f64,
     pub plate_foam_thickness: f64,
     pub bottom_foam_thickness: f64,
@@ -656,6 +660,8 @@ impl SharedEnclosureSpec {
             integrated_plate_frame: config.integrated_plate_frame,
             bottom_style: config.bottom_style.clone(),
             middle_frame: config.middle_frame,
+            tray_profile: config.tray_profile,
+            tray_rim_height: config.tray_rim_height,
             plate_thickness: config.plate_thickness,
             plate_foam_thickness: config.plate_foam_thickness,
             bottom_foam_thickness: config.bottom_foam_thickness,
@@ -698,6 +704,12 @@ impl SharedEnclosureSpec {
         }
         if self.middle_frame.is_some() {
             target.middle_frame = self.middle_frame;
+        }
+        if self.tray_profile.is_some() {
+            target.tray_profile = self.tray_profile;
+        }
+        if self.tray_rim_height.is_some() {
+            target.tray_rim_height = self.tray_rim_height;
         }
         if self.gasket.is_some() {
             target.gasket = self.gasket.clone();
@@ -900,6 +912,62 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<FlexSlotSpec>(encoded).unwrap(),
             slot
+        );
+    }
+
+    fn split_pair_configuration(board_id: &str) -> MechanicalConfiguration {
+        serde_json::from_value(json!({
+            "boardId": board_id,
+            "method": "printed",
+            "mount": "tray",
+            "plateThickness": 1.5,
+            "plateFoamThickness": 0.5,
+            "pcbThickness": 1.6,
+            "bottomFoamThickness": 0.5,
+            "batteryHeight": 0.0,
+            "bottomThickness": 2.0,
+            "plateToPcb": 3.5,
+            "wallThickness": 2.0,
+            "clearance": 0.3,
+            "profiles": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn shared_enclosure_spec_keeps_split_pair_tray_parity() {
+        let mut left = split_pair_configuration("left");
+        left.tray_profile = Some(TrayProfile::LowProfile);
+        left.tray_rim_height = Some(2.5);
+        let shared = SharedEnclosureSpec::from_configuration(&left);
+        assert_eq!(shared.tray_profile, Some(TrayProfile::LowProfile));
+        assert_eq!(shared.tray_rim_height, Some(2.5));
+        // Split-pair parity: the shared overlay carries both halves' tray rim
+        // onto a half that never set them, while keeping that half's local fields.
+        let mut right = split_pair_configuration("right");
+        assert_eq!(right.tray_profile, None);
+        shared.apply_to(&mut right);
+        assert_eq!(right.board_id, "right");
+        assert_eq!(right.tray_profile, Some(TrayProfile::LowProfile));
+        assert_eq!(right.tray_rim_height, Some(2.5));
+        // Absent legacy documents keep their stored tray values instead of
+        // being cleared when the shared spec omits them.
+        let mut legacy = split_pair_configuration("legacy");
+        legacy.tray_profile = Some(TrayProfile::Recessed);
+        legacy.tray_rim_height = Some(6.0);
+        let mut bare = SharedEnclosureSpec::from_configuration(&split_pair_configuration("bare"));
+        bare.tray_profile = None;
+        bare.tray_rim_height = None;
+        bare.apply_to(&mut legacy);
+        assert_eq!(legacy.tray_profile, Some(TrayProfile::Recessed));
+        assert_eq!(legacy.tray_rim_height, Some(6.0));
+        // JSON round-trip preserves the split-pair fields.
+        let encoded = serde_json::to_value(&shared).unwrap();
+        assert_eq!(encoded["trayProfile"], "low-profile");
+        assert_eq!(encoded["trayRimHeight"], 2.5);
+        assert_eq!(
+            serde_json::from_value::<SharedEnclosureSpec>(encoded).unwrap(),
+            shared
         );
     }
 }

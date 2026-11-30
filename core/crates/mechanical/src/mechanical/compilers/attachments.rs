@@ -686,11 +686,10 @@ fn compile_daughterboard(
         ..
     }) = &ctx.config.architecture
     {
+        let (canonical_travel, _, _) = super::super::datums::effective_gasket_travel(ctx.config);
         let downward_travel = compression
             .as_ref()
-            .map_or(ctx.config.gasket_travel.unwrap_or(0.25), |c| {
-                c.downward_travel_mm
-            })
+            .map_or(canonical_travel, |c| c.downward_travel_mm)
             .max(0.0);
         let ffc_clearance =
             (ctx.datums.pcb_bottom - downward_travel) - (bay_floor_z + spec.thickness);
