@@ -47,7 +47,7 @@ This initiative is handed off to a new parent orchestrator thread with strict pr
 | Wave | Scope | Parallel Lanes | Status |
 |---|---|---|---|
 | **M1** | Correctness bugfixes, `cad/wasm` cache alloc/clone fix, warm-pool/eviction fixes, quick zero-risk wins | M1-A, M1-B, M1-C | Done (`d75ea60f`; full `check.py` + `build-web.py` green; Opus H1/H2/M1–M3 + L2 fixed, remainder Low) |
-| **M2** | Core WASM32 `resolve_mechanical` speedup (~750 ms → <150 ms target) | M2-A, M2-B | Pending |
+| **M2** | Core WASM32 `resolve_mechanical` speedup (~750 ms → <150 ms target) | M2-A, M2-B | Done (`cdde602b`; full `check.py` + `build-web.py` green; Opus H1/M1–M3 fixed. M4/M5 accepted as spec-mandated: `required_offset`/analytic expansions may shift results ≤0.001 mm (always feasible) and `profile_contains` now tests the full disc (stricter, more correct). Native A/B ~24% gasket resolve; browser bench in `.evidence/wave-m2-bench-workspaces.log`) |
 | **M3** | Warm `same_location` tab switches, `Rc<[f32]>` sharing, 60 Hz Case drag, renderer & worker marshaling | M3-A, M3-B, M3-C | Pending |
 | **M4** | Exact B-rep `contours::Ring` acceleration, 2.5D IR unification, compiler dedup, dead-code removal & god-module splits | M4-A, M4-B, M4-C | Pending |
 
