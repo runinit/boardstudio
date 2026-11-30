@@ -2407,3 +2407,228 @@ fn choc_top_mount_skirt_bezel_and_blind_seat_form_one_oriented_shell() {
     material(&mesh, [-5.5, 8., 3.25], false);
     material(&mesh, [-5.5, 8., 4.5], true);
 }
+
+#[test]
+fn preview_cone_clip_plane_fallback_matches_exact_trim_rejection() {
+    let stock = || BodyOp::Extrude {
+        id: "stock".into(),
+        outer: exact_rect(0., 0., 40., 30.),
+        holes: vec![],
+        z_min: 0.,
+        z_max: 8.,
+        semantic: None,
+    };
+    let cone = || BodyOp::SubtractCone {
+        id: "countersink".into(),
+        at: Vec2 { x: 12., y: 15. },
+        r_bottom: 1.,
+        r_top: 2.,
+        z_min: 6.,
+        z_max: 8.,
+        semantic: None,
+    };
+    let plane = |id: &str, origin: [f64; 3], normal: [f64; 3]| BodyOp::ClipPlane {
+        id: id.into(),
+        origin: Vec3 {
+            x: origin[0],
+            y: origin[1],
+            z: origin[2],
+        },
+        normal: Vec3 {
+            x: normal[0],
+            y: normal[1],
+            z: normal[2],
+        },
+        semantic: None,
+    };
+    // A plane slicing through the cone envelope must trim a conical face in
+    // exact B-rep (brep3d/clip.rs); the faceted preview defers instead.
+    let cut = ops_case(
+        vec![stock(), cone(), plane("cut", [12., 0., 0.], [1., 0., 0.])],
+        false,
+    );
+    assert!(crate::preview_layered_mesh(&cut).unwrap().is_none());
+    assert!(
+        build_layered_case(&cut)
+            .err()
+            .unwrap()
+            .contains("cannot trim conical surface")
+    );
+    // A plane that never touches the cone envelope keeps the fast path with
+    // preview and exact in agreement.
+    let kept = ops_case(
+        vec![stock(), cone(), plane("far", [-5., 0., 0.], [-1., 0., 0.])],
+        false,
+    );
+    let preview = crate::preview_layered_mesh(&kept)
+        .unwrap()
+        .expect("far plane keeps the fast preview");
+    let exact = crate::mesh_profile(&crate::build_case(&kept).unwrap()).unwrap();
+    let triangles = |mesh: &MeshBuffers| -> Vec<[Point3; 3]> {
+        mesh.positions
+            .as_chunks::<9>()
+            .0
+            .iter()
+            .map(|coords| {
+                std::array::from_fn(|i| {
+                    Point3::new(
+                        f64::from(coords[i * 3]),
+                        f64::from(coords[i * 3 + 1]),
+                        f64::from(coords[i * 3 + 2]),
+                    )
+                })
+            })
+            .collect()
+    };
+    let preview_triangles = triangles(&preview);
+    assert!(crate::profile::closed_oriented_shell_triangles(
+        &preview_triangles
+    ));
+    let volumes = [&preview_triangles, &triangles(&exact)]
+        .map(|t| crate::profile::shell_signed_volume(t.iter().copied()));
+    assert!(volumes[0] > 0. && volumes[1] > 0.);
+    assert!(
+        (volumes[0] - volumes[1]).abs() <= volumes[1] * 0.005,
+        "preview volume {} vs exact {}",
+        volumes[0],
+        volumes[1]
+    );
+}
+
+#[test]
+fn preview_step_rabbet_inner_hole_matches_exact() {
+    // C-shaped outline whose inward offset pinches the notch shut, trapping a
+    // void loop that the exact kernel treats as part of the rabbet cutter.
+    let outline = ExactRing::from_polygon(&[
+        Vec2 { x: 0., y: 0. },
+        Vec2 { x: 40., y: 0. },
+        Vec2 { x: 40., y: 18. },
+        Vec2 { x: 16., y: 18. },
+        Vec2 { x: 16., y: 22. },
+        Vec2 { x: 40., y: 22. },
+        Vec2 { x: 40., y: 40. },
+        Vec2 { x: 0., y: 40. },
+    ]);
+    let input = ops_case(
+        vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: outline.clone(),
+                holes: vec![],
+                z_min: 0.,
+                z_max: 6.,
+                semantic: None,
+            },
+            BodyOp::StepRabbet {
+                id: "lip".into(),
+                ring: outline,
+                z_min: 4.,
+                z_max: 6.,
+                inset: 6.,
+                semantic: None,
+            },
+        ],
+        false,
+    );
+    let preview = crate::preview_layered_mesh(&input)
+        .unwrap()
+        .expect("rabbet with trapped offset void keeps the fast preview");
+    let model = build_layered_case(&input).unwrap();
+    let mesh = check_ops_model_volume(&model, 6846.905106663363);
+    // The pinched notch interior is cutter material: air in the exact solid.
+    material(&mesh, [28., 20., 5.], false);
+    let preview_triangles: Vec<[Point3; 3]> = preview
+        .positions
+        .as_chunks::<9>()
+        .0
+        .iter()
+        .map(|coords| {
+            std::array::from_fn(|i| {
+                Point3::new(
+                    f64::from(coords[i * 3]),
+                    f64::from(coords[i * 3 + 1]),
+                    f64::from(coords[i * 3 + 2]),
+                )
+            })
+        })
+        .collect();
+    assert!(crate::profile::closed_oriented_shell_triangles(
+        &preview_triangles
+    ));
+    let preview_volume = crate::profile::shell_signed_volume(preview_triangles.into_iter());
+    assert!(
+        (preview_volume - mesh.volume()).abs() <= mesh.volume() * 0.005,
+        "preview volume {preview_volume} vs exact {}",
+        mesh.volume()
+    );
+    // A corridor pinch that splits the offset into two islands exercises the
+    // multi-outer assign_holes path with the same preview==exact agreement.
+    let dumbbell = ExactRing::from_polygon(&[
+        Vec2 { x: 0., y: 0. },
+        Vec2 { x: 14., y: 0. },
+        Vec2 { x: 14., y: 8. },
+        Vec2 { x: 26., y: 8. },
+        Vec2 { x: 26., y: 0. },
+        Vec2 { x: 40., y: 0. },
+        Vec2 { x: 40., y: 20. },
+        Vec2 { x: 26., y: 20. },
+        Vec2 { x: 26., y: 12. },
+        Vec2 { x: 14., y: 12. },
+        Vec2 { x: 14., y: 20. },
+        Vec2 { x: 0., y: 20. },
+    ]);
+    let split = ops_case(
+        vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: dumbbell.clone(),
+                holes: vec![],
+                z_min: 0.,
+                z_max: 6.,
+                semantic: None,
+            },
+            BodyOp::StepRabbet {
+                id: "lip".into(),
+                ring: dumbbell,
+                z_min: 4.,
+                z_max: 6.,
+                inset: 3.,
+                semantic: None,
+            },
+        ],
+        false,
+    );
+    let preview = crate::preview_layered_mesh(&split)
+        .unwrap()
+        .expect("split offset keeps the fast preview");
+    let model = build_layered_case(&split).unwrap();
+    let mesh = check_ops_model_volume(&model, 2883.84);
+    // The pinched corridor is cutter material; the chambers stay solid.
+    material(&mesh, [20., 10., 5.], false);
+    material(&mesh, [7., 10., 5.], true);
+    material(&mesh, [33., 10., 5.], true);
+    let preview_triangles: Vec<[Point3; 3]> = preview
+        .positions
+        .as_chunks::<9>()
+        .0
+        .iter()
+        .map(|coords| {
+            std::array::from_fn(|i| {
+                Point3::new(
+                    f64::from(coords[i * 3]),
+                    f64::from(coords[i * 3 + 1]),
+                    f64::from(coords[i * 3 + 2]),
+                )
+            })
+        })
+        .collect();
+    assert!(crate::profile::closed_oriented_shell_triangles(
+        &preview_triangles
+    ));
+    let preview_volume = crate::profile::shell_signed_volume(preview_triangles.into_iter());
+    assert!(
+        (preview_volume - mesh.volume()).abs() <= mesh.volume() * 0.005,
+        "preview volume {preview_volume} vs exact {}",
+        mesh.volume()
+    );
+}

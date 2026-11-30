@@ -282,10 +282,15 @@ fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
                 );
             }
         }
-        let exact = cache::body(&ir, operation, false, &mut |phase| {
-            panic!("upgrade missed: {phase}")
-        })
-        .unwrap();
+        let exact = if operation == "step" {
+            // Cold STEP exports never publish, so the exact consumer builds on demand.
+            cache::body(&ir, operation, false, &mut |_| Ok(())).unwrap()
+        } else {
+            cache::body(&ir, operation, false, &mut |phase| {
+                panic!("upgrade missed: {phase}")
+            })
+            .unwrap()
+        };
         assert!(exact.model.is_some());
         let (display, exact) = preview_body_data(&ir, operation, true, |_| Ok(())).unwrap();
         assert!(exact, "{operation}");
@@ -443,33 +448,83 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
 }
 
 #[test]
-fn step_only_export_reuses_exact_model_without_building_an_unused_mesh() {
+fn cold_step_only_exports_reuse_warm_models_without_eviction() {
     let body = holed_plate();
+    // Warm a preview entry that a cold manufacturing export must not displace.
+    let warm = preview_body_data(&body, "step-evict-control", false, |_| Ok(()))
+        .unwrap()
+        .0;
+    let mut cold = holed_plate();
+    cold.body.z = Some(7.);
+    cold.body.id = "cold-step".into();
+    cold.body.name = "Cold Step".into();
     let ir = PreparedCaseAssemblyIR {
-        revision: body.revision,
-        bodies: vec![body.clone()],
+        revision: cold.revision,
+        bodies: vec![cold.clone()],
     };
-    let key = "step-only-new-scope".to_string();
+    let key = "cold-step".to_string();
     let (revision, bytes) = step_only_data(&ir, std::slice::from_ref(&key)).unwrap();
-    assert_eq!(revision, 1);
+    assert_eq!(revision, cold.revision);
     assert!(!bytes.is_empty());
-    let before = cache::body(&body, &key, false, &mut |_| Ok(())).unwrap();
+    let expected = boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
+        id: &cold.body.id,
+        name: &cold.body.name,
+        model: &boardstudio_cad::build_case(&cold).unwrap(),
+    }])
+    .unwrap();
+    assert_eq!(bytes, expected);
+    // The warm preview entry survives the cold export without rebuilding.
+    let retained = cache::body(&body, "step-evict-control", false, &mut |phase| {
+        panic!("cold STEP evicted a warm preview at {phase}")
+    })
+    .unwrap();
+    assert!(std::rc::Rc::ptr_eq(&warm, retained.mesh.as_ref().unwrap()));
+    // The cold export published nothing: the same geometry still builds on demand.
     let mut phases = Vec::new();
-    preview_body_data(&body, &key, false, |phase| {
+    cache::body(&cold, &key, false, &mut |phase| {
         phases.push(phase);
         Ok(())
     })
     .unwrap();
+    assert_eq!(phases, ["building"]);
+}
+
+#[test]
+fn warm_hits_share_geometry_without_rebuilding() {
+    let body = holed_plate();
+    let scope = "zero-clone-hit";
+    let first = preview_body_data(&body, scope, false, |_| Ok(()))
+        .unwrap()
+        .0;
+    // Identity-only edits plus signed zero must hit the same entry without work.
+    let mut edited = body.clone();
+    edited.revision = 99;
+    edited.body.id = "new-id".into();
+    edited.body.name = "New name".into();
+    edited.body.board_id = "another-board".into();
+    edited.body.material_id = Some("brass".into());
+    edited.body.clearance = -0.;
+    edited.regions[0].outer[0].x = -0.;
+    assert!(cache::same_geometry(&body, &edited));
+    assert_eq!(cache::geometry_hash(&body), cache::geometry_hash(&edited));
+    let second = preview_body_data(&edited, scope, false, |phase| panic!("unexpected {phase}"))
+        .unwrap()
+        .0;
+    assert!(std::rc::Rc::ptr_eq(&first, &second));
     assert_eq!(
-        phases,
-        ["tessellating"],
-        "STEP-only must retain exact geometry without meshing it"
+        cache::estimated_ir_bytes(&body),
+        cache::estimated_ir_bytes(&body.clone())
     );
-    let after = cache::body(&body, &key, false, &mut |_| Ok(())).unwrap();
-    assert!(std::rc::Rc::ptr_eq(
-        before.model.as_ref().unwrap(),
-        after.model.as_ref().unwrap()
-    ));
+    assert!(cache::estimated_ir_bytes(&body) > 0);
+    // Geometry edits must miss and build a distinct entry.
+    let mut changed = body.clone();
+    changed.body.thickness = 3.;
+    assert!(!cache::same_geometry(&body, &changed));
+    assert_ne!(cache::geometry_hash(&body), cache::geometry_hash(&changed));
+    let third = preview_body_data(&changed, scope, false, |_| Ok(()))
+        .unwrap()
+        .0;
+    assert!(!std::rc::Rc::ptr_eq(&first, &third));
 }
 
 #[test]
