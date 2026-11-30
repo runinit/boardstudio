@@ -567,6 +567,7 @@ fn use_renderer_updates(
                             projection.payload.warm_scene_key.clone(),
                         )? {
                             *interaction.applied.borrow_mut() = Some(identity.clone());
+                            // Full scenes and body patches both clear the live preview.
                             applied_live_preview.borrow_mut().take();
                             applied_handles.borrow_mut().take();
                             // Live drag frames keep the camera, so they must not
