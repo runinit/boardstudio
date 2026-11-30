@@ -172,7 +172,7 @@ fn foam_fallback_uses_the_shared_effective_courtyard() {
     .unwrap();
     let part = part_at("u1", "pad-part", 0.0, 0.0);
     let (polygon, source) = fallback_foam_geometry(&part, &definition).unwrap();
-    assert_eq!(source, "inferred footprint bounds");
+    assert_eq!(source, CourtyardSource::Inferred);
     assert_eq!(
         polygon,
         definition

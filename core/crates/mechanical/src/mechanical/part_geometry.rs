@@ -52,6 +52,7 @@ pub(super) fn collect_part_geometry(
     let mut profile_openings = Vec::new();
     let mut plate_foam_clearances = Vec::new();
     let mut bottom_foam_clearances = Vec::new();
+    let mut inferred_foam_part_ids = Vec::new();
     let datums = super::datums::EnclosureDatums::solve(config, -config.pcb_thickness, 0.0);
     let pcb_bottom = datums.pcb_bottom;
     let bottom_foam_z = datums.bottom_foam_z;
@@ -154,12 +155,10 @@ pub(super) fn collect_part_geometry(
                         document.revision,
                         &mut expanded_foam_cache,
                     ) {
-                        Ok(()) => {
-                            let message = format!(
-                                "Foam clearance uses the {source} as a conservative footprint approximation because no explicit mechanical clearance is assigned; a 3D model is not required."
-                            );
-                            reporter.report("foam-approximation", Severity::Warning, &message);
+                        Ok(()) if source == CourtyardSource::Inferred => {
+                            inferred_foam_part_ids.push(part.id.clone());
                         }
+                        Ok(()) => {}
                         Err(message) => {
                             reporter.report("foam-approximation", Severity::Error, &message);
                         }
@@ -560,6 +559,18 @@ pub(super) fn collect_part_geometry(
                 plate_contours.push(cutout);
             }
         }
+    }
+    let inferred_count = inferred_foam_part_ids.len();
+    if inferred_count > 0 {
+        let parts = if inferred_count == 1 { "part" } else { "parts" };
+        resolver.issue(
+            "foam-approximation",
+            Severity::Info,
+            &format!(
+                "Foam clearances use inferred courtyard bounds for {inferred_count} {parts}. To customize, assign a mechanical profile or author a footprint courtyard."
+            ),
+            inferred_foam_part_ids,
+        );
     }
     resolver.result.plate_contours = super::stack::union_plate_cutouts(resolver, plate_contours);
     PartGeometry {

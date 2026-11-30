@@ -7,14 +7,10 @@ use crate::model::*;
 pub(super) fn fallback_foam_geometry(
     part: &Part,
     definition: &PartDefinition,
-) -> Option<(Vec<Vec2>, &'static str)> {
+) -> Option<(Vec<Vec2>, CourtyardSource)> {
     let effective = definition.effective_courtyard(part.keycap);
-    let source = match effective.source {
-        CourtyardSource::Authored => "footprint courtyard",
-        CourtyardSource::Inferred => "inferred footprint bounds",
-        CourtyardSource::Missing => return None,
-    };
-    Some((effective.points.into_owned(), source))
+    (effective.source != CourtyardSource::Missing)
+        .then(|| (effective.points.into_owned(), effective.source))
 }
 
 pub(super) fn expanded_clearance(

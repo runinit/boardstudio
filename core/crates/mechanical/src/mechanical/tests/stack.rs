@@ -45,11 +45,16 @@ fn custom_dimensions_and_disabled_foam_survive_normalization() {
     );
 }
 #[test]
-fn no_model_foam_fallbacks_transform_union_and_warn() {
+fn foam_fallback_cutouts_are_preserved_and_only_inferred_parts_are_reported() {
     let mut doc = ProjectDoc::empty("foam", "foam");
     doc.boards.push(board(
         "board",
-        vec!["front-a".into(), "front-b".into(), "back".into()],
+        vec![
+            "front-a".into(),
+            "front-b".into(),
+            "back".into(),
+            "back-b".into(),
+        ],
         1.6,
     ));
     doc.parts.extend([
@@ -72,6 +77,7 @@ fn no_model_foam_fallbacks_transform_union_and_warn() {
             Side::Front,
         ),
         part_full("back", "pad-only-part", "J1", 70.0, 70.0, 0.0, Side::Back),
+        part_full("back-b", "pad-only-part", "J2", 90.0, 70.0, 0.0, Side::Back),
     ]);
     doc.definitions.extend([
         serde_json::from_value(serde_json::json!({
@@ -125,7 +131,8 @@ fn no_model_foam_fallbacks_transform_union_and_warn() {
             .collect::<Vec<_>>()
     };
     let front_holes = hole_bounds(plate_foam);
-    let back_holes = hole_bounds(bottom_foam);
+    let mut back_holes = hole_bounds(bottom_foam);
+    back_holes.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert_eq!(
         front_holes.len(),
         1,
@@ -133,15 +140,62 @@ fn no_model_foam_fallbacks_transform_union_and_warn() {
     );
     assert!((front_holes[0].0 - 15.7).abs() < 0.01);
     assert!((front_holes[0].1 - 27.3).abs() < 0.01);
-    assert_eq!(back_holes.len(), 1, "back-side pads clear only bottom foam");
+    assert_eq!(back_holes.len(), 2, "back-side pads clear only bottom foam");
     assert!((back_holes[0].0 - 67.45).abs() < 0.01);
     assert!((back_holes[0].1 - 70.55).abs() < 0.01);
-    assert!(assembly.diagnostics.iter().any(|finding| {
-        finding.id == "mechanical:foam-approximation:front-a"
-            && finding.severity == Severity::Warning
-    }));
+    assert!((back_holes[1].0 - 87.45).abs() < 0.01);
+    assert!((back_holes[1].1 - 90.55).abs() < 0.01);
+    let approximation_findings: Vec<_> = assembly
+        .diagnostics
+        .iter()
+        .filter(|finding| finding.id.starts_with("mechanical:foam-approximation"))
+        .collect();
+    assert_eq!(
+        approximation_findings.len(),
+        1,
+        "{approximation_findings:?}"
+    );
+    let finding = approximation_findings[0];
+    assert_eq!(finding.id, "mechanical:foam-approximation");
+    assert_eq!(finding.severity, Severity::Info);
+    assert_eq!(finding.scope, Scope::Case);
+    assert_eq!(finding.target_ids, ["back", "back-b"]);
     assert!(!assembly.generation_blocked);
 }
+
+#[test]
+fn absent_foam_bounds_and_missing_definitions_still_warn_per_part() {
+    let mut doc = switch_document(
+        vec![
+            part_at("bare", "bare-definition", 15.0, 20.0),
+            part_at("undefined", "missing-definition", 30.0, 20.0),
+        ],
+        vec![definition("bare-definition", "custom", None)],
+    );
+    doc.mechanical = Some(config());
+
+    let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 50.0, 50.0)]);
+    let warnings: Vec<_> = assembly
+        .diagnostics
+        .iter()
+        .filter(|finding| finding.id.starts_with("mechanical:foam-bounds:"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{:?}", assembly.diagnostics);
+    for part_id in ["bare", "undefined"] {
+        assert!(warnings.iter().any(|finding| {
+            finding.id == format!("mechanical:foam-bounds:{part_id}")
+                && finding.severity == Severity::Warning
+                && finding.target_ids == [part_id]
+        }));
+    }
+    assert!(
+        !assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id.starts_with("mechanical:foam-approximation"))
+    );
+}
+
 #[test]
 fn integrated_frame_uses_lid_and_separate_bottom() {
     let mut doc = ProjectDoc::empty("test", "test");
