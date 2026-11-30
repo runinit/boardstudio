@@ -70,26 +70,33 @@ pub fn preview_body(
     input: JsValue,
     key: String,
     progress: js_sys::Function,
-    allow_fast_sheet: Option<bool>,
+    allow_fast_preview: Option<bool>,
 ) -> Result<JsValue, JsValue> {
     let ir: PreparedCaseIR = deserialize(input)?;
-    let mesh = preview_body_data(&ir, &key, allow_fast_sheet.unwrap_or(false), |phase| {
-        progress
-            .call1(&JsValue::NULL, &JsValue::from_str(phase))
-            .map(|_| ())
-            .map_err(|_| "Progress callback failed".to_string())
-    })
-    .map_err(js_error)?;
-    mesh_to_js(&mesh)
+    let (mesh, exact) =
+        preview_body_data(&ir, &key, allow_fast_preview.unwrap_or(false), |phase| {
+            progress
+                .call1(&JsValue::NULL, &JsValue::from_str(phase))
+                .map(|_| ())
+                .map_err(|_| "Progress callback failed".to_string())
+        })
+        .map_err(js_error)?;
+    let result = mesh_to_js(&mesh)?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("exact"),
+        &JsValue::from_bool(exact),
+    )?;
+    Ok(result)
 }
 
 fn preview_body_data(
     ir: &PreparedCaseIR,
     key: &str,
-    allow_fast_sheet: bool,
+    allow_fast_preview: bool,
     mut progress: impl FnMut(&'static str) -> Result<(), String>,
-) -> Result<std::rc::Rc<MeshData>, String> {
-    let entry = if allow_fast_sheet {
+) -> Result<(std::rc::Rc<MeshData>, bool), String> {
+    let entry = if allow_fast_preview {
         cache::preview_mesh_only(ir, key, &mut progress)?
     } else {
         cache::body(ir, key, true, &mut progress)?
@@ -98,6 +105,7 @@ fn preview_body_data(
         .mesh
         .as_ref()
         .cloned()
+        .map(|mesh| (mesh, entry.model.is_some()))
         .ok_or_else(|| "Case preview has no mesh".into())
 }
 

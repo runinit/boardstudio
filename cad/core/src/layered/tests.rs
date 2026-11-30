@@ -9,6 +9,7 @@ pub(super) use cgmath::prelude::*;
 pub(super) use oracle::*;
 
 mod flat_sheet;
+mod layered_preview;
 mod oracle;
 
 pub(super) type Vector2 = cgmath::Vector2<f64>;
@@ -2399,7 +2400,7 @@ fn choc_top_mount_skirt_bezel_and_blind_seat_form_one_oriented_shell() {
     let model = crate::build_case(&input).expect("Top Mount top-case");
     let solids = model.test_solids();
     assert_eq!(solids.len(), 1);
-    check_solid(&solids[0]);
+    check_solid(solids[0]);
     let mesh = shell_to_polygon_strict(&solids[0].boundaries()[0], 1e-3).unwrap();
     material(&mesh, [-7., 8., 4.5], false);
     material(&mesh, [-7., 8., 7.], true);

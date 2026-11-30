@@ -14,7 +14,8 @@ pub(super) struct CachedBody {
 const CACHE_ENTRIES: usize = 64;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_SOLIDS: usize = 256;
-const CACHE_TOPOLOGY: usize = 8192;
+const CACHE_TOPOLOGY: usize = 65_536;
+const CACHE_ENTRY_TOPOLOGY: usize = 32_768;
 thread_local! {
     static CACHE: RefCell<VecDeque<Rc<CachedBody>>> = const { RefCell::new(VecDeque::new()) };
 }
@@ -57,7 +58,7 @@ fn exceeds_budget([solids, topology, bytes]: [usize; 3]) -> bool {
 }
 
 fn remember(entry: Rc<CachedBody>) {
-    if exceeds_budget(entry.cost()) {
+    if entry.complexity.1 > CACHE_ENTRY_TOPOLOGY || exceeds_budget(entry.cost()) {
         return;
     }
     CACHE.with(|cache| {
@@ -151,22 +152,22 @@ fn load(
     ir: &PreparedCaseIR,
     scope: Option<&str>,
     want_mesh: bool,
-    allow_fast_sheet: bool,
+    allow_fast_preview: bool,
     progress: &mut impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<Rc<CachedBody>, String> {
     let geometry = checked_geometry(ir)?;
     let cached = lookup(&geometry, scope);
     if let Some(entry) = cached.as_ref().filter(|entry| {
-        (allow_fast_sheet || entry.model.is_some()) && (!want_mesh || entry.mesh.is_some())
+        (allow_fast_preview || entry.model.is_some()) && (!want_mesh || entry.mesh.is_some())
     }) {
         return Ok(Rc::clone(entry));
     }
     let scope = scope
         .or_else(|| cached.as_ref().map(|entry| entry.scope.as_str()))
         .unwrap_or_default();
-    if allow_fast_sheet
+    if allow_fast_preview
         && cached.is_none()
-        && let Some(mesh) = boardstudio_cad::preview_flat_sheet_mesh(ir)?
+        && let Some(mesh) = boardstudio_cad::preview_layered_mesh(ir)?
     {
         progress("tessellating")?;
         return Ok(store(geometry, scope, None, Some(mesh)));

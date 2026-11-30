@@ -14,21 +14,24 @@ fn stl_export_uses_requested_tolerances_and_keeps_warm_preview() {
         u32::from_le_bytes(stl[80..84].try_into().unwrap()),
         standard.triangles
     );
-    let warm = preview_body_data(&ir, "stl-control", false, |_| Ok(())).unwrap();
+    let warm = preview_body_data(&ir, "stl-control", false, |_| Ok(()))
+        .unwrap()
+        .0;
     let (_, fine) = export_stl_body_data(&ir, ExportMeshQuality::Fine.options()).unwrap();
     assert!(fine.triangles > standard.triangles);
     assert_eq!(fine.deflection_mm, 0.005);
-    let again = preview_body_data(&ir, "stl-control", false, |phase| {
+    let (again, exact) = preview_body_data(&ir, "stl-control", false, |phase| {
         panic!("unexpected {phase}")
     })
     .unwrap();
+    assert!(exact);
     assert!(Rc::ptr_eq(&warm, &again));
 }
 
 #[test]
 fn generated_analysis_keeps_body_geometry_and_face_tags_without_certification() {
     let ir = holed_plate();
-    let display = preview_body_data(&ir, "", false, |_| Ok(())).unwrap();
+    let display = preview_body_data(&ir, "", false, |_| Ok(())).unwrap().0;
     let analysis =
         generated_body_analysis_data(&ir, GeneratedBodyAnalysisOptions::default()).unwrap();
     assert_eq!(analysis.deflection_mm, 0.1);
@@ -156,15 +159,70 @@ fn mesh_volume(mesh: &MeshData) -> f64 {
 
 #[test]
 fn exact_consumers_upgrade_mesh_only_sheet_entries() {
-    for operation in ["exact", "step", "stl", "analysis"] {
-        let mut ir = holed_plate();
-        // Give each operation a fresh geometry even on the unscoped analysis/STL lookup.
-        ir.body.z = Some(match operation {
-            "exact" => 1.,
-            "step" => 2.,
-            "stl" => 3.,
-            _ => 4.,
-        });
+    assert_upgrades(&holed_plate(), Some(14400.));
+}
+
+#[test]
+fn exact_consumers_upgrade_mesh_only_layered_case_entries() {
+    use boardstudio_contracts::{BodyOp, ExactRing, Vec3};
+
+    let pair: PreparedCaseAssemblyIR = serde_json::from_str(include_str!(
+        "../../../../core/tests/fixtures/layered/gasketed-pair.prepared.json"
+    ))
+    .unwrap();
+    let tray = &pair.bodies[0];
+    assert_upgrades(tray, None);
+
+    let mut two_piece = plain_plate();
+    let outer = ExactRing::from_polygon(&two_piece.regions[0].outer);
+    let pocket = ExactRing::from_polygon(&holed_plate().regions[0].holes[0]);
+    two_piece.body.ops = vec![
+        BodyOp::Extrude {
+            id: "stock".into(),
+            outer: outer.clone(),
+            holes: vec![],
+            z_min: 0.,
+            z_max: 5.,
+            semantic: None,
+        },
+        BodyOp::SubtractPrism {
+            id: "pocket".into(),
+            ring: pocket,
+            z_min: 2.,
+            z_max: 5.,
+            semantic: None,
+        },
+        BodyOp::StepRabbet {
+            id: "rabbet".into(),
+            ring: outer,
+            z_min: 4.,
+            z_max: 5.,
+            inset: 1.,
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "clip".into(),
+            origin: Vec3 {
+                x: 0.,
+                y: 0.,
+                z: 0.1,
+            },
+            normal: Vec3 {
+                x: 0.,
+                y: 0.01,
+                z: -1.,
+            },
+            semantic: None,
+        },
+    ];
+    assert_upgrades(&two_piece, None);
+}
+
+fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
+    for (index, operation) in ["exact", "step", "stl", "analysis"].into_iter().enumerate() {
+        let mut ir = body.clone();
+        // STL and analysis look up geometry without a scope.
+        ir.body.pose = boardstudio_contracts::Pose3::translation(index as f64, 0., 0.);
         let model = boardstudio_cad::build_case(&ir).unwrap();
         let exact_mesh = boardstudio_cad::mesh_profile(&model).unwrap();
         let assembly = PreparedCaseAssemblyIR {
@@ -172,9 +230,22 @@ fn exact_consumers_upgrade_mesh_only_sheet_entries() {
             bodies: vec![ir.clone()],
         };
         let keys = &[operation.to_owned()];
+        let cold_step = || {
+            boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
+                id: &ir.body.id,
+                name: &ir.body.name,
+                model: &model,
+            }])
+            .unwrap()
+        };
 
-        let fast_mesh = preview_body_data(&ir, operation, true, |_| Ok(())).unwrap();
-        assert!((mesh_volume(&fast_mesh) - 14400.).abs() < 1e-5);
+        let (fast_mesh, exact) = preview_body_data(&ir, operation, true, |_| Ok(())).unwrap();
+        assert!(!exact, "{operation}");
+        let volume = mesh_volume(&fast_mesh);
+        assert!(volume > 0.);
+        if let Some(want) = analytic_volume {
+            assert!((volume - want).abs() < 1e-5);
+        }
         let warm =
             cache::preview_mesh_only(&ir, operation, &mut |phase| panic!("unexpected {phase}"))
                 .unwrap();
@@ -186,17 +257,11 @@ fn exact_consumers_upgrade_mesh_only_sheet_entries() {
                 let result = full_assembly_data(&assembly, keys).unwrap();
                 assert_eq!(result.mesh.positions, exact_mesh.positions);
                 assert_eq!(result.mesh.normals, exact_mesh.normals);
-                assert!(!result.step.is_empty());
+                assert_eq!(result.step, cold_step());
             }
             "step" => {
                 let (_, actual) = step_only_data(&assembly, keys).unwrap();
-                let expected = boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
-                    id: &ir.body.id,
-                    name: &ir.body.name,
-                    model: &model,
-                }])
-                .unwrap();
-                assert_eq!(actual, expected);
+                assert_eq!(actual, cold_step());
             }
             "stl" => {
                 let options = ExportMeshOptions::default();
@@ -222,7 +287,8 @@ fn exact_consumers_upgrade_mesh_only_sheet_entries() {
         })
         .unwrap();
         assert!(exact.model.is_some());
-        let display = preview_body_data(&ir, operation, false, |_| Ok(())).unwrap();
+        let (display, exact) = preview_body_data(&ir, operation, true, |_| Ok(())).unwrap();
+        assert!(exact, "{operation}");
         assert_eq!(display.positions, exact_mesh.positions);
         assert_eq!(display.normals, exact_mesh.normals);
         assert!(!std::rc::Rc::ptr_eq(&fast_mesh, &display));
@@ -276,12 +342,12 @@ fn preview_reuses_geometry_across_revisions_and_body_identity() {
     renamed.body.id = "renamed".into();
     renamed.body.name = "Renamed body".into();
     let mut phases = Vec::new();
-    let a = preview_body_data(&first, "same-scope", false, |phase| {
+    let (a, _) = preview_body_data(&first, "same-scope", false, |phase| {
         phases.push(phase);
         Ok(())
     })
     .unwrap();
-    let b = preview_body_data(&renamed, "same-scope", false, |phase| {
+    let (b, _) = preview_body_data(&renamed, "same-scope", false, |phase| {
         phases.push(phase);
         Ok(())
     })
@@ -307,7 +373,9 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
     ir.bodies[0].body.name = "Bottom's tray".into();
     ir.bodies[1].body.id = "top".into();
     ir.bodies[1].body.name = "Top lid".into();
-    let local = preview_body_data(&ir.bodies[1], "", false, |_| Ok(())).unwrap();
+    let local = preview_body_data(&ir.bodies[1], "", false, |_| Ok(()))
+        .unwrap()
+        .0;
     ir.bodies[1].body.pose = boardstudio_contracts::Pose3::translation(100., 0., 0.);
     let (revision, cached_step) = step_only_data(&ir, &[String::new(), String::new()]).unwrap();
     let result = build_assembly_data(ir).unwrap();
@@ -408,7 +476,9 @@ fn step_only_export_reuses_exact_model_without_building_an_unused_mesh() {
 fn analysis_reuses_preview_geometry_across_visual_identity_and_signed_zero() {
     let body = holed_plate();
     let scope = "preview-source-scope";
-    let mesh = preview_body_data(&body, scope, false, |_| Ok(())).unwrap();
+    let mesh = preview_body_data(&body, scope, false, |_| Ok(()))
+        .unwrap()
+        .0;
     let preview = cache::body(&body, scope, false, &mut |_| Ok(())).unwrap();
     let mut edited = body;
     edited.body.board_id = "another-board".into();
@@ -420,8 +490,9 @@ fn analysis_reuses_preview_geometry_across_visual_identity_and_signed_zero() {
         preview.model.as_ref().unwrap(),
         analysis.model.as_ref().unwrap()
     ));
-    let reused =
-        preview_body_data(&edited, scope, false, |_| panic!("expected warm preview")).unwrap();
+    let reused = preview_body_data(&edited, scope, false, |_| panic!("expected warm preview"))
+        .unwrap()
+        .0;
     assert!(std::rc::Rc::ptr_eq(&mesh, &reused));
     edited.body.z = Some(f64::NAN);
     assert!(cache::analysis_body(&edited).is_err());
@@ -454,11 +525,17 @@ fn caller_key_cannot_override_geometry_or_scope_identity() {
     let first = holed_plate();
     let mut changed = first.clone();
     changed.body.thickness = 3.;
-    let a = preview_body_data(&first, "untrusted-key", false, |_| Ok(())).unwrap();
-    let b = preview_body_data(&changed, "untrusted-key", false, |_| Ok(())).unwrap();
+    let a = preview_body_data(&first, "untrusted-key", false, |_| Ok(()))
+        .unwrap()
+        .0;
+    let b = preview_body_data(&changed, "untrusted-key", false, |_| Ok(()))
+        .unwrap()
+        .0;
     assert!(!std::rc::Rc::ptr_eq(&a, &b));
     assert!((mesh_volume(&b) - 21600.).abs() < 1e-5);
-    let c = preview_body_data(&first, "other-scope", false, |_| Ok(())).unwrap();
+    let c = preview_body_data(&first, "other-scope", false, |_| Ok(()))
+        .unwrap()
+        .0;
     assert!(!std::rc::Rc::ptr_eq(&a, &c));
 }
 
@@ -476,7 +553,7 @@ fn failed_preview_progress_does_not_publish_and_the_same_input_can_retry() {
     .unwrap();
     assert_eq!(error, "callback stopped this preview");
     let mut phases = Vec::new();
-    let mesh = preview_body_data(&body, "retry-scope", false, |phase| {
+    let (mesh, _) = preview_body_data(&body, "retry-scope", false, |phase| {
         phases.push(phase);
         Ok(())
     })
@@ -651,28 +728,42 @@ fn the_solid_budget_refuses_to_retain_a_257_component_model() {
     );
 }
 
-#[test]
-fn the_topology_budget_refuses_to_retain_an_oversized_exact_polygon() {
+fn dense_plate(vertices: usize) -> PreparedCaseIR {
     let mut body = plain_plate();
-    body.regions[0].outer = (0..1180)
+    body.regions[0].outer = (0..vertices)
         .map(|i| {
-            let a = std::f64::consts::TAU * i as f64 / 1180.;
+            let a = std::f64::consts::TAU * i as f64 / vertices as f64;
             boardstudio_contracts::Vec2 {
                 x: 20. * a.cos(),
                 y: 20. * a.sin(),
             }
         })
         .collect();
+    body
+}
+
+#[test]
+fn dense_exact_body_above_the_old_budget_hits_on_immediate_repeat() {
+    let body = dense_plate(1_180);
+    let entry = cache::body(&body, "dense", true, &mut |_| Ok(())).unwrap();
+    assert!(entry.exact_model().unwrap().cache_complexity().1 > 8_192);
+    let warm = cache::body(&body, "dense", true, &mut |phase| {
+        panic!("unexpected {phase}")
+    })
+    .unwrap();
+    assert!(std::rc::Rc::ptr_eq(&entry, &warm));
+}
+
+#[test]
+fn the_entry_topology_ceiling_refuses_to_retain_an_oversized_exact_polygon() {
+    let body = dense_plate(4_700);
     let entry = cache::body(&body, "topology-budget", false, &mut |_| Ok(())).unwrap();
-    assert!(
-        entry.exact_model().unwrap().cache_complexity().1 > 8192,
-        "the oversized polygon exceeds the topology budget"
-    );
+    assert!(entry.exact_model().unwrap().cache_complexity().1 > 32_768);
     let weak = std::rc::Rc::downgrade(entry.model.as_ref().unwrap());
     drop(entry);
     assert!(
         weak.upgrade().is_none(),
-        "models exceeding8192 topology units are not retained"
+        "a model may not consume more than half the total topology budget"
     );
 }
 
@@ -701,7 +792,9 @@ fn pcb_source_preview_changes_cannot_reuse_a_polygon_only_cache_entry() {
         "../../../../core/tests/fixtures/pcb-source/circle-tracer.json"
     ))
     .unwrap();
-    let first = preview_body_data(&input, "source-pcb", false, |_| Ok(())).unwrap();
+    let first = preview_body_data(&input, "source-pcb", false, |_| Ok(()))
+        .unwrap()
+        .0;
     // An inscribed mesh with the written 0.5 rad angular limit lies outside
     // radius r*cos(0.25). This checks source-circle material, not the diamond projection.
     let check_volume = |mesh: &MeshData, radius: f64| {
@@ -721,13 +814,17 @@ fn pcb_source_preview_changes_cannot_reuse_a_polygon_only_cache_entry() {
     };
     end.x = 11.0;
     primitive.curve_support.as_mut().unwrap().radius_mm = 1.0;
-    let second = preview_body_data(&changed, "source-pcb", false, |_| Ok(())).unwrap();
+    let second = preview_body_data(&changed, "source-pcb", false, |_| Ok(()))
+        .unwrap()
+        .0;
     assert!(!std::rc::Rc::ptr_eq(&first, &second));
     check_volume(&second, 1.0);
     let mut renamed = input;
     renamed.revision = 2;
     renamed.body.id = "renamed-source-pcb".into();
     renamed.body.name = "Renamed source PCB".into();
-    let reused = preview_body_data(&renamed, "source-pcb", false, |_| Ok(())).unwrap();
+    let reused = preview_body_data(&renamed, "source-pcb", false, |_| Ok(()))
+        .unwrap()
+        .0;
     assert!(std::rc::Rc::ptr_eq(&first, &reused));
 }

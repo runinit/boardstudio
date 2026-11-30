@@ -9,6 +9,7 @@ pub(crate) mod brep;
 mod brep3d;
 mod contours;
 mod pcb;
+pub(super) mod preview;
 pub(crate) mod tessellation;
 mod topology;
 use contours::{Profile, Ring, difference, from_rings, polygon, union};
@@ -435,7 +436,7 @@ type SupportOwner<'a> = (&'a str, &'a [Vec2], f64, f64);
 
 /// Builds prepared case geometry without general 3D Booleans.
 pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, String> {
-    (|| {
+    case_context(input, || {
         check_coordinates(input)?;
         let model = if !input.body.ops.is_empty() {
             build_ops(input)?
@@ -445,8 +446,14 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
             build_regions(input)?
         };
         Ok(model.with_pose(input.body.pose))
-    })()
-    .map_err(|error: String| format!("Case body '{}': {error}", input.body.id))
+    })
+}
+
+fn case_context<T>(
+    input: &PreparedCaseIR,
+    build: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    build().map_err(|error| format!("Case body '{}': {error}", input.body.id))
 }
 
 fn has_legacy_features(input: &PreparedCaseIR) -> bool {
@@ -591,7 +598,18 @@ fn body_dimensions(input: &PreparedCaseIR) -> Result<(f64, f64, f64), String> {
     Ok((base, wall, total))
 }
 
-fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
+type BlindSeat<'a> = (&'a str, f64, f64, f64, f64);
+
+struct RegionInputs<'a> {
+    normalized: Vec<boardstudio_contracts::NormalizedProfileRegion>,
+    support_owners: Vec<Vec<SupportOwner<'a>>>,
+    blind_seats: Vec<BlindSeat<'a>>,
+    base: f64,
+    wall: f64,
+    total: f64,
+}
+
+fn region_inputs(input: &PreparedCaseIR) -> Result<RegionInputs<'_>, String> {
     if input.regions.is_empty() {
         return Err("Case requires at least one prepared region".into());
     }
@@ -600,7 +618,7 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     // Blind receiver seats (heat-set inserts, tapped holes) terminate inside the
     // stock: their mount drills stay bounded to the seat bore instead of punching
     // through the far exterior face.
-    let blind_seats: Vec<(&str, f64, f64, f64, f64)> = body
+    let blind_seats: Vec<BlindSeat<'_>> = body
         .features
         .iter()
         .flatten()
@@ -689,174 +707,207 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             support_owners[owner].push((id.as_str(), points.as_slice(), *z, *height));
         }
     }
-    let mut model = ExactModel::empty();
-    for (region_index, region) in input.regions.iter().enumerate() {
-        let (outer, holes) = &normalized[region_index];
-        let initial = contours::from_normalized_region(outer, holes)
-            .map_err(|error| format!("Region {region_index}: {error}"))?;
-        let mut features = Vec::new();
-        if body.kind != CaseKind::Plate {
-            let cavity_z = if body.kind == CaseKind::Tray {
-                base + body.thickness
+    Ok(RegionInputs {
+        normalized,
+        support_owners,
+        blind_seats,
+        base,
+        wall,
+        total,
+    })
+}
+
+fn region_features(
+    input: &PreparedCaseIR,
+    prepared: &RegionInputs<'_>,
+    region_index: usize,
+    preview: bool,
+) -> Result<(Vec<Feature>, usize), String> {
+    let body = &input.body;
+    let region = &input.regions[region_index];
+    let RegionInputs {
+        base, wall, total, ..
+    } = *prepared;
+    let cavity = |points, radius| {
+        if preview {
+            contours::polygon(points)
+        } else {
+            contours::cavity_polygon(points, radius)
+        }
+    };
+    let mut features = Vec::new();
+    if body.kind != CaseKind::Plate {
+        let cavity_z = if body.kind == CaseKind::Tray {
+            base + body.thickness
+        } else {
+            base
+        };
+        for (i, c) in region.cavities.iter().enumerate() {
+            features.push(feature(
+                format!("cavity-{i}"),
+                cavity(c, body.cavity_corner_radius)?,
+                cavity_z,
+                wall,
+                false,
+            )?);
+        }
+        for (i, g) in region.gaskets.iter().enumerate() {
+            let depth = body
+                .gasket
+                .as_ref()
+                .ok_or("Prepared gasket has no body gasket dimensions")?
+                .depth;
+            let z = if body.kind == CaseKind::Tray {
+                base + total - depth
             } else {
                 base
             };
-            for (i, c) in region.cavities.iter().enumerate() {
-                features.push(feature(
-                    format!("cavity-{i}"),
-                    contours::cavity_polygon(c, body.cavity_corner_radius)?,
-                    cavity_z,
-                    wall,
-                    false,
-                )?);
-            }
-            for (i, g) in region.gaskets.iter().enumerate() {
-                let depth = body
-                    .gasket
-                    .as_ref()
-                    .ok_or("Prepared gasket has no body gasket dimensions")?
-                    .depth;
-                let z = if body.kind == CaseKind::Tray {
-                    base + total - depth
-                } else {
-                    base
-                };
-                let fillet = body.gasket.as_ref().and_then(|gasket| {
-                    body.cavity_corner_radius
-                        .filter(|radius| gasket.width > 2. * radius)
-                });
-                let mut gasket = feature(
-                    format!("gasket-{i}"),
-                    contours::cavity_polygon(&g.outer, fillet)?,
-                    z,
-                    depth,
-                    false,
-                )?;
+            let fillet = body.gasket.as_ref().and_then(|gasket| {
+                body.cavity_corner_radius
+                    .filter(|radius| gasket.width > 2. * radius)
+            });
+            let mut gasket = feature(
+                format!("gasket-{i}"),
+                cavity(&g.outer, fillet)?,
+                z,
+                depth,
+                false,
+            )?;
+            if !preview {
                 let mut cutter = from_rings(vec![(gasket.ring.clone(), true)])?;
                 for hole in &g.holes {
                     cutter = difference(&cutter, &contours::cavity_polygon(hole, fillet)?)
                         .map_err(|error| format!("Gasket 'gasket-{i}': {error}"))?;
                 }
                 gasket.cutter = Some(cutter);
-                features.push(gasket);
             }
+            features.push(gasket);
         }
-        // Preserve authored interleaving; cuts may otherwise widen a later boss hole.
-        for m in &region.mounts {
-            let mut hole_low = base;
-            let mut hole_high = base + total;
-            if m.kind == MountKind::Boss {
-                let height = m
-                    .height
-                    .ok_or_else(|| format!("Boss '{}' has no height", m.id))?;
-                let diameter = m
-                    .boss_diameter
-                    .ok_or_else(|| format!("Boss '{}' has no diameter", m.id))?;
-                // A case boss must be wider than its hole, matching core's case preparation.
-                if !diameter.is_finite() || diameter <= m.hole_diameter {
-                    return Err(format!("Boss '{}' must be wider than its hole", m.id));
-                }
-                let z = if body.kind == CaseKind::Lid {
-                    base + wall - height
-                } else {
-                    base + body.thickness
-                };
-                hole_low = hole_low.min(z);
-                hole_high = hole_high.max(z + height);
-                features.push(circular_feature(
-                    m.id.clone(),
-                    [m.at.x, m.at.y],
-                    diameter / 2.,
-                    z,
-                    height,
-                    true,
-                )?);
+    }
+    // Preserve authored interleaving; cuts may otherwise widen a later boss hole.
+    for m in &region.mounts {
+        let mut hole_low = base;
+        let mut hole_high = base + total;
+        if m.kind == MountKind::Boss {
+            let height = m
+                .height
+                .ok_or_else(|| format!("Boss '{}' has no height", m.id))?;
+            let diameter = m
+                .boss_diameter
+                .ok_or_else(|| format!("Boss '{}' has no diameter", m.id))?;
+            // A case boss must be wider than its hole, matching core's case preparation.
+            if !diameter.is_finite() || diameter <= m.hole_diameter {
+                return Err(format!("Boss '{}' must be wider than its hole", m.id));
             }
-            if !m.hole_diameter.is_finite() || m.hole_diameter <= 0. {
-                return Err(format!("Mount '{}' has invalid diameter", m.id));
-            }
-            // Blind receivers terminate in their bounded seat bore; skip the
-            // full-height drill so it never breaks the far exterior face.
-            let blind = blind_seats
-                .iter()
-                .any(|(_, x, y, _, _)| (*x - m.at.x).abs() < 1e-9 && (*y - m.at.y).abs() < 1e-9);
-            if blind {
-                continue;
-            }
-            let mut hole = circular_feature(
+            let z = if body.kind == CaseKind::Lid {
+                base + wall - height
+            } else {
+                base + body.thickness
+            };
+            hole_low = hole_low.min(z);
+            hole_high = hole_high.max(z + height);
+            features.push(circular_feature(
                 m.id.clone(),
                 [m.at.x, m.at.y],
-                m.hole_diameter / 2.,
-                hole_low,
-                hole_high - hole_low,
-                false,
-            )?;
-            hole.high = hole_high;
-            features.push(hole);
-        }
-        for &(id, points, z, height) in &support_owners[region_index] {
-            features.push(feature(id.to_owned(), polygon(points)?, z, height, true)?);
-        }
-        for item in body.features.iter().flatten() {
-            match item {
-                CaseFeature::RoundSeat {
-                    id,
-                    at,
-                    z,
-                    height,
-                    diameter,
-                } => {
-                    if !diameter.is_finite() || *diameter <= 0. {
-                        return Err(format!("Seat '{id}' has invalid diameter"));
-                    }
-                    features.push(circular_feature(
-                        id.clone(),
-                        [at.x, at.y],
-                        diameter / 2.,
-                        *z,
-                        *height,
-                        false,
-                    )?);
-                }
-                CaseFeature::ConicalSeat {
-                    id,
-                    at,
-                    z,
-                    height,
-                    diameter,
-                    end_diameter,
-                } => {
-                    if !diameter.is_finite()
-                        || !end_diameter.is_finite()
-                        || *end_diameter <= 0.
-                        || diameter <= end_diameter
-                    {
-                        return Err(format!("Conical seat '{id}' has invalid dimensions"));
-                    }
-                    let mut f = circular_feature(
-                        id.clone(),
-                        [at.x, at.y],
-                        diameter / 2.,
-                        *z,
-                        *height,
-                        false,
-                    )?;
-                    f.cone = Some(([at.x, at.y], diameter / 2., end_diameter / 2.));
-                    features.push(f);
-                }
-                CaseFeature::SupportPrism { .. } => {}
-            }
-        }
-        let before_openings = features.len();
-        for (i, o) in body.openings.iter().flatten().enumerate() {
-            features.push(feature(
-                format!("opening-{i}"),
-                polygon(&o.points)?,
-                o.z,
-                o.height,
-                false,
+                diameter / 2.,
+                z,
+                height,
+                true,
             )?);
         }
+        if !m.hole_diameter.is_finite() || m.hole_diameter <= 0. {
+            return Err(format!("Mount '{}' has invalid diameter", m.id));
+        }
+        // Blind receivers terminate in their bounded seat bore; skip the
+        // full-height drill so it never breaks the far exterior face.
+        let blind = prepared
+            .blind_seats
+            .iter()
+            .any(|(_, x, y, _, _)| (*x - m.at.x).abs() < 1e-9 && (*y - m.at.y).abs() < 1e-9);
+        if blind {
+            continue;
+        }
+        let mut hole = circular_feature(
+            m.id.clone(),
+            [m.at.x, m.at.y],
+            m.hole_diameter / 2.,
+            hole_low,
+            hole_high - hole_low,
+            false,
+        )?;
+        hole.high = hole_high;
+        features.push(hole);
+    }
+    for &(id, points, z, height) in &prepared.support_owners[region_index] {
+        features.push(feature(id.to_owned(), polygon(points)?, z, height, true)?);
+    }
+    for item in body.features.iter().flatten() {
+        match item {
+            CaseFeature::RoundSeat {
+                id,
+                at,
+                z,
+                height,
+                diameter,
+            } => {
+                if !diameter.is_finite() || *diameter <= 0. {
+                    return Err(format!("Seat '{id}' has invalid diameter"));
+                }
+                features.push(circular_feature(
+                    id.clone(),
+                    [at.x, at.y],
+                    diameter / 2.,
+                    *z,
+                    *height,
+                    false,
+                )?);
+            }
+            CaseFeature::ConicalSeat {
+                id,
+                at,
+                z,
+                height,
+                diameter,
+                end_diameter,
+            } => {
+                if !diameter.is_finite()
+                    || !end_diameter.is_finite()
+                    || *end_diameter <= 0.
+                    || diameter <= end_diameter
+                {
+                    return Err(format!("Conical seat '{id}' has invalid dimensions"));
+                }
+                let mut f =
+                    circular_feature(id.clone(), [at.x, at.y], diameter / 2., *z, *height, false)?;
+                f.cone = Some(([at.x, at.y], diameter / 2., end_diameter / 2.));
+                features.push(f);
+            }
+            CaseFeature::SupportPrism { .. } => {}
+        }
+    }
+    let before_openings = features.len();
+    for (i, o) in body.openings.iter().flatten().enumerate() {
+        features.push(feature(
+            format!("opening-{i}"),
+            polygon(&o.points)?,
+            o.z,
+            o.height,
+            false,
+        )?);
+    }
+    Ok((features, before_openings))
+}
+
+fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
+    let body = &input.body;
+    let prepared = region_inputs(input)?;
+    let RegionInputs { base, total, .. } = prepared;
+    let mut model = ExactModel::empty();
+    for (region_index, (outer, holes)) in prepared.normalized.iter().enumerate() {
+        let initial = contours::from_normalized_region(outer, holes)
+            .map_err(|error| format!("Region {region_index}: {error}"))?;
+        let (mut features, before_openings) =
+            region_features(input, &prepared, region_index, false)?;
         let (heights, [base, top]) = snap_heights([base, base + total], &mut features);
         let frame = contours::frame(
             initial
@@ -1027,9 +1078,8 @@ fn check_op_span(id: &str, z_min: f64, z_max: f64) -> Result<(), String> {
     Ok(())
 }
 
-fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
-    let body = &input.body;
-    let ops = &body.ops;
+fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &[BodyOp]), String> {
+    let ops = &input.body.ops;
     if ops.is_empty() {
         return Err("Case body has no ops".into());
     }
@@ -1076,7 +1126,11 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             op_id(after)
         ));
     }
-    let (layered_ops, trailing_3d_ops) = ops.split_at(split);
+    Ok(ops.split_at(split))
+}
+
+fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
+    let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
 
     let mut features = Vec::with_capacity(layered_ops.len());
     let mut prepared_ops = Vec::with_capacity(layered_ops.len());
@@ -1095,9 +1149,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                if id.is_empty() {
-                    return Err("Op id must not be empty".into());
-                }
                 check_op_span(id, *z_min, *z_max)?;
                 let outer_ring = contours::exact_ring_to_ring(outer, id, false)?;
                 frame_rings.push(outer_ring.clone());
@@ -1130,9 +1181,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 allow_exterior,
                 ..
             } => {
-                if id.is_empty() {
-                    return Err("Op id must not be empty".into());
-                }
                 check_op_span(id, *z_min, *z_max)?;
                 let ring = contours::exact_ring_to_ring(ring, id, false)?;
                 frame_rings.push(ring.clone());
@@ -1158,9 +1206,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                if id.is_empty() {
-                    return Err("Op id must not be empty".into());
-                }
                 check_op_span(id, *z_min, *z_max)?;
                 let ring = contours::exact_ring_to_ring(ring, id, false)?;
                 frame_rings.push(ring.clone());
@@ -1184,9 +1229,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                if id.is_empty() {
-                    return Err("Op id must not be empty".into());
-                }
                 check_op_span(id, *z_min, *z_max)?;
                 if !radius.is_finite() || *radius <= contours::POSITION_EPS {
                     return Err(format!("UnionCylinder '{id}' radius must be positive"));
@@ -1214,9 +1256,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                if id.is_empty() {
-                    return Err("Op id must not be empty".into());
-                }
                 check_op_span(id, *z_min, *z_max)?;
                 if !radius.is_finite() || *radius <= contours::POSITION_EPS {
                     return Err(format!("SubtractCylinder '{id}' radius must be positive"));
@@ -1245,9 +1284,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                if id.is_empty() {
-                    return Err("Op id must not be empty".into());
-                }
                 check_op_span(id, *z_min, *z_max)?;
                 if !r_bottom.is_finite()
                     || !r_top.is_finite()
@@ -1284,9 +1320,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 inset,
                 ..
             } => {
-                if id.is_empty() {
-                    return Err("Op id must not be empty".into());
-                }
                 check_op_span(id, *z_min, *z_max)?;
                 if !inset.is_finite() || *inset == 0.0 {
                     return Err(format!(

@@ -8,7 +8,10 @@ use super::{
 };
 use cavalier_contours::polyline::*;
 use cgmath::{EuclideanSpace, InnerSpace};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap, HashMap},
+};
 type Result<T> = std::result::Result<T, String>;
 pub(super) struct Band {
     pub low: f64,
@@ -591,9 +594,19 @@ fn wall_patches(
     }
     Ok(groups)
 }
-fn merge(mut patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
+fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
+    let mut adjacent = HashMap::<usize, Vec<usize>>::new();
+    for (index, patch) in patches.iter().enumerate() {
+        for edge in patch.wire {
+            adjacent.entry(edge.index).or_default().push(index);
+        }
+    }
+    let mut patches: Vec<_> = patches.into_iter().map(Some).collect();
     let mut faces = vec![];
-    while let Some(seed) = patches.pop() {
+    for seed_index in (0..patches.len()).rev() {
+        let Some(seed) = patches[seed_index].take() else {
+            continue;
+        };
         let support = seed.support;
         let reversed = seed.reversed;
         // Tombstones preserve the former insertion order when choosing each wire's seed.
@@ -605,16 +618,22 @@ fn merge(mut patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
             .map(|(i, e)| (e.index, i))
             .collect();
         let mut strips = vec![seed.strip];
-        loop {
-            let index = patches.iter().position(|p| {
-                p.wire
-                    .iter()
-                    .any(|edge| boundary_edges.contains_key(&edge.index))
-            });
-            let Some(index) = index else {
-                break;
+        // The former scan chose the earliest surviving patch adjacent to the
+        // current boundary. Keep that order even when an edge is canceled.
+        let mut candidates = BinaryHeap::new();
+        let enqueue = |edge, candidates: &mut BinaryHeap<_>| {
+            candidates.extend(adjacent[&edge].iter().map(|&i| Reverse((i, edge))));
+        };
+        for edge in seed.wire {
+            enqueue(edge.index, &mut candidates);
+        }
+        while let Some(Reverse((index, edge))) = candidates.pop() {
+            if !boundary_edges.contains_key(&edge) {
+                continue;
+            }
+            let Some(patch) = patches[index].take() else {
+                continue;
             };
-            let patch = patches.remove(index);
             strips.push(patch.strip);
             for edge in patch.wire {
                 if let Some(i) = boundary_edges.remove(&edge.index) {
@@ -627,6 +646,7 @@ fn merge(mut patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
                 } else {
                     boundary_edges.insert(edge.index, boundary.len());
                     boundary.push(Some(edge));
+                    enqueue(edge.index, &mut candidates);
                 }
             }
         }
