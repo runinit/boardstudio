@@ -57,12 +57,11 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
             regions: Vec::new(),
         });
     }
-    let source = group_contours(
-        clean_unoffset_contours(&ir.contours, &ir.body.id)?,
-        &ir.body.id,
-    )?;
     let regions = if ir.body.clearance == 0.0 {
-        source
+        group_contours(
+            clean_unoffset_contours(&ir.contours, &ir.body.id)?,
+            &ir.body.id,
+        )?
     } else {
         let input = normalize_contours(&ir.contours, &ir.body.id)?;
         offset_shapes(&input, ir.body.clearance, &ir.body.id, "offset")?

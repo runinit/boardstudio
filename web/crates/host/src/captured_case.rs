@@ -14,34 +14,58 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-struct CapturedCaseCacheEntry {
+struct CacheIdentity {
     doc_weak: Weak<ProjectDoc>,
     token: SnapshotToken,
     session_epoch: SessionEpoch,
     doc_revision: u64,
     scene_revision: u64,
     scope: Scope,
+}
+
+impl CacheIdentity {
+    fn new(snapshot: &AcceptedSnapshot, scope: &Scope) -> Self {
+        Self {
+            doc_weak: Arc::downgrade(&snapshot.document),
+            token: snapshot.token,
+            session_epoch: snapshot.session_epoch,
+            doc_revision: snapshot.document.revision,
+            scene_revision: snapshot.scene.revision,
+            scope: scope.clone(),
+        }
+    }
+
+    fn matches(&self, snapshot: &AcceptedSnapshot, scope: &Scope) -> bool {
+        self.token == snapshot.token
+            && self.session_epoch == snapshot.session_epoch
+            && self.doc_revision == snapshot.document.revision
+            && self.scene_revision == snapshot.scene.revision
+            && self.scope == *scope
+            && self
+                .doc_weak
+                .upgrade()
+                .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
+    }
+
+    fn is_alive(&self) -> bool {
+        self.doc_weak.strong_count() > 0
+    }
+}
+
+struct CapturedCaseCacheEntry {
+    identity: CacheIdentity,
     value: Rc<(ProjectDoc, SceneDelta)>,
 }
 
 struct ResolvedMechanicalCacheEntry {
-    doc_weak: Weak<ProjectDoc>,
-    token: SnapshotToken,
-    session_epoch: SessionEpoch,
-    doc_revision: u64,
-    scene_revision: u64,
-    scope: Scope,
+    identity: CacheIdentity,
     assembly: Rc<MechanicalAssembly>,
     configuration: MechanicalConfiguration,
+    prepared: Option<Result<Rc<PreparedCaseAssemblyIR>, String>>,
 }
 
 struct LiveClearanceCacheEntry {
-    doc_weak: Weak<ProjectDoc>,
-    token: SnapshotToken,
-    session_epoch: SessionEpoch,
-    doc_revision: u64,
-    scene_revision: u64,
-    scope: Scope,
+    identity: CacheIdentity,
     value: Rc<LiveClearanceSnapshot>,
 }
 
@@ -70,17 +94,7 @@ pub fn resolved_mechanical_cached(
         cache
             .borrow()
             .iter()
-            .find(|entry| {
-                entry.token == snapshot.token
-                    && entry.session_epoch == snapshot.session_epoch
-                    && entry.doc_revision == snapshot.document.revision
-                    && entry.scene_revision == snapshot.scene.revision
-                    && entry.scope == *scope
-                    && entry
-                        .doc_weak
-                        .upgrade()
-                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
-            })
+            .find(|entry| entry.identity.matches(snapshot, scope))
             .map(|entry| (entry.assembly.clone(), entry.configuration.clone()))
     }) {
         return Ok(hit);
@@ -126,19 +140,15 @@ pub fn resolved_mechanical_cached(
     let assembly = Rc::new(assembly);
     RESOLVED_MECHANICAL_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        cache.retain(|entry| entry.doc_weak.strong_count() > 0);
+        cache.retain(|entry| entry.identity.is_alive());
         if cache.len() >= 4 {
             cache.pop_front();
         }
         cache.push_back(ResolvedMechanicalCacheEntry {
-            doc_weak: Arc::downgrade(&snapshot.document),
-            token: snapshot.token,
-            session_epoch: snapshot.session_epoch,
-            doc_revision: snapshot.document.revision,
-            scene_revision: snapshot.scene.revision,
-            scope: scope.clone(),
+            identity: CacheIdentity::new(snapshot, scope),
             assembly: assembly.clone(),
             configuration: configuration.clone(),
+            prepared: None,
         });
     });
     Ok((assembly, configuration))
@@ -163,17 +173,7 @@ pub fn live_clearance_snapshot_cached(
         cache
             .borrow()
             .iter()
-            .find(|entry| {
-                entry.token == snapshot.token
-                    && entry.session_epoch == snapshot.session_epoch
-                    && entry.doc_revision == snapshot.document.revision
-                    && entry.scene_revision == snapshot.scene.revision
-                    && entry.scope == *scope
-                    && entry
-                        .doc_weak
-                        .upgrade()
-                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
-            })
+            .find(|entry| entry.identity.matches(snapshot, scope))
             .map(|entry| entry.value.clone())
     }) {
         return Ok(hit);
@@ -197,17 +197,12 @@ pub fn live_clearance_snapshot_cached(
     );
     LIVE_CLEARANCE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        cache.retain(|entry| entry.doc_weak.strong_count() > 0);
+        cache.retain(|entry| entry.identity.is_alive());
         if cache.len() >= 4 {
             cache.pop_front();
         }
         cache.push_back(LiveClearanceCacheEntry {
-            doc_weak: Arc::downgrade(&snapshot.document),
-            token: snapshot.token,
-            session_epoch: snapshot.session_epoch,
-            doc_revision: snapshot.document.revision,
-            scene_revision: snapshot.scene.revision,
-            scope: scope.clone(),
+            identity: CacheIdentity::new(snapshot, scope),
             value: value.clone(),
         });
     });
@@ -229,17 +224,7 @@ pub fn captured_case_inputs_cached(
         cache
             .borrow()
             .iter()
-            .find(|entry| {
-                entry.token == snapshot.token
-                    && entry.session_epoch == snapshot.session_epoch
-                    && entry.doc_revision == snapshot.document.revision
-                    && entry.scene_revision == snapshot.scene.revision
-                    && entry.scope == *scope
-                    && entry
-                        .doc_weak
-                        .upgrade()
-                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
-            })
+            .find(|entry| entry.identity.matches(snapshot, scope))
             .map(|entry| entry.value.clone())
     }) {
         return Ok(hit);
@@ -253,17 +238,12 @@ pub fn captured_case_inputs_cached(
     )?);
     CAPTURED_CASE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        cache.retain(|entry| entry.doc_weak.strong_count() > 0);
+        cache.retain(|entry| entry.identity.is_alive());
         if cache.len() >= 4 {
             cache.pop_front();
         }
         cache.push_back(CapturedCaseCacheEntry {
-            doc_weak: Arc::downgrade(&snapshot.document),
-            token: snapshot.token,
-            session_epoch: snapshot.session_epoch,
-            doc_revision: snapshot.document.revision,
-            scene_revision: snapshot.scene.revision,
-            scope: scope.clone(),
+            identity: CacheIdentity::new(snapshot, scope),
             value: computed.clone(),
         });
     });
@@ -391,11 +371,39 @@ pub fn captured_pcb_source(
     }))
 }
 
+#[cfg(test)]
 fn captured_case_inputs(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> Result<(ProjectDoc, SceneDelta), CadJobError> {
     captured_case_inputs_cached(snapshot, scope).map(|entry| (*entry).clone())
+}
+
+fn prepared_case_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    assembly: &MechanicalAssembly,
+) -> Result<Rc<PreparedCaseAssemblyIR>, CadJobError> {
+    if let Some(cached) = RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| entry.identity.matches(snapshot, scope))
+            .and_then(|entry| entry.prepared.clone())
+    }) {
+        return cached.map_err(CadJobError::Blocked);
+    }
+    let computed = CoreEngine::prepare_case(&assembly.case).map(Rc::new);
+    RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        if let Some(entry) = cache
+            .borrow_mut()
+            .iter_mut()
+            .find(|entry| entry.identity.matches(snapshot, scope))
+        {
+            entry.prepared = Some(computed.clone());
+        }
+    });
+    computed.map_err(CadJobError::Blocked)
 }
 
 /// Prepare CAD from the selected accepted snapshot. STEP includes the nominal PCB body.
@@ -406,7 +414,7 @@ pub fn prepare_captured_case(
     scope: &Scope,
     include_pcb_reference: bool,
 ) -> Result<PreparedCadSnapshot, CadJobError> {
-    let (identity, document, contours, configured) = preparation_inputs(snapshot, scope)?;
+    let (identity, captured, configured) = preparation_inputs(snapshot, scope)?;
     if !configured {
         return Err(CadJobError::Blocked(
             "mechanical case generation is disabled for this board".into(),
@@ -428,33 +436,42 @@ pub fn prepare_captured_case(
             "mechanical findings block case generation".into(),
         ));
     }
-    let mut prepared = CoreEngine::prepare_case(&assembly.case).map_err(CadJobError::Blocked)?;
+    let mut prepared = (*prepared_case_cached(snapshot, scope, &assembly)?).clone();
     if include_pcb_reference {
+        let (document, effective_scene) = (&captured.0, &captured.1);
         let configuration = document.mechanical.as_ref().ok_or_else(|| {
             CadJobError::Blocked("mechanical export has no selected configuration".into())
         })?;
-        let reference = assembly.pcb_reference.clone().unwrap_or_else(|| CaseIR {
-            revision: identity.revision,
-            contours,
-            body: CaseBody {
-                id: "pcb-reference".into(),
-                name: "PCB reference — unpopulated".into(),
-                board_id: configuration.board_id.clone(),
-                kind: CaseKind::Plate,
-                thickness: configuration.pcb_thickness,
-                clearance: 0.0,
-                material_id: None,
-                z: Some(-configuration.pcb_thickness),
-                wall_height: None,
-                wall_thickness: None,
-                mounts: None,
-                cavity_corner_radius: None,
-                pcb_source: None,
-                gasket: None,
-                openings: None,
-                features: None,
-                ..CaseBody::default()
-            },
+        let reference = assembly.pcb_reference.clone().unwrap_or_else(|| {
+            let contours = effective_scene
+                .board_contours
+                .iter()
+                .find(|entry| entry.board_id == scope.board_id)
+                .map(|entry| entry.contours.clone())
+                .unwrap_or_default();
+            CaseIR {
+                revision: identity.revision,
+                contours,
+                body: CaseBody {
+                    id: "pcb-reference".into(),
+                    name: "PCB reference — unpopulated".into(),
+                    board_id: configuration.board_id.clone(),
+                    kind: CaseKind::Plate,
+                    thickness: configuration.pcb_thickness,
+                    clearance: 0.0,
+                    material_id: None,
+                    z: Some(-configuration.pcb_thickness),
+                    wall_height: None,
+                    wall_thickness: None,
+                    mounts: None,
+                    cavity_corner_radius: None,
+                    pcb_source: None,
+                    gasket: None,
+                    openings: None,
+                    features: None,
+                    ..CaseBody::default()
+                },
+            }
         });
         let pcb = CoreEngine::prepare_case(&CaseAssemblyIR {
             revision: identity.revision,
@@ -625,10 +642,12 @@ fn target_case_inputs(
     )
 }
 
+type PreparationInputs = (CadSnapshotIdentity, Rc<(ProjectDoc, SceneDelta)>, bool);
+
 fn preparation_inputs(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
-) -> Result<(CadSnapshotIdentity, ProjectDoc, Vec<Contour>, bool), CadJobError> {
+) -> Result<PreparationInputs, CadJobError> {
     let document = &snapshot.document;
     if !revision_supported_by_cad_boundary(document.revision) {
         return Err(CadJobError::Blocked(
@@ -636,15 +655,16 @@ fn preparation_inputs(
                 .into(),
         ));
     }
-    let (effective_document, effective_scene) = captured_case_inputs(snapshot, scope)?;
+    let captured = captured_case_inputs_cached(snapshot, scope)?;
+    let (effective_document, effective_scene) = (&captured.0, &captured.1);
     // Core leaves the stack unset for a legacy board with saved authored bodies.
     let configured = effective_document
         .mechanical
         .as_ref()
         .is_some_and(|case| case.board_id == scope.board_id);
     if !boardstudio_model::case_readiness::case_preparation_ready(
-        &effective_document,
-        &effective_scene,
+        effective_document,
+        effective_scene,
         &scope.board_id,
         configured,
     ) {
@@ -652,12 +672,6 @@ fn preparation_inputs(
             "selected board is not ready for case generation".into(),
         ));
     }
-    let contours = effective_scene
-        .board_contours
-        .iter()
-        .find(|entry| entry.board_id == scope.board_id)
-        .map(|entry| entry.contours.clone())
-        .unwrap_or_default();
     Ok((
         CadSnapshotIdentity {
             token: snapshot.token.0,
@@ -667,8 +681,7 @@ fn preparation_inputs(
             instance_id: scope.instance_id.clone(),
             revision: document.revision,
         },
-        effective_document,
-        contours,
+        captured,
         configured,
     ))
 }
@@ -915,6 +928,84 @@ mod tests {
         assert!(matches!(
             live_clearance_snapshot_cached(&snapshot, &stale),
             Err(CadJobError::Stale(_))
+        ));
+    }
+
+    #[test]
+    fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
+        let mut document = ProjectDoc::empty("doc", "Fixture");
+        document.boards.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "board", "name": "Board", "outlineIds": [], "partIds": ["switch"],
+                "netIds": [], "thickness": 1.6, "traces": [], "vias": []
+            }))
+            .unwrap(),
+        );
+        document.definitions.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "switch-def", "name": "Switch", "kind": "switch", "pads": [],
+                "courtyard": [
+                    {"x": -8., "y": -8.}, {"x": 8., "y": -8.},
+                    {"x": 8., "y": 8.}, {"x": -8., "y": 8.}
+                ],
+            }))
+            .unwrap(),
+        );
+        document.parts.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "switch", "definitionId": "switch-def", "reference": "SW1",
+                "side": "front", "pose": {"at": {"x": 25., "y": 30.}, "rotation": 0.},
+            }))
+            .unwrap(),
+        );
+        let opened = CoreEngine::new()
+            .open(document)
+            .expect("prepared cache fixture must open");
+        let snapshot = AcceptedSnapshot {
+            token: SnapshotToken(1),
+            session_epoch: SessionEpoch(1),
+            document: std::sync::Arc::new(opened.document),
+            scene: std::sync::Arc::new(opened.scene),
+        };
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "doc".into(),
+            board_id: "board".into(),
+            instance_id: None,
+        };
+
+        let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
+        let first = prepared_case_cached(&snapshot, &scope, &assembly).unwrap();
+        let again = prepared_case_cached(&snapshot, &scope, &assembly).unwrap();
+        assert!(
+            Rc::ptr_eq(&first, &again),
+            "same accepted identity must reuse cached PreparedCaseAssemblyIR"
+        );
+
+        let with_pcb = prepare_captured_case(&snapshot, &scope, true).unwrap();
+        let without_pcb = prepare_captured_case(&snapshot, &scope, false).unwrap();
+        assert_eq!(with_pcb.prepared.bodies.len(), first.bodies.len() + 1);
+        assert_eq!(without_pcb.prepared.bodies.len(), first.bodies.len());
+        assert!(Rc::ptr_eq(
+            &first,
+            &prepared_case_cached(&snapshot, &scope, &assembly).unwrap()
+        ));
+
+        let mut other_token = snapshot.clone();
+        other_token.token = SnapshotToken(2);
+        let (other_assembly, _) = resolved_mechanical_cached(&other_token, &scope).unwrap();
+        assert!(!Rc::ptr_eq(
+            &first,
+            &prepared_case_cached(&other_token, &scope, &other_assembly).unwrap()
+        ));
+
+        let mut other_doc = snapshot.clone();
+        other_doc.document = std::sync::Arc::new((*snapshot.document).clone());
+        let (doc_assembly, _) = resolved_mechanical_cached(&other_doc, &scope).unwrap();
+        assert!(!Rc::ptr_eq(
+            &first,
+            &prepared_case_cached(&other_doc, &scope, &doc_assembly).unwrap()
         ));
     }
 }

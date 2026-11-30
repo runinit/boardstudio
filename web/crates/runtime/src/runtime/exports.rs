@@ -274,11 +274,12 @@ impl Runtime {
         guard()?;
         let physical_fingerprint =
             crate::case_generation_lifecycle::physical_case_fingerprint(snapshot, scope);
-        // Run `CadOperation::Exact` directly: the worker warms each body through
-        // the same per-body WASM cache keys as `Preview`, yielding cooperatively
-        // between bodies so cancellation lands promptly, then validates STEP export
-        // and returns the combined mesh plus per-body meshes in one roundtrip.
-        let operation = CadOperation::Exact;
+        // Run `CadOperation::Preview`: the worker builds each exact body through
+        // `preview_body` (warming the per-body B-rep + mesh cache), yields
+        // cooperatively between bodies so cancellation lands promptly, and returns
+        // per-body meshes without generating or transferring discarded STEP bytes.
+        // Manufacturing exports run `ExportStep`/`ExportStl` on their own worker.
+        let operation = CadOperation::Preview;
         let request = prepared_cad_request(
             format!("{job}-{operation:?}"),
             job.clone(),
@@ -299,7 +300,6 @@ impl Runtime {
             worker.close();
         }
         let mut result = result?;
-        // Renderer retention needs meshes only; manufacturing exports have their own worker.
         result.step = Vec::new();
         *self.previews.cad_scene.borrow_mut() = Some(Rc::new(CadScene {
             scope: scope.clone(),
@@ -378,5 +378,77 @@ mod tests {
         ));
         let reused = runtime.workers.case_worker(&scope, false).unwrap();
         assert!(Rc::ptr_eq(&worker, &reused));
+    }
+
+    #[test]
+    fn generate_current_requests_preview_meshes_without_step_and_marks_scene_exact() {
+        use crate::test_support::TestDoc;
+        use boardstudio_model::model::Vec2;
+        use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadReply, CadResult};
+
+        let document = TestDoc::new("preview-case")
+            .board("board", &[])
+            .rect_outline(
+                "board",
+                Vec2 { x: 27.0, y: 22.0 },
+                Vec2 { x: 32.0, y: 21.0 },
+            )
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).expect("fixture opens");
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        let start = runtime
+            .session
+            .borrow_mut()
+            .start_generation(OperationId(7), scope.clone());
+        let job_id = start
+            .effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::RunGeneration { job_id, .. } => Some(*job_id),
+                _ => None,
+            })
+            .expect("saved fixture starts generation");
+        let worker = Rc::new(CadWorker::mock(|request| {
+            assert_eq!(request.operation, CadOperation::Preview);
+            let bodies = request
+                .prepared
+                .as_ref()
+                .expect("preview request includes prepared case")
+                .bodies
+                .iter()
+                .map(|body| CadBodyMesh {
+                    id: body.body.id.clone(),
+                    name: body.body.name.clone(),
+                    positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+                })
+                .collect();
+            Ok(CadReply {
+                request_id: request.request_id.clone(),
+                job_id: request.job_id.clone(),
+                identity: request.identity.clone(),
+                operation: request.operation,
+                outcome: CadReplyOutcome::Completed,
+                result: Some(CadResult {
+                    revision: request.identity.revision,
+                    step: Vec::new(),
+                    mesh: None,
+                    bodies,
+                    ..CadResult::default()
+                }),
+                error: None,
+            })
+        }));
+        *runtime.workers.cad_worker.borrow_mut() = Some((scope.clone(), worker));
+
+        block_on(runtime.generate_current(job_id, &scope, &snapshot, &Cell::new(false)))
+            .expect("mesh-only preview generation succeeds");
+        let scene = runtime.cad_scene().expect("cad scene is published");
+        assert!(scene.exact);
+        assert!(scene.result.step.is_empty());
+        assert!(scene.result.mesh.is_none());
+        assert!(!scene.result.bodies.is_empty());
     }
 }

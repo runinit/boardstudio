@@ -195,6 +195,17 @@ async fn execute_operation(
                 identity.revision
             } else {
                 let prepared = prepare()?;
+                if prepared.bodies.is_empty() {
+                    return Err(failed("Case assembly requires at least one body"));
+                }
+                if prepared.revision != identity.revision
+                    || prepared
+                        .bodies
+                        .iter()
+                        .any(|body| body.revision != identity.revision)
+                {
+                    return Err(failed("prepared case does not match captured revision"));
+                }
                 for body in &prepared.bodies {
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, body).map_err(failed)?;
@@ -217,6 +228,7 @@ async fn execute_operation(
                     yield_to_worker().await;
                     queue.borrow().notify_progress(&request.request_id);
                 }
+                check_cancelled()?;
                 prepared.revision
             };
             let result = revision_object(revision)?;
@@ -242,6 +254,7 @@ async fn execute_operation(
         CadOperation::Exact | CadOperation::ExportStep => {
             let prepared = prepare()?;
             let step_only = request.operation == CadOperation::ExportStep;
+            let keys = Array::new();
             if !step_only {
                 // Warm each body through the same per-body cache keys `Preview` uses,
                 // yielding between bodies so queued cancels land before more CAD runs.
@@ -249,32 +262,26 @@ async fn execute_operation(
                 for body in &prepared.bodies {
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, body).map_err(failed)?;
+                    let key_js = JsValue::from_str(&key);
+                    keys.push(&key_js);
                     let progress = Closure::<dyn FnMut(JsValue, JsValue)>::new(|_, _| {});
                     invoke(
                         "preview_body",
-                        &[
-                            json_to_js(body)?,
-                            JsValue::from_str(&key),
-                            progress.as_ref().clone(),
-                        ],
+                        &[json_to_js(body)?, key_js, progress.as_ref().clone()],
                     )?;
                     yield_to_worker().await;
                     queue.borrow().notify_progress(&request.request_id);
                 }
                 check_cancelled()?;
+            } else {
+                // ADR-0016: STEP-only export runs independently and deliberately misses.
+                let miss = JsValue::from_str("m1-independent-step-cache-miss");
+                for _ in &prepared.bodies {
+                    keys.push(&miss);
+                }
             }
             let input = json_to_js(prepared)?;
-            let keys = Array::new();
             js_set(&input, "stepOnly", &JsValue::from_bool(step_only))?;
-            for body in &prepared.bodies {
-                // ADR-0016: STEP-only export runs independently and deliberately misses.
-                let key = if step_only {
-                    "m1-independent-step-cache-miss".into()
-                } else {
-                    prepared_body_cache_key(identity, body).map_err(failed)?
-                };
-                keys.push(&JsValue::from_str(&key));
-            }
             invoke("export_cached_assembly", &[input, keys.into()])?
         }
         CadOperation::ReadStep => {

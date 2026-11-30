@@ -118,38 +118,85 @@ pub(super) fn subtract_foam_exclusions(
         }
         [min_x, min_y, max_x, max_y]
     };
-    let bounds_overlap = |a: [f64; 4], b: [f64; 4]| -> bool {
-        !(a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1])
-    };
-    // `geometry::overlay` uses `FillRule::EvenOdd`, under which every single-path shape
-    // is solid. A bounds-disjoint polygon therefore unions by appending it as its own
-    // shape; only overlapping bounds need the full overlay.
+    // `geometry::overlay` uses `FillRule::EvenOdd`, where every single-path shape is solid
+    // and each binary `Union` of two internally non-overlapping shape sets stays exact.
+    // Partition polygons into AABB-overlapping connected components via X sweep-and-prune
+    // (O(N log N)), skipping `i_overlay` completely for disjoint singletons and merging
+    // multi-polygon components via balanced binary reduction (O(M log M)) instead of an
+    // O(N^2) sequential fold over all accumulated shapes.
     let union_all = |polys: Vec<FloatPath>| -> FloatShapes {
-        let mut shapes: FloatShapes = Vec::with_capacity(polys.len());
-        let mut shape_bounds: Vec<[f64; 4]> = Vec::with_capacity(polys.len());
-        for poly in polys {
-            let pb = path_bounds(&poly);
-            let overlaps = shape_bounds.iter().any(|&sb| bounds_overlap(sb, pb));
-            if !overlaps {
-                shapes.push(vec![poly]);
-                shape_bounds.push(pb);
-            } else {
-                let next = vec![vec![poly]];
-                shapes = geometry::overlay(&shapes, &next, BooleanOverlayRule::Union);
-                shape_bounds = shapes
-                    .iter()
-                    .map(|shape| {
-                        shape.first().map_or(
-                            [
-                                f64::INFINITY,
-                                f64::INFINITY,
-                                f64::NEG_INFINITY,
-                                f64::NEG_INFINITY,
-                            ],
-                            path_bounds,
-                        )
-                    })
-                    .collect();
+        let count = polys.len();
+        if count <= 1 {
+            return polys.into_iter().map(|poly| vec![poly]).collect();
+        }
+        let bounds: Vec<[f64; 4]> = polys.iter().map(path_bounds).collect();
+        let mut order: Vec<usize> = (0..count).collect();
+        order.sort_by(|&a, &b| bounds[a][0].total_cmp(&bounds[b][0]));
+
+        let mut parent: Vec<usize> = (0..count).collect();
+        let find = |parent: &mut [usize], mut x: usize| -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        };
+        for pos in 0..count {
+            let i = order[pos];
+            let bi = bounds[i];
+            for &j in &order[(pos + 1)..] {
+                let bj = bounds[j];
+                if bj[0] > bi[2] {
+                    break;
+                }
+                if !(bi[3] < bj[1] || bj[3] < bi[1]) {
+                    let ri = find(&mut parent, i);
+                    let rj = find(&mut parent, j);
+                    if ri != rj {
+                        parent[rj] = ri;
+                    }
+                }
+            }
+        }
+
+        let mut components: Vec<Vec<FloatPath>> = vec![Vec::new(); count];
+        for (index, poly) in polys.into_iter().enumerate() {
+            let root = find(&mut parent, index);
+            components[root].push(poly);
+        }
+
+        let mut shapes: FloatShapes = Vec::with_capacity(count);
+        for component in components {
+            match component.len() {
+                0 => {}
+                1 => {
+                    if let Some(poly) = component.into_iter().next() {
+                        shapes.push(vec![poly]);
+                    }
+                }
+                _ => {
+                    let mut work: Vec<FloatShapes> =
+                        component.into_iter().map(|poly| vec![vec![poly]]).collect();
+                    while work.len() > 1 {
+                        let mut next = Vec::with_capacity(work.len().div_ceil(2));
+                        let mut iter = work.into_iter();
+                        while let Some(left) = iter.next() {
+                            if let Some(right) = iter.next() {
+                                next.push(geometry::overlay(
+                                    &left,
+                                    &right,
+                                    BooleanOverlayRule::Union,
+                                ));
+                            } else {
+                                next.push(left);
+                            }
+                        }
+                        work = next;
+                    }
+                    if let Some(merged) = work.pop() {
+                        shapes.extend(merged);
+                    }
+                }
             }
         }
         shapes
@@ -233,5 +280,47 @@ mod tests {
             max_x = max_x.max(p.x);
         }
         assert!((min_x - 1.).abs() < 1e-6 && (max_x - 9.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mixed_disjoint_chained_and_duplicate_cuts_union_cleanly() {
+        let base = vec![contour(
+            &[[0., 0.], [100., 0.], [100., 40.], [0., 40.]],
+            false,
+        )];
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            contour(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], true)
+        };
+        let mut exclusions = vec![
+            // Disjoint singletons
+            rect(2., 2., 6., 6.),
+            rect(80., 25., 90., 35.),
+            // Identical + nested cuts (must not XOR into islands under EvenOdd)
+            rect(10., 25., 20., 35.),
+            rect(10., 25., 20., 35.),
+            rect(12., 27., 18., 33.),
+        ];
+        // Overlapping chain of 12 rectangles spanning x = [10, 62], y = [5, 15]
+        for i in 0..12 {
+            let x = 10. + (i as f64) * 4.;
+            exclusions.push(rect(x, 5., x + 8., 15.));
+        }
+        let out = subtract_foam_exclusions(&base, &exclusions).unwrap();
+        assert_eq!(out.iter().filter(|c| !c.hole).count(), 1);
+        let holes: Vec<_> = out.iter().filter(|c| c.hole).collect();
+        assert_eq!(
+            holes.len(),
+            4,
+            "expected 2 singletons + 1 collapsed nested group + 1 merged chain"
+        );
+        let total_hole_area: f64 = holes
+            .iter()
+            .map(|h| crate::model::polygon_signed_area(&h.points).abs())
+            .sum();
+        let expected_area = 16. + 100. + 100. + (52. * 10.);
+        assert!(
+            (total_hole_area - expected_area).abs() < 1e-3,
+            "hole area {total_hole_area} != expected {expected_area}"
+        );
     }
 }

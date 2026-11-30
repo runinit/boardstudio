@@ -51,7 +51,7 @@ fn stale_generation_keeps_the_worker_but_malformed_success_closes_it() {
             })
             .expect("saved fixture starts generation");
         let worker = Rc::new(CadWorker::mock(move |request| {
-            assert_eq!(request.operation, CadOperation::Exact);
+            assert_eq!(request.operation, CadOperation::Preview);
             let mut reply = success_reply(request, None);
             if stale {
                 reply.request_id.push_str("-stale");
