@@ -1,0 +1,423 @@
+use super::*;
+
+pub(super) fn remaining_wall(pocket: &[Vec2], outer: &[Contour]) -> f64 {
+    let mut minimum = f64::INFINITY;
+    for (a, b) in pocket
+        .iter()
+        .zip(pocket.iter().cycle().skip(1))
+        .take(pocket.len())
+    {
+        for contour in outer {
+            for (c, d) in contour
+                .points
+                .iter()
+                .zip(contour.points.iter().cycle().skip(1))
+                .take(contour.points.len())
+            {
+                minimum = minimum
+                    .min(point_segment_distance(*a, *c, *d))
+                    .min(point_segment_distance(*c, *a, *b));
+            }
+        }
+    }
+    minimum
+}
+
+pub(super) fn retainer_installation(
+    config: &MechanicalConfiguration,
+) -> Option<InsertInstallation> {
+    match part_method(config, "top-case") {
+        PlateMethod::Printed
+            if dfm::process_profile(config, "top-case")
+                == Some(ManufacturingProcessProfile::Jlc3dpSla) =>
+        {
+            Some(InsertInstallation::Tapped)
+        }
+        PlateMethod::Printed => Some(InsertInstallation::HeatSet),
+        PlateMethod::Cnc => Some(InsertInstallation::Tapped),
+        _ => None,
+    }
+}
+
+/// The suspension datum carrier after orthogonal-axis resolution: a plateless
+/// O-ring has no switch plate, so the cord suspends the PCB directly even when
+/// `carrier` still reads `Plate`.
+pub(super) fn effective_carrier(spec: GasketSpec<'_>) -> GasketCarrier {
+    if spec.plate_mode == PlateMode::Plateless && spec.style == GasketStyle::ORing {
+        GasketCarrier::Pcb
+    } else {
+        spec.carrier
+    }
+}
+
+fn validate_gasket_spec(spec: GasketSpec<'_>) -> Result<(), String> {
+    if spec.plate_mode == PlateMode::Plateless
+        && spec.carrier == GasketCarrier::Plate
+        && spec.style != GasketStyle::ORing
+    {
+        return Err(
+            "Plateless gasket builds suspend the PCB itself: choose GasketCarrier::Pcb (or the O-ring style) instead of plate tabs.".into(),
+        );
+    }
+    if effective_carrier(spec) == GasketCarrier::Pcb
+        && matches!(spec.style, GasketStyle::Tadpole | GasketStyle::LeafSpring)
+    {
+        return Err(format!(
+            "The {:?} gasket style cuts its retention into the switch plate and needs GasketCarrier::Plate; PCB-carried gaskets use PoronStrip, GasketSock, or ORing.",
+            spec.style
+        ));
+    }
+    if let Some(compression) = spec.compression {
+        let finite_positive = [
+            compression.free_thickness_mm,
+            compression.max_compression_ratio,
+        ];
+        if finite_positive.iter().any(|v| !v.is_finite() || *v <= 0.)
+            || compression.max_compression_ratio >= 1.
+            || !compression.preload_ratio.is_finite()
+            || !(0. ..0.5).contains(&compression.preload_ratio)
+            || [
+                compression.downward_travel_mm,
+                compression.upward_travel_mm,
+                compression.tolerance_mm,
+                compression.lateral_clearance_mm,
+                compression.hard_stop_clearance_mm,
+            ]
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.)
+        {
+            return Err(
+                "Gasket compression needs a positive free thickness, a preload ratio in [0, 0.5), a max compression ratio in (0, 1), and finite nonnegative travel, tolerance, and clearances.".into(),
+            );
+        }
+        if compression.max_compression_ratio <= compression.preload_ratio {
+            return Err(
+                "Gasket max_compression_ratio must exceed preload_ratio or the pads bottom out before reaching travel.".into(),
+            );
+        }
+    }
+    match spec.closure {
+        Some(CaseClosureSpec::Magnets {
+            diameter_mm,
+            depth_mm,
+            step_height_mm,
+            radial_clearance_mm,
+            ..
+        }) => {
+            if ![diameter_mm, depth_mm, step_height_mm]
+                .iter()
+                .all(|v| v.is_finite() && **v > 0.)
+                || !radial_clearance_mm.is_finite()
+                || *radial_clearance_mm < 0.
+            {
+                return Err(
+                    "Magnetic closure needs positive finite magnet diameter, pocket depth, and step height plus a nonnegative radial clearance.".into(),
+                );
+            }
+        }
+        Some(CaseClosureSpec::Screws { .. } | CaseClosureSpec::Snap { .. }) | None => {}
+    }
+    if let Some(two_piece) = spec.two_piece
+        && (!two_piece.bezel_top_height.is_finite()
+            || !two_piece.bezel_margin.is_finite()
+            || two_piece.bezel_margin < 0.
+            || two_piece.parting_seam_z.is_some_and(|z| !z.is_finite())
+            || two_piece
+                .blocker
+                .as_ref()
+                .is_some_and(|blocker| !blocker.gap_mm.is_finite() || blocker.gap_mm < 0.))
+    {
+        return Err(
+            "The gasket two-piece spec needs a finite bezel top, a nonnegative bezel margin, a finite parting seam, and a nonnegative blocker gap.".into(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn validate(
+    config: &MechanicalConfiguration,
+    settings: &InternalGasketConfiguration,
+    foam: &MechanicalGasketLayout,
+    spec: GasketSpec<'_>,
+    travel: f64,
+) -> Result<(), String> {
+    let hardware = &settings.hardware;
+    let positive = [
+        settings.minimum_wall,
+        foam.length,
+        foam.width,
+        foam.thickness,
+        hardware.head_diameter,
+        hardware.head_height,
+        hardware.hole_diameter,
+        hardware.insert_diameter,
+        hardware.seat_diameter,
+        hardware.seat_depth,
+        hardware.engagement,
+        hardware.bottoming_clearance,
+        hardware.roof,
+        hardware.surround,
+        hardware.thread_diameter,
+        hardware.pitch,
+        hardware.insert_length,
+        hardware.seat_lead_depth,
+        hardware.seat_lead_diameter,
+        hardware.bearing_thickness,
+    ];
+    if positive.iter().any(|v| !v.is_finite() || *v <= 0.)
+        || [
+            settings.support_clearance.unwrap_or(config.clearance),
+            settings.tolerance,
+            hardware.thread_start,
+            hardware.tip_allowance,
+        ]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.)
+        || !(2..=64).contains(&settings.support_count)
+        || !foam.compression.is_finite()
+        || !(0.0..0.5).contains(&foam.compression)
+        || hardware.screw_lengths.is_empty()
+        || hardware
+            .screw_lengths
+            .iter()
+            .any(|v| !v.is_finite() || *v <= 0.)
+    {
+        return Err(
+            "Internal gasket dimensions, hardware and support count must be finite and feasible."
+                .into(),
+        );
+    }
+    if hardware.id.is_empty()
+        || hardware.thread.is_empty()
+        || hardware.hole_diameter <= hardware.thread_diameter
+        || (hardware.installation == InsertInstallation::Tapped
+            && hardware.pitch >= hardware.thread_diameter)
+        || hardware.thread_start + hardware.engagement > hardware.insert_length
+        || hardware.seat_depth < hardware.insert_length + hardware.bottoming_clearance
+        || hardware.seat_lead_depth >= hardware.seat_depth
+        || hardware.seat_lead_diameter <= hardware.seat_diameter
+        || hardware.seat_lead_diameter > hardware.insert_diameter
+        || hardware
+            .fixed_length
+            .is_some_and(|v| !v.is_finite() || v <= 0. || !hardware.screw_lengths.contains(&v))
+    {
+        return Err("Custom closure requires compatible thread, insert length, lead-in, bearing material and a listed fixed screw length.".into());
+    }
+    if !matches!(
+        part_method(config, "bottom"),
+        PlateMethod::Printed | PlateMethod::Cnc
+    ) || retainer_installation(config).as_ref() != Some(&hardware.installation)
+    {
+        return Err("Selected insert installation is incompatible with the top-case process; supply a matching printed or machined installation specification.".into());
+    }
+    if config.wall_thickness < settings.minimum_wall {
+        return Err("Nominal wall is smaller than the minimum wall behind gasket pockets.".into());
+    }
+    if hardware.head_diameter <= hardware.hole_diameter
+        || hardware.seat_diameter >= hardware.insert_diameter
+        || hardware.engagement + hardware.bottoming_clearance > hardware.seat_depth
+    {
+        return Err(
+            "Closure head, insert seat, engagement and bottoming clearance are incompatible."
+                .into(),
+        );
+    }
+    validate_gasket_spec(spec)?;
+    if !travel.is_finite() || travel <= 0. {
+        return Err("Gasket travel must be positive and finite.".into());
+    }
+    // Rebound extends the far pad by the upward travel; without a compression
+    // spec both directions share the single travel value (legacy behavior).
+    let travel_up = spec
+        .compression
+        .map(|compression| compression.upward_travel_mm)
+        .unwrap_or(travel);
+    if foam
+        .adhesive_thickness
+        .is_some_and(|v| !v.is_finite() || v < 0.)
+        || foam.minimum_foam_thickness.is_some_and(|v| {
+            !v.is_finite()
+                || v < 0.
+                || v > foam.thickness
+                || foam.thickness * (1. - foam.compression) - travel - settings.tolerance < v
+        })
+    {
+        return Err("Adhesive thickness or the minimum compressed foam thickness is incompatible with the requested travel.".into());
+    }
+    // Contact is lost only past the preload deflection: at exactly the
+    // boundary the rebounding pad rests at free length, still touching.
+    if travel.max(travel_up) + settings.tolerance > foam.thickness * foam.compression {
+        return Err("Upper or lower pad loses contact before the requested vertical travel; reduce travel or choose a different preload.".into());
+    }
+    if travel + settings.tolerance >= foam.thickness * (1. - foam.compression) {
+        return Err(
+            "The compressing gasket has no remaining thickness at the vertical travel limit."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+impl InternalGasket<'_> {
+    pub(super) fn validate_layout(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        result: &mut MechanicalAssembly,
+    ) {
+        // PCB-carried layouts guide rather than block: synthesis guarantees
+        // tabs exist, so sparse or single-sided user tab sets warn instead of
+        // failing the build.
+        if self.carrier == GasketCarrier::Pcb {
+            for (index, ring) in self.rings.iter().enumerate() {
+                let id = region_id(self.document, &self.config.board_id, ring, index);
+                let normals: Vec<Vec2> = result
+                    .gasket_supports
+                    .iter()
+                    .filter(|support| support.region_id == id)
+                    .map(|support| support.normal)
+                    .collect();
+                if normals.len() < 2 {
+                    result.diagnostics.push(case_finding(
+                        format!("gasket-tab-coverage:{id}"),
+                        Severity::Warning,
+                        "A floating PCB gasket region floats best on at least two tabs; add another BoardStudio:GasketTab or reset to the canonical placements.",
+                        vec![],
+                    ));
+                    continue;
+                }
+                let opposed = normals.iter().enumerate().any(|(a, first)| {
+                    normals
+                        .iter()
+                        .skip(a + 1)
+                        .any(|second| first.x * second.x + first.y * second.y < -0.5)
+                });
+                if !opposed {
+                    result.diagnostics.push(case_finding(
+                        format!("gasket-tab-coverage:{id}"),
+                        Severity::Warning,
+                        "Gasket tabs should oppose across the PCB; single-sided tabs let the board rock under typing load.",
+                        vec![],
+                    ));
+                }
+            }
+            record_support_fit_errors(result);
+            return;
+        }
+        // Validate final reflected positions together, not against a follower's temporary placement.
+        for (index, (id, candidate, length, width)) in chosen.iter().enumerate() {
+            let pocket = self.pocket(candidate, *length, *width);
+            if chosen[..index]
+                .iter()
+                .any(|(_, other, other_length, other_width)| {
+                    overlaps(&pocket, &self.pocket(other, *other_length, *other_width))
+                })
+                && let Some(support) = result.gasket_supports.iter_mut().find(|s| s.id == *id)
+            {
+                support.fit_error =
+                    Some("Gasket overlaps another support; shorten or move it.".into());
+            }
+        }
+        for (index, ring) in self.rings.iter().enumerate() {
+            let id = region_id(self.document, &self.config.board_id, ring, index);
+            let sides: std::collections::HashSet<_> = result
+                .gasket_supports
+                .iter()
+                .filter(|support| support.region_id == id)
+                .map(|support| compass_side(support.normal))
+                .collect();
+            let balanced_pair = sides.len() == 2
+                && ((sides.contains(&0) && sides.contains(&2))
+                    || (sides.contains(&1) && sides.contains(&3)));
+            if sides.len() < 3 && !balanced_pair {
+                result.diagnostics.push(case_finding(
+                    format!("gasket-coverage:{id}"),
+                    Severity::Error,
+                    "Gaskets must support opposing or at least three perimeter sides; move or reset the supports to restore coverage.",
+                    vec![],
+                ));
+                result.generation_blocked = true;
+            }
+        }
+        record_support_fit_errors(result);
+    }
+
+    pub(super) fn emit_closure_warnings(&self, result: &mut MechanicalAssembly) {
+        match self.closure {
+            Some(CaseClosureSpec::Screws {
+                hardware_id: Some(requested),
+            }) => result.diagnostics.push(case_finding(
+                "closure-hardware",
+                Severity::Warning,
+                format!(
+                    "Closure hardware '{requested}' is not resolved to a gasket screw preset; the internal M2 gasket closure hardware was built instead."
+                ),
+                vec!["bottom".into(), "top-case".into()],
+            )),
+            Some(CaseClosureSpec::Snap { .. }) => result.diagnostics.push(case_finding(
+                "closure-snap",
+                Severity::Warning,
+                "Snap-fit closure is not modeled for gasket mounts; an outboard screw closure was built instead.",
+                vec!["bottom".into(), "top-case".into()],
+            )),
+            _ => {}
+        }
+    }
+
+    /// Plateless retention validation: plate-mount stabilizers and 3-pin
+    /// switches (flagged through a numeric `pins` part property) have nothing
+    /// to hold them without a switch plate.
+    pub(super) fn emit_plateless_warnings(&self, result: &mut MechanicalAssembly) {
+        let stabilizers: Vec<String> = self
+            .config
+            .stabilizers
+            .iter()
+            .flatten()
+            .filter(|stabilizer| stabilizer.kind == MechanicalStabilizerKind::PlateMount)
+            .map(|stabilizer| stabilizer.part_id.clone())
+            .collect();
+        if !stabilizers.is_empty() {
+            result.diagnostics.push(case_finding(
+                "plateless-stabilizers",
+                Severity::Warning,
+                "Plateless builds need PCB-mount stabilizers; these wide keys still request plate-mount stabilizers.",
+                stabilizers,
+            ));
+        }
+        let board_members: std::collections::BTreeSet<_> = self
+            .document
+            .boards
+            .iter()
+            .find(|board| board.id == self.config.board_id)
+            .map(|board| board.part_ids.iter().collect())
+            .unwrap_or_default();
+        let three_pin: Vec<String> = self
+            .document
+            .parts
+            .iter()
+            .filter(|part| board_members.contains(&part.id))
+            .filter(|part| {
+                self.document.definitions.iter().any(|definition| {
+                    definition.id == part.definition_id && definition.kind == PartKind::Switch
+                })
+            })
+            .filter(|part| {
+                part.properties.as_ref().is_some_and(|properties| {
+                    properties.get("pins").is_some_and(|pins| {
+                        pins.as_u64() == Some(3)
+                            || pins.as_i64() == Some(3)
+                            || pins.as_f64() == Some(3.)
+                    })
+                })
+            })
+            .map(|part| part.id.clone())
+            .collect();
+        if !three_pin.is_empty() {
+            result.diagnostics.push(case_finding(
+                "plateless-switch-retention",
+                Severity::Warning,
+                "Plateless builds need 5-pin PCB-mount switches for retention; these switches are flagged as 3-pin plate-mount.",
+                three_pin,
+            ));
+        }
+    }
+}

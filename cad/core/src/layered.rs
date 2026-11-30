@@ -542,7 +542,8 @@ pub(super) fn preview_flat_sheet_mesh(
                 .enumerate()
                 .map(|(index, ring)| vertices(ring, &format!("{id}:hole{index}"), true))
                 .collect::<Result<Vec<_>, _>>()?;
-            if !append(outer, holes, *z_min, *z_max)? {
+            // Leave ambiguous cap geometry and its diagnostics to the exact builder.
+            if !matches!(append(outer, holes, *z_min, *z_max), Ok(true)) {
                 return Ok(None);
             }
         } else {

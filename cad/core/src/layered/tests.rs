@@ -46,6 +46,85 @@ pub(super) fn point_bounds(points: impl IntoIterator<Item = Point3>) -> [[f64; 3
     crate::test_support::bounds_of(points.into_iter().map(|p| [p[0], p[1], p[2]]))
 }
 
+#[test]
+fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
+    let matrix: Vec<(serde_json::Value, PreparedCaseAssemblyIR)> = serde_json::from_str(
+        include_str!("../../tests/fixtures/layered/mechanical-matrix.prepared.json"),
+    )
+    .unwrap();
+    let mut plate = matrix[1]
+        .1
+        .bodies
+        .iter()
+        .find(|ir| ir.body.id == "plate")
+        .unwrap()
+        .clone();
+    let region = plate.regions.remove(0);
+    let z_min = plate.body.z.unwrap();
+    let z_max = z_min + plate.body.thickness;
+    // Test the compiled plate's sheet stock in isolation from legacy mount cuts.
+    plate.body.mounts = None;
+    plate.body.ops = vec![BodyOp::Extrude {
+        id: "compiled-plate".into(),
+        outer: ExactRing::from_polygon(&region.outer),
+        holes: region
+            .holes
+            .iter()
+            .map(|ring| ExactRing::from_polygon(ring))
+            .collect(),
+        z_min,
+        z_max,
+        semantic: None,
+    }];
+
+    let preview = preview_flat_sheet_mesh(&plate).unwrap().unwrap();
+    let exact = crate::mesh_profile(&crate::build_case(&plate).unwrap()).unwrap();
+    let measurements = [&preview, &exact].map(|mesh| {
+        let triangles: Vec<_> = mesh
+            .positions
+            .as_chunks::<9>()
+            .0
+            .iter()
+            .map(|coords| {
+                let [a, b, c] = *coords.as_chunks::<3>().0 else {
+                    unreachable!()
+                };
+                [a, b, c].map(|point| Point3::from(point.map(f64::from)))
+            })
+            .collect();
+        assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
+        let volume = crate::profile::shell_signed_volume(triangles.iter().copied());
+        assert!(volume > 0.);
+        let area = triangles
+            .iter()
+            .map(|&[a, b, c]| (b - a).cross(c - a).magnitude() / 2.)
+            .sum::<f64>();
+        (point_bounds(triangles.into_iter().flatten()), area, volume)
+    });
+    let [
+        (fast_bounds, fast_area, fast_volume),
+        (exact_bounds, exact_area, exact_volume),
+    ] = measurements;
+    assert_eq!(fast_bounds, exact_bounds);
+    assert!((fast_area - exact_area).abs() < 1e-3);
+    assert!((fast_volume - exact_volume).abs() < 1e-3);
+
+    let BodyOp::Extrude { holes, .. } = &mut plate.body.ops[0] else {
+        unreachable!()
+    };
+    let left = region
+        .outer
+        .iter()
+        .map(|p| p.x)
+        .fold(f64::INFINITY, f64::min);
+    holes.push(ExactRing::from_polygon(&rectangle(left, 0., 2., 2.)));
+    assert!(preview_flat_sheet_mesh(&plate).unwrap().is_none());
+    let error = crate::build_case(&plate)
+        .err()
+        .expect("exact builder rejects the touching hole");
+    assert!(error.contains("Extrude 'compiled-plate'"), "{error}");
+}
+
 pub(super) fn check_solid<'a>(solid: impl std::borrow::Borrow<Solid<'a>>) {
     let solid = solid.borrow();
     Solid::try_new(solid.boundaries()).expect("closed consistently oriented topology");

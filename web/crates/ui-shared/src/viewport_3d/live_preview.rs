@@ -8,6 +8,8 @@ use super::geometry::{
     PROCEDURAL_KEYCAP_PREFIX, PROCEDURAL_LEGEND_PREFIX, enabled_board_reference,
     legacy_key_bindings, procedural_legend,
 };
+use boardstudio_core_kernel::geometry::normalize_case_profile_region;
+use boardstudio_core_kernel::geometry2d::polygon_path;
 use boardstudio_model::model::{
     BoardReference, Contour, PartKind, PcbModel, Pose2, Pose3, ProjectDoc, ResolvedModule,
     SceneDelta, Transform, Vec2, Vec3,
@@ -16,7 +18,7 @@ use boardstudio_web_host::renderer_host::{
     LivePreviewBuffers, OutlineContour, SceneMeshEntry, TransientBoardOutline,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
 };
 
@@ -159,66 +161,149 @@ fn ccw_indices(ring: &[Vec2]) -> Vec<usize> {
     indices
 }
 
+// Test whether removing the middle vertex preserves the two edges, including
+// tiny straight segments. Keep sharp corners and collinear reversals.
+fn is_redundant(a: Vec2, b: Vec2, c: Vec2) -> bool {
+    a == b
+        || b == c
+        || (turn(a, b, c) == 0.0 && (b.x - a.x) * (b.x - c.x) + (b.y - a.y) * (b.y - c.y) <= 0.0)
+}
+
+fn remove_collinear_and_tiny(ring: &[Vec2], indices: Vec<usize>) -> Vec<usize> {
+    let mut clean = VecDeque::with_capacity(indices.len());
+    for i in indices {
+        while clean.len() >= 2
+            && is_redundant(
+                ring[clean[clean.len() - 2]],
+                ring[clean[clean.len() - 1]],
+                ring[i],
+            )
+        {
+            clean.pop_back();
+        }
+        clean.push_back(i);
+    }
+    while clean.len() >= 3 {
+        let n = clean.len();
+        if is_redundant(ring[clean[n - 1]], ring[clean[0]], ring[clean[1]]) {
+            clean.pop_front();
+        } else if is_redundant(ring[clean[n - 2]], ring[clean[n - 1]], ring[clean[0]]) {
+            clean.pop_back();
+        } else {
+            break;
+        }
+    }
+    clean.into()
+}
+
+/// Whether two draft rings bound a valid rim with one strictly interior hole.
+pub fn is_strict_inset(outer: &[Vec2], inset: &[Vec2]) -> bool {
+    // Use exact signs on AABB-filtered edge pairs for both self-contact and
+    // outer-boundary crossings, including edges with both endpoints inside.
+    normalize_case_profile_region(&polygon_path(outer), &[polygon_path(inset)]).is_ok()
+}
+
 /// Triangulate a simple ring with CCW output, using the original vertex indices.
 /// An untriangulable ring returns no indices. The solid builder can then use its bounds.
 pub fn triangulate_simple_polygon(ring: &[Vec2]) -> Vec<[usize; 3]> {
-    let mut vertices = ccw_indices(ring);
-    let mut triangles = Vec::with_capacity(vertices.len().saturating_sub(2));
-    if vertices.iter().enumerate().all(|(i, &b)| {
-        let n = vertices.len();
-        turn(
-            ring[vertices[(i + n - 1) % n]],
-            ring[b],
-            ring[vertices[(i + 1) % n]],
-        ) > 0.0
-    }) {
-        // Strictly convex outlines can be triangulated in linear time.
+    let vertices = remove_collinear_and_tiny(ring, ccw_indices(ring));
+    let n = vertices.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut triangles = Vec::with_capacity(n - 2);
+    let mut prev: Vec<_> = (0..n).map(|i| (i + n - 1) % n).collect();
+    let mut next: Vec<_> = (0..n).map(|i| (i + 1) % n).collect();
+    let point = |i: usize| ring[vertices[i]];
+    let mut reflex = Vec::new();
+    // A slot records membership and lets swap_remove keep the scan compact.
+    let mut reflex_slot = vec![None; n];
+    let mut update_reflex =
+        |i: usize, is_reflex, reflex: &mut Vec<usize>| match (is_reflex, reflex_slot[i]) {
+            (true, None) => {
+                reflex_slot[i] = Some(reflex.len());
+                reflex.push(i);
+            }
+            (false, Some(slot)) => {
+                reflex.swap_remove(slot);
+                reflex_slot[i] = None;
+                if let Some(&moved) = reflex.get(slot) {
+                    reflex_slot[moved] = Some(slot);
+                }
+            }
+            _ => {}
+        };
+    for i in 0..n {
+        update_reflex(
+            i,
+            turn(point(prev[i]), point(i), point(next[i])) <= 0.0,
+            &mut reflex,
+        );
+    }
+    if reflex.is_empty() {
         triangles.extend(
-            vertices
-                .get(1..)
-                .unwrap_or_default()
+            vertices[1..]
                 .windows(2)
                 .map(|edge| [vertices[0], edge[0], edge[1]]),
         );
         return triangles;
     }
-    while vertices.len() > 3 {
-        let n = vertices.len();
-        let ear = (0..n).find_map(|i| {
-            let triangle = [
-                vertices[(i + n - 1) % n],
-                vertices[i],
-                vertices[(i + 1) % n],
-            ];
-            let [a, b, c] = triangle.map(|index| ring[index]);
-            let area = turn(a, b, c);
-            if area == 0.0 && (b.x - a.x) * (b.x - c.x) + (b.y - a.y) * (b.y - c.y) <= 0.0 {
-                return Some((i, None));
+
+    let mut cursor = 0;
+    let mut remaining = n;
+    let mut rejected = 0;
+    while remaining > 3 {
+        let i = cursor;
+        let (left, right) = (prev[i], next[i]);
+        let (a, b, c) = (point(left), point(i), point(right));
+        let area = turn(a, b, c);
+        if area > 0.0 && !reflex_in_triangle(a, b, c, reflex.iter().map(|&index| point(index))) {
+            triangles.push([vertices[left], vertices[i], vertices[right]]);
+        } else if !is_redundant(a, b, c) {
+            rejected += 1;
+            if rejected == remaining {
+                return Vec::new();
             }
-            (area > 0.0
-                && !vertices.iter().map(|&index| ring[index]).any(|p| {
-                    // A bridged hole repeats both ends of the bridge.
-                    p != a
-                        && p != b
-                        && p != c
-                        && turn(a, b, p) >= 0.0
-                        && turn(b, c, p) >= 0.0
-                        && turn(c, a, p) >= 0.0
-                }))
-            .then_some((i, Some(triangle)))
-        });
-        let Some((i, triangle)) = ear else {
-            return Vec::new();
-        };
-        triangles.extend(triangle);
-        vertices.remove(i);
+            cursor = right;
+            continue;
+        } else {
+            // A straight vertex can appear as the neighbors of a clipped ear
+            // meet. Remove it from the reflex list without emitting a triangle.
+            update_reflex(i, false, &mut reflex);
+        }
+
+        next[left] = right;
+        prev[right] = left;
+        update_reflex(left, turn(point(prev[left]), a, c) <= 0.0, &mut reflex);
+        update_reflex(right, turn(a, c, point(next[right])) <= 0.0, &mut reflex);
+        remaining -= 1;
+        rejected = 0;
+        cursor = right;
     }
-    if let [a, b, c] = vertices[..]
-        && turn(ring[a], ring[b], ring[c]) > 0.0
-    {
-        triangles.push([a, b, c]);
+    let last = [prev[cursor], cursor, next[cursor]];
+    let [a, b, c] = last.map(point);
+    if turn(a, b, c) > 0.0 {
+        triangles.push(last.map(|i| vertices[i]));
     }
     triangles
+}
+
+fn reflex_in_triangle(a: Vec2, b: Vec2, c: Vec2, mut reflex: impl Iterator<Item = Vec2>) -> bool {
+    let (min_x, max_x) = (a.x.min(b.x).min(c.x), a.x.max(b.x).max(c.x));
+    let (min_y, max_y) = (a.y.min(b.y).min(c.y), a.y.max(b.y).max(c.y));
+    reflex.any(|p| {
+        p.x >= min_x
+            && p.x <= max_x
+            && p.y >= min_y
+            && p.y <= max_y
+            // A bridged hole repeats both ends of the bridge.
+            && p != a
+            && p != b
+            && p != c
+            && turn(a, b, p) >= 0.0
+            && turn(b, c, p) >= 0.0
+            && turn(c, a, p) >= 0.0
+    })
 }
 
 type DraftMesh = (Vec<f32>, Vec<f32>);
@@ -892,11 +977,41 @@ mod tests {
         let square = [[0., 0.], [4., 0.], [4., 4.], [0., 4.]];
         let l = [[0., 0.], [4., 0.], [4., 1.], [1., 1.], [1., 4.], [0., 4.]];
         let thumb = [[0., 1.], [2., 1.], [2., 0.], [4., 0.], [4., 4.], [0., 4.]];
-        let collinear = [[0., 0.], [2., 0.], [4., 0.], [4., 4.], [0., 4.], [0., 0.]];
+        let c = [
+            [0., 0.],
+            [4., 0.],
+            [4., 1.],
+            [1., 1.],
+            [1., 3.],
+            [4., 3.],
+            [4., 4.],
+            [0., 4.],
+        ];
+        let star = [
+            [0., -4.],
+            [1., -1.],
+            [4., 0.],
+            [1., 1.],
+            [0., 4.],
+            [-1., 1.],
+            [-4., 0.],
+            [-1., -1.],
+        ];
+        let collinear = [
+            [0., 0.],
+            [1e-9, 0.],
+            [2., 0.],
+            [4., 0.],
+            [4., 4.],
+            [0., 4.],
+            [0., 0.],
+        ];
         let line = [[0., 0.], [1., 1.], [2., 2.]];
         for (coords, expected_area) in [
             (square.as_slice(), 16.),
             (l.as_slice(), 7.),
+            (c.as_slice(), 10.),
+            (star.as_slice(), 16.),
             (thumb.as_slice(), 14.),
             (collinear.as_slice(), 16.),
             (line.as_slice(), 0.),
@@ -931,6 +1046,34 @@ mod tests {
             "degenerate stock uses its XY bounds"
         );
         assert!(extruded_polygon_mesh(&points(&[[0., 0.], [2., 0.]]), 0., 1., None).is_none());
+    }
+
+    #[test]
+    fn triangulates_a_dense_rounded_concave_ring_with_its_original_area() {
+        let ring: Vec<_> = (0..512)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * f64::from(i) / 512.;
+                let (sin, cos) = angle.sin_cos();
+                let radius = 30. + 5. * (6. * angle).cos();
+                Vec2 {
+                    x: radius * cos,
+                    y: radius * sin,
+                }
+            })
+            .collect();
+        let triangles = triangulate_simple_polygon(&ring);
+        assert_eq!(triangles.len(), ring.len() - 2);
+        let area = triangles
+            .into_iter()
+            .map(|indices| {
+                let [a, b, c] = indices.map(|i| ring[i]);
+                let area = turn(a, b, c) / 2.;
+                assert!(area > 0.);
+                area
+            })
+            .sum::<f64>();
+        let expected = boardstudio_model::model::polygon_signed_area(&ring);
+        assert!((area - expected).abs() < expected * 1e-12);
     }
 
     #[test]

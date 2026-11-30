@@ -4,10 +4,10 @@ use super::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
     closure_joint, cnc_body_contours, enclosure_openings, mounts, push_issue, suspension_joint,
 };
-use crate::geometry::{BooleanOverlayRule, overlay, overlay_fixed_scale, part_to_world};
+use crate::geometry::{BooleanOverlayRule, overlay_fixed_scale, part_to_world};
 use crate::geometry2d::{
-    add, centered_rect, convex_hull, distance, inside_outline, intersect_contours, paths,
-    polygon_within_contours, regular_polygon, scale, shapes_ref_to_contours, sub,
+    add, centered_rect, convex_hull, distance, inside_outline, paths, regular_polygon, scale,
+    shapes_ref_to_contours, sub,
 };
 use crate::mechanical::{
     clearance::overlaps_pcb, dfm, expanded_outline, is_switch_position, joints,
@@ -79,15 +79,32 @@ fn profile_overlay(
     subject: &[Contour],
     clip: &[Contour],
     rule: BooleanOverlayRule,
-) -> Vec<Contour> {
-    shapes_ref_to_contours(&overlay_fixed_scale(&paths(subject), &paths(clip), rule))
+) -> Result<Vec<Contour>, String> {
+    let shapes = overlay_fixed_scale(&paths(subject), &paths(clip), rule)?;
+    Ok(shapes_ref_to_contours(&shapes))
 }
 
-pub(super) fn difference(subject: &[Contour], clip: &[Contour]) -> Vec<Contour> {
+pub(super) fn intersection(subject: &[Contour], clip: &[Contour]) -> Result<Vec<Contour>, String> {
+    profile_overlay(subject, clip, BooleanOverlayRule::Intersect)
+}
+
+pub(super) fn difference(subject: &[Contour], clip: &[Contour]) -> Result<Vec<Contour>, String> {
     profile_overlay(subject, clip, BooleanOverlayRule::Difference)
 }
 
-fn cut_window(windows: &[Contour], points: Vec<Vec2>) -> Vec<Contour> {
+/// Check the whole fastener footprint on the same grid used to cut the profile.
+fn profile_contains(contours: &[Contour], points: Vec<Vec2>) -> Result<bool, String> {
+    Ok(difference(
+        &[Contour {
+            points,
+            hole: false,
+        }],
+        contours,
+    )?
+    .is_empty())
+}
+
+fn cut_window(windows: &[Contour], points: Vec<Vec2>) -> Result<Vec<Contour>, String> {
     difference(
         windows,
         &[Contour {
@@ -101,7 +118,7 @@ fn blocker_windows(
     ctx: &CompileContext<'_>,
     blocker: &BlockerSpec,
     cavity: &[Contour],
-) -> Vec<Contour> {
+) -> Result<Vec<Contour>, String> {
     let mut windows = Vec::new();
     if let Some(board) = ctx
         .document
@@ -144,30 +161,34 @@ fn blocker_windows(
                     hole: false,
                 }],
                 BooleanOverlayRule::Union,
-            );
+            )?;
         }
     }
     if windows.is_empty() {
         windows = cavity.to_vec();
     } else {
-        windows = profile_overlay(&windows, cavity, BooleanOverlayRule::Intersect);
+        windows = intersection(&windows, cavity)?;
     }
     for region in &blocker.blocked_regions {
-        windows = cut_window(&windows, region.clone());
+        windows = cut_window(&windows, region.clone())?;
     }
-    windows
+    Ok(windows)
 }
 
 /// Reserve a connected pad wherever a fastener would otherwise land in a window.
 /// The pad reaches the nearest edge so a window never leaves a loose island at a bolt.
-pub(super) fn reserve_fastener_material(windows: &mut Vec<Contour>, mount: &Mount) {
+pub(super) fn reserve_fastener_material(
+    windows: &mut Vec<Contour>,
+    mount: &Mount,
+) -> Result<(), String> {
     let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter + 1.6) / 2.0;
     let bridge_to = if inside_outline(mount.at, windows) {
         &windows[..]
     } else {
         &[]
     };
-    *windows = cut_window(windows, connected_pad(mount.at, radius, bridge_to));
+    *windows = cut_window(windows, connected_pad(mount.at, radius, bridge_to))?;
+    Ok(())
 }
 
 fn connected_pad(at: Vec2, radius: f64, bridge_to: &[Contour]) -> Vec<Vec2> {
@@ -247,22 +268,22 @@ fn tabbed_plate(
     cavity: &[Contour],
     mounts: &[Mount],
     config: &MechanicalConfiguration,
-) -> Vec<Contour> {
+) -> Result<Vec<Contour>, String> {
     let edges = outer_rings(core);
     let mut plate = core.to_vec();
     for mount in mounts.iter().filter(|m| !inside_outline(m.at, &edges)) {
         let points = connected_pad(mount.at, mounts::boss_diameter(config, mount) / 2.0, &edges);
-        plate = shapes_ref_to_contours(&overlay(
-            &paths(&plate),
-            &paths(&[Contour {
+        plate = profile_overlay(
+            &plate,
+            &[Contour {
                 points,
                 hole: false,
-            }]),
+            }],
             BooleanOverlayRule::Union,
-        ));
+        )?;
     }
     // A tab bridge can enter the plate core but must preserve its apertures.
-    difference(&intersect_contours(&plate, cavity), &cutout_windows(core))
+    difference(&intersection(&plate, cavity)?, &cutout_windows(core))
 }
 
 fn cutout_windows(plate: &[Contour]) -> Vec<Contour> {
@@ -402,7 +423,7 @@ fn build_shells(
 
     // The lower skirt and every bezel boolean start on the same grid, even
     // when no closure pad was cut into the cavity.
-    cavity = difference(&cavity, &[]);
+    cavity = difference(&cavity, &[]).map_err(geometry_error)?;
 
     // The resolver may have filled the effective configuration with generic
     // proposals before the precision rim was built. Use only saved anchors.
@@ -413,27 +434,23 @@ fn build_shells(
         &config.closure_mounts
     };
     let protected = if precise {
-        shapes_ref_to_contours(&overlay(
-            &paths(&core),
-            &paths(&outer_rings(ctx.contours)),
-            BooleanOverlayRule::Union,
-        ))
+        profile_overlay(&core, &outer_rings(ctx.contours), BooleanOverlayRule::Union)
+            .map_err(geometry_error)?
     } else {
         Vec::new()
     };
-    let mut closures = closure_anchors.clone().unwrap_or_else(|| {
-        if precise {
-            mounts::outboard_mounts(
-                ctx,
-                &outer,
-                &protected,
-                placement::MOUNT_PROPOSAL_PREFIX,
-                (d.bottom_z, top_z),
-            )
-        } else {
-            placement::closures(config, ctx.contours, &outer, ctx.keepouts, wall_height)
-        }
-    });
+    let mut closures = match closure_anchors {
+        Some(anchors) => anchors.clone(),
+        None if precise => mounts::outboard_mounts(
+            ctx,
+            &outer,
+            &protected,
+            placement::MOUNT_PROPOSAL_PREFIX,
+            (d.bottom_z, top_z),
+        )
+        .map_err(geometry_error)?,
+        None => placement::closures(config, ctx.contours, &outer, ctx.keepouts, wall_height),
+    };
     if precise && closure_anchors.is_none() && closures.is_empty() {
         return Err((
             "closure-land",
@@ -446,10 +463,8 @@ fn build_shells(
             let envelope = diameter + 2.0 * config.clearance;
             let radius = envelope / 2.0;
             if overlaps_pcb(mount.at, envelope, &protected)
-                || !polygon_within_contours(
-                    &regular_polygon(mount.at, radius, radius, 16, true),
-                    &outer,
-                )
+                || !profile_contains(&outer, regular_polygon(mount.at, radius, radius, 16, true))
+                    .map_err(geometry_error)?
             {
                 return Err((
                     "closure-land",
@@ -461,7 +476,7 @@ fn build_shells(
             }
             mount.boss_diameter = Some(diameter);
             // The closure column runs from the exterior bottom up to the blind upper receiver.
-            reserve_fastener_material(&mut cavity, mount);
+            reserve_fastener_material(&mut cavity, mount).map_err(geometry_error)?;
         }
         let mut joint = closure_joint(
             mount,
@@ -479,13 +494,13 @@ fn build_shells(
     if precise {
         out.suggested_mounts = Some(closures.clone());
     }
-    let mut window = spec.blocker.as_ref().map_or_else(
-        || cavity.clone(),
-        |blocker| blocker_windows(ctx, blocker, &cavity),
-    );
+    let mut window = match &spec.blocker {
+        Some(blocker) => blocker_windows(ctx, blocker, &cavity).map_err(geometry_error)?,
+        None => cavity.clone(),
+    };
     if !precise {
         for mount in &closures {
-            reserve_fastener_material(&mut window, mount);
+            reserve_fastener_material(&mut window, mount).map_err(geometry_error)?;
         }
     }
 
@@ -525,6 +540,7 @@ fn build_shells(
         }
         plate_mounts = if authored.mounts.is_empty() {
             mounts::outboard_mounts(ctx, &cavity, &protected, "plate-mount-", (d.floor_z, top_z))
+                .map_err(geometry_error)?
         } else {
             authored.mounts.clone()
         };
@@ -537,10 +553,9 @@ fn build_shells(
         for mount in &mut plate_mounts {
             let diameter = mounts::boss_diameter(config, mount);
             let radius = diameter / 2.0;
-            if !polygon_within_contours(
-                &regular_polygon(mount.at, radius, radius, 16, true),
-                &cavity,
-            ) {
+            if !profile_contains(&cavity, regular_polygon(mount.at, radius, radius, 16, true))
+                .map_err(geometry_error)?
+            {
                 return Err((
                     "plate-mount-land",
                     format!(
@@ -557,7 +572,7 @@ fn build_shells(
                 let cover = mounts::head_pocket_diameter(mount.hole_diameter) + 2.0;
                 pad.boss_diameter = Some(diameter.max(cover));
             }
-            reserve_fastener_material(&mut window, &pad);
+            reserve_fastener_material(&mut window, &pad).map_err(geometry_error)?;
         }
     }
 
@@ -578,25 +593,28 @@ fn build_shells(
             &cavity
         };
         let plate_profile = if tabbed {
-            let stock = intersect_contours(plate_contours, &core);
+            let stock = intersection(plate_contours, &core).map_err(geometry_error)?;
             let safe_cavity =
                 inset_windows(&outer, wall + config.clearance.max(0.4), "plate clearance")
                     .map_err(geometry_error)?;
             tabbed_plate(
                 &stock,
-                &intersect_contours(&safe_cavity, &cavity),
+                &intersection(&safe_cavity, &cavity).map_err(geometry_error)?,
                 &plate_mounts,
                 config,
             )
         } else {
-            intersect_contours(plate_contours, plate_window)
-        };
+            intersection(plate_contours, plate_window)
+        }
+        .map_err(geometry_error)?;
         for mount in &plate_mounts {
             let radius = mount.hole_diameter / 2.0 + config.clearance;
-            if !polygon_within_contours(
-                &regular_polygon(mount.at, radius, radius, 16, true),
+            if !profile_contains(
                 &plate_profile,
-            ) || overlaps_pcb(mount.at, 1.8 * mount.hole_diameter, &cutouts)
+                regular_polygon(mount.at, radius, radius, 16, true),
+            )
+            .map_err(geometry_error)?
+                || overlaps_pcb(mount.at, 1.8 * mount.hole_diameter, &cutouts)
             {
                 return Err((
                     "plate-mount-land",
@@ -743,7 +761,9 @@ fn build_shells(
                     points: connected_pad(mount.at, radius, &cavity),
                     hole: false,
                 };
-                let land = difference(&intersect_contours(&[land], &outer), ctx.contours);
+                let land = intersection(&[land], &outer)
+                    .and_then(|land| difference(&land, ctx.contours))
+                    .map_err(geometry_error)?;
                 bottom_ops.extend(
                     profile_extrusions(
                         &out.bodies[shells],
@@ -926,14 +946,14 @@ fn shell_ops(
     let mut top_ops = if mode == PlateMount::Integrated {
         let mut ops = profile_extrusions(
             top,
-            difference(outer, &cavity),
+            difference(outer, &cavity)?,
             "lower-bezel",
             seam,
             d.plate_bottom,
         )?;
         ops.extend(profile_extrusions(
             top,
-            difference(outer, cutouts),
+            difference(outer, cutouts)?,
             "integrated-plate",
             d.plate_bottom,
             d.plate_top,

@@ -428,6 +428,28 @@ fn analysis_reuses_preview_geometry_across_visual_identity_and_signed_zero() {
 }
 
 #[test]
+fn unscoped_exact_consumers_prefer_exact_geometry_over_newer_preview_meshes() {
+    let body = holed_plate();
+    let exact = cache::body(&body, "a", false, &mut |_| Ok(())).unwrap();
+    let model = exact.model.as_ref().unwrap();
+    let mesh_only = |scope| {
+        let entry = cache::preview_mesh_only(&body, scope, &mut |_| Ok(())).unwrap();
+        assert!(entry.mesh.is_some() && entry.model.is_none());
+    };
+
+    mesh_only("b");
+    let analysis = cache::analysis_body(&body).unwrap();
+    assert!(std::rc::Rc::ptr_eq(model, analysis.model.as_ref().unwrap()));
+
+    // Make the mesh-only entry newest again after analysis promoted the exact entry.
+    mesh_only("b");
+    assert!(std::rc::Rc::ptr_eq(
+        model,
+        &cache::stl_model(&body).unwrap()
+    ));
+}
+
+#[test]
 fn caller_key_cannot_override_geometry_or_scope_identity() {
     let first = holed_plate();
     let mut changed = first.clone();

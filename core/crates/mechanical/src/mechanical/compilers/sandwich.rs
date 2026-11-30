@@ -164,7 +164,16 @@ impl ArchitectureCompiler for SandwichCompiler {
                     }
                 };
                 for bolt in &bolts {
-                    reserve_fastener_material(&mut windows, bolt);
+                    if let Err(message) = reserve_fastener_material(&mut windows, bolt) {
+                        push_issue(
+                            &mut out,
+                            "sandwich-profile",
+                            Severity::Error,
+                            &message,
+                            vec![id],
+                        );
+                        return out;
+                    }
                 }
                 frame_profile(&outer, &windows)
             } else {

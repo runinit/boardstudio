@@ -1,5 +1,5 @@
 //! Plate-to-case fastening for the two-piece mount architectures.
-use super::two_piece::{PlateMount, build_two_piece, difference};
+use super::two_piece::{PlateMount, build_two_piece, difference, intersection};
 use super::{ArchitectureCompiler, CompileContext, CompiledEnclosure};
 use crate::mechanical::{
     clearance::overlaps_pcb,
@@ -68,14 +68,14 @@ pub(super) fn outboard_mounts(
     exclude: &[Contour],
     prefix: &str,
     z_range: (f64, f64),
-) -> Vec<Mount> {
-    let material = difference(stock, exclude);
+) -> Result<Vec<Mount>, String> {
+    let material = difference(stock, exclude)?;
     let radius = M2_CLEARANCE / 2.0 + placement::radial_wall(ctx.config);
     let mut mounts = Vec::new();
     // Solve independently for each shell so a disconnected half is never skipped.
     for ring in stock.iter().filter(|ring| !ring.hole) {
         let region = std::slice::from_ref(ring);
-        let material = crate::geometry2d::intersect_contours(&material, region);
+        let material = intersection(&material, region)?;
         let search = placement::MountSearch {
             material: &material,
             pcb: None,
@@ -96,7 +96,7 @@ pub(super) fn outboard_mounts(
             mounts.push(mount);
         }
     }
-    mounts
+    Ok(mounts)
 }
 
 pub(super) fn receiver_hardware(

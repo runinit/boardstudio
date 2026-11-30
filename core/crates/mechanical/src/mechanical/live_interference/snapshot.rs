@@ -1,0 +1,292 @@
+use super::geometry::centroid;
+use super::lowering::valid_band;
+use super::*;
+use crate::mechanical::{
+    self,
+    keepouts::{KeepoutKind, KeepoutMap},
+};
+
+/// One retained keepout in a snapshot.
+#[derive(Clone, Debug)]
+pub(super) struct SnapshotKeepout {
+    pub(super) owner: String,
+    pub(super) kind: KeepoutKind,
+    pub(super) points: Vec<Vec2>,
+    pub(super) bounds: (Vec2, Vec2),
+    pub(super) circle: Option<(Vec2, f64)>,
+    pub(super) z_range: (f64, f64),
+    pub(super) courtyard_only: bool,
+}
+
+/// Cached, immutable clearance context for one accepted `(scope, revision)`.
+pub(super) fn build_live_snapshot_impl(
+    document: &ProjectDoc,
+    inputs: &MechanicalInputs,
+    assembly: &MechanicalAssembly,
+) -> LiveClearanceSnapshot {
+    let config = mechanical::stack::resolve_profiles(document, &inputs.configuration)
+        .map(|stage| stage.config)
+        .unwrap_or_else(|| inputs.configuration.clone());
+    let board = document.boards.iter().find(|b| b.id == config.board_id);
+    // Mirror `resolve`: swap in the tabbed board outline before placement so
+    // keepouts, base rings, and the frame all see the compiler's contours.
+    let effective;
+    let contours: &[Contour] = match board {
+        Some(board) => match mechanical::gasket_board_outline(document, &config, board) {
+            Ok(Some(outline)) => {
+                effective = outline.board_contours;
+                &effective
+            }
+            _ => &inputs.board_contours,
+        },
+        None => &inputs.board_contours,
+    };
+    let (keepout_map, frame) = match board {
+        Some(board) => {
+            let mut resolver = mechanical::MechanicalResolver {
+                document,
+                config: &config,
+                result: mechanical::empty_assembly(document.revision, contours),
+            };
+            let frame = resolver.resolve_frame_contours(contours);
+            let built =
+                mechanical::keepouts::build_keepouts(&mut resolver, board, contours, &frame);
+            (built.keepouts, frame)
+        }
+        None => {
+            let frame = mechanical::expanded_outline(
+                contours,
+                config.wall_thickness + config.clearance,
+                document.revision,
+            )
+            .unwrap_or_else(|_| contours.to_vec());
+            (KeepoutMap::from_configuration(&config), frame)
+        }
+    };
+    // Walls come from the final compiled shell silhouette (gasket envelope
+    // and auto-closure bezel expansion included), never a re-derived offset.
+    let outer = assembly_outer_rings(assembly).unwrap_or(frame);
+    let keepouts = keepout_map
+        .entries()
+        .iter()
+        .map(|entry| SnapshotKeepout {
+            owner: entry.owner.clone(),
+            kind: entry.kind,
+            points: entry.points.clone(),
+            bounds: entry.bounds,
+            circle: entry.circle,
+            z_range: entry.z_range,
+            courtyard_only: entry.courtyard_only,
+        })
+        .collect();
+    let mut holes: Vec<Vec<Vec2>> = Vec::new();
+    for contour in contours.iter().chain(outer.iter()).filter(|c| c.hole) {
+        if !holes.contains(&contour.points) {
+            holes.push(contour.points.clone());
+        }
+    }
+    let mut supports = assembly.gasket_supports.clone();
+    for support in &inputs.gasket_supports {
+        if !supports.iter().any(|known| known.id == support.id) {
+            supports.push(support.clone());
+        }
+    }
+    let default_settings;
+    let settings = match config.internal_gasket.as_ref() {
+        Some(settings) => settings,
+        None => {
+            default_settings = mechanical::default_internal_gasket();
+            &default_settings
+        }
+    };
+    let is_gasket = match &config.architecture {
+        Some(architecture) => matches!(architecture, EnclosureArchitecture::Gasket { .. }),
+        None => config.mount == MechanicalMount::Gasket,
+    };
+    let mut mounts: Vec<(Mount, MechanicalMountCollection)> = config
+        .mounts
+        .iter()
+        .cloned()
+        .map(|mount| (mount, MechanicalMountCollection::Suspension))
+        .collect();
+    let mut closure_mounts: Vec<Mount> = config.closure_mounts.iter().flatten().cloned().collect();
+    // Mirror `resolve` (auto closures are adopted and added as keepouts when
+    // none are authored) and the internal gasket compiler (its closures are
+    // compiled shell bosses): adopt the resolved assembly's closure mounts
+    // so dragging into one is never a false green.
+    if config.closure_mounts.is_none() || is_gasket {
+        for mount in &assembly.suggested_mounts {
+            if let Some(existing) = closure_mounts.iter_mut().find(|m| m.id == mount.id) {
+                existing.clone_from(mount);
+            } else {
+                closure_mounts.push(mount.clone());
+            }
+        }
+    }
+    mounts.extend(
+        closure_mounts
+            .into_iter()
+            .map(|mount| (mount, MechanicalMountCollection::Closure)),
+    );
+    let (travel_down, travel_up, travel_tolerance) = if !is_gasket {
+        (0.0, 0.0, 0.0)
+    } else if let Some(EnclosureArchitecture::Gasket {
+        compression: Some(spec),
+        ..
+    }) = &config.architecture
+        && [
+            spec.downward_travel_mm,
+            spec.upward_travel_mm,
+            spec.tolerance_mm,
+        ]
+        .iter()
+        .all(|value| value.is_finite() && *value >= 0.0)
+    {
+        (
+            spec.downward_travel_mm,
+            spec.upward_travel_mm,
+            spec.tolerance_mm,
+        )
+    } else {
+        let travel = sanitized(
+            config
+                .gasket_travel
+                .unwrap_or(mechanical::gasket::INTERNAL_GASKET_TRAVEL),
+        );
+        (travel, travel, sanitized(settings.tolerance))
+    };
+    let is_tray = match &config.architecture {
+        Some(architecture) => matches!(architecture, EnclosureArchitecture::Tray),
+        None => config.mount == MechanicalMount::Tray,
+    };
+    let tray_driver_radius = if is_tray {
+        let radius = mechanical::compilers::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
+            + crate::mechanical_checks::minimum_web(&config);
+        (radius.is_finite() && radius > 0.0).then_some(radius)
+    } else {
+        None
+    };
+    let (derived_pad_inner, gasket_upper_z) = derive_gasket_pads(assembly, &supports);
+    let gasket_pad_inner = derived_pad_inner.unwrap_or_else(|| {
+        if is_gasket {
+            // No compiled pad bodies (e.g. O-ring cord or a blocked build):
+            // fall back to the envelope front offset plus the tab margin.
+            let lateral = match &config.architecture {
+                Some(EnclosureArchitecture::Gasket {
+                    compression: Some(spec),
+                    ..
+                }) => spec.lateral_clearance_mm,
+                _ => 0.0,
+            };
+            let front = (settings.support_clearance.unwrap_or(config.clearance)
+                + settings.tolerance)
+                .max(lateral);
+            sanitized(front) + SUPPORT_END_GAP_MM
+        } else {
+            0.0
+        }
+    });
+    LiveClearanceSnapshot {
+        keepouts,
+        base_rings: contours.to_vec(),
+        outer,
+        holes,
+        supports,
+        tracks: assembly.gasket_tracks.clone(),
+        mounts,
+        battery: config.battery.clone(),
+        clearance: sanitized(config.clearance),
+        gasket_pad_inner,
+        gasket_upper_z,
+        minimum_wall: sanitized(settings.minimum_wall) + sanitized(settings.tolerance),
+        settings_tolerance: sanitized(settings.tolerance),
+        pcb_bottom: keepout_map.pcb_bottom(),
+        plate_bottom: keepout_map.plate_bottom(),
+        suspension_top: keepout_map.suspension_top(),
+        stack_range: keepout_map.stack_range(),
+        travel_down,
+        travel_up,
+        travel_tolerance,
+        tray_driver_radius,
+    }
+}
+
+/// Final compiled shell silhouette: the resolved bottom body's contours
+/// (includes the gasket envelope and auto-closure bezel expansion).
+fn assembly_outer_rings(assembly: &MechanicalAssembly) -> Option<Vec<Contour>> {
+    let bottom = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|entry| entry.body.id == "bottom")?;
+    bottom
+        .contours
+        .iter()
+        .any(|contour| !contour.hole && contour.points.len() >= 3)
+        .then(|| bottom.contours.clone())
+}
+
+/// Recover `env.pad_inner` and the upper pad Z band from the compiled gasket
+/// pad bodies in `assembly` (zero drift: no envelope recomputation). Rect
+/// and sock pads expose `pad_inner` as their inner edge; the tadpole bulb is
+/// centred at `pad_inner + width / 2`.
+fn derive_gasket_pads(
+    assembly: &MechanicalAssembly,
+    supports: &[MechanicalGasketSupport],
+) -> (Option<f64>, Option<(f64, f64)>) {
+    let body = |id: &str| {
+        assembly
+            .case
+            .bodies
+            .iter()
+            .find(|entry| entry.body.id == id)
+    };
+    let mut pad_inner = None;
+    let mut upper = None;
+    for support in supports {
+        if upper.is_none() {
+            upper = ["upper", "sock-upper", "tadpole-upper"]
+                .iter()
+                .find_map(|suffix| body(&format!("gasket:{}:{suffix}", support.id)))
+                .and_then(|entry| entry.body.z.map(|z| (z, z + entry.body.thickness)))
+                .filter(|band| valid_band(*band).is_some());
+        }
+        if pad_inner.is_none() {
+            let along_normal = |point: Vec2| {
+                (point.x - support.at.x) * support.normal.x
+                    + (point.y - support.at.y) * support.normal.y
+            };
+            pad_inner = ["lower", "sock"]
+                .iter()
+                .find_map(|suffix| body(&format!("gasket:{}:{suffix}", support.id)))
+                .and_then(|entry| {
+                    entry
+                        .contours
+                        .iter()
+                        .filter(|contour| !contour.hole)
+                        .flat_map(|contour| contour.points.iter())
+                        .map(|point| along_normal(*point))
+                        .fold(None, |acc: Option<f64>, value| {
+                            Some(acc.map_or(value, |best| best.min(value)))
+                        })
+                })
+                .or_else(|| {
+                    body(&format!("gasket:{}:tadpole", support.id)).and_then(|entry| {
+                        let points: Vec<Vec2> = entry
+                            .contours
+                            .iter()
+                            .filter(|contour| !contour.hole)
+                            .flat_map(|contour| contour.points.iter().copied())
+                            .collect();
+                        (!points.is_empty())
+                            .then(|| along_normal(centroid(&points)) - support.width / 2.0)
+                    })
+                })
+                .filter(|value| value.is_finite() && *value >= 0.0);
+        }
+        if pad_inner.is_some() && upper.is_some() {
+            break;
+        }
+    }
+    (pad_inner, upper)
+}

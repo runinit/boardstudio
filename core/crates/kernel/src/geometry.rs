@@ -15,6 +15,8 @@ use i_overlay::mesh::float::{
     style::{LineJoin, OutlineStyle},
 };
 use std::collections::BTreeMap;
+
+pub use boardstudio_contracts::normalize_case_profile_region;
 #[path = "outline.rs"]
 pub(crate) mod automatic;
 pub use automatic::{EnvelopeCache, fallback_case_contours};
@@ -61,31 +63,28 @@ pub fn overlay_fixed_scale(
     subject: &impl ShapeResource<[f64; 2]>,
     clip: &impl ShapeResource<[f64; 2]>,
     rule: BooleanOverlayRule,
-) -> Vec<Vec<Vec<[f64; 2]>>> {
+) -> Result<Shapes, String> {
     let mut extent: f64 = 0.0;
     let mut capacity = 0;
     for path in subject.iter_paths().chain(clip.iter_paths()) {
         capacity += path.len();
         for &[x, y] in path {
             if !x.is_finite() || !y.is_finite() {
-                return Vec::new();
+                return Err("Profile overlay contains a non-finite coordinate.".into());
             }
             extent = extent.max(x.abs()).max(y.abs());
         }
     }
     // Fixed scale alone still centres the grid on the input bounds. Every pass
     // must use the same origin as well, so untouched walls have identical bits.
-    let Ok(bounds) = FloatRect::new(-extent, extent, -extent, extent) else {
-        return Vec::new();
-    };
-    let Ok(adapter) = FloatPointAdapter::<_, i64>::try_with_scale_conservative(bounds, SCALE)
-    else {
-        return Vec::new();
-    };
-    FloatOverlay::with_adapter(adapter, capacity)
+    let bounds = FloatRect::new(-extent, extent, -extent, extent)
+        .map_err(|_| format!("Invalid profile overlay bounds at ±{extent} mm."))?;
+    let adapter = FloatPointAdapter::<_, i64>::try_with_scale_conservative(bounds, SCALE)
+        .map_err(|_| format!("Profile overlay extent ±{extent} mm exceeds the micrometre grid."))?;
+    Ok(FloatOverlay::with_adapter(adapter, capacity)
         .unsafe_add_source(subject, ShapeType::Subject)
         .unsafe_add_source(clip, ShapeType::Clip)
-        .overlay(rule.into(), FillRule::EvenOdd)
+        .overlay(rule.into(), FillRule::EvenOdd))
 }
 
 /// Place one part-local point in board space: mirror X on the back face, then
@@ -1309,6 +1308,32 @@ fn split_x(doc: &ProjectDoc, part: &Part) -> Result<f64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_scale_overlay_reports_invalid_subject_and_clip_coordinates() {
+        let valid = [[0., 0.], [1., 0.], [0., 1.]];
+        for invalid in [f64::NAN, f64::INFINITY, 1e20] {
+            let bad = [[0., 0.], [invalid, 0.], [0., 1.]];
+            for (subject, clip) in [(&bad, &valid), (&valid, &bad)] {
+                assert!(
+                    overlay_fixed_scale(
+                        &subject.as_slice(),
+                        &clip.as_slice(),
+                        BooleanOverlayRule::Union
+                    )
+                    .is_err()
+                );
+            }
+        }
+        assert_eq!(
+            overlay_fixed_scale(
+                &valid.as_slice(),
+                &valid.as_slice(),
+                BooleanOverlayRule::Difference
+            ),
+            Ok(vec![]),
+        );
+    }
     use crate::model::{PartDefinition, PartKind, Pose2, Side};
 
     #[test]

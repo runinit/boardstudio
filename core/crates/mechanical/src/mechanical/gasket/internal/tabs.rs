@@ -1,0 +1,421 @@
+use super::*;
+
+pub(super) fn candidates(ring: &Contour, margin: f64) -> Vec<Candidate> {
+    let (lengths, perimeter) = ring_edges(ring);
+    let mut travelled = 0.;
+    let mut candidates = vec![];
+    for (edge, length) in lengths.into_iter().enumerate() {
+        if length == 0. {
+            continue;
+        }
+        let a = ring.points[edge];
+        let b = ring.points[(edge + 1) % ring.points.len()];
+        let tangent = Vec2 {
+            x: (b.x - a.x) / length,
+            y: (b.y - a.y) / length,
+        };
+        let mut t = margin;
+        while t <= length - margin {
+            candidates.push(Candidate {
+                at: add(a, scale(tangent, t)),
+                tangent,
+                normal: Vec2 {
+                    x: tangent.y,
+                    y: -tangent.x,
+                },
+                anchor: (travelled + t) / perimeter,
+            });
+            t += 1.;
+        }
+        travelled += length;
+    }
+    candidates
+}
+
+pub(super) fn reflect(candidate: &Candidate, axis: f64) -> Candidate {
+    Candidate {
+        at: reflect_x(candidate.at, axis),
+        tangent: Vec2 {
+            x: -candidate.tangent.x,
+            y: candidate.tangent.y,
+        },
+        normal: Vec2 {
+            x: -candidate.normal.x,
+            y: candidate.normal.y,
+        },
+        anchor: candidate.anchor,
+    }
+}
+
+pub(super) fn nearest(candidates: &[Candidate], ideal: f64) -> Option<Candidate> {
+    candidates
+        .iter()
+        .min_by(|a, b| {
+            anchor_distance(a.anchor, ideal).total_cmp(&anchor_distance(b.anchor, ideal))
+        })
+        .cloned()
+}
+
+pub(super) fn keycap_envelopes(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+) -> Result<Vec<Vec<Vec2>>, String> {
+    let board = document
+        .boards
+        .iter()
+        .find(|b| b.id == config.board_id)
+        .ok_or("Board is missing")?;
+    let mut caps = vec![];
+    for part in document
+        .parts
+        .iter()
+        .filter(|p| board.part_ids.contains(&p.id))
+    {
+        let definition = document
+            .definitions
+            .iter()
+            .find(|d| d.id == part.definition_id);
+        let Some(size) = part.keycap.or_else(|| definition.and_then(|d| d.keycap)) else {
+            continue;
+        };
+        if !size.x.is_finite() || !size.y.is_finite() || size.x <= 0. || size.y <= 0. {
+            return Err(format!("Keycap {} needs positive finite bounds", part.id));
+        }
+        let local = crate::geometry2d::centered_rect(size);
+        let evaluated = crate::matrix::layout::evaluated_part(document, part);
+        let outline = Contour {
+            points: transform_part_points(&evaluated, &local),
+            hole: false,
+        };
+        caps.extend(
+            expanded_outline(&[outline], config.clearance, document.revision)?
+                .into_iter()
+                .map(|c| c.points),
+        );
+    }
+    Ok(caps)
+}
+
+pub(super) fn required_offset(
+    rings: &[Contour],
+    envelopes: &[Vec<Vec2>],
+    revision: u64,
+) -> Result<f64, String> {
+    if envelopes.iter().all(|p| contained(p, rings)) {
+        return Ok(0.);
+    }
+    let mut upper = 1.;
+    let mut lower = 0.;
+    loop {
+        let offset = expanded_outline(rings, upper, revision)?;
+        if envelopes.iter().all(|p| contained(p, &offset)) {
+            break;
+        }
+        lower = upper;
+        upper *= 2.;
+        if upper > 128. {
+            return Err("Moving envelope requires more than the bounded 128 mm case-offset search; review the board and component positions.".into());
+        }
+    }
+    while upper - lower > 0.001 {
+        let middle = (upper + lower) / 2.;
+        let offset = expanded_outline(rings, middle, revision)?;
+        if envelopes.iter().all(|p| contained(p, &offset)) {
+            upper = middle;
+        } else {
+            lower = middle;
+        }
+    }
+    Ok((upper * 1000.).ceil() / 1000.)
+}
+
+/// One PCB gasket-tab suspension point in board coordinates: either resolved
+/// from a placed `BoardStudio:GasketTab` part or synthesized canonically when
+/// the board carries no tab parts yet.
+pub(super) struct PcbTab {
+    pub(super) tab_id: String,
+    /// Owning part for placed tabs (`None` when synthesized): pocket keepout
+    /// checks exclude the tab's own part footprint.
+    pub(super) part_id: Option<String>,
+    /// Index into the planning rings.
+    pub(super) region: usize,
+    /// Support candidate on the ring edge under the contact pad.
+    pub(super) candidate: Candidate,
+    /// Contact-pad extent along the edge tangent / outward normal.
+    pub(super) length: f64,
+    pub(super) width: f64,
+    /// World-space tab solid polygon (plate subtraction + ring union source).
+    pub(super) tab_outline: Vec<Vec2>,
+    pub(super) synthesized: bool,
+}
+
+/// Footprint generator source carrying [`MountingTabInterface`] metadata (mirrors
+/// the kernel's private `GASKET_TAB_SOURCE`, which this crate cannot import).
+const GASKET_TAB_SOURCE: &str = "boardstudio/gasket_tab";
+
+/// Chord an [`ExactRing`] (tab solids carry tip/root arc segments) into a polygon.
+fn tessellate_ring(ring: &ExactRing) -> Vec<Vec2> {
+    use std::f64::consts::TAU;
+    let mut points = vec![ring.start];
+    for segment in &ring.segments {
+        match *segment {
+            RingSegment::Line { end } => points.push(end),
+            RingSegment::Arc { end, center, ccw } => {
+                let start = points.last().copied().unwrap_or(center);
+                let radius = distance(start, center);
+                if radius <= 1e-9 {
+                    points.push(end);
+                    continue;
+                }
+                let a0 = (start.y - center.y).atan2(start.x - center.x);
+                let mut a1 = (end.y - center.y).atan2(end.x - center.x);
+                if ccw {
+                    while a1 <= a0 {
+                        a1 += TAU;
+                    }
+                } else {
+                    while a1 >= a0 {
+                        a1 -= TAU;
+                    }
+                }
+                let steps = ((a1 - a0).abs() / 15.0_f64.to_radians()).ceil() as usize + 1;
+                let steps = steps.clamp(2, 64);
+                for i in 1..steps {
+                    let angle = a0 + (a1 - a0) * i as f64 / steps as f64;
+                    points.push(Vec2 {
+                        x: center.x + radius * angle.cos(),
+                        y: center.y + radius * angle.sin(),
+                    });
+                }
+                points.push(end);
+            }
+        }
+    }
+    if points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+    points
+}
+
+/// Project a world point onto a ring edge, returning the on-edge candidate
+/// with its exact perimeter anchor.
+fn edge_candidate(ring: &Contour, point: Vec2) -> Option<Candidate> {
+    let (_, perimeter) = ring_edges(ring);
+    if perimeter <= 1e-9 {
+        return None;
+    }
+    let mut best: Option<(f64, Candidate)> = None;
+    let mut travelled = 0.;
+    for (index, a) in ring.points.iter().enumerate() {
+        let b = ring.points[(index + 1) % ring.points.len()];
+        let edge = sub(b, *a);
+        let length = distance(*a, b);
+        if length > 1e-9 {
+            let tangent = scale(edge, 1. / length);
+            let along =
+                ((point.x - a.x) * tangent.x + (point.y - a.y) * tangent.y).clamp(0., length);
+            let projected = add(*a, scale(tangent, along));
+            let gap = distance(point, projected);
+            let candidate = Candidate {
+                at: projected,
+                tangent,
+                normal: Vec2 {
+                    x: tangent.y,
+                    y: -tangent.x,
+                },
+                anchor: (travelled + along) / perimeter,
+            };
+            if best.as_ref().is_none_or(|(best_gap, _)| gap < *best_gap) {
+                best = Some((gap, candidate));
+            }
+            travelled += length;
+        }
+    }
+    best.map(|(_, candidate)| candidate)
+}
+
+fn is_gasket_tab_definition(definition: &PartDefinition) -> bool {
+    !definition.mounting_tabs.is_empty()
+        || definition
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
+}
+
+/// Resolve every placed `BoardStudio:GasketTab` tab on a board into world-space
+/// suspension points, mirroring the outline composer's pose handling.
+pub(super) fn placed_pcb_tabs(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    rings: &[Contour],
+) -> Result<Vec<PcbTab>, String> {
+    let board = document
+        .boards
+        .iter()
+        .find(|board| board.id == config.board_id)
+        .ok_or_else(|| format!("Unknown board {}", config.board_id))?;
+    let members: std::collections::BTreeSet<_> = board.part_ids.iter().collect();
+    let definitions: std::collections::BTreeMap<_, _> = document
+        .definitions
+        .iter()
+        .filter(|definition| is_gasket_tab_definition(definition))
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
+    if definitions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tabs = Vec::new();
+    for part in document
+        .parts
+        .iter()
+        .filter(|part| members.contains(&part.id) && !part.is_visual_only())
+    {
+        let Some(definition) = definitions.get(part.definition_id.as_str()) else {
+            continue;
+        };
+        // Definition parameters plus per-part overrides, exactly as rendered.
+        let mut resolved = (*definition).clone();
+        if let (Some(generator), Some(overrides)) = (
+            resolved.generator.as_mut(),
+            part.generator_parameters.as_ref(),
+        ) {
+            generator.parameters.extend(overrides.clone());
+        }
+        let interfaces = if resolved
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
+        {
+            crate::generators::normalize_definition(resolved)
+                .map_err(|message| format!("{}: {message}", part.reference))?
+                .mounting_tabs
+        } else {
+            resolved.mounting_tabs.clone()
+        };
+        if interfaces.is_empty() {
+            return Err(format!("{}: invalid gasket tab parameters", part.reference));
+        }
+        let pose = crate::matrix::layout::evaluated_part_pose(document, part);
+        let world = |point| crate::geometry::part_to_world(point, &pose, part.side.clone());
+        for interface in &interfaces {
+            let tab_id = format!("{}:{}", part.id, interface.local_id);
+            let outward = crate::geometry::part_to_world(
+                interface.outward_normal,
+                &Pose2 {
+                    at: Vec2::default(),
+                    rotation: pose.rotation,
+                },
+                part.side.clone(),
+            );
+            let mut solid = interface.material_polygon.clone();
+            solid.start = world(solid.start);
+            for segment in &mut solid.segments {
+                match segment {
+                    RingSegment::Line { end } => *end = world(*end),
+                    RingSegment::Arc { end, center, ccw } => {
+                        *end = world(*end);
+                        *center = world(*center);
+                        if part.side == Side::Back {
+                            *ccw = !*ccw;
+                        }
+                    }
+                }
+            }
+            let tab_outline = tessellate_ring(&solid);
+            for (pad_index, zone) in interface.contact_pads.iter().enumerate() {
+                let pad: Vec<Vec2> = zone.points.iter().map(|point| world(*point)).collect();
+                if pad.len() < 3 {
+                    continue;
+                }
+                let centroid = scale(
+                    pad.iter()
+                        .fold(Vec2::default(), |sum, point| add(sum, *point)),
+                    1. / pad.len() as f64,
+                );
+                // The tab root sits just inside the PCB edge along the inward normal.
+                let root = add(centroid, scale(outward, -SYNTH_TAB_PAD_WIDTH_MM));
+                let Some(region) = rings
+                    .iter()
+                    .position(|ring| inside_outline(root, std::slice::from_ref(ring)))
+                else {
+                    return Err(format!(
+                        "Gasket tab {tab_id} floats disconnected from the PCB outline; move it so its root overlaps the board edge."
+                    ));
+                };
+                let candidate = edge_candidate(&rings[region], centroid).ok_or_else(|| {
+                    format!("Gasket tab {tab_id} needs a nondegenerate PCB edge.")
+                })?;
+                let (mut along_min, mut along_max, mut out_min, mut out_max) = (
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                );
+                for point in &pad {
+                    let delta = sub(*point, candidate.at);
+                    let along = delta.x * candidate.tangent.x + delta.y * candidate.tangent.y;
+                    let out = delta.x * candidate.normal.x + delta.y * candidate.normal.y;
+                    along_min = along_min.min(along);
+                    along_max = along_max.max(along);
+                    out_min = out_min.min(out);
+                    out_max = out_max.max(out);
+                }
+                tabs.push(PcbTab {
+                    tab_id: if interface.contact_pads.len() > 1 {
+                        format!("{tab_id}:pad-{pad_index}")
+                    } else {
+                        tab_id.clone()
+                    },
+                    part_id: Some(part.id.clone()),
+                    region,
+                    candidate,
+                    length: (along_max - along_min).max(1.),
+                    width: (out_max - out_min).max(1.),
+                    tab_outline: tab_outline.clone(),
+                    synthesized: false,
+                });
+            }
+        }
+    }
+    Ok(tabs)
+}
+
+/// Canonical per-ring tab placements used when a board carries no placed tab
+/// parts yet: the shared canonical sites, nudged to clear switches,
+/// components, and port openings so compilation always succeeds cleanly. (The
+/// contact pad sits inside the tab solid, so checking the solid covers both.)
+pub(super) fn synthesize_pcb_tabs(
+    rings: &[Contour],
+    keepouts: &KeepoutMap,
+    openings: &[CaseOpening],
+) -> Vec<PcbTab> {
+    canonical_tab_sites(rings, &|solid| {
+        let bounds = points_bounds(solid);
+        if keepouts
+            .entries()
+            .iter()
+            .any(|entry| entry.overlaps(solid, bounds))
+        {
+            return false;
+        }
+        !openings
+            .iter()
+            .any(|opening| overlaps(solid, &opening.points))
+    })
+    .into_iter()
+    .enumerate()
+    .filter_map(|(slot, (region, site))| {
+        let candidate = edge_candidate(&rings[region], site.at)?;
+        Some(PcbTab {
+            tab_id: format!("synth:{region}:{slot}"),
+            part_id: None,
+            region,
+            candidate,
+            length: SYNTH_TAB_PAD_LENGTH_MM,
+            width: SYNTH_TAB_PAD_WIDTH_MM,
+            tab_outline: tab_solid(&site),
+            synthesized: true,
+        })
+    })
+    .collect()
+}

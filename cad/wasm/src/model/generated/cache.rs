@@ -132,9 +132,15 @@ fn checked_geometry(ir: &PreparedCaseIR) -> Result<PreparedCaseIR, String> {
 fn lookup(geometry: &PreparedCaseIR, scope: Option<&str>) -> Option<Rc<CachedBody>> {
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let index = cache.iter().rposition(|entry| {
-            &entry.geometry == geometry && scope.is_none_or(|scope| scope == entry.scope)
-        })?;
+        let index = match scope {
+            Some(scope) => cache
+                .iter()
+                .rposition(|entry| &entry.geometry == geometry && entry.scope == scope),
+            None => cache
+                .iter()
+                .rposition(|entry| &entry.geometry == geometry && entry.model.is_some())
+                .or_else(|| cache.iter().rposition(|entry| &entry.geometry == geometry)),
+        }?;
         let entry = cache.remove(index)?;
         cache.push_back(Rc::clone(&entry));
         Some(entry)

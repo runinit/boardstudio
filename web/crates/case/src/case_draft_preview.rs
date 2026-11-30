@@ -8,7 +8,7 @@ use boardstudio_model::model::{
 };
 use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult};
 use boardstudio_web_ui_shared::viewport_3d::live_preview::{
-    extruded_polygon_mesh, hollow_rim_mesh, sloped_prism_mesh,
+    extruded_polygon_mesh, hollow_rim_mesh, is_strict_inset, sloped_prism_mesh,
 };
 use std::rc::Rc;
 
@@ -181,7 +181,8 @@ fn inset_ring(ring: &[Vec2], width: f64) -> Option<Vec<Vec2>> {
             (ring[j].x - ring[i].x) * (inset[j].x - inset[i].x)
                 + (ring[j].y - ring[i].y) * (inset[j].y - inset[i].y)
                 > 0.0
-        }))
+        })
+        && is_strict_inset(ring, &inset))
     .then_some(inset)
 }
 
@@ -192,6 +193,35 @@ mod tests {
     use boardstudio_model::model::{EnclosureArchitecture, ProjectDoc, TwoPieceSpec};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, empty_scene};
     use std::sync::Arc;
+
+    #[test]
+    fn inset_rejects_a_collapsed_neck_while_preserving_a_valid_concave_wall() {
+        let mut ring = [
+            [0., 0.],
+            [4., 0.],
+            [4., 1.5],
+            [8., 1.5],
+            [8., 0.],
+            [12., 0.],
+            [12., 4.],
+            [8., 4.],
+            [8., 2.5],
+            [4., 2.5],
+            [4., 4.],
+            [0., 4.],
+        ]
+        .map(|[x, y]| Vec2 { x, y });
+        for _ in 0..2 {
+            let inset = inset_ring(&ring, 0.25).expect("wall leaves an open neck");
+            assert_eq!(inset.len(), ring.len());
+            assert!(inset.iter().all(|&point| polygon_contains(&ring, point)));
+            assert!(
+                inset_ring(&ring, 0.75).is_none(),
+                "inset edges cross at the neck"
+            );
+            ring.reverse();
+        }
+    }
 
     #[test]
     fn configured_bodies_keep_draft_identity_foam_visibility_and_typing_wedge() {

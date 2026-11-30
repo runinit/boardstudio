@@ -527,17 +527,28 @@ impl Runtime {
                     .is_some_and(|scene| Rc::as_ptr(&scene) as usize == scene_identity)
         });
         let pcb = async {
-            let physical = self
-                .prepare_physical_step_assembly(
-                    &format!("collision-pcb-{}", self.operation().0),
-                    &scene.snapshot,
-                    &scene.scope,
-                    pcb_current.clone(),
-                )
-                .await?;
+            let physical;
+            let prepared = if scene
+                .prepared
+                .bodies
+                .iter()
+                .any(|body| body.body.id == "pcb-reference")
+            {
+                &scene.prepared
+            } else {
+                physical = self
+                    .prepare_physical_step_assembly(
+                        &format!("collision-pcb-{}", self.operation().0),
+                        &scene.snapshot,
+                        &scene.scope,
+                        pcb_current.clone(),
+                    )
+                    .await?;
+                &physical.prepared.prepared
+            };
             self.analyze_prepared_generated_body(
                 scene,
-                &physical.prepared.prepared,
+                prepared,
                 "pcb-reference",
                 accuracy,
                 pcb_current.clone(),
@@ -640,7 +651,10 @@ impl Runtime {
         }
         let identity = super::export_bytes::snapshot_identity(&scene.snapshot, &scene.scope);
         let request = CadRequest {
-            prepared: Some(prepared.clone()),
+            prepared: Some(PreparedCaseAssemblyIR {
+                revision,
+                bodies: vec![body.clone()],
+            }),
             generated_analysis_request: Some(metadata),
             ..self.model_request(
                 "case-model-analysis",

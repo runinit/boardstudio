@@ -798,6 +798,46 @@ mod tests {
     }
 
     #[test]
+    fn area2_sign_matches_exact_area2_across_normal_collinear_large_offset_and_zero_rings() {
+        let ccw = [[0., 0.], [3., 0.], [0., 2.]];
+        let [a, b, c] = ccw;
+        let offset = 1e8;
+        let near = offset + 1e-7;
+        let cases: &[&[[f64; 2]]] = &[
+            &ccw,
+            &[a, c, b],
+            &[[0., 0.], [1., 1.], [2., 2.]],
+            &[[0., 0.]; 3],
+            &[[0., 0.], [1., 0.], [1., 1e-12]],
+            &[[offset, offset], [near, offset], [offset, near]],
+        ];
+        for ring in cases {
+            let points: Vec<_> = ring.iter().copied().map(Pt::from_finite).collect();
+            assert_eq!(
+                area2_sign(&points),
+                area2(&points).cmp(&Rat::zero()),
+                "{ring:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn subnormal_orientation_and_area_fall_back_to_exact_rational() {
+        let half_min = f64::MIN_POSITIVE / 2.;
+        let smallest = f64::from_bits(1);
+        for (x, y) in [(half_min, half_min), (smallest, smallest), (smallest, 1.)] {
+            let points = [[0., 0.], [x, 0.], [0., y]].map(Pt::from_finite);
+            let [a, b, c] = &points;
+            assert_eq!(orient_sign_fast(a, b, c), None);
+            let exact_orientation = orient(a, b, c).cmp(&Rat::zero());
+            let exact_area = area2(&points).cmp(&Rat::zero());
+            assert_eq!(exact_orientation, Ordering::Greater);
+            assert_eq!(orient_sign(a, b, c), exact_orientation);
+            assert_eq!(area2_sign(&points), exact_area);
+        }
+    }
+
+    #[test]
     fn collinear_overlap_chain_and_point_contact_report_expected_splits() {
         let a = Pt::from_finite([0.0, 3.0]);
         let b = Pt::from_finite([10.0, 3.0]);
