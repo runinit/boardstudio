@@ -8,6 +8,7 @@ use boardstudio_contracts::*;
 pub(super) use cgmath::prelude::*;
 pub(super) use oracle::*;
 
+mod flat_sheet;
 mod oracle;
 
 pub(super) type Vector2 = cgmath::Vector2<f64>;

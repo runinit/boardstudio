@@ -1,7 +1,7 @@
 //! Tessellate the validated layer boundaries in model coordinates.
 use super::brep::{EdgeCurve, EdgeUse, Face, Point3, Strip, Support, Topology, Vector3};
 use crate::profile::closed_oriented_shell_triangle_iter;
-use boardstudio_contracts::ExportMeshOptions;
+use boardstudio_contracts::{ExportMeshOptions, Pose3};
 use cgmath::InnerSpace;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::{
@@ -395,7 +395,7 @@ fn walls(strips: &[Strip], samples: &EdgeSamples) -> Result<FaceMesh> {
     })
 }
 
-enum CapError {
+pub(super) enum CapError {
     Invalid(String),
     Constraint(String),
 }
@@ -515,19 +515,69 @@ fn triangulate_2d(
     positions: Vec<Point3>,
     forward: bool,
 ) -> std::result::Result<FaceMesh, CapError> {
+    let mut triangles = triangulate_planar_rings(ring_points_2d)?;
+    if !forward {
+        for triangle in &mut triangles {
+            triangle.swap(1, 2);
+        }
+    }
+    Ok(FaceMesh {
+        positions,
+        triangles,
+    })
+}
+
+/// Extrudes a CCW exterior with CW holes, keeping cap and wall vertices identical.
+pub(super) fn append_sheet(
+    mesh: &mut crate::MeshBuffers,
+    rings: Vec<Vec<Point2<f64>>>,
+    low: f64,
+    high: f64,
+    pose: Option<Pose3>,
+) -> std::result::Result<(), CapError> {
+    let lengths: Vec<_> = rings.iter().map(Vec::len).collect();
+    let points: Vec<_> = rings.iter().flatten().copied().collect();
+    let triangles = triangulate_planar_rings(rings)?;
+    if triangles.is_empty() {
+        return Err(CapError::Constraint("no planar material triangles".into()));
+    }
+    let at = |i: usize, z| Point3::new(points[i].x, points[i].y, z);
+    let mut emit = |triangle| {
+        crate::mesh::push_generated_triangle(mesh, crate::mesh::place_triangle(triangle, pose))
+    };
+    for [a, b, c] in triangles {
+        emit([at(a, high), at(b, high), at(c, high)])?;
+        emit([at(a, low), at(c, low), at(b, low)])?;
+    }
+    let mut start = 0;
+    for length in lengths {
+        for i in 0..length {
+            let a = start + i;
+            let b = start + (i + 1) % length;
+            emit([at(a, low), at(b, low), at(b, high)])?;
+            emit([at(a, low), at(b, high), at(a, high)])?;
+        }
+        start += length;
+    }
+    Ok(())
+}
+
+/// Triangles are CCW and index into the vertices in flattened ring order.
+pub(super) fn triangulate_planar_rings(
+    ring_points_2d: Vec<Vec<Point2<f64>>>,
+) -> std::result::Result<Vec<[usize; 3]>, CapError> {
     let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
     let mut rings = Vec::with_capacity(ring_points_2d.len());
     let mut next_index = 0usize;
     for pts in ring_points_2d {
         let mut ring = Vec::with_capacity(pts.len());
         for p2 in pts {
-            let point = positions[next_index];
             let handle = cdt
                 .insert(p2)
-                .map_err(|err| format!("invalid vertex {point:?}: {err:?}"))?;
+                .map_err(|err| format!("invalid planar vertex {p2:?}: {err:?}"))?;
             if handle.index() != next_index {
                 return Err(CapError::Constraint(format!(
-                    "boundary touches or repeats vertex {point:?}"
+                    "boundary touches or repeats planar vertex {p2:?}"
                 )));
             }
             next_index += 1;
@@ -545,8 +595,8 @@ fn triangulate_2d(
             if cdt.try_add_constraint(*a, *b).len() != 1 {
                 return Err(CapError::Constraint(format!(
                     "constraint from {:?} to {:?} intersects or splits a wall edge",
-                    positions[a.index()],
-                    positions[b.index()]
+                    cdt.vertex(*a).position(),
+                    cdt.vertex(*b).position()
                 )));
             }
         }
@@ -598,18 +648,11 @@ fn triangulate_2d(
         }
     }
 
-    let triangles = cdt
+    Ok(cdt
         .inner_faces()
         .filter(|face| material[face.index()] == Some(true))
-        .map(|triangle| {
-            let [a, b, c] = triangle.vertices().map(|v| v.index());
-            if forward { [a, b, c] } else { [a, c, b] }
-        })
-        .collect();
-    Ok(FaceMesh {
-        positions,
-        triangles,
-    })
+        .map(|triangle| triangle.vertices().map(|v| v.index()))
+        .collect())
 }
 
 #[cfg(test)]

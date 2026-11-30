@@ -686,6 +686,10 @@ pub(super) fn from_normalized_region(
     // AABBs are closer than the disjointness epsilon so sub-epsilon near-touching rings
     // fail closed here instead of slipping into topology/CDT.
     let outer_box = ring_bounds(&outer_ring).ok_or("normalized case outer has no bounds")?;
+    let outer_segments: Vec<_> = outer_ring
+        .iter_segments()
+        .map(|(a, b)| [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
+        .collect();
     let hole_boxes: Vec<[f64; 4]> = hole_rings
         .iter()
         .map(ring_bounds)
@@ -695,9 +699,14 @@ pub(super) fn from_normalized_region(
         if aabb_disjoint(outer_box, *hole_box) {
             return Err("normalized case hole is not strictly inside its outer".into());
         }
-        let (_, _, info) = pair(&outer_ring, hole, BooleanOp::And)?;
-        if !matches!(info, BooleanResultInfo::Pline2InsidePline1) {
-            return Err("normalized case hole is not strictly inside its outer".into());
+        if outer_segments
+            .iter()
+            .any(|&segment| !aabb_disjoint(segment, *hole_box))
+        {
+            let (_, _, info) = pair(&outer_ring, hole, BooleanOp::And)?;
+            if !matches!(info, BooleanResultInfo::Pline2InsidePline1) {
+                return Err("normalized case hole is not strictly inside its outer".into());
+            }
         }
     }
     for (i, a) in hole_rings.iter().enumerate() {
