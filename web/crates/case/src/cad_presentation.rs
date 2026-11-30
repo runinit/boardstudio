@@ -1,4 +1,5 @@
 //! Canvas lifetime and case controls consume immutable session snapshots.
+use crate::case_viewport::use_case_scenes;
 use crate::runtime::{CadScene, MechanicalPackageScope, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
@@ -705,8 +706,13 @@ fn CasePanelBody(
             | GenerationStatus::Failed { .. }
             | GenerationStatus::Cancelled { .. }
     );
-    let blockers = try_use_context::<crate::mechanical_settings::MechanicalSettingsSlot>()
-        .and_then(|slot| slot.current().scene.map(|scene| scene.findings));
+    let mechanical_settings =
+        try_use_context::<crate::mechanical_settings::MechanicalSettingsSlot>()
+            .map(|slot| slot.current());
+    let mechanical_scene = mechanical_settings
+        .as_ref()
+        .and_then(|settings| settings.scene.as_ref());
+    let blockers = mechanical_scene.map(|scene| &scene.findings);
     let retry_preview = use_callback({
         let runtime = runtime.clone();
         move |()| {
@@ -775,29 +781,50 @@ fn CasePanelBody(
             }
         },
     ));
-    let source = match current_scene {
-        Some(scene) => Some(CaseViewportSource::Scene {
-            scene,
-            pcb_preview: accepted_preview.clone(),
-        }),
-        None => accepted_preview.clone().map(CaseViewportSource::Preview),
-    };
+    let scope = current_scene
+        .as_ref()
+        .map(|scene| &scene.scope)
+        .or_else(|| {
+            accepted_preview
+                .as_ref()
+                .map(|preview| &preview.owner.scope)
+        })
+        .cloned();
+    let mechanical = mechanical_settings
+        .as_ref()
+        .and_then(|settings| settings.identity().zip(mechanical_scene?.assembly.as_ref()));
+    let (displayed_scene, exact_scene) = use_case_scenes(
+        &runtime,
+        scope.as_ref(),
+        current_scene,
+        live_preview(),
+        mechanical,
+    );
+    let preview_mode = displayed_scene.as_ref().map_or("none", |scene| {
+        if !scene.exact {
+            "draft"
+        } else if scene.is_fast_preview() {
+            "fast-2.5d"
+        } else {
+            "exact"
+        }
+    });
     let model_rows = accepted_preview
         .as_ref()
         .and_then(|preview| runtime.native_model_delivery(preview));
-    let viewport = source.map(|source| {
-        let scope = source.scope();
+    let viewport = scope.map(|scope| {
+        let key = format!("{}:{}:{:?}", scope.session_epoch.0, scope.board_id, scope.instance_id);
         rsx! {
             CaseViewport {
-                key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}",
+                key: "{key}",
                 model_rows: model_rows.clone(),
-                source,
+                source: CaseViewportSource { scope, displayed_scene, exact_scene, preview: accepted_preview.clone() },
             }
         }
     });
     rsx! {
         section { class: "relative flex h-full min-h-0 flex-1 flex-col gap-0 overflow-hidden bg-canvas p-0 [&_h2]:m-0 [&_p]:m-0", "aria-label": "Case assembly",
-            p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-muted-foreground", role: "status", "aria-live": "polite", "{title}" }
+            p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-muted-foreground", role: "status", "aria-live": "polite", "data-cad-preview-mode": preview_mode, "{title}" }
             if generation_failed && generation_ready && !generation_busy {
                 Button { variant: ButtonVariant::Secondary, class: "order-[9] self-start", onclick: move |_| on_generate.call(()), "Retry generation" }
             }

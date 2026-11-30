@@ -1,8 +1,11 @@
 //! Export entry points, export leases and artifact generation.
+use super::state::CachedCaseBodyMesh;
 use super::*;
 use boardstudio_model::model::BodyRole;
-use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadReplyOutcome};
+use boardstudio_web_host::cad_jobs::CadReplyOutcome;
 use std::{future::poll_fn, task::Poll};
+
+const CASE_BODY_MESH_CACHE_CAPACITY: usize = 64;
 
 impl Runtime {
     fn require_accepted_scope(&self, alert: Option<&str>) -> Option<(AcceptedSnapshot, Scope)> {
@@ -295,6 +298,7 @@ impl Runtime {
         prepared: &PreparedCaseAssemblyIR,
         guard: &impl Fn() -> Result<(), CadJobError>,
     ) -> Result<CadResult, CadJobError> {
+        guard()?;
         if prepared.bodies.is_empty() {
             return Err(CadJobError::Failed(
                 "Case assembly requires at least one body".into(),
@@ -302,10 +306,27 @@ impl Runtime {
         }
         let capacity = self.workers.case_preview_capacity(scope);
         let mut batches = vec![(Vec::new(), Vec::new()); capacity];
-        for (index, body) in prepared.bodies.iter().enumerate() {
-            let (indices, bodies) = &mut batches[body_pool_slot(body, capacity)];
-            indices.push(index);
-            bodies.push(body.clone());
+        let mut meshes = Vec::with_capacity(prepared.bodies.len());
+        {
+            let cache = self.previews.case_body_mesh_cache.borrow();
+            for (index, body) in prepared.bodies.iter().enumerate() {
+                let fingerprint = body_geometry_fingerprint(body);
+                let cached = fingerprint.and_then(|fingerprint| {
+                    cache.iter().find(|entry| {
+                        entry.scope.same_location(scope) && entry.fingerprint == fingerprint
+                    })
+                });
+                if let Some(cached) = cached {
+                    let mut mesh = cached.mesh.clone();
+                    mesh.id.clone_from(&body.body.id);
+                    mesh.name.clone_from(&body.body.name);
+                    meshes.push((index, None, mesh, cached.fast_preview));
+                } else {
+                    let (indices, bodies) = &mut batches[body_pool_slot(body, capacity)];
+                    indices.push((index, fingerprint));
+                    bodies.push(body.clone());
+                }
+            }
         }
 
         let failed = Cell::new(false);
@@ -352,12 +373,17 @@ impl Runtime {
                     if !provider_refused && matches!(&result, Err(CadJobError::Failed(_))) {
                         worker.close();
                     }
-                    Ok(indices.into_iter().zip(result?.bodies))
+                    let result = result?;
+                    Ok(indices.into_iter().zip(result.bodies).map(
+                        move |((index, fingerprint), mesh)| {
+                            let fast_preview = result.preview_body_ids.contains(&mesh.id);
+                            (index, fingerprint, mesh, fast_preview)
+                        },
+                    ))
                 }))
             })
             .collect::<Vec<_>>();
         let mut failure = None;
-        let mut meshes = Vec::<(usize, CadBodyMesh)>::with_capacity(prepared.bodies.len());
         poll_fn(|context| {
             for task in &mut tasks {
                 let Some(future) = task.as_mut() else {
@@ -388,12 +414,44 @@ impl Runtime {
         if let Some(error) = failure {
             return Err(error);
         }
-        meshes.sort_unstable_by_key(|(index, _)| *index);
-        Ok(CadResult {
+        guard()?;
+        meshes.sort_unstable_by_key(|(index, ..)| *index);
+        let mut result = CadResult {
             revision: prepared.revision,
-            bodies: meshes.into_iter().map(|(_, mesh)| mesh).collect(),
+            bodies: Vec::with_capacity(meshes.len()),
             ..CadResult::default()
-        })
+        };
+        let mut cache = self.previews.case_body_mesh_cache.borrow_mut();
+        for (_, fingerprint, mesh, fast_preview) in meshes {
+            if let Some(fingerprint) = fingerprint {
+                let existing = cache.iter().position(|entry| {
+                    entry.scope.same_location(scope) && entry.fingerprint == fingerprint
+                });
+                match existing {
+                    // Identical geometry can be dispatched to different workers in one turn.
+                    Some(index) if fast_preview && !cache[index].fast_preview => {}
+                    existing => {
+                        if let Some(index) = existing {
+                            cache.remove(index);
+                        }
+                        cache.push_back(CachedCaseBodyMesh {
+                            scope: scope.clone(),
+                            fingerprint,
+                            mesh: mesh.clone(),
+                            fast_preview,
+                        });
+                        if cache.len() > CASE_BODY_MESH_CACHE_CAPACITY {
+                            cache.pop_front();
+                        }
+                    }
+                }
+            }
+            if fast_preview {
+                result.preview_body_ids.push(mesh.id.clone());
+            }
+            result.bodies.push(mesh);
+        }
+        Ok(result)
     }
     pub(super) fn require_export_current(
         &self,
@@ -407,6 +465,17 @@ impl Runtime {
             Err("Export lease is no longer current.".into())
         }
     }
+}
+
+fn body_geometry_fingerprint(ir: &PreparedCaseIR) -> Option<[u8; 32]> {
+    // Match the CAD provider's geometry key so metadata edits can reuse meshes.
+    let mut geometry = ir.clone();
+    geometry.revision = 0;
+    geometry.body.id.clear();
+    geometry.body.name.clear();
+    geometry.body.board_id.clear();
+    geometry.body.material_id = None;
+    content_fingerprint(&geometry)
 }
 
 fn body_pool_slot(body: &PreparedCaseIR, capacity: usize) -> usize {
@@ -449,7 +518,205 @@ pub(super) fn outline_geometry<'a>(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::test_support::{block_on, in_process_support::opened_session};
+    use crate::test_support::{
+        TestDoc, block_on, default_mech_config, in_process_support::opened_session,
+    };
+    use boardstudio_model::model::Vec2;
+    use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadReply};
+
+    fn case_document(id: &str) -> ProjectDoc {
+        TestDoc::new(id)
+            .board("board", &[])
+            .board("other", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
+            .with(|doc| doc.mechanical = Some(default_mech_config("board")))
+            .build()
+    }
+
+    fn recording_worker(requested: Rc<RefCell<Vec<String>>>) -> Rc<CadWorker> {
+        Rc::new(CadWorker::mock(move |request| {
+            assert_eq!(request.operation, CadOperation::Preview);
+            let mut result = CadResult {
+                revision: request.identity.revision,
+                ..CadResult::default()
+            };
+            for ir in &request.prepared.as_ref().unwrap().bodies {
+                let body = &ir.body;
+                requested.borrow_mut().push(body.id.clone());
+                if matches!(body.effective_role(), BodyRole::BottomCase | BodyRole::Foam) {
+                    result.preview_body_ids.push(body.id.clone());
+                }
+                result.bodies.push(CadBodyMesh {
+                    id: body.id.clone(),
+                    name: body.name.clone(),
+                    positions: vec![0., 0., 0., 1., 0., 0., 0., 1., body.thickness as f32],
+                    normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.],
+                });
+            }
+            Ok(CadReply {
+                request_id: request.request_id.clone(),
+                job_id: request.job_id.clone(),
+                identity: request.identity.clone(),
+                operation: request.operation,
+                outcome: CadReplyOutcome::Completed,
+                result: Some(result),
+                error: None,
+            })
+        }))
+    }
+
+    #[test]
+    fn case_preview_dispatches_only_changed_bodies_and_preserves_mesh_fidelity() {
+        let runtime = crate::runtime::test_hooks::new_runtime().unwrap();
+        runtime.open_project(case_document("body-cache")).unwrap();
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        let mut capture = prepare_captured_case(&snapshot, &scope, false).unwrap();
+        let template = capture.prepared.bodies[0].clone();
+        let ids = ["case-bottom", "plate", "plate-foam", "top-case"];
+        capture.prepared.bodies = ids
+            .into_iter()
+            .zip([
+                BodyRole::BottomCase,
+                BodyRole::Plate,
+                BodyRole::Foam,
+                BodyRole::TopCase,
+            ])
+            .map(|(id, role)| {
+                let mut ir = template.clone();
+                ir.body.id = id.into();
+                ir.body.name = id.into();
+                ir.body.role = Some(role);
+                ir
+            })
+            .collect();
+        let requested = Rc::new(RefCell::new(Vec::new()));
+        runtime
+            .workers
+            .inject_case_worker(&scope, recording_worker(requested.clone()));
+        let generate = |job, capture: &boardstudio_web_host::cad_jobs::PreparedCadSnapshot| {
+            block_on(runtime.generate_preview_batches(
+                &scope,
+                job,
+                &capture.identity,
+                &capture.prepared,
+                &|| Ok(()),
+            ))
+            .unwrap()
+        };
+
+        let first = generate("first", &capture);
+        assert_eq!(requested.take(), ids);
+        assert_eq!(first.preview_body_ids, ["case-bottom", "plate-foam"]);
+
+        capture.identity.revision += 1;
+        capture.prepared.revision += 1;
+        for body in &mut capture.prepared.bodies {
+            body.revision += 1;
+        }
+        capture.prepared.bodies[0].body.thickness += 1.;
+        capture.prepared.bodies[2].body.id = "renamed-foam".into();
+        capture.prepared.bodies[2].body.name = "Renamed foam".into();
+        capture.prepared.bodies[2].body.material_id = Some("another-material".into());
+        capture.prepared.bodies[3].body.thickness += 1.;
+        let edited = generate("edited", &capture);
+        assert_eq!(requested.take(), ["case-bottom", "top-case"]);
+        assert_eq!(edited.revision, capture.prepared.revision);
+        assert_eq!(edited.preview_body_ids, ["case-bottom", "renamed-foam"]);
+        assert!(edited.bodies.iter().map(|mesh| mesh.id.as_str()).eq([
+            "case-bottom",
+            "plate",
+            "renamed-foam",
+            "top-case",
+        ]));
+        assert_eq!(edited.bodies[1], first.bodies[1]);
+        assert_eq!(edited.bodies[2].name, "Renamed foam");
+        assert_eq!(edited.bodies[2].positions, first.bodies[2].positions);
+        for index in [0, 3] {
+            assert_ne!(
+                edited.bodies[index].positions,
+                first.bodies[index].positions
+            );
+        }
+
+        let cached = generate("all-hit", &capture);
+        assert!(requested.take().is_empty());
+        assert_eq!(cached.bodies, edited.bodies);
+        assert_eq!(cached.preview_body_ids, edited.preview_body_ids);
+    }
+
+    #[test]
+    fn case_body_meshes_survive_scope_switches_and_clear_on_project_boundaries() {
+        let runtime = crate::runtime::test_hooks::new_runtime().unwrap();
+        runtime
+            .open_project(case_document("body-cache-owner"))
+            .unwrap();
+        runtime.navigate("board".into(), None).unwrap();
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        let requested = Rc::new(RefCell::new(Vec::new()));
+        runtime
+            .workers
+            .inject_case_worker(&scope, recording_worker(requested.clone()));
+        let step = runtime
+            .session
+            .borrow_mut()
+            .start_generation(runtime.operation(), scope.clone());
+        let job_id = step
+            .effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::RunGeneration { job_id, .. } => Some(job_id),
+                _ => None,
+            })
+            .unwrap();
+        block_on(runtime.generate_current(job_id, &scope, &snapshot, &Cell::new(false))).unwrap();
+        let scene = runtime.cad_scene().unwrap();
+        assert!(scene.is_fast_preview());
+        assert!(!requested.take().is_empty());
+
+        runtime.navigate("other".into(), None).unwrap();
+        runtime.navigate("board".into(), None).unwrap();
+        let revisited = runtime.scope().unwrap();
+        assert_ne!(scope.scope_epoch, revisited.scope_epoch);
+        let identity = super::super::export_bytes::snapshot_identity(&snapshot, &revisited);
+        let cached = block_on(runtime.generate_preview_batches(
+            &revisited,
+            "revisited",
+            &identity,
+            &scene.prepared,
+            &|| Ok(()),
+        ))
+        .unwrap();
+        assert!(requested.take().is_empty());
+        assert_eq!(cached.bodies, scene.result.bodies);
+        assert_eq!(cached.preview_body_ids, scene.result.preview_body_ids);
+
+        runtime.close();
+        assert!(runtime.previews.case_body_mesh_cache.borrow().is_empty());
+        runtime
+            .open_project(case_document("body-cache-next"))
+            .unwrap();
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        let capture = prepare_captured_case(&snapshot, &scope, false).unwrap();
+        runtime
+            .workers
+            .inject_case_worker(&scope, recording_worker(requested.clone()));
+        block_on(runtime.generate_preview_batches(
+            &scope,
+            "next",
+            &capture.identity,
+            &capture.prepared,
+            &|| Ok(()),
+        ))
+        .unwrap();
+        assert!(!requested.take().is_empty());
+        runtime
+            .open_project(case_document("body-cache-replacement"))
+            .unwrap();
+        assert!(runtime.previews.case_body_mesh_cache.borrow().is_empty());
+    }
 
     #[test]
     fn blocked_preparation_preserves_the_preview_worker_slot() {

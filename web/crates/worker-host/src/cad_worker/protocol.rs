@@ -115,6 +115,7 @@ pub fn decode_result(value: JsValue) -> Result<CadResult, String> {
         stl_report: optional_strict_field(&value, "stlReport")?,
         mesh,
         bodies,
+        preview_body_ids: optional_strict_field(&value, "previewBodyIds")?.unwrap_or_default(),
         bounds,
         vendor_step,
         collision,

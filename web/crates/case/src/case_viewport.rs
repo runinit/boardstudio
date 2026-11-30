@@ -210,51 +210,44 @@ fn use_case_keycaps(
     (keycaps.preview, feedback)
 }
 #[derive(Clone, PartialEq)]
-pub(crate) enum CaseViewportSource {
-    Scene {
-        scene: Rc<CadScene>,
-        pcb_preview: Option<Rc<NativePreviewSnapshot>>,
-    },
-    Preview(Rc<NativePreviewSnapshot>),
+pub(crate) struct CaseViewportSource {
+    pub scope: Scope,
+    pub displayed_scene: Option<Rc<CadScene>>,
+    pub exact_scene: Option<Rc<CadScene>>,
+    pub preview: Option<Rc<NativePreviewSnapshot>>,
 }
 
-impl CaseViewportSource {
-    pub(crate) fn scope(&self) -> &Scope {
-        match self {
-            Self::Scene { scene, .. } => &scene.scope,
-            Self::Preview(preview) => &preview.owner.scope,
-        }
-    }
-}
-
-fn use_case_scenes(
+pub(crate) fn use_case_scenes(
     runtime: &Rc<Runtime>,
-    scope: &Scope,
+    scope: Option<&Scope>,
     retained: Option<Rc<CadScene>>,
     live_preview: bool,
     mechanical: Option<(&ScopedOwner, &Rc<MechanicalAssembly>)>,
 ) -> (Option<Rc<CadScene>>, Option<Rc<CadScene>>) {
     let owner = runtime.with_model(|model| {
+        let scope = scope?;
         model
             .accepted
             .as_ref()
             .map(|snapshot| ScopedOwner::capture(snapshot, scope.clone()))
     });
-    let exact = retained
+    let retained_same_scope = retained.filter(|scene| scene.exact && Some(&scene.scope) == scope);
+    let exact = retained_same_scope
         .as_ref()
         .filter(|scene| {
-            scene.exact
-                && owner.as_ref().is_some_and(|owner| {
-                    owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
-                        && scene.token == owner.token
-                })
+            owner.as_ref().is_some_and(|owner| {
+                owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
+                    && scene.token == owner.token
+            })
         })
         .cloned();
     // Wait for the inspector's accepted assembly so a cold draft never starts
     // a second synchronous mechanical resolution on the viewport render path.
-    let draft_owner = owner.filter(|_| live_preview && exact.is_none());
+    let draft_owner = owner.filter(|_| live_preview && retained_same_scope.is_none());
     let assembly = mechanical
-        .filter(|(owner, _)| Some(*owner) == draft_owner.as_ref())
+        .filter(|(owner, assembly)| {
+            Some(*owner) == draft_owner.as_ref() && assembly.revision == owner.revision
+        })
         .map(|(_, assembly)| assembly.clone());
     let assembly_ptr = assembly.as_ref().map(Rc::as_ptr);
     let draft_scene = use_memo(use_reactive((&draft_owner, &assembly_ptr), {
@@ -281,10 +274,7 @@ fn use_case_scenes(
             )
         }
     }));
-    let displayed = exact
-        .clone()
-        .or_else(|| draft_owner.and_then(|_| draft_scene()))
-        .or(retained);
+    let displayed = retained_same_scope.or_else(|| draft_owner.and_then(|_| draft_scene()));
     (displayed, exact)
 }
 
@@ -296,23 +286,18 @@ pub(crate) fn CaseViewport(
     let runtime = use_context::<Rc<Runtime>>();
     let mechanical_settings =
         try_use_context::<mechanical_settings::MechanicalSettingsSlot>().map(|slot| slot.current());
-    let scope = source.scope();
-    let (retained_scene, preview) = match &source {
-        CaseViewportSource::Scene { scene, pcb_preview } => {
-            (Some(scene.clone()), pcb_preview.clone())
-        }
-        CaseViewportSource::Preview(preview) => (None, Some(preview.clone())),
-    };
     let live_preview = (use_context::<crate::CaseGenerationState>().live_preview)();
-    let mechanical = mechanical_settings.as_ref().and_then(|settings| {
-        settings
-            .identity()
-            .zip(settings.scene.as_ref()?.assembly.as_ref())
-    });
-    let (displayed_scene, exact_scene) =
-        use_case_scenes(&runtime, scope, retained_scene, live_preview, mechanical);
+    let CaseViewportSource {
+        scope,
+        displayed_scene,
+        exact_scene,
+        preview,
+    } = source;
+    let scope = &scope;
+    // Current and retained completed scenes can both anchor the keycap fit.
+    let keycaps_scene = displayed_scene.clone().filter(|scene| scene.exact);
     let (keycaps_preview, keycaps_feedback) =
-        use_case_keycaps(runtime.clone(), scope, exact_scene.clone());
+        use_case_keycaps(runtime.clone(), scope, keycaps_scene);
     let instance_selection = use_context::<InstanceSelection>();
     let selection_adapter = use_context::<SelectionAdapter>();
     let selection = use_context::<CaseSelection>();
@@ -794,7 +779,7 @@ mod tests {
             boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&snapshot, &scope).unwrap();
         let (displayed, exact) = use_case_scenes(
             &runtime,
-            &scope,
+            Some(&scope),
             runtime.cad_scene(),
             scenes.live_preview.get(),
             Some((&owner, &assembly)),
@@ -850,14 +835,15 @@ mod tests {
         previous.snapshot.token = previous.token;
         let previous = Rc::new(previous);
         runtime.set_cad_scene_test(Some(previous.clone()));
-        assert!(Rc::ptr_eq(&rerender(), &draft));
+        assert!(Rc::ptr_eq(&rerender(), &previous));
+        assert!(scenes.exact.borrow().is_none());
         assert!(Rc::ptr_eq(&runtime.cad_scene().unwrap(), &previous));
 
         scenes.live_preview.set(false);
         assert!(Rc::ptr_eq(&rerender(), &previous));
         assert!(scenes.exact.borrow().is_none());
         scenes.live_preview.set(true);
-        assert!(!rerender().exact);
+        assert!(Rc::ptr_eq(&rerender(), &previous));
 
         let exact = Rc::new(CadScene {
             exact: true,

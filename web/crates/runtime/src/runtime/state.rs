@@ -1,6 +1,8 @@
 //! Cohesive internal state controllers owned by `Runtime`.
 use super::*;
 use boardstudio_application::Session;
+use boardstudio_web_host::cad_jobs::CadBodyMesh;
+use std::collections::VecDeque;
 
 pub(super) struct StorageState {
     pub(super) persistence: RefCell<Rc<dyn DocumentPersistence>>,
@@ -325,10 +327,18 @@ pub(super) struct LiveClearanceCache {
     pub(super) snapshot: Option<Rc<boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot>>,
 }
 
+pub(super) struct CachedCaseBodyMesh {
+    pub(super) scope: Scope,
+    pub(super) fingerprint: [u8; 32],
+    pub(super) mesh: CadBodyMesh,
+    pub(super) fast_preview: bool,
+}
+
 #[derive(Default)]
 pub(super) struct PreviewState {
     pub(super) last_session_epoch: Cell<Option<boardstudio_application::SessionEpoch>>,
     pub(super) cad_scene: RefCell<Option<Rc<CadScene>>>,
+    pub(super) case_body_mesh_cache: RefCell<VecDeque<CachedCaseBodyMesh>>,
     pub(super) cached_keycaps_cad_preview: RefCell<Option<Rc<KeycapsCadPreview>>>,
     pub(super) last_pcb_preview: RefCell<Option<([u8; 32], PcbPreview)>>,
     pub(super) live_clearance: RefCell<Option<LiveClearanceCache>>,
@@ -454,6 +464,7 @@ impl PreviewState {
             self.cached_keycaps_cad_preview.borrow_mut().take();
             CadWorkerPool::close_slot(&workers.keycaps_preview_worker);
             previews_changed |= self.cad_scene.borrow_mut().take().is_some();
+            self.case_body_mesh_cache.borrow_mut().clear();
             workers.close_case_workers();
         } else if scope_changed {
             // Cancel only an in-flight keycap preview request; retain the warm

@@ -200,6 +200,8 @@ pub struct CadResult {
     pub stl_report: Option<StlVerificationReport>,
     pub mesh: Option<CadMesh>,
     pub bodies: Vec<CadBodyMesh>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview_body_ids: Vec<String>,
     pub bounds: Option<CadBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor_step: Option<CadVendorStep>,
@@ -467,6 +469,13 @@ fn validate_result_payload(request: &CadRequest, result: &CadResult) -> Result<(
                 return Err(bad(
                     "preview body meshes are missing, malformed, or out of order",
                 ));
+            }
+            if result
+                .preview_body_ids
+                .iter()
+                .any(|id| !result.bodies.iter().any(|body| &body.id == id))
+            {
+                return Err(bad("preview metadata names an unknown body"));
             }
         }
         CadOperation::Exact => {

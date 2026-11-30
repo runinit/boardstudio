@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 const PHYSICAL_FINGERPRINT_CACHE_CAP: usize = 8;
-pub const AUTO_GENERATION_DEBOUNCE_MS: u32 = 175;
+pub const AUTO_GENERATION_DEBOUNCE_MS: u32 = 40;
 
 struct PhysicalFingerprintCacheEntry {
     doc_weak: Weak<ProjectDoc>,
@@ -52,6 +52,12 @@ pub struct CadScene {
     pub mechanical: Option<boardstudio_model::model::MechanicalAssembly>,
     pub exact: bool,
     pub contours: Vec<boardstudio_model::model::Contour>,
+}
+
+impl CadScene {
+    pub fn is_fast_preview(&self) -> bool {
+        !self.result.preview_body_ids.is_empty()
+    }
 }
 
 pub(crate) fn current_cad_scene(
@@ -560,7 +566,7 @@ mod tests {
     #[test]
     fn only_edits_with_a_completed_scene_in_scope_wait_for_debounce() {
         assert_eq!(AutomaticCaseGeneration::debounce_delay_ms(false), 0);
-        assert_eq!(AutomaticCaseGeneration::debounce_delay_ms(true), 175);
+        assert_eq!(AutomaticCaseGeneration::debounce_delay_ms(true), 40);
     }
 
     #[test]

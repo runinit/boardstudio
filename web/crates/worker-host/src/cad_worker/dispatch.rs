@@ -166,6 +166,7 @@ async fn execute_operation(
         }
         CadOperation::Preview | CadOperation::PrintKeycaps => {
             let bodies = Array::new();
+            let preview_body_ids = Array::new();
             let revision = if let Some(keycaps) = request.keycaps.as_ref() {
                 // Yield between batches so the worker can receive cancellation before more CAD.
                 let printable = request.operation == CadOperation::PrintKeycaps;
@@ -219,6 +220,13 @@ async fn execute_operation(
                             JsValue::from_bool(request.operation == CadOperation::Preview),
                         ],
                     )?;
+                    let exact = get(&output, "exact")
+                        .ok()
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(true);
+                    if !exact {
+                        preview_body_ids.push(&JsValue::from_str(&body.body.id));
+                    }
                     let object = Object::new();
                     js_set(&object, "id", &JsValue::from_str(&body.body.id))?;
                     js_set(&object, "name", &JsValue::from_str(&body.body.name))?;
@@ -234,6 +242,9 @@ async fn execute_operation(
             };
             let result = revision_object(revision)?;
             js_set(&result, "bodies", &bodies)?;
+            if preview_body_ids.length() != 0 {
+                js_set(&result, "previewBodyIds", &preview_body_ids)?;
+            }
             result.into()
         }
         CadOperation::ExportStl => {

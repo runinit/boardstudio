@@ -316,27 +316,17 @@ fn use_accepted_resolution(
     workspace: Signal<Workspace>,
 ) -> (bool, Option<Rc<MechanicalAssembly>>) {
     let mut deferred = use_signal(|| None::<(SnapshotKey, Option<Rc<MechanicalAssembly>>)>);
-    let has_resolved_scope = use_hook(|| Rc::new(std::cell::RefCell::new(None::<Scope>)));
+    let previous = use_hook(|| {
+        Rc::new(std::cell::RefCell::new(
+            None::<(Scope, Rc<MechanicalAssembly>)>,
+        ))
+    });
     let warm = use_memo(use_reactive((key,), {
         let runtime = runtime.clone();
-        let has_resolved_scope = has_resolved_scope.clone();
         move |(key,)| {
             let key = key?;
             let accepted = key.accepted(&runtime)?;
-            if let Some((assembly, _)) = try_resolved_mechanical_cached(&accepted, &key.scope) {
-                *has_resolved_scope.borrow_mut() = Some(key.scope.clone());
-                return Some(assembly);
-            }
-            // Only defer by 1 paint frame on cold Case tab entry for a new
-            // scope; same-scope edits resolve synchronously so draft preview
-            // renders on the same frame without a 1-frame unresolved flicker.
-            if has_resolved_scope.borrow().as_ref() == Some(&key.scope) {
-                return runtime
-                    .resolve_accepted_mechanical_settings(accepted, key.scope)
-                    .ok()
-                    .map(|(assembly, _)| assembly);
-            }
-            None
+            try_resolved_mechanical_cached(&accepted, &key.scope).map(|(assembly, _)| assembly)
         }
     }))();
     let pending_key = key.as_ref().filter(|_| warm.is_none()).cloned();
@@ -350,7 +340,6 @@ fn use_accepted_resolution(
             return;
         };
         let runtime = runtime.clone();
-        let has_resolved_scope = has_resolved_scope.clone();
         task.set(Some(spawn(async move {
             boardstudio_web_runtime::platform::yield_for_paint().await;
             if *workspace.peek() != Workspace::Case || runtime.scope().as_ref() != Some(&key.scope)
@@ -364,22 +353,30 @@ fn use_accepted_resolution(
                 .resolve_accepted_mechanical_settings(accepted, key.scope.clone())
                 .ok()
                 .map(|(assembly, _)| assembly);
-            *has_resolved_scope.borrow_mut() = Some(key.scope.clone());
             deferred.set(Some((key, assembly)));
         })));
     }));
-    if let Some(assembly) = warm {
-        return (true, Some(assembly));
-    }
+    let Some(key) = key else { return (false, None) };
     // A completed miss also unblocks legacy admission, which can have no assembly.
-    let deferred = deferred.read();
-    match deferred
-        .as_ref()
-        .filter(|(resolved, _)| Some(resolved) == key.as_ref())
-    {
-        Some((_, assembly)) => (true, assembly.clone()),
-        None => (false, None),
+    let settled = warm.map(Some).or_else(|| {
+        deferred
+            .read()
+            .as_ref()
+            .filter(|(resolved, _)| resolved == key)
+            .map(|(_, assembly)| assembly.clone())
+    });
+    if let Some(assembly) = settled {
+        *previous.borrow_mut() = assembly
+            .clone()
+            .map(|assembly| (key.scope.clone(), assembly));
+        return (true, assembly);
     }
+    let previous = previous
+        .borrow()
+        .as_ref()
+        .filter(|(scope, _)| *scope == key.scope)
+        .map(|(_, assembly)| assembly.clone());
+    (false, previous)
 }
 
 /// Project mechanical settings state for the Case workspace and Setup Guide.
