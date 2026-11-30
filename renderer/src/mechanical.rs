@@ -6,19 +6,37 @@ struct StackLayerInput {
     thickness: f32,
 }
 
+/// Test-only single-shot lookup; production paths precompute ranks once per
+/// scene build/patch and use `stack_index_with_ranks` instead.
+#[cfg(test)]
 fn stack_index(stack: &[StackLayerInput], id: &str) -> i32 {
-    let Some(layer) = stack.iter().find(|layer| layer.id == id) else {
-        return -1;
-    };
-    let center = layer.z + layer.thickness / 2.;
+    stack_index_with_ranks(&precompute_stack_ranks(stack), id)
+}
+
+/// Height ranks for every stack layer, computed once per scene build/patch so
+/// per-object explode lookups stay O(1) instead of re-sorting heights per body.
+fn precompute_stack_ranks(stack: &[StackLayerInput]) -> std::collections::HashMap<String, i32> {
     let mut heights = stack
         .iter()
         .map(|layer| layer.z + layer.thickness / 2.)
-        .filter(|height| *height > center + 0.001)
         .collect::<Vec<_>>();
     heights.sort_by(|a, b| b.total_cmp(a));
     heights.dedup_by(|a, b| (*a - *b).abs() < 0.001);
-    heights.len() as i32
+    stack
+        .iter()
+        .map(|layer| {
+            let center = layer.z + layer.thickness / 2.;
+            let rank = heights
+                .iter()
+                .filter(|height| **height > center + 0.001)
+                .count() as i32;
+            (layer.id.clone(), rank)
+        })
+        .collect()
+}
+
+fn stack_index_with_ranks(ranks: &std::collections::HashMap<String, i32>, id: &str) -> i32 {
+    ranks.get(id).copied().unwrap_or(-1)
 }
 
 fn explode_offset(index: i32) -> f32 {
@@ -41,8 +59,19 @@ fn explosion_group_rank(group: &str) -> Option<i32> {
     }
 }
 
+/// Test-only single-shot lookup; production paths precompute ranks once per
+/// scene build/patch and use `body_explode_offset_with_ranks` instead.
+#[cfg(test)]
 fn body_explode_offset(stack: &[StackLayerInput], id: &str, explosion_group: Option<&str>) -> f32 {
-    let idx = stack_index(stack, id);
+    body_explode_offset_with_ranks(&precompute_stack_ranks(stack), id, explosion_group)
+}
+
+fn body_explode_offset_with_ranks(
+    ranks: &std::collections::HashMap<String, i32>,
+    id: &str,
+    explosion_group: Option<&str>,
+) -> f32 {
+    let idx = stack_index_with_ranks(ranks, id);
     if idx >= 0 {
         return explode_offset(idx);
     }

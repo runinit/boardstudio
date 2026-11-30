@@ -10,6 +10,21 @@ pub(super) struct BuiltScene {
     pub(super) mechanical_stack: Vec<StackLayerInput>,
 }
 
+impl BuiltScene {
+    /// Empty scene packet shared by the transient body/proxy/handle builders so
+    /// the three dummy constructors cannot drift apart.
+    pub(super) fn empty() -> Self {
+        Self {
+            objects: Vec::new(),
+            bounds: None,
+            revision: 0,
+            keep_camera: true,
+            board_base: None,
+            mechanical_stack: Vec::new(),
+        }
+    }
+}
+
 /// What a transient live board outline needs from the accepted board scene, so
 /// `setLivePreview` carries only contours: the board-local -> world transform,
 /// thickness, drill holes and the board body's explode offset.
@@ -104,14 +119,12 @@ pub(super) fn board_selection_color(theme: &str) -> [f32; 4] {
 }
 
 pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
-    let mut output = BuiltScene {
-        objects: Vec::new(),
-        bounds: None,
-        revision: input.revision,
-        keep_camera: input.keep_camera,
-        board_base: None,
-        mechanical_stack: Vec::new(),
-    };
+    let mut output = BuiltScene::empty();
+    output.revision = input.revision;
+    output.keep_camera = input.keep_camera;
+    // Stack height ranks are computed once; per-object explode lookups below
+    // reuse them instead of re-sorting heights per body.
+    let stack_ranks = precompute_stack_ranks(&input.mechanical_stack);
     if input.kind == "case" {
         if let Some(mesh) = input.case_mesh {
             push_mesh(
@@ -235,7 +248,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             - holes.iter().map(|hole| polygon_area(hole)).sum::<f32>();
         let board_area = board_area.max(1.0);
         let explode_z = if input.view == "exploded" {
-            explode_offset(stack_index(&input.mechanical_stack, "pcb"))
+            explode_offset(stack_index_with_ranks(&stack_ranks, "pcb"))
         } else {
             0.0
         };
@@ -264,11 +277,20 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 pcb_transform,
                 thickness: board.thickness,
                 holes: holes.clone(),
-                explode: explode_offset(stack_index(&input.mechanical_stack, "pcb")),
+                explode: explode_offset(stack_index_with_ranks(&stack_ranks, "pcb")),
                 board_style: input.board_style.clone(),
             });
         }
-        let clipper = SurfaceClipper::new(&contour_refs, &holes);
+        // The clipper boolean only matters for non-layout print layers over a
+        // visible board; skip its construction entirely otherwise.
+        let clipper = if input.board_style != "layout"
+            && !hidden("PCB")
+            && !board.surfaces.is_empty()
+        {
+            Some(SurfaceClipper::new(&contour_refs, &holes))
+        } else {
+            None
+        };
         if input.board_style != "layout" {
             for surface in &board.surfaces {
                 let kind = if surface.layer.ends_with(".Cu") {
@@ -339,9 +361,11 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                     }
                 };
                 let mut geometry = geometry;
-                clipper
-                    .clip(&mut geometry)
-                    .map_err(|error| JsValue::from_str(&error))?;
+                if let Some(clipper) = &clipper {
+                    clipper
+                        .clip(&mut geometry)
+                        .map_err(|error| JsValue::from_str(&error))?;
+                }
                 translate_mesh(&mut geometry, pcb_transform);
                 push_data(
                     &mut output,
@@ -446,13 +470,14 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             push_data(&mut output, &body.id, mesh, color, 0.72, 0.0);
         }
         for body in input.bodies {
-            if let Some(object) = build_body_object(
+            if let Some(object) = build_body_object_with_ranks(
                 body,
                 &input.theme,
                 &input.view,
                 &input.selected_layer,
                 &input.hidden,
                 &input.mechanical_stack,
+                &stack_ranks,
             )? {
                 output.objects.push(object);
             }
@@ -461,7 +486,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             && !hidden("battery")
         {
             let offset = if input.view == "exploded" {
-                explode_offset(stack_index(&input.mechanical_stack, "battery"))
+                explode_offset(stack_index_with_ranks(&stack_ranks, "battery"))
             } else {
                 0.0
             };
@@ -506,7 +531,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             );
         }
     }
-    let pcb_index = stack_index(&input.mechanical_stack, "pcb");
+    let pcb_index = stack_index_with_ranks(&stack_ranks, "pcb");
     for object in output
         .objects
         .iter_mut()
@@ -520,8 +545,8 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         {
             object.groups.push("PCB".into());
         }
-        object.explode = object_explode(
-            &input.mechanical_stack,
+        object.explode = object_explode_with_ranks(
+            &stack_ranks,
             &object.id,
             &object.groups,
             None,
@@ -618,15 +643,15 @@ pub(super) fn refresh_body_groups(
     }
 }
 
-pub(super) fn object_explode(
-    stack: &[StackLayerInput],
+pub(super) fn object_explode_with_ranks(
+    ranks: &std::collections::HashMap<String, i32>,
     id: &str,
     groups: &[String],
     body: Option<&BodyPlacement>,
     pcb_explode: Option<f32>,
 ) -> f32 {
     if is_keycap_id(id) {
-        return if stack.is_empty() { 0.0 } else { 12.0 };
+        return if ranks.is_empty() { 0.0 } else { 12.0 };
     }
     let layer = if id.starts_with("pcb") || groups.iter().any(|group| group == "Models") {
         if let Some(explode) = pcb_explode {
@@ -636,13 +661,16 @@ pub(super) fn object_explode(
     } else {
         id
     };
-    body_explode_offset(
-        stack,
+    body_explode_offset_with_ranks(
+        ranks,
         layer,
         body.and_then(|body| body.explosion_group.as_deref()),
     )
 }
 
+/// Test-only single-shot body build; production paths precompute ranks once
+/// per scene build/patch and use `build_body_object_with_ranks` instead.
+#[cfg(test)]
 pub(super) fn build_body_object(
     body: BodyInput,
     theme: &str,
@@ -650,6 +678,26 @@ pub(super) fn build_body_object(
     selected_layer: &str,
     hidden: &[String],
     mechanical_stack: &[StackLayerInput],
+) -> Result<Option<SceneObject>, JsValue> {
+    build_body_object_with_ranks(
+        body,
+        theme,
+        view,
+        selected_layer,
+        hidden,
+        mechanical_stack,
+        &precompute_stack_ranks(mechanical_stack),
+    )
+}
+
+pub(super) fn build_body_object_with_ranks(
+    body: BodyInput,
+    theme: &str,
+    view: &str,
+    selected_layer: &str,
+    hidden: &[String],
+    mechanical_stack: &[StackLayerInput],
+    stack_ranks: &std::collections::HashMap<String, i32>,
 ) -> Result<Option<SceneObject>, JsValue> {
     let hidden = |id: &str| hidden.iter().any(|entry| entry == id);
     let placement = BodyPlacement {
@@ -667,14 +715,15 @@ pub(super) fn build_body_object(
     }
 
     let groups = body_groups(&body.id, &placement, mechanical_stack);
-    let explode = object_explode(mechanical_stack, &body.id, &groups, Some(&placement), None);
+    let explode =
+        object_explode_with_ranks(stack_ranks, &body.id, &groups, Some(&placement), None);
     let transform = if view == "exploded" {
         // Preserve the authored view of standalone scene packets.
         let offset = if is_component || (keycap && !mechanical_stack.is_empty()) {
             explode
         } else {
-            body_explode_offset(
-                mechanical_stack,
+            body_explode_offset_with_ranks(
+                stack_ranks,
                 &body.id,
                 placement.explosion_group.as_deref(),
             )
@@ -785,6 +834,7 @@ fn mesh_object(
             .collect()
     };
     object.indices = (0..object.positions.len() as u32).collect();
+    object.geometry_hash = mesh.geometry_hash;
     object.colors = mesh
         .colors
         .as_ref()
@@ -818,6 +868,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
         color: srgba(color),
         roughness,
         metallic,
+        geometry_hash: None,
     }
 }
 
@@ -870,13 +921,48 @@ pub(super) fn body_base_color(theme: &str, id: &str) -> [f32; 4] {
 }
 
 fn translate_mesh(mesh: &mut MeshData, transform: Mat4) {
+    if transform == Mat4::identity() {
+        return;
+    }
+    // Pure translations (the common PCB/explode placement) move positions only.
+    if is_pure_translation(transform) {
+        let cols: [[f32; 4]; 4] = transform.into();
+        let offset = [cols[3][0], cols[3][1], cols[3][2]];
+        for point in &mut mesh.positions {
+            point[0] += offset[0];
+            point[1] += offset[1];
+            point[2] += offset[2];
+        }
+        return;
+    }
     for point in &mut mesh.positions {
         let output = transform * Vec4::new(point[0], point[1], point[2], 1.0);
         *point = [output.x, output.y, output.z];
     }
 }
 
+/// Upper 3x3 is identity: no rotation, scale or shear.
+fn is_pure_translation(transform: Mat4) -> bool {
+    let cols: [[f32; 4]; 4] = transform.into();
+    cols[0][0] == 1.0
+        && cols[0][1] == 0.0
+        && cols[0][2] == 0.0
+        && cols[1][0] == 0.0
+        && cols[1][1] == 1.0
+        && cols[1][2] == 0.0
+        && cols[2][0] == 0.0
+        && cols[2][1] == 0.0
+        && cols[2][2] == 1.0
+}
+
 fn transform_mesh(mesh: &mut MeshData, transform: Mat4) {
+    if transform == Mat4::identity() {
+        return;
+    }
+    if is_pure_translation(transform) {
+        translate_mesh(mesh, transform);
+        return;
+    }
     translate_mesh(mesh, transform);
     let normal_matrix = transform
         .invert()

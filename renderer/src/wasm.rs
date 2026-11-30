@@ -92,6 +92,10 @@ struct MeshInput {
     normals: Vec<f32>,
     #[serde(deserialize_with = "optional_float_buffer")]
     colors: Option<Vec<f32>>,
+    /// Host-forwarded geometry hash (coordinator Pass XD): when present,
+    /// scene upload reuses it instead of re-hashing every float.
+    #[serde(default)]
+    geometry_hash: Option<u64>,
 }
 
 // Typed buffers cross the JS/WASM boundary in one copy. Serde's generic sequence
@@ -320,6 +324,68 @@ struct SceneObject {
     roughness: f32,
     metallic: f32,
     lines: Vec<Vec3>,
+    /// Forwarded `MeshInput.geometryHash`, skipping per-float re-hashing.
+    geometry_hash: Option<u64>,
+}
+
+/// One chunk of a large object's triangle soup with its local-space bounds,
+/// built lazily on first pick so upload stays O(1).
+struct PickChunk {
+    min: Vec3,
+    max: Vec3,
+    start: usize,
+    end: usize,
+}
+
+/// Split `triangles` into 64-triangle chunks with precomputed AABBs.
+fn build_pick_chunks(triangles: &[[Vec3; 3]]) -> Vec<PickChunk> {
+    const CHUNK_TRIANGLES: usize = 64;
+    triangles
+        .chunks(CHUNK_TRIANGLES)
+        .enumerate()
+        .map(|(index, chunk)| {
+            let (low, high) = bounds_of(chunk.iter().flatten().copied());
+            PickChunk {
+                min: low,
+                max: high,
+                start: index * CHUNK_TRIANGLES,
+                end: index * CHUNK_TRIANGLES + chunk.len(),
+            }
+        })
+        .collect()
+}
+
+/// Möller–Trumbore hit distance for one triangle, or `None` when the ray
+/// misses or the hit is not nearer than `nearest`.
+fn pick_triangle_distance(
+    origin: Vec3,
+    direction: Vec3,
+    triangle: &[Vec3; 3],
+    nearest: f32,
+) -> Option<f32> {
+    let a = triangle[1] - triangle[0];
+    let b = triangle[2] - triangle[0];
+    let h = direction.cross(b);
+    let det = a.dot(h);
+    if det.abs() < 0.000001 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let delta = origin - triangle[0];
+    let u = delta.dot(h) * inv_det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = delta.cross(a);
+    let v = direction.dot(q) * inv_det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let distance = b.dot(q) * inv_det;
+    if distance < 0.0 || distance >= nearest {
+        return None;
+    }
+    Some(distance)
 }
 
 struct WorldLines {
@@ -412,6 +478,8 @@ struct RenderObject {
     fingerprint: MeshFingerprint,
     visible: bool,
     triangles: Vec<[Vec3; 3]>,
+    /// Lazily built 64-triangle AABB chunks for objects over 500 triangles.
+    pick_chunks: std::cell::OnceCell<Vec<PickChunk>>,
     local_aabb: Option<(Vec3, Vec3)>,
     lines: Option<Gm<WorldLines, SectionMaterial>>,
     edges: Option<Gm<Mesh, SectionMaterial>>,
@@ -685,9 +753,16 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = setState)]
     pub fn set_state(&mut self, value: JsValue) -> Result<(), JsValue> {
-        self.state =
+        let next: DisplayState =
             serde_wasm_bindgen::from_value(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        self.apply_state();
+        // Selection/tint-only updates cannot move shadow casters.
+        let shadows_kept = self.state.shadow_set_unchanged(&next);
+        self.state = next;
+        if shadows_kept {
+            self.apply_state_no_shadows();
+        } else {
+            self.apply_state();
+        }
         Ok(())
     }
 
@@ -900,21 +975,24 @@ impl Renderer {
         }
         // Editing handles are an overlay: bottom-case mounts must remain
         // visible and reachable through the PCB and retained solids.
-        target.clear(ClearState::depth(1.));
-        target.render(
-            camera,
-            self.handles.iter().filter(|o| o.visible).map(|o| &o.object),
-            &lights,
-        );
-        if shows_all_edges(&self.state) {
+        // With no visible handles the depth clear and overlay passes are skipped.
+        if self.handles.iter().any(|o| o.visible) {
+            target.clear(ClearState::depth(1.));
             target.render(
                 camera,
-                self.handles
-                    .iter()
-                    .filter(|o| o.visible)
-                    .filter_map(|o| o.edges.as_ref()),
+                self.handles.iter().filter(|o| o.visible).map(|o| &o.object),
                 &lights,
             );
+            if shows_all_edges(&self.state) {
+                target.render(
+                    camera,
+                    self.handles
+                        .iter()
+                        .filter(|o| o.visible)
+                        .filter_map(|o| o.edges.as_ref()),
+                    &lights,
+                );
+            }
         }
     }
 
@@ -1079,14 +1157,7 @@ impl Renderer {
                     0.6,
                 )
                 .map_err(|error| JsValue::from_str(&error))?;
-                let mut built = BuiltScene {
-                    objects: vec![],
-                    bounds: None,
-                    revision: 0,
-                    keep_camera: true,
-                    board_base: None,
-                    mechanical_stack: Vec::new(),
-                };
+                let mut built = BuiltScene::empty();
                 push_data(&mut built, &handle.id, data, [1., 0.65, 0.15, 1.], 0.6, 0.0);
                 let mut object = built.objects.remove(0);
                 object.groups = vec!["GasketHandles".into()];
@@ -1145,7 +1216,7 @@ impl Renderer {
         let section = self.section_clip;
         let (origin, direction) = self.ray(x, y);
         let mut nearest = f32::INFINITY;
-        let mut picked = None;
+        let mut picked: Option<&str> = None;
         let mut picked_handle = false;
         for object in self
             .handles
@@ -1162,51 +1233,78 @@ impl Renderer {
             }
             let offset =
                 exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
-            let Some(inverse) = object.pose.invert() else {
-                continue;
+            // Fast path: identity poses need no ray transform at all.
+            let identity_pose = object.pose == Mat4::identity();
+            let (origin, direction) = if identity_pose {
+                (origin - Vec3::new(0., 0., offset), direction)
+            } else {
+                let Some(inverse) = object.pose.invert() else {
+                    continue;
+                };
+                (
+                    (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate(),
+                    (inverse * direction.extend(0.)).truncate(),
+                )
             };
-            let origin = (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate();
-            let direction = (inverse * direction.extend(0.)).truncate();
             if let Some((min, max)) = object.local_aabb
                 && !ray_intersects_aabb(origin, direction, min, max, nearest)
             {
                 continue;
             }
+            // Large objects walk lazily built 64-triangle AABB chunks so most
+            // of the soup is rejected without per-triangle tests.
+            if object.triangles.len() > 500 {
+                let chunks = object
+                    .pick_chunks
+                    .get_or_init(|| build_pick_chunks(&object.triangles));
+                for chunk in chunks {
+                    if !ray_intersects_aabb(origin, direction, chunk.min, chunk.max, nearest) {
+                        continue;
+                    }
+                    for triangle in &object.triangles[chunk.start..chunk.end] {
+                        if let Some(distance) =
+                            pick_triangle_distance(origin, direction, triangle, nearest)
+                        {
+                            let p = origin + direction * distance;
+                            if section.is_some_and(|plane| {
+                                let world = if identity_pose {
+                                    p
+                                } else {
+                                    (object.pose * p.extend(1.)).truncate()
+                                } + Vec3::new(0., 0., offset);
+                                world.dot(plane.truncate()) > plane.w
+                            }) {
+                                continue;
+                            }
+                            nearest = distance;
+                            picked = Some(&object.id);
+                            picked_handle = object.handle_length.is_some();
+                        }
+                    }
+                }
+                continue;
+            }
             for triangle in &object.triangles {
-                let a = triangle[1] - triangle[0];
-                let b = triangle[2] - triangle[0];
-                let h = direction.cross(b);
-                let det = a.dot(h);
-                if det.abs() < 0.000001 {
-                    continue;
+                if let Some(distance) = pick_triangle_distance(origin, direction, triangle, nearest)
+                {
+                    let p = origin + direction * distance;
+                    if section.is_some_and(|plane| {
+                        let world = if identity_pose {
+                            p
+                        } else {
+                            (object.pose * p.extend(1.)).truncate()
+                        } + Vec3::new(0., 0., offset);
+                        world.dot(plane.truncate()) > plane.w
+                    }) {
+                        continue;
+                    }
+                    nearest = distance;
+                    picked = Some(&object.id);
+                    picked_handle = object.handle_length.is_some();
                 }
-                let delta = origin - triangle[0];
-                let u = delta.dot(h) / det;
-                if !(0.0..=1.0).contains(&u) {
-                    continue;
-                }
-                let q = delta.cross(a);
-                let v = direction.dot(q) / det;
-                if v < 0. || u + v > 1. {
-                    continue;
-                }
-                let distance = b.dot(q) / det;
-                if distance < 0. || distance >= nearest {
-                    continue;
-                }
-                let p = origin + direction * distance;
-                if section.is_some_and(|plane| {
-                    let world = (object.pose * p.extend(1.)).truncate() + Vec3::new(0., 0., offset);
-                    world.dot(plane.truncate()) > plane.w
-                }) {
-                    continue;
-                }
-                nearest = distance;
-                picked = Some(object.id.clone());
-                picked_handle = object.handle_length.is_some();
             }
         }
-        picked
+        picked.map(str::to_owned)
     }
 
     #[wasm_bindgen(js_name = dispose)]
@@ -1278,20 +1376,39 @@ struct DisplayState {
     theme: String,
 }
 
-#[derive(PartialEq, Eq)]
+impl DisplayState {
+    /// True when `next` differs only in tint/selection/theme fields that cannot
+    /// move, hide or re-pose shadow casters, so shadow rasterization keeps its
+    /// cached uploads while colours and edges still refresh.
+    fn shadow_set_unchanged(&self, next: &Self) -> bool {
+        self.view == next.view
+            && self.hidden == next.hidden
+            && self.show_hidden == next.show_hidden
+            && self.explode_amount == next.explode_amount
+            && self.mode == next.mode
+            && self.section_plane == next.section_plane
+            && self.section_position == next.section_position
+            && self.show_section_plane == next.show_section_plane
+            && self.selected_layer == next.selected_layer
+    }
+}
+
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
 struct MeshFingerprint {
     geometry: u64,
     appearance: u64,
 }
 
 fn mesh_fingerprint(object: &SceneObject) -> MeshFingerprint {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    object.positions.len().hash(&mut hash);
-    for p in &object.positions {
-        [p.x, p.y, p.z].map(f32::to_bits).hash(&mut hash);
-    }
-    object.indices.hash(&mut hash);
-    let geometry = hash.finish();
+    let geometry = object.geometry_hash.unwrap_or_else(|| {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        object.positions.len().hash(&mut hash);
+        for p in &object.positions {
+            [p.x, p.y, p.z].map(f32::to_bits).hash(&mut hash);
+        }
+        object.indices.hash(&mut hash);
+        hash.finish()
+    });
 
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     object.normals.len().hash(&mut hash);

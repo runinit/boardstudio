@@ -1,5 +1,5 @@
 use super::*;
-use crate::contact_shadow::{SHADOW_FALLOFF_CAP, rasterize_contact_shadow};
+use crate::contact_shadow::{SHADOW_FALLOFF_CAP, rasterize_contact_shadow_into};
 use three_d::{Interpolation, Texture2D, Wrapping};
 
 const SHADOW_SIZE: usize = 128;
@@ -12,6 +12,9 @@ pub(super) struct GroundStage {
     plane_key: Option<u64>,
     shadow_key: Option<u64>,
     shadow_rect: [f32; 4],
+    /// Scratch coverage buffers reused across shadow rebuilds.
+    shadow_grid: Vec<f32>,
+    shadow_scratch: Vec<f32>,
     #[cfg(test)]
     pub(super) shadow_rebuilds: u32,
 }
@@ -125,7 +128,7 @@ impl GroundStage {
             shadow_bounds: Vec4::new(-1.0, -1.0, 0.5, 0.5),
             shadow_strength: 0.13,
             shadow_visible: true,
-            shadow_map: Texture2D::new_empty::<[u8; 4]>(
+            shadow_map: Texture2D::new_empty::<u8>(
                 context,
                 SHADOW_SIZE as u32,
                 SHADOW_SIZE as u32,
@@ -142,6 +145,8 @@ impl GroundStage {
             plane_key: None,
             shadow_key: None,
             shadow_rect: [-1.0, -1.0, 2.0, 2.0],
+            shadow_grid: vec![0.0; SHADOW_SIZE * SHADOW_SIZE],
+            shadow_scratch: vec![0.0; SHADOW_SIZE * SHADOW_SIZE],
             #[cfg(test)]
             shadow_rebuilds: 0,
         }
@@ -267,8 +272,14 @@ impl GroundStage {
                     }
                 })
             });
-        let pixels =
-            rasterize_contact_shadow(pose_triangles, pose_min.z, self.shadow_rect, SHADOW_SIZE);
+        let pixels = rasterize_contact_shadow_into(
+            pose_triangles,
+            pose_min.z,
+            self.shadow_rect,
+            SHADOW_SIZE,
+            &mut self.shadow_grid,
+            &mut self.shadow_scratch,
+        );
         self.mesh.material.shadow_map.fill(&pixels);
         #[cfg(test)]
         {

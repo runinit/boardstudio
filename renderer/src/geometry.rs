@@ -67,6 +67,15 @@ fn tessellate_contours(
     fill_rule: lyon_tessellation::FillRule,
     context: &str,
 ) -> Result<VertexBuffers<[f32; 2], u32>, String> {
+    tessellate_contours_with(&mut FillTessellator::new(), contours, fill_rule, context)
+}
+
+fn tessellate_contours_with(
+    tessellator: &mut FillTessellator,
+    contours: &[BoardContour<'_>],
+    fill_rule: lyon_tessellation::FillRule,
+    context: &str,
+) -> Result<VertexBuffers<[f32; 2], u32>, String> {
     let mut path = Path::builder();
     for contour in contours.iter().filter(|contour| contour.points.len() >= 3) {
         path.begin(point(contour.points[0][0], contour.points[0][1]));
@@ -76,7 +85,7 @@ fn tessellate_contours(
         path.close();
     }
     let mut buffers = VertexBuffers::new();
-    FillTessellator::new()
+    tessellator
         .tessellate_path(
             &path.build(),
             &FillOptions::default().with_fill_rule(fill_rule),
@@ -127,42 +136,30 @@ impl SurfaceClipper {
             return Ok(());
         }
         let mut result = MeshData::default();
+        let mut tessellator = FillTessellator::new();
+        // Scratch buffers reused across triangles so clipping allocates only
+        // for triangles that actually need a boolean operation.
+        let mut overlapping: Vec<&ClipRing> = Vec::new();
+        let mut hole_shapes: Vec<Vec<[f32; 2]>> = Vec::new();
         for triangle in mesh.indices.as_chunks::<3>().0.iter() {
-            let positions = triangle
-                .iter()
-                .map(|i| mesh.positions[*i as usize])
-                .collect::<Vec<_>>();
-            let polygon = positions.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>();
+            let positions = [triangle[0], triangle[1], triangle[2]]
+                .map(|i| mesh.positions[i as usize]);
+            let polygon = positions.map(|p| [p[0], p[1]]);
             let bbox = bounds(&polygon);
-            let outlines = self
-                .outlines
-                .iter()
-                .filter(|r| overlap(bbox, r.bounds))
-                .collect::<Vec<_>>();
-            if outlines.is_empty() {
+            overlapping.clear();
+            overlapping.extend(self.outlines.iter().filter(|r| overlap(bbox, r.bounds)));
+            if overlapping.is_empty() {
                 continue;
             }
-            let holes = self
-                .holes
-                .iter()
-                .filter(|r| overlap(bbox, r.bounds))
-                .map(|r| r.points.clone())
-                .collect::<Vec<_>>();
-            let fully_inside = outlines.iter().any(|r| {
-                polygon.iter().all(|p| {
-                    polygon_contains(*p, &r.points) || polygon_near_edge(*p, &r.points, 0.00001)
-                }) && !r.points.iter().enumerate().any(|(i, a)| {
-                    (0..3).any(|j| {
-                        segments_cross(
-                            *a,
-                            r.points[(i + 1) % r.points.len()],
-                            polygon[j],
-                            polygon[(j + 1) % 3],
-                        )
-                    })
-                })
-            });
-            if fully_inside && holes.is_empty() {
+            let hole_overlap = self.holes.iter().any(|r| overlap(bbox, r.bounds));
+            // Surface-level AABB fast path: a triangle strictly inside one
+            // outline with zero overlapping holes needs no boolean at all.
+            if !hole_overlap
+                && let Some(ring) = overlapping
+                    .iter()
+                    .find(|r| strictly_contains(r.bounds, bbox))
+                && triangle_fully_inside(&polygon, &ring.points)
+            {
                 let start = result.positions.len() as u32;
                 for index in triangle {
                     result.positions.push(mesh.positions[*index as usize]);
@@ -171,11 +168,33 @@ impl SurfaceClipper {
                 result.indices.extend([start, start + 1, start + 2]);
                 continue;
             }
+            hole_shapes.clear();
+            if hole_overlap {
+                hole_shapes.extend(
+                    self.holes
+                        .iter()
+                        .filter(|r| overlap(bbox, r.bounds))
+                        .map(|r| r.points.clone()),
+                );
+            }
+            let fully_inside = overlapping
+                .iter()
+                .any(|r| triangle_fully_inside(&polygon, &r.points));
+            if fully_inside && hole_shapes.is_empty() {
+                let start = result.positions.len() as u32;
+                for index in triangle {
+                    result.positions.push(mesh.positions[*index as usize]);
+                    result.normals.push(mesh.normals[*index as usize]);
+                }
+                result.indices.extend([start, start + 1, start + 2]);
+                continue;
+            }
+            let polygon_vec = polygon.to_vec();
             let mut shapes = if fully_inside {
-                vec![vec![polygon.clone()]]
+                vec![vec![polygon_vec.clone()]]
             } else {
-                polygon.overlay(
-                    &outlines
+                polygon_vec.overlay(
+                    &overlapping
                         .iter()
                         .map(|r| r.points.clone())
                         .collect::<Vec<_>>(),
@@ -183,8 +202,12 @@ impl SurfaceClipper {
                     FillRule::EvenOdd,
                 )
             };
-            if !holes.is_empty() {
-                shapes = shapes.overlay(&holes, OverlayRule::Difference, FillRule::EvenOdd);
+            if !hole_shapes.is_empty() {
+                shapes = shapes.overlay(
+                    &hole_shapes,
+                    OverlayRule::Difference,
+                    FillRule::EvenOdd,
+                );
             }
             let normal = mesh.normals[triangle[0] as usize];
             for shape in shapes {
@@ -196,7 +219,8 @@ impl SurfaceClipper {
                         hole: i > 0,
                     })
                     .collect::<Vec<_>>();
-                let buffers = tessellate_contours(
+                let buffers = tessellate_contours_with(
+                    &mut tessellator,
                     &contours,
                     lyon_tessellation::FillRule::EvenOdd,
                     "PCB surface clipping",
@@ -228,18 +252,37 @@ fn polygon_contains(point: [f32; 2], polygon: &[[f32; 2]]) -> bool {
 }
 
 fn polygon_near_edge(point: [f32; 2], polygon: &[[f32; 2]], tolerance: f32) -> bool {
+    let tolerance_squared = tolerance * tolerance;
     polygon.iter().enumerate().any(|(index, a)| {
         let b = polygon[(index + 1) % polygon.len()];
         let dx = b[0] - a[0];
         let dy = b[1] - a[1];
         let length_squared = dx * dx + dy * dy;
         if length_squared <= f32::EPSILON {
-            return (point[0] - a[0]).hypot(point[1] - a[1]) <= tolerance;
+            let ox = point[0] - a[0];
+            let oy = point[1] - a[1];
+            return ox * ox + oy * oy <= tolerance_squared;
         }
         let t =
             (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length_squared).clamp(0.0, 1.0);
-        let nearest = [a[0] + t * dx, a[1] + t * dy];
-        (point[0] - nearest[0]).hypot(point[1] - nearest[1]) <= tolerance
+        let ox = point[0] - (a[0] + t * dx);
+        let oy = point[1] - (a[1] + t * dy);
+        ox * ox + oy * oy <= tolerance_squared
+    })
+}
+
+/// Strict AABB containment: every side of `inner` clears `outer`.
+fn strictly_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    outer[0] < inner[0] && outer[1] < inner[1] && outer[2] > inner[2] && outer[3] > inner[3]
+}
+
+fn triangle_fully_inside(polygon: &[[f32; 2]; 3], outline: &[[f32; 2]]) -> bool {
+    polygon.iter().all(|p| {
+        polygon_contains(*p, outline) || polygon_near_edge(*p, outline, 0.00001)
+    }) && !outline.iter().enumerate().any(|(i, a)| {
+        (0..3).any(|j| {
+            segments_cross(*a, outline[(i + 1) % outline.len()], polygon[j], polygon[(j + 1) % 3])
+        })
     })
 }
 

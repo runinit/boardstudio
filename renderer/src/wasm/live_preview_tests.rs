@@ -611,6 +611,7 @@ fn body_identity_upload_matches_the_matrix_path() {
         positions: vec![0., 0., 1., 2., 0., 1., 0., 2., 1.],
         normals: [0., 0., 1.].repeat(3),
         colors: None,
+        geometry_hash: None,
     };
     let make_body = || BodyInput {
         id: "bottom".into(),
