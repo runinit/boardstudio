@@ -15,7 +15,7 @@ pub(super) enum Band {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum KeepoutKind {
+pub(crate) enum KeepoutKind {
     SwitchCutout,
     SwitchHousing,
     HotswapSocket,
@@ -28,16 +28,20 @@ pub(super) enum KeepoutKind {
     ExistingHardware,
 }
 
-pub(super) struct Keepout {
-    pub(super) owner: String,
-    pub(super) kind: KeepoutKind,
-    pub(super) points: Vec<Vec2>,
-    pub(super) z_range: (f64, f64),
-    bounds: (Vec2, Vec2),
-    circle: Option<(Vec2, f64)>,
+pub(crate) struct Keepout {
+    pub(crate) owner: String,
+    pub(crate) kind: KeepoutKind,
+    pub(crate) points: Vec<Vec2>,
+    pub(crate) z_range: (f64, f64),
+    pub(crate) bounds: (Vec2, Vec2),
+    pub(crate) circle: Option<(Vec2, f64)>,
+    /// Reserved from a footprint courtyard alone (XY only, full cavity band on
+    /// the mounted face). Live evaluation treats a clearance shortfall against
+    /// such an entry as amber; red requires footprint overlap (plan §6.2).
+    pub(crate) courtyard_only: bool,
 }
 
-pub(super) struct KeepoutMap {
+pub(crate) struct KeepoutMap {
     entries: Vec<Keepout>,
     controllers: Vec<Vec2>,
     datums: EnclosureDatums,
@@ -46,8 +50,20 @@ pub(super) struct KeepoutMap {
 }
 
 impl KeepoutMap {
-    pub(super) fn entries(&self) -> &[Keepout] {
+    pub(crate) fn entries(&self) -> &[Keepout] {
         &self.entries
+    }
+
+    pub(crate) fn stack_range(&self) -> (f64, f64) {
+        self.stack_range
+    }
+
+    pub(crate) fn suspension_top(&self) -> f64 {
+        self.suspension_top
+    }
+
+    pub(crate) fn plate_bottom(&self) -> f64 {
+        self.datums.plate_bottom
     }
 
     pub(super) fn closest_controller(&self, at: Vec2) -> Option<Vec2> {
@@ -121,7 +137,17 @@ impl KeepoutMap {
         points: Vec<Vec2>,
         z_range: (f64, f64),
     ) {
-        self.insert(owner, kind, points, z_range, None);
+        self.insert(owner, kind, points, z_range, None, false);
+    }
+
+    fn add_courtyard_with_z(
+        &mut self,
+        owner: &str,
+        kind: KeepoutKind,
+        points: Vec<Vec2>,
+        z_range: (f64, f64),
+    ) {
+        self.insert(owner, kind, points, z_range, None, true);
     }
 
     fn insert(
@@ -131,6 +157,7 @@ impl KeepoutMap {
         points: Vec<Vec2>,
         z_range: (f64, f64),
         circle: Option<(Vec2, f64)>,
+        courtyard_only: bool,
     ) {
         let (lo, hi) = z_range;
         if lo.is_finite()
@@ -145,6 +172,7 @@ impl KeepoutMap {
                 points,
                 z_range,
                 circle,
+                courtyard_only,
             });
         }
     }
@@ -177,22 +205,17 @@ impl KeepoutMap {
     }
 
     fn add_mount_below(&mut self, mount: &Mount, top: f64) {
-        let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
-        if !radius.is_finite() || radius <= 0.0 {
+        let Some(radius) = mount_radius(mount) else {
             return;
-        }
-        let z_range = match (&mount.kind, mount.height) {
-            (MountKind::Boss, Some(height)) if height.is_finite() && height > 0.0 => {
-                (top - height, top)
-            }
-            _ => self.stack_range,
         };
+        let z_range = mount_z_band(mount, top, self.stack_range);
         self.insert(
             &mount.id,
             KeepoutKind::ExistingHardware,
             crate::geometry2d::regular_polygon(mount.at, radius, radius, 32, true),
             z_range,
             Some((mount.at, radius)),
+            false,
         );
     }
 
@@ -206,7 +229,7 @@ impl KeepoutMap {
         );
     }
 
-    pub(super) fn from_configuration(config: &MechanicalConfiguration) -> Self {
+    pub(crate) fn from_configuration(config: &MechanicalConfiguration) -> Self {
         let battery_height = config
             .battery
             .as_ref()
@@ -260,6 +283,95 @@ impl KeepoutMap {
     }
 }
 
+/// Mount boss/hole radius shared by keepout insertion, placement, and the
+/// live interference evaluator.
+pub(crate) fn mount_radius(mount: &Mount) -> Option<f64> {
+    let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
+    (radius.is_finite() && radius > 0.0).then_some(radius)
+}
+
+/// Z span of a mount below its suspension/closure `top`, matching
+/// `KeepoutMap::add_mount_below`.
+pub(crate) fn mount_z_band(mount: &Mount, top: f64, stack_range: (f64, f64)) -> (f64, f64) {
+    match (&mount.kind, mount.height) {
+        (MountKind::Boss, Some(height)) if height.is_finite() && height > 0.0 => {
+            (top - height, top)
+        }
+        _ => stack_range,
+    }
+}
+
+/// The exact keepout-build sequence of the compiler's placement stage,
+/// shared with `live_interference::build_live_snapshot` so the live
+/// evaluator can never drift from the compiler (plan §3.2).
+pub(crate) fn build_keepouts(
+    resolver: &mut super::MechanicalResolver<'_>,
+    board: &Board,
+    contours: &[Contour],
+    frame_contours: &[Contour],
+) -> super::PlacementGeometry {
+    let pcb_bottom = -resolver.config.pcb_thickness;
+    let bottom_foam_z = pcb_bottom - resolver.config.bottom_foam_thickness;
+    let mut keepouts = KeepoutMap::from_configuration(resolver.config);
+    let mut geometry =
+        super::part_geometry::collect_part_geometry(resolver, board, contours, &mut keepouts);
+    let component_volumes = &mut geometry.component_volumes;
+    let profile_openings = &mut geometry.profile_openings;
+    let module_resolution = crate::modules::resolve(resolver.document, &resolver.config.board_id);
+    let part_volume_count = component_volumes.len();
+    let module_floor = resolver.collect_module_and_hardware(
+        board,
+        &module_resolution,
+        component_volumes,
+        profile_openings,
+        &mut keepouts,
+    );
+    for (index, (owner, volume)) in component_volumes.iter().enumerate() {
+        let kind = if index < part_volume_count {
+            KeepoutKind::ComponentBody
+        } else {
+            KeepoutKind::ModuleVolume
+        };
+        keepouts.add_volume(owner, kind, volume, resolver.config);
+    }
+    for opening in profile_openings {
+        keepouts.add_volume(
+            "",
+            KeepoutKind::PortAccessCorridor,
+            opening,
+            resolver.config,
+        );
+    }
+    let mut floor_z = bottom_foam_z.min(module_floor);
+    if super::dfm::bottom_rules(resolver.config).is_some() {
+        // Reserve room for sockets and trimmed leads even when a footprint
+        // supplies no vertical envelope. Deeper authored volumes lower it further.
+        const MIN_UNDER_PCB_CLEARANCE: f64 = 2.5;
+        floor_z = floor_z.min(pcb_bottom - MIN_UNDER_PCB_CLEARANCE);
+    }
+    floor_z = component_volumes
+        .iter()
+        .map(|(_, volume)| volume.z)
+        .fold(floor_z, f64::min);
+    let auto_openings = super::ports::openings(
+        resolver.document,
+        resolver.config,
+        frame_contours,
+        &mut floor_z,
+        &mut keepouts,
+        &mut resolver.result.diagnostics,
+    );
+
+    super::PlacementGeometry {
+        keepouts,
+        part_geometry: geometry,
+        part_volume_count,
+        modules: module_resolution,
+        auto_openings,
+        floor_z,
+    }
+}
+
 impl Keepout {
     pub(super) fn intersects_z_range(&self, z_min: f64, z_max: f64) -> bool {
         self.z_range.0 < z_max - 1e-6 && self.z_range.1 > z_min + 1e-6
@@ -292,7 +404,7 @@ impl Keepout {
     }
 }
 
-pub(super) fn edge_distance(points: &[Vec2], at: Vec2) -> f64 {
+pub(crate) fn edge_distance(points: &[Vec2], at: Vec2) -> f64 {
     points
         .iter()
         .zip(points.iter().cycle().skip(1))
@@ -437,7 +549,12 @@ pub(super) fn add_part(
             } else {
                 (pcb_top, plate_bottom)
             };
-            add(KeepoutKind::ComponentBody, z_range, &courtyard.points);
+            map.add_courtyard_with_z(
+                &part.id,
+                KeepoutKind::ComponentBody,
+                transform_part_points(part, &courtyard.points),
+                z_range,
+            );
         }
     }
 }
