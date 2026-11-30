@@ -831,7 +831,9 @@ fn mesh_object(
             .collect()
     };
     object.indices = (0..object.positions.len() as u32).collect();
-    object.geometry_hash = mesh.geometry_hash;
+    // The forwarded hash covers the untransformed buffers; when a transform
+    // is baked into the positions above it no longer identifies them.
+    object.geometry_hash = identity.then_some(mesh.geometry_hash).flatten();
     object.colors = mesh
         .colors
         .as_ref()

@@ -421,7 +421,11 @@ impl PreviewState {
                 // `current_fp` is computed once above; reuse it here instead of
                 // re-hashing the PCB inputs per preview owner (scope is unchanged
                 // on this path, so every owner shares the current identity).
-                if current_fp != self.native_case_preview_fingerprint.get() {
+                // Gate on a stored owner fingerprint: with none, there is no
+                // native preview to cancel and firing would reset delivery
+                // state (and redraw) on every snapshot change.
+                let stored_fp = self.native_case_preview_fingerprint.get();
+                if stored_fp.is_some() && current_fp != stored_fp {
                     self.cancel_native_case_preview(workers);
                     previews_changed = true;
                 }

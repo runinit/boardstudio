@@ -517,6 +517,9 @@ impl RendererPageHost {
         // A theme-token failure degrades to an untinted frame rather than
         // dropping the whole live frame (poses/proxies still land).
         let mut proxies_on_wire = false;
+        // Proxy identity is only recorded after the renderer accepts the
+        // frame; a rejected upload must not make later frames omit proxies.
+        let mut uploaded_proxy_identity: Option<Vec<LiveProxyIdentity>> = None;
         if !preview.highlights.is_empty()
             && let Ok((red, amber)) = highlight_colors()
         {
@@ -565,13 +568,16 @@ impl RendererPageHost {
                     proxies.set(index as u32, entry);
                 }
                 *self.canvas.live_proxies.borrow_mut() = Some(proxies.clone().into());
-                *self.canvas.live_proxy_ptrs.borrow_mut() = identity;
+                uploaded_proxy_identity = Some(identity);
                 Reflect::set(&packet, &"proxies".into(), &proxies).map_err(js_error)?;
                 proxies_on_wire = true;
             }
         }
         let wire: JsValue = packet.clone().into();
         self.call("setLivePreview", std::slice::from_ref(&wire))?;
+        if let Some(identity) = uploaded_proxy_identity {
+            *self.canvas.live_proxy_ptrs.borrow_mut() = identity;
+        }
         // Replay after context loss targets a fresh renderer with no retained
         // upload, so the saved packet re-attaches this gesture's proxies
         // whenever the wire frame omitted them (empty or pointer-identical).

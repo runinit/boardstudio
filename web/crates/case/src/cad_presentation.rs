@@ -114,7 +114,7 @@ pub(crate) fn CaseBuildOutputCard(
 /// effect lives only in `CasePanel`, so surfacing these controls in the
 /// stationary toolbar never double-dispatches generation.
 #[derive(Clone)]
-pub(crate) struct CaseActions {
+struct CaseActions {
     live_preview: Signal<bool>,
     automatic_generation: Signal<AutomaticCaseGeneration>,
     generation_owner: Option<CaseGenerationOwner>,
@@ -598,8 +598,7 @@ pub fn CasePanel(
     let _cad_scene_slice = store.previews.cad_scene.read().clone();
     let native_preview_slice = store.previews.native_case_preview.read().clone();
     // `generation_ready` arrives directly from the workspace's mechanical
-    // settings (never via a second `ReactiveSlot` read here); the shared
-    // actions skip the provider misses for standalone mounts.
+    // settings (never via a second `ReactiveSlot` read here).
     let actions = use_case_actions(generation_ready);
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),

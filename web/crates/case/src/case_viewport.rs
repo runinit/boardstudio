@@ -406,7 +406,7 @@ fn CaseViewportStage(
                     }
             }
             None => preview.as_ref().is_some_and(|preview| {
-                identity.scope == preview.owner.scope
+                identity.scope.same_location(&preview.owner.scope)
                     && identity.snapshot_token == preview.owner.snapshot_token
                     && runtime.native_case_preview().is_some_and(|current| {
                         current.owner == preview.owner && Rc::ptr_eq(&current.lease, &preview.lease)

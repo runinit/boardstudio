@@ -12,13 +12,6 @@ pub fn build_case(input: JsValue) -> Result<JsValue, JsValue> {
     case_result_to_js(build_case_data(ir).map_err(js_error)?)
 }
 
-/// String variant of [`build_case`]: the worker passes already-serialized JSON.
-#[wasm_bindgen]
-pub fn build_case_json(input_json: &str) -> Result<JsValue, JsValue> {
-    let ir: PreparedCaseIR = deserialize_json(input_json)?;
-    case_result_to_js(build_case_data(ir).map_err(js_error)?)
-}
-
 fn build_case_data(ir: PreparedCaseIR) -> Result<CaseResultData, String> {
     let entry = cache::body(&ir, "", true, &mut |_| Ok(()))?;
     let step = boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
@@ -123,13 +116,14 @@ pub fn preview_body_json(
     Ok(result)
 }
 
-/// Warm the exact-model cache for one body without building or transferring a
-/// mesh. `Exact`/`ExportStep` pre-warming calls this instead of `preview_body`
-/// so no discarded `Float32Array` is allocated for the warm-up call.
+/// Warm the exact-model cache (model AND mesh) for one body without
+/// transferring the mesh. `Exact`/`ExportStep` pre-warming calls this
+/// instead of `preview_body` so no discarded `Float32Array` is allocated,
+/// while `export_cached_assembly` still hits fully warm entries.
 #[wasm_bindgen]
 pub fn warm_exact_body_json(input_json: &str, key: String) -> Result<JsValue, JsValue> {
     let ir: PreparedCaseIR = deserialize_json(input_json)?;
-    cache::body(&ir, &key, false, &mut |_| Ok(())).map_err(js_error)?;
+    cache::body(&ir, &key, true, &mut |_| Ok(())).map_err(js_error)?;
     Ok(JsValue::from_bool(true))
 }
 
@@ -155,13 +149,6 @@ fn preview_body_data(
 #[wasm_bindgen]
 pub fn build_assembly(input: JsValue) -> Result<JsValue, JsValue> {
     let ir: PreparedCaseAssemblyIR = deserialize(input)?;
-    case_result_to_js(build_assembly_data(ir).map_err(js_error)?)
-}
-
-/// String variant of [`build_assembly`]: the worker passes already-serialized JSON.
-#[wasm_bindgen]
-pub fn build_assembly_json(input_json: &str) -> Result<JsValue, JsValue> {
-    let ir: PreparedCaseAssemblyIR = deserialize_json(input_json)?;
     case_result_to_js(build_assembly_data(ir).map_err(js_error)?)
 }
 

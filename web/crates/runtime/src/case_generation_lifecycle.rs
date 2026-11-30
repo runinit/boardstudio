@@ -78,7 +78,12 @@ pub(crate) fn current_cad_scene(
     if !scene.scope.same_location(current_scope) {
         return None;
     }
-    if scene.token != accepted.token
+    // Rebind on ANY scope mismatch, not only token changes: a same-location
+    // round trip (Case -> Keycaps -> Case) bumps `scope_epoch` with the same
+    // token, and strict `scope ==` consumers would otherwise reject the
+    // retained scene and rerun a full CAD build. Token rebinds additionally
+    // require the completed-result gate below.
+    let token_rebind = scene.token != accepted.token
         && may_rebind_completed_case_result(
             scene.exact,
             &scene.scope,
@@ -87,25 +92,29 @@ pub(crate) fn current_cad_scene(
             current_scope,
             accepted.token,
             physical_case_fingerprint(accepted, current_scope),
-        )
-    {
-        let mut rebound = (**scene).clone();
-        rebound.token = accepted.token;
-        rebound.snapshot = accepted.clone();
-        // Rebind the visit epoch so the retained scene matches the current tab/half.
+        );
+    if token_rebind || scene.scope != *current_scope {
+        // Take the cached scene first so `Rc::make_mut` on its payloads is
+        // in-place when nothing else holds them.
+        let old = cached.take()?;
+        let mut rebound = (*old).clone();
         rebound.scope = current_scope.clone();
-        let revision = accepted.document.revision;
-        rebound.result.revision = revision;
-        let prepared = Rc::make_mut(&mut rebound.prepared);
-        prepared.revision = revision;
-        for body in &mut prepared.bodies {
-            body.revision = revision;
-        }
-        if let Some(mechanical) = rebound.mechanical.as_mut().map(Rc::make_mut) {
-            mechanical.revision = revision;
-            mechanical.case.revision = revision;
-            for body in &mut mechanical.case.bodies {
+        if token_rebind {
+            rebound.token = accepted.token;
+            rebound.snapshot = accepted.clone();
+            let revision = accepted.document.revision;
+            rebound.result.revision = revision;
+            let prepared = Rc::make_mut(&mut rebound.prepared);
+            prepared.revision = revision;
+            for body in &mut prepared.bodies {
                 body.revision = revision;
+            }
+            if let Some(mechanical) = rebound.mechanical.as_mut().map(Rc::make_mut) {
+                mechanical.revision = revision;
+                mechanical.case.revision = revision;
+                for body in &mut mechanical.case.bodies {
+                    body.revision = revision;
+                }
             }
         }
         *cached = Some(Rc::new(rebound));

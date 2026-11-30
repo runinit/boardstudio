@@ -174,6 +174,28 @@ fn accepted_board_reference_placement_and_enabled_state_change_case_fingerprint(
 }
 
 #[test]
+fn cad_scene_rebinds_scope_epoch_on_same_token_round_trip() {
+    // Case (epoch 1) -> another tab -> Case (epoch 3), same accepted token:
+    // the retained scene must come back carrying the current scope so
+    // strict `scope ==` consumers keep accepting it.
+    let (_runtime, scope, original) = runtime_with_scene(true);
+    let accepted = original.snapshot.clone();
+    let mut cached = Some(original.clone());
+    let returned = Scope {
+        scope_epoch: scope.scope_epoch + 2,
+        ..scope.clone()
+    };
+    let shown = current_cad_scene(&mut cached, &returned, &accepted).unwrap();
+    assert_eq!(shown.scope, returned);
+    assert_eq!(shown.token, accepted.token);
+    // The rebound scene is now the cached one and stays stable.
+    assert!(Rc::ptr_eq(
+        &shown,
+        &current_cad_scene(&mut cached, &returned, &accepted).unwrap()
+    ));
+}
+
+#[test]
 fn cad_scene_retires_old_scope_instead_of_rebinding_across_physical_owner() {
     let (runtime, scope, original) = runtime_with_scene(true);
     let current = edited(&runtime, None);

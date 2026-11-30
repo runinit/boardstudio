@@ -247,7 +247,8 @@ impl Runtime {
         &self,
         input: &KeycapsPreviewInput,
     ) -> Option<Rc<KeycapsCadPreview>> {
-        self.previews
+        let preview = self
+            .previews
             .cached_keycaps_cad_preview
             .borrow()
             .as_ref()
@@ -255,7 +256,18 @@ impl Runtime {
                 preview.scope.same_location(&input.scope) && preview.specs == input.specs
             })
             .filter(|_| self.snapshot_current(input.token, &input.scope))
-            .cloned()
+            .cloned()?;
+        if preview.scope == input.scope {
+            return Some(preview);
+        }
+        // Same location, newer visit epoch: rebind the stored scope so
+        // strict `scope ==` consumers keep accepting the retained preview
+        // (bodies are shared `Rc` meshes, so the clone is cheap).
+        let mut rebound = (*preview).clone();
+        rebound.scope = input.scope.clone();
+        let rebound = Rc::new(rebound);
+        *self.previews.cached_keycaps_cad_preview.borrow_mut() = Some(rebound.clone());
+        Some(rebound)
     }
 
     /// Build meshes on a scope-owned worker independent of Case generation and STEP export.

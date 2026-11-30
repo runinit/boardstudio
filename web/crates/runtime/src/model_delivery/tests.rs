@@ -179,12 +179,22 @@ struct TestWorker {
     closed: std::cell::Cell<bool>,
 }
 
+fn test_scope(board_id: &str, scope_epoch: u64) -> Scope {
+    Scope {
+        session_epoch: boardstudio_application::SessionEpoch(1),
+        scope_epoch,
+        document_id: "worker-slot-test".into(),
+        board_id: board_id.into(),
+        instance_id: None,
+    }
+}
+
 #[test]
 fn first_step_decode_creates_a_worker_without_retaining_the_cache_borrow() {
     let slot = RefCell::new(None);
-    let worker = reuse_worker_slot(
+    let worker = reuse_scope_worker_slot(
         &slot,
-        &1,
+        &test_scope("left", 1),
         |_: &TestWorker| true,
         || Ok(Rc::new(TestWorker::default())),
     )
@@ -195,27 +205,30 @@ fn first_step_decode_creates_a_worker_without_retaining_the_cache_borrow() {
 #[test]
 fn changed_scope_and_closed_worker_are_replaced_but_current_worker_is_reused() {
     let old = Rc::new(TestWorker::default());
-    let slot = RefCell::new(Some((1, old.clone())));
-    let fresh = reuse_worker_slot(
+    let slot = RefCell::new(Some((test_scope("left", 1), old.clone())));
+    let fresh = reuse_scope_worker_slot(
         &slot,
-        &2,
+        &test_scope("right", 1),
         |worker| !worker.closed.get(),
         || Ok(Rc::new(TestWorker::default())),
     )
     .unwrap();
     assert!(!Rc::ptr_eq(&old, &fresh));
-    let reused = reuse_worker_slot(
+    // Same location at a newer visit epoch reuses the worker and rebinds
+    // the stored scope to the current epoch.
+    let reused = reuse_scope_worker_slot(
         &slot,
-        &2,
+        &test_scope("right", 2),
         |worker| !worker.closed.get(),
         || panic!("current worker must be reused"),
     )
     .unwrap();
     assert!(Rc::ptr_eq(&fresh, &reused));
+    assert_eq!(slot.borrow().as_ref().unwrap().0.scope_epoch, 2);
     fresh.closed.set(true);
-    let replacement = reuse_worker_slot(
+    let replacement = reuse_scope_worker_slot(
         &slot,
-        &2,
+        &test_scope("right", 2),
         |worker| !worker.closed.get(),
         || Ok(Rc::new(TestWorker::default())),
     )
@@ -226,11 +239,11 @@ fn changed_scope_and_closed_worker_are_replaced_but_current_worker_is_reused() {
 #[test]
 fn failed_replacement_keeps_the_existing_cached_worker() {
     let original = Rc::new(TestWorker::default());
-    let slot = RefCell::new(Some((1, original.clone())));
+    let slot = RefCell::new(Some((test_scope("left", 1), original.clone())));
     assert!(
-        reuse_worker_slot(
+        reuse_scope_worker_slot(
             &slot,
-            &2,
+            &test_scope("right", 1),
             |worker| !worker.closed.get(),
             || Err("unavailable".into())
         )

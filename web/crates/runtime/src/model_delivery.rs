@@ -294,27 +294,6 @@ pub(crate) fn capture_board_contours(
     Ok(picked)
 }
 
-/// Generic worker-slot reuse; the warm path uses [`reuse_scope_worker_slot`].
-/// Retained (and covered in `tests`) for non-`Scope` slots.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn reuse_worker_slot<K: Clone + PartialEq, W>(
-    slot: &RefCell<Option<(K, Rc<W>)>>,
-    scope: &K,
-    usable: impl FnOnce(&W) -> bool,
-    create: impl FnOnce() -> Result<Rc<W>, String>,
-) -> Result<Rc<W>, String> {
-    let current = slot
-        .borrow()
-        .as_ref()
-        .and_then(|(current, worker)| (current == scope && usable(worker)).then(|| worker.clone()));
-    if let Some(worker) = current {
-        return Ok(worker);
-    }
-    let worker = create()?;
-    *slot.borrow_mut() = Some((scope.clone(), worker.clone()));
-    Ok(worker)
-}
-
 /// Warm worker reuse across intra-project tab/half switches: the visit epoch
 /// (`scope_epoch`) changes while the location (project, board, instance)
 /// stays put, so match with [`Scope::same_location`] and rebind the stored

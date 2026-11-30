@@ -210,10 +210,15 @@ async fn execute_operation(
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, body).map_err(failed)?;
                     let progress = Closure::<dyn FnMut(JsValue, JsValue)>::new(|_, _| {});
+                    // JSON-string entrypoint: the CAD side deserializes with
+                    // `serde_json` directly, skipping the `JSON.parse` +
+                    // `serde_wasm_bindgen` round trip.
+                    let json =
+                        serde_json::to_string(body).map_err(|error| failed(error.to_string()))?;
                     let output = invoke(
-                        "preview_body",
+                        "preview_body_json",
                         &[
-                            json_to_js(body)?,
+                            JsValue::from_str(&json),
                             JsValue::from_str(&key),
                             progress.as_ref().clone(),
                             JsValue::from_bool(request.operation == CadOperation::Preview),
@@ -265,7 +270,7 @@ async fn execute_operation(
         CadOperation::Exact | CadOperation::ExportStep => {
             let prepared = prepare()?;
             let step_only = request.operation == CadOperation::ExportStep;
-            let keys = Array::new();
+            let mut keys: Vec<String> = Vec::new();
             if !step_only {
                 // Warm each body through the same per-body cache keys `Preview` uses,
                 // yielding between bodies so queued cancels land before more CAD runs.
@@ -274,7 +279,7 @@ async fn execute_operation(
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, body).map_err(failed)?;
                     let key_js = JsValue::from_str(&key);
-                    keys.push(&key_js);
+                    keys.push(key);
                     // Pass the body as a JSON string: the CAD side deserializes
                     // with `serde_json` directly (no `JSON.parse` +
                     // `serde_wasm_bindgen` round trip) and `warm_exact_body_json`
@@ -289,14 +294,29 @@ async fn execute_operation(
                 check_cancelled()?;
             } else {
                 // ADR-0016: STEP-only export runs independently and deliberately misses.
-                let miss = JsValue::from_str("m1-independent-step-cache-miss");
                 for _ in &prepared.bodies {
-                    keys.push(&miss);
+                    keys.push("m1-independent-step-cache-miss".to_owned());
                 }
             }
-            let input = json_to_js(prepared)?;
-            js_set(&input, "stepOnly", &JsValue::from_bool(step_only))?;
-            invoke("export_cached_assembly", &[input, keys.into()])?
+            // JSON-string entrypoint: `stepOnly` rides inside the payload and
+            // the CAD side deserializes with `serde_json` directly.
+            let mut input =
+                serde_json::to_value(prepared).map_err(|error| failed(error.to_string()))?;
+            input
+                .as_object_mut()
+                .ok_or_else(|| failed("prepared assembly is not a JSON object"))?
+                .insert("stepOnly".into(), serde_json::Value::Bool(step_only));
+            let input_json =
+                serde_json::to_string(&input).map_err(|error| failed(error.to_string()))?;
+            let keys_json =
+                serde_json::to_string(&keys).map_err(|error| failed(error.to_string()))?;
+            invoke(
+                "export_cached_assembly_json",
+                &[
+                    JsValue::from_str(&input_json),
+                    JsValue::from_str(&keys_json),
+                ],
+            )?
         }
         CadOperation::ReadStep => {
             if bytes.is_empty() || bytes.len() > MAX_STEP_BYTES {

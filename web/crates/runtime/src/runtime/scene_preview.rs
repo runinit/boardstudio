@@ -529,7 +529,9 @@ impl Runtime {
     pub(super) fn preview_owner_is_current(&self, owner: &CasePreviewOwnerIdentity) -> bool {
         self.previews.native_case_preview.generation() == owner.projection_generation
             && self.native_case_preview_key().is_some_and(|key| {
-                key.scope == owner.scope
+                // Same epoch-insensitive rule as `native_case_preview()`:
+                // a same-location round trip must not stale pending/errors.
+                key.scope.same_location(&owner.scope)
                     && self.previews.native_case_preview_fingerprint.get()
                         == Some(key.content_fingerprint)
             })
