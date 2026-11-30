@@ -426,23 +426,40 @@ impl Store for DocumentStore {
     }
 }
 
+pub fn cad_pool_size() -> usize {
+    1
+}
+
 /// CAD is unavailable natively; tests can supply a provider at the request boundary.
 pub struct CadWorker {
     #[cfg(test)]
     reply: Box<MockCadReply>,
     #[cfg(test)]
     closed: Cell<bool>,
+    #[cfg(test)]
+    cancellations: RefCell<Vec<String>>,
 }
 
 #[cfg(test)]
-type MockCadReply = dyn Fn(&CadRequest) -> Result<CadReply, String>;
+type MockCadResponse = Pin<Box<dyn Future<Output = Result<CadReply, String>>>>;
+#[cfg(test)]
+type MockCadReply = dyn Fn(&CadRequest) -> MockCadResponse;
 
 impl CadWorker {
     #[cfg(test)]
     pub fn mock(reply: impl Fn(&CadRequest) -> Result<CadReply, String> + 'static) -> Self {
+        Self::mock_async(move |request| std::future::ready(reply(request)))
+    }
+
+    #[cfg(test)]
+    pub fn mock_async<F>(reply: impl Fn(&CadRequest) -> F + 'static) -> Self
+    where
+        F: Future<Output = Result<CadReply, String>> + 'static,
+    {
         Self {
-            reply: Box::new(reply),
+            reply: Box::new(move |request| Box::pin(reply(request))),
             closed: Cell::new(false),
+            cancellations: RefCell::default(),
         }
     }
 
@@ -475,14 +492,17 @@ impl CadWorker {
     ) -> Result<CadReply, String> {
         #[cfg(test)]
         if !self.is_closed() {
-            return (self.reply)(request.borrow());
+            let reply = (self.reply)(request.borrow()).await;
+            if !self.is_closed() {
+                return reply;
+            }
         }
         let _ = request;
         Err("CAD unavailable natively".into())
     }
 
-    pub async fn request_packaged_step(&self, _request: CadRequest) -> Result<CadReply, String> {
-        Err("CAD unavailable natively".into())
+    pub async fn request_packaged_step(&self, request: CadRequest) -> Result<CadReply, String> {
+        self.request(request).await
     }
 
     pub async fn request_keycaps_preview(
@@ -505,8 +525,18 @@ impl CadWorker {
         Err("CAD unavailable natively".into())
     }
 
-    pub fn cancel(&self, _job_id: &str) -> Result<(), String> {
+    pub fn cancel(&self, job_id: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if !self.is_closed() {
+            self.cancellations.borrow_mut().push(job_id.to_owned());
+        }
+        let _ = job_id;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn cancellations(&self) -> Vec<String> {
+        self.cancellations.borrow().clone()
     }
 
     pub fn close(&self) {

@@ -3,6 +3,7 @@ use crate::runtime::{CadScene, MechanicalPackageScope, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
 use boardstudio_application::{Durability, GenerationStatus};
+use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_model::mechanical_export::{
     MechanicalExportOptions, mechanical_export_options,
 };
@@ -195,11 +196,22 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     // re-validates live runtime state at click time (ADR-0016).
     let generate = runtime.clone();
     let generate_selection = instance_selection;
+    let mut manual_generation = automatic_generation;
     let on_generate = use_callback(move |()| {
-        if generate_selection.is_current(&generate.model())
+        let model = generate.model();
+        if generate_selection.is_current(&model)
             && let Some(scope) = generate.scope()
+            && let Some(snapshot) = model.accepted
         {
-            generate.start_generation(scope);
+            let owner = CaseGenerationOwner {
+                scope,
+                token: snapshot.token,
+                revision: snapshot.document.revision,
+            };
+            manual_generation.write().record_attempt(owner.clone());
+            if !generate.start_generation(owner.scope.clone()) {
+                manual_generation.write().clear_attempt(&owner);
+            }
         }
     });
     let mut cancel_automatic = automatic_generation;
@@ -614,6 +626,49 @@ pub fn CasePanel(
     }
 }
 
+fn start_automatic_generation(
+    runtime: &Rc<Runtime>,
+    mut generation: Signal<AutomaticCaseGeneration>,
+    owner: CaseGenerationOwner,
+    sequence: u64,
+) {
+    if !generation.peek().is_pending(sequence) {
+        return;
+    }
+    let (saved_owner, busy) = runtime.with_model(|model| {
+        let saved_owner = model.durability
+            == (Durability::Saved {
+                revision: owner.revision,
+            })
+            && model.accepted.as_ref().is_some_and(|accepted| {
+                accepted.token == owner.token && accepted.document.revision == owner.revision
+            });
+        let busy = matches!(
+            model.generation,
+            GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
+        );
+        (saved_owner, busy)
+    });
+    let eligible = saved_owner && runtime.scope().as_ref() == Some(&owner.scope);
+    let reusable = eligible
+        && runtime
+            .cad_scene()
+            .is_some_and(|scene| exact_scene(&owner, &scene));
+    if !generation
+        .peek()
+        .should_observe(Some(&owner), eligible, reusable, busy)
+    {
+        return;
+    }
+    if generation
+        .write()
+        .observe(Some(owner.clone()), eligible, reusable, busy)
+        && !runtime.start_generation(owner.scope.clone())
+    {
+        generation.write().clear_attempt(&owner);
+    }
+}
+
 /// Mounted only while case actions resolve, so the automatic-generation effect
 /// below (which lives in the panel, never in `CaseToolbar`, so the shared
 /// `CaseActions` signals never double-dispatch) never runs conditionally.
@@ -638,6 +693,10 @@ fn CasePanelBody(
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let current_scene = runtime.cad_scene();
     let accepted_preview = preview.snapshot.map(|snapshot| snapshot.0);
+    let has_prior_scene = generation_owner
+        .as_ref()
+        .zip(current_scene.as_deref())
+        .is_some_and(|(owner, scene)| scene.exact && scene.scope == owner.scope);
     let generation_failed = matches!(
         (store.generation)(),
         GenerationStatus::Blocked { .. }
@@ -666,35 +725,57 @@ fn CasePanelBody(
             &live_preview(),
             &has_reusable_result,
             &generation_busy,
+            &has_prior_scene,
         ),
         {
             let runtime = runtime.clone();
-            move |(generation_ready, owner, live, has_reusable_result, generation_busy)| {
-                let owner = owner.clone();
+            move |(
+                generation_ready,
+                owner,
+                live,
+                has_reusable_result,
+                generation_busy,
+                has_prior_scene,
+            )| {
+                let sequence = automatic_generation.peek().supersede_pending();
                 let Some(owner) = owner else { return };
                 let accepted_is_current = runtime.scope().as_ref() == Some(&owner.scope)
-                    && runtime.model().accepted.as_ref().is_some_and(|accepted| {
-                        accepted.token == owner.token
-                            && accepted.document.revision == owner.revision
+                    && runtime.with_model(|model| {
+                        model.accepted.as_ref().is_some_and(|accepted| {
+                            accepted.token == owner.token
+                                && accepted.document.revision == owner.revision
+                        })
                     });
-                let eligible = generation_ready && live && accepted_is_current;
-                let mut generation = automatic_generation;
-                if !generation.peek().should_observe(
+                {
+                    let state = automatic_generation.peek();
+                    if !state.enabled() || !live || !accepted_is_current {
+                        return;
+                    }
+                    if generation_busy && !state.attempted_other_owner(&owner) {
+                        return;
+                    }
+                }
+                if generation_busy {
+                    runtime.cancel_generation();
+                }
+                if !automatic_generation.peek().should_observe(
                     Some(&owner),
-                    eligible,
+                    generation_ready,
                     has_reusable_result,
-                    generation_busy,
+                    false,
                 ) {
                     return;
                 }
-                let should_start = generation.write().observe(
-                    Some(owner.clone()),
-                    eligible,
-                    has_reusable_result,
-                    generation_busy,
-                );
-                if should_start && !runtime.start_generation(owner.scope.clone()) {
-                    generation.write().clear_attempt(&owner);
+                let delay_ms = AutomaticCaseGeneration::debounce_delay_ms(has_prior_scene);
+                if delay_ms == 0 {
+                    start_automatic_generation(&runtime, automatic_generation, owner, sequence);
+                } else {
+                    let runtime = runtime.clone();
+                    // This Dioxus task is cancelled on panel unmount.
+                    spawn(async move {
+                        platform::sleep(delay_ms).await;
+                        start_automatic_generation(&runtime, automatic_generation, owner, sequence);
+                    });
                 }
             }
         },
@@ -1132,5 +1213,98 @@ mod tests {
             1,
             "no-op automatic_generation observations must not dirty subscribers"
         );
+    }
+
+    type DebounceActions = (Signal<AutomaticCaseGeneration>, Callback<()>);
+
+    #[component]
+    fn DebounceActionsHost(actions: PtrRc<Cell<Option<DebounceActions>>>) -> Element {
+        let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+        use_context_provider(|| store.instance_selection);
+        use_test_case_generation_state();
+        let case = use_case_actions(Some(true)).unwrap();
+        actions
+            .0
+            .set(Some((case.automatic_generation, case.on_generate)));
+        rsx! {}
+    }
+
+    #[test]
+    fn rapid_edits_dispatch_only_the_final_preview_and_manual_update_runs_immediately() {
+        use boardstudio_application::Resolution;
+        use boardstudio_model::{
+            mechanical::change::{
+                MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
+            },
+            model::{EditCommand, EditOperation, EditPhase},
+        };
+
+        for manual in [false, true] {
+            let runtime = new_native_runtime();
+            let document = TestDoc::new("case-debounce")
+                .board("board", &[])
+                .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+                .build();
+            runtime.open_project(document).unwrap();
+            let scope = runtime.scope().unwrap();
+            let actions = PtrRc(Rc::new(Cell::new(None)));
+            let mut dom = VirtualDom::new_with_props(
+                DebounceActionsHost,
+                DebounceActionsHostProps {
+                    actions: actions.clone(),
+                },
+            );
+            dom.provide_root_context(runtime.clone());
+            dom.rebuild_to_vec();
+            let (automatic, manual_update) = actions.0.get().unwrap();
+            let nudge = |value| {
+                let accepted = runtime
+                    .commit_with("Wall thickness", |snapshot| {
+                        Resolution::Submit(EditCommand {
+                            base_revision: snapshot.document.revision,
+                            transaction_id: format!("wall-{value}"),
+                            phase: EditPhase::Commit,
+                            target_ids: vec![scope.board_id.clone()],
+                            operation: EditOperation::ApplyMechanicalEdit {
+                                edit: Box::new(MechanicalEdit {
+                                    target: MechanicalTarget::Board {
+                                        board_id: scope.board_id.clone(),
+                                    },
+                                    change: MechanicalChange::SetDimension {
+                                        field: MechanicalDimension::WallThickness,
+                                        value,
+                                    },
+                                    mounting_hole: None,
+                                }),
+                            },
+                        })
+                    })
+                    .unwrap();
+                CaseGenerationOwner {
+                    scope: scope.clone(),
+                    token: accepted.token,
+                    revision: accepted.document.revision,
+                }
+            };
+            dom.in_runtime(|| {
+                let first = nudge(2.5);
+                let first_timer = automatic.peek().supersede_pending();
+                let latest = nudge(3.0);
+                let obsolete_timer = automatic.peek().supersede_pending();
+                let final_timer = automatic.peek().supersede_pending();
+                start_automatic_generation(&runtime, automatic, first, first_timer);
+                start_automatic_generation(&runtime, automatic, latest.clone(), obsolete_timer);
+                assert_eq!(runtime.model().generation, GenerationStatus::Idle);
+                if manual {
+                    manual_update.call(());
+                } else {
+                    start_automatic_generation(&runtime, automatic, latest.clone(), final_timer);
+                }
+                let terminal = runtime.model().generation;
+                assert!(matches!(terminal, GenerationStatus::Failed { .. }));
+                start_automatic_generation(&runtime, automatic, latest, final_timer);
+                assert_eq!(runtime.model().generation, terminal);
+            });
+        }
     }
 }

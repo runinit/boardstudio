@@ -49,9 +49,12 @@ impl StorageState {
     }
 }
 
+type CasePreviewSlots = Vec<Option<Rc<CadWorker>>>;
+
 #[derive(Default)]
 pub(super) struct CadWorkerPool {
-    pub(super) cad_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
+    case_preview_pool: RefCell<Option<(Scope, CasePreviewSlots)>>,
+    model_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
     pub(super) cad_jobs: RefCell<BTreeMap<JobId, Rc<Cell<bool>>>>,
     pub(super) keycaps_preview_generation: Cell<u64>,
     pub(super) keycaps_preview_worker: RefCell<Option<(u64, Rc<CadWorker>)>>,
@@ -67,29 +70,97 @@ impl CadWorkerPool {
         }
     }
 
-    pub(super) fn case_worker(
+    pub(super) fn case_preview_capacity(&self, scope: &Scope) -> usize {
+        self.case_preview_pool
+            .borrow()
+            .as_ref()
+            .filter(|(current, _)| current == scope)
+            .map_or_else(platform::cad_pool_size, |(_, slots)| slots.len())
+    }
+
+    pub(super) fn case_preview_worker(
         &self,
         scope: &Scope,
-        close_replaced: bool,
+        index: usize,
     ) -> Result<Rc<CadWorker>, String> {
+        if self
+            .case_preview_pool
+            .borrow()
+            .as_ref()
+            .is_some_and(|(current, _)| current != scope)
+        {
+            self.close_case_preview_pool();
+        }
+        let mut pool = self.case_preview_pool.borrow_mut();
+        let (_, slots) =
+            pool.get_or_insert_with(|| (scope.clone(), vec![None; platform::cad_pool_size()]));
+        let slot = slots
+            .get_mut(index)
+            .ok_or("invalid Case preview worker slot")?;
+        if let Some(worker) = slot.as_ref().filter(|worker| !worker.is_closed()) {
+            return Ok(worker.clone());
+        }
+        let worker = new_cad_worker()?;
+        *slot = Some(worker.clone());
+        Ok(worker)
+    }
+
+    pub(super) fn model_worker(&self, scope: &Scope) -> Result<Rc<CadWorker>, String> {
         crate::model_delivery::reuse_worker_slot(
-            &self.cad_worker,
+            &self.model_worker,
             scope,
             |worker| !worker.is_closed(),
             || {
-                // A replaced gesture worker must cancel its in-flight requests immediately.
-                if close_replaced {
-                    Self::close_slot(&self.cad_worker);
-                }
+                Self::close_slot(&self.model_worker);
                 new_cad_worker()
             },
         )
     }
 
     pub(super) fn cancel_case_job(&self, job_id: &str) {
-        if let Some((_, worker)) = self.cad_worker.borrow().as_ref() {
+        if let Some((_, slots)) = self.case_preview_pool.borrow().as_ref() {
+            for worker in slots.iter().flatten().filter(|worker| !worker.is_closed()) {
+                let _ = worker.cancel(job_id);
+            }
+        }
+    }
+
+    fn cancel_model_job(&self, job_id: &str) {
+        if let Some((_, worker)) = self.model_worker.borrow().as_ref() {
             let _ = worker.cancel(job_id);
         }
+    }
+
+    fn close_case_preview_pool(&self) {
+        if let Some((_, slots)) = self.case_preview_pool.borrow_mut().take() {
+            for worker in slots.into_iter().flatten() {
+                worker.close();
+            }
+        }
+    }
+
+    fn close_case_workers(&self) {
+        self.close_case_preview_pool();
+        Self::close_slot(&self.model_worker);
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn inject_case_worker(&self, scope: &Scope, worker: Rc<CadWorker>) {
+        self.inject_case_pool(scope, vec![worker]);
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn inject_case_pool(&self, scope: &Scope, workers: Vec<Rc<CadWorker>>) {
+        assert!((1..=3).contains(&workers.len()));
+        self.close_case_preview_pool();
+        *self.case_preview_pool.borrow_mut() =
+            Some((scope.clone(), workers.into_iter().map(Some).collect()));
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn inject_model_worker(&self, scope: &Scope, worker: Rc<CadWorker>) {
+        Self::close_slot(&self.model_worker);
+        *self.model_worker.borrow_mut() = Some((scope.clone(), worker));
     }
 
     pub(super) fn cancel_generation_job(&self, job_id: JobId) {
@@ -116,7 +187,7 @@ impl CadWorkerPool {
 
     pub(super) fn close_all(&self) {
         Self::close_slot(&self.keycaps_preview_worker);
-        Self::close_slot(&self.cad_worker);
+        self.close_case_workers();
         for (_, worker) in std::mem::take(&mut *self.export_workers.borrow_mut()) {
             worker.close();
         }
@@ -161,7 +232,7 @@ impl PreviewState {
         let mut pending = self.native_model_jobs.borrow_mut();
         for job in jobs {
             pending.remove(&job);
-            workers.cancel_case_job(&job);
+            workers.cancel_model_job(&job);
         }
     }
 
@@ -192,7 +263,7 @@ impl PreviewState {
         }
         if scope_changed {
             previews_changed |= self.cad_scene.borrow_mut().take().is_some();
-            CadWorkerPool::close_slot(&workers.cad_worker);
+            workers.close_case_workers();
         }
         previews_changed
     }

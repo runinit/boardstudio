@@ -242,6 +242,12 @@ pub fn new_cad_worker() -> Result<CadWorker, String> {
     CadWorker::new(&url).map_err(|error| error.to_string())
 }
 
+/// Reserve one logical core for the page and cap the number of CAD WASM instances.
+pub fn cad_pool_size() -> usize {
+    let cores = web_sys::window().map_or(2.0, |window| window.navigator().hardware_concurrency());
+    (cores as usize).saturating_sub(1).clamp(1, 3)
+}
+
 /// Warn on `beforeunload` while `should_warn` holds; the slot owns the listener.
 pub fn arm_before_unload(
     slot: &RefCell<Option<BeforeUnload>>,
