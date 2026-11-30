@@ -24,7 +24,7 @@ mod keepouts;
 mod part_geometry;
 mod placement;
 mod ports;
-pub use ports::auto_port_candidates;
+pub use ports::{auto_port_candidates, part_mounting_candidates};
 mod stack;
 
 use foam::{

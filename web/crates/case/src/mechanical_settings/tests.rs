@@ -1096,3 +1096,174 @@ mod render_tests {
         assert!(!rendered("Set thickness to 2.00 mm"));
     }
 }
+
+#[test]
+fn part_mounting_rows_cover_controllers_top_interfaces_and_mounted_parts() {
+    use super::part_mounting::*;
+    use boardstudio_model::model::{Board, ProjectDoc, SocketKind};
+    use serde_json::json;
+    let mut doc = ProjectDoc::empty("d", "d");
+    doc.definitions = vec![
+        serde_json::from_value(json!({
+            "id": "nano", "name": "nice!nano", "kind": "controller",
+            "courtyard": [], "pads": [],
+            "generator": {"source": "ceoloide/mcu_nice_nano", "version": "1", "parameters": {}},
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "id": "view", "name": "nice!view", "kind": "custom",
+            "courtyard": [], "pads": [],
+            "topInterfaces": [{
+                "id": "display", "label": "Display",
+                "body": [{"x": 0.0, "y": 0.0}, {"x": 10.0, "y": 5.0}],
+                "zBottom": 0.0, "height": 2.0,
+            }],
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "id": "sw", "name": "Switch", "kind": "switch", "courtyard": [], "pads": [],
+        }))
+        .unwrap(),
+    ];
+    doc.parts = vec![
+        serde_json::from_value(json!({
+            "id": "mcu", "definitionId": "nano", "reference": "U2",
+            "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}, "side": "front",
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "id": "display", "definitionId": "view", "reference": "U1",
+            "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}, "side": "front",
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "id": "socketed", "definitionId": "sw", "reference": "SW9",
+            "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}, "side": "front",
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "id": "plain", "definitionId": "sw", "reference": "SW1",
+            "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}, "side": "front",
+        }))
+        .unwrap(),
+    ];
+    doc.parts
+        .iter_mut()
+        .find(|part| part.id == "socketed")
+        .unwrap()
+        .set_socket_kind(Some(SocketKind::MillMaxLow));
+    doc.boards.push(Board {
+        id: "board".into(),
+        name: "Board".into(),
+        outline_ids: vec![],
+        part_ids: vec![
+            "mcu".into(),
+            "display".into(),
+            "socketed".into(),
+            "plain".into(),
+        ],
+        net_ids: vec![],
+        thickness: 1.6,
+        traces: vec![],
+        vias: vec![],
+    });
+    let rows = part_mounting_rows(&doc, "board");
+    // Sorted by reference, then id; the plain switch is ineligible.
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.part_id.as_str())
+            .collect::<Vec<_>>(),
+        ["socketed", "display", "mcu"]
+    );
+    assert_eq!(rows[1].label, "U1 · nice!view");
+    assert_eq!(rows[0].socket, Some(SocketKind::MillMaxLow));
+    assert!(rows[1].socket.is_none() && rows[1].stacked_on.is_none());
+    assert!(part_mounting_rows(&doc, "ghost").is_empty());
+}
+
+#[test]
+fn socket_choice_and_patch_round_trip_presets_and_custom_heights() {
+    use super::part_mounting::*;
+    use SocketKindChoice::*;
+    use boardstudio_model::model::SocketKind;
+    assert_eq!(
+        socket_options()
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect::<Vec<_>>(),
+        [
+            "Direct (0 mm)",
+            "Mill-Max low-profile (2.5 mm)",
+            "Pin header (5.0 mm)",
+            "Custom",
+        ]
+    );
+    for (socket, expected) in [
+        (None, (Direct, 0.0)),
+        (Some(SocketKind::Direct), (Direct, 0.0)),
+        (Some(SocketKind::MillMaxLow), (MillMaxLow, 2.5)),
+        (Some(SocketKind::PinHeader), (PinHeader, 5.0)),
+        (Some(SocketKind::Custom { height_mm: 3.5 }), (Custom, 3.5)),
+    ] {
+        assert_eq!(socket_choice(socket), expected);
+    }
+    // `Direct` clears the property; presets round-trip; `Custom` keeps the draft.
+    assert_eq!(socket_patch(Direct, 0.0), None);
+    assert_eq!(socket_patch(MillMaxLow, 2.5), Some(SocketKind::MillMaxLow));
+    assert_eq!(socket_patch(PinHeader, 5.0), Some(SocketKind::PinHeader));
+    assert_eq!(
+        socket_patch(Custom, 3.5),
+        Some(SocketKind::Custom { height_mm: 3.5 })
+    );
+    for socket in [
+        None,
+        Some(SocketKind::MillMaxLow),
+        Some(SocketKind::PinHeader),
+        Some(SocketKind::Custom { height_mm: 3.5 }),
+    ] {
+        let (choice, height) = socket_choice(socket);
+        assert_eq!(socket_patch(choice, height), socket);
+    }
+}
+
+#[test]
+fn stack_parent_options_offer_the_surface_and_other_eligible_parts() {
+    use super::part_mounting::*;
+    use boardstudio_model::model::PartStackSpec;
+    let rows = vec![
+        PartMountingRow {
+            part_id: "mcu".into(),
+            label: "U2 · nice!nano".into(),
+            socket: None,
+            stacked_on: None,
+        },
+        PartMountingRow {
+            part_id: "display".into(),
+            label: "U1 · nice!view".into(),
+            socket: None,
+            stacked_on: None,
+        },
+    ];
+    let options = stack_parent_options(&rows, "display");
+    assert_eq!(
+        options,
+        vec![
+            (String::new(), "PCB surface".to_owned()),
+            ("mcu".to_owned(), "U2 · nice!nano".to_owned()),
+        ]
+    );
+    assert!(
+        !stack_parent_options(&rows, "mcu")
+            .iter()
+            .any(|(id, _)| id == "mcu"),
+        "a part is never its own stack parent"
+    );
+    assert_eq!(stack_patch("", 1.0), None);
+    assert_eq!(
+        stack_patch("mcu", 1.0),
+        Some(PartStackSpec {
+            parent_part_id: "mcu".into(),
+            clearance_z_mm: 1.0,
+        })
+    );
+}

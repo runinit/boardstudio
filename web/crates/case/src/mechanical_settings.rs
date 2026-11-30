@@ -55,6 +55,7 @@ mod architecture;
 mod attachments;
 mod exterior_profile;
 mod gasket;
+mod part_mounting;
 mod tray;
 
 /// The accepted snapshot a request was rendered from; stale requests are refused.
@@ -265,6 +266,7 @@ pub(crate) struct Source {
     profiles: Rc<[MechanicalProfileChoice]>,
     profile_targets: Rc<[MechanicalProfileTargetChoice]>,
     process_targets: Rc<[MechanicalProcessTarget]>,
+    part_mounting: Rc<[part_mounting::PartMountingRow]>,
     stabilizer_fits: Rc<[MechanicalStabilizerFit]>,
     pair_features: Option<Rc<[MechanicalPairFeatureRow]>>,
     pair_counterpart: Option<String>,
@@ -355,6 +357,12 @@ fn project_source(
         process_targets: configuration
             .as_deref()
             .map_or_else(Vec::new, |config| process_targets(config, None))
+            .into(),
+        part_mounting: configuration
+            .as_ref()
+            .map_or_else(Vec::new, |config| {
+                part_mounting::part_mounting_rows(effective, &config.board_id)
+            })
             .into(),
         stabilizer_fits: configuration
             .as_deref()
@@ -1326,6 +1334,13 @@ fn MechanicalSettingsBody(
                     profile: config.exterior_profile.clone(),
                     editable,
                     send,
+                }
+                if !source.part_mounting.is_empty() {
+                    part_mounting::PartMountingSection {
+                        rows: source.part_mounting.clone(),
+                        editable,
+                        send,
+                    }
                 }
 
             }

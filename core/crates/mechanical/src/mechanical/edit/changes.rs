@@ -140,7 +140,8 @@ pub(super) fn apply_change(
     let previous = configuration.clone();
     // Each domain owns its variants; exactly one handles the change. Anything
     // else is a lifecycle change, which the staged apply routes elsewhere.
-    // Construction alone mutates the document (gasket-tab auto-placement).
+    // Construction alone mutates the document (gasket-tab auto-placement and
+    // part socket/stack mounting properties).
     let handled = construction::try_apply(
         configuration,
         change,
@@ -277,8 +278,10 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::OmitFeatureMember { .. }
         | MechanicalChange::RejoinFeatureMember { .. } => (true, true),
         // Pure settings that do neither: battery, closure hardware, critical
-        // fits, hardware items and stabilizers.
+        // fits, hardware items, part mounting and stabilizers.
         MechanicalChange::SetAutoPortEnabled { .. }
+        | MechanicalChange::SetPartSocket { .. }
+        | MechanicalChange::SetPartStackedOn { .. }
         | MechanicalChange::SetBatteryEnabled(_)
         | MechanicalChange::SetClosureInsertPreset(_)
         | MechanicalChange::SetClosureDrive(_)

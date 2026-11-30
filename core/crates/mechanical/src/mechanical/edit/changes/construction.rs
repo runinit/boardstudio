@@ -265,6 +265,49 @@ pub(super) fn try_apply(
                 disabled.sort();
             }
         }
+        MechanicalChange::SetPartSocket { part_id, socket } => {
+            if let Some(socket) = socket {
+                socket.validate()?;
+            }
+            let part = board_part_mut(document, board_id, part_id)?;
+            if part.socket_kind() != *socket {
+                part.set_socket_kind(*socket);
+                changed.push(part_id.clone());
+            }
+        }
+        MechanicalChange::SetPartStackedOn {
+            part_id,
+            stacked_on,
+        } => {
+            if let Some(spec) = stacked_on {
+                spec.validate()?;
+            }
+            if let Some(spec) = stacked_on {
+                if spec.parent_part_id == *part_id {
+                    return Err("A part cannot be stacked on itself.".into());
+                }
+                let parent_member = document.boards.iter().any(|board| {
+                    board.id == board_id
+                        && board.part_ids.iter().any(|id| id == &spec.parent_part_id)
+                });
+                if !parent_member
+                    || !document
+                        .parts
+                        .iter()
+                        .any(|part| part.id == spec.parent_part_id)
+                {
+                    return Err("The selected parent part is no longer on this board.".into());
+                }
+                if stack_reaches(document, &spec.parent_part_id, part_id) {
+                    return Err("Stacking these parts would create a mounting cycle.".into());
+                }
+            }
+            let part = board_part_mut(document, board_id, part_id)?;
+            if part.stacked_on() != *stacked_on {
+                part.set_stacked_on(stacked_on.clone());
+                changed.push(part_id.clone());
+            }
+        }
         MechanicalChange::SetProcessThickness { part_id, thickness } => {
             if !is_process_target(part_id) {
                 return Err("The selected Case part is no longer available.".into());
@@ -302,6 +345,51 @@ pub(super) fn try_apply(
         _ => return Ok(None),
     };
     Ok(Some(()))
+}
+
+/// The board member a part-mounting change addresses, or an error when the
+/// part is missing from the board membership or the document.
+fn board_part_mut<'a>(
+    document: &'a mut ProjectDoc,
+    board_id: &str,
+    part_id: &str,
+) -> Result<&'a mut Part, String> {
+    let member = document
+        .boards
+        .iter()
+        .any(|board| board.id == board_id && board.part_ids.iter().any(|id| id == part_id));
+    if !member {
+        return Err("The selected part is no longer on this board.".into());
+    }
+    document
+        .parts
+        .iter_mut()
+        .find(|part| part.id == part_id)
+        .ok_or_else(|| "The selected part is no longer available.".into())
+}
+
+/// Whether following `stacked_on` links from `from` reaches `target`.
+fn stack_reaches(document: &ProjectDoc, from: &str, target: &str) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut cursor = from.to_string();
+    loop {
+        if cursor == target {
+            return true;
+        }
+        if !visited.insert(cursor.clone()) {
+            return false;
+        }
+        let Some(next) = document
+            .parts
+            .iter()
+            .find(|part| part.id == cursor)
+            .and_then(|part| part.stacked_on())
+            .map(|spec| spec.parent_part_id)
+        else {
+            return false;
+        };
+        cursor = next;
+    }
 }
 
 fn is_gasket_tab_definition(definition: &PartDefinition) -> bool {

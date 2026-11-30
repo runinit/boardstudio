@@ -738,6 +738,358 @@ mod demo_rebuild_tests {
         );
     }
 
+    /// One semantically tagged cut across both body representations (legacy
+    /// openings and lowered [`BodyOp::SubtractPrism`](boardstudio_model::model::BodyOp) ops).
+    #[derive(Debug)]
+    struct TaggedCut {
+        semantic: boardstudio_model::model::FeatureSemantic,
+        min: Vec2,
+        max: Vec2,
+        height: f64,
+    }
+
+    fn cut_bounds(points: &[Vec2]) -> (Vec2, Vec2) {
+        (
+            Vec2 {
+                x: points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min),
+                y: points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min),
+            },
+            Vec2 {
+                x: points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max),
+                y: points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max),
+            },
+        )
+    }
+
+    fn tagged_cuts(body: &boardstudio_model::model::CaseBody) -> Vec<TaggedCut> {
+        use boardstudio_model::model::{BodyOp, RingSegment};
+        let mut out = Vec::new();
+        if let Some(openings) = body.openings.as_ref() {
+            for (index, opening) in openings.iter().enumerate() {
+                let key = format!("opening:{index}");
+                if let Some(semantic) = body.feature_semantics.get(&key) {
+                    let (min, max) = cut_bounds(&opening.points);
+                    out.push(TaggedCut {
+                        semantic: *semantic,
+                        min,
+                        max,
+                        height: opening.height,
+                    });
+                }
+            }
+        }
+        for op in &body.ops {
+            if let BodyOp::SubtractPrism {
+                ring,
+                z_min,
+                z_max,
+                semantic: Some(semantic),
+                ..
+            } = op
+            {
+                let mut points = vec![ring.start];
+                for segment in &ring.segments {
+                    points.push(match *segment {
+                        RingSegment::Line { end } => end,
+                        RingSegment::Arc { end, .. } => end,
+                    });
+                }
+                let (min, max) = cut_bounds(&points);
+                out.push(TaggedCut {
+                    semantic: *semantic,
+                    min,
+                    max,
+                    height: z_max - z_min,
+                });
+            }
+        }
+        out
+    }
+
+    /// Whether a port cutout sits along the exit ray from `from` toward `out`.
+    /// The asserted rays run 25+ mm apart while cutouts span under 9 mm, so a
+    /// match unambiguously attributes the cutout to its part.
+    fn has_cut_along_ray(cuts: &[TaggedCut], from: Vec2, out: Vec2, reach: f64) -> bool {
+        use boardstudio_model::model::FeatureSemantic;
+        cuts.iter().any(|cut| {
+            cut.semantic == FeatureSemantic::PortCutout
+                && (0..=(reach as usize)).any(|step| {
+                    let point = Vec2 {
+                        x: from.x + out.x * step as f64,
+                        y: from.y + out.y * step as f64,
+                    };
+                    point.x >= cut.min.x
+                        && point.x <= cut.max.x
+                        && point.y >= cut.min.y
+                        && point.y <= cut.max.y
+                })
+        })
+    }
+
+    #[test]
+    fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery() {
+        use boardstudio_model::model::{
+            BodyRole, FeatureSemantic, GasketCarrier, HardwareConfiguration, HardwareTopology,
+            HardwareTransport, PartStackSpec, Severity, SocketKind,
+        };
+        // The wireless-complete fixture builds on the flagship demo without
+        // changing it: a Mill-Max socketed MCU, a display stacked over it,
+        // top-edge power/reset switches and a wireless battery envelope.
+        let mut doc = split42("Split 42 Wireless");
+        let display_def = (*load_generator_definition("ceoloide/display_nice_view", false)
+            .expect("display"))
+        .clone();
+        let display_def_id = display_def.id.clone();
+        let power_def =
+            (*load_generator_definition("infused-kim/switch_power", false).expect("power")).clone();
+        let power_def_id = power_def.id.clone();
+        let reset_def =
+            (*load_generator_definition("infused-kim/switch_reset", false).expect("reset")).clone();
+        let reset_def_id = reset_def.id.clone();
+        doc.definitions.extend([display_def, power_def, reset_def]);
+
+        let mcu_pose = doc
+            .parts
+            .iter()
+            .find(|part| part.id == "mcu-left")
+            .expect("demo mcu")
+            .pose;
+        doc.parts
+            .iter_mut()
+            .find(|part| part.id == "mcu-left")
+            .expect("demo mcu")
+            .set_socket_kind(Some(SocketKind::MillMaxLow));
+        let mut display = Part {
+            id: "display-left".into(),
+            reference: "DSP1".into(),
+            definition_id: display_def_id,
+            pose: mcu_pose,
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            anchor: None,
+            locked: None,
+            generator_parameters: Default::default(),
+            properties: Default::default(),
+        };
+        display.set_stacked_on(Some(PartStackSpec {
+            parent_part_id: "mcu-left".into(),
+            clearance_z_mm: 1.0,
+        }));
+        // Side-actuated edge switches above the key field, ports exiting +Y
+        // through the top wall (rotation 90 maps the local +X exit to +Y).
+        let switch_part = |id: &str, reference: &str, definition_id: String, x: f64| Part {
+            id: id.into(),
+            reference: reference.into(),
+            definition_id,
+            pose: Pose2 {
+                at: Vec2 { x, y: 41.0 },
+                rotation: 90.0,
+            },
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            anchor: None,
+            locked: None,
+            generator_parameters: Default::default(),
+            properties: Default::default(),
+        };
+        doc.parts.extend([
+            display,
+            switch_part("power-left", "PW1", power_def_id, -70.0),
+            switch_part("reset-edge-left", "RS1", reset_def_id, -95.0),
+        ]);
+        if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
+            board.part_ids.extend(
+                ["display-left", "power-left", "reset-edge-left"]
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+        }
+        for feature in &mut doc.outline {
+            if let OutlineFeature::PartEnvelope { part_ids, .. } = feature {
+                for id in ["power-left", "reset-edge-left"] {
+                    if !part_ids.iter().any(|existing| existing == id) {
+                        part_ids.push(id.into());
+                    }
+                }
+            }
+        }
+        doc.hardware = Some(HardwareConfiguration {
+            topology: HardwareTopology::Unibody,
+            transport: HardwareTransport::Wireless,
+            instances: vec![],
+            boards: vec![],
+            shared_construction: None,
+            pairs: vec![],
+        });
+
+        let mcu = doc
+            .parts
+            .iter()
+            .find(|part| part.id == "mcu-left")
+            .expect("mcu");
+        assert_eq!(mcu.socket_kind(), Some(SocketKind::MillMaxLow));
+        let display = doc
+            .parts
+            .iter()
+            .find(|part| part.id == "display-left")
+            .expect("display");
+        assert_eq!(
+            display.stacked_on(),
+            Some(PartStackSpec {
+                parent_part_id: "mcu-left".into(),
+                clearance_z_mm: 1.0,
+            })
+        );
+        let mechanical = doc
+            .mechanical
+            .as_ref()
+            .expect("wireless fixture mechanical default");
+        assert!(
+            matches!(
+                mechanical.architecture,
+                Some(EnclosureArchitecture::Gasket {
+                    carrier: GasketCarrier::Pcb,
+                    ..
+                })
+            ),
+            "wireless fixture keeps the Floating-PCB Tab Gasket: {:?}",
+            mechanical.architecture
+        );
+
+        let mut engine = CoreEngine::new();
+        let opened = engine.open(doc.clone()).expect("open wireless fixture");
+        let outline_errors: Vec<_> = opened
+            .scene
+            .findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .collect();
+        assert!(
+            outline_errors.is_empty(),
+            "wireless fixture should open with zero outline errors: {outline_errors:?}"
+        );
+        let contours = &opened.scene.board_contours[0].contours;
+        assert_eq!(
+            contours.iter().filter(|c| !c.hole).count(),
+            2,
+            "wireless fixture keeps 2 clean split halves"
+        );
+
+        let (eff_doc, eff_contours) =
+            boardstudio_core_mechanical::mechanical::inputs::effective_document(
+                &doc,
+                &MechanicalTarget::Board {
+                    board_id: "demo-board".into(),
+                },
+            )
+            .expect("effective_document");
+        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        assert!(
+            !assembly.generation_blocked,
+            "wireless fixture resolution must not be blocked: {:?}",
+            assembly.diagnostics
+        );
+        let errors: Vec<_> = assembly
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "wireless fixture should resolve with zero errors: {errors:?}"
+        );
+        assert!(
+            boardstudio_core_kernel::case::prepare(&assembly.case).is_ok(),
+            "wireless fixture CaseAssemblyIR must prepare cleanly"
+        );
+
+        // The stacked display cuts a window plus a wider, shallower underside
+        // recess pocket seating the acrylic ledge on the top case.
+        let display_at = Vec2 { x: -34.5, y: 11.0 };
+        let windows: Vec<TaggedCut> = assembly
+            .case
+            .bodies
+            .iter()
+            .filter(|entry| entry.body.effective_role() == BodyRole::TopCase)
+            .flat_map(|entry| tagged_cuts(&entry.body))
+            .filter(|cut| {
+                cut.semantic == FeatureSemantic::DisplayWindow
+                    && display_at.x >= cut.min.x
+                    && display_at.x <= cut.max.x
+                    && display_at.y >= cut.min.y
+                    && display_at.y <= cut.max.y
+            })
+            .collect();
+        assert!(
+            windows.len() >= 2,
+            "top-case over the display needs a window and a recess pocket: {windows:?}"
+        );
+        let area = |cut: &TaggedCut| (cut.max.x - cut.min.x) * (cut.max.y - cut.min.y);
+        let narrowest = windows
+            .iter()
+            .min_by(|a, b| area(a).total_cmp(&area(b)))
+            .expect("window");
+        let widest = windows
+            .iter()
+            .max_by(|a, b| area(a).total_cmp(&area(b)))
+            .expect("recess");
+        assert!(
+            widest.min.x < narrowest.min.x
+                && widest.min.y < narrowest.min.y
+                && widest.max.x > narrowest.max.x
+                && widest.max.y > narrowest.max.y
+                && widest.height < narrowest.height,
+            "recess pocket must strictly contain the window and stay shallower: {windows:?}"
+        );
+
+        // USB-C plus both edge switches cut the case wall along their exit rays.
+        let port_cuts: Vec<TaggedCut> = assembly
+            .case
+            .bodies
+            .iter()
+            .flat_map(|entry| tagged_cuts(&entry.body))
+            .collect();
+        for (label, from) in [
+            ("USB-C", Vec2 { x: -34.5, y: 11.0 }),
+            ("power switch", Vec2 { x: -70.0, y: 41.0 }),
+            ("reset switch", Vec2 { x: -95.0, y: 41.0 }),
+        ] {
+            assert!(
+                has_cut_along_ray(&port_cuts, from, Vec2 { x: 0.0, y: 1.0 }, 30.0),
+                "{label} port cutout is missing along its exit ray: {port_cuts:?}"
+            );
+        }
+
+        // The wireless battery envelope is retained with zero collision.
+        assert!(
+            !assembly
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:auto-battery-omitted"),
+            "wireless synthesis must place a LiPo battery envelope: {:?}",
+            assembly.diagnostics
+        );
+        assert!(
+            assembly.stack.iter().any(|layer| layer.id == "battery"),
+            "resolved stack must retain the battery layer: {:?}",
+            assembly
+                .stack
+                .iter()
+                .map(|layer| &layer.id)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !assembly
+                .diagnostics
+                .iter()
+                .any(|d| d.id.starts_with("mechanical:component-battery:")),
+            "battery must not collide with components: {:?}",
+            assembly.diagnostics
+        );
+    }
+
     #[test]
     fn split42_switches_cleanly_across_all_five_curated_presets() {
         use boardstudio_model::model::{StackLayerKind, StackLayerSpec, TwoPieceSpec};

@@ -91,10 +91,20 @@ pub(super) fn apply_settings(
         change,
         MechanicalChange::SetAutoPortEnabled { .. }
             | MechanicalChange::SetManufacturingPreset { .. }
+            | MechanicalChange::SetPartSocket { .. }
+            | MechanicalChange::SetPartStackedOn { .. }
     ) && edit.mounting_hole.is_some()
         && configuration.closure_mounts.is_none()
         && configuration.mount != MechanicalMount::Gasket;
-    if configuration == before && !needs_initialization && !materializing {
+    // Part mounting edits change document parts without touching the stored
+    // configuration, so their pushed part id - not configuration equality -
+    // decides the no-op. The handler pushes only when the value differs.
+    let part_mounting_changed = matches!(
+        change,
+        MechanicalChange::SetPartSocket { .. } | MechanicalChange::SetPartStackedOn { .. }
+    ) && !changed.is_empty();
+    if configuration == before && !needs_initialization && !materializing && !part_mounting_changed
+    {
         return Ok(Vec::new());
     }
     // Whether projection needs a template is decided by the actual generated holes,

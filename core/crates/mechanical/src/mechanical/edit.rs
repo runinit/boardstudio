@@ -255,7 +255,7 @@ fn apply_staged(
 /// gasket support placement/reset and profile changes can all move the holes the
 /// projection derives. Pure settings edits (battery, closure hardware, critical
 /// fits, hardware text/quantity, process overrides, method/style switches, mount
-/// type) leave every generated hole untouched.
+/// type, part socket/stack mounting) leave every generated hole untouched.
 ///
 /// The pair lifecycle belongs on the projection side too: linking, unlinking and
 /// the per-feature localize/omit/rejoin actions move mounts, closure mounts,

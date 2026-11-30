@@ -1456,3 +1456,194 @@ fn gasket_architecture_clears_integrated_plate_frame() {
     .unwrap();
     assert!(!stored(&doc).integrated_plate_frame);
 }
+
+/// A configured board carrying an MCU, a display and a spare part.
+fn mounting_document() -> ProjectDoc {
+    let mut doc = switch_document(
+        vec![
+            part_at("mcu", "nano", 10.0, 10.0),
+            part_at("display", "view", 10.0, 10.0),
+            part_at("spare", "view", 30.0, 30.0),
+        ],
+        vec![
+            definition("nano", "controller", None),
+            definition("view", "custom", None),
+        ],
+    );
+    doc.mechanical = Some(edit_configuration());
+    doc
+}
+
+fn part_socket(doc: &ProjectDoc, part_id: &str) -> Option<SocketKind> {
+    doc.parts
+        .iter()
+        .find(|part| part.id == part_id)
+        .and_then(|part| part.socket_kind())
+}
+
+fn part_stack(doc: &ProjectDoc, part_id: &str) -> Option<PartStackSpec> {
+    doc.parts
+        .iter()
+        .find(|part| part.id == part_id)
+        .and_then(|part| part.stacked_on())
+}
+
+fn set_socket(part_id: &str, socket: Option<SocketKind>) -> MechanicalChange {
+    MechanicalChange::SetPartSocket {
+        part_id: part_id.into(),
+        socket,
+    }
+}
+
+fn set_stacked_on(part_id: &str, stacked_on: Option<PartStackSpec>) -> MechanicalChange {
+    MechanicalChange::SetPartStackedOn {
+        part_id: part_id.into(),
+        stacked_on,
+    }
+}
+
+fn stack_spec(parent_part_id: &str, clearance_z_mm: f64) -> PartStackSpec {
+    PartStackSpec {
+        parent_part_id: parent_part_id.into(),
+        clearance_z_mm,
+    }
+}
+
+#[test]
+fn part_socket_commits_and_clears_as_a_pure_part_property() {
+    let mut doc = mounting_document();
+    let mut configuration = stored(&doc).clone();
+    // Effective-input synthesis normalizes absent stabilizers on every
+    // persisted settings edit; the expectation carries the same normalization.
+    configuration.stabilizers.get_or_insert_default();
+    for (socket, expected) in [
+        (Some(SocketKind::MillMaxLow), Some(SocketKind::MillMaxLow)),
+        (
+            Some(SocketKind::Custom { height_mm: 3.5 }),
+            Some(SocketKind::Custom { height_mm: 3.5 }),
+        ),
+        (Some(SocketKind::Direct), Some(SocketKind::Direct)),
+        (None, None),
+    ] {
+        let changed = apply_change(&mut doc, set_socket("mcu", socket)).unwrap();
+        assert_eq!(changed, vec!["board".to_string(), "mcu".to_string()]);
+        assert_eq!(part_socket(&doc, "mcu"), expected);
+        assert_eq!(*stored(&doc), configuration);
+        // Re-committing the accepted value is a no-op that reports nothing.
+        assert!(
+            apply_change(&mut doc, set_socket("mcu", socket))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(*stored(&doc), configuration);
+    for change in [
+        set_socket("mcu", Some(SocketKind::MillMaxLow)),
+        set_socket("mcu", None),
+    ] {
+        assert!(!requires_projection(&change), "{change:?}");
+        assert!(!affects_outline(&change), "{change:?}");
+    }
+}
+
+#[test]
+fn part_socket_rejects_invalid_values_and_missing_parts_without_mutation() {
+    let mut doc = mounting_document();
+    // A member the document no longer carries, and a carried part that is not
+    // a board member, both fail the board-membership check.
+    doc.boards[0].part_ids.push("stale".into());
+    doc.parts.push(part_at("orphan", "view", 40.0, 40.0));
+    let snapshot = doc.clone();
+    for change in [
+        set_socket(
+            "mcu",
+            Some(SocketKind::Custom {
+                height_mm: f64::NAN,
+            }),
+        ),
+        set_socket("mcu", Some(SocketKind::Custom { height_mm: -1.0 })),
+        set_socket("mcu", Some(SocketKind::Custom { height_mm: 31.0 })),
+        set_socket("ghost", Some(SocketKind::MillMaxLow)),
+        set_socket("stale", Some(SocketKind::MillMaxLow)),
+        set_socket("orphan", Some(SocketKind::MillMaxLow)),
+        set_socket("ghost", None),
+    ] {
+        assert!(apply_change(&mut doc, change).is_err());
+        assert_eq!(doc, snapshot);
+    }
+}
+
+#[test]
+fn part_stack_commits_chains_and_clears_as_a_pure_part_property() {
+    let mut doc = mounting_document();
+    let mut configuration = stored(&doc).clone();
+    // Effective-input synthesis normalizes absent stabilizers on every
+    // persisted settings edit; the expectation carries the same normalization.
+    configuration.stabilizers.get_or_insert_default();
+    let changed = apply_change(
+        &mut doc,
+        set_stacked_on("display", Some(stack_spec("mcu", 1.0))),
+    )
+    .unwrap();
+    assert_eq!(changed, vec!["board".to_string(), "display".to_string()]);
+    assert_eq!(part_stack(&doc, "display"), Some(stack_spec("mcu", 1.0)));
+    let changed = apply_change(
+        &mut doc,
+        set_stacked_on("spare", Some(stack_spec("display", 0.5))),
+    )
+    .unwrap();
+    assert_eq!(changed, vec!["board".to_string(), "spare".to_string()]);
+    assert_eq!(part_stack(&doc, "spare"), Some(stack_spec("display", 0.5)));
+    assert_eq!(*stored(&doc), configuration);
+    // Re-committing the accepted value is a no-op that reports nothing.
+    assert!(
+        apply_change(
+            &mut doc,
+            set_stacked_on("display", Some(stack_spec("mcu", 1.0)))
+        )
+        .unwrap()
+        .is_empty()
+    );
+    apply_change(&mut doc, set_stacked_on("display", None)).unwrap();
+    assert_eq!(part_stack(&doc, "display"), None);
+    assert_eq!(*stored(&doc), configuration);
+    for change in [
+        set_stacked_on("display", Some(stack_spec("mcu", 1.0))),
+        set_stacked_on("display", None),
+    ] {
+        assert!(!requires_projection(&change), "{change:?}");
+        assert!(!affects_outline(&change), "{change:?}");
+    }
+}
+
+#[test]
+fn part_stack_rejects_invalid_self_parent_and_cycles_without_mutation() {
+    let mut doc = mounting_document();
+    apply_change(
+        &mut doc,
+        set_stacked_on("display", Some(stack_spec("mcu", 1.0))),
+    )
+    .unwrap();
+    apply_change(
+        &mut doc,
+        set_stacked_on("spare", Some(stack_spec("display", 0.5))),
+    )
+    .unwrap();
+    let snapshot = doc.clone();
+    for change in [
+        // Self-stacking, missing parts and invalid specs fail validation.
+        set_stacked_on("display", Some(stack_spec("display", 1.0))),
+        set_stacked_on("display", Some(stack_spec("ghost", 1.0))),
+        set_stacked_on("ghost", Some(stack_spec("mcu", 1.0))),
+        set_stacked_on("ghost", None),
+        set_stacked_on("display", Some(stack_spec("", 1.0))),
+        set_stacked_on("display", Some(stack_spec("mcu", f64::NAN))),
+        set_stacked_on("display", Some(stack_spec("mcu", -0.5))),
+        // Closing a two-link or three-link loop is a mounting cycle.
+        set_stacked_on("mcu", Some(stack_spec("display", 1.0))),
+        set_stacked_on("mcu", Some(stack_spec("spare", 1.0))),
+    ] {
+        assert!(apply_change(&mut doc, change).is_err());
+        assert_eq!(doc, snapshot);
+    }
+}

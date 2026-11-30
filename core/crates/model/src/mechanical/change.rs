@@ -281,6 +281,14 @@ pub enum MechanicalChange {
         part_id: String,
         enabled: bool,
     },
+    SetPartSocket {
+        part_id: String,
+        socket: Option<SocketKind>,
+    },
+    SetPartStackedOn {
+        part_id: String,
+        stacked_on: Option<PartStackSpec>,
+    },
     SetProcessThickness {
         part_id: String,
         thickness: f64,

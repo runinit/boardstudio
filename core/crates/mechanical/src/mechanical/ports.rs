@@ -274,6 +274,32 @@ pub fn auto_port_candidates<'a>(
     port_parts(document, board_id).filter_map(|(part, _, spec)| Some((part, spec.ok()?.label)))
 }
 
+/// Board parts whose socket standoff and vertical stacking the Case inspector
+/// edits: socketed controllers, parts carrying top-face interfaces (displays,
+/// top-actuated switches) and parts that already carry socket/stack mounting
+/// so existing values stay editable.
+pub fn part_mounting_candidates<'a>(
+    document: &'a ProjectDoc,
+    board_id: &str,
+) -> impl Iterator<Item = (&'a Part, &'a PartDefinition)> + use<'a> {
+    let board = document.boards.iter().find(|board| board.id == board_id);
+    document
+        .parts
+        .iter()
+        .filter(move |part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
+        .filter_map(|part| {
+            let definition = document
+                .definitions
+                .iter()
+                .find(|definition| definition.id == part.definition_id)?;
+            (is_controller(definition)
+                || !definition.top_interfaces.is_empty()
+                || part.socket_kind().is_some()
+                || part.stacked_on().is_some())
+            .then_some((part, definition))
+        })
+}
+
 fn port_parts<'a>(
     document: &'a ProjectDoc,
     board_id: &str,
