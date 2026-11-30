@@ -277,6 +277,7 @@ fn rect_ccw(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<boardstudio_c
 
 /// Declarative top-face display window interface for `nice!view` modules
 /// (shared by `ceoloide/display_nice_view` and `infused-kim/nice_view`).
+/// Coordinates are in the Y-up BoardStudio document frame (header pads at y = -16.7).
 pub fn top_interfaces(
     _parameters: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Vec<boardstudio_contracts::TopInterface> {
@@ -284,7 +285,7 @@ pub fn top_interfaces(
         id: "display-window".into(),
         label: "nice!view display".into(),
         body: rect_ccw(-7.0, -18.0, 7.0, 18.0),
-        aperture: Some(rect_ccw(-5.4, -11.9, 5.4, 13.4)),
+        aperture: Some(rect_ccw(-5.4, -13.4, 5.4, 11.9)),
         z_bottom: 0.0,
         height: 3.2,
         max_proud_mm: 0.5,

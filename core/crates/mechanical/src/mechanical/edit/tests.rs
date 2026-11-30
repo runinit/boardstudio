@@ -1466,8 +1466,8 @@ fn mounting_document() -> ProjectDoc {
             part_at("spare", "view", 30.0, 30.0),
         ],
         vec![
-            definition("nano", "controller", None),
-            definition("view", "custom", None),
+            generator_definition("nano", "ceoloide/mcu_nice_nano", json!({})),
+            generator_definition("view", "ceoloide/display_nice_view", json!({})),
         ],
     );
     doc.mechanical = Some(edit_configuration());

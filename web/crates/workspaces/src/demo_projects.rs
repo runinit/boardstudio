@@ -745,6 +745,7 @@ mod demo_rebuild_tests {
         semantic: boardstudio_model::model::FeatureSemantic,
         min: Vec2,
         max: Vec2,
+        z: f64,
         height: f64,
     }
 
@@ -773,6 +774,7 @@ mod demo_rebuild_tests {
                         semantic: *semantic,
                         min,
                         max,
+                        z: opening.z,
                         height: opening.height,
                     });
                 }
@@ -799,6 +801,7 @@ mod demo_rebuild_tests {
                     semantic: *semantic,
                     min,
                     max,
+                    z: *z_min,
                     height: z_max - z_min,
                 });
             }
@@ -858,12 +861,16 @@ mod demo_rebuild_tests {
             .iter_mut()
             .find(|part| part.id == "mcu-left")
             .expect("demo mcu")
-            .set_socket_kind(Some(SocketKind::MillMaxLow));
+            .set_socket_kind(Some(SocketKind::Direct));
+        let mut display_pose = mcu_pose;
+        // Seat the nice!view 2.0 mm back from the USB-C jack face so the cable
+        // hood has unobstructed access along +Y.
+        display_pose.at.y -= 2.0;
         let mut display = Part {
             id: "display-left".into(),
             reference: "DSP1".into(),
             definition_id: display_def_id,
-            pose: mcu_pose,
+            pose: display_pose,
             side: Side::Front,
             keycap: None,
             outline: None,
@@ -929,7 +936,7 @@ mod demo_rebuild_tests {
             .iter()
             .find(|part| part.id == "mcu-left")
             .expect("mcu");
-        assert_eq!(mcu.socket_kind(), Some(SocketKind::MillMaxLow));
+        assert_eq!(mcu.socket_kind(), Some(SocketKind::Direct));
         let display = doc
             .parts
             .iter()
@@ -942,6 +949,21 @@ mod demo_rebuild_tests {
                 clearance_z_mm: 1.0,
             })
         );
+        // Raise the gasket bezel to 12.0 mm so the stacked nice!view (top 9.0 mm
+        // + 0.25 mm upward gasket travel) clears the 2.5 mm acrylic-recessed roof.
+        if let Some(EnclosureArchitecture::Gasket { two_piece, .. }) = doc
+            .mechanical
+            .as_mut()
+            .and_then(|m| m.architecture.as_mut())
+        {
+            *two_piece = Some(boardstudio_model::model::TwoPieceSpec {
+                parting_seam_z: None,
+                bezel_top_height: 12.0,
+                bezel_margin: 1.0,
+                lip: None,
+                blocker: None,
+            });
+        }
         let mechanical = doc
             .mechanical
             .as_ref()
@@ -1001,19 +1023,49 @@ mod demo_rebuild_tests {
             "wireless fixture should resolve with zero errors: {errors:?}"
         );
         assert!(
+            !assembly
+                .diagnostics
+                .iter()
+                .any(|d| d.id.starts_with("mechanical:top-interface-")),
+            "wireless fixture must fit cleanly with zero top-interface warnings or errors: {:?}",
+            assembly.diagnostics
+        );
+        assert!(
             boardstudio_core_kernel::case::prepare(&assembly.case).is_ok(),
             "wireless fixture CaseAssemblyIR must prepare cleanly"
         );
 
-        // The stacked display cuts a window plus a wider, shallower underside
-        // recess pocket seating the acrylic ledge on the top case.
-        let display_at = Vec2 { x: -34.5, y: 11.0 };
-        let windows: Vec<TaggedCut> = assembly
+        // Verify top-case actually bridges solid roof stock over the display
+        // (not open keywell air) before cutting the window and recess ledge.
+        let display_at = Vec2 { x: -34.5, y: 9.0 };
+        let top_case = assembly
             .case
             .bodies
             .iter()
-            .filter(|entry| entry.body.effective_role() == BodyRole::TopCase)
-            .flat_map(|entry| tagged_cuts(&entry.body))
+            .find(|entry| entry.body.effective_role() == BodyRole::TopCase)
+            .expect("top-case");
+        let outers_containing = top_case
+            .contours
+            .iter()
+            .filter(|c| {
+                !c.hole && boardstudio_model::model::polygon_contains(&c.points, display_at)
+            })
+            .count();
+        let holes_containing = top_case
+            .contours
+            .iter()
+            .filter(|c| c.hole && boardstudio_model::model::polygon_contains(&c.points, display_at))
+            .count();
+        assert!(
+            outers_containing > holes_containing,
+            "top-case must bridge solid roof stock over the display at {display_at:?} (outers={outers_containing}, holes={holes_containing})"
+        );
+
+        // The stacked display cuts a window plus a wider, shallower underside
+        // recess pocket seating the acrylic ledge in the roof band.
+        let roof_top = top_case.body.z.expect("top z") + top_case.body.thickness;
+        let roof_cuts: Vec<TaggedCut> = tagged_cuts(&top_case.body)
+            .into_iter()
             .filter(|cut| {
                 cut.semantic == FeatureSemantic::DisplayWindow
                     && display_at.x >= cut.min.x
@@ -1022,26 +1074,22 @@ mod demo_rebuild_tests {
                     && display_at.y <= cut.max.y
             })
             .collect();
-        assert!(
-            windows.len() >= 2,
-            "top-case over the display needs a window and a recess pocket: {windows:?}"
-        );
-        let area = |cut: &TaggedCut| (cut.max.x - cut.min.x) * (cut.max.y - cut.min.y);
-        let narrowest = windows
+        let through_window = roof_cuts
             .iter()
-            .min_by(|a, b| area(a).total_cmp(&area(b)))
-            .expect("window");
-        let widest = windows
+            .find(|cut| (cut.z + cut.height - roof_top).abs() < 1e-4)
+            .expect("through viewing window reaching roof top");
+        let recess = roof_cuts
             .iter()
-            .max_by(|a, b| area(a).total_cmp(&area(b)))
-            .expect("recess");
+            .find(|cut| {
+                (cut.z - through_window.z).abs() < 1e-4 && cut.height < through_window.height - 0.1
+            })
+            .expect("shallower underside acrylic recess pocket");
         assert!(
-            widest.min.x < narrowest.min.x
-                && widest.min.y < narrowest.min.y
-                && widest.max.x > narrowest.max.x
-                && widest.max.y > narrowest.max.y
-                && widest.height < narrowest.height,
-            "recess pocket must strictly contain the window and stay shallower: {windows:?}"
+            recess.min.x < through_window.min.x
+                && recess.min.y < through_window.min.y
+                && recess.max.x > through_window.max.x
+                && recess.max.y > through_window.max.y,
+            "recess pocket must strictly contain the viewing window: window={through_window:?}, recess={recess:?}"
         );
 
         // USB-C plus both edge switches cut the case wall along their exit rays.

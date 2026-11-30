@@ -14,8 +14,10 @@
 //! unless the body already carries [`BodyOp`]s, in which case they become
 //! [`BodyOp::SubtractPrism`] ops (a body must never combine both forms).
 
+use super::super::clearance::resolve_top_interfaces;
 use super::super::gasket::case_finding;
 use super::super::keepouts::edge_distance;
+use super::super::ports::body_z_span;
 use super::super::transform_part_points;
 use crate::model::*;
 
@@ -64,7 +66,7 @@ pub(in crate::mechanical) fn apply(
         let Some(&definition) = definitions.get(part.definition_id.as_str()) else {
             continue;
         };
-        let interfaces = resolve_interfaces(part, definition);
+        let interfaces = resolve_top_interfaces(part, definition);
         if interfaces.is_empty() {
             continue;
         }
@@ -80,28 +82,6 @@ pub(in crate::mechanical) fn apply(
             cutter.cut_one(part, &evaluated, base_z, iface);
         }
     }
-}
-
-/// Declared top interfaces for one part: authored `definition.top_interfaces`
-/// win; generator-backed definitions that predate the metadata fall back to
-/// the live footprint registry with merged (definition + part-override)
-/// parameters.
-fn resolve_interfaces(part: &Part, definition: &PartDefinition) -> Vec<TopInterface> {
-    if !definition.top_interfaces.is_empty() {
-        return definition.top_interfaces.clone();
-    }
-    let Some(generator) = definition.generator.as_ref() else {
-        return Vec::new();
-    };
-    let mut parameters = generator.parameters.clone();
-    if let Some(overrides) = &part.generator_parameters {
-        parameters.extend(
-            overrides
-                .iter()
-                .map(|(name, value)| (name.clone(), value.clone())),
-        );
-    }
-    boardstudio_footprints::registry::top_interfaces(&generator.source, &parameters)
 }
 
 struct Cutter<'a> {
@@ -144,37 +124,66 @@ impl Cutter<'_> {
         let aperture_local: &[Vec2] = iface.aperture.as_deref().unwrap_or(&iface.body);
         let aperture_world = as_ccw(transform_part_points(evaluated, aperture_local));
         let semantic = interface_semantic(iface);
-        self.cut_plate(part, iface, &body_world, semantic);
-        self.cut_upper_shells(part, iface, &aperture_world, semantic);
+        let top_shell = self.topmost_upper_shell(&aperture_world);
+        self.cut_intermediate_layers(part, base_z, iface, &body_world, semantic, top_shell);
+        if let Some(index) = top_shell {
+            self.cut_exterior_roof(index, part, iface, &body_world, &aperture_world, semantic);
+        }
         self.check_proud(part, base_z, iface);
     }
 
-    fn cut_plate(
+    fn topmost_upper_shell(&self, aperture_world: &[Vec2]) -> Option<usize> {
+        let plate_to_pcb = self.config.plate_to_pcb;
+        self.bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| is_upper_shell(body, plate_to_pcb, aperture_world, self.config))
+            .max_by(|(_, a), (_, b)| {
+                let top_a = body_z_span(a).map_or(f64::NEG_INFINITY, |(_, hi)| hi);
+                let top_b = body_z_span(b).map_or(f64::NEG_INFINITY, |(_, hi)| hi);
+                top_a.total_cmp(&top_b)
+            })
+            .map(|(index, _)| index)
+    }
+
+    fn cut_intermediate_layers(
         &mut self,
         part: &Part,
+        base_z: f64,
         iface: &TopInterface,
         body_world: &[Vec2],
         semantic: FeatureSemantic,
+        top_shell: Option<usize>,
     ) {
         let distance = self.config.clearance.max(MIN_PLATE_CLEARANCE_MM);
         let rings = self.offset_rings(body_world, distance, "plate", part, iface);
         if rings.is_empty() {
             return;
         }
-        for body_ir in self
-            .bodies
-            .iter_mut()
-            .filter(|body| body.body.id == "plate")
-        {
-            let Some((plate_z, plate_top)) = body_z_span(body_ir) else {
+        let part_lo = base_z + iface.z_bottom;
+        let part_hi = part_lo + iface.height;
+        for (index, body_ir) in self.bodies.iter_mut().enumerate() {
+            if Some(index) == top_shell {
+                continue;
+            }
+            let role = body_ir.body.effective_role();
+            if role.is_soft_element() || role == BodyRole::BottomCase {
+                continue;
+            }
+            let Some((layer_lo, layer_hi)) = body_z_span(body_ir) else {
                 continue;
             };
+            let is_plate = body_ir.body.id == "plate" || role == BodyRole::Plate;
+            let crosses_z = layer_hi > part_lo + 1e-6 && layer_lo < part_hi - 1e-6;
+            if !is_plate && !crosses_z {
+                continue;
+            }
             for ring in &rings {
                 push_cut(
                     &mut body_ir.body,
                     ring.clone(),
-                    plate_z,
-                    plate_top - plate_z,
+                    layer_lo,
+                    layer_hi - layer_lo,
                     semantic,
                     &cut_id(part, iface, "plate"),
                 );
@@ -182,57 +191,107 @@ impl Cutter<'_> {
         }
     }
 
-    fn cut_upper_shells(
+    fn cut_exterior_roof(
         &mut self,
+        index: usize,
         part: &Part,
         iface: &TopInterface,
+        body_world: &[Vec2],
         aperture_world: &[Vec2],
         semantic: FeatureSemantic,
     ) {
-        let plate_to_pcb = self.config.plate_to_pcb;
-        let targets: Vec<usize> = self
-            .bodies
-            .iter()
-            .enumerate()
-            .filter(|(_, body)| is_upper_shell(body, plate_to_pcb, aperture_world, self.config))
-            .map(|(index, _)| index)
-            .collect();
-        for index in targets {
-            let (roof_lo, roof_hi, body_id) = {
-                let Some(body_ir) = self.bodies.get(index) else {
-                    continue;
-                };
-                let Some(band) = roof_band(body_ir) else {
-                    continue;
-                };
-                (band.0, band.1, body_ir.body.id.clone())
+        let (shell_lo, shell_hi, is_tray, has_holes, body_id) = {
+            let Some(body_ir) = self.bodies.get(index) else {
+                return;
             };
-            let pocket = recess_pocket(iface, roof_lo, roof_hi);
-            let wide = pocket
-                .map(|(ledge, _)| self.offset_rings(aperture_world, ledge, &body_id, part, iface))
-                .unwrap_or_default();
-            let Some(body_ir) = self.bodies.get_mut(index) else {
-                continue;
+            let Some((lo, hi)) = roof_band(body_ir) else {
+                return;
             };
+            (
+                lo,
+                hi,
+                body_ir.body.kind == CaseKind::Tray,
+                body_ir.contours.iter().any(|c| c.hole),
+                body_ir.body.id.clone(),
+            )
+        };
+
+        // On framed bezels (Gasket top-case, TopMount top-case, Sandwich top
+        // bezel), reserve real roof stock over the interface by bridging its
+        // cover polygon across the interior keywell hole, then hollow beneath
+        // the roof for module body clearance before cutting the aperture and
+        // acrylic recess ledge.
+        let (bridged, cover_rings) = if !is_tray && has_holes {
+            let cover_margin = (self.config.wall_thickness).max(2.0);
+            let cover = self.offset_rings(body_world, cover_margin, &body_id, part, iface);
+            let bridged = if let Some(body_ir) = self.bodies.get_mut(index) {
+                bridge_frame_holes(body_ir, &cover)
+            } else {
+                false
+            };
+            (bridged, cover)
+        } else {
+            (false, Vec::new())
+        };
+
+        let (roof_lo, roof_hi) = if bridged {
+            let desired_roof = iface
+                .recess
+                .as_ref()
+                .map_or(2.0, |r| (r.depth_mm + 1.0).max(2.0));
+            ((shell_hi - desired_roof).max(shell_lo), shell_hi)
+        } else {
+            (shell_lo, shell_hi)
+        };
+
+        // Hollow the full bridged overhang beneath `roof_lo` so the display
+        // roof forms a clean horizontal slab without hanging skirts dipping
+        // into the PCB/MCU cavity below.
+        let body_clearance = if bridged && roof_lo > shell_lo + 1e-6 {
+            cover_rings
+        } else {
+            Vec::new()
+        };
+
+        // Never carve an underside acrylic recess into a Tray rim wall.
+        let pocket = (!is_tray)
+            .then(|| recess_pocket(iface, roof_lo, roof_hi))
+            .flatten();
+        let wide = pocket
+            .map(|(ledge, _)| self.offset_rings(aperture_world, ledge, &body_id, part, iface))
+            .unwrap_or_default();
+
+        let Some(body_ir) = self.bodies.get_mut(index) else {
+            return;
+        };
+        for ring in body_clearance {
             push_cut(
                 &mut body_ir.body,
-                aperture_world.to_vec(),
-                roof_lo,
-                roof_hi - roof_lo,
+                ring,
+                shell_lo,
+                roof_lo - shell_lo,
                 semantic,
-                &cut_id(part, iface, "window"),
+                &cut_id(part, iface, "cavity"),
             );
-            if let Some((_, pocket_top)) = pocket {
-                for ring in wide {
-                    push_cut(
-                        &mut body_ir.body,
-                        ring,
-                        roof_lo,
-                        pocket_top - roof_lo,
-                        semantic,
-                        &cut_id(part, iface, "recess"),
-                    );
-                }
+        }
+        push_cut(
+            &mut body_ir.body,
+            aperture_world.to_vec(),
+            roof_lo,
+            roof_hi - roof_lo,
+            semantic,
+            &cut_id(part, iface, "window"),
+        );
+        if let Some((_, pocket_top)) = pocket {
+            for ring in wide {
+                push_cut(
+                    &mut body_ir.body,
+                    ring,
+                    roof_lo,
+                    pocket_top - roof_lo,
+                    semantic,
+                    &cut_id(part, iface, "recess"),
+                );
             }
         }
     }
@@ -311,27 +370,60 @@ impl Cutter<'_> {
     }
 }
 
-/// Vertical `[z, top]` span a body occupies: `[z, z + thickness + wall_height]`
-/// for walled bodies, `[z, z + thickness]` for planar plates.
-///
-/// This duplicates `ports::body_z_span`, which cannot be shared while the Wave F
-/// lane split owns `ports.rs`; consolidate on merge.
-fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
-    let z = body.body.z?;
-    let thickness = body.body.thickness;
-    if !z.is_finite() || !thickness.is_finite() {
-        return None;
+/// Subtract a display bezel cover polygon from any interior hole contours of a
+/// framed top shell so solid roof material exists over the display before
+/// cutting the viewing aperture and acrylic recess pocket.
+fn bridge_frame_holes(body_ir: &mut CaseIR, cover: &[Vec<Vec2>]) -> bool {
+    if cover.is_empty() {
+        return false;
     }
-    let wall = if body.body.kind == CaseKind::Plate {
-        0.0
-    } else {
-        body.body.wall_height.unwrap_or(0.0)
-    };
-    if !wall.is_finite() {
-        return None;
+    let outers: Vec<Contour> = body_ir
+        .contours
+        .iter()
+        .filter(|c| !c.hole)
+        .cloned()
+        .collect();
+    let holes: Vec<Contour> = body_ir
+        .contours
+        .iter()
+        .filter(|c| c.hole)
+        .cloned()
+        .collect();
+    if holes.is_empty() || outers.is_empty() {
+        return false;
     }
-    let top = z + thickness + wall;
-    (top > z).then_some((z, top))
+    let cover_contours: Vec<Contour> = cover
+        .iter()
+        .map(|points| Contour {
+            hole: false,
+            points: points.clone(),
+        })
+        .collect();
+    let hole_as_solids: Vec<Contour> = holes
+        .iter()
+        .map(|c| Contour {
+            hole: false,
+            points: c.points.clone(),
+        })
+        .collect();
+    let remaining_holes = crate::geometry2d::shapes_ref_to_contours(&crate::geometry::overlay(
+        &crate::geometry2d::paths(&hole_as_solids),
+        &crate::geometry2d::paths(&cover_contours),
+        crate::geometry::BooleanOverlayRule::Difference,
+    ));
+    let mut updated = outers;
+    for ring in remaining_holes {
+        if ring.points.len() >= 3 {
+            // `!ring.hole` is the remaining keywell opening (hole in the top shell);
+            // `ring.hole` is an isolated cover island inside the opening (solid stock).
+            updated.push(Contour {
+                hole: !ring.hole,
+                points: ring.points,
+            });
+        }
+    }
+    body_ir.contours = updated;
+    true
 }
 
 /// Z band of the body's top solid that a downward window aperture must pierce:
@@ -791,7 +883,32 @@ mod tests {
                 );
 
                 let top = find_top_shell(&assembly);
-                let (roof_lo, roof_hi) = roof_band(top).unwrap();
+                // B2: framed top shells must bridge real solid roof stock over the display.
+                let center = Vec2 {
+                    x: DISPLAY_X,
+                    y: DISPLAY_Y,
+                };
+                let outers_containing = top
+                    .contours
+                    .iter()
+                    .filter(|c| {
+                        !c.hole && boardstudio_contracts::polygon_contains(&c.points, center)
+                    })
+                    .count();
+                let holes_containing = top
+                    .contours
+                    .iter()
+                    .filter(|c| {
+                        c.hole && boardstudio_contracts::polygon_contains(&c.points, center)
+                    })
+                    .count();
+                assert!(
+                    outers_containing > holes_containing,
+                    "{source} on {name}: top shell must have solid roof stock over display (outers={outers_containing}, holes={holes_containing})"
+                );
+                let (shell_lo, shell_hi) = roof_band(top).unwrap();
+                let desired_roof = (recess.depth_mm + 1.0).max(2.0);
+                let (roof_lo, roof_hi) = ((shell_hi - desired_roof).max(shell_lo), shell_hi);
                 assert_has_cut(
                     top,
                     FeatureSemantic::DisplayWindow,
@@ -871,7 +988,8 @@ mod tests {
             "plate must not clear the back reset body"
         );
         let top = find_top_shell(&assembly);
-        let (roof_lo, roof_hi) = roof_band(top).unwrap();
+        let (shell_lo, shell_hi) = roof_band(top).unwrap();
+        let (roof_lo, roof_hi) = ((shell_hi - 2.0).max(shell_lo), shell_hi);
         assert_has_cut(
             top,
             FeatureSemantic::AccessHole,
@@ -1304,16 +1422,16 @@ mod tests {
         assert_has_cut(
             body_by_id(&bodies, "top-case"),
             FeatureSemantic::DisplayWindow,
-            (DISPLAY_X - 5.4, DISPLAY_Y - 11.9),
-            (DISPLAY_X + 5.4, DISPLAY_Y + 13.4),
+            (DISPLAY_X - 5.4, DISPLAY_Y - 13.4),
+            (DISPLAY_X + 5.4, DISPLAY_Y + 11.9),
             5.0,
             3.0,
         );
         assert_has_cut(
             body_by_id(&bodies, "top-case"),
             FeatureSemantic::DisplayWindow,
-            (DISPLAY_X - 6.4, DISPLAY_Y - 12.9),
-            (DISPLAY_X + 6.4, DISPLAY_Y + 14.4),
+            (DISPLAY_X - 6.4, DISPLAY_Y - 14.4),
+            (DISPLAY_X + 6.4, DISPLAY_Y + 12.9),
             5.0,
             1.5,
         );

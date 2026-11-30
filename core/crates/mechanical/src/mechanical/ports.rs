@@ -286,14 +286,17 @@ pub fn part_mounting_candidates<'a>(
     document
         .parts
         .iter()
-        .filter(move |part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
+        .filter(move |part| {
+            board.is_some_and(|board| board.part_ids.contains(&part.id))
+                && !super::clearance::is_mirrored_part_id(&part.id)
+        })
         .filter_map(|part| {
             let definition = document
                 .definitions
                 .iter()
                 .find(|definition| definition.id == part.definition_id)?;
             (is_controller(definition)
-                || !definition.top_interfaces.is_empty()
+                || !super::clearance::resolve_top_interfaces(part, definition).is_empty()
                 || part.socket_kind().is_some()
                 || part.stacked_on().is_some())
             .then_some((part, definition))
@@ -572,7 +575,7 @@ pub(super) fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInte
 /// Vertical span a body occupies: `[z, z + thickness + wall_height]` for walled
 /// bodies (matching CAD `layered.rs` and `part_descriptor_for_body`), or
 /// `[z, z + thickness]` for planar plates.
-fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
+pub(super) fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
     let z = body.body.z?;
     let wall_height = if body.body.kind == CaseKind::Plate {
         0.0

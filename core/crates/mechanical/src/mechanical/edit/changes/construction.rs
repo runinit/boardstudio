@@ -290,13 +290,43 @@ pub(super) fn try_apply(
                     board.id == board_id
                         && board.part_ids.iter().any(|id| id == &spec.parent_part_id)
                 });
-                if !parent_member
-                    || !document
-                        .parts
-                        .iter()
-                        .any(|part| part.id == spec.parent_part_id)
-                {
+                let Some(parent) = document
+                    .parts
+                    .iter()
+                    .find(|part| part.id == spec.parent_part_id)
+                else {
                     return Err("The selected parent part is no longer on this board.".into());
+                };
+                if !parent_member {
+                    return Err("The selected parent part is no longer on this board.".into());
+                }
+                let parent_def = document
+                    .definitions
+                    .iter()
+                    .find(|def| def.id == parent.definition_id);
+                if !parent_def.is_some_and(|def| {
+                    crate::mechanical::clearance::nominal_part_height_mm(parent, def).is_some()
+                }) {
+                    return Err(
+                        "The selected parent part has no nominal height to stack onto.".into(),
+                    );
+                }
+                let child = document.parts.iter().find(|part| part.id == *part_id);
+                let child_def = child.and_then(|c| {
+                    document
+                        .definitions
+                        .iter()
+                        .find(|def| def.id == c.definition_id)
+                });
+                if let (Some(child), Some(child_def), Some(parent_def)) =
+                    (child, child_def, parent_def)
+                    && crate::mechanical::keepouts::component_band(child, child_def)
+                        != crate::mechanical::keepouts::component_band(parent, parent_def)
+                {
+                    return Err(
+                        "A part cannot be stacked on a parent mounted on the opposite PCB face."
+                            .into(),
+                    );
                 }
                 if stack_reaches(document, &spec.parent_part_id, part_id) {
                     return Err("Stacking these parts would create a mounting cycle.".into());

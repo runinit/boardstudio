@@ -224,13 +224,14 @@ fn rect_ccw(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<boardstudio_c
 }
 
 /// Declarative top-face display window interface for 0.91" SSD1306 OLED modules.
+/// Coordinates are in the Y-up BoardStudio document frame (header pads at y = -16.7).
 pub fn top_interfaces(
     _parameters: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Vec<boardstudio_contracts::TopInterface> {
     vec![boardstudio_contracts::TopInterface {
         id: "display-window".into(),
         label: "SSD1306 OLED display".into(),
-        body: rect_ccw(-6.0, -19.7, 6.0, 18.3),
+        body: rect_ccw(-6.0, -18.3, 6.0, 19.7),
         aperture: Some(rect_ccw(-4.5, -11.5, 4.5, 11.5)),
         z_bottom: 0.0,
         height: 4.0,

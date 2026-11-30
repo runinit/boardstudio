@@ -14,7 +14,31 @@ const DEFINITION_PREFIX: &str = "assembly-closure/definition/";
 const MOUNTING_HOLE_SOURCE: &str = "ceoloide/mounting_hole_npth";
 const MAX_SAFE_JS_INTEGER: u64 = 9_007_199_254_740_991;
 
-pub(super) fn nominal_part_height_mm(definition: &PartDefinition) -> Option<f64> {
+/// Declared top-face interfaces for one part: authored `definition.top_interfaces`
+/// win; generator-backed definitions that predate the metadata fall back to the
+/// live footprint registry with merged (definition + part-override) parameters.
+pub(super) fn resolve_top_interfaces(
+    part: &Part,
+    definition: &PartDefinition,
+) -> Vec<TopInterface> {
+    if !definition.top_interfaces.is_empty() {
+        return definition.top_interfaces.clone();
+    }
+    let Some(generator) = definition.generator.as_ref() else {
+        return Vec::new();
+    };
+    let mut parameters = generator.parameters.clone();
+    if let Some(overrides) = &part.generator_parameters {
+        parameters.extend(
+            overrides
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+    }
+    boardstudio_footprints::registry::top_interfaces(&generator.source, &parameters)
+}
+
+pub(super) fn nominal_part_height_mm(part: &Part, definition: &PartDefinition) -> Option<f64> {
     fn highest_top(bands: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
         bands
             .filter(|(bottom, height)| bottom.is_finite() && height.is_finite() && *height > 0.0)
@@ -23,30 +47,26 @@ pub(super) fn nominal_part_height_mm(definition: &PartDefinition) -> Option<f64>
             .reduce(f64::max)
     }
 
-    highest_top(
-        definition
-            .top_interfaces
-            .iter()
-            .map(|i| (i.z_bottom, i.height)),
-    )
-    // The MCU body height excludes the plug and fit space in its USB port interface.
-    .or_else(|| super::ports::is_controller(definition).then_some(4.8))
-    .or_else(|| {
-        highest_top(
-            definition
-                .port_interfaces
-                .iter()
-                .map(|i| (i.z_bottom, i.height)),
-        )
-    })
-    .or_else(|| {
-        let volumes = definition
-            .mechanical_profile
-            .as_ref()?
-            .clearance_volumes
-            .as_ref()?;
-        highest_top(volumes.iter().map(|v| (v.z, v.height)))
-    })
+    let top_interfaces = resolve_top_interfaces(part, definition);
+    highest_top(top_interfaces.iter().map(|i| (i.z_bottom, i.height)))
+        // The MCU body height excludes the plug and fit space in its USB port interface.
+        .or_else(|| super::ports::is_controller(definition).then_some(4.8))
+        .or_else(|| {
+            highest_top(
+                definition
+                    .port_interfaces
+                    .iter()
+                    .map(|i| (i.z_bottom, i.height)),
+            )
+        })
+        .or_else(|| {
+            let volumes = definition
+                .mechanical_profile
+                .as_ref()?
+                .clearance_volumes
+                .as_ref()?;
+            highest_top(volumes.iter().map(|v| (v.z, v.height)))
+        })
 }
 
 /// Return the length-prefixed mirror namespace of a projected standalone part.
@@ -55,6 +75,10 @@ fn mirrored_part_prefix(id: &str) -> Option<&str> {
     let after_pair = rest.get(length.parse::<usize>().ok()?..)?;
     let source = after_pair.strip_prefix("/part/")?;
     id.get(..id.len() - source.len())
+}
+
+pub(super) fn is_mirrored_part_id(id: &str) -> bool {
+    mirrored_part_prefix(id).is_some()
 }
 
 pub(super) fn part_z_offset_mm(
@@ -123,6 +147,20 @@ pub(super) fn part_z_offset_mm(
                     current.id, stack.parent_part_id
                 )
             })?;
+        let current_band = definitions
+            .get(current.definition_id.as_str())
+            .map(|def| super::keepouts::component_band(current, def));
+        let parent_band = definitions
+            .get(parent.definition_id.as_str())
+            .map(|def| super::keepouts::component_band(parent, def));
+        if let (Some(cb), Some(pb)) = (current_band, parent_band)
+            && cb != pb
+        {
+            return Err(format!(
+                "Part {} cannot stack on parent {} on the opposite PCB face.",
+                current.id, parent.id
+            ));
+        }
         layers.push((&current.id, parent, stack.clearance_z_mm, standoff));
         current = parent;
     };
@@ -133,7 +171,7 @@ pub(super) fn part_z_offset_mm(
             .try_fold(base, |offset, (_, parent, gap, standoff)| {
                 let height = definitions
                     .get(parent.definition_id.as_str())
-                    .and_then(|definition| nominal_part_height_mm(definition))
+                    .and_then(|definition| nominal_part_height_mm(parent, definition))
                     .ok_or_else(|| format!("Stack parent {} has no nominal height.", parent.id))?;
                 Ok::<_, String>(offset + height + gap + standoff)
             })?;
@@ -150,18 +188,23 @@ pub(super) fn synthesized_component_volume(
     pcb_thickness: f64,
     offset: f64,
 ) -> Option<CaseOpening> {
-    let height = nominal_part_height_mm(definition)?;
+    let height = nominal_part_height_mm(part, definition)?;
+    let top_interfaces = resolve_top_interfaces(part, definition);
+    let mut local_points: Vec<Vec2> = top_interfaces
+        .iter()
+        .filter(|interface| crate::geometry2d::is_finite_polygon(&interface.body))
+        .flat_map(|interface| interface.body.iter().copied())
+        .collect();
     let courtyard = definition.effective_courtyard(part.keycap);
-    let points = if crate::geometry2d::is_finite_polygon(&courtyard.points) {
+    let points = if !local_points.is_empty() {
+        if crate::geometry2d::is_finite_polygon(&courtyard.points) {
+            local_points.extend(courtyard.points.iter().copied());
+        }
+        super::transform_part_points(part, &super::convex_envelope(local_points))
+    } else if crate::geometry2d::is_finite_polygon(&courtyard.points) {
         super::transform_part_points(part, &courtyard.points)
     } else {
-        let points = definition
-            .top_interfaces
-            .iter()
-            .filter(|interface| crate::geometry2d::is_finite_polygon(&interface.body))
-            .flat_map(|interface| interface.body.iter().copied())
-            .collect();
-        super::transform_part_points(part, &super::convex_envelope(points))
+        return None;
     };
     let z = match super::keepouts::component_band(part, definition) {
         Band::PcbTop => offset,
