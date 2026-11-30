@@ -212,6 +212,13 @@ fn construction_matches(
     if let Some(layout) = expected.gasket_layout.as_mut() {
         layout.supports.clear();
     }
+    if !expected.tray_shared {
+        // Pairs saved before tray construction was shared keep member-local
+        // tray values, so they cannot differ from the pair construction.
+        expected.tray_profile = configuration.tray_profile;
+        expected.tray_rim_height = configuration.tray_rim_height;
+        expected.tray_shared = true;
+    }
     shared_construction(configuration) == expected
 }
 

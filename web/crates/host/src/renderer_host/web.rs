@@ -59,11 +59,6 @@ struct Canvas {
     parked: Cell<bool>,
     lost: Cell<bool>,
     submissions: Cell<u32>,
-    // Consecutive backing-buffer resizes under the current lease; kept in a
-    // cell so no-op `ResizeObserver` callbacks touch zero DOM attributes.
-    resize_count: Cell<u32>,
-    // Last applied device pixel ratio; tracked in a cell for the same reason.
-    last_dpr: Cell<f64>,
     // Accepted full scenes and patches under the current lease.
     scene_submissions: Cell<u32>,
     body_patches: Cell<u32>,
@@ -258,8 +253,6 @@ impl RendererPageHost {
                 parked: Cell::new(false),
                 lost: Cell::new(false),
                 submissions: Cell::new(0),
-                resize_count: Cell::new(0),
-                last_dpr: Cell::new(1.0),
                 scene_submissions: Cell::new(0),
                 body_patches: Cell::new(0),
                 frame: Cell::new(None),
@@ -285,8 +278,6 @@ impl RendererPageHost {
         canvas.sequence.set(0);
         canvas.last_css_size.set((0.0, 0.0));
         canvas.submissions.set(0);
-        canvas.resize_count.set(0);
-        canvas.last_dpr.set(0.0);
         canvas.scene_submissions.set(0);
         canvas.body_patches.set(0);
         *canvas.status.borrow_mut() = status;
@@ -1106,14 +1097,12 @@ impl Canvas {
             canvas.set_width(width);
             canvas.set_height(height);
             self.call("resize", &[width.into(), height.into()])?;
-            let count = self.resize_count.get().saturating_add(1);
-            self.resize_count.set(count);
             if self.submissions.get() > 0 {
                 // Resizing a WebGL2 canvas synchronously clears its drawing buffer;
                 // redraw in the same turn so panel/window resizes never flash blank.
                 let _ = self.cancel_frame();
                 // A failed redraw parks the canvas like a failed frame, but the
-                // resize bookkeeping below (`last_css_size`, `last_dpr`, `Resized`)
+                // resize bookkeeping below (`last_css_size`, `Resized`)
                 // still completes so a later restore measures a consistent canvas.
                 if let Err(error) = self.draw() {
                     self.fail_frame(error);
@@ -1124,9 +1113,6 @@ impl Canvas {
         }
         if css_changed {
             self.last_css_size.set(css_size);
-        }
-        if self.last_dpr.get() != dpr {
-            self.last_dpr.set(dpr);
         }
         if pixel_changed || css_changed {
             self.emit_status(RendererStatus::Resized);

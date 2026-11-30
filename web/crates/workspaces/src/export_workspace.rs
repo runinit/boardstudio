@@ -147,19 +147,26 @@ pub fn ExportWorkspace(
     let _ = mechanical_tick();
     {
         let mechanical_snap = snap.clone();
-        let mechanical_scope = scope.clone();
-        use_effect(use_reactive(
-            (&mechanical_snap, &mechanical_scope),
-            move |(snap, scope)| {
-                dom::request_frame(move || {
-                    if let (Some(snap), Some(scope)) = (snap.as_ref(), scope.as_ref()) {
-                        let _ = mechanical_export_options(snap, scope);
-                    }
-                    let next = mechanical_tick().wrapping_add(1);
-                    mechanical_tick.set(next);
-                });
-            },
-        ));
+        // Key on snapshot identity + scope only: keying on the whole accepted
+        // snapshot would deep-compare the document and scene on every render.
+        use_effect(use_reactive((&snap_meta, &scope), move |(_meta, scope)| {
+            let snap = mechanical_snap.clone();
+            dom::request_frame(move || {
+                // Export may have unmounted before this frame fires. A dropped
+                // tick signal means no listener remains, so skip the uncached
+                // resolve instead of panicking on a dead signal write.
+                let Ok(current) = mechanical_tick.try_peek().map(|tick| *tick) else {
+                    return;
+                };
+                if let (Some(snap), Some(scope)) = (snap.as_ref(), scope.as_ref())
+                    && mechanical_export_options_if_cached(snap, scope).is_none()
+                {
+                    let _ = mechanical_export_options(snap, scope);
+                }
+                let next = current.wrapping_add(1);
+                let _ = mechanical_tick.try_write().map(|mut tick| *tick = next);
+            });
+        }));
     }
     let durability = durability_label(&store.durability.read());
     let embed_used_models = store.status.read().embed_used_models;

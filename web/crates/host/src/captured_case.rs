@@ -644,23 +644,30 @@ fn effective_case_inputs(
         }
     }
     if effective.mechanical.is_some() && target_contours.iter().any(|contour| !contour.hole) {
-        // Replacing contours mutates even when nothing is flipped, so this
-        // also goes through `Arc::make_mut` (a no-op clone when the flipped
-        // branch above already uniquified the scene).
-        let scene = Arc::make_mut(&mut effective_scene);
-        match scene
+        // Decide on the shared scene first: the common case (entry already
+        // has outer contours) replaces nothing and must not pay the
+        // `Arc::make_mut` clone of the accepted scene.
+        let replace = match effective_scene
             .board_contours
-            .iter_mut()
+            .iter()
             .find(|entry| entry.board_id == scope.board_id)
         {
-            Some(entry) if !entry.contours.iter().any(|contour| !contour.hole) => {
-                entry.contours = target_contours;
+            Some(entry) => !entry.contours.iter().any(|contour| !contour.hole),
+            None => true,
+        };
+        if replace {
+            let scene = Arc::make_mut(&mut effective_scene);
+            match scene
+                .board_contours
+                .iter_mut()
+                .find(|entry| entry.board_id == scope.board_id)
+            {
+                Some(entry) => entry.contours = target_contours,
+                None => scene.board_contours.push(BoardContours {
+                    board_id: scope.board_id.clone(),
+                    contours: target_contours,
+                }),
             }
-            None => scene.board_contours.push(BoardContours {
-                board_id: scope.board_id.clone(),
-                contours: target_contours,
-            }),
-            _ => {}
         }
     }
     Ok((effective, effective_scene))

@@ -509,6 +509,33 @@ impl GeometryHasher {
     }
 
     fn case_body(&mut self, body: &CaseBody) {
+        // Exhaustive destructure: a new `CaseBody` field fails to compile
+        // here until it is classified as hashed geometry or skipped
+        // identity below, instead of being silently ignored.
+        let CaseBody {
+            role: _,
+            explosion_group: _,
+            pose: _,
+            ops: _,
+            allow_multi_shell: _,
+            feature_semantics: _,
+            features: _,
+            openings: _,
+            id: _,
+            name: _,
+            board_id: _,
+            kind: _,
+            thickness: _,
+            clearance: _,
+            material_id: _,
+            z: _,
+            wall_height: _,
+            wall_thickness: _,
+            cavity_corner_radius: _,
+            mounts: _,
+            pcb_source: _,
+            gasket: _,
+        } = body;
         // Skip caller-visible identity: id/name/board_id/material_id.
         match body.role {
             None => self.word(0),
@@ -619,6 +646,12 @@ impl GeometryHasher {
 /// caller-visible identity (`revision`/`id`/`name`/`board_id`/`material_id`).
 /// Allocation-free so warm-hit lookups never touch the allocator.
 pub(super) fn geometry_hash(ir: &PreparedCaseIR) -> u64 {
+    // Exhaustive: a new `PreparedCaseIR` field must be hashed or skipped here.
+    let PreparedCaseIR {
+        revision: _,
+        body: _,
+        regions: _,
+    } = ir;
     let mut hasher = GeometryHasher::new();
     hasher.case_body(&ir.body);
     hasher.len(ir.regions.len());
@@ -629,29 +662,86 @@ pub(super) fn geometry_hash(ir: &PreparedCaseIR) -> u64 {
 }
 
 fn same_body(a: &CaseBody, b: &CaseBody) -> bool {
-    a.role == b.role
-        && a.explosion_group == b.explosion_group
-        && a.pose == b.pose
-        && a.ops == b.ops
-        && a.allow_multi_shell == b.allow_multi_shell
-        && a.feature_semantics == b.feature_semantics
-        && a.features == b.features
-        && a.openings == b.openings
-        && a.kind == b.kind
-        && a.thickness == b.thickness
-        && a.clearance == b.clearance
-        && a.z == b.z
-        && a.wall_height == b.wall_height
-        && a.wall_thickness == b.wall_thickness
-        && a.cavity_corner_radius == b.cavity_corner_radius
-        && a.mounts == b.mounts
-        && a.pcb_source == b.pcb_source
-        && a.gasket == b.gasket
+    // Exhaustive destructure of both sides: a new `CaseBody` field fails to
+    // compile until it is compared here or explicitly bound to `_` as
+    // caller-visible identity (id/name/board_id/material_id).
+    let CaseBody {
+        role: a_role,
+        explosion_group: a_explosion_group,
+        pose: a_pose,
+        ops: a_ops,
+        allow_multi_shell: a_allow_multi_shell,
+        feature_semantics: a_feature_semantics,
+        features: a_features,
+        openings: a_openings,
+        id: _,
+        name: _,
+        board_id: _,
+        kind: a_kind,
+        thickness: a_thickness,
+        clearance: a_clearance,
+        material_id: _,
+        z: a_z,
+        wall_height: a_wall_height,
+        wall_thickness: a_wall_thickness,
+        cavity_corner_radius: a_cavity_corner_radius,
+        mounts: a_mounts,
+        pcb_source: a_pcb_source,
+        gasket: a_gasket,
+    } = a;
+    let CaseBody {
+        role: b_role,
+        explosion_group: b_explosion_group,
+        pose: b_pose,
+        ops: b_ops,
+        allow_multi_shell: b_allow_multi_shell,
+        feature_semantics: b_feature_semantics,
+        features: b_features,
+        openings: b_openings,
+        id: _,
+        name: _,
+        board_id: _,
+        kind: b_kind,
+        thickness: b_thickness,
+        clearance: b_clearance,
+        material_id: _,
+        z: b_z,
+        wall_height: b_wall_height,
+        wall_thickness: b_wall_thickness,
+        cavity_corner_radius: b_cavity_corner_radius,
+        mounts: b_mounts,
+        pcb_source: b_pcb_source,
+        gasket: b_gasket,
+    } = b;
+    a_role == b_role
+        && a_explosion_group == b_explosion_group
+        && a_pose == b_pose
+        && a_ops == b_ops
+        && a_allow_multi_shell == b_allow_multi_shell
+        && a_feature_semantics == b_feature_semantics
+        && a_features == b_features
+        && a_openings == b_openings
+        && a_kind == b_kind
+        && a_thickness == b_thickness
+        && a_clearance == b_clearance
+        && a_z == b_z
+        && a_wall_height == b_wall_height
+        && a_wall_thickness == b_wall_thickness
+        && a_cavity_corner_radius == b_cavity_corner_radius
+        && a_mounts == b_mounts
+        && a_pcb_source == b_pcb_source
+        && a_gasket == b_gasket
 }
 
 /// Zero-clone structural equality: the same geometry the stripped
 /// `geometry_key` clone compares, without cloning the caller input.
 pub(super) fn same_geometry(a: &PreparedCaseIR, b: &PreparedCaseIR) -> bool {
+    // Exhaustive: a new `PreparedCaseIR` field must be compared or skipped here.
+    let PreparedCaseIR {
+        revision: _,
+        body: _,
+        regions: _,
+    } = a;
     same_body(&a.body, &b.body) && a.regions == b.regions
 }
 

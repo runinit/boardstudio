@@ -2,6 +2,7 @@
 //!
 //! Introduced under ADR-0042 (formatVersion 9) to replace flat interacting booleans,
 //! string-keyed body-ID branching, and JSON-roundtrip pair overlays.
+use super::components::is_false;
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -618,6 +619,17 @@ pub struct SharedEnclosureSpec {
     pub tray_profile: Option<TrayProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tray_rim_height: Option<f64>,
+    /// Whether `tray_profile`/`tray_rim_height` above are authoritative for
+    /// the pair. Tray values have no default worth distinguishing from a
+    /// user clearing them back to auto (`None`), so unlike the other
+    /// optional overlays they cannot use absence as "leave the member's
+    /// stored value". Specs built by [`Self::from_configuration`] set this,
+    /// making cleared tray values propagate to both halves. It is absent
+    /// (`false`) only on pairs saved before tray construction was shared,
+    /// where each member's stored tray values still win until the first
+    /// shared-construction edit rebuilds the spec and migrates the pair.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tray_shared: bool,
     pub plate_thickness: f64,
     pub plate_foam_thickness: f64,
     pub bottom_foam_thickness: f64,
@@ -662,6 +674,7 @@ impl SharedEnclosureSpec {
             middle_frame: config.middle_frame,
             tray_profile: config.tray_profile,
             tray_rim_height: config.tray_rim_height,
+            tray_shared: true,
             plate_thickness: config.plate_thickness,
             plate_foam_thickness: config.plate_foam_thickness,
             bottom_foam_thickness: config.bottom_foam_thickness,
@@ -705,10 +718,10 @@ impl SharedEnclosureSpec {
         if self.middle_frame.is_some() {
             target.middle_frame = self.middle_frame;
         }
-        if self.tray_profile.is_some() {
+        // Tray values copy unconditionally once shared (see `tray_shared`):
+        // a cleared profile/rim on one half must clear the other half too.
+        if self.tray_shared {
             target.tray_profile = self.tray_profile;
-        }
-        if self.tray_rim_height.is_some() {
             target.tray_rim_height = self.tray_rim_height;
         }
         if self.gasket.is_some() {
@@ -950,17 +963,23 @@ mod tests {
         assert_eq!(right.board_id, "right");
         assert_eq!(right.tray_profile, Some(TrayProfile::LowProfile));
         assert_eq!(right.tray_rim_height, Some(2.5));
-        // Absent legacy documents keep their stored tray values instead of
-        // being cleared when the shared spec omits them.
+        // Pairs saved before tray construction was shared (`tray_shared`
+        // absent) keep each member's stored tray values.
         let mut legacy = split_pair_configuration("legacy");
         legacy.tray_profile = Some(TrayProfile::Recessed);
         legacy.tray_rim_height = Some(6.0);
         let mut bare = SharedEnclosureSpec::from_configuration(&split_pair_configuration("bare"));
         bare.tray_profile = None;
         bare.tray_rim_height = None;
+        bare.tray_shared = false;
         bare.apply_to(&mut legacy);
         assert_eq!(legacy.tray_profile, Some(TrayProfile::Recessed));
         assert_eq!(legacy.tray_rim_height, Some(6.0));
+        // Once shared, clearing the tray values on one half clears the other.
+        bare.tray_shared = true;
+        bare.apply_to(&mut legacy);
+        assert_eq!(legacy.tray_profile, None);
+        assert_eq!(legacy.tray_rim_height, None);
         // JSON round-trip preserves the split-pair fields.
         let encoded = serde_json::to_value(&shared).unwrap();
         assert_eq!(encoded["trayProfile"], "low-profile");
