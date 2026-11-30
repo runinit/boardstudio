@@ -36,7 +36,7 @@ use foam::{
     FoamClearanceCache, add_foam_clearance, fallback_foam_geometry, subtract_foam_exclusions,
 };
 use keepouts::{KeepoutKind, KeepoutMap};
-use part_geometry::{BatterySpace, PartGeometry, collect_part_geometry, resolve_battery_space};
+use part_geometry::{BatterySpace, PartGeometry, resolve_battery_space};
 use stack::{
     dimensions_are_valid, frame_dimensions_are_valid, resolve_foam_contours, resolve_profiles,
 };
@@ -721,60 +721,7 @@ impl<'a> MechanicalResolver<'a> {
         contours: &[Contour],
         frame_contours: &[Contour],
     ) -> PlacementGeometry {
-        let pcb_bottom = -self.config.pcb_thickness;
-        let bottom_foam_z = pcb_bottom - self.config.bottom_foam_thickness;
-        let mut keepouts = KeepoutMap::from_configuration(self.config);
-        let mut geometry = collect_part_geometry(self, board, contours, &mut keepouts);
-        let component_volumes = &mut geometry.component_volumes;
-        let profile_openings = &mut geometry.profile_openings;
-        let module_resolution = crate::modules::resolve(self.document, &self.config.board_id);
-        let part_volume_count = component_volumes.len();
-        let module_floor = self.collect_module_and_hardware(
-            board,
-            &module_resolution,
-            component_volumes,
-            profile_openings,
-            &mut keepouts,
-        );
-        for (index, (owner, volume)) in component_volumes.iter().enumerate() {
-            let kind = if index < part_volume_count {
-                KeepoutKind::ComponentBody
-            } else {
-                KeepoutKind::ModuleVolume
-            };
-            keepouts.add_volume(owner, kind, volume, self.config);
-        }
-        for opening in profile_openings {
-            keepouts.add_volume("", KeepoutKind::PortAccessCorridor, opening, self.config);
-        }
-        let mut floor_z = bottom_foam_z.min(module_floor);
-        if dfm::bottom_rules(self.config).is_some() {
-            // Reserve room for sockets and trimmed leads even when a footprint
-            // supplies no vertical envelope. Deeper authored volumes lower it further.
-            const MIN_UNDER_PCB_CLEARANCE: f64 = 2.5;
-            floor_z = floor_z.min(pcb_bottom - MIN_UNDER_PCB_CLEARANCE);
-        }
-        floor_z = component_volumes
-            .iter()
-            .map(|(_, volume)| volume.z)
-            .fold(floor_z, f64::min);
-        let auto_openings = ports::openings(
-            self.document,
-            self.config,
-            frame_contours,
-            &mut floor_z,
-            &mut keepouts,
-            &mut self.result.diagnostics,
-        );
-
-        PlacementGeometry {
-            keepouts,
-            part_geometry: geometry,
-            part_volume_count,
-            modules: module_resolution,
-            auto_openings,
-            floor_z,
-        }
+        keepouts::build_keepouts(self, board, contours, frame_contours)
     }
 
     fn check_component_clearances_and_pcb(
