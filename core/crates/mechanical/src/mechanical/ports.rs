@@ -63,19 +63,19 @@ impl PortVerticalSweep {
                 tolerance: spec.tolerance_mm.max(0.0),
             },
             Some(EnclosureArchitecture::Gasket { .. }) => {
-                let travel = config.gasket_travel.unwrap_or(0.25).max(0.0);
+                let (down, up, tolerance) = super::datums::effective_gasket_travel(config);
                 Self {
-                    down: travel,
-                    up: travel,
-                    tolerance: 0.05,
+                    down,
+                    up,
+                    tolerance,
                 }
             }
             None if config.mount == MechanicalMount::Gasket => {
-                let travel = config.gasket_travel.unwrap_or(0.25).max(0.0);
+                let (down, up, tolerance) = super::datums::effective_gasket_travel(config);
                 Self {
-                    down: travel,
-                    up: travel,
-                    tolerance: 0.05,
+                    down,
+                    up,
+                    tolerance,
                 }
             }
             _ => Self::default(),

@@ -494,13 +494,9 @@ fn check_siblings(
         if !z_overlaps(shape.z_band, band) {
             continue;
         }
-        let points = regular_polygon(mount.at, radius, radius, 32, true);
-        let (gap, marker) = signed_gap(
-            &shape.points,
-            shape.circle,
-            &points,
-            Some((mount.at, radius)),
-        );
+        // Both circles resolve analytically inside `signed_gap`, which never
+        // reads the polygon points; skip the dead 32-gon allocation.
+        let (gap, marker) = signed_gap(&shape.points, shape.circle, &[], Some((mount.at, radius)));
         let required = if target_mount_id.is_some() {
             MOUNT_PEER_GAP_MM
         } else {

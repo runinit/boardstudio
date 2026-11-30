@@ -1232,7 +1232,14 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
         for mount in body.mounts.take().into_iter().flatten() {
             let mut drill_top = top;
             if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
-                let boss_base = base + body.thickness;
+                // Lid bosses hang from the roof slab (`wall_z_max - height`, matching
+                // `sculpting::ensure_ops_shell`); tray bosses rise from the floor slab.
+                let is_lid = body.kind == CaseKind::Lid;
+                let boss_base = if is_lid {
+                    base + body.wall_height.unwrap_or(0.0) - height
+                } else {
+                    base + body.thickness
+                };
                 drill_top = drill_top.max(boss_base + height);
                 ops.push(BodyOp::UnionCylinder {
                     id: format!("boss:{}", mount.id),
@@ -1888,6 +1895,66 @@ pub(super) mod tests {
             finding.message.contains("switch web"),
             "{}",
             finding.message
+        );
+    }
+
+    #[test]
+    fn lid_boss_hangs_from_the_roof_slab() {
+        // Lid stock: walls `[2.0, 6.0)`, roof slab `[6.0, 8.0]`. Lid bosses hang
+        // from `wall_z_max - height` (matching `sculpting::ensure_ops_shell`);
+        // the drifted `base + thickness` would float the boss `[4.0, 7.0]`
+        // half-embedded in the roof slab.
+        let mut shell = plate_case_ir(
+            0,
+            "top-case",
+            "Top case",
+            "board",
+            Some(2.0),
+            2.0,
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        );
+        shell.body.kind = CaseKind::Lid;
+        shell.body.wall_height = Some(4.0);
+        shell.body.mounts = Some(vec![Mount {
+            id: "lid-boss".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.0,
+            boss_diameter: Some(5.0),
+            height: Some(3.0),
+        }]);
+        let stock = vec![BodyOp::Extrude {
+            id: "stock:0".into(),
+            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
+            holes: Vec::new(),
+            z_min: 2.0,
+            z_max: 8.0,
+            semantic: None,
+        }];
+        let mut bodies = vec![shell];
+        let diagnostics = lower_pending_exact_shells(&mut bodies, vec![("top-case".into(), stock)]);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let ops = &bodies[0].body.ops;
+        let mut boss = None;
+        let mut drill = None;
+        for op in ops {
+            match op {
+                BodyOp::UnionCylinder {
+                    id, z_min, z_max, ..
+                } if id == "boss:lid-boss" => boss = Some((*z_min, *z_max)),
+                BodyOp::SubtractCylinder {
+                    id, z_min, z_max, ..
+                } if id == "hole:lid-boss" => drill = Some((*z_min, *z_max)),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            boss.unwrap_or_else(|| panic!("lid boss lowers: {ops:?}")),
+            (3.0, 6.0)
+        );
+        assert_eq!(
+            drill.unwrap_or_else(|| panic!("lid drill lowers: {ops:?}")),
+            (2.0, 8.0)
         );
     }
 }

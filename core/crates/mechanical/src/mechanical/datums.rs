@@ -46,6 +46,25 @@ pub(super) fn plate_stock_range(body: &CaseBody) -> (f64, f64) {
     (bottom, bottom + body.thickness)
 }
 
+/// Canonical gasket travel envelope `(down, up, tolerance)` shared by port
+/// sweeps and attachment clearance checks, anchored to
+/// [`INTERNAL_GASKET_TRAVEL`](super::gasket::INTERNAL_GASKET_TRAVEL) and the
+/// internal-gasket tolerance (falling back to the default internal gasket
+/// tolerance when no custom internal gasket is configured).
+pub(super) fn effective_gasket_travel(config: &MechanicalConfiguration) -> (f64, f64, f64) {
+    let travel = config
+        .gasket_travel
+        .unwrap_or(super::gasket::INTERNAL_GASKET_TRAVEL)
+        .max(0.0);
+    let tolerance = config
+        .internal_gasket
+        .as_ref()
+        .map(|settings| settings.tolerance)
+        .unwrap_or_else(|| super::default_internal_gasket().tolerance)
+        .max(0.0);
+    (travel, travel, tolerance)
+}
+
 /// Shared gasket cavity floor and bottom-shell base Z solver used by both
 /// `EnclosureDatums` and `gasket::internal::envelope`.
 pub(super) fn gasket_floor_and_bottom(
