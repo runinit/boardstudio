@@ -95,8 +95,8 @@ pub fn decode_result(value: JsValue) -> Result<CadResult, String> {
         bodies.push(CadBodyMesh {
             id,
             name,
-            positions,
-            normals,
+            positions: positions.into(),
+            normals: normals.into(),
         });
     }
     let bounds = nullable_field(&value, "bounds", decode_loose)?;
