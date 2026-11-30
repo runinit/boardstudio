@@ -109,7 +109,8 @@ pub(super) fn controlled_provider(unqualified: bool) -> JsValue {
                 if ('qualificationLimits' in q || 'analysisRef' in q.left || 'analysisMesh' in q.right) throw new Error('raw metadata must retain its v1 key set');
                 controls.raw++; return structuredClone(a.rawObservationExample);
             },
-            preview_body() {
+            preview_body_json(json) {
+                if (typeof json !== 'string' || !JSON.parse(json).body) throw new Error('preview_body_json expects a PreparedCaseIR JSON string');
                 return {positions:new Float32Array([0,0,0,1,0,0,0,1,0]),normals:new Float32Array([0,0,1,0,0,1,0,0,1])};
             },
             build_keycaps(input) {
