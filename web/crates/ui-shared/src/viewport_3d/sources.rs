@@ -4,7 +4,7 @@
 
 use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_web_runtime::runtime::{KeycapsCadPreview, KeycapsPreviewInput, Runtime};
-use dioxus::prelude::*;
+use dioxus::{core::Task, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -23,60 +23,43 @@ pub fn use_keycaps_cad_preview(
     runtime: Rc<Runtime>,
     input: Option<KeycapsPreviewInput>,
 ) -> KeycapsCadPreviewState {
-    let alive = use_hook(|| Rc::new(Cell::new(true)));
-    use_drop({
-        let alive = alive.clone();
-        let runtime = runtime.clone();
-        move || {
-            alive.set(false);
-            runtime.cancel_keycaps_cad_preview();
-        }
-    });
-    let mut preview = use_signal(|| None::<Rc<KeycapsCadPreview>>);
-    let mut pending = use_signal(|| false);
+    let active = use_hook(|| Rc::new(Cell::new(None::<Task>)));
+    let mut preview = use_signal(|| None::<(KeycapsPreviewInput, Rc<KeycapsCadPreview>)>);
     let mut error = use_signal(|| None::<(KeycapsPreviewInput, String)>);
-    let mut sequence = use_signal(|| 0_u64);
     let mut retry_generation = use_signal(|| 0_u64);
     use_effect(use_reactive((&input, &retry_generation()), {
         let runtime = runtime.clone();
-        let alive = alive.clone();
         move |(input, _retry)| {
-            // This effect owns the sequence; reading it reactively here would make its
-            // own write restart the effect and continually cancel the CAD request.
-            let next = sequence.peek().saturating_add(1);
-            sequence.set(next);
-            runtime.cancel_keycaps_cad_preview();
+            if let Some(task) = active.take() {
+                task.cancel();
+            }
             preview.set(None);
             error.set(None);
-            let Some(input) = input else {
-                pending.set(false);
+            let Some(input) = input else { return };
+            if let Some(ready) = runtime.cached_keycaps_cad_preview(&input) {
+                preview.set(Some((input, ready)));
                 return;
-            };
-            pending.set(true);
+            }
             let runtime = runtime.clone();
-            let alive = alive.clone();
-            spawn(async move {
-                let result = runtime.request_keycaps_cad_preview(input.clone()).await;
-                if !alive.get() || sequence.peek().ne(&next) {
-                    return;
-                }
-                pending.set(false);
-                match result {
-                    Ok(ready) => {
-                        preview.set(Some(Rc::new(ready)));
-                        error.set(None);
-                    }
+            // Dioxus drops the task on unmount, which cancels just this worker job.
+            active.set(Some(spawn(async move {
+                match runtime.request_keycaps_cad_preview(input.clone()).await {
+                    Ok(ready) => preview.set(Some((input, ready))),
                     Err(message) => error.set(Some((input, message))),
                 }
-            });
+            })));
         }
     }));
-    let retry = use_callback(move |_| retry_generation.set(retry_generation() + 1));
+    let retry = use_callback(move |_| retry_generation += 1);
+    let preview = preview()
+        .and_then(|(source, ready)| (input.as_ref() == Some(&source)).then_some(ready))
+        .or_else(|| runtime.cached_keycaps_cad_preview(input.as_ref()?));
+    let error =
+        error().and_then(|(failed, message)| (input.as_ref() == Some(&failed)).then_some(message));
     KeycapsCadPreviewState {
-        preview: preview(),
-        pending: pending(),
-        error: error()
-            .and_then(|(failed, message)| (input.as_ref() == Some(&failed)).then_some(message)),
+        pending: input.is_some() && preview.is_none() && error.is_none(),
+        preview,
+        error,
         retry,
     }
 }
@@ -89,11 +72,6 @@ pub fn prewarm_renderer_module() {
     });
 }
 
-thread_local! {
-    /// Mounted workspaces that keep the canonical Layout preview warm.
-    static LAYOUT_PREVIEW_RETAINERS: Cell<usize> = const { Cell::new(0) };
-}
-
 /// Drop the warm 3D projection payload and the parked WebGL2 renderer.
 fn release_warm_3d() {
     crate::viewport_3d::clear_warm_projection_cache();
@@ -104,31 +82,42 @@ fn release_warm_3d() {
 /// so switching boards/projects or closing a project from any workspace (including
 /// Case and Parts) never leaves multi-MB meshes or a parked WebGL2 context behind.
 pub fn use_warm_3d_scope_lifetime(scope: Signal<Option<boardstudio_application::Scope>>) {
+    let lifecycle = boardstudio_web_ui_model::try_use_app_store().map(|store| store.lifecycle);
+    let release_after_close = move || {
+        // Canvas cleanup can park during the same diff that drops the Editor.
+        boardstudio_web_host::dom::request_frame(move || {
+            if scope.try_peek().ok().is_none_or(|value| value.is_none())
+                || lifecycle.is_some_and(|state| {
+                    state
+                        .try_peek()
+                        .ok()
+                        .is_none_or(|value| *value == boardstudio_application::Lifecycle::Closed)
+                })
+            {
+                release_warm_3d();
+            }
+        });
+    };
+    use_drop(move || {
+        release_warm_3d();
+        release_after_close();
+    });
     let previous = use_hook(|| Rc::new(RefCell::new(scope.peek().clone())));
     use_effect(move || {
-        let current = scope.read().clone();
+        let closed = lifecycle
+            .is_some_and(|state| *state.read() == boardstudio_application::Lifecycle::Closed);
+        let current = if closed { None } else { scope.read().clone() };
         if *previous.borrow() != current {
             *previous.borrow_mut() = current.clone();
             release_warm_3d();
             if current.is_none() {
-                // Child `MountedCanvas::use_drop` may park during this same unmount;
-                // flush once more on the next frame if no project reopened.
-                boardstudio_web_host::dom::request_frame(move || {
-                    if scope.try_peek().ok().is_none_or(|s| s.is_none()) {
-                        release_warm_3d();
-                    }
-                });
+                release_after_close();
             }
         }
     });
 }
 
-/// Called by every workspace root that shows the canonical Layout preview in 3D
-/// (Layout, PCB, Keymap, Keycaps). While one is mounted, a same-board preview stays
-/// warm across its 2D <-> 3D toggles; leaving for a workspace that holds no
-/// retention (Case, Parts, …) retires it on the next frame so multi-MB meshes are
-/// not held indefinitely. Board/project switches and closes are released solely by
-/// [`use_warm_3d_scope_lifetime`] at the app shell.
+/// Reconcile the Layout preview with the accepted source even in 2D mode.
 pub fn use_layout_preview_retention(runtime: Rc<Runtime>) {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
@@ -141,20 +130,6 @@ pub fn use_layout_preview_retention(runtime: Rc<Runtime>) {
             .as_ref()
             .map(|accepted| accepted.token),
     );
-    use_hook(|| LAYOUT_PREVIEW_RETAINERS.with(|count| count.set(count.get() + 1)));
-    use_drop({
-        let runtime = runtime.clone();
-        move || {
-            LAYOUT_PREVIEW_RETAINERS.with(|count| count.set(count.get().saturating_sub(1)));
-            // The next workspace root mounts in the same diff; check once it has.
-            boardstudio_web_host::dom::request_frame(move || {
-                if LAYOUT_PREVIEW_RETAINERS.with(Cell::get) == 0 {
-                    runtime.reconcile_layout_source_request(None);
-                    release_warm_3d();
-                }
-            });
-        }
-    });
     use_effect(use_reactive((&key,), move |(key,)| {
         // Same-scope edits only replace the single cache slot (and the parked
         // renderer's next `setScene` replaces its meshes); clearing on them would

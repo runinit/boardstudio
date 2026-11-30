@@ -287,6 +287,7 @@ pub(super) struct BoardPreviewTarget<'a> {
     pub(super) revision: u64,
     pub(super) prefix: &'a str,
     pub(super) label: &'a str,
+    pub(super) share_pcb_preview: bool,
 }
 
 impl Runtime {
@@ -306,9 +307,9 @@ impl Runtime {
         let result = match target.request {
             BoardPreviewRequest::Authored(prepare) => self.run_preview_pipeline(
                 prepare.as_ref().clone(),
-                target.operation,
-                target.scope.clone(),
+                target.scope,
                 generation,
+                target.share_pcb_preview,
                 is_current.clone(),
             ),
             BoardPreviewRequest::Imported { asset, .. } => {
@@ -383,12 +384,18 @@ impl Runtime {
         expected_token: SnapshotToken,
         expected_revision: u64,
     ) -> Result<(), String> {
+        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
+            return Err("The project is closed.".into());
+        }
         let _ =
             self.accepted_for_preview(&expected_scope, expected_token, expected_revision, "Case")?;
         if self.native_case_preview().is_some() || self.native_case_preview_pending() {
             return Ok(());
         }
         crate::platform::yield_for_paint().await;
+        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
+            return Err("The project is closed.".into());
+        }
         let accepted =
             self.accepted_for_preview(&expected_scope, expected_token, expected_revision, "Case")?;
         if self.native_case_preview().is_some() || self.native_case_preview_pending() {
@@ -425,6 +432,14 @@ impl Runtime {
             revision: capture.document.revision,
             prefix: "case-preview",
             label: "Case",
+            share_pcb_preview: !accepted
+                .document
+                .hardware
+                .iter()
+                .flat_map(|hardware| &hardware.instances)
+                .any(|instance| {
+                    Some(&instance.id) == expected_scope.instance_id.as_ref() && instance.flipped
+                }),
         };
         let cap = capture.clone();
         match self
@@ -462,7 +477,7 @@ impl Runtime {
             capture.lease.invalidate();
             return Err("Parts preview source changed before preparation".into());
         }
-        let Ok(operation) = self.next_safe_operation("Parts preview operation identity") else {
+        let Ok(_) = self.next_safe_operation("Parts preview operation identity") else {
             capture.lease.invalidate();
             return Err(
                 "Parts preview operation identity is outside the safe integer range".into(),
@@ -473,9 +488,9 @@ impl Runtime {
             .weak_guard(move |runtime| runtime.parts_preview_capture_is_current(&current_capture));
         let preview = self.run_preview_pipeline(
             capture.request.clone(),
-            operation,
-            capture.sample_scope.clone(),
+            &capture.sample_scope,
             capture.owner.source_generation,
+            false,
             is_current.clone(),
         )?;
         if !is_current() {
@@ -532,10 +547,10 @@ impl Runtime {
     /// each workflow; this method owns only the established preview pipeline.
     pub(super) fn run_preview_pipeline(
         &self,
-        request: PrepareExportRequest,
-        _operation: u64,
-        scope: Scope,
+        mut request: PrepareExportRequest,
+        scope: &Scope,
         source_generation: u64,
+        share_pcb_preview: bool,
         is_current: Rc<dyn Fn() -> bool>,
     ) -> Result<PcbPreview, String> {
         if source_generation == 0 || source_generation > MAX_SAFE_INTEGER {
@@ -549,15 +564,151 @@ impl Runtime {
         {
             return Err("Preview request does not match its captured board source".into());
         }
-        if !is_current() {
+        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) || !is_current() {
             return Err("Accepted board preview source became stale".into());
         }
+        let key = if share_pcb_preview {
+            // Both callers already projected mirrored parts. For boards without mounted
+            // modules, the extra Case metadata has no bearing on KiCad preview. Module
+            // support and placement can read it, so those documents must match in full.
+            let doc = &mut request.document;
+            if doc.modules.is_empty() {
+                doc.mechanical = None;
+                doc.mechanical_auto = false;
+                doc.physical_instance_id = None;
+                doc.mirrored_pairs.clear();
+            }
+            if let Some((key, preview)) = self.previews.last_pcb_preview.borrow().as_ref()
+                && request.expected_revision == key.expected_revision
+                && request.target == key.target
+                && request.document == key.document
+                && request.contours == key.contours
+                && request.model_paths == key.model_paths
+            {
+                return Ok(preview.clone());
+            }
+            Some(request.clone())
+        } else {
+            None
+        };
         let expected_revision = request.expected_revision;
         let preview = boardstudio_core::artifact::preview_pcb(request)
             .map_err(|error| error.format_with_diagnostics())?;
         if preview.revision != expected_revision {
             return Err("Core returned a board preview for another revision".into());
         }
+        if let Some(key) = key {
+            *self.previews.last_pcb_preview.borrow_mut() = Some((key, preview.clone()));
+        }
         Ok(preview)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use crate::test_support::block_on;
+    use crate::test_support::{
+        in_process_support::board_document, new_native_runtime,
+        project_name_test_support::open_document,
+    };
+    use boardstudio_application::Resolution;
+    use boardstudio_model::model::{
+        EditOperation, HardwareConfiguration, HardwareTopology, Operation, OutlineFeature,
+        PhysicalBoardInstance, Vec2,
+    };
+
+    #[test]
+    fn authored_layout_and_case_share_a_preview_for_the_same_pcb_inputs() {
+        let runtime = new_native_runtime();
+        let mut doc = board_document();
+        doc.boards[0].outline_ids.push("edge".into());
+        doc.outline.push(OutlineFeature::Rect {
+            id: "edge".into(),
+            center: Vec2 { x: 8., y: 5. },
+            size: Vec2 { x: 12., y: 6. },
+            radius: 0.,
+            rotation: None,
+            anchor_part_id: None,
+            operation: Operation::Add,
+        });
+        let board_id = doc.boards[0].id.clone();
+        doc.hardware = Some(HardwareConfiguration {
+            topology: HardwareTopology::Split,
+            instances: [("left", "central", false), ("right", "peripheral", true)]
+                .into_iter()
+                .map(|(half, role, flipped)| PhysicalBoardInstance {
+                    id: half.into(),
+                    name: half.into(),
+                    board_id: board_id.clone(),
+                    half: half.into(),
+                    role: role.into(),
+                    flipped,
+                    controller_part_id: None,
+                    mechanical: None,
+                    mechanical_disabled: false,
+                    construction_ownership: Default::default(),
+                    mechanical_identity_reservation: None,
+                })
+                .collect(),
+            ..Default::default()
+        });
+        block_on(open_document(&runtime, doc));
+        runtime
+            .navigate(board_id.clone(), Some("left".into()))
+            .unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.accepted_snapshot().unwrap();
+        let revision = accepted.document.revision;
+        block_on(runtime.prepare_layout_preview(scope.clone(), accepted.token, revision)).unwrap();
+        let cache = &runtime.previews.last_pcb_preview;
+        let (layout_key, layout_pcb) = cache.borrow().clone().unwrap();
+        block_on(runtime.prepare_native_case_preview(scope.clone(), accepted.token, revision))
+            .unwrap();
+        assert_eq!(
+            cache.borrow().as_ref().unwrap().0.snapshot_token,
+            layout_key.snapshot_token
+        );
+        assert_eq!(runtime.native_case_preview().unwrap().preview, layout_pcb);
+
+        let revised = runtime
+            .commit_with("Rename PCB preview fixture", |_| {
+                Resolution::submit(
+                    vec![],
+                    EditOperation::RenameProject {
+                        name: "Revised".into(),
+                    },
+                )
+            })
+            .unwrap();
+        assert!(cache.borrow().is_none());
+        block_on(runtime.prepare_layout_preview(scope, revised.token, revised.document.revision))
+            .unwrap();
+        assert_eq!(
+            cache.borrow().as_ref().unwrap().1.revision,
+            revised.document.revision
+        );
+
+        runtime.navigate(board_id, Some("right".into())).unwrap();
+        assert!(cache.borrow().is_none());
+        assert!(runtime.layout_source_generation().is_none());
+        let scope = runtime.scope().unwrap();
+        block_on(runtime.prepare_layout_preview(
+            scope.clone(),
+            revised.token,
+            revised.document.revision,
+        ))
+        .unwrap();
+        let canonical = cache.borrow().as_ref().unwrap().0.snapshot_token.clone();
+        block_on(runtime.prepare_native_case_preview(
+            scope,
+            revised.token,
+            revised.document.revision,
+        ))
+        .unwrap();
+        assert_ne!(
+            runtime.native_case_preview().unwrap().preview.contours,
+            layout_pcb.contours
+        );
+        assert_eq!(cache.borrow().as_ref().unwrap().0.snapshot_token, canonical);
     }
 }

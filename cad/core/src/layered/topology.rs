@@ -224,11 +224,13 @@ fn partitions(
     source: Option<&contours::Source>,
     index: &PartitionIndex,
 ) -> Vec<(f64, [f64; 2])> {
-    let mut values = vec![(0., [a.x, a.y]), (1., [b.x, b.y])];
+    // Endpoints outrank authored junctions, which outrank geometric matches.
+    let mut values = vec![(0., [a.x, a.y], 2), (1., [b.x, b.y], 2)];
     if a.bulge == 0. {
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let length = dx * dx + dy * dy;
+        let cross_tolerance = contours::POSITION_EPS * length.sqrt();
         let pad = contours::AABB_DISJOINT_EPS;
         let min_x = a.x.min(b.x) - pad;
         let max_x = a.x.max(b.x) + pad;
@@ -248,10 +250,10 @@ fn partitions(
                 continue;
             }
             let same_source = matches!(source,Some(contours::Source::Line(first,last)) if p.lines.iter().any(|(a,b)| (a==first && b==last)||(b==first && a==last)));
-            if same_source || (dx * y - dy * x).abs() <= 1e-9 * length.sqrt() {
+            if same_source || (dx * y - dy * x).abs() <= cross_tolerance {
                 let t = (x * dx + y * dy) / length;
                 if t > 0. && t < 1. {
-                    values.push((t, p.xy));
+                    values.push((t, p.xy, u8::from(same_source)));
                 }
             }
         }
@@ -272,18 +274,27 @@ fn partitions(
                 }
                 let distance = arc_distance(circle.center, first, xy, sign);
                 if distance > 0. && distance < span {
-                    values.push((distance / span, xy));
+                    values.push((distance / span, xy, 1));
                 }
             }
         }
     }
-    values.sort_unstable_by(|a, b| {
-        a.0.total_cmp(&b.0)
-            .then_with(|| a.1[0].total_cmp(&b.1[0]))
-            .then_with(|| a.1[1].total_cmp(&b.1[1]))
+    let compare_xy =
+        |a: [f64; 2], b: [f64; 2]| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]));
+    values.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| compare_xy(a.1, b.1)));
+    values.dedup_by(|next, kept| {
+        if (next.2 == 2 && kept.2 == 2)
+            || (next.1[0] - kept.1[0]).hypot(next.1[1] - kept.1[1]) > contours::POSITION_EPS
+        {
+            return false;
+        }
+        // Resolve ties by coordinate so wall and cap traversals agree in either direction.
+        if next.2 > kept.2 || (next.2 == kept.2 && compare_xy(next.1, kept.1).is_lt()) {
+            *kept = *next;
+        }
+        true
     });
-    values.dedup_by(|a, b| a.1 == b.1);
-    values
+    values.into_iter().map(|(t, xy, _)| (t, xy)).collect()
 }
 fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], features: &[Feature]) {
     for (feature_index, feature) in features.iter().enumerate() {
@@ -749,6 +760,45 @@ mod tests {
                 .collect::<Vec<_>>(),
             [[0., 0.], junction, [8., 6.]]
         );
+    }
+
+    #[test]
+    fn long_and_cap_sub_edges_keep_the_same_authored_junction() {
+        let line = ([0., 0.], [8., 6.]);
+        let source = contours::Source::Line(line.0, line.1);
+        let first = [2., 1.5];
+        let junction = [4., 3.];
+        let last = [6., 4.5];
+        let points = PartitionIndex {
+            points: [
+                (first, vec![line]),
+                ([4. - contours::POSITION_EPS / 2., 3.], vec![]),
+                (junction, vec![line]),
+                (last, vec![line]),
+            ]
+            .into_iter()
+            .map(|(xy, lines)| PartitionPoint {
+                xy,
+                lines,
+                circles: vec![],
+            })
+            .collect(),
+            by_circle: HashMap::new(),
+        };
+        let split = |a: [f64; 2], b: [f64; 2]| {
+            partitions(
+                PlineVertex::new(a[0], a[1], 0.),
+                PlineVertex::new(b[0], b[1], 0.),
+                Some(&source),
+                &points,
+            )
+            .into_iter()
+            .map(|(_, xy)| xy)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(split(first, last), [first, junction, last]);
+        assert_eq!(split(line.0, line.1)[1..4], [first, junction, last]);
+        assert_eq!(split(last, first), [last, junction, first]);
     }
 
     #[test]

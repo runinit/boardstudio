@@ -4,9 +4,11 @@ use crate::model::{
     Side, Vec2,
 };
 use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay::ShapeType;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::overlay::FloatOverlay;
 use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::i_float::{adapter::FloatPointAdapter, float::rect::FloatRect};
 use i_overlay::i_shape::source::float::resource::ShapeResource;
 use i_overlay::mesh::float::{
     outline::offset::OutlineOffset,
@@ -52,6 +54,38 @@ pub fn overlay(
     rule: BooleanOverlayRule,
 ) -> Vec<Vec<Vec<[f64; 2]>>> {
     subject.overlay(clip, rule.into(), FillRule::EvenOdd)
+}
+
+/// Even-odd overlay on a shared micrometre grid for mating enclosure profiles.
+pub fn overlay_fixed_scale(
+    subject: &impl ShapeResource<[f64; 2]>,
+    clip: &impl ShapeResource<[f64; 2]>,
+    rule: BooleanOverlayRule,
+) -> Vec<Vec<Vec<[f64; 2]>>> {
+    let mut extent: f64 = 0.0;
+    let mut capacity = 0;
+    for path in subject.iter_paths().chain(clip.iter_paths()) {
+        capacity += path.len();
+        for &[x, y] in path {
+            if !x.is_finite() || !y.is_finite() {
+                return Vec::new();
+            }
+            extent = extent.max(x.abs()).max(y.abs());
+        }
+    }
+    // Fixed scale alone still centres the grid on the input bounds. Every pass
+    // must use the same origin as well, so untouched walls have identical bits.
+    let Ok(bounds) = FloatRect::new(-extent, extent, -extent, extent) else {
+        return Vec::new();
+    };
+    let Ok(adapter) = FloatPointAdapter::<_, i64>::try_with_scale_conservative(bounds, SCALE)
+    else {
+        return Vec::new();
+    };
+    FloatOverlay::with_adapter(adapter, capacity)
+        .unsafe_add_source(subject, ShapeType::Subject)
+        .unsafe_add_source(clip, ShapeType::Clip)
+        .overlay(rule.into(), FillRule::EvenOdd)
 }
 
 /// Place one part-local point in board space: mirror X on the back face, then

@@ -155,6 +155,9 @@ impl Runtime {
         expected_token: SnapshotToken,
         expected_revision: u64,
     ) -> Result<(), String> {
+        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
+            return Err("The project is closed.".into());
+        }
         let accepted = self.accepted_for_preview(
             &expected_scope,
             expected_token,
@@ -193,6 +196,7 @@ impl Runtime {
             revision: capture.document.revision,
             prefix: "layout-preview",
             label: "Layout",
+            share_pcb_preview: true,
         };
         let cap = capture.clone();
         if let Err((_, error)) = self
