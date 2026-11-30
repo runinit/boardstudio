@@ -186,10 +186,11 @@ pub(super) fn apply_change(
                 profile.plate_to_pcb = configuration.plate_to_pcb;
             }
         }
-        if (previous.plate_foam_thickness
-            - crate::mechanical::default_plate_foam_thickness(previous_gap))
-        .abs()
-            < 0.001
+        if previous.plate_foam_thickness > 0.0
+            && (previous.plate_foam_thickness
+                - crate::mechanical::default_plate_foam_thickness(previous_gap))
+            .abs()
+                < 0.001
         {
             configuration.plate_foam_thickness =
                 crate::mechanical::default_plate_foam_thickness(configuration.plate_to_pcb);

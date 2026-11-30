@@ -634,10 +634,23 @@ pub fn critical_fit_parts(
     if is_resolved {
         return resolved.to_vec();
     }
+    let is_sandwich = matches!(
+        configuration.architecture,
+        Some(boardstudio_model::model::EnclosureArchitecture::Sandwich { .. })
+    );
+    let is_plateless = matches!(
+        configuration.architecture,
+        Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+            plate_mode: boardstudio_model::model::PlateMode::Plateless,
+            ..
+        })
+    );
     [
-        Some(("plate", "Plate")),
-        (configuration.plate_foam_thickness > 0.0).then_some(("plate-foam", "Plate foam")),
-        (configuration.bottom_foam_thickness > 0.0).then_some(("bottom-foam", "Bottom foam")),
+        (!is_plateless).then_some(("plate", "Plate")),
+        (!is_sandwich && !is_plateless && configuration.plate_foam_thickness > 0.0)
+            .then_some(("plate-foam", "Plate foam")),
+        (!is_sandwich && configuration.bottom_foam_thickness > 0.0)
+            .then_some(("bottom-foam", "Bottom foam")),
         Some(("bottom", "Bottom")),
         (configuration.bottom_style == Some(MechanicalBottomStyle::Sheet)
             && configuration.middle_frame == Some(true))

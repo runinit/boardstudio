@@ -1391,15 +1391,47 @@ fn MechanicalSettingsBody(
                     boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                         title: "Foam, PCB & opening allowances".to_owned(),
                         default_open: false,
-                        ToggleField { label: "Plate foam", checked: plate_foam_on,
-                            on_commit: move |enabled| send.send(plate_foam_toggle_patch(enabled, plate_gap)) }
-                        if plate_foam_on {
-                            {dimension("Plate foam thickness", MechanicalDimension::PlateFoamThickness, config.plate_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateFoamThickness, value }))}
-                        }
-                        ToggleField { label: "Bottom foam", checked: bottom_foam_on,
-                            on_commit: move |enabled| send.send(bottom_foam_toggle_patch(enabled)) }
-                        if bottom_foam_on {
-                            {dimension("Bottom foam thickness", MechanicalDimension::BottomFoamThickness, config.bottom_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomFoamThickness, value }))}
+                        {
+                            let is_sandwich = matches!(
+                                config.architecture,
+                                Some(boardstudio_model::model::EnclosureArchitecture::Sandwich { .. })
+                            );
+                            let is_plateless = matches!(
+                                config.architecture,
+                                Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+                                    plate_mode: boardstudio_model::model::PlateMode::Plateless,
+                                    ..
+                                })
+                            );
+                            let plate_foam_disabled_reason = if is_sandwich {
+                                Some("Foam layers are not generated for stacked sandwich cases.".to_owned())
+                            } else if is_plateless {
+                                Some("Plate foam is omitted in plateless builds.".to_owned())
+                            } else {
+                                None
+                            };
+                            let bottom_foam_disabled_reason = is_sandwich
+                                .then(|| "Foam layers are not generated for stacked sandwich cases.".to_owned());
+                            rsx! {
+                                ToggleField {
+                                    label: "Plate foam",
+                                    checked: plate_foam_on && plate_foam_disabled_reason.is_none(),
+                                    disabled_reason: plate_foam_disabled_reason.clone(),
+                                    on_commit: move |enabled| send.send(plate_foam_toggle_patch(enabled, plate_gap))
+                                }
+                                if plate_foam_on && plate_foam_disabled_reason.is_none() {
+                                    {dimension("Plate foam thickness", MechanicalDimension::PlateFoamThickness, config.plate_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateFoamThickness, value }))}
+                                }
+                                ToggleField {
+                                    label: "Bottom foam",
+                                    checked: bottom_foam_on && bottom_foam_disabled_reason.is_none(),
+                                    disabled_reason: bottom_foam_disabled_reason.clone(),
+                                    on_commit: move |enabled| send.send(bottom_foam_toggle_patch(enabled))
+                                }
+                                if bottom_foam_on && bottom_foam_disabled_reason.is_none() {
+                                    {dimension("Bottom foam thickness", MechanicalDimension::BottomFoamThickness, config.bottom_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomFoamThickness, value }))}
+                                }
+                            }
                         }
                         div { class: "od-field-row",
                             {dimension("PCB thickness", MechanicalDimension::PcbThickness, config.pcb_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PcbThickness, value }))}

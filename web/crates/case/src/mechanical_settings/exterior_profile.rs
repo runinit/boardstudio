@@ -98,10 +98,14 @@ pub(crate) fn ExteriorProfileSection(
                 div { class: "flex flex-wrap gap-1.5", role: "group", "aria-label": "Quick typing angles",
                     for (label, angle) in TYPING_ANGLE_PRESETS {
                         Button {
-                            variant: ButtonVariant::Secondary,
+                            variant: if (profile.typing_angle_deg - angle).abs() < 1e-6 {
+                                ButtonVariant::Default
+                            } else {
+                                ButtonVariant::Secondary
+                            },
                             size: ButtonSize::Sm,
                             aria_label: "Set typing angle to {label}",
-                            aria_pressed: profile.typing_angle_deg == angle,
+                            aria_pressed: (profile.typing_angle_deg - angle).abs() < 1e-6,
                             onclick: {
                                 let profile = profile.clone();
                                 move |_| commit_profile(send, with_typing_angle(&profile, angle))
