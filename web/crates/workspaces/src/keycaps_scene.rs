@@ -1,13 +1,19 @@
 //! Accepted-snapshot projection and physical 2D scene for the Keycaps workspace.
 use crate::keycap_support::{is_supported_key, keycap_size};
-use boardstudio_application::{AcceptedSnapshot, Scope};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
 use boardstudio_model::model::{
-    Contour, KeyBinding, KeycapBoardSettings, KeycapMatrixSettings, Pose2, ProjectDoc, Vec2,
+    Board, Contour, KeyBinding, KeycapBoardSettings, KeycapMatrixSettings, Part, PartDefinition,
+    PartKind, Pose2, ProjectDoc, Vec2,
 };
+use boardstudio_web_ui_model::PtrArc;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TextField};
 use boardstudio_web_ui_shared::ui::input::InputType;
 use dioxus::prelude::*;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeycapsView {
@@ -44,6 +50,104 @@ pub struct KeycapsMatrix {
     pub settings: KeycapMatrixSettings,
 }
 
+/// Index the shared Keymap and Keycaps eligibility rules once per board projection.
+pub(crate) struct BoardKeys<'a> {
+    members: HashSet<&'a str>,
+    definitions: HashMap<&'a str, &'a PartDefinition>,
+    matrix_keys: HashSet<&'a str>,
+}
+
+impl<'a> BoardKeys<'a> {
+    pub(crate) fn new(doc: &'a ProjectDoc, board: &'a Board) -> Self {
+        Self {
+            members: board.part_ids.iter().map(String::as_str).collect(),
+            definitions: doc
+                .definitions
+                .iter()
+                .rev()
+                .map(|def| (def.id.as_str(), def))
+                .collect(),
+            matrix_keys: doc
+                .matrices
+                .iter()
+                .flat_map(|matrix| {
+                    let prefix = format!("matrix/{}/", matrix.id);
+                    matrix.part_ids.iter().filter_map(move |id| {
+                        id.strip_prefix(&prefix)
+                            .filter(|suffix| !suffix.contains('/'))
+                            .map(|_| id.as_str())
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn iter(
+        &self,
+        parts: &'a [Part],
+    ) -> impl Iterator<Item = (&'a Part, Option<&'a PartDefinition>)> {
+        parts.iter().filter_map(|part| {
+            let definition = self.definitions.get(part.definition_id.as_str()).copied();
+            (self.members.contains(part.id.as_str())
+                && (definition.is_some_and(|def| def.kind == PartKind::Switch)
+                    || self.matrix_keys.contains(part.id.as_str())))
+            .then_some((part, definition))
+        })
+    }
+}
+
+pub(crate) fn key_transforms(snapshot: &AcceptedSnapshot) -> HashMap<&str, Pose2> {
+    snapshot
+        .scene
+        .transforms
+        .iter()
+        .rev()
+        .map(|transform| (transform.id.as_str(), transform.pose))
+        .collect()
+}
+
+pub(crate) fn use_board_key_selection(
+    snapshot: &AcceptedSnapshot,
+    board_id: &str,
+) -> impl Fn(&ReadModel, &Scope, &str) -> bool + Clone + 'static {
+    let document = PtrArc(snapshot.document.clone());
+    let board_id = board_id.to_owned();
+    let supported_ids = use_memo(use_reactive((&document, &board_id), |(doc, board_id)| {
+        let ids: HashSet<_> = doc
+            .boards
+            .iter()
+            .find(|board| board.id == board_id)
+            .map(|board| {
+                let keys = BoardKeys::new(&doc, board);
+                keys.iter(&doc.parts)
+                    .map(|(part, _)| part.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Rc::new(ids)
+    }))();
+    move |model, scope, key_id| {
+        let Some(snapshot) = model.accepted.as_ref() else {
+            return false;
+        };
+        if Arc::ptr_eq(&snapshot.document, &document.0) && scope.board_id == board_id {
+            return supported_ids.contains(key_id);
+        }
+        // A commit may reach the runtime before the workspace renders its new index.
+        let doc = &snapshot.document;
+        doc.boards
+            .iter()
+            .find(|board| board.id == scope.board_id)
+            .is_some_and(|board| {
+                board.part_ids.iter().any(|id| id == key_id)
+                    && doc
+                        .parts
+                        .iter()
+                        .any(|part| part.id == key_id && is_supported_key(doc, part))
+            })
+    }
+}
+
 pub fn project(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
@@ -63,14 +167,22 @@ pub fn project(
         .and_then(|k| k.boards.get(active_board_id))
         .cloned()
         .unwrap_or_default();
-    let keys: Vec<_> = doc
-        .parts
-        .iter()
-        .filter(|p| board.part_ids.contains(&p.id) && is_supported_key(doc, p))
-        .map(|p| {
+    let board_keys = BoardKeys::new(doc, board);
+    let transforms = key_transforms(snapshot);
+    let saved_bindings = doc
+        .keymap
+        .as_ref()
+        .and_then(|k| k.layers.first())
+        .map(|layer| &layer.bindings);
+    let hardware_bindings = hardware_key_bindings(doc, active_board_id);
+    let mut assigned_count = 0;
+    let keys = board_keys
+        .iter(&doc.parts)
+        .map(|(p, def)| {
             let s = doc.keycaps.as_ref().and_then(|k| k.keys.get(&p.id));
-            let def = doc.definitions.iter().find(|d| d.id == p.definition_id);
-            let binding_label = key_binding_label(doc, active_board_id, &p.id);
+            let binding = key_binding(saved_bindings, hardware_bindings, &p.id);
+            assigned_count += usize::from(binding != "&none");
+            let binding_label = key_binding_label(&binding);
             let (legend, legend_source) = s.and_then(|s| s.legend.as_deref()).map_or_else(
                 || (binding_label.clone(), LegendSource::Binding),
                 |l| (l.to_owned(), LegendSource::Explicit),
@@ -78,12 +190,7 @@ pub fn project(
             let color = s
                 .and_then(|s| s.color.as_deref())
                 .unwrap_or(&board_settings.color);
-            let pose = snapshot
-                .scene
-                .transforms
-                .iter()
-                .find(|t| t.id == p.id)
-                .map_or(p.pose, |t| t.pose);
+            let pose = transforms.get(p.id.as_str()).copied().unwrap_or(p.pose);
             KeycapsKey {
                 id: Rc::from(p.id.as_str()),
                 reference: Rc::from(p.reference.as_str()),
@@ -97,16 +204,14 @@ pub fn project(
             }
         })
         .collect();
-    let assigned_count = keys
-        .iter()
-        .filter(|k| key_binding(doc, active_board_id, &k.id) != "&none")
-        .count();
     let matrices = doc
         .matrices
         .iter()
         .filter(|m| {
             m.board_id.as_deref() == Some(active_board_id)
-                || m.part_ids.iter().any(|id| board.part_ids.contains(id))
+                || m.part_ids
+                    .iter()
+                    .any(|id| board_keys.members.contains(id.as_str()))
         })
         .map(|m| KeycapsMatrix {
             id: Rc::from(m.id.as_str()),
@@ -128,14 +233,22 @@ pub fn project(
     }))
 }
 
-/// The key binding text a key shows, preferring explicit keycap legends.
-fn key_binding(doc: &ProjectDoc, board_id: &str, key_id: &str) -> String {
-    if let Some(b) = doc
-        .keymap
+pub(crate) fn hardware_key_bindings<'a>(
+    doc: &'a ProjectDoc,
+    board_id: &str,
+) -> Option<&'a BTreeMap<String, String>> {
+    doc.hardware
         .as_ref()
-        .and_then(|k| k.layers.first())
-        .and_then(|l| l.bindings.get(key_id))
-    {
+        .and_then(|h| h.boards.iter().find(|b| b.board_id == board_id))
+        .map(|b| &b.key_bindings)
+}
+
+fn key_binding(
+    saved_bindings: Option<&BTreeMap<String, KeyBinding>>,
+    hardware_bindings: Option<&BTreeMap<String, String>>,
+    key_id: &str,
+) -> String {
+    if let Some(b) = saved_bindings.and_then(|bindings| bindings.get(key_id)) {
         return match b {
             KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode } => {
                 format!("&kp {keycode}")
@@ -147,21 +260,18 @@ fn key_binding(doc: &ProjectDoc, board_id: &str, key_id: &str) -> String {
             _ => "&none".into(),
         };
     }
-    doc.hardware
-        .as_ref()
-        .and_then(|h| h.boards.iter().find(|b| b.board_id == board_id))
-        .and_then(|b| b.key_bindings.get(key_id))
+    hardware_bindings
+        .and_then(|bindings| bindings.get(key_id))
         .cloned()
         .unwrap_or_else(|| "&none".into())
 }
 
-fn key_binding_label(doc: &ProjectDoc, board_id: &str, key_id: &str) -> String {
-    let b = key_binding(doc, board_id, key_id);
+fn key_binding_label(b: &str) -> String {
     if b == "&none" || b == "&trans" {
         return String::new();
     }
     let Some(c) = b.strip_prefix("&kp ") else {
-        return b;
+        return b.to_owned();
     };
     match c {
         "SPACE" => "Space",
@@ -195,6 +305,21 @@ fn key_binding_label(doc: &ProjectDoc, board_id: &str, key_id: &str) -> String {
 }
 
 #[component]
+pub(crate) fn DesignBoardOutline(contours: Rc<[Contour]>) -> Element {
+    rsx! {
+        g { "aria-hidden": "true", "pointer-events": "none",
+            for (i, c) in contours.iter().enumerate() {
+                polygon {
+                    key: "outline-{i}",
+                    points: boardstudio_web_ui_shared::svg_points::polygon_points(&c.points),
+                    class: if c.hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn KeycapsCanvas(
     view: Rc<KeycapsView>,
     contours: Rc<[Contour]>,
@@ -203,15 +328,7 @@ pub fn KeycapsCanvas(
 ) -> Element {
     rsx! {
         g { "data-board-id": "{view.board_id}",
-            g { "aria-hidden": "true", "pointer-events": "none",
-                for (i, c) in contours.iter().enumerate() {
-                    polygon {
-                        key: "outline-{i}",
-                        points: boardstudio_web_ui_shared::svg_points::polygon_points(&c.points),
-                        class: if c.hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
-                    }
-                }
-            }
+            DesignBoardOutline { contours }
             for key in &view.keys {
                 {
                     let (id, sel) = (key.id.clone(), selected_ids.contains(key.id.as_ref()));

@@ -171,16 +171,7 @@ fn KeymapWorkspaceBody(
         Workspace::Keymap,
         true,
         active_board_scope_matches,
-        move |model, scope, key_id| {
-            let layer_id = layer_id();
-            model
-                .accepted
-                .as_ref()
-                .and_then(|snapshot| {
-                    crate::keymap::project(snapshot, Some(scope), &model.active_board_id, &layer_id)
-                })
-                .is_some_and(|view| view.keys.iter().any(|key| key.id.as_ref() == key_id))
-        },
+        crate::keycaps_scene::use_board_key_selection(&snapshot, &model.active_board_id),
     );
     let on_layer = use_keymap_layer_handler(store, render_scope.clone(), layer_id);
     let on_export = use_keymap_export_handler(

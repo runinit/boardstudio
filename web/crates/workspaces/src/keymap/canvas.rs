@@ -1,6 +1,6 @@
 use super::view::KeymapView;
+use crate::keycaps_scene::DesignBoardOutline;
 use boardstudio_model::model::Contour;
-use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::prelude::*;
 use std::{collections::BTreeSet, rc::Rc};
 
@@ -14,15 +14,7 @@ pub fn KeymapCanvas(
 ) -> Element {
     rsx! {
         g {
-            g { "aria-hidden": "true", "pointer-events": "none",
-                for (index, contour) in contours.iter().enumerate() {
-                    polygon {
-                        key: "outline-{index}",
-                        points: polygon_points(&contour.points),
-                        class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
-                    }
-                }
-            }
+            DesignBoardOutline { contours }
             for key in &view.keys {
                 {
                     let id = key.id.clone();

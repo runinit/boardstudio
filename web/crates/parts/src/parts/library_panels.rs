@@ -1,6 +1,6 @@
 use super::*;
 use boardstudio_model::model::PartKind;
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{PtrRc, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, TextField};
 use boardstudio_web_ui_shared::inspector_primitives::{
     ChoiceRow, SectionHeading, StatusBadgeTone, StickyActionFooter,
@@ -117,67 +117,69 @@ pub fn PartsLibraryPanel(
             && matches!(ctx.context, crate::objects::TreeContext::Key { .. })
     });
 
-    let (content, footer) = if let Some(entries) = catalogue.entries {
-        let listed_entries = catalogue_choices(&entries);
-        let selected_id = selected_definition_id(&listed_entries, &search, selected(), &scope);
-        let selected_entry = selected_id.as_deref().and_then(|id| {
-            listed_entries
-                .iter()
-                .copied()
-                .find(|entry| entry.definition.id == id)
-                .cloned()
-        });
-
-        let show_assemblies = matches!(
-            active_category,
-            CatalogCategory::All | CatalogCategory::Assemblies
-        );
-        let visible_assemblies = if show_assemblies {
-            matching_assembly_presets(&search)
-        } else {
-            Vec::new()
-        };
-
-        let matching_entries: Vec<&CatalogEntry> = listed_entries
-            .iter()
-            .copied()
-            .filter(|entry| {
-                let kind_cat = entry_category(&entry.definition.kind);
-                let cat_ok = active_category == CatalogCategory::All || active_category == kind_cat;
-                cat_ok && details_logic::matches_catalog_search(entry, &search)
-            })
-            .collect();
-
-        let switch_entries: Vec<&CatalogEntry> = matching_entries
-            .iter()
-            .copied()
-            .filter(|e| entry_category(&e.definition.kind) == CatalogCategory::Switches)
-            .collect();
-        let controller_entries: Vec<&CatalogEntry> = matching_entries
-            .iter()
-            .copied()
-            .filter(|e| entry_category(&e.definition.kind) == CatalogCategory::Controllers)
-            .collect();
-        let hardware_entries: Vec<&CatalogEntry> = matching_entries
-            .iter()
-            .copied()
-            .filter(|e| entry_category(&e.definition.kind) == CatalogCategory::Hardware)
-            .collect();
-
-        let no_matches = visible_assemblies.is_empty()
-            && switch_entries.is_empty()
-            && controller_entries.is_empty()
-            && hardware_entries.is_empty();
+    let entries = catalogue.entries.map(PtrRc);
+    let catalog_rows = use_memo(use_reactive(
+        (&entries, &active_category, &search),
+        |(entries, active_category, search)| {
+            let entries = entries?;
+            let listed = catalogue_choices(&entries);
+            let default_id = selected_definition_id(&listed, &search, None, &None);
+            let assemblies = if matches!(
+                active_category,
+                CatalogCategory::All | CatalogCategory::Assemblies
+            ) {
+                matching_assembly_presets(&search)
+                    .into_iter()
+                    .map(|preset| preset.id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut groups = [
+                (CatalogCategory::Switches, "Switches", Vec::new()),
+                (CatalogCategory::Controllers, "Controllers", Vec::new()),
+                (CatalogCategory::Hardware, "Hardware", Vec::new()),
+            ];
+            let mut by_id = std::collections::HashMap::new();
+            for entry in listed {
+                by_id
+                    .entry(entry.definition.id.clone())
+                    .or_insert_with(|| entry.clone());
+                let category = entry_category(&entry.definition.kind);
+                if (active_category == CatalogCategory::All || active_category == category)
+                    && details_logic::matches_catalog_search(entry, &search)
+                    && let Some((_, _, rows)) =
+                        groups.iter_mut().find(|(kind, _, _)| *kind == category)
+                {
+                    rows.push((entry.clone(), entry_spec_meta(entry)));
+                }
+            }
+            Some((by_id, default_id, assemblies, groups))
+        },
+    ));
+    let catalog_rows = catalog_rows.read();
+    let (content, footer) = if let Some((by_id, default_id, visible_assemblies, groups)) =
+        catalog_rows.as_ref()
+    {
+        let selection = selected();
+        let selected_id = selection
+            .as_ref()
+            .filter(|(selected_scope, id)| selected_scope == &scope && by_id.contains_key(id))
+            .map(|(_, id)| id)
+            .or(default_id.as_ref());
+        let selected_entry = selected_id.and_then(|id| by_id.get(id));
+        let no_matches =
+            visible_assemblies.is_empty() && groups.iter().all(|(_, _, rows)| rows.is_empty());
 
         let list = rsx! {
             div { class: "od-catalog-list",
                 if !visible_assemblies.is_empty() {
                     div { class: "od-catalog-group", role: "group", aria_label: "Key assemblies",
                         SectionHeading { title: "Key assemblies".to_owned() }
-                        for preset in visible_assemblies {
+                        for &preset_id in visible_assemblies {
                             {
-                                let is_selected = active_assembly == Some(preset.id);
-                                let preset_id = preset.id;
+                                let preset = assembly_editor::preset_info(preset_id);
+                                let is_selected = active_assembly == Some(preset_id);
                                 let definition_id = preset.definition_id.to_owned();
                                 let scope = scope.clone();
                                 rsx! {
@@ -203,16 +205,15 @@ pub fn PartsLibraryPanel(
                     }
                 }
 
-                if !switch_entries.is_empty() {
-                    div { class: "od-catalog-group", role: "group", aria_label: "Switches",
-                        SectionHeading { title: "Switches".to_owned() }
-                        for entry in switch_entries {
+                for (group_category, label, rows) in groups.iter().filter(|(_, _, rows)| !rows.is_empty()) {
+                    div { key: "{label}", class: "od-catalog-group", role: "group", aria_label: "{label}",
+                        SectionHeading { title: (*label).to_owned() }
+                        for (entry, spec) in rows {
                             {
                                 let is_selected = active_assembly.is_none()
-                                    && selected_id.as_deref() == Some(entry.definition.id.as_str());
+                                    && selected_id.map(String::as_str) == Some(entry.definition.id.as_str());
                                 let id = entry.definition.id.clone();
                                 let scope = scope.clone();
-                                let spec = entry_spec_meta(entry);
                                 rsx! {
                                     button {
                                         key: "{entry.definition.id}",
@@ -226,73 +227,7 @@ pub fn PartsLibraryPanel(
                                             generation.with_mut(|value| *value = value.wrapping_add(1));
                                             preview_activation.with_mut(|value| *value = value.wrapping_add(1));
                                         },
-                                        span { class: "objects-tree-glyph", {category_glyph(CatalogCategory::Switches)} }
-                                        span { class: "objects-tree-label", "{preferred_label(&entry.definition)}" }
-                                        span { class: "objects-tree-meta", "{spec}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !controller_entries.is_empty() {
-                    div { class: "od-catalog-group", role: "group", aria_label: "Controllers",
-                        SectionHeading { title: "Controllers".to_owned() }
-                        for entry in controller_entries {
-                            {
-                                let is_selected = active_assembly.is_none()
-                                    && selected_id.as_deref() == Some(entry.definition.id.as_str());
-                                let id = entry.definition.id.clone();
-                                let scope = scope.clone();
-                                let spec = entry_spec_meta(entry);
-                                rsx! {
-                                    button {
-                                        key: "{entry.definition.id}",
-                                        r#type: "button",
-                                        class: if is_selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
-                                        aria_pressed: is_selected,
-                                        onclick: move |_| {
-                                            assembly_selection.set(None);
-                                            selected.set(Some((scope.clone(), id.clone())));
-                                            view_generation.set(view_generation() + 1);
-                                            generation.with_mut(|value| *value = value.wrapping_add(1));
-                                            preview_activation.with_mut(|value| *value = value.wrapping_add(1));
-                                        },
-                                        span { class: "objects-tree-glyph", {category_glyph(CatalogCategory::Controllers)} }
-                                        span { class: "objects-tree-label", "{preferred_label(&entry.definition)}" }
-                                        span { class: "objects-tree-meta", "{spec}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !hardware_entries.is_empty() {
-                    div { class: "od-catalog-group", role: "group", aria_label: "Hardware",
-                        SectionHeading { title: "Hardware".to_owned() }
-                        for entry in hardware_entries {
-                            {
-                                let is_selected = active_assembly.is_none()
-                                    && selected_id.as_deref() == Some(entry.definition.id.as_str());
-                                let id = entry.definition.id.clone();
-                                let scope = scope.clone();
-                                let spec = entry_spec_meta(entry);
-                                rsx! {
-                                    button {
-                                        key: "{entry.definition.id}",
-                                        r#type: "button",
-                                        class: if is_selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
-                                        aria_pressed: is_selected,
-                                        onclick: move |_| {
-                                            assembly_selection.set(None);
-                                            selected.set(Some((scope.clone(), id.clone())));
-                                            view_generation.set(view_generation() + 1);
-                                            generation.with_mut(|value| *value = value.wrapping_add(1));
-                                            preview_activation.with_mut(|value| *value = value.wrapping_add(1));
-                                        },
-                                        span { class: "objects-tree-glyph", {category_glyph(CatalogCategory::Hardware)} }
+                                        span { class: "objects-tree-glyph", {category_glyph(*group_category)} }
                                         span { class: "objects-tree-label", "{preferred_label(&entry.definition)}" }
                                         span { class: "objects-tree-meta", "{spec}" }
                                     }
@@ -340,7 +275,7 @@ pub fn PartsLibraryPanel(
             let def = &entry.definition;
             let title = preferred_label(def).to_owned();
             let badge = details_logic::category_label(def);
-            let subtitle = entry_footer_subtitle(&entry);
+            let subtitle = entry_footer_subtitle(entry);
             let is_controller = matches!(def.kind, PartKind::Controller);
             let definition_id = def.id.clone();
             let kind = def.kind.clone();

@@ -190,13 +190,7 @@ fn KeycapsWorkspaceBody(
         move |model, scope| {
             active_board_scope_matches(model, scope) && instance_selection.is_current(model)
         },
-        |model, scope, key_id| {
-            model
-                .accepted
-                .as_ref()
-                .and_then(|snapshot| project(snapshot, scope, &model.active_board_id))
-                .is_some_and(|view| view.keys.iter().any(|key| key.id.as_ref() == key_id))
-        },
+        crate::keycaps_scene::use_board_key_selection(&snapshot, &model.active_board_id),
     );
     let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
         store,

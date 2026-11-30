@@ -60,17 +60,31 @@ pub fn use_keycaps_fit_with_state<R: KeycapsPreviewResolver + 'static>(
     mut state: Signal<Option<KeycapsFitState>>,
 ) -> KeycapsFitActions {
     let mut retry_gen = use_signal(|| 0_u64);
-    use_effect(use_reactive((&source, &retry_gen()), move |(source, _)| {
-        let Some(source) = source else {
-            state.set(None);
-            return;
-        };
-        let res =
-            runtime.resolve_keycaps_preview(source.scope.clone(), source.token, source.revision);
-        let mut next = KeycapsFitState::begin(source, state.peek().as_ref());
-        next.finish(res);
-        state.set(Some(next));
-    }));
+    use_effect(use_reactive(
+        (&source, &retry_gen()),
+        move |(source, retry_gen)| {
+            let Some(source) = source else {
+                state.set(None);
+                return;
+            };
+            if retry_gen == 0
+                && state
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|state| state.source == source && state.is_current())
+            {
+                return;
+            }
+            let res = runtime.resolve_keycaps_preview(
+                source.scope.clone(),
+                source.token,
+                source.revision,
+            );
+            let mut next = KeycapsFitState::begin(source, state.peek().as_ref());
+            next.finish(res);
+            state.set(Some(next));
+        },
+    ));
     let on_retry = use_callback(move |()| retry_gen.set(retry_gen().saturating_add(1)));
     KeycapsFitActions {
         state: state.read().clone(),
@@ -340,12 +354,10 @@ mod lifecycle_tests {
     struct Probe {
         runtime: Rc<Runtime>,
         source: Option<KeycapsFitSource>,
-        renders: Rc<Cell<usize>>,
     }
 
     fn mounted_fit() -> Element {
         let probe = use_context::<Probe>();
-        probe.renders.set(probe.renders.get() + 1);
         let fit = use_keycaps_fit(probe.runtime, probe.source);
         let document = Arc::new(ProjectDoc::empty("document", "Test document"));
         rsx! {
@@ -363,12 +375,15 @@ mod lifecycle_tests {
         let probe = Probe {
             runtime: Rc::default(),
             source,
-            renders: Rc::default(),
         };
         let mut dom = VirtualDom::new(mounted_fit);
         dom.provide_root_context(probe.clone());
         dom.rebuild_to_vec();
-        let mut settled = false;
+        settle(&mut dom);
+        assert_eq!(probe.runtime.requests.get(), expected_requests);
+    }
+
+    fn settle(dom: &mut VirtualDom) {
         for _ in 0..16 {
             dom.render_immediate_to_vec();
             dom.render_immediate_to_vec();
@@ -378,17 +393,80 @@ mod lifecycle_tests {
                 .poll(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
             {
-                settled = true;
-                break;
+                return;
             }
         }
-        assert!(
-            settled,
-            "Keycap fit did not settle for an unchanged source: {} renders, {} requests",
-            probe.renders.get(),
-            probe.runtime.requests.get()
-        );
-        assert_eq!(probe.runtime.requests.get(), expected_requests);
+        panic!("Keycap fit did not settle for an unchanged source");
+    }
+
+    #[test]
+    fn remount_reuses_current_fit_but_retry_and_new_token_resolve() {
+        #[derive(Clone, Default)]
+        struct SharedFit {
+            runtime: Rc<Runtime>,
+            mounted: Rc<Cell<Option<Signal<bool>>>>,
+            token: Rc<Cell<Option<Signal<SnapshotToken>>>>,
+            retry: Rc<Cell<Option<EventHandler<()>>>>,
+        }
+
+        fn fit_root() -> Element {
+            let fixture = use_context::<SharedFit>();
+            let mounted = use_signal(|| true);
+            fixture.mounted.set(Some(mounted));
+            let token = use_signal(|| SnapshotToken(1));
+            fixture.token.set(Some(token));
+            let shared_state = use_signal(|| None);
+            rsx! {
+                if mounted() {
+                    FitChild { shared_state, token: token() }
+                }
+            }
+        }
+
+        #[component]
+        fn FitChild(
+            shared_state: Signal<Option<KeycapsFitState>>,
+            token: SnapshotToken,
+        ) -> Element {
+            let fixture = use_context::<SharedFit>();
+            let source = KeycapsFitSource {
+                scope: Scope {
+                    session_epoch: SessionEpoch(1),
+                    scope_epoch: 0,
+                    document_id: "document".into(),
+                    board_id: "board".into(),
+                    instance_id: None,
+                },
+                token,
+                revision: 1,
+                case_preview_current: false,
+            };
+            let fit = use_keycaps_fit_with_state(fixture.runtime, Some(source), shared_state);
+            fixture.retry.set(Some(fit.on_retry));
+            rsx! {}
+        }
+
+        let fixture = SharedFit::default();
+        let mut dom = VirtualDom::new(fit_root);
+        dom.provide_root_context(fixture.clone());
+        dom.rebuild_to_vec();
+        settle(&mut dom);
+        assert_eq!(fixture.runtime.requests.get(), 1);
+
+        let mut mounted = fixture.mounted.get().unwrap();
+        mounted.set(false);
+        settle(&mut dom);
+        mounted.set(true);
+        settle(&mut dom);
+        assert_eq!(fixture.runtime.requests.get(), 1);
+
+        fixture.token.get().unwrap().set(SnapshotToken(2));
+        settle(&mut dom);
+        assert_eq!(fixture.runtime.requests.get(), 2);
+
+        dom.in_runtime(|| fixture.retry.get().unwrap().call(()));
+        settle(&mut dom);
+        assert_eq!(fixture.runtime.requests.get(), 3);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Read-only host scene projection for the currently accepted PCB board.
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_model::model::{Net, ProjectDoc, Side, Vec2};
+use boardstudio_model::model::{Net, ProjectDoc, SceneDelta, Side, Vec2};
 use boardstudio_web_ui_model::PtrArc;
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::footprint_graphics::{
@@ -9,7 +9,10 @@ use boardstudio_web_ui_shared::footprint_graphics::{
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PcbPartHit {
@@ -60,6 +63,136 @@ impl PartialEq for PcbSceneProps {
     }
 }
 
+/// Templates are indexed separately from the instance SVG so selection and
+/// layer changes can reuse the board's generator-parameter keys.
+#[derive(PartialEq, Eq)]
+struct PcbFootprints {
+    templates: Vec<(usize, usize)>,
+    assignments: Vec<(usize, Option<usize>)>,
+}
+
+impl PcbFootprints {
+    fn project(document: &ProjectDoc, board_id: &str) -> Self {
+        let members: BTreeSet<_> = document
+            .boards
+            .iter()
+            .find(|board| board.id == board_id)
+            .into_iter()
+            .flat_map(|board| board.part_ids.iter().map(String::as_str))
+            .collect();
+        let definitions: HashMap<_, _> = document
+            .definitions
+            .iter()
+            .enumerate()
+            .map(|(index, definition)| (definition.id.as_str(), index))
+            .collect();
+        let mut template_index = HashMap::new();
+        let mut templates = Vec::new();
+        let assignments = document
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| members.contains(part.id.as_str()))
+            .map(|(part_index, part)| {
+                let template_id =
+                    definitions
+                        .get(part.definition_id.as_str())
+                        .map(|&definition_index| {
+                            let params_key = part
+                                .generator_parameters
+                                .as_ref()
+                                .filter(|params| !params.is_empty())
+                                .and_then(|params| serde_json::to_string(params).ok());
+                            let key = (
+                                definition_index,
+                                params_key,
+                                matches!(part.side, Side::Back),
+                            );
+                            *template_index.entry(key).or_insert_with(|| {
+                                let next = templates.len();
+                                templates.push((definition_index, part_index));
+                                next
+                            })
+                        });
+                (part_index, template_id)
+            })
+            .collect();
+        Self {
+            templates,
+            assignments,
+        }
+    }
+}
+
+#[component]
+fn PcbFootprintDefsAndOutline(
+    document: PtrArc<ProjectDoc>,
+    scene: PtrArc<SceneDelta>,
+    board_id: String,
+    footprints: Rc<PcbFootprints>,
+    hidden_layers: BTreeSet<String>,
+) -> Element {
+    let contours = scene
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == board_id)
+        .map(|entry| entry.contours.as_slice())
+        .or_else(|| (document.boards.len() == 1).then_some(scene.contours.as_slice()))
+        .unwrap_or_default();
+    rsx! {
+        defs {
+            for (index, &(definition_index, part_index)) in footprints.templates.iter().enumerate() {
+                {
+                    let definition = &document.definitions[definition_index];
+                    let part = &document.parts[part_index];
+                    rsx! {
+                        g { key: "pcb-fp-{index}", id: "pcb-fp-{index}",
+                            if definition.generator.is_some() {
+                                {render_footprint_graphics(
+                                    definition,
+                                    &part.generator_parameters,
+                                    Some(&hidden_layers),
+                                    Some(&part.side),
+                                )}
+                            }
+                            for pad in &definition.pads {
+                                {
+                                    let transform = pad_transform(pad);
+                                    rsx! {
+                                        g {
+                                            key: "pad-{index}-{pad.id}",
+                                            transform: "{transform}",
+                                            {render_pad_contents(pad, PadRenderStyle {
+                                                show_copper: super::pcb_layers::pad_is_visible(pad, &part.side, &hidden_layers),
+                                                show_drill: !hidden_layers.contains("Holes"),
+                                                show_number: false,
+                                                copper_layer: Some("Pads"), drill_layer: Some("Holes"),
+                                                rect_class: Some("fill-geometry-part stroke-none"),
+                                                drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
+                                                require_positive_drill: false,
+                                            })}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !hidden_layers.contains("Edge.Cuts") {
+            for (index, contour) in contours.iter().enumerate() {
+                polygon {
+                    key: "outline-{index}",
+                    "data-layer": "Edge.Cuts",
+                    points: polygon_points(&contour.points),
+                    class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn PcbScene(props: PcbSceneProps) -> Element {
     let PcbSceneProps {
@@ -74,6 +207,17 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
         on_module_select,
     } = props;
     let hidden_layers = (use_context::<super::LayerVisibility>().hidden)();
+
+    let footprints = use_memo(use_reactive(
+        (
+            &snapshot.token,
+            &snapshot.document.revision,
+            &document,
+            &scope,
+        ),
+        |(_, _, document, scope)| Rc::new(PcbFootprints::project(&document, &scope.board_id)),
+    ))();
+    let document_handle = document.clone();
 
     if snapshot.session_epoch != scope.session_epoch || snapshot.document.id != scope.document_id {
         return rsx! {
@@ -92,20 +236,6 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
         };
     };
     let board_id = board.id.as_str();
-    let contours = snapshot
-        .scene
-        .board_contours
-        .iter()
-        .find(|entry| entry.board_id == board_id)
-        .map(|entry| entry.contours.as_slice())
-        .or_else(|| (document.boards.len() == 1).then_some(snapshot.scene.contours.as_slice()))
-        .unwrap_or_default();
-    let member_ids: BTreeSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    let definitions: HashMap<&str, _> = document
-        .definitions
-        .iter()
-        .map(|definition| (definition.id.as_str(), definition))
-        .collect();
     let transforms: HashMap<&str, _> = snapshot
         .scene
         .transforms
@@ -113,66 +243,33 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
         .map(|transform| (transform.id.as_str(), transform.pose))
         .collect();
     let selected_set: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
-    let board_parts: Vec<_> = document
-        .parts
-        .iter()
-        .filter(|part| member_ids.contains(part.id.as_str()))
-        .collect();
-    // Deduplicate repeated part footprints + pads into SVG `<defs>` templates so large boards
-    // mount one `<use>` per part instead of thousands of identical SVG primitives.
-    type FootprintTemplateKey<'a> = (&'a str, Option<String>, bool);
-    struct PcbFootprintTemplate<'a> {
-        index: usize,
-        definition: &'a boardstudio_model::model::PartDefinition,
-        parameters: &'a Option<std::collections::BTreeMap<String, serde_json::Value>>,
-        side: &'a Side,
-    }
-    let mut template_index: HashMap<FootprintTemplateKey<'_>, usize> = HashMap::new();
-    let mut templates: Vec<PcbFootprintTemplate<'_>> = Vec::new();
-    let mut part_template_ids: Vec<Option<usize>> = Vec::with_capacity(board_parts.len());
-    for part in &board_parts {
-        let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
-            part_template_ids.push(None);
-            continue;
-        };
-        let params_key = part
-            .generator_parameters
-            .as_ref()
-            .filter(|params| !params.is_empty())
-            .and_then(|params| serde_json::to_string(params).ok());
-        let is_back = matches!(&part.side, Side::Back);
-        let key = (definition.id.as_str(), params_key, is_back);
-        let idx = *template_index.entry(key).or_insert_with(|| {
-            let next = templates.len();
-            templates.push(PcbFootprintTemplate {
-                index: next,
-                definition,
-                parameters: &part.generator_parameters,
-                side: &part.side,
-            });
-            next
-        });
-        part_template_ids.push(Some(idx));
-    }
+    let board_parts = || {
+        footprints
+            .assignments
+            .iter()
+            .map(|&(part_index, template_id)| {
+                let part = &document.parts[part_index];
+                let definition =
+                    template_id.map(|id| &document.definitions[footprints.templates[id].0]);
+                (part, definition, template_id)
+            })
+    };
     let selected_net = selected_net.as_ref();
-    let parts_by_id: HashMap<&str, _> = board_parts
-        .iter()
-        .map(|part| (part.id.as_str(), *part))
-        .collect();
     let highlighted_pad_points: Vec<(f64, f64)> = selected_net
         .map(|net| {
+            let parts_by_id: HashMap<_, _> = board_parts()
+                .map(|(part, definition, _)| (part.id.as_str(), (part, definition)))
+                .collect();
             net.pins
                 .iter()
-                .filter(|pin| member_ids.contains(pin.part_id.as_str()))
                 .filter_map(|pin| {
-                    let part = parts_by_id.get(pin.part_id.as_str()).copied()?;
+                    let (part, definition) = parts_by_id.get(pin.part_id.as_str()).copied()?;
                     let pose = transforms
                         .get(part.id.as_str())
                         .copied()
                         .unwrap_or(part.pose);
-                    let pad = definitions
-                        .get(part.definition_id.as_str())
-                        .and_then(|def| def.pads.iter().find(|p| p.id == pin.pad_id));
+                    let pad =
+                        definition.and_then(|def| def.pads.iter().find(|p| p.id == pin.pad_id));
                     let local = pad.map(|p| p.at).unwrap_or_default();
                     let lx = if matches!(&part.side, Side::Back) {
                         -local.x
@@ -210,53 +307,15 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
         });
     rsx! {
         g { "data-board-id": board_id, "data-scene-status": "ready",
-            defs {
-                for tpl in templates {
-                    g { key: "pcb-fp-{tpl.index}", id: "pcb-fp-{tpl.index}",
-                        if tpl.definition.generator.is_some() {
-                            {render_footprint_graphics(
-                                tpl.definition,
-                                tpl.parameters,
-                                Some(&hidden_layers),
-                                Some(tpl.side),
-                            )}
-                        }
-                        for pad in &tpl.definition.pads {
-                            {
-                                let transform = pad_transform(pad);
-                                rsx! {
-                                    g {
-                                        key: "pad-{tpl.index}-{pad.id}",
-                                        transform: "{transform}",
-                                        {render_pad_contents(pad, PadRenderStyle {
-                                            show_copper: super::pcb_layers::pad_is_visible(pad, tpl.side, &hidden_layers),
-                                            show_drill: !hidden_layers.contains("Holes"),
-                                            show_number: false,
-                                            copper_layer: Some("Pads"), drill_layer: Some("Holes"),
-                                            rect_class: Some("fill-geometry-part stroke-none"),
-                                            drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
-                                            require_positive_drill: false,
-                                        })}
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            PcbFootprintDefsAndOutline {
+                document: document_handle,
+                scene: PtrArc(snapshot.scene.clone()),
+                board_id: scope.board_id.clone(),
+                footprints: footprints.clone(),
+                hidden_layers: hidden_layers.clone(),
             }
-            if !hidden_layers.contains("Edge.Cuts") {
-                for (index, contour) in contours.iter().enumerate() {
-                    polygon {
-                        key: "outline-{index}",
-                        "data-layer": "Edge.Cuts",
-                        points: polygon_points(&contour.points),
-                        class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
-                    }
-                }
-            }
-            for (part, template_id) in board_parts.into_iter().zip(part_template_ids) {
+            for (part, definition, template_id) in board_parts() {
                 {
-                    let definition = definitions.get(part.definition_id.as_str()).copied();
                     let pose = transforms
                         .get(part.id.as_str())
                         .copied()

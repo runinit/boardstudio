@@ -1,9 +1,11 @@
-use crate::keycap_support::{is_supported_key, keycap_size};
+use crate::keycap_support::keycap_size;
+use crate::keycaps_scene::{BoardKeys, hardware_key_bindings, key_transforms};
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_model::model::{
-    KeyBinding, KeycapBoardSettings, KeymapLayer, KeymapMacro, Pose2, ProjectDoc, Vec2,
+use boardstudio_model::model::{KeyBinding, KeycapBoardSettings, KeymapLayer, Pose2, Vec2};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
 };
-use std::rc::Rc;
 
 #[derive(Debug, PartialEq)]
 pub struct KeymapView {
@@ -69,30 +71,33 @@ pub fn project(
         .as_ref()
         .and_then(|k| k.boards.get(board_id))
         .map_or(default_color.as_str(), |s| s.color.as_str());
-    let macros = saved_map.map_or(&[][..], |m| m.macros.as_slice());
-    let active_layer = saved_layers.get(layer_idx);
-
-    let keys = doc
-        .parts
+    let macros: HashMap<_, _> = saved_map
+        .into_iter()
+        .flat_map(|map| map.macros.iter().rev())
+        .map(|m| (m.id.as_str(), m.name.as_str()))
+        .collect();
+    let layer_names: HashMap<_, _> = saved_layers
         .iter()
-        .filter(|p| board.part_ids.contains(&p.id) && is_supported_key(doc, p))
-        .map(|p| {
+        .rev()
+        .map(|l| (l.id.as_str(), l.name.as_str()))
+        .collect();
+    let active_layer = saved_layers.get(layer_idx);
+    let hardware_bindings = hardware_key_bindings(doc, board_id);
+
+    let board_keys = BoardKeys::new(doc, board);
+    let transforms = key_transforms(snapshot);
+    let keys = board_keys
+        .iter(&doc.parts)
+        .map(|(p, def)| {
             let s = doc.keycaps.as_ref().and_then(|k| k.keys.get(&p.id));
-            let def = doc.definitions.iter().find(|d| d.id == p.definition_id);
-            let pose = snapshot
-                .scene
-                .transforms
-                .iter()
-                .find(|t| t.id == p.id)
-                .map_or(p.pose, |t| t.pose);
+            let pose = transforms.get(p.id.as_str()).copied().unwrap_or(p.pose);
             let title = binding_title_for(
-                doc,
-                board_id,
+                hardware_bindings,
                 &p.id,
                 active_layer,
                 layer_idx,
-                saved_layers,
-                macros,
+                &layer_names,
+                &macros,
             );
             KeymapKey {
                 id: Rc::from(p.id.as_str()),
@@ -109,13 +114,12 @@ pub fn project(
 }
 
 fn binding_title_for(
-    doc: &ProjectDoc,
-    board_id: &str,
+    hardware_bindings: Option<&BTreeMap<String, String>>,
     key_id: &str,
     layer: Option<&KeymapLayer>,
     layer_idx: usize,
-    layers: &[KeymapLayer],
-    macros: &[KeymapMacro],
+    layers: &HashMap<&str, &str>,
+    macros: &HashMap<&str, &str>,
 ) -> String {
     if let Some(b) = layer.and_then(|l| l.bindings.get(key_id)) {
         return binding_title(b, layers, macros);
@@ -123,11 +127,8 @@ fn binding_title_for(
     if layer_idx > 0 {
         return "Transparent".into();
     }
-    match doc
-        .hardware
-        .as_ref()
-        .and_then(|h| h.boards.iter().find(|b| b.board_id == board_id))
-        .and_then(|b| b.key_bindings.get(key_id))
+    match hardware_bindings
+        .and_then(|bindings| bindings.get(key_id))
         .map(String::as_str)
     {
         Some(v) if v.starts_with("&kp ") => v[4..].to_owned(),
@@ -136,14 +137,12 @@ fn binding_title_for(
     }
 }
 
-fn binding_title(b: &KeyBinding, layers: &[KeymapLayer], macros: &[KeymapMacro]) -> String {
-    let layer_name = |id: &str| {
-        layers
-            .iter()
-            .find(|l| l.id == id)
-            .map_or("?", |l| l.name.as_str())
-            .to_owned()
-    };
+fn binding_title(
+    b: &KeyBinding,
+    layers: &HashMap<&str, &str>,
+    macros: &HashMap<&str, &str>,
+) -> String {
+    let layer_name = |id: &str| layers.get(id).copied().unwrap_or("?");
     match b {
         KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode } => keycode.clone(),
         KeyBinding::ModTap { hold, tap } => format!("{tap} / {hold}"),
@@ -151,11 +150,11 @@ fn binding_title(b: &KeyBinding, layers: &[KeymapLayer], macros: &[KeymapMacro])
         KeyBinding::MomentaryLayer { layer_id }
         | KeyBinding::ToggleLayer { layer_id }
         | KeyBinding::ToLayer { layer_id }
-        | KeyBinding::StickyLayer { layer_id } => layer_name(layer_id),
+        | KeyBinding::StickyLayer { layer_id } => layer_name(layer_id).to_owned(),
         KeyBinding::Macro { macro_id } => macros
-            .iter()
-            .find(|m| m.id == *macro_id)
-            .map_or("Macro", |m| m.name.as_str())
+            .get(macro_id.as_str())
+            .copied()
+            .unwrap_or("Macro")
             .to_owned(),
         KeyBinding::Transparent => "Transparent".into(),
         KeyBinding::None => "Unassigned".into(),
@@ -165,44 +164,182 @@ fn binding_title(b: &KeyBinding, layers: &[KeymapLayer], macros: &[KeymapMacro])
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_application::SessionEpoch;
+    use crate::keycaps_scene::{self, LegendSource};
+    use boardstudio_application::{ReadModel, SessionEpoch, SnapshotToken};
+    use boardstudio_model::model::{KeycapKeySettings, PartKind, Transform};
+    use boardstudio_web_runtime::test_support::{
+        TestDoc, builders::SWITCH_DEFINITION, empty_scene,
+    };
+    use dioxus::prelude::*;
     use std::sync::Arc;
 
-    #[test]
-    fn project_builds_view_and_rejects_mismatched_scope() {
-        let mut doc = ProjectDoc::empty("p", "K");
-        doc.boards.push(serde_json::from_value(serde_json::json!({
-            "id": "b", "name": "Main", "outlineIds": [], "partIds": ["sw1"], "netIds": [], "thickness": 1.6, "traces": [], "vias": []
-        })).unwrap());
-        doc.definitions.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "sw", "name": "MX", "kind": "switch", "courtyard": [], "pads": []
-            }))
-            .unwrap(),
+    const MATRIX_KEY: &str = "matrix/left/0";
+    const MATRIX_COMPONENT: &str = "matrix/left/0/diode";
+
+    fn split_board() -> (AcceptedSnapshot, Scope) {
+        let mut doc = TestDoc::new("p")
+            .board("left", &["sw1", MATRIX_KEY, MATRIX_COMPONENT])
+            .board("right", &["matrix/right/0"])
+            .part(MATRIX_KEY, 5.0, 9.0)
+            .part("matrix/right/0", 30.0, 30.0)
+            .part(MATRIX_COMPONENT, 5.0, 9.0)
+            .part("sw1", 2.0, 4.0)
+            .build();
+        let mut custom = doc.definitions[0].clone();
+        custom.id = "custom".into();
+        custom.kind = PartKind::Custom;
+        custom.keycap = Some(Vec2 { x: 16.0, y: 17.0 });
+        doc.definitions.push(custom);
+        for part in &mut doc.parts {
+            if part.id.starts_with("matrix/") {
+                part.definition_id = "custom".into();
+            }
+        }
+        for (id, board, part_ids) in [
+            ("left", "left", &[MATRIX_KEY, MATRIX_COMPONENT][..]),
+            ("aux", "left", &["sw1"][..]),
+            ("right", "right", &["matrix/right/0"][..]),
+        ] {
+            doc.matrices.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "boardId": board, "rows": 1, "columns": 1,
+                    "pitch": {"x": 19.05, "y": 19.05}, "origin": {"x": 0.0, "y": 0.0},
+                    "definitionId": SWITCH_DEFINITION, "partIds": part_ids
+                }))
+                .unwrap(),
+            );
+        }
+        let keymap = doc.keymap.get_or_insert_with(Default::default);
+        keymap.layers[0].bindings.extend([
+            (
+                MATRIX_KEY.into(),
+                KeyBinding::KeyPress {
+                    keycode: "ENTER".into(),
+                },
+            ),
+            (
+                "sw1".into(),
+                KeyBinding::KeyPress {
+                    keycode: "A".into(),
+                },
+            ),
+        ]);
+        let keycaps = doc.keycaps.get_or_insert_with(Default::default);
+        keycaps.boards.insert(
+            "left".into(),
+            KeycapBoardSettings {
+                color: "#000000".into(),
+                ..Default::default()
+            },
         );
-        doc.parts.push(serde_json::from_value(serde_json::json!({
-            "id": "sw1", "definitionId": "sw", "reference": "SW1", "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}, "side": "front"
-        })).unwrap());
-        let scene: boardstudio_model::model::SceneDelta = serde_json::from_value(serde_json::json!({
-            "revision": 0, "transactionId": "t", "changedIds": [], "transforms": [], "matrixScenes": [],
-            "contours": [], "boardContours": [], "boardReadiness": [], "findings": [],
-            "readiness": {"layout": true, "outline": true, "pcb": true, "case": false}
-        })).unwrap();
+        keycaps.keys.insert(
+            "sw1".into(),
+            KeycapKeySettings {
+                legend: Some("Alpha".into()),
+                color: Some("#ffffff".into()),
+                ..Default::default()
+            },
+        );
+        let mut scene = empty_scene(0);
+        Arc::make_mut(&mut scene).transforms.push(Transform {
+            id: MATRIX_KEY.into(),
+            pose: Pose2 {
+                at: Vec2 { x: -8.0, y: 12.0 },
+                rotation: 25.0,
+            },
+        });
         let snap = AcceptedSnapshot {
             session_epoch: SessionEpoch(1),
-            token: boardstudio_application::SnapshotToken(1),
+            token: SnapshotToken(1),
             document: Arc::new(doc),
-            scene: Arc::new(scene),
+            scene,
         };
         let scope = Scope {
             session_epoch: SessionEpoch(1),
             scope_epoch: 0,
             document_id: "p".into(),
-            board_id: "b".into(),
+            board_id: "left".into(),
             instance_id: None,
         };
-        let view = project(&snap, Some(&scope), "b", "base").expect("view");
-        assert_eq!((view.layers.len(), view.keys.len()), (1, 1));
-        assert!(project(&snap, None, "b", "base").is_none());
+        (snap, scope)
+    }
+
+    #[test]
+    fn split_board_projections_preserve_key_order_pose_size_color_and_labels() {
+        let (snap, scope) = split_board();
+        let map = project(&snap, Some(&scope), "left", "base").unwrap();
+        let caps = keycaps_scene::project(&snap, &scope, "left").unwrap();
+
+        assert_eq!(map.layers[0].id.as_ref(), "base");
+        assert_eq!(caps.assigned_count, 2);
+        assert_eq!(
+            caps.matrices
+                .iter()
+                .map(|m| m.id.as_ref())
+                .collect::<Vec<_>>(),
+            ["left", "aux"]
+        );
+        assert_eq!((map.keys.len(), caps.keys.len()), (2, 2));
+        for ((map, caps), (id, pose, size, color, binding, legend, source)) in
+            map.keys.iter().zip(&caps.keys).zip([
+                (
+                    MATRIX_KEY,
+                    snap.scene.transforms[0].pose,
+                    Vec2 { x: 16.0, y: 17.0 },
+                    "#000000",
+                    "ENTER",
+                    "Enter",
+                    LegendSource::Binding,
+                ),
+                (
+                    "sw1",
+                    snap.document.parts[3].pose,
+                    Vec2 { x: 18.2, y: 18.2 },
+                    "#ffffff",
+                    "A",
+                    "Alpha",
+                    LegendSource::Explicit,
+                ),
+            ])
+        {
+            assert_eq!((map.id.as_ref(), caps.id.as_ref()), (id, id));
+            assert_eq!((map.pose, caps.pose), (pose, pose));
+            assert_eq!((map.size, caps.size), (size, size));
+            assert_eq!((map.color.as_ref(), caps.color.as_ref()), (color, color));
+            assert_eq!(map.binding_title.as_ref(), binding);
+            assert_eq!((caps.legend.as_ref(), caps.legend_source), (legend, source));
+        }
+        assert!(project(&snap, None, "left", "base").is_none());
+        assert!(keycaps_scene::project(&snap, &scope, "right").is_none());
+    }
+
+    #[test]
+    fn key_selection_index_matches_board_projection_and_live_edits() {
+        fn selection_probe() -> Element {
+            let (snap, scope) = split_board();
+            let selectable = keycaps_scene::use_board_key_selection(&snap, &scope.board_id);
+            let mut model = ReadModel {
+                accepted: Some(snap),
+                ..Default::default()
+            };
+            for (key, expected) in [
+                (MATRIX_KEY, true),
+                ("sw1", true),
+                (MATRIX_COMPONENT, false),
+                ("matrix/right/0", false),
+                ("unknown", false),
+            ] {
+                assert_eq!(selectable(&model, &scope, key), expected, "{key}");
+            }
+            let snap = model.accepted.as_mut().unwrap();
+            Arc::make_mut(&mut snap.document).boards[0]
+                .part_ids
+                .retain(|id| id != MATRIX_KEY);
+            assert!(!selectable(&model, &scope, MATRIX_KEY));
+            assert!(selectable(&model, &scope, "sw1"));
+            rsx! {}
+        }
+
+        VirtualDom::new(selection_probe).rebuild_to_vec();
     }
 }

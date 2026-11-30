@@ -5,6 +5,7 @@ use crate::presentation::footprint_graphics::{self, GraphicElement};
 use crate::preview_logic::*;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{Pad, PartDefinition, Side, Vec2};
+use boardstudio_web_ui_model::PtrRc;
 use boardstudio_web_ui_shared::canvas_layers::{LayerPanel, LayerToggleButton};
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::ui::{
@@ -52,43 +53,67 @@ pub fn PartsPreviewPanel(
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
     let selection_generation = use_context::<super::PartsSelectionGeneration>().0;
     let preview_activation = use_context::<super::PartsPreviewActivation>().0;
-    let recipe = if recipe.is_empty() && recipe_error.is_none() && !recipe_pending {
-        definition
-            .as_ref()
-            .map(
-                |definition| crate::parts_preview::PartsPreviewRecipeMember {
-                    id: "switch".into(),
-                    definition: (**definition).clone(),
-                    assets: Vec::new(),
-                    at: Vec2 { x: 0.0, y: 0.0 },
-                    rotation: 0.0,
-                    side: Side::Front,
-                    generator_parameters: Default::default(),
-                },
-            )
-            .into_iter()
-            .collect::<Vec<_>>()
-    } else {
-        recipe
-    };
-    let recipe_identity = format!(
-        "{}:{}",
-        recipe_identity,
-        serde_json::to_string(&recipe).unwrap_or_default()
-    );
-    let input = PreviewInput {
-        scope: scope.clone(),
-        snapshot_token,
-        definition_id: definition
-            .as_ref()
-            .map_or_else(String::new, |definition| definition.id.clone()),
-        definition_json: definition
-            .as_ref()
-            .and_then(|definition| serde_json::to_string(definition.as_ref()).ok())
-            .unwrap_or_default(),
-        recipe_identity,
-        selection_generation: selection_generation(),
-    };
+    let use_fallback_recipe = recipe.is_empty() && recipe_error.is_none() && !recipe_pending;
+    let definition_key = definition.clone().map(PtrRc);
+    let preview_input = use_memo(use_reactive(
+        (
+            &scope,
+            &snapshot_token,
+            &definition_key,
+            &recipe_identity,
+            &recipe,
+            &selection_generation(),
+            &use_fallback_recipe,
+        ),
+        |(
+            scope,
+            snapshot_token,
+            definition,
+            recipe_identity,
+            recipe,
+            selection_generation,
+            use_fallback_recipe,
+        )| {
+            let definition = definition.as_deref();
+            let recipe = if use_fallback_recipe {
+                definition
+                    .map(
+                        |definition| crate::parts_preview::PartsPreviewRecipeMember {
+                            id: "switch".into(),
+                            definition: definition.clone(),
+                            assets: Vec::new(),
+                            at: Vec2 { x: 0.0, y: 0.0 },
+                            rotation: 0.0,
+                            side: Side::Front,
+                            generator_parameters: Default::default(),
+                        },
+                    )
+                    .into_iter()
+                    .collect()
+            } else {
+                recipe
+            };
+            let input = PreviewInput {
+                scope,
+                snapshot_token,
+                definition_id: definition
+                    .map_or_else(String::new, |definition| definition.id.clone()),
+                definition_json: definition
+                    .and_then(|definition| serde_json::to_string(definition).ok())
+                    .unwrap_or_default(),
+                recipe_identity: format!(
+                    "{}:{}",
+                    recipe_identity,
+                    serde_json::to_string(&recipe).unwrap_or_default()
+                ),
+                selection_generation,
+            };
+            (input, Rc::new(recipe))
+        },
+    ));
+    let preview_input = preview_input.read();
+    let (input, recipe) = &*preview_input;
+    let recipe = PtrRc(recipe.clone());
     let last_input = use_hook(|| Rc::new(RefCell::new(None::<PreviewInput>)));
     let generation_counter = use_hook(|| Rc::new(Cell::new(0_u64)));
     let current_owner = next_preview_owner(&last_input, &generation_counter, input.clone());
@@ -153,7 +178,7 @@ pub fn PartsPreviewPanel(
     let source = use_resource(use_reactive(
         (
             &definition,
-            &input,
+            input,
             &generation,
             &recipe,
             &recipe_error,
@@ -166,7 +191,7 @@ pub fn PartsPreviewPanel(
                 Err(PreviewFailure::Failed(error))
             } else {
                 match definition {
-                    Some(_) if !recipe.is_empty() => load_recipe_preview(recipe).await,
+                    Some(_) if !recipe.is_empty() => load_recipe_preview(&recipe).await,
                     None => Err(PreviewFailure::Unsupported),
                     _ => Err(PreviewFailure::Unsupported),
                 }
@@ -177,7 +202,7 @@ pub fn PartsPreviewPanel(
     let sample_source = use_resource(use_reactive(
         (
             &definition,
-            &input,
+            input,
             &generation,
             &scope,
             &show_3d(),
@@ -541,18 +566,18 @@ pub(super) fn ControllerFootprintThumbnail(definition: Rc<PartDefinition>) -> El
 }
 
 async fn load_recipe_preview(
-    recipe: Vec<crate::parts_preview::PartsPreviewRecipeMember>,
+    recipe: &[crate::parts_preview::PartsPreviewRecipeMember],
 ) -> Result<PreviewContent, PreviewFailure> {
     let mut members = Vec::with_capacity(recipe.len());
     let mut layers = Vec::new();
-    for (index, source) in recipe.into_iter().enumerate() {
+    for (index, source) in recipe.iter().enumerate() {
         let content = load_single_preview(&source.definition, &source.side).await?;
         let mut member = content.members.into_iter().next().ok_or_else(|| {
             PreviewFailure::Failed("The footprint preview returned no member.".into())
         })?;
         member.at = source.at;
         member.rotation = source.rotation;
-        member.side = source.side;
+        member.side = source.side.clone();
         for mut layer in content.layers {
             if layer.id == "part:0" {
                 layer.id = format!("part:{index}");

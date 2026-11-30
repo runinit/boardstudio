@@ -101,7 +101,7 @@ fn WorkspaceRouter() -> Element {
 
     let layout_bundle = use_layout_runtime_providers();
     let actions = use_workbench_actions(store, adapter.clone(), &layout_bundle, parts_state);
-    let physical_setup = use_physical_setup_provider();
+    use_physical_setup_provider();
     let _navigator = use_finding_navigator(adapter, actions, case_state.target_selection());
 
     // Setup Guide state & cross-workspace feature panels.
@@ -120,7 +120,21 @@ fn WorkspaceRouter() -> Element {
                 .read()
                 .as_ref()
                 .is_some_and(|prefs| prefs.current_stage == SetupGuideStage::Wiring));
-    let physical_projection = (physical_setup.projection)();
+    let hardware = use_memo(move || {
+        let document = store.document.read();
+        let hardware = document.as_ref().and_then(|doc| doc.0.hardware.as_ref());
+        let topology = hardware
+            .map(|hardware| hardware.topology)
+            .unwrap_or_default();
+        let transport = hardware
+            .map(|hardware| hardware.transport)
+            .unwrap_or_default();
+        (
+            topology == HardwareTopology::Split,
+            transport == HardwareTransport::Wired,
+        )
+    });
+    let (hardware_split, hardware_wired) = hardware();
     let mut guide = use_setup_guide_chrome(SetupGuideChromeInput {
         created_request,
         requested_workspace_panel,
@@ -144,8 +158,8 @@ fn WorkspaceRouter() -> Element {
             .part_placement
             .controller_placement_enabled
             .then_some(layout_bundle.part_placement.on_choose_controller),
-        hardware_split: physical_projection.topology == HardwareTopology::Split,
-        hardware_wired: physical_projection.transport == HardwareTransport::Wired,
+        hardware_split,
+        hardware_wired,
     });
     let on_empty_board_matrix = {
         let mut ws = store.workspace;

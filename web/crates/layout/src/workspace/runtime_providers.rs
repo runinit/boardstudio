@@ -247,52 +247,60 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         .as_ref()
         .map(|doc| doc.0.clone());
     let live_snapshot = store.accepted_snapshot();
-    let (matrix_count, canvas_center) = if active_workspace == Workspace::Layout {
-        match live_snapshot.as_ref() {
-            Some(snap) => {
-                let document = resolved_document.as_ref().unwrap_or(&snap.document);
-                let visible = board_visible_parts(document, &model.active_board_id);
-                let board_part_ids: HashSet<&str> = document
-                    .boards
-                    .iter()
-                    .find(|board| board.id == model.active_board_id)
-                    .into_iter()
-                    .flat_map(|board| board.part_ids.iter().map(String::as_str))
-                    .collect();
-                let count = boardstudio_web_ui_model::tree::visible_matrices(
-                    document,
-                    &model.active_board_id,
-                    &board_part_ids,
-                )
-                .len();
-                let raw_bounds = finding_navigation::layout_canvas_bounds(
-                    document,
-                    &snap.scene,
-                    &model.active_board_id,
-                )
-                .or_else(|| visible_positions(&visible))
-                .unwrap_or((-50.0, 50.0, -50.0, 50.0));
-                let surface = svg
-                    .as_ref()
-                    .and_then(|s| {
-                        s.borrow().as_ref().and_then(|el| {
-                            dom::client_rect(&dom::Element::from(el.clone()))
-                                .map(|(_, _, w, h)| (w, h))
-                        })
-                    })
-                    .unwrap_or((1.0, 1.0));
-                let (min_x, max_x, min_y, max_y) =
-                    finding_navigation::aspect_bounds(raw_bounds, surface);
-                (
-                    count,
-                    canvas_world_center(min_x, max_x, min_y, max_y, model.camera.center),
-                )
-            }
-            None => (0, model.camera.center),
-        }
+    let matrix_count = if active_workspace == Workspace::Layout {
+        live_snapshot.as_ref().map_or(0, |snap| {
+            let document = resolved_document.as_ref().unwrap_or(&snap.document);
+            let board_part_ids: HashSet<&str> = document
+                .boards
+                .iter()
+                .find(|board| board.id == model.active_board_id)
+                .into_iter()
+                .flat_map(|board| board.part_ids.iter().map(String::as_str))
+                .collect();
+            boardstudio_web_ui_model::tree::visible_matrices(
+                document,
+                &model.active_board_id,
+                &board_part_ids,
+            )
+            .len()
+        })
     } else {
-        (0, model.camera.center)
+        0
     };
+    let canvas_center = Rc::new({
+        let runtime = runtime.clone();
+        move || {
+            let model = runtime.model();
+            let center = model.camera.center;
+            let Some(snap) = model
+                .accepted
+                .as_ref()
+                .filter(|_| *workspace.peek() == Workspace::Layout)
+            else {
+                return center;
+            };
+            let resolved = store.resolved_document.peek();
+            let document = resolved.as_ref().map_or(&snap.document, |doc| &doc.0);
+            let raw_bounds = finding_navigation::layout_canvas_bounds(
+                document,
+                &snap.scene,
+                &model.active_board_id,
+            )
+            .or_else(|| visible_positions(&board_visible_parts(document, &model.active_board_id)))
+            .unwrap_or((-50.0, 50.0, -50.0, 50.0));
+            let surface = svg
+                .as_ref()
+                .and_then(|s| {
+                    s.borrow().as_ref().and_then(|el| {
+                        dom::client_rect(&dom::Element::from(el.clone())).map(|(_, _, w, h)| (w, h))
+                    })
+                })
+                .unwrap_or((1.0, 1.0));
+            let (min_x, max_x, min_y, max_y) =
+                finding_navigation::aspect_bounds(raw_bounds, surface);
+            canvas_world_center(min_x, max_x, min_y, max_y, center)
+        }
+    });
     let part_placement = part_placement::use_part_placement(PartPlacementHost {
         runtime: runtime.clone(),
         load_definition: Rc::new(|document, definition_id| {

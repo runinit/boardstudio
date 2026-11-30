@@ -363,7 +363,7 @@ mod browser {
         pub parts_selection: PartsSelection,
         pub snap_settings: Signal<LayoutSnapSettings>,
         pub layout_target: Signal<Option<String>>,
-        pub canvas_center: Vec2,
+        pub canvas_center: Rc<dyn Fn() -> Vec2>,
         pub panels: CompactPanelState,
     }
 
@@ -1054,7 +1054,7 @@ mod browser {
             .and_then(|id| snap.document.matrices.iter().find(|m| m.id == id))
             .map(|m| m.pitch);
         let at = grid_snap_point(
-            c.host.canvas_center,
+            (c.host.canvas_center)(),
             c.host.snap_settings.read().snap_fraction,
             pitch,
         );
@@ -1238,5 +1238,111 @@ mod browser {
             q.set("controller".into());
         }
         c.reset_selection(Workspace::Layout, None, vec![]);
+    }
+
+    #[cfg(test)]
+    mod lazy_center_tests {
+        use super::*;
+        use crate::canvas_interaction::use_layout_interaction;
+        use boardstudio_web_runtime::test_support::{
+            TestDoc, block_on, builders::SWITCH_DEFINITION, project_name_test_support, settle_vdom,
+        };
+        use std::future::Future;
+
+        #[derive(Clone)]
+        struct PlacementProbe {
+            runtime: Rc<Runtime>,
+            center_reads: Rc<Cell<usize>>,
+            pan: Rc<Cell<Vec2>>,
+            placement: Rc<RefCell<Option<PartPlacementSession>>>,
+        }
+
+        fn placement_host() -> Element {
+            let probe = use_context::<PlacementProbe>();
+            let interaction = use_layout_interaction();
+            use_context_provider(|| interaction);
+            let adapter = SelectionAdapter::new(use_signal(|| None), use_signal(|| None));
+            let placement = use_part_placement(PartPlacementHost {
+                runtime: probe.runtime,
+                load_definition: Rc::new(|doc, id| {
+                    Box::pin(async move {
+                        doc.definitions
+                            .into_iter()
+                            .find(|def| def.id == id)
+                            .ok_or_else(|| format!("Unknown part definition {id}"))
+                    })
+                }),
+                workspace: use_signal(|| Workspace::Layout),
+                adapter,
+                layout_selection_kind: use_signal(Default::default),
+                guide_preferences: use_signal(|| None),
+                parts_query: use_signal(String::new),
+                parts_selection: use_signal(|| None),
+                snap_settings: use_signal(|| LayoutSnapSettings {
+                    snap_fraction: 0.0,
+                    ..Default::default()
+                }),
+                layout_target: use_signal(|| None),
+                canvas_center: Rc::new(move || {
+                    probe.center_reads.set(probe.center_reads.get() + 1);
+                    super::super::canvas_world_center(0.0, 40.0, -20.0, 0.0, probe.pan.get())
+                }),
+                panels: CompactPanelState {
+                    active: use_signal(|| None),
+                },
+            });
+            *probe.placement.borrow_mut() = Some(placement);
+            rsx! {}
+        }
+
+        #[test]
+        fn placement_reads_the_live_canvas_center_once_and_only_on_start() {
+            let runtime = project_name_test_support::new_runtime();
+            block_on(project_name_test_support::open_document(
+                &runtime,
+                TestDoc::new("placement")
+                    .board("board", &[])
+                    .switch_definition()
+                    .build(),
+            ));
+            let probe = PlacementProbe {
+                runtime,
+                center_reads: Rc::default(),
+                pan: Rc::default(),
+                placement: Rc::default(),
+            };
+            let mut dom = VirtualDom::new(placement_host);
+            dom.provide_root_context(probe.clone());
+            dom.rebuild_to_vec();
+            let settle = |dom: &mut VirtualDom| {
+                settle_vdom(|cx| {
+                    dom.render_immediate_to_vec();
+                    std::pin::pin!(dom.wait_for_work()).poll(cx)
+                });
+            };
+            settle(&mut dom);
+            dom.mark_dirty(ScopeId::ROOT);
+            settle(&mut dom);
+            assert_eq!(probe.center_reads.get(), 0);
+
+            probe.pan.set(Vec2 { x: 2.0, y: 4.0 });
+            let place = probe
+                .placement
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .on_place_component;
+            dom.in_runtime(|| {
+                place.call(ComponentPlacementAction::AddObject {
+                    definition_id: SWITCH_DEFINITION.into(),
+                    kind: PartKind::Switch,
+                })
+            });
+            settle(&mut dom);
+            let placement = probe.placement.borrow();
+            let active = placement.as_ref().unwrap().projection.as_ref().unwrap();
+            assert_eq!(active.pending.at, Vec2 { x: 22.0, y: -6.0 });
+            assert_eq!(probe.center_reads.get(), 1);
+        }
     }
 }
