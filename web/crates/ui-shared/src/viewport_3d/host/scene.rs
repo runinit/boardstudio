@@ -1,13 +1,16 @@
 use super::*;
 use crate::viewport_3d::geometry::{
-    board_packet, enabled_board_reference, keycap_style, layout_module_bodies,
+    board_packet, enabled_board_reference, keycap_style, layout_module_bodies, legacy_key_bindings,
     procedural_layout_bodies_filtered, reference_packet, transformed_module_mesh,
     transformed_module_points,
 };
-use boardstudio_model::model::PcbModel;
+use boardstudio_model::model::{Board, Contour, PcbModel, ProjectDoc, Transform};
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 /// Project `source` into a renderer payload. The payload is independent of the
 /// renderer sequence (`stamp_scene` stamps `revision` and `board.revision` at
@@ -25,136 +28,22 @@ pub(super) fn project_source(
 ) -> Result<ProjectedScenePayload, String> {
     let mut bodies: Vec<SceneMeshEntry> = Vec::new();
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
-    let mut stack = &[][..];
     let mut module_bodies = Vec::new();
     let mut layout_document = None;
     let mut layout_models = Vec::new();
     let mut reference = None;
     let (thickness, contours, pcb) = match source {
         ViewportSource::Case(case) => {
-            if let Some(scene) = &case.scene {
-                let captured = boardstudio_web_host::cad_jobs::captured_case_inputs_cached(
-                    &scene.snapshot,
-                    &scene.scope,
-                )
-                .map_err(|error| format!("Case scene projection failed: {error:?}"))?;
-                let document = &captured.0;
-                let board = document
-                    .boards
-                    .iter()
-                    .find(|board| board.id == scene.scope.board_id)
-                    .ok_or("Case board is unavailable in the selected scene")?;
-                if let Some(assembly) = scene.mechanical.as_ref() {
-                    stack = &assembly.stack;
-                }
-                let descriptors = scene
-                    .mechanical
-                    .as_ref()
-                    .map(|assembly| assembly.part_descriptors.as_slice())
-                    .unwrap_or_default();
-                for body in &scene.result.bodies {
-                    let descriptor = descriptors.iter().find(|d| d.id == body.id);
-                    let source_body = if scene.prepared.bodies.is_empty() {
-                        scene.mechanical.as_ref().and_then(|assembly| {
-                            assembly
-                                .case
-                                .bodies
-                                .iter()
-                                .map(|ir| &ir.body)
-                                .find(|b| b.id == body.id)
-                        })
-                    } else {
-                        scene
-                            .prepared
-                            .bodies
-                            .iter()
-                            .map(|ir| &ir.body)
-                            .find(|b| b.id == body.id)
-                    };
-                    let role = descriptor
-                        .map(|d| d.role)
-                        .or_else(|| source_body.map(|b| b.effective_role()));
-                    let explosion_group = source_body
-                        .and_then(|b| b.explosion_group)
-                        .map(|group| group.as_str());
-                    let color = role.map(crate::viewport_3d::assembly_projection::body_role_color);
-                    bodies.push(body_entry(body, color, explosion_group));
-                    if !layers.iter().any(|(id, _)| id == &body.id) {
-                        let label = descriptor
-                            .map(|d| d.label.clone())
-                            .filter(|l| !l.is_empty())
-                            .unwrap_or_else(|| {
-                                if !body.name.is_empty() {
-                                    body.name.clone()
-                                } else {
-                                    role.map_or_else(
-                                        || body.id.clone(),
-                                        |r| r.default_label().to_owned(),
-                                    )
-                                }
-                            });
-                        layers.push((body.id.clone(), label));
-                    }
-                }
-                // Populate procedural component housings (switches, MCUs, diodes, keycaps)
-                // on the Case PCB immediately; delivered STEP/CAD models replace them per part.
-                let delivered_refs: BTreeSet<&str> = preview
-                    .into_iter()
-                    .flat_map(|p| {
-                        let delivered_ids: BTreeSet<&str> = model_rows
-                            .into_iter()
-                            .flat_map(|rows| &rows.delivered)
-                            .filter(|model| model.matrix.is_none())
-                            .map(|model| model.id.as_str())
-                            .collect();
-                        p.preview
-                            .models
-                            .iter()
-                            .filter(move |m| delivered_ids.contains(m.id.as_str()))
-                            .map(|m| m.reference.as_str())
-                    })
-                    .collect();
-                let delivered_parts: BTreeSet<&str> = document
-                    .parts
-                    .iter()
-                    .filter(|part| delivered_refs.contains(part.reference.as_str()))
-                    .map(|part| part.id.as_str())
-                    .collect();
-                let proc_top = if stack.is_empty() {
-                    preview.map_or(board.thickness, |p| p.preview.thickness)
-                } else {
-                    0.0
-                };
-                bodies.extend(procedural_layout_bodies_filtered(
-                    document,
-                    Some(&captured.1.transforms),
-                    false,
-                    &scene.scope.board_id,
-                    proc_top,
-                    theme,
-                    &delivered_parts,
-                    &cad_keycap_parts(keycaps_preview),
-                ));
-                if let Some(preview) = preview {
-                    reference = preview.board_reference.as_ref();
-                    (
-                        preview.preview.thickness,
-                        &preview.contours,
-                        Some(&preview.preview),
-                    )
-                } else {
-                    (board.thickness, &scene.contours, None)
-                }
-            } else if let Some(preview) = &case.preview {
-                reference = preview.board_reference.as_ref();
-                (
-                    preview.preview.thickness,
-                    &preview.contours,
-                    Some(&preview.preview),
-                )
-            } else {
-                return Err("3D preview source is unavailable.".into());
-            }
+            return project_case(
+                case,
+                identity,
+                theme,
+                board_style,
+                preview,
+                model_rows,
+                keycaps_preview,
+                warm_scene_key,
+            );
         }
         ViewportSource::Layout(preview, _) => {
             reference = preview
@@ -269,16 +158,425 @@ pub(super) fn project_source(
             },
         ),
         "reference": reference.map(reference_packet),
-        "mechanicalStack": stack,
+        "mechanicalStack": [],
         "moduleBodies": module_bodies
     });
     Ok(ProjectedScenePayload {
         warm_scene_key,
         input,
-        meshes: SceneMeshBuffers { bodies, models },
+        meshes: SceneMeshBuffers {
+            bodies,
+            models,
+            ..SceneMeshBuffers::default()
+        },
         layers,
         transient: matches!(source, ViewportSource::ProceduralLayout(procedural) if procedural.transient_preview),
     })
+}
+
+struct WarmBaseScene {
+    key: u64,
+    packet: Rc<Value>,
+    bodies: Vec<SceneMeshEntry>,
+    models: Vec<SceneMeshEntry>,
+    layers: Vec<(String, String)>,
+}
+
+type BaseSceneSlot = RefCell<Option<Rc<WarmBaseScene>>>;
+
+thread_local! {
+    // Warm Case keys own the slot. Clearing the warm projection cache drops
+    // those keys and releases the base without affecting mounted payloads.
+    static WARM_BASE_SCENE: RefCell<Weak<BaseSceneSlot>> = const { RefCell::new(Weak::new()) };
+}
+
+#[derive(Clone)]
+struct WarmBaseOwner(Rc<BaseSceneSlot>);
+
+impl PartialEq for WarmBaseOwner {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl WarmBaseOwner {
+    fn acquire() -> Self {
+        Self(WARM_BASE_SCENE.with(|entry| {
+            let mut entry = entry.borrow_mut();
+            entry.upgrade().unwrap_or_else(|| {
+                let slot = Rc::new(RefCell::new(None));
+                *entry = Rc::downgrade(&slot);
+                slot
+            })
+        }))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_case(
+    case: &CaseViewerSource,
+    identity: &ViewerIdentity,
+    theme: &str,
+    board_style: &'static str,
+    preview: Option<&NativePreviewSnapshot>,
+    model_rows: Option<&ModelDeliveryRows>,
+    keycaps_preview: Option<&KeycapsCadPreview>,
+    warm_scene_key: Option<String>,
+) -> Result<ProjectedScenePayload, String> {
+    if keycaps_preview.is_some_and(|keycaps| keycaps.scope != identity.scope) {
+        return Err("Keycap preview does not match the current viewer source".into());
+    }
+    let captured = case
+        .scene
+        .as_ref()
+        .map(|scene| {
+            boardstudio_web_host::cad_jobs::captured_case_inputs_cached(
+                &scene.snapshot,
+                &scene.scope,
+            )
+            .map_err(|error| format!("Case scene projection failed: {error:?}"))
+        })
+        .transpose()?;
+    let (thickness, contours, preview, procedural) =
+        if let Some((scene, captured)) = case.scene.as_ref().zip(captured.as_deref()) {
+            let board = captured
+                .0
+                .boards
+                .iter()
+                .find(|board| board.id == scene.scope.board_id)
+                .ok_or("Case board is unavailable in the selected scene")?;
+            let (thickness, contours) = preview
+                .map_or((board.thickness, scene.contours.as_slice()), |preview| {
+                    (preview.preview.thickness, preview.contours.as_slice())
+                });
+            (
+                thickness,
+                contours,
+                preview,
+                Some((&captured.0, &captured.1.transforms[..], board)),
+            )
+        } else {
+            let preview = case
+                .preview
+                .as_deref()
+                .ok_or("3D preview source is unavailable.")?;
+            (
+                preview.preview.thickness,
+                preview.contours.as_slice(),
+                Some(preview),
+                None,
+            )
+        };
+    let stack = case
+        .scene
+        .as_ref()
+        .and_then(|scene| scene.mechanical.as_ref())
+        .map_or(&[][..], |assembly| assembly.stack.as_slice());
+    let proc_top = if stack.is_empty() { thickness } else { 0.0 };
+    let delivered_ids: BTreeSet<&str> = model_rows
+        .into_iter()
+        .flat_map(|rows| &rows.delivered)
+        .filter(|model| model.matrix.is_none())
+        .map(|model| model.id.as_str())
+        .collect();
+    let delivered_refs: BTreeSet<&str> = preview
+        .into_iter()
+        .flat_map(|p| &p.preview.models)
+        .filter(|model| delivered_ids.contains(model.id.as_str()))
+        .map(|model| model.reference.as_str())
+        .collect();
+    let delivered_parts: BTreeSet<&str> = procedural
+        .into_iter()
+        .flat_map(|(document, _, _)| &document.parts)
+        .filter(|part| delivered_refs.contains(part.reference.as_str()))
+        .map(|part| part.id.as_str())
+        .collect();
+    let keycap_parts = cad_keycap_parts(keycaps_preview);
+
+    let mut hash = DefaultHasher::new();
+    (theme, board_style, stack.is_empty(), proc_top.to_bits()).hash(&mut hash);
+    hash_scope(&identity.scope, &mut hash);
+    keycaps_preview
+        .map(|preview| preview.generation)
+        .hash(&mut hash);
+    delivered_parts.hash(&mut hash);
+    keycap_parts.hash(&mut hash);
+    hash_models(model_rows, &mut hash);
+    if let Some(preview) = preview {
+        Some(preview.content_fingerprint).hash(&mut hash);
+        hash_reference(preview.board_reference.as_ref(), &mut hash);
+    } else {
+        Option::<[u8; 32]>::None.hash(&mut hash);
+        hash_contours(thickness, contours, &mut hash);
+    }
+    procedural.is_some().hash(&mut hash);
+    if let Some((document, transforms, board)) = procedural {
+        hash_procedural(document, transforms, board, &mut hash)?;
+    }
+    let key = hash.finish();
+    let slot = WARM_BASE_SCENE.with(|entry| entry.borrow().upgrade());
+    let cached = slot.as_ref().and_then(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|base| base.key == key)
+            .cloned()
+    });
+    let base = if let Some(base) = cached {
+        base
+    } else {
+        let mut bodies = Vec::new();
+        let mut layers = Vec::new();
+        if let Some((document, transforms, board)) = procedural {
+            // Delivered models replace the procedural housing of the mounted part.
+            bodies = procedural_layout_bodies_filtered(
+                document,
+                Some(transforms),
+                false,
+                &board.id,
+                proc_top,
+                theme,
+                &delivered_parts,
+                &keycap_parts,
+            );
+        }
+        let models = model_entries(&mut bodies, &mut layers, model_rows, None);
+        append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, identity)?;
+        let pcb = preview.map(|preview| &preview.preview);
+        let reference = preview.and_then(|preview| preview.board_reference.as_ref());
+        let packet = Rc::new(json!({
+            "board": board_packet(0, thickness, contours, pcb, pcb.map_or(&[][..], |pcb| &pcb.models)),
+            "reference": reference.map(reference_packet),
+            "moduleBodies": [],
+        }));
+        let base = Rc::new(WarmBaseScene {
+            key,
+            packet,
+            bodies,
+            models,
+            layers,
+        });
+        if let Some(slot) = slot {
+            *slot.borrow_mut() = Some(base.clone());
+        }
+        base
+    };
+
+    let mut bodies = Vec::new();
+    let mut body_hashes = Vec::new();
+    let mut layers = vec![("pcb".into(), "PCB".into())];
+    if let Some(scene) = &case.scene {
+        let descriptors = scene
+            .mechanical
+            .as_ref()
+            .map(|assembly| assembly.part_descriptors.as_slice())
+            .unwrap_or_default();
+        for body in &scene.result.bodies {
+            let descriptor = descriptors.iter().find(|d| d.id == body.id);
+            let source_body = if scene.prepared.bodies.is_empty() {
+                scene.mechanical.as_ref().and_then(|assembly| {
+                    assembly
+                        .case
+                        .bodies
+                        .iter()
+                        .map(|ir| &ir.body)
+                        .find(|b| b.id == body.id)
+                })
+            } else {
+                scene
+                    .prepared
+                    .bodies
+                    .iter()
+                    .map(|ir| &ir.body)
+                    .find(|b| b.id == body.id)
+            };
+            let role = descriptor
+                .map(|d| d.role)
+                .or_else(|| source_body.map(|b| b.effective_role()));
+            let explosion_group = source_body
+                .and_then(|b| b.explosion_group)
+                .map(|group| group.as_str());
+            let color = role.map(crate::viewport_3d::assembly_projection::body_role_color);
+            bodies.push(body_entry(body, color, explosion_group));
+            body_hashes.push(Some(body_geometry_hash(&body.positions, &body.normals)));
+            if !layers.iter().any(|(id, _)| id == &body.id) {
+                let label = descriptor
+                    .map(|d| d.label.clone())
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| {
+                        if !body.name.is_empty() {
+                            body.name.clone()
+                        } else {
+                            role.map_or_else(|| body.id.clone(), |r| r.default_label().to_owned())
+                        }
+                    });
+                layers.push((body.id.clone(), label));
+            }
+        }
+    }
+    bodies.extend(base.bodies.iter().cloned());
+    body_hashes.resize(bodies.len(), None);
+    layers.extend(base.layers.iter().cloned());
+    Ok(ProjectedScenePayload {
+        warm_scene_key,
+        input: json!({
+            "revision": 0,
+            "kind": "assembly",
+            "theme": theme,
+            "boardStyle": board_style,
+            "view": "assembled",
+            "keepCamera": true,
+            "selectedLayer": "",
+            "hidden": [],
+            "mechanicalStack": stack,
+        }),
+        meshes: SceneMeshBuffers {
+            bodies,
+            models: base.models.clone(),
+            base_scene_key: Some(key),
+            base_scene: Some(base.packet.clone()),
+            body_hashes,
+        },
+        layers,
+        transient: false,
+    })
+}
+
+fn hash_scope(scope: &Scope, hash: &mut DefaultHasher) {
+    (
+        scope.session_epoch.0,
+        &scope.document_id,
+        &scope.board_id,
+        &scope.instance_id,
+    )
+        .hash(hash);
+}
+
+fn hash_models(rows: Option<&ModelDeliveryRows>, hash: &mut DefaultHasher) {
+    let models = rows.map_or(&[][..], |rows| rows.delivered.as_slice());
+    models.len().hash(hash);
+    for model in models {
+        model.id.hash(hash);
+        model
+            .matrix
+            .map(|matrix| matrix.map(f64::to_bits))
+            .hash(hash);
+        Rc::as_ptr(&model.mesh).hash(hash);
+        // The saved scene retains its buffers even after a new delivery replaces
+        // the outer ValidatedMesh allocation.
+        model.mesh.positions.as_ptr().hash(hash);
+        model.mesh.normals.as_ptr().hash(hash);
+        model.mesh.colors.as_deref().map(<[f32]>::as_ptr).hash(hash);
+        if let Some(step) = &model.mesh.vendor_step {
+            hash_floats(&step.line_render_positions, hash);
+        }
+    }
+}
+
+fn hash_contours(thickness: f64, contours: &[Contour], hash: &mut DefaultHasher) {
+    thickness.to_bits().hash(hash);
+    contours.len().hash(hash);
+    for contour in contours {
+        (contour.hole, contour.points.len()).hash(hash);
+        for point in &contour.points {
+            (point.x.to_bits(), point.y.to_bits()).hash(hash);
+        }
+    }
+}
+
+fn hash_reference(
+    reference: Option<&boardstudio_model::model::BoardReference>,
+    hash: &mut DefaultHasher,
+) {
+    reference
+        .map(|reference| {
+            [
+                reference.pose.at.x,
+                reference.pose.at.y,
+                reference.pose.rotation,
+                reference.elevation,
+            ]
+            .map(f64::to_bits)
+        })
+        .hash(hash);
+}
+
+fn hash_procedural(
+    document: &ProjectDoc,
+    transforms: &[Transform],
+    board: &Board,
+    hash: &mut DefaultHasher,
+) -> Result<(), String> {
+    // The Case revision, board surfaces and CAD meshes never enter this fingerprint.
+    let parts = boardstudio_web_ui_model::tree::board_visible_parts(document, &board.id);
+    let definitions: BTreeSet<_> = parts.iter().map(|part| &part.definition_id).collect();
+    let definitions: Vec<_> = document
+        .definitions
+        .iter()
+        .filter(|definition| definitions.contains(&definition.id))
+        .map(|definition| {
+            let inferred_pads = (definition.courtyard.len() < 3).then(|| {
+                definition
+                    .pads
+                    .iter()
+                    .map(|pad| (pad.at, pad.size, pad.rotation))
+                    .collect::<Vec<_>>()
+            });
+            (
+                &definition.id,
+                &definition.kind,
+                definition.keycap,
+                &definition.courtyard,
+                inferred_pads,
+            )
+        })
+        .collect();
+    let parts: Vec<_> = parts
+        .into_iter()
+        .map(|part| {
+            (
+                &part.id,
+                &part.definition_id,
+                &part.reference,
+                part.pose,
+                &part.side,
+                part.keycap,
+                part.is_visual_only(),
+            )
+        })
+        .collect();
+    let inputs = serde_json::to_vec(&(
+        &document.id,
+        &board.id,
+        parts,
+        definitions,
+        transforms,
+        &document.matrices,
+        &document.keycaps,
+        &document.keymap,
+        legacy_key_bindings(document, &board.id),
+    ))
+    .map_err(|error| error.to_string())?;
+    inputs.hash(hash);
+    hash_reference(enabled_board_reference(document, &board.id), hash);
+    Ok(())
+}
+
+fn hash_floats(values: &[f32], hash: &mut DefaultHasher) {
+    values.len().hash(hash);
+    for chunk in values.chunks(64) {
+        let mut bytes = [[0; 4]; 64];
+        for (dst, value) in bytes.iter_mut().zip(chunk) {
+            *dst = value.to_le_bytes();
+        }
+        hash.write(bytes[..chunk.len()].as_flattened());
+    }
+}
+
+fn body_geometry_hash(positions: &[f32], normals: &[f32]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    hash_floats(positions, &mut hash);
+    hash_floats(normals, &mut hash);
+    hash.finish()
 }
 
 /// Parts whose keycap is a generated CAD body, so no procedural keycap is drawn.
@@ -350,6 +648,7 @@ enum WarmSource {
     Case {
         scene: Option<SameRc<CadScene>>,
         preview: Option<SameRc<NativePreviewSnapshot>>,
+        base_owner: WarmBaseOwner,
         models: Vec<WarmModel>,
     },
     Layout {
@@ -417,6 +716,7 @@ pub(super) fn warm_scene_key(
             WarmSource::Case {
                 scene,
                 preview,
+                base_owner: WarmBaseOwner::acquire(),
                 models: warm_models(model_rows),
             }
         }
@@ -567,11 +867,11 @@ mod tests {
     use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult, resolved_mechanical_cached};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 
-    #[test]
-    fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
+    fn draft_case() -> (Rc<Runtime>, ViewerIdentity, Rc<CadScene>) {
         let runtime = new_native_runtime();
         let document = TestDoc::new("draft-renderer")
-            .board("board", &[])
+            .part("switch", 20., 20.)
+            .board("board", &["switch"])
             .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
             .with(|doc| doc.mechanical = Some(default_mech_config("board")))
             .build();
@@ -613,9 +913,16 @@ mod tests {
             mechanical: Some(assembly),
             exact: false,
         });
-        let source = ViewportSource::Case(CaseViewerSource {
-            scene: Some(draft.clone()),
-            preview: None,
+        (runtime, identity, draft)
+    }
+
+    fn case_source(
+        scene: Rc<CadScene>,
+        preview: Option<Rc<NativePreviewSnapshot>>,
+    ) -> ViewportSource {
+        ViewportSource::Case(CaseViewerSource {
+            scene: Some(scene),
+            preview,
             toolbar_extra: None,
             edit_labels: Vec::new(),
             edit_mode: None,
@@ -624,7 +931,14 @@ mod tests {
             handle_preview: None,
             gesture_message: None,
             selected_reference: None,
-        });
+        })
+    }
+
+    #[test]
+    fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
+        let (runtime, identity, draft) = draft_case();
+        let body_id = &draft.result.bodies[0].id;
+        let source = case_source(draft.clone(), None);
         assert!(source.is_current(&runtime));
         let payload =
             project_source(&source, &identity, "dark", "pcb", None, None, None, None).unwrap();
@@ -632,7 +946,7 @@ mod tests {
             .meshes
             .bodies
             .iter()
-            .find(|mesh| mesh.id == body_id)
+            .find(|mesh| &mesh.id == body_id)
             .unwrap();
         assert_eq!(mesh.explosion_group.as_deref(), Some("lower-gasket"));
         assert_eq!(payload.input["keepCamera"], true);
@@ -660,5 +974,132 @@ mod tests {
         let warm = warm_projection(key, |_| panic!("exact Case remount reprojected")).unwrap();
         assert!(Rc::ptr_eq(&first, &warm));
         crate::viewport_3d::clear_warm_projection_cache();
+    }
+    #[test]
+    fn case_base_reuses_board_and_meshes_until_inputs_change_or_cache_clears() {
+        use boardstudio_model::model::{PcbPreview, PcbSurface};
+        use boardstudio_web_runtime::{
+            case_preview::capture_native_preview,
+            model_delivery::{DeliveredModel, ValidatedMesh},
+        };
+
+        let (_, identity, draft) = draft_case();
+        let mut exact = (*draft).clone();
+        exact.exact = true;
+        let mut other = exact.result.bodies[0].clone();
+        other.id = "top-test".into();
+        exact.result.bodies.push(other);
+        let mut edited = exact.clone();
+        edited.result.bodies[0].positions[2] += 0.5;
+
+        let capture =
+            capture_native_preview(&exact.snapshot, &identity.scope, 1, "pcb-test".into()).unwrap();
+        let preview = Rc::new(NativePreviewSnapshot {
+            content_fingerprint: capture.content_fingerprint,
+            lease: capture.lease,
+            owner: capture.owner,
+            accepted_document: capture.document,
+            contours: capture.contours,
+            path_assets: capture.path_assets,
+            board_reference: None,
+            preview: PcbPreview {
+                revision: identity.revision,
+                thickness: 1.6,
+                contours: exact.contours.clone(),
+                surfaces: vec![PcbSurface {
+                    layer: "F.SilkS".into(),
+                    points: vec![Vec2 { x: 1., y: 2. }, Vec2 { x: 3., y: 4. }],
+                    width: 0.2,
+                    filled: false,
+                    text: String::new(),
+                    rotation: 0.,
+                    text_size: 0.,
+                }],
+                holes: Vec::new(),
+                models: Vec::new(),
+                diagnostics: Vec::new(),
+            },
+        });
+        let source = case_source(Rc::new(exact), Some(preview.clone()));
+        let edited_source = case_source(Rc::new(edited), Some(preview.clone()));
+        let rows = ModelDeliveryRows {
+            delivered: vec![DeliveredModel {
+                id: "model-test".into(),
+                matrix: None,
+                mesh: Rc::new(ValidatedMesh {
+                    positions: Rc::from([0_f32; 9].as_slice()),
+                    normals: Rc::from([0_f32; 9].as_slice()),
+                    colors: None,
+                    step_bounds: None,
+                    vendor_step: None,
+                }),
+            }],
+            ..ModelDeliveryRows::default()
+        };
+        let project = |source: &ViewportSource,
+                       theme,
+                       preview: &NativePreviewSnapshot,
+                       rows: &ModelDeliveryRows| {
+            let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
+            let key = warm_scene_key(source, viewer, theme, "pcb", Some(rows), None);
+            warm_projection(key, |key| {
+                project_source(
+                    source,
+                    &identity,
+                    theme,
+                    "pcb",
+                    Some(preview),
+                    Some(rows),
+                    None,
+                    key,
+                )
+            })
+            .unwrap()
+        };
+        let first = project(&source, "dark", &preview, &rows);
+        let second = project(&edited_source, "dark", &preview, &rows);
+        let first_key = first.meshes.base_scene_key.unwrap();
+        assert_eq!(second.meshes.base_scene_key, Some(first_key));
+        assert_ne!(first.meshes.body_hashes[0], second.meshes.body_hashes[0]);
+        assert_eq!(first.meshes.body_hashes[1], second.meshes.body_hashes[1]);
+        assert!(Rc::ptr_eq(
+            first.meshes.base_scene.as_ref().unwrap(),
+            second.meshes.base_scene.as_ref().unwrap()
+        ));
+        assert_eq!(
+            first.meshes.base_scene.as_ref().unwrap()["board"]["surfaces"][0]["layer"],
+            "F.SilkS"
+        );
+        assert!(Rc::ptr_eq(
+            &first.meshes.bodies[2].positions,
+            &second.meshes.bodies[2].positions
+        ));
+
+        let light = project(&source, "light", &preview, &rows);
+        assert_ne!(light.meshes.base_scene_key, Some(first_key));
+
+        let mut new_preview = (*preview).clone();
+        new_preview.content_fingerprint[0] ^= 1;
+        new_preview.preview.surfaces[0].width += 0.1;
+        let new_preview = Rc::new(new_preview);
+        let new_preview_source = if let ViewportSource::Case(case) = &source {
+            case_source(
+                case.scene.as_ref().unwrap().clone(),
+                Some(new_preview.clone()),
+            )
+        } else {
+            unreachable!()
+        };
+        let changed_preview = project(&new_preview_source, "dark", &new_preview, &rows);
+        assert_ne!(changed_preview.meshes.base_scene_key, Some(first_key));
+
+        let mut new_rows = rows.clone();
+        new_rows.delivered[0].mesh = Rc::new((*rows.delivered[0].mesh).clone());
+        let changed_model = project(&source, "dark", &preview, &new_rows);
+        assert_ne!(changed_model.meshes.base_scene_key, Some(first_key));
+
+        assert!(WARM_BASE_SCENE.with(|slot| slot.borrow().upgrade().is_some()));
+        crate::viewport_3d::clear_warm_projection_cache();
+        assert!(WARM_BASE_SCENE.with(|slot| slot.borrow().upgrade().is_none()));
     }
 }

@@ -446,73 +446,15 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             push_data(&mut output, &body.id, mesh, color, 0.72, 0.0);
         }
         for body in input.bodies {
-            let keycap = is_keycap_id(&body.id);
-            let layer_index = stack_index(&input.mechanical_stack, &body.id);
-            let is_component = !keycap
-                && layer_index < 0
-                && body.explosion_group.is_none()
-                && !body.id.starts_with("gasket:")
-                && !input.mechanical_stack.is_empty();
-            if hidden(&body.id)
-                || (!body.name.is_empty() && hidden(&body.name))
-                || (keycap && (hidden("Keycaps") || hidden("Models")))
-                || (is_component && hidden("Models"))
-            {
-                continue;
-            }
-            let offset = if input.view == "exploded" {
-                if keycap && !input.mechanical_stack.is_empty() {
-                    12.0
-                } else if is_component {
-                    explode_offset(stack_index(&input.mechanical_stack, "pcb"))
-                } else {
-                    body_explode_offset(
-                        &input.mechanical_stack,
-                        &body.id,
-                        body.explosion_group.as_deref(),
-                    )
-                }
-            } else {
-                0.0
-            };
-            let fallback = if input.selected_layer == body.id {
-                board_selection_color(&input.theme)
-            } else {
-                body_base_color(&input.theme, &body.id)
-            };
-            let color = body
-                .color
-                .as_deref()
-                .and_then(hex_color)
-                .unwrap_or(fallback);
-            let (roughness, metallic) = if keycap { (0.46, 0.04) } else { (0.64, 0.04) };
-            let body_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, offset));
-            let body_name = body.name.clone();
-            let explosion_group = body.explosion_group;
-            push_mesh(
-                &mut output,
-                &body.id,
-                body.mesh,
-                body_transform,
-                color,
-                roughness,
-                metallic,
-            )?;
-            if let Some(object) = output.objects.last_mut() {
-                object.explosion_group = explosion_group;
-                if is_component {
-                    object.groups.push("Models".into());
-                    if !body_name.is_empty() && !object.groups.contains(&body_name) {
-                        object.groups.push(body_name);
-                    }
-                }
-            }
-            if let Some(lines) = body.lines {
-                let object = output
-                    .objects
-                    .last_mut()
-                    .ok_or("Scene mesh was not built")?;
-                push_transformed_lines(&mut object.lines, lines, body_transform)?;
+            if let Some(object) = build_body_object(
+                body,
+                &input.theme,
+                &input.view,
+                &input.selected_layer,
+                &input.hidden,
+                &input.mechanical_stack,
+            )? {
+                output.objects.push(object);
             }
         }
         if let Some(battery) = input.battery
@@ -564,7 +506,12 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             );
         }
     }
-    for object in &mut output.objects {
+    let pcb_index = stack_index(&input.mechanical_stack, "pcb");
+    for object in output
+        .objects
+        .iter_mut()
+        .filter(|object| object.body.is_none())
+    {
         if is_keycap_id(&object.id) {
             object.groups.extend(["Keycaps".into(), "Models".into()]);
         }
@@ -573,25 +520,13 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         {
             object.groups.push("PCB".into());
         }
-        if is_keycap_id(&object.id) {
-            object.explode = if input.mechanical_stack.is_empty() {
-                0.0
-            } else {
-                12.0
-            };
-        } else {
-            let layer =
-                if object.groups.iter().any(|g| g == "Models") || object.id.starts_with("pcb") {
-                    "pcb"
-                } else {
-                    &object.id
-                };
-            object.explode = body_explode_offset(
-                &input.mechanical_stack,
-                layer,
-                object.explosion_group.as_deref(),
-            );
-        }
+        object.explode = object_explode(
+            &input.mechanical_stack,
+            &object.id,
+            &object.groups,
+            None,
+            (pcb_index >= 0).then(|| explode_offset(pcb_index)),
+        );
     }
     batch_surfaces(&mut output.objects);
     let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
@@ -647,6 +582,129 @@ fn module_body_mesh(body: &ModuleBodyInput) -> Result<MeshData, String> {
     board_mesh(&contour_refs, body.thickness)
 }
 
+fn is_component_body(id: &str, body: &BodyPlacement, stack: &[StackLayerInput]) -> bool {
+    !stack.is_empty()
+        && !is_keycap_id(id)
+        && body.explosion_group.is_none()
+        && !id.starts_with("gasket:")
+        && !stack.iter().any(|layer| layer.id == id)
+}
+
+fn body_groups(id: &str, body: &BodyPlacement, stack: &[StackLayerInput]) -> Vec<String> {
+    let mut groups = vec![id.to_owned()];
+    if is_keycap_id(id) {
+        groups.extend(["Keycaps".into(), "Models".into()]);
+    } else if is_component_body(id, body, stack) {
+        groups.push("Models".into());
+        if !body.name.is_empty() && !groups.contains(&body.name) {
+            groups.push(body.name.clone());
+        }
+    }
+    if matches!(id, "pcb" | "pcb-selection") && !groups.iter().any(|group| group == "PCB") {
+        groups.push("PCB".into());
+    }
+    groups
+}
+
+pub(super) fn refresh_body_groups(
+    id: &str,
+    body: &BodyPlacement,
+    groups: &mut Vec<String>,
+    stack: &[StackLayerInput],
+) {
+    let was_component = groups.get(1).is_some_and(|group| group == "Models");
+    if was_component != is_component_body(id, body, stack) {
+        *groups = body_groups(id, body, stack);
+    }
+}
+
+pub(super) fn object_explode(
+    stack: &[StackLayerInput],
+    id: &str,
+    groups: &[String],
+    body: Option<&BodyPlacement>,
+    pcb_explode: Option<f32>,
+) -> f32 {
+    if is_keycap_id(id) {
+        return if stack.is_empty() { 0.0 } else { 12.0 };
+    }
+    let layer = if id.starts_with("pcb") || groups.iter().any(|group| group == "Models") {
+        if let Some(explode) = pcb_explode {
+            return explode;
+        }
+        "pcb"
+    } else {
+        id
+    };
+    body_explode_offset(
+        stack,
+        layer,
+        body.and_then(|body| body.explosion_group.as_deref()),
+    )
+}
+
+pub(super) fn build_body_object(
+    body: BodyInput,
+    theme: &str,
+    view: &str,
+    selected_layer: &str,
+    hidden: &[String],
+    mechanical_stack: &[StackLayerInput],
+) -> Result<Option<SceneObject>, JsValue> {
+    let hidden = |id: &str| hidden.iter().any(|entry| entry == id);
+    let placement = BodyPlacement {
+        name: body.name,
+        explosion_group: body.explosion_group,
+    };
+    let keycap = is_keycap_id(&body.id);
+    let is_component = is_component_body(&body.id, &placement, mechanical_stack);
+    if hidden(&body.id)
+        || (!placement.name.is_empty() && hidden(&placement.name))
+        || (keycap && (hidden("Keycaps") || hidden("Models")))
+        || (is_component && hidden("Models"))
+    {
+        return Ok(None);
+    }
+
+    let groups = body_groups(&body.id, &placement, mechanical_stack);
+    let explode = object_explode(mechanical_stack, &body.id, &groups, Some(&placement), None);
+    let transform = if view == "exploded" {
+        // Preserve the authored view of standalone scene packets.
+        let offset = if is_component || (keycap && !mechanical_stack.is_empty()) {
+            explode
+        } else {
+            body_explode_offset(
+                mechanical_stack,
+                &body.id,
+                placement.explosion_group.as_deref(),
+            )
+        };
+        Mat4::from_translation(Vec3::new(0.0, 0.0, offset))
+    } else {
+        Mat4::identity()
+    };
+    let color = body
+        .color
+        .as_deref()
+        .and_then(hex_color)
+        .unwrap_or_else(|| {
+            if selected_layer == body.id {
+                board_selection_color(theme)
+            } else {
+                body_base_color(theme, &body.id)
+            }
+        });
+    let roughness = if keycap { 0.46 } else { 0.64 };
+    let mut object = mesh_object(&body.id, body.mesh, transform, color, roughness, 0.04)?;
+    object.groups = groups;
+    object.explode = explode;
+    object.body = Some(placement);
+    if let Some(lines) = body.lines {
+        push_transformed_lines(&mut object.lines, lines, transform)?;
+    }
+    Ok(Some(object))
+}
+
 pub(super) fn push_mesh(
     output: &mut BuiltScene,
     id: &str,
@@ -656,65 +714,111 @@ pub(super) fn push_mesh(
     roughness: f32,
     metallic: f32,
 ) -> Result<(), JsValue> {
-    let mut data = MeshData::default();
-    if !mesh.positions.len().is_multiple_of(3) {
-        return Err(JsValue::from_str("Mesh position buffer is incomplete"));
-    }
-    for chunk in mesh.positions.as_chunks::<3>().0.iter() {
-        let transformed = transform * Vec4::new(chunk[0], chunk[1], chunk[2], 1.0);
-        data.positions
-            .push([transformed.x, transformed.y, transformed.z]);
-    }
-    if mesh.normals.len() == mesh.positions.len() {
-        let normal_matrix = transform
-            .invert()
-            .unwrap_or_else(Mat4::identity)
-            .transpose();
-        for normal in mesh.normals.as_chunks::<3>().0.iter() {
-            let value = normal_matrix * Vec4::new(normal[0], normal[1], normal[2], 0.0);
-            let value = value.truncate().normalize();
-            data.normals.push([value.x, value.y, value.z]);
-        }
-    } else {
-        for tri in data.positions.as_chunks::<3>().0.iter() {
-            let normal = (Vec3::new(
-                tri[1][0] - tri[0][0],
-                tri[1][1] - tri[0][1],
-                tri[1][2] - tri[0][2],
-            )
-            .cross(Vec3::new(
-                tri[2][0] - tri[0][0],
-                tri[2][1] - tri[0][1],
-                tri[2][2] - tri[0][2],
-            )))
-            .normalize();
-            data.normals
-                .extend_from_slice(&[[normal.x, normal.y, normal.z]; 3]);
-        }
-    }
+    output.objects.push(mesh_object(
+        id, mesh, transform, color, roughness, metallic,
+    )?);
+    Ok(())
+}
+
+fn mesh_object(
+    id: &str,
+    mesh: MeshInput,
+    transform: Mat4,
+    color: [f32; 4],
+    roughness: f32,
+    metallic: f32,
+) -> Result<SceneObject, JsValue> {
     if !mesh.positions.len().is_multiple_of(9) {
         return Err(JsValue::from_str(
             "Mesh position buffer must contain complete triangles",
         ));
     }
-    data.indices = (0..data.positions.len() as u32).collect();
-    if let Some(colors) = mesh.colors {
-        if colors.len() != data.positions.len() * 3 {
-            return Err(JsValue::from_str(
-                "Mesh color buffer does not match positions",
-            ));
-        }
-        data.colors = Some(
-            colors
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|value| [value[0], value[1], value[2]])
-                .collect(),
-        );
+    if mesh
+        .colors
+        .as_ref()
+        .is_some_and(|colors| colors.len() != mesh.positions.len())
+    {
+        return Err(JsValue::from_str(
+            "Mesh color buffer does not match positions",
+        ));
     }
-    push_data(output, id, data, color, roughness, metallic);
-    Ok(())
+    let mut object = empty_object(id, color, roughness, metallic);
+    let positions = mesh
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .copied()
+        .map(Vec3::from);
+    let normals = mesh
+        .normals
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .copied()
+        .map(Vec3::from);
+    let identity = transform == Mat4::identity();
+    object.positions = if identity {
+        positions.collect()
+    } else {
+        positions
+            .map(|p| (transform * p.extend(1.0)).truncate())
+            .collect()
+    };
+    object.normals = if mesh.normals.len() != mesh.positions.len() {
+        object
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|[a, b, c]| [(*b - *a).cross(*c - *a).normalize(); 3])
+            .collect()
+    } else if identity {
+        normals.collect()
+    } else {
+        let normal_matrix = transform
+            .invert()
+            .unwrap_or_else(Mat4::identity)
+            .transpose();
+        normals
+            .map(|n| (normal_matrix * n.extend(0.0)).truncate().normalize())
+            .collect()
+    };
+    object.indices = (0..object.positions.len() as u32).collect();
+    object.colors = mesh
+        .colors
+        .as_ref()
+        .map(|colors| vertex_colors(colors.as_chunks::<3>().0));
+    Ok(object)
+}
+
+fn srgba(color: [f32; 4]) -> Srgba {
+    let [r, g, b, a] = color.map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8);
+    Srgba::new(r, g, b, a)
+}
+
+fn vertex_colors(colors: &[[f32; 3]]) -> Vec<Srgba> {
+    colors
+        .iter()
+        .map(|&[r, g, b]| srgba([r, g, b, 1.0]))
+        .collect()
+}
+
+fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> SceneObject {
+    SceneObject {
+        id: id.to_owned(),
+        groups: vec![id.to_owned()],
+        body: None,
+        explode: 0.0,
+        lines: Vec::new(),
+        positions: Vec::new(),
+        normals: Vec::new(),
+        colors: None,
+        indices: Vec::new(),
+        color: srgba(color),
+        roughness,
+        metallic,
+    }
 }
 
 pub(super) fn push_data(
@@ -725,45 +829,12 @@ pub(super) fn push_data(
     roughness: f32,
     metallic: f32,
 ) {
-    output.objects.push(SceneObject {
-        id: id.to_owned(),
-        groups: vec![id.to_owned()],
-        explosion_group: None,
-        explode: 0.,
-        lines: Vec::new(),
-        positions: data
-            .positions
-            .iter()
-            .map(|p| Vec3::new(p[0], p[1], p[2]))
-            .collect(),
-        normals: data
-            .normals
-            .iter()
-            .map(|n| Vec3::new(n[0], n[1], n[2]))
-            .collect(),
-        colors: data.colors.as_ref().map(|items| {
-            items
-                .iter()
-                .map(|c| {
-                    Srgba::new(
-                        (c[0].clamp(0.0, 1.0) * 255.0) as u8,
-                        (c[1].clamp(0.0, 1.0) * 255.0) as u8,
-                        (c[2].clamp(0.0, 1.0) * 255.0) as u8,
-                        255,
-                    )
-                })
-                .collect()
-        }),
-        indices: data.indices,
-        color: Srgba::new(
-            (color[0].clamp(0.0, 1.0) * 255.0) as u8,
-            (color[1].clamp(0.0, 1.0) * 255.0) as u8,
-            (color[2].clamp(0.0, 1.0) * 255.0) as u8,
-            (color[3].clamp(0.0, 1.0) * 255.0) as u8,
-        ),
-        roughness,
-        metallic,
-    });
+    let mut object = empty_object(id, color, roughness, metallic);
+    object.positions = data.positions.into_iter().map(Vec3::from).collect();
+    object.normals = data.normals.into_iter().map(Vec3::from).collect();
+    object.colors = data.colors.as_deref().map(vertex_colors);
+    object.indices = data.indices;
+    output.objects.push(object);
 }
 
 pub(super) fn push_transformed_lines(
@@ -776,9 +847,11 @@ pub(super) fn push_transformed_lines(
             "Source line buffer must contain finite 3D endpoint pairs",
         ));
     }
-    for point in lines.as_chunks::<3>().0.iter() {
-        let transformed = transform * Vec4::new(point[0], point[1], point[2], 1.0);
-        target.push(Vec3::new(transformed.x, transformed.y, transformed.z));
+    let points = lines.as_chunks::<3>().0.iter().copied().map(Vec3::from);
+    if transform == Mat4::identity() {
+        target.extend(points);
+    } else {
+        target.extend(points.map(|point| (transform * point.extend(1.0)).truncate()));
     }
     Ok(())
 }

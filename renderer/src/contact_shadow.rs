@@ -1,5 +1,10 @@
 use three_d::Vec3;
 
+const HEIGHT_FALLOFF: f32 = 0.09;
+const MIN_COVERAGE: f32 = 0.28;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const SHADOW_FALLOFF_CAP: f32 = (1.0 / MIN_COVERAGE - 1.0) / HEIGHT_FALLOFF;
+
 pub(crate) fn rasterize_contact_shadow(
     triangles: impl Iterator<Item = [Vec3; 3]>,
     min_z: f32,
@@ -15,10 +20,6 @@ pub(crate) fn rasterize_contact_shadow(
     let mut grid = vec![0.0_f32; size * size];
 
     for [a, b, c] in triangles {
-        let avg_z = (a.z + b.z + c.z) * (1.0 / 3.0);
-        let dz = (avg_z - min_z).max(0.0);
-        let weight = (1.0 / (1.0 + dz * 0.09)).clamp(0.28, 1.0);
-
         let ax = (a.x - min_x) * inv_x;
         let ay = (a.y - min_y) * inv_y;
         let bx = (b.x - min_x) * inv_x;
@@ -27,15 +28,25 @@ pub(crate) fn rasterize_contact_shadow(
         let cy = (c.y - min_y) * inv_y;
 
         let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-        if area.abs() < 1e-4 {
+        if area.abs() < 0.25 {
             continue;
         }
+        let min_x = ax.min(bx).min(cx);
+        let max_x = ax.max(bx).max(cx);
+        let min_y = ay.min(by).min(cy);
+        let max_y = ay.max(by).max(cy);
+        if max_x < 0.0 || min_x >= size as f32 || max_y < 0.0 || min_y >= size as f32 {
+            continue;
+        }
+        let avg_z = (a.z + b.z + c.z) * (1.0 / 3.0);
+        let dz = (avg_z - min_z).max(0.0);
+        let weight = (1.0 / (1.0 + dz * HEIGHT_FALLOFF)).clamp(MIN_COVERAGE, 1.0);
         let sign = if area > 0.0 { 1.0 } else { -1.0 };
 
-        let x0 = ax.min(bx).min(cx).floor().max(0.0) as usize;
-        let x1 = ax.max(bx).max(cx).ceil().min((size - 1) as f32) as usize;
-        let y0 = ay.min(by).min(cy).floor().max(0.0) as usize;
-        let y1 = ay.max(by).max(cy).ceil().min((size - 1) as f32) as usize;
+        let x0 = min_x.floor().max(0.0) as usize;
+        let x1 = max_x.ceil().min((size - 1) as f32) as usize;
+        let y0 = min_y.floor().max(0.0) as usize;
+        let y1 = max_y.ceil().min((size - 1) as f32) as usize;
 
         for py in y0..=y1 {
             let y = py as f32 + 0.5;
@@ -115,6 +126,28 @@ fn blur_vertical(src: &[f32], dst: &mut [f32], size: usize, radius: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn culls_sub_texel_vertical_and_outside_triangles() {
+        let horizontal = [[4., 4., 0.], [20., 4., 0.], [4., 20., 0.]].map(Vec3::from);
+        let culled = [
+            [[20., 20., 0.], [20., 30., 0.], [20., 30., 6.]],
+            [[28.1, 28.1, 0.], [28.72, 28.48, 0.], [28.48, 28.72, 0.]],
+            [[40., 4., 0.], [50., 4., 0.], [40., 14., 0.]],
+        ]
+        .map(|triangle| triangle.map(Vec3::from));
+        let rasterize = |extra: &[[Vec3; 3]]| {
+            rasterize_contact_shadow(
+                std::iter::once(horizontal).chain(extra.iter().copied()),
+                0.0,
+                [0.0, 0.0, 32.0, 32.0],
+                32,
+            )
+        };
+        let footprint = rasterize(&[]);
+        assert!(footprint.iter().any(|pixel| pixel[0] > 128));
+        assert_eq!(rasterize(&culled), footprint);
+    }
 
     #[test]
     fn uploaded_shadow_stays_on_the_low_y_side_of_an_asymmetric_footprint() {

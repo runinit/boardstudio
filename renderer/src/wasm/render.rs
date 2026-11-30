@@ -1,4 +1,6 @@
+use super::scene::{build_body_object, object_explode, refresh_body_groups};
 use super::*;
+use std::collections::HashSet;
 
 impl Renderer {
     pub(super) fn accept_scene(&mut self, items: BuiltScene) -> Result<bool, JsValue> {
@@ -15,6 +17,7 @@ impl Renderer {
                 }) {
                     let mut old = previous.swap_remove(index);
                     old.explode = item.explode;
+                    old.body = item.body;
                     // A new scene is the accepted placement; live poses never carry over.
                     old.pose = Mat4::identity();
                     old
@@ -47,6 +50,80 @@ impl Renderer {
         }
         Ok(true)
     }
+    pub(super) fn accept_body_patch(&mut self, input: BodyPatchInput) -> Result<bool, JsValue> {
+        let mut removals: HashSet<_> = input.remove_ids.into_iter().collect();
+        let mut upserts = Vec::with_capacity(input.upsert_bodies.len());
+        for body in input.upsert_bodies {
+            let id = body.id.clone();
+            if let Some(item) = build_body_object(
+                body,
+                &input.theme,
+                &input.view,
+                &input.selected_layer,
+                &input.hidden,
+                &input.mechanical_stack,
+            )? {
+                upserts.push(item);
+            } else {
+                removals.insert(id);
+            }
+        }
+
+        self.objects
+            .retain(|item| item.body.is_none() || !removals.contains(&item.id));
+        for item in upserts {
+            let fingerprint = mesh_fingerprint(&item);
+            if let Some(index) = self
+                .objects
+                .iter()
+                .position(|old| old.body.is_some() && old.id == item.id)
+            {
+                let old = &mut self.objects[index];
+                if old.groups == item.groups && old.fingerprint == fingerprint {
+                    old.body = item.body;
+                } else {
+                    self.objects[index] = self.upload(item, fingerprint);
+                }
+            } else {
+                self.objects.push(self.upload(item, fingerprint));
+            }
+        }
+        self.revision = input.revision;
+        self.mechanical_stack = input.mechanical_stack;
+        self.focused_ids.clear();
+        self.clear_live_preview();
+        let pcb_index = stack_index(&self.mechanical_stack, "pcb");
+        let pcb_explode = explode_offset(pcb_index);
+        if let Some(base) = &mut self.board_base {
+            base.explode = pcb_explode;
+        }
+        for object in &mut self.objects {
+            if let Some(body) = &object.body {
+                refresh_body_groups(&object.id, body, &mut object.groups, &self.mechanical_stack);
+            }
+            object.explode = object_explode(
+                &self.mechanical_stack,
+                &object.id,
+                &object.groups,
+                object.body.as_ref(),
+                (pcb_index >= 0).then_some(pcb_explode),
+            );
+        }
+        let (low, high) = bounds_of(
+            self.objects
+                .iter()
+                .filter_map(|o| o.local_aabb)
+                .flat_map(|(low, high)| [low, high]),
+        );
+        if low.x.is_finite() {
+            self.bounds_center = (low + high) / 2.0;
+            self.bounds_radius = ((high - low).magnitude() / 2.0).max(0.1);
+        }
+        self.apply_state();
+        self.update_camera();
+        Ok(true)
+    }
+
     /// The scene objects as currently displayed: while a transient live board is
     /// present it stands in for the accepted board body and its print layers
     /// (copper/mask/silkscreen are clipped to the old outline and would overhang a
@@ -529,6 +606,7 @@ impl Renderer {
         RenderObject {
             id: item.id,
             groups: item.groups,
+            body: item.body,
             explode: item.explode,
             fingerprint,
             visible: true,

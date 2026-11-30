@@ -72,6 +72,19 @@ struct SceneInput {
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+struct BodyPatchInput {
+    revision: u64,
+    theme: String,
+    view: String,
+    selected_layer: String,
+    hidden: Vec<String>,
+    remove_ids: Vec<String>,
+    upsert_bodies: Vec<BodyInput>,
+    mechanical_stack: Vec<StackLayerInput>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct MeshInput {
     #[serde(deserialize_with = "float_buffer")]
     positions: Vec<f32>,
@@ -289,10 +302,15 @@ struct ReferenceInput {
     elevation: f32,
 }
 
+struct BodyPlacement {
+    name: String,
+    explosion_group: Option<String>,
+}
+
 struct SceneObject {
     id: String,
     groups: Vec<String>,
-    explosion_group: Option<String>,
+    body: Option<BodyPlacement>,
     explode: f32,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
@@ -389,6 +407,7 @@ impl Geometry for WorldLines {
 struct RenderObject {
     id: String,
     groups: Vec<String>,
+    body: Option<BodyPlacement>,
     explode: f32,
     fingerprint: MeshFingerprint,
     visible: bool,
@@ -652,6 +671,16 @@ impl Renderer {
             return Ok(false);
         }
         self.accept_scene(build_scene(input)?)
+    }
+
+    #[wasm_bindgen(js_name = patchBodies)]
+    pub fn patch_bodies(&mut self, value: JsValue) -> Result<bool, JsValue> {
+        let input: BodyPatchInput = serde_wasm_bindgen::from_value(value)
+            .map_err(|error| JsValue::from_str(&format!("Invalid 3D body patch: {error}")))?;
+        if is_stale_scene_revision(self.revision, input.revision) {
+            return Ok(false);
+        }
+        self.accept_body_patch(input)
     }
 
     #[wasm_bindgen(js_name = setState)]

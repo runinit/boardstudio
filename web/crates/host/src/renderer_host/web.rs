@@ -5,8 +5,10 @@ use super::{
 };
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
+use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -16,6 +18,8 @@ use web_sys::{Event, EventTarget, HtmlCanvasElement, ResizeObserver, Window};
 type Callback = Closure<dyn FnMut(Event)>;
 type Observer = (ResizeObserver, Closure<dyn FnMut()>);
 type Frame = Closure<dyn FnMut()>;
+type SavedScene = (Value, SceneMeshBuffers, u64);
+type UploadedBody = (SceneMeshEntry, Option<u64>);
 
 /// A view's lease on a (possibly pooled) renderer canvas. Parking returns the
 /// canvas to the warm pool; once another view re-acquires it, the canvas lease
@@ -32,9 +36,12 @@ struct Canvas {
     constructor: Function,
     renderer: RefCell<JsValue>,
     status: RefCell<Status>,
-    // The first entry is the last accepted scene. Keep the packets for context
-    // restoration, replayed in `PACKETS` order so a live preview lands on its scene.
+    // Rebuild typed scene packets from Rust on context restoration. Slot zero
+    // keeps legacy meshless submissions, followed by state, handles and preview.
+    saved_scene_source: RefCell<Option<SavedScene>>,
     packets: RefCell<[Option<JsValue>; 4]>,
+    uploaded_base_key: Cell<Option<u64>>,
+    uploaded_bodies: RefCell<Vec<UploadedBody>>,
     // Last live-preview `proxies` array sent this gesture, re-attached to the
     // saved replay packet when pose-only wire frames omit it (renderer retains
     // the upload), so context restoration still replays a self-contained frame.
@@ -52,8 +59,9 @@ struct Canvas {
     parked: Cell<bool>,
     lost: Cell<bool>,
     submissions: Cell<u32>,
-    // Accepted `setScene` uploads under the current lease (`data-scene-submissions`).
+    // Accepted full scenes and patches under the current lease.
     scene_submissions: Cell<u32>,
+    body_patches: Cell<u32>,
     frame: Cell<Option<i32>>,
     frame_callback: RefCell<Option<Frame>>,
     observer: RefCell<Option<Observer>>,
@@ -235,7 +243,10 @@ impl RendererPageHost {
                 constructor,
                 renderer: RefCell::new(renderer),
                 status: RefCell::new(status),
+                saved_scene_source: RefCell::new(None),
                 packets: RefCell::new([None, None, None, None]),
+                uploaded_base_key: Cell::new(None),
+                uploaded_bodies: RefCell::new(Vec::new()),
                 live_proxies: RefCell::new(None),
                 lease: Cell::new(1),
                 sequence: Cell::new(0),
@@ -246,6 +257,7 @@ impl RendererPageHost {
                 lost: Cell::new(false),
                 submissions: Cell::new(0),
                 scene_submissions: Cell::new(0),
+                body_patches: Cell::new(0),
                 frame: Cell::new(None),
                 frame_callback: RefCell::new(None),
                 observer: RefCell::new(None),
@@ -260,7 +272,7 @@ impl RendererPageHost {
     /// Take a new lease on a parked warm canvas and forget the previous view's
     /// per-mount state: its display state, focus, handles and camera placement
     /// (in the renderer and in the replay packets) and its debug counters. The
-    /// uploaded scene (`packets[0]`, `scene_key`) stays for warm reuse.
+    /// uploaded scene and its replay source stay for warm reuse.
     fn reacquire(canvas: Rc<Canvas>, status: Status) -> Result<Self, String> {
         let lease = canvas.lease.get().wrapping_add(1);
         canvas.lease.set(lease);
@@ -270,6 +282,7 @@ impl RendererPageHost {
         canvas.last_css_size.set((0.0, 0.0));
         canvas.submissions.set(0);
         canvas.scene_submissions.set(0);
+        canvas.body_patches.set(0);
         *canvas.status.borrow_mut() = status;
         let host = Self { canvas, lease };
         let c = &host.canvas;
@@ -283,6 +296,7 @@ impl RendererPageHost {
         for name in [
             "data-render-submissions",
             "data-scene-submissions",
+            "data-body-patches",
             "data-resize-count",
             "data-dpr",
         ] {
@@ -357,27 +371,71 @@ impl RendererPageHost {
             .saturating_add(1)
             .max(sequence);
         self.canvas.renderer_sequence.set(renderer_sequence);
-        let js = json_to_js(&input)?;
-        let packet = stamp_scene(&js, renderer_sequence).map_err(js_error)?;
-        if let Some(meshes) = meshes {
-            attach_mesh_buffers(&packet, meshes).map_err(js_error)?;
-        }
+        let c = &self.canvas;
+        let assembly = input.get("kind").and_then(Value::as_str) == Some("assembly");
+        let base_key = meshes
+            .filter(|_| assembly)
+            .and_then(|meshes| meshes.base_scene_key);
+        let uploaded = meshes
+            .filter(|_| base_key.is_some())
+            .map(body_entries)
+            .unwrap_or_default();
+        let patch = base_key.is_some()
+            && base_key == c.uploaded_base_key.get()
+            && c.has_method("patchBodies")
+            && c.saved_scene_source
+                .borrow()
+                .as_ref()
+                .is_some_and(|(previous, _, _)| {
+                    // These authored fields also affect full-scene base geometry.
+                    input.get("view").and_then(Value::as_str) != Some("exploded")
+                        && ["theme", "boardStyle", "view", "selectedLayer", "hidden"]
+                            .iter()
+                            .all(|key| previous.get(key) == input.get(key))
+                });
+        let (method, packet) = if patch {
+            (
+                "patchBodies",
+                body_patch_packet(
+                    &input,
+                    &c.uploaded_bodies.borrow(),
+                    &uploaded,
+                    renderer_sequence,
+                )?,
+            )
+        } else {
+            ("setScene", scene_packet(&input, meshes, renderer_sequence)?)
+        };
         let accepted = self
-            .call("setScene", std::slice::from_ref(&packet))?
+            .call(method, std::slice::from_ref(&packet))?
             .as_bool()
-            .ok_or("Renderer setScene returned no scene acceptance result")?;
+            .ok_or_else(|| format!("Renderer {method} returned no scene acceptance result"))?;
         if accepted {
-            *self.canvas.scene_key.borrow_mut() = scene_key;
-            // `accept_scene` returned every object to its accepted placement.
-            self.canvas.packets.borrow_mut()[3] = None;
-            self.canvas.live_proxies.borrow_mut().take();
-            let count = self.canvas.scene_submissions.get().saturating_add(1);
-            self.canvas.scene_submissions.set(count);
-            self.canvas
-                .element
+            *c.scene_key.borrow_mut() = scene_key;
+            c.uploaded_base_key.set(base_key);
+            *c.uploaded_bodies.borrow_mut() = uploaded;
+            *c.saved_scene_source.borrow_mut() =
+                meshes.map(|meshes| (input, meshes.clone(), renderer_sequence));
+            // Both acceptance paths return live objects to their authored placement.
+            {
+                let mut packets = c.packets.borrow_mut();
+                packets[0] = meshes.is_none().then_some(packet);
+                packets[3] = None;
+            }
+            c.live_proxies.borrow_mut().take();
+            let count = c.scene_submissions.get().saturating_add(1);
+            c.scene_submissions.set(count);
+            c.element
                 .set_attribute("data-scene-submissions", &count.to_string())
                 .map_err(js_error)?;
-            self.canvas.save(0, packet.into())?;
+            if patch {
+                let count = c.body_patches.get().saturating_add(1);
+                c.body_patches.set(count);
+                c.element
+                    .set_attribute("data-body-patches", &count.to_string())
+                    .map_err(js_error)?;
+            }
+            c.schedule().map_err(js_error)?;
         }
         Ok(accepted)
     }
@@ -797,6 +855,11 @@ fn dispose_canvas(c: &Canvas) -> Result<(), String> {
     c.listeners.borrow_mut().clear();
     c.dpr.borrow_mut().take();
     c.scene_key.borrow_mut().take();
+    c.uploaded_base_key.set(None);
+    c.uploaded_bodies.borrow_mut().clear();
+    c.saved_scene_source.borrow_mut().take();
+    c.packets.replace([None, None, None, None]);
+    c.live_proxies.borrow_mut().take();
     let errors: Vec<_> = [
         c.cancel_frame(),
         release_renderer(&c.renderer.borrow()),
@@ -855,6 +918,10 @@ impl Canvas {
 
     fn call(&self, name: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
         call(&self.renderer.borrow(), name, args)
+    }
+
+    fn has_method(&self, method: &str) -> bool {
+        Reflect::get(&self.renderer.borrow(), &method.into()).is_ok_and(|value| value.is_function())
     }
 
     fn save(&self, slot: usize, value: JsValue) -> Result<(), String> {
@@ -1026,12 +1093,24 @@ impl Canvas {
     }
 
     fn replay(&self, canvas: &HtmlCanvasElement, next: &JsValue) -> Result<(), JsValue> {
-        for (name, packet) in PACKETS.into_iter().zip(self.packets.borrow().iter()) {
+        let saved = self.saved_scene_source.borrow();
+        let packets = self.packets.borrow();
+        let scene = if let Some((input, meshes, revision)) = saved.as_ref() {
+            Some(
+                scene_packet(input, Some(meshes), *revision)
+                    .map_err(|error| JsValue::from_str(&error))?,
+            )
+        } else {
+            packets[0].clone()
+        };
+        if let Some(scene) = scene
+            && call(next, PACKETS[0], &[scene])?.as_bool() != Some(true)
+        {
+            return Err("Renderer rejected its restored scene".into());
+        }
+        for (name, packet) in PACKETS[1..].iter().zip(&packets[1..]) {
             if let Some(packet) = packet {
-                let answer = call(next, name, std::slice::from_ref(packet))?;
-                if name == "setScene" && answer.as_bool() != Some(true) {
-                    return Err("Renderer rejected its restored scene".into());
-                }
+                call(next, name, std::slice::from_ref(packet))?;
             }
         }
         call(
@@ -1183,6 +1262,110 @@ fn mesh_entry_to_js(entry: &SceneMeshEntry) -> Result<JsValue, JsValue> {
         Reflect::set(&obj, &"lines".into(), &Float32Array::from(lines.as_ref()))?;
     }
     Ok(obj.into())
+}
+
+fn body_entries(meshes: &SceneMeshBuffers) -> Vec<UploadedBody> {
+    meshes
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            (
+                entry.clone(),
+                meshes.body_hashes.get(index).copied().flatten(),
+            )
+        })
+        .collect()
+}
+
+fn same_body((old, old_hash): &UploadedBody, (new, new_hash): &UploadedBody) -> bool {
+    let optional_ptr_eq = |a: &Option<Rc<[f32]>>, b: &Option<Rc<[f32]>>| match (a, b) {
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => a.is_none() && b.is_none(),
+    };
+    old.name == new.name
+        && old.color == new.color
+        && old.explosion_group == new.explosion_group
+        && ((old_hash.is_some() && old_hash == new_hash)
+            || (Rc::ptr_eq(&old.positions, &new.positions)
+                && Rc::ptr_eq(&old.normals, &new.normals)
+                && optional_ptr_eq(&old.colors, &new.colors)
+                && optional_ptr_eq(&old.lines, &new.lines)))
+}
+
+fn body_patch_packet(
+    input: &Value,
+    previous: &[UploadedBody],
+    next: &[UploadedBody],
+    revision: u64,
+) -> Result<JsValue, String> {
+    let mut old: HashMap<_, _> = previous
+        .iter()
+        .map(|entry| (entry.0.id.as_str(), entry))
+        .collect();
+    let upserts = Array::new();
+    for entry in next {
+        if !old
+            .remove(entry.0.id.as_str())
+            .is_some_and(|previous| same_body(previous, entry))
+        {
+            upserts.push(&mesh_entry_to_js(&entry.0).map_err(js_error)?);
+        }
+    }
+    let removals: Array = previous
+        .iter()
+        .filter(|entry| old.contains_key(entry.0.id.as_str()))
+        .map(|entry| JsValue::from_str(&entry.0.id))
+        .collect();
+    let packet = Object::new();
+    let hidden: Array = input["hidden"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(JsValue::from_str)
+        .collect();
+    for (key, value) in [
+        ("revision", JsValue::from_f64(revision as f64)),
+        ("hidden", hidden.into()),
+        ("upsertBodies", upserts.into()),
+        ("removeIds", removals.into()),
+    ] {
+        Reflect::set(&packet, &key.into(), &value).map_err(js_error)?;
+    }
+    if let Some(stack) = input.get("mechanicalStack") {
+        Reflect::set(&packet, &"mechanicalStack".into(), &json_to_js(stack)?).map_err(js_error)?;
+    }
+    for key in ["theme", "view", "selectedLayer"] {
+        if let Some(value) = input[key].as_str() {
+            Reflect::set(&packet, &key.into(), &value.into()).map_err(js_error)?;
+        }
+    }
+    Ok(packet.into())
+}
+
+fn scene_packet(
+    input: &Value,
+    meshes: Option<&SceneMeshBuffers>,
+    revision: u64,
+) -> Result<JsValue, String> {
+    let js = json_to_js(input)?;
+    let packet = if let Some(base) = meshes.and_then(|meshes| meshes.base_scene.as_deref()) {
+        let base = json_to_js(base)?
+            .dyn_into::<Object>()
+            .map_err(|_| "Renderer base scene packet must be an object")?;
+        let input = js
+            .dyn_ref::<Object>()
+            .ok_or("Renderer scene packet must be an object")?;
+        let combined = Object::assign(&base, input);
+        stamp_scene(&combined, revision).map_err(js_error)?
+    } else {
+        stamp_scene(&js, revision).map_err(js_error)?
+    };
+    if let Some(meshes) = meshes {
+        attach_mesh_buffers(&packet, meshes).map_err(js_error)?;
+    }
+    Ok(packet.into())
 }
 
 fn attach_mesh_buffers(packet: &Object, meshes: &SceneMeshBuffers) -> Result<(), JsValue> {

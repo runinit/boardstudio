@@ -1,5 +1,5 @@
 use super::*;
-use crate::contact_shadow::rasterize_contact_shadow;
+use crate::contact_shadow::{SHADOW_FALLOFF_CAP, rasterize_contact_shadow};
 use three_d::{Interpolation, Texture2D, Wrapping};
 
 const SHADOW_SIZE: usize = 128;
@@ -230,24 +230,43 @@ impl GroundStage {
             return;
         }
         self.shadow_key = Some(contact_key);
-        let (pose_min, _) = bounds_of(objects.clone().flat_map(|object| {
+        let posed = objects.filter_map(|object| {
+            let (low, high) = object.local_aabb?;
             let pose = object.pose;
-            object.local_aabb.into_iter().flat_map(move |(low, high)| {
-                aabb_corners(low, high)
-                    .into_iter()
-                    .map(move |corner| (pose * corner.extend(1.0)).truncate())
-            })
-        }));
+            let bounds = if pose == Mat4::identity() {
+                (low, high)
+            } else {
+                bounds_of(
+                    aabb_corners(low, high).map(|corner| (pose * corner.extend(1.0)).truncate()),
+                )
+            };
+            Some((object, bounds))
+        });
+        let (pose_min, _) = bounds_of(posed.clone().map(|(_, (low, _))| low));
         if !pose_min.x.is_finite() {
             return;
         }
-        let pose_triangles = objects.flat_map(|object| {
-            let pose = object.pose;
-            object
-                .triangles
-                .iter()
-                .map(move |tri| tri.map(|p| (pose * p.extend(1.0)).truncate()))
-        });
+        let [x, y, width, height] = self.shadow_rect;
+        let cap = pose_min.z + SHADOW_FALLOFF_CAP;
+        let pose_triangles = posed
+            .filter(move |(_, (low, high))| {
+                low.z <= cap
+                    && high.x >= x
+                    && low.x < x + width
+                    && high.y >= y
+                    && low.y < y + height
+            })
+            .flat_map(|(object, _)| {
+                let pose = object.pose;
+                let identity = pose == Mat4::identity();
+                object.triangles.iter().map(move |&triangle| {
+                    if identity {
+                        triangle
+                    } else {
+                        triangle.map(|p| (pose * p.extend(1.0)).truncate())
+                    }
+                })
+            });
         let pixels =
             rasterize_contact_shadow(pose_triangles, pose_min.z, self.shadow_rect, SHADOW_SIZE);
         self.mesh.material.shadow_map.fill(&pixels);

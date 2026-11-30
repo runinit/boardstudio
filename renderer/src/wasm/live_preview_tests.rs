@@ -604,3 +604,147 @@ fn lazy_edges_shadow_skips_and_handle_updates_preserve_rendering_invariants() {
     );
     renderer.dispose();
 }
+
+#[wasm_bindgen_test]
+fn body_identity_upload_matches_the_matrix_path() {
+    let mesh = || MeshInput {
+        positions: vec![0., 0., 1., 2., 0., 1., 0., 2., 1.],
+        normals: [0., 0., 1.].repeat(3),
+        colors: None,
+    };
+    let make_body = || BodyInput {
+        id: "bottom".into(),
+        mesh: mesh(),
+        lines: Some(vec![0., 0., 1., 2., 0., 1.]),
+        ..BodyInput::default()
+    };
+    let stack = [
+        StackLayerInput {
+            id: "bottom".into(),
+            z: 0.0,
+            thickness: 1.0,
+        },
+        StackLayerInput {
+            id: "pcb".into(),
+            z: 2.0,
+            thickness: 1.0,
+        },
+    ];
+    let assembled = scene::build_body_object(make_body(), "dark", "assembled", "", &[], &stack)
+        .unwrap()
+        .unwrap();
+    let exploded = scene::build_body_object(make_body(), "dark", "exploded", "", &[], &stack)
+        .unwrap()
+        .unwrap();
+    let bits = |point: &Vec3| [point.x, point.y, point.z].map(f32::to_bits);
+    for (assembled, exploded) in assembled
+        .positions
+        .iter()
+        .chain(&assembled.lines)
+        .zip(exploded.positions.iter().chain(&exploded.lines))
+    {
+        assert_eq!(bits(assembled), bits(&(*exploded + Vec3::new(0., 0., 12.))));
+    }
+    assert_eq!(
+        assembled.normals.iter().map(bits).collect::<Vec<_>>(),
+        exploded.normals.iter().map(bits).collect::<Vec<_>>(),
+    );
+}
+
+#[wasm_bindgen_test]
+fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    let mut renderer = Renderer::new(canvas).unwrap();
+    let packet = Function::new_no_args(
+        "const mesh = { positions: new Float32Array([0,0,2, 4,0,2, 0,4,2]) };
+         const stack = [{id:'pcb',z:0,thickness:1.6},{id:'plate',z:3,thickness:1}];
+         return {
+            scene: {
+                revision: 10, kind: 'assembly', view: 'assembled',
+                mechanicalStack: stack, board: {
+                    thickness: 1.6,
+                    contours: [{points:[{x:0,y:0},{x:10,y:0},{x:10,y:10},{x:0,y:10}]}],
+                    models: [{id:'socket',reference:'U1',scale:{x:1,y:1,z:1}}],
+                },
+                models: [{id:'socket',mesh}],
+                bodies: [{id:'plate',mesh},{id:'old',mesh:{
+                    positions: new Float32Array([-60,0,2, -56,0,2, -60,4,2]),
+                }}],
+            },
+            stale: {revision: 9, removeIds: ['plate']},
+            invalid: {
+                revision: 11, removeIds: ['old'],
+                upsertBodies: [{id:'new',mesh},{id:'bad',mesh:{positions:[1,2,3]}}],
+            },
+            patch: {
+                revision: 11, view:'assembled', removeIds: ['old','pcb','U1'],
+                mechanicalStack: [...stack, {id:'top',z:7,thickness:2}],
+                upsertBodies: [{id:'plate',mesh}, {id:'new',mesh:{
+                    positions: new Float32Array([100,0,2, 104,0,2, 100,4,2]),
+                }}],
+            },
+         };",
+    )
+    .call0(&JsValue::NULL)
+    .unwrap();
+    let get = |field: &str| Reflect::get(&packet, &field.into()).unwrap();
+    assert!(renderer.set_scene(get("scene")).unwrap());
+    renderer.view("top");
+    renderer.state.mode = "hybrid".into();
+    renderer.apply_state();
+    assert!(
+        renderer
+            .objects
+            .iter()
+            .filter(|item| ["pcb", "U1", "plate"].contains(&item.id.as_str()))
+            .all(|item| item.edges.is_some() && !item.edges_pending)
+    );
+    renderer.state.mode = "shaded".into();
+    let camera = (
+        renderer.yaw,
+        renderer.pitch,
+        renderer.target,
+        renderer.distance,
+    );
+    let retained_min_x = renderer
+        .objects
+        .iter()
+        .filter(|item| item.id != "old")
+        .filter_map(|item| item.local_aabb.map(|(low, _)| low.x))
+        .fold(f32::INFINITY, f32::min);
+
+    assert!(!renderer.patch_bodies(get("stale")).unwrap());
+    assert!(renderer.patch_bodies(get("invalid")).is_err());
+    assert_eq!(renderer.revision, 10);
+    assert!(renderer.objects.iter().any(|item| item.id == "old"));
+    assert!(!renderer.objects.iter().any(|item| item.id == "new"));
+
+    assert!(renderer.patch_bodies(get("patch")).unwrap());
+    let object = |id| renderer.objects.iter().find(|item| item.id == id);
+    assert!(object("old").is_none());
+    assert_eq!(object("new").unwrap().local_aabb.unwrap().1.x, 104.0);
+    assert_eq!(renderer.bounds_center.x, (retained_min_x + 104.0) / 2.0);
+    for (id, explode) in [("pcb", -24.0), ("U1", -24.0), ("plate", -12.0)] {
+        let item = object(id).unwrap();
+        // Edges are generated only in hybrid mode and survive on reused uploads.
+        assert!(item.edges.is_some());
+        assert_eq!(item.explode, explode);
+    }
+    assert_eq!(
+        camera,
+        (
+            renderer.yaw,
+            renderer.pitch,
+            renderer.target,
+            renderer.distance
+        )
+    );
+    renderer.dispose();
+}

@@ -42,6 +42,12 @@ pub struct CanvasAttributes<'a> {
 pub struct SceneMeshBuffers {
     pub bodies: Vec<SceneMeshEntry>,
     pub models: Vec<SceneMeshEntry>,
+    /// Identity of the assembly's board, references and other static geometry.
+    pub base_scene_key: Option<u64>,
+    /// Static JSON fields shared by successive projections of the same base.
+    pub base_scene: Option<std::rc::Rc<serde_json::Value>>,
+    /// Optional geometry hashes parallel to `bodies`. Missing hashes use Rc identity.
+    pub body_hashes: Vec<Option<u64>>,
 }
 
 #[derive(Clone)]
