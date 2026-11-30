@@ -429,12 +429,10 @@ async fn resize_redraw_failure_parks_the_canvas_and_restore_recovers() {
     settle().await;
     let dpr = web_sys::window().unwrap().device_pixel_ratio().max(1.0);
     assert_eq!(f.state().as_deref(), Some("frame-failed"));
+    // Resize bookkeeping (backing size, CSS size, DPR) completes even though
+    // the redraw failed and parked the canvas; DPR/resize counts are host
+    // `Cell`s now, so the backing width is the observable proof.
     assert_eq!(f.canvas.width(), (131.0 * dpr).round() as u32);
-    assert_eq!(
-        f.canvas.get_attribute("data-dpr").as_deref(),
-        Some(dpr.to_string().as_str()),
-        "resize bookkeeping completes after the failed redraw"
-    );
     assert!(host.fit().is_err(), "a parked canvas refuses input");
 
     Reflect::set(&control, &"fail".into(), &"".into()).unwrap();
