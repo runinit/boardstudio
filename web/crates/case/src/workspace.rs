@@ -140,7 +140,10 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let mut case_transient =
         use_signal(boardstudio_web_ui_shared::viewport_3d::TransientView::default);
     use_effect(use_reactive((&scope,), move |_| {
-        case_transient.set(boardstudio_web_ui_shared::viewport_3d::TransientView::default());
+        let default = boardstudio_web_ui_shared::viewport_3d::TransientView::default();
+        if *case_transient.peek() != default {
+            case_transient.set(default);
+        }
     }));
     use_context_provider(|| crate::cad_presentation::CaseTransientView(case_transient));
     let viewport_bridge = boardstudio_web_ui_shared::viewport_3d::use_viewport_3d_bridge();
@@ -151,7 +154,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         on_show_mechanical_finding_handler(store, scope.clone(), &model, case_state.selection());
     let mechanical_settings = use_mechanical_settings(case_state, on_show_mechanical_finding);
     let settings_slot =
-        boardstudio_web_ui_model::state::use_reactive_slot(mechanical_settings.clone());
+        boardstudio_web_ui_model::state::use_reactive_slot_eq(mechanical_settings.clone());
     use_context_provider(|| crate::mechanical_settings::MechanicalSettingsSlot(settings_slot));
 
     let selection = case_state.selection();

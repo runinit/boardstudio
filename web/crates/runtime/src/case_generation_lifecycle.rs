@@ -4,14 +4,41 @@
 //! state only prevents the presentation from repeatedly dispatching the same
 //! request after status notifications.
 use boardstudio_application::AcceptedSnapshot;
-use boardstudio_application::{GenerationStatus, Scope, SnapshotToken};
+use boardstudio_application::{GenerationStatus, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_core_mechanical::mechanical::{
     MechanicalInputs, MechanicalTarget, effective_inputs,
 };
+use boardstudio_model::model::{ProjectDoc, SceneDelta};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
+use std::sync::{Arc, Weak};
+
+const PHYSICAL_FINGERPRINT_CACHE_CAP: usize = 8;
+
+struct PhysicalFingerprintCacheEntry {
+    doc_weak: Weak<ProjectDoc>,
+    scene_weak: Weak<SceneDelta>,
+    token: SnapshotToken,
+    session_epoch: SessionEpoch,
+    doc_revision: u64,
+    scene_revision: u64,
+    scope: Scope,
+    value: Option<[u8; 32]>,
+}
+
+thread_local! {
+    static PHYSICAL_FINGERPRINT_CACHE: RefCell<VecDeque<PhysicalFingerprintCacheEntry>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static PHYSICAL_FINGERPRINT_COMPUTE_COUNT: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone)]
 pub struct CadScene {
@@ -95,6 +122,32 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
     if !crate::model_delivery::accepted_matches_scope(snapshot, scope) {
         return None;
     }
+    if let Some(hit) = PHYSICAL_FINGERPRINT_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| {
+                entry.token == snapshot.token
+                    && entry.session_epoch == snapshot.session_epoch
+                    && entry.doc_revision == snapshot.document.revision
+                    && entry.scene_revision == snapshot.scene.revision
+                    && entry.scope == *scope
+                    && entry
+                        .doc_weak
+                        .upgrade()
+                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
+                    && entry
+                        .scene_weak
+                        .upgrade()
+                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.scene))
+            })
+            .map(|entry| entry.value)
+    }) {
+        return hit;
+    }
+    #[cfg(test)]
+    PHYSICAL_FINGERPRINT_COMPUTE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+
     let target = match &scope.instance_id {
         Some(instance_id) => MechanicalTarget::Instance {
             instance_id: instance_id.clone(),
@@ -103,9 +156,31 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
             board_id: scope.board_id.clone(),
         },
     };
-    let inputs =
-        effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target).ok()?;
-    case_fingerprint_for_inputs(snapshot, scope, &inputs)
+    let computed = effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target)
+        .ok()
+        .and_then(|inputs| case_fingerprint_for_inputs(snapshot, scope, &inputs));
+
+    PHYSICAL_FINGERPRINT_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|entry| {
+            entry.doc_weak.strong_count() > 0 && entry.scene_weak.strong_count() > 0
+        });
+        if cache.len() >= PHYSICAL_FINGERPRINT_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(PhysicalFingerprintCacheEntry {
+            doc_weak: Arc::downgrade(&snapshot.document),
+            scene_weak: Arc::downgrade(&snapshot.scene),
+            token: snapshot.token,
+            session_epoch: snapshot.session_epoch,
+            doc_revision: snapshot.document.revision,
+            scene_revision: snapshot.scene.revision,
+            scope: scope.clone(),
+            value: computed,
+        });
+    });
+
+    computed
 }
 
 fn case_fingerprint_for_inputs(
@@ -280,9 +355,11 @@ impl AutomaticCaseGeneration {
         }
     }
 
-    pub fn observe(
-        &mut self,
-        owner: Option<CaseGenerationOwner>,
+    /// Read-only check matching [`Self::observe`], so callers can peek before
+    /// taking a reactive write lock on the containing signal.
+    pub fn should_observe(
+        &self,
+        owner: Option<&CaseGenerationOwner>,
         eligible: bool,
         has_reusable_result: bool,
         busy: bool,
@@ -293,10 +370,20 @@ impl AutomaticCaseGeneration {
         let Some(owner) = owner else {
             return false;
         };
-        if self.attempted.as_ref() == Some(&owner) {
+        self.attempted.as_ref() != Some(owner)
+    }
+
+    pub fn observe(
+        &mut self,
+        owner: Option<CaseGenerationOwner>,
+        eligible: bool,
+        has_reusable_result: bool,
+        busy: bool,
+    ) -> bool {
+        if !self.should_observe(owner.as_ref(), eligible, has_reusable_result, busy) {
             return false;
         }
-        self.attempted = Some(owner);
+        self.attempted = owner;
         true
     }
 
@@ -696,6 +783,181 @@ mod tests {
             fingerprint(&document, 5),
             "electrical-only edits must not invalidate exact Case results"
         );
+    }
+
+    #[test]
+    fn physical_case_fingerprint_caches_hits_and_invalidates_on_revision_scope_or_doc_change() {
+        let make_scope = |board_id: &str| Scope {
+            session_epoch: SessionEpoch(9),
+            scope_epoch: 0,
+            document_id: "cache-keyboard".into(),
+            board_id: board_id.into(),
+            instance_id: None,
+        };
+        let make_doc = |revision: u64, thickness: f64| {
+            let mut document = ProjectDoc::empty("cache-keyboard", "Cache Test");
+            document.revision = revision;
+            document.boards.push(Board {
+                id: "left".into(),
+                name: "Left".into(),
+                outline_ids: vec![],
+                part_ids: vec![],
+                net_ids: vec![],
+                thickness,
+                traces: vec![],
+                vias: vec![],
+            });
+            document.boards.push(Board {
+                id: "right".into(),
+                name: "Right".into(),
+                outline_ids: vec![],
+                part_ids: vec![],
+                net_ids: vec![],
+                thickness: 2.0,
+                traces: vec![],
+                vias: vec![],
+            });
+            Arc::new(document)
+        };
+        let make_scene = |revision: u64| {
+            Arc::new(SceneDelta {
+                module_scenes: vec![],
+                revision,
+                transaction_id: format!("rev-{revision}"),
+                changed_ids: vec![],
+                transforms: vec![],
+                matrix_scenes: vec![],
+                contours: vec![],
+                board_contours: vec![
+                    BoardContours {
+                        board_id: "left".into(),
+                        contours: vec![],
+                    },
+                    BoardContours {
+                        board_id: "right".into(),
+                        contours: vec![],
+                    },
+                ],
+                board_readiness: vec![
+                    BoardReadiness {
+                        board_id: "left".into(),
+                        outline: true,
+                        pcb: true,
+                        case_ready: true,
+                    },
+                    BoardReadiness {
+                        board_id: "right".into(),
+                        outline: true,
+                        pcb: true,
+                        case_ready: true,
+                    },
+                ],
+                board_outline_scenes: vec![],
+                finding_markers: vec![],
+                findings: vec![],
+                readiness: Readiness {
+                    layout: true,
+                    outline: true,
+                    pcb: true,
+                    case_ready: true,
+                },
+            })
+        };
+        let computes = || PHYSICAL_FINGERPRINT_COMPUTE_COUNT.with(std::cell::Cell::get);
+
+        let left_scope = make_scope("left");
+        let right_scope = make_scope("right");
+        let snapshot = AcceptedSnapshot {
+            token: SnapshotToken(101),
+            session_epoch: left_scope.session_epoch,
+            document: make_doc(1, 1.6),
+            scene: make_scene(1),
+        };
+
+        let start = computes();
+        let first = physical_case_fingerprint(&snapshot, &left_scope).unwrap();
+        assert_eq!(computes(), start + 1, "initial call populates the cache");
+        let second = physical_case_fingerprint(&snapshot, &left_scope).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            computes(),
+            start + 1,
+            "repeated call for the same accepted snapshot and scope must hit the cache"
+        );
+
+        let right_fp = physical_case_fingerprint(&snapshot, &right_scope).unwrap();
+        assert_ne!(first, right_fp);
+        assert_eq!(computes(), start + 2, "scope change invalidates the cache");
+        assert_eq!(
+            physical_case_fingerprint(&snapshot, &right_scope).unwrap(),
+            right_fp
+        );
+        assert_eq!(computes(), start + 2, "second scope call hits the cache");
+
+        let bumped_revision = AcceptedSnapshot {
+            token: SnapshotToken(102),
+            session_epoch: left_scope.session_epoch,
+            document: make_doc(2, 1.6),
+            scene: make_scene(2),
+        };
+        let rev_fp = physical_case_fingerprint(&bumped_revision, &left_scope).unwrap();
+        assert_eq!(rev_fp, first);
+        assert_eq!(
+            computes(),
+            start + 3,
+            "revision/token change must recompute"
+        );
+
+        let mut edited_doc = snapshot.clone();
+        Arc::make_mut(&mut edited_doc.document).boards[0].thickness = 1.2;
+        let edited_fp = physical_case_fingerprint(&edited_doc, &left_scope).unwrap();
+        assert_ne!(edited_fp, first);
+        assert_eq!(
+            computes(),
+            start + 4,
+            "new Arc<ProjectDoc> pointer invalidates the cache even with the same token/revision"
+        );
+
+        let mut new_scene = snapshot.clone();
+        new_scene.scene = make_scene(1);
+        let _ = physical_case_fingerprint(&new_scene, &left_scope).unwrap();
+        assert_eq!(
+            computes(),
+            start + 5,
+            "new Arc<SceneDelta> pointer invalidates the cache"
+        );
+
+        // Keep > capacity snapshots alive to verify the bounded ring cap.
+        let kept: Vec<_> = (0..12_u64)
+            .map(|idx| {
+                let snap = AcceptedSnapshot {
+                    token: SnapshotToken(200 + idx),
+                    session_epoch: left_scope.session_epoch,
+                    document: make_doc(10 + idx, 1.6),
+                    scene: make_scene(10 + idx),
+                };
+                let _ = physical_case_fingerprint(&snap, &left_scope);
+                snap
+            })
+            .collect();
+        let len = PHYSICAL_FINGERPRINT_CACHE.with(|cache| cache.borrow().len());
+        assert!(
+            len <= PHYSICAL_FINGERPRINT_CACHE_CAP,
+            "cache size {len} exceeded cap {PHYSICAL_FINGERPRINT_CACHE_CAP}"
+        );
+        drop(kept);
+    }
+
+    #[test]
+    fn should_observe_matches_observe_without_mutating() {
+        let mut state = AutomaticCaseGeneration::new();
+        let current = owner(20, 7);
+        assert!(!state.should_observe(Some(&current), false, false, false));
+        assert!(!state.should_observe(Some(&current), true, true, false));
+        assert!(!state.should_observe(Some(&current), true, false, true));
+        assert!(state.should_observe(Some(&current), true, false, false));
+        assert!(state.observe(Some(current.clone()), true, false, false));
+        assert!(!state.should_observe(Some(&current), true, false, false));
     }
 }
 
