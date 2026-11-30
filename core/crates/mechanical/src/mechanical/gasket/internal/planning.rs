@@ -822,6 +822,12 @@ impl InternalGasket<'_> {
         }
         let mut chosen = Vec::new();
         for mut support in projected {
+            // PCB-tab supports belong to GasketCarrier::Pcb; ignore them when
+            // resolving Plate tabs so switching Pcb -> Plate never traps saved
+            // PCB-tab supports in an unrecoverable error.
+            if support.id.contains(":gasket-tab/") {
+                continue;
+            }
             // Pinned pair placements participate in planning from the start,
             // so generated neighbors and local anchors see their actual footprint.
             let limit = if self
@@ -896,6 +902,7 @@ impl InternalGasket<'_> {
         }
         if let Some(saved) = self.foam.supports.iter().find(|s| {
             s.placement != Some(GasketPlacement::Generated)
+                && !s.id.contains(":gasket-tab/")
                 && !chosen.iter().any(|(id, _, _, _)| *id == s.id)
         }) {
             return Err(format!(
