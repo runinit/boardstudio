@@ -1622,6 +1622,26 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     resolver.result
 }
 
+/// FNV-1a hash over outline points plus the offset, so cache lookups reject
+/// mismatches on one `u64` compare before paying for slice equality.
+fn expanded_outline_cache_hash(contours: &[Contour], amount_bits: u64) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut mix = |bits: u64| {
+        hash ^= bits;
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    mix(amount_bits);
+    for contour in contours {
+        mix(contour.hole as u64);
+        mix(contour.points.len() as u64);
+        for point in &contour.points {
+            mix(point.x.to_bits());
+            mix(point.y.to_bits());
+        }
+    }
+    hash
+}
+
 pub fn expanded_outline(
     contours: &[Contour],
     amount: f64,
@@ -1631,7 +1651,7 @@ pub fn expanded_outline(
     use std::collections::VecDeque;
 
     type CacheKey = (Vec<Contour>, u64);
-    type CacheEntry = (CacheKey, Result<Vec<Contour>, String>);
+    type CacheEntry = (u64, CacheKey, Result<Vec<Contour>, String>);
     thread_local! {
         static EXPANDED_OUTLINE_CACHE: RefCell<VecDeque<CacheEntry>> =
             const { RefCell::new(VecDeque::new()) };
@@ -1641,16 +1661,20 @@ pub fn expanded_outline(
     } else {
         amount.to_bits()
     };
+    let hash = expanded_outline_cache_hash(contours, amount_bits);
     if let Some(hit) = EXPANDED_OUTLINE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let pos = cache
-            .iter()
-            .position(|((cached_contours, cached_bits), _)| {
-                *cached_bits == amount_bits && cached_contours.as_slice() == contours
-            })?;
+        let pos = cache.iter().position(
+            |(cached_hash, (cached_contours, cached_bits), _)| {
+                *cached_hash == hash
+                    && *cached_bits == amount_bits
+                    && cached_contours.as_slice() == contours
+            },
+        )?;
         let entry = cache.remove(pos)?;
-        cache.push_back(entry.clone());
-        Some(entry.1)
+        let result = entry.2.clone();
+        cache.push_back(entry);
+        Some(result)
     }) {
         return hit;
     }
@@ -1683,10 +1707,10 @@ pub fn expanded_outline(
     });
     EXPANDED_OUTLINE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() >= 8 {
+        if cache.len() >= 32 {
             cache.pop_front();
         }
-        cache.push_back(((contours.to_vec(), amount_bits), result.clone()));
+        cache.push_back((hash, (contours.to_vec(), amount_bits), result.clone()));
     });
     result
 }

@@ -244,18 +244,54 @@ impl MountSearch<'_> {
             x: (min.x + max.x) / 2.,
             y: (min.y + max.y) / 2.,
         };
+        // Hoist per-ring bounds so the scan below prunes rings by AABB before
+        // paying for segment-accurate edge distances.
+        type RingCache<'a> = ((Vec2, Vec2), &'a [Vec2]);
+        let material: Vec<RingCache<'_>> = self
+            .material
+            .iter()
+            .map(|ring| (points_bounds(&ring.points), &ring.points[..]))
+            .collect();
+        let pcb_rings: Option<Vec<RingCache<'_>>> = self.pcb.map(|pcb| {
+            pcb.iter()
+                .map(|ring| (points_bounds(&ring.points), &ring.points[..]))
+                .collect()
+        });
+        let edge_min = |cached: &[RingCache<'_>], at: Vec2| {
+            let mut best = f64::INFINITY;
+            for ((lo, hi), points) in cached {
+                let dx = if at.x < lo.x {
+                    lo.x - at.x
+                } else if at.x > hi.x {
+                    at.x - hi.x
+                } else {
+                    0.
+                };
+                let dy = if at.y < lo.y {
+                    lo.y - at.y
+                } else if at.y > hi.y {
+                    at.y - hi.y
+                } else {
+                    0.
+                };
+                if dx * dx + dy * dy > best * best {
+                    continue;
+                }
+                let distance = edge_distance(points, at);
+                if distance < best {
+                    best = distance;
+                }
+            }
+            best
+        };
         let candidates: Vec<_> = grid(self.material, radius + setback)
             .chain(self.interstice_seeds())
             .filter_map(|at| {
                 if !inside_outline(at, self.material) {
                     return None;
                 }
-                let margin = self
-                    .material
-                    .iter()
-                    .map(|ring| edge_distance(&ring.points, at))
-                    .fold(f64::INFINITY, f64::min)
-                    - radius;
+                // Keepout rejection first: its per-entry AABB prefilter is
+                // cheaper than the segment-accurate edge distance below.
                 let clears_keepouts = if let Some(upper) = upper_clearance {
                     let pcb_bottom = self.keepouts.pcb_bottom();
                     self.keepouts.clear_circle_in_z_range(
@@ -275,14 +311,15 @@ impl MountSearch<'_> {
                     self.keepouts
                         .clear_circle_in_z_range(at, radius + setback, z_min, z_max, &[])
                 };
-                if margin + 1e-7 < setback || !clears_keepouts {
+                if !clears_keepouts {
                     return None;
                 }
-                let pcb_edge = self.pcb.map(|pcb| {
-                    pcb.iter()
-                        .map(|ring| edge_distance(&ring.points, at))
-                        .fold(f64::INFINITY, f64::min)
-                });
+                let margin = edge_min(&material, at) - radius;
+                if margin + 1e-7 < setback {
+                    return None;
+                }
+                let pcb_edge =
+                    pcb_rings.as_ref().map(|rings| edge_min(rings, at));
                 let rim = self.pcb.is_some_and(|pcb| {
                     margin >= self.rim_margin
                         && !inside_outline(at, pcb)

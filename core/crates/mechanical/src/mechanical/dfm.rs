@@ -192,14 +192,32 @@ impl BodyCheck<'_> {
 
     fn check_geometry(&mut self, regions: &[PreparedCaseRegion]) {
         for (region_index, region) in regions.iter().enumerate() {
+            // Hoist bounds once per region; pairs whose AABBs are already
+            // farther apart than the running web cannot narrow it.
+            let hole_bounds: Vec<(Vec2, Vec2)> = region
+                .holes
+                .iter()
+                .map(|hole| points_bounds(hole))
+                .collect();
+            let cavity_bounds: Vec<(Vec2, Vec2)> = region
+                .cavities
+                .iter()
+                .map(|cavity| points_bounds(cavity))
+                .collect();
             for (i, hole) in region.holes.iter().enumerate() {
                 let feature = format!("contour:{region_index}:{i}");
                 self.contour_hole(&feature, hole);
                 let mut web = ring_distance(hole, &region.outer);
-                for other in region.holes.iter().skip(i + 1) {
+                for (j, other) in region.holes.iter().enumerate().skip(i + 1) {
+                    if aabb_min_distance(hole_bounds[i], hole_bounds[j]) >= web {
+                        continue;
+                    }
                     web = web.min(ring_distance(hole, other));
                 }
-                for cavity in &region.cavities {
+                for (k, cavity) in region.cavities.iter().enumerate() {
+                    if aabb_min_distance(hole_bounds[i], cavity_bounds[k]) >= web {
+                        continue;
+                    }
                     let gap = ring_distance(hole, cavity);
                     // Through cuts entirely inside the pocket are in the floor.
                     if gap > EPSILON && !polygon_contains(cavity, hole[0]) {
@@ -516,6 +534,25 @@ fn remaining_stock(base: f64, top: f64, low: f64, high: f64) -> Option<f64> {
         (false, true) => Some(low - base),
         (false, false) => Some((low - base).min(top - high)),
     }
+}
+
+/// Lower bound on the distance between two polygons from their AABBs.
+fn aabb_min_distance(a: (Vec2, Vec2), b: (Vec2, Vec2)) -> f64 {
+    let dx = if a.1.x < b.0.x {
+        b.0.x - a.1.x
+    } else if b.1.x < a.0.x {
+        a.0.x - b.1.x
+    } else {
+        0.0
+    };
+    let dy = if a.1.y < b.0.y {
+        b.0.y - a.1.y
+    } else if b.1.y < a.0.y {
+        a.0.y - b.1.y
+    } else {
+        0.0
+    };
+    (dx * dx + dy * dy).sqrt()
 }
 
 fn point_ring_distance(point: Vec2, ring: &[Vec2]) -> f64 {

@@ -445,6 +445,27 @@ impl InternalGasket<'_> {
             ROOT_OVERLAP,
             pocket_outer,
         );
+        // Cheap bounds/keepout rejections run before any `i_overlay`
+        // containment: every predicate below is pure, so reordering the
+        // conjunction only skips work, never changes the verdict.
+        let pad = gasket_pad_footprint(
+            candidate.at,
+            candidate.tangent,
+            candidate.normal,
+            length,
+            width,
+            self.env.pad_inner,
+        );
+        if self
+            .top_opening
+            .iter()
+            .any(|opening| overlaps(&pad, &opening.points))
+        {
+            return false;
+        }
+        if !self.clears_keepouts(&pocket, owner) {
+            return false;
+        }
         // The tower extends beyond the pad pocket to meet the case wall.
         // Check its full reach so concave outlines cannot put an opposite
         // edge of the floating assembly inside the tower.
@@ -455,53 +476,60 @@ impl InternalGasket<'_> {
             pocket_outer.max(self.env.outer_offset),
         );
         let root = rectangle(candidate, length + 2. * TAB_MARGIN, ROOT_OVERLAP, tab_outer);
-        let buffered = expanded_outline(
-            &[Contour {
-                points: pocket.clone(),
-                hole: false,
-            }],
-            self.settings.minimum_wall + self.settings.tolerance,
-            self.document.revision,
-        );
-        let pad = gasket_pad_footprint(
-            candidate.at,
-            candidate.tangent,
-            candidate.normal,
-            length,
-            width,
-            self.env.pad_inner,
-        );
         let tower = rectangle(
             candidate,
             length + 2. * TAB_MARGIN,
             -self.env.front,
             self.env.outer_offset - self.settings.tolerance,
         );
-        contained(&root, self.outer)
-            && contained(&tower, self.outer)
-            && remaining_wall(&pocket, self.outer) + 1e-9
-                >= self.settings.minimum_wall + self.settings.tolerance
-            && !self
-                .top_opening
-                .iter()
-                .any(|opening| overlaps(&pad, &opening.points))
-            && buffered
-                .is_ok_and(|contours| contours.iter().all(|c| contained(&c.points, self.outer)))
-            && !self
-                .base_rings
-                .iter()
-                .any(|r| overlaps(&outward, &r.points))
-            && !self
-                .nominal
-                .iter()
-                .filter(|c| c.hole)
-                .any(|hole| overlaps(&root, &hole.points))
-            && self.clears_keepouts(&pocket, owner)
-            && self.clears_keepouts(&tower, owner)
-            && !self
-                .closures
-                .iter()
-                .any(|(_, c)| overlaps(&pocket, &self.closure_land_poly(c, clearance, 0.)))
+        if !self.clears_keepouts(&tower, owner) {
+            return false;
+        }
+        if self
+            .base_rings
+            .iter()
+            .any(|r| overlaps(&outward, &r.points))
+        {
+            return false;
+        }
+        if self
+            .nominal
+            .iter()
+            .filter(|c| c.hole)
+            .any(|hole| overlaps(&root, &hole.points))
+        {
+            return false;
+        }
+        if self
+            .closures
+            .iter()
+            .any(|(_, c)| overlaps(&pocket, &self.closure_land_poly(c, clearance, 0.)))
+        {
+            return false;
+        }
+        if !(contained(&root, self.outer) && contained(&tower, self.outer)) {
+            return false;
+        }
+        if remaining_wall(&pocket, self.outer) + 1e-9
+            < self.settings.minimum_wall + self.settings.tolerance
+        {
+            return false;
+        }
+        // The pocket is a true rectangle, so the wall offset expands
+        // analytically; the boolean offset remains as a fallback.
+        let wall = self.settings.minimum_wall + self.settings.tolerance;
+        match super::envelope::expand_rectangle(&pocket, wall) {
+            Some(buffered) => contained(&buffered, self.outer),
+            None => expanded_outline(
+                &[Contour {
+                    points: pocket.clone(),
+                    hole: false,
+                }],
+                wall,
+                self.document.revision,
+            )
+            .is_ok_and(|contours| contours.iter().all(|c| contained(&c.points, self.outer))),
+        }
     }
 
     fn resolve_slot(

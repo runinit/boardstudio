@@ -131,14 +131,18 @@ impl Travel {
         nominal: ZRange,
         keycap: bool,
     ) -> MovingBody {
+        // The tessellation below runs at 0.02 mm chord error; never pad by
+        // less so the swept footprint conservatively covers the shortfall and
+        // clearance checks can never turn optimistic from coarser arcs.
+        let pad = self.tolerance.max(0.02);
         let footprint = if profile.len() == 1
-            && let Some(expanded) = offset_convex_rectangle(&profile[0], self.tolerance)
+            && let Some(expanded) = offset_convex_rectangle(&profile[0], pad)
         {
             vec![expanded]
         } else {
             let shapes = crate::geometry::overlay(&profile, &Vec::<FloatPath>::new(), Union);
-            let offset = if self.tolerance > 0.0 {
-                crate::geometry::miter_offset_shapes(&shapes, self.tolerance).unwrap_or(shapes)
+            let offset = if pad > 0.0 {
+                crate::geometry::miter_offset_shapes(&shapes, pad).unwrap_or(shapes)
             } else {
                 shapes
             };
@@ -186,8 +190,74 @@ impl Section {
     }
 }
 
+/// Legacy stock sections for the flat PCB reference slab, rebuilt from the
+/// grouped outer and hole contours without a full `case::prepare`. Validated
+/// PCB contours group every hole strictly inside exactly one outer ring, so
+/// the sections match preparation exactly. Returns `None` for degenerate
+/// inputs, letting the caller fall back to preparation and its diagnostics.
+fn pcb_stock_sections(pcb: &CaseIR) -> Option<Vec<Section>> {
+    if pcb
+        .contours
+        .iter()
+        .any(|contour| !crate::geometry2d::is_finite_polygon(&contour.points))
+    {
+        return None;
+    }
+    let (slab_bottom, slab_top) = crate::mechanical::datums::plate_stock_range(&pcb.body);
+    if !slab_bottom.is_finite() || !slab_top.is_finite() || slab_top < slab_bottom {
+        return None;
+    }
+    let mut outers: Vec<&Contour> = Vec::new();
+    let mut holes: Vec<&Contour> = Vec::new();
+    for contour in &pcb.contours {
+        if contour.hole {
+            holes.push(contour);
+        } else {
+            outers.push(contour);
+        }
+    }
+    if outers.is_empty() {
+        return None;
+    }
+    let owned_by = |hole: &Contour| {
+        outers
+            .iter()
+            .filter(|outer| {
+                crate::geometry2d::polygon_within_contours(
+                    &hole.points,
+                    std::slice::from_ref(*outer),
+                )
+            })
+            .count()
+    };
+    if holes.iter().any(|hole| owned_by(hole) != 1) {
+        return None;
+    }
+    let mut sections = Vec::with_capacity(outers.len());
+    for outer in &outers {
+        let stock = std::iter::once(*outer)
+            .chain(
+                holes
+                    .iter()
+                    .filter(|hole| {
+                        crate::geometry2d::polygon_within_contours(
+                            &hole.points,
+                            std::slice::from_ref(*outer),
+                        )
+                    })
+                    .copied(),
+            )
+            .map(|contour| polygon_path(&contour.points))
+            .collect::<Vec<_>>();
+        sections.push(Section::new(slab_bottom, slab_top, stock, Union));
+    }
+    Some(sections)
+}
+
 fn circle(at: Vec2, radius: f64) -> FloatPath {
-    polygon_path(&regular_polygon(at, radius, radius, 64, true))
+    // Mount and seat discs tessellate at 32 segments: the chord error stays
+    // far below tolerance while boolean and bounds work quarter in size.
+    polygon_path(&regular_polygon(at, radius, radius, 32, true))
 }
 
 fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
@@ -313,7 +383,9 @@ fn ring_path(ring: &ExactRing) -> FloatPath {
                     -(start - finish).rem_euclid(TAU)
                 };
                 let radius = distance(from, center);
-                let count = arc_subdivision_count(angle, radius, 0.001, 2);
+                // Coarse 0.02 mm arcs: `Travel::body` pads every swept
+                // footprint by at least 0.02 mm, covering the chord shortfall.
+                let count = arc_subdivision_count(angle, radius, 0.02, 2);
                 points.extend(
                     sample_arc(center, start, angle, radius, count)
                         .into_iter()
@@ -416,23 +488,44 @@ fn sections(body: &PreparedCaseIR) -> Vec<Section> {
     }
 }
 
-fn bands(sections: &[Section]) -> impl Iterator<Item = (ZRange, Vec<FloatPath>)> {
+/// AABB of float paths in XY, for pruning disjoint boolean operands.
+fn paths_bounds_2d(paths: &[FloatPath]) -> Option<([f64; 2], [f64; 2])> {
+    let mut points = paths.iter().flatten();
+    let first = *points.next()?;
+    let mut lo = first;
+    let mut hi = first;
+    for &point in points {
+        lo[0] = lo[0].min(point[0]);
+        lo[1] = lo[1].min(point[1]);
+        hi[0] = hi[0].max(point[0]);
+        hi[1] = hi[1].max(point[1]);
+    }
+    Some((lo, hi))
+}
+
+fn bands(
+    sections: &[Section],
+    clipper: &mut crate::geometry::OutlineClipper,
+) -> Vec<(ZRange, Vec<FloatPath>)> {
     let mut levels = sections
         .iter()
         .flat_map(|s| [s.z.low, s.z.high])
         .collect::<Vec<_>>();
     levels.sort_unstable_by(f64::total_cmp);
     levels.dedup();
-    (1..levels.len()).filter_map(move |index| {
-        let band = ZRange::new(levels[index - 1], levels[index]);
-        let material = section_material(sections.iter(), band);
-        (!material.is_empty()).then_some((band, material))
-    })
+    (1..levels.len())
+        .filter_map(|index| {
+            let band = ZRange::new(levels[index - 1], levels[index]);
+            let material = section_material(sections.iter(), band, clipper);
+            (!material.is_empty()).then_some((band, material))
+        })
+        .collect()
 }
 
 fn section_material<'a>(
     sections: impl Iterator<Item = &'a Section>,
     band: ZRange,
+    clipper: &mut crate::geometry::OutlineClipper,
 ) -> Vec<FloatPath> {
     let overlapping: Vec<&Section> = sections
         .filter(|section| section.z.overlap(band).has_depth())
@@ -448,7 +541,26 @@ fn section_material<'a>(
         if profile.is_empty() && section.rule == BooleanOverlayRule::Difference {
             continue;
         }
-        profile = combine(&profile, &section.profile, section.rule);
+        if section.rule == BooleanOverlayRule::Difference
+            && let (Some((lo, hi)), Some((slo, shi))) = (
+                paths_bounds_2d(&profile),
+                paths_bounds_2d(&section.profile),
+            )
+            && (shi[0] <= lo[0] || slo[0] >= hi[0] || shi[1] <= lo[1] || slo[1] >= hi[1])
+        {
+            // Subtracting a disjoint cutter is a no-op; skipping it also
+            // avoids reordering the accumulated profile through the overlay.
+            continue;
+        }
+        if section.rule == BooleanOverlayRule::Difference {
+            profile = clipper
+                .difference(&profile, &section.profile)
+                .into_iter()
+                .flatten()
+                .collect();
+        } else {
+            profile = combine(&profile, &section.profile, section.rule);
+        }
     }
     profile
 }
@@ -636,23 +748,32 @@ fn validate_final(
         return Err("PCB-to-support clearance permits rigid contact at the tolerance limit. Choose a positive gap.".into());
     }
 
-    let pcb = crate::case::prepare(&CaseAssemblyIR {
-        revision: result.revision,
-        bodies: vec![pcb.clone()],
-    })?;
     let is_moving =
         |body: &CaseBody| matches!(body.id.as_str(), "plate" | "plate-foam" | "bottom-foam");
     let mut moving = Vec::new();
-    for body in prepared
-        .bodies
-        .iter()
-        .filter(|body| is_moving(&body.body))
-        .chain(&pcb.bodies)
-    {
-        for (band, profile) in bands(&sections(body)) {
+    let mut clipper = crate::geometry::OutlineClipper::default();
+    for body in prepared.bodies.iter().filter(|body| is_moving(&body.body)) {
+        for (band, profile) in bands(&sections(body), &mut clipper) {
             let (z, profile) = world_band(&body.body, band, &profile);
             moving.push(travel.body(body.body.id.clone(), profile, z, false));
         }
+    }
+    // The PCB reference is a flat slab with no wall, mounts, or features, so
+    // its legacy stock sections rebuild directly from the grouped outer and
+    // hole contours without a second full `case::prepare`.
+    let pcb_sections = match pcb_stock_sections(pcb) {
+        Some(sections) => sections,
+        None => {
+            let prepared_pcb = crate::case::prepare(&CaseAssemblyIR {
+                revision: result.revision,
+                bodies: vec![pcb.clone()],
+            })?;
+            sections(&prepared_pcb.bodies[0])
+        }
+    };
+    for (band, profile) in bands(&pcb_sections, &mut clipper) {
+        let (z, profile) = world_band(&pcb.body, band, &profile);
+        moving.push(travel.body(pcb.body.id.clone(), profile, z, false));
     }
     moving.extend(components.iter().map(|(id, volume)| {
         travel.body(
@@ -746,6 +867,7 @@ fn check_case(
     let permitted_stop = |section: &Section, part: &MovingBody| {
         section.hard_stop && section.z.high <= part.nominal.low - travel.down + Z_EPSILON
     };
+    let mut clipper = crate::geometry::OutlineClipper::default();
     for body in &prepared.bodies {
         let role = body.body.effective_role();
         if role.is_soft_element()
@@ -763,7 +885,7 @@ fn check_case(
                 BodyOp::CrossBore { axis, .. } => axis.z.abs() <= Z_EPSILON,
                 _ => false,
             });
-        for (band, material) in bands(&sections) {
+        for (band, material) in bands(&sections, &mut clipper) {
             let (world_z, world_profile) = world_band(&body.body, band, &material);
             let world_bounds = profile_bounds(&world_profile);
             if world_bounds.is_none() {
@@ -831,28 +953,31 @@ fn check_case(
             };
             for (idx, overlap) in unbatched {
                 let part = &moving[idx];
-                let profile = if body.body.pose.is_identity() {
-                    // A floor stop may contact the PCB at full nominal travel.
-                    // Everything else still needs the complete tolerance reserve.
-                    let profile = if part.id == "pcb-reference"
-                        && role == BodyRole::BottomCase
-                        && sections
-                            .iter()
-                            .any(|s| permitted_stop(s, part) && s.z.overlap(band).has_depth())
-                    {
-                        section_material(sections.iter().filter(|s| !permitted_stop(s, part)), band)
-                    } else {
-                        world_profile.clone()
-                    };
-                    if has_sculpting {
-                        sculpted_profile(&body.body, overlap, profile)
-                    } else {
-                        profile
-                    }
-                } else {
-                    world_profile.clone()
-                };
-                if combine(&profile, &part.footprint, Intersect).is_empty() {
+                // Borrow the shared world profile instead of cloning it per
+                // unbatched body; only the stop-filtered and sculpted
+                // variants hold owned copies.
+                // A floor stop may contact the PCB at full nominal travel.
+                // Everything else still needs the complete tolerance reserve.
+                let section_owned: Option<Vec<FloatPath>> = (body.body.pose.is_identity()
+                    && part.id == "pcb-reference"
+                    && role == BodyRole::BottomCase
+                    && sections
+                        .iter()
+                        .any(|s| permitted_stop(s, part) && s.z.overlap(band).has_depth()))
+                .then(|| {
+                    section_material(
+                        sections.iter().filter(|s| !permitted_stop(s, part)),
+                        band,
+                        &mut clipper,
+                    )
+                });
+                let base: &[FloatPath] =
+                    section_owned.as_deref().unwrap_or(&world_profile);
+                let sculpted_owned: Option<Vec<FloatPath>> = has_sculpting
+                    .then(|| sculpted_profile(&body.body, overlap, base.to_vec()));
+                let profile: &[FloatPath] =
+                    sculpted_owned.as_deref().unwrap_or(base);
+                if combine(profile, &part.footprint, Intersect).is_empty() {
                     continue;
                 }
                 let (direction, deficit) = if part.nominal.low >= world_z.high {

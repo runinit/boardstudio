@@ -23,6 +23,66 @@ pub(super) struct InternalEnvelope {
     pub(super) travel_down: f64,
 }
 
+/// Expand a 4-vertex rectangle outward by `amount` along its edge normals,
+/// returning `None` for non-rectangular quads so callers fall back to the
+/// boolean offset. Right angles are verified so trapezoids or rotated
+/// non-rectangular clearance volumes never take the analytic path.
+pub(super) fn expand_rectangle(points: &[Vec2], amount: f64) -> Option<Vec<Vec2>> {
+    if points.len() != 4 || !amount.is_finite() || amount < 0.0 {
+        return None;
+    }
+    if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return None;
+    }
+    let mut area2 = 0.;
+    for i in 0..4 {
+        let a = points[i];
+        let b = points[(i + 1) % 4];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    if !area2.is_finite() || area2 == 0. {
+        return None;
+    }
+    let ccw = area2 > 0.;
+    let mut dirs = [(0., 0.); 4];
+    for i in 0..4 {
+        let a = points[i];
+        let b = points[(i + 1) % 4];
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len = dx.hypot(dy);
+        if !len.is_finite() || len <= 1e-9 {
+            return None;
+        }
+        dirs[i] = (dx / len, dy / len);
+    }
+    for i in 0..4 {
+        let (ax, ay) = dirs[i];
+        let (bx, by) = dirs[(i + 1) % 4];
+        if (ax * bx + ay * by).abs() > 1e-7 {
+            return None;
+        }
+    }
+    let outward = |(dx, dy): (f64, f64)| {
+        if ccw {
+            (dy, -dx)
+        } else {
+            (-dy, dx)
+        }
+    };
+    Some(
+        (0..4)
+            .map(|i| {
+                let (px, py) = outward(dirs[(i + 3) % 4]);
+                let (cx, cy) = outward(dirs[i]);
+                Vec2 {
+                    x: points[i].x + amount * (px + cx),
+                    y: points[i].y + amount * (py + cy),
+                }
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn closure_land(
     c: &Candidate,
     env: &InternalEnvelope,
@@ -143,14 +203,22 @@ pub(super) fn resolve_internal_envelope(
     let mut caps = keycap_envelopes(document, config)?;
     let mut component_envelopes = vec![];
     for (_, volume) in component_volumes {
-        let expanded = expanded_outline(
-            &[Contour {
-                points: volume.points.clone(),
+        // Rectangular component volumes expand analytically; only genuinely
+        // polygonal volumes pay for a boolean offset.
+        let expanded = match expand_rectangle(&volume.points, clearance) {
+            Some(points) => vec![Contour {
+                points,
                 hole: false,
             }],
-            clearance,
-            document.revision,
-        )?;
+            None => expanded_outline(
+                &[Contour {
+                    points: volume.points.clone(),
+                    hole: false,
+                }],
+                clearance,
+                document.revision,
+            )?,
+        };
         if volume.z + volume.height + travel + settings.tolerance > seam {
             caps.extend(expanded.iter().map(|c| c.points.clone()));
         }
