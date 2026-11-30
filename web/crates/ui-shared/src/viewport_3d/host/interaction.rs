@@ -9,7 +9,6 @@ pub(super) struct ViewportInteraction {
     pub pointer: Rc<RefCell<Option<PointerOwner>>>,
     pub drag_tool: Signal<CameraDragTool>,
     pub space_held: Rc<Cell<bool>>,
-    pub suppress_context_menu: Rc<Cell<bool>>,
     pub owner: Rc<ViewerOwner>,
     pub identity: ViewerIdentity,
     pub source: SourceGuard,
@@ -154,7 +153,6 @@ impl ViewportInteraction {
         if !self.current() {
             return;
         }
-        self.suppress_context_menu.set(false);
         if self.pointer.borrow().is_some() {
             return;
         }
@@ -269,15 +267,12 @@ impl ViewportInteraction {
         };
         let point = pointer_point(event);
         let host = self.host.borrow().clone();
-        if phase == HandleGesturePhase::End {
-            if let PointerGesture::Pan { drag, .. } = &mut active.gesture
-                && let Some((dx, dy)) = drag.pan_delta(point)
-                && let Some(host) = &host
-            {
-                self.camera_moved(host.pan(dx, dy));
-            }
-            self.suppress_context_menu
-                .set(active.gesture.right_dragged());
+        if phase == HandleGesturePhase::End
+            && let PointerGesture::Pan { drag, .. } = &mut active.gesture
+            && let Some((dx, dy)) = drag.pan_delta(point)
+            && let Some(host) = &host
+        {
+            self.camera_moved(host.pan(dx, dy));
         }
         release_pointer_capture(&self.canvas, active.pointer_id);
         if !self.can_select() {
@@ -338,13 +333,7 @@ impl ViewportInteraction {
     }
 
     pub fn context_menu(&self, event: &MouseEvent) {
-        if self.current()
-            && suppress_context_menu(
-                event.trigger_button(),
-                self.pointer.borrow().as_ref().map(|active| &active.gesture),
-                &self.suppress_context_menu,
-            )
-        {
+        if self.current() && suppress_context_menu(event.trigger_button()) {
             event.prevent_default();
         }
     }
@@ -421,10 +410,6 @@ impl PointerGesture {
         }
     }
 
-    fn right_dragged(&self) -> bool {
-        matches!(self, Self::Pan { drag, button: MouseButton::Secondary } if drag.moved)
-    }
-
     fn pan_click_at(&self, end: (f64, f64)) -> Option<(f64, f64)> {
         match self {
             Self::Pan {
@@ -463,13 +448,12 @@ impl CameraDrag {
     }
 }
 
-fn suppress_context_menu(
-    button: Option<MouseButton>,
-    active: Option<&PointerGesture>,
-    moved_on_pointerup: &Cell<bool>,
-) -> bool {
+/// Suppress pointer-originated secondary `contextmenu` on the 3D canvas so
+/// right-drag pan works on Linux/macOS (which fire `contextmenu` on press
+/// before movement) as well as Windows (which fires on release), while
+/// preserving keyboard-invoked context menus (`trigger_button == None`).
+fn suppress_context_menu(button: Option<MouseButton>) -> bool {
     button == Some(MouseButton::Secondary)
-        && (moved_on_pointerup.replace(false) || active.is_some_and(PointerGesture::right_dragged))
 }
 
 fn take_pointer_for_event(
@@ -602,32 +586,14 @@ mod tests {
     }
 
     #[test]
-    fn context_menu_is_suppressed_only_for_a_moved_secondary_pan() {
-        for (active, moved, released, button, suppress) in [
-            (Some(Secondary), false, false, Some(Secondary), false),
-            (Some(Secondary), true, false, Some(Secondary), true),
-            (None, false, true, Some(Secondary), true),
-            (None, false, false, Some(Secondary), false),
-            (Some(Auxiliary), true, false, Some(Secondary), false),
-            (Some(Primary), true, false, Some(Secondary), false),
-            (None, false, true, Some(Primary), false),
-            (None, false, true, None, false),
+    fn context_menu_is_suppressed_for_secondary_pointer_but_not_keyboard() {
+        for (button, suppress) in [
+            (Some(Secondary), true),
+            (Some(Primary), false),
+            (Some(Auxiliary), false),
+            (None, false),
         ] {
-            let active = active.map(|button| {
-                let mut drag = CameraDrag::new((0.0, 0.0));
-                if moved {
-                    drag.pan_delta((5.0, 0.0));
-                }
-                PointerGesture::pan(drag, button, false, false, Pan).unwrap()
-            });
-            let pending = Cell::new(released);
-            assert_eq!(
-                suppress_context_menu(button, active.as_ref(), &pending),
-                suppress
-            );
-            if released && button == Some(Secondary) {
-                assert!(!suppress_context_menu(button, None, &pending));
-            }
+            assert_eq!(suppress_context_menu(button), suppress);
         }
     }
 }

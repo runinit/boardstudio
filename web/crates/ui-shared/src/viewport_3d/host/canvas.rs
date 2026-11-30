@@ -62,7 +62,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let pointer = use_hook(|| Rc::new(RefCell::new(None::<PointerOwner>)));
     let drag_tool = use_signal(crate::viewport_3d::camera::CameraDragTool::default);
     let space_held = use_hook(|| Rc::new(Cell::new(false)));
-    let suppress_context_menu = use_hook(|| Rc::new(Cell::new(false)));
     let _space_listeners =
         use_hook(|| Rc::new(RendererPageHost::space_pan_listeners(space_held.clone())));
     let applied = use_hook(|| Rc::new(RefCell::new(None::<ViewerIdentity>)));
@@ -161,7 +160,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         pointer,
         drag_tool,
         space_held,
-        suppress_context_menu,
         owner: props.owner.clone(),
         identity: props.projection.identity.clone(),
         source: props.current_source.clone(),
