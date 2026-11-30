@@ -1,21 +1,43 @@
-use super::scene::{build_body_object, object_explode, refresh_body_groups};
+use super::scene::{
+    build_body_object_with_ranks, object_explode_with_ranks, refresh_body_groups,
+};
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 impl Renderer {
     pub(super) fn accept_scene(&mut self, items: BuiltScene) -> Result<bool, JsValue> {
         self.focused_ids.clear();
-        let mut previous = std::mem::take(&mut self.objects);
-        let was_empty = previous.is_empty();
+        let taken_objects = std::mem::take(&mut self.objects);
+        let was_empty = taken_objects.is_empty();
+        // Index previous uploads by id so reuse is O(1) per object instead
+        // of an O(N^2) scan; same-id buckets stay tiny.
+        let mut previous_by_id: HashMap<String, Vec<usize>> =
+            HashMap::with_capacity(taken_objects.len() * 2);
+        for (index, old) in taken_objects.iter().enumerate() {
+            previous_by_id
+                .entry(old.id.clone())
+                .or_default()
+                .push(index);
+        }
+        let mut previous: Vec<Option<RenderObject>> =
+            taken_objects.into_iter().map(Some).collect();
         self.objects = items
             .objects
             .into_iter()
             .map(|item| {
                 let fingerprint = mesh_fingerprint(&item);
-                if let Some(index) = previous.iter().position(|old| {
-                    old.id == item.id && old.groups == item.groups && old.fingerprint == fingerprint
-                }) {
-                    let mut old = previous.swap_remove(index);
+                let reuse = previous_by_id.get_mut(item.id.as_str()).and_then(|bucket| {
+                    bucket
+                        .iter()
+                        .rposition(|&index| {
+                            previous[index].as_ref().is_some_and(|old| {
+                                old.groups == item.groups && old.fingerprint == fingerprint
+                            })
+                        })
+                        .map(|position| bucket.swap_remove(position))
+                        .and_then(|index| previous[index].take())
+                });
+                if let Some(mut old) = reuse {
                     old.explode = item.explode;
                     old.body = item.body;
                     // A new scene is the accepted placement; live poses never carry over.
@@ -52,16 +74,18 @@ impl Renderer {
     }
     pub(super) fn accept_body_patch(&mut self, input: BodyPatchInput) -> Result<bool, JsValue> {
         let mut removals: HashSet<_> = input.remove_ids.into_iter().collect();
+        let stack_ranks = precompute_stack_ranks(&input.mechanical_stack);
         let mut upserts = Vec::with_capacity(input.upsert_bodies.len());
         for body in input.upsert_bodies {
             let id = body.id.clone();
-            if let Some(item) = build_body_object(
+            if let Some(item) = build_body_object_with_ranks(
                 body,
                 &input.theme,
                 &input.view,
                 &input.selected_layer,
                 &input.hidden,
                 &input.mechanical_stack,
+                &stack_ranks,
             )? {
                 upserts.push(item);
             } else {
@@ -71,13 +95,17 @@ impl Renderer {
 
         self.objects
             .retain(|item| item.body.is_none() || !removals.contains(&item.id));
+        // Index body objects by id once so per-upsert matching is O(1).
+        let mut body_index: HashMap<String, usize> =
+            HashMap::with_capacity(self.objects.len());
+        for (index, old) in self.objects.iter().enumerate() {
+            if old.body.is_some() {
+                body_index.entry(old.id.clone()).or_insert(index);
+            }
+        }
         for item in upserts {
             let fingerprint = mesh_fingerprint(&item);
-            if let Some(index) = self
-                .objects
-                .iter()
-                .position(|old| old.body.is_some() && old.id == item.id)
-            {
+            if let Some(&index) = body_index.get(item.id.as_str()) {
                 let old = &mut self.objects[index];
                 if old.groups == item.groups && old.fingerprint == fingerprint {
                     old.body = item.body;
@@ -90,9 +118,10 @@ impl Renderer {
         }
         self.revision = input.revision;
         self.mechanical_stack = input.mechanical_stack;
+        let patch_ranks = precompute_stack_ranks(&self.mechanical_stack);
         self.focused_ids.clear();
         self.clear_live_preview();
-        let pcb_index = stack_index(&self.mechanical_stack, "pcb");
+        let pcb_index = stack_index_with_ranks(&patch_ranks, "pcb");
         let pcb_explode = explode_offset(pcb_index);
         if let Some(base) = &mut self.board_base {
             base.explode = pcb_explode;
@@ -101,8 +130,8 @@ impl Renderer {
             if let Some(body) = &object.body {
                 refresh_body_groups(&object.id, body, &mut object.groups, &self.mechanical_stack);
             }
-            object.explode = object_explode(
-                &self.mechanical_stack,
+            object.explode = object_explode_with_ranks(
+                &patch_ranks,
                 &object.id,
                 &object.groups,
                 object.body.as_ref(),
@@ -290,14 +319,7 @@ impl Renderer {
         if outline.keep_holes {
             crate::geometry::append_retained_drills(&mut contour_refs, &base.holes);
         }
-        let mut built = BuiltScene {
-            objects: vec![],
-            bounds: None,
-            revision: 0,
-            keep_camera: true,
-            board_base: None,
-            mechanical_stack: Vec::new(),
-        };
+        let mut built = BuiltScene::empty();
         push_data(
             &mut built,
             "pcb",
@@ -375,6 +397,17 @@ impl Renderer {
         )
     }
     pub(super) fn apply_state(&mut self) {
+        self.apply_state_inner(true);
+    }
+
+    /// Same visibility/colour/edge refresh as `apply_state` without touching
+    /// shadow maps: selection- and colour-only `setState` packets keep cached
+    /// uploads.
+    pub(super) fn apply_state_no_shadows(&mut self) {
+        self.apply_state_inner(false);
+    }
+
+    fn apply_state_inner(&mut self, update_shadows: bool) {
         let dark = self.state.theme == "dark";
         self.ambient.intensity = if dark { 0.28 } else { 0.36 };
         self.light.intensity = if dark { 1.95 } else { 2.35 };
@@ -423,7 +456,9 @@ impl Renderer {
             let highlight = self.live_highlights.get(&item.id).copied();
             apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
         }
-        self.update_shadows();
+        if update_shadows {
+            self.update_shadows();
+        }
     }
 
     pub(super) fn update_shadows(&mut self) {
@@ -439,19 +474,27 @@ impl Renderer {
             return;
         }
 
-        let casters =
-            visible_scene_objects(&self.objects, self.transient_board.as_deref()).filter(|o| {
-                !o.triangles.is_empty()
-                    && o.id != "pcb-selection"
-                    && !is_print_layer(&o.groups)
-                    && !is_keycap_legend_id(&o.id)
-            });
-        let world_key = caster_fingerprint(casters.clone());
-        let contact_key = contact_shadow_fingerprint(casters.clone());
-        self.ground
-            .update(casters.clone(), world_key, contact_key, shadows_visible);
+        // Collect casters once into scratch storage; the fingerprints, ground
+        // update and directional map below used to re-walk the scene each time.
+        let casters: Vec<&RenderObject> =
+            visible_scene_objects(&self.objects, self.transient_board.as_deref())
+                .filter(|o| {
+                    !o.triangles.is_empty()
+                        && o.id != "pcb-selection"
+                        && !is_print_layer(&o.groups)
+                        && !is_keycap_legend_id(&o.id)
+                })
+                .collect();
+        let world_key = caster_fingerprint(casters.iter().copied());
+        let contact_key = contact_shadow_fingerprint(casters.iter().copied());
+        self.ground.update(
+            casters.iter().copied(),
+            world_key,
+            contact_key,
+            shadows_visible,
+        );
 
-        let key = (shadows_visible && casters.clone().next().is_some()).then(|| {
+        let key = (shadows_visible && !casters.is_empty()).then(|| {
             let direction: [f32; 3] = self.light.direction.into();
             let mut hash = std::collections::hash_map::DefaultHasher::new();
             (world_key, direction.map(f32::to_bits)).hash(&mut hash);
@@ -461,9 +504,10 @@ impl Renderer {
             self.directional_shadow_key = key;
             self.light.clear_shadow_map();
             if key.is_some() {
-                let _ = self
-                    .light
-                    .generate_shadow_map(2048, casters.map(|o| &o.object.geometry));
+                let _ = self.light.generate_shadow_map(
+                    2048,
+                    casters.iter().map(|o| &o.object.geometry),
+                );
             }
         }
     }
@@ -575,9 +619,20 @@ impl Renderer {
                 },
             ))
         };
+        // Non-indexed triangle soups upload without an index buffer.
+        let sequential = item
+            .indices
+            .iter()
+            .enumerate()
+            .all(|(index, &value)| value as usize == index);
+        let indices = if sequential {
+            Indices::None
+        } else {
+            Indices::U32(item.indices)
+        };
         let cpu_mesh = CpuMesh {
             positions: Positions::F32(item.positions),
-            indices: Indices::U32(item.indices),
+            indices,
             normals: Some(item.normals),
             colors: item.colors,
             ..CpuMesh::default()
@@ -611,6 +666,7 @@ impl Renderer {
             fingerprint,
             visible: true,
             triangles,
+            pick_chunks: std::cell::OnceCell::new(),
             local_aabb,
             lines,
             edges: None,
@@ -880,14 +936,8 @@ pub(super) fn build_live_proxies(
     theme: &str,
     mechanical_stack: &[StackLayerInput],
 ) -> Result<Vec<SceneObject>, JsValue> {
-    let mut built = BuiltScene {
-        objects: Vec::new(),
-        bounds: None,
-        revision: 0,
-        keep_camera: true,
-        board_base: None,
-        mechanical_stack: Vec::new(),
-    };
+    let mut built = BuiltScene::empty();
+    let proxy_ranks = precompute_stack_ranks(mechanical_stack);
     for proxy in proxies {
         if proxy.id.is_empty() {
             return Err(JsValue::from_str("Live proxy id must not be empty"));
@@ -925,8 +975,8 @@ pub(super) fn build_live_proxies(
             .objects
             .last_mut()
             .ok_or_else(|| JsValue::from_str("Live proxy mesh was not built"))?;
-        object.explode = body_explode_offset(
-            mechanical_stack,
+        object.explode = body_explode_offset_with_ranks(
+            &proxy_ranks,
             explosion_layer.as_deref().unwrap_or(&id),
             explosion_group.as_deref(),
         );

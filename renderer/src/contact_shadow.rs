@@ -2,24 +2,50 @@ use three_d::Vec3;
 
 const HEIGHT_FALLOFF: f32 = 0.09;
 const MIN_COVERAGE: f32 = 0.28;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const SHADOW_FALLOFF_CAP: f32 = (1.0 / MIN_COVERAGE - 1.0) / HEIGHT_FALLOFF;
 
+/// Test entry point with owned scratch buffers; production calls
+/// `rasterize_contact_shadow_into` with the `GroundStage` reuse buffers.
+#[cfg(test)]
 pub(crate) fn rasterize_contact_shadow(
     triangles: impl Iterator<Item = [Vec3; 3]>,
     min_z: f32,
     bounds: [f32; 4],
     size: usize,
-) -> Vec<[u8; 4]> {
-    if size == 0 {
+) -> Vec<u8> {
+    let mut grid = vec![0.0_f32; size * size];
+    let mut scratch = vec![0.0_f32; size * size];
+    rasterize_contact_shadow_into(triangles, min_z, bounds, size, &mut grid, &mut scratch)
+}
+
+/// Single-channel (`R8`) rasterization; the ground shader already samples `.r`.
+/// `grid`/`scratch` are caller-owned buffers reused across frames so
+/// rasterization allocates only the returned bytes.
+pub(crate) fn rasterize_contact_shadow_into(
+    triangles: impl Iterator<Item = [Vec3; 3]>,
+    min_z: f32,
+    bounds: [f32; 4],
+    size: usize,
+    grid: &mut [f32],
+    scratch: &mut [f32],
+) -> Vec<u8> {
+    if size == 0 || grid.len() < size * size || scratch.len() < size * size {
         return Vec::new();
     }
+    let grid = &mut grid[..size * size];
+    let scratch = &mut scratch[..size * size];
+    grid.fill(0.0);
     let [min_x, min_y, span_x, span_y] = bounds;
     let inv_x = (size as f32) / span_x.max(1e-3);
     let inv_y = (size as f32) / span_y.max(1e-3);
-    let mut grid = vec![0.0_f32; size * size];
+    // Triangles entirely above the falloff cap fade to zero coverage.
+    let z_cap = min_z + SHADOW_FALLOFF_CAP;
 
     for [a, b, c] in triangles {
+        if a.z.min(b.z).min(c.z) > z_cap {
+            continue;
+        }
         let ax = (a.x - min_x) * inv_x;
         let ay = (a.y - min_y) * inv_y;
         let bx = (b.x - min_x) * inv_x;
@@ -27,11 +53,15 @@ pub(crate) fn rasterize_contact_shadow(
         let cx = (c.x - min_x) * inv_x;
         let cy = (c.y - min_y) * inv_y;
 
-        let min_x = ax.min(bx).min(cx);
-        let max_x = ax.max(bx).max(cx);
-        let min_y = ay.min(by).min(cy);
-        let max_y = ay.max(by).max(cy);
-        if max_x < 0.0 || min_x >= size as f32 || max_y < 0.0 || min_y >= size as f32 {
+        let tri_min_x = ax.min(bx).min(cx);
+        let tri_max_x = ax.max(bx).max(cx);
+        let tri_min_y = ay.min(by).min(cy);
+        let tri_max_y = ay.max(by).max(cy);
+        if tri_max_x < 0.0
+            || tri_min_x >= size as f32
+            || tri_max_y < 0.0
+            || tri_min_y >= size as f32
+        {
             continue;
         }
         let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
@@ -43,46 +73,51 @@ pub(crate) fn rasterize_contact_shadow(
         let weight = (1.0 / (1.0 + dz * HEIGHT_FALLOFF)).clamp(MIN_COVERAGE, 1.0);
         let sign = if area > 0.0 { 1.0 } else { -1.0 };
 
-        let x0 = min_x.floor().max(0.0) as usize;
-        let x1 = max_x.ceil().min((size - 1) as f32) as usize;
-        let y0 = min_y.floor().max(0.0) as usize;
-        let y1 = max_y.ceil().min((size - 1) as f32) as usize;
+        let x0 = tri_min_x.floor().max(0.0) as usize;
+        let x1 = tri_max_x.ceil().min((size - 1) as f32) as usize;
+        let y0 = tri_min_y.floor().max(0.0) as usize;
+        let y1 = tri_max_y.ceil().min((size - 1) as f32) as usize;
 
+        // Edge functions seeded at the left pixel center, then stepped by
+        // dE/dx across the row instead of re-evaluating the full products.
+        let e0_dx = -(by - ay) * sign;
+        let e1_dx = -(cy - by) * sign;
+        let e2_dx = -(ay - cy) * sign;
+        let x_left = x0 as f32 + 0.5;
         for py in y0..=y1 {
             let y = py as f32 + 0.5;
             let row = py * size;
+            let mut e0 = ((bx - ax) * (y - ay) - (by - ay) * (x_left - ax)) * sign;
+            let mut e1 = ((cx - bx) * (y - by) - (cy - by) * (x_left - bx)) * sign;
+            let mut e2 = ((ax - cx) * (y - cy) - (ay - cy) * (x_left - cx)) * sign;
             for px in x0..=x1 {
-                let x = px as f32 + 0.5;
-                let e0 = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) * sign;
-                let e1 = ((cx - bx) * (y - by) - (cy - by) * (x - bx)) * sign;
-                let e2 = ((ax - cx) * (y - cy) - (ay - cy) * (x - cx)) * sign;
                 if e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 {
                     let cell = &mut grid[row + px];
                     if weight > *cell {
                         *cell = weight;
                     }
                 }
+                e0 += e0_dx;
+                e1 += e1_dx;
+                e2 += e2_dx;
             }
         }
     }
 
     // Three-pass separable box blur approximates a smooth Gaussian contact shadow.
-    let mut scratch = vec![0.0_f32; size * size];
     for radius in [4_isize, 3, 2] {
-        blur_horizontal(&grid, &mut scratch, size, radius);
-        blur_vertical(&scratch, &mut grid, size, radius);
+        blur_horizontal(grid, scratch, size, radius);
+        blur_vertical(scratch, grid, size, radius);
     }
 
     // Texture2D::fill reverses image rows. Supply the highest world Y first
     // so the uploaded texture's lowest V samples the lowest world Y.
-    grid.chunks_exact(size)
+    grid
+        .chunks_exact(size)
         .rev()
         .flatten()
         .copied()
-        .map(|v| {
-            let byte = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            [byte, byte, byte, 255]
-        })
+        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
         .collect()
 }
 
@@ -145,7 +180,7 @@ mod tests {
             )
         };
         let footprint = rasterize(&[]);
-        assert!(footprint.iter().any(|pixel| pixel[0] > 128));
+        assert!(footprint.iter().any(|pixel| *pixel > 128));
         assert_eq!(rasterize(&culled), footprint);
 
         // A finely subdivided horizontal quad whose triangles are individually
@@ -192,7 +227,7 @@ mod tests {
             [0.0, 0.0, 32.0, 32.0],
             32,
         );
-        let center = fine_pixels[(31 - 14) * 32 + 14][0];
+        let center = fine_pixels[(31 - 14) * 32 + 14];
         assert!(
             center > 120,
             "expected fine mesh shadow coverage, got {center}"
@@ -217,7 +252,7 @@ mod tests {
             size,
         );
         // Sample in increasing world Y after the upload's row flip.
-        let sample = |x: usize, y: usize| pixels[(size - 1 - y) * size + x][0];
+        let sample = |x: usize, y: usize| pixels[(size - 1 - y) * size + x];
         assert!(sample(32, 14) > 200);
         assert_eq!(sample(32, 49), 0);
     }
