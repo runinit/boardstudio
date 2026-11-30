@@ -29,9 +29,85 @@ impl ZRange {
 struct MovingBody {
     id: String,
     footprint: Vec<FloatPath>,
+    bounds: Option<(Vec2, Vec2)>,
     nominal: ZRange,
     swept: ZRange,
     keycap: bool,
+}
+
+fn profile_bounds(profile: &[FloatPath]) -> Option<(Vec2, Vec2)> {
+    let mut points = profile
+        .iter()
+        .flatten()
+        .map(|&[x, y]| Vec2 { x, y })
+        .peekable();
+    points.peek()?;
+    Some(crate::geometry2d::iter_bounds(points))
+}
+
+fn bounds_overlap(a: Option<(Vec2, Vec2)>, b: Option<(Vec2, Vec2)>) -> bool {
+    let (Some((a_min, a_max)), Some((b_min, b_max))) = (a, b) else {
+        return false;
+    };
+    a_min.x <= b_max.x && a_max.x >= b_min.x && a_min.y <= b_max.y && a_max.y >= b_min.y
+}
+
+fn offset_convex_rectangle(ring: &FloatPath, tolerance: f64) -> Option<FloatPath> {
+    if ring.len() != 4 || tolerance < 0.0 || !tolerance.is_finite() {
+        return None;
+    }
+    let area2: f64 = ring[1..]
+        .windows(2)
+        .map(|w| {
+            (w[0][0] - ring[0][0]) * (w[1][1] - ring[0][1])
+                - (w[0][1] - ring[0][1]) * (w[1][0] - ring[0][0])
+        })
+        .sum();
+    if !area2.is_finite() || area2 == 0.0 {
+        return None;
+    }
+    let ccw = area2 > 0.0;
+    let mut edges = [[0.0_f64; 2]; 4];
+    let mut normals = [[0.0_f64; 2]; 4];
+    for i in 0..4 {
+        let a = ring[i];
+        let b = ring[(i + 1) % 4];
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        if !len.is_finite() || len <= Z_EPSILON {
+            return None;
+        }
+        edges[i] = [dx, dy];
+        normals[i] = if ccw {
+            [dy / len, -dx / len]
+        } else {
+            [-dy / len, dx / len]
+        };
+    }
+    for i in 0..4 {
+        let e0 = edges[i];
+        let e1 = edges[(i + 1) % 4];
+        let l0 = e0[0].hypot(e0[1]);
+        let l1 = e1[0].hypot(e1[1]);
+        let dot = e0[0] * e1[0] + e0[1] * e1[1];
+        if dot.abs() > 1e-7 * l0 * l1 {
+            return None;
+        }
+    }
+    let mut expanded: FloatPath = (0..4)
+        .map(|i| {
+            let prev = normals[(i + 3) % 4];
+            let curr = normals[i];
+            [
+                ring[i][0] + tolerance * (prev[0] + curr[0]),
+                ring[i][1] + tolerance * (prev[1] + curr[1]),
+            ]
+        })
+        .collect();
+    if !ccw {
+        expanded.reverse();
+    }
+    Some(expanded)
 }
 
 struct Travel {
@@ -55,15 +131,24 @@ impl Travel {
         nominal: ZRange,
         keycap: bool,
     ) -> MovingBody {
-        let shapes = crate::geometry::overlay(&profile, &Vec::<FloatPath>::new(), Union);
-        let footprint = if self.tolerance > 0.0 {
-            crate::geometry::miter_offset_shapes(&shapes, self.tolerance).unwrap_or(shapes)
+        let footprint = if profile.len() == 1
+            && let Some(expanded) = offset_convex_rectangle(&profile[0], self.tolerance)
+        {
+            vec![expanded]
         } else {
-            shapes
+            let shapes = crate::geometry::overlay(&profile, &Vec::<FloatPath>::new(), Union);
+            let offset = if self.tolerance > 0.0 {
+                crate::geometry::miter_offset_shapes(&shapes, self.tolerance).unwrap_or(shapes)
+            } else {
+                shapes
+            };
+            offset.into_iter().flatten().collect()
         };
+        let bounds = profile_bounds(&footprint);
         MovingBody {
             id,
-            footprint: footprint.into_iter().flatten().collect(),
+            footprint,
+            bounds,
             nominal,
             swept: self.sweep(nominal),
             keycap,
@@ -349,11 +434,23 @@ fn section_material<'a>(
     sections: impl Iterator<Item = &'a Section>,
     band: ZRange,
 ) -> Vec<FloatPath> {
-    sections
+    let overlapping: Vec<&Section> = sections
         .filter(|section| section.z.overlap(band).has_depth())
-        .fold(Vec::new(), |profile, section| {
-            combine(&profile, &section.profile, section.rule)
-        })
+        .collect();
+    if overlapping.len() == 1
+        && overlapping[0].rule == BooleanOverlayRule::Union
+        && overlapping[0].profile.len() == 1
+    {
+        return overlapping[0].profile.clone();
+    }
+    let mut profile = Vec::new();
+    for section in overlapping {
+        if profile.is_empty() && section.rule == BooleanOverlayRule::Difference {
+            continue;
+        }
+        profile = combine(&profile, &section.profile, section.rule);
+    }
+    profile
 }
 
 fn keep_half_plane(
@@ -646,6 +743,9 @@ fn check_case(
     moving: &[MovingBody],
     travel: &Travel,
 ) -> Result<(), String> {
+    let permitted_stop = |section: &Section, part: &MovingBody| {
+        section.hard_stop && section.z.high <= part.nominal.low - travel.down + Z_EPSILON
+    };
     for body in &prepared.bodies {
         let role = body.body.effective_role();
         if role.is_soft_element()
@@ -657,31 +757,98 @@ fn check_case(
             continue;
         }
         let sections = sections(body);
+        let has_sculpting = body.body.pose.is_identity()
+            && body.body.ops.iter().any(|op| match *op {
+                BodyOp::ClipPlane { .. } => true,
+                BodyOp::CrossBore { axis, .. } => axis.z.abs() <= Z_EPSILON,
+                _ => false,
+            });
         for (band, material) in bands(&sections) {
             let (world_z, world_profile) = world_band(&body.body, band, &material);
-            for part in moving {
-                let overlap = world_z.overlap(part.swept);
-                if !overlap.has_depth() || (part.keycap && role != BodyRole::TopCase) {
-                    continue;
+            let world_bounds = profile_bounds(&world_profile);
+            if world_bounds.is_none() {
+                continue;
+            }
+            let candidates: Vec<(usize, ZRange)> = moving
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, part)| {
+                    let overlap = world_z.overlap(part.swept);
+                    (overlap.has_depth()
+                        && !(part.keycap && role != BodyRole::TopCase)
+                        && bounds_overlap(world_bounds, part.bounds))
+                    .then_some((idx, overlap))
+                })
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let has_stop_sections = body.body.pose.is_identity()
+                && role == BodyRole::BottomCase
+                && candidates.iter().any(|&(idx, _)| {
+                    let part = &moving[idx];
+                    part.id == "pcb-reference"
+                        && sections
+                            .iter()
+                            .any(|s| permitted_stop(s, part) && s.z.overlap(band).has_depth())
+                });
+            // Batch pairwise-disjoint overlapping footprints into a single boolean
+            // intersection on un-sculpted bands (`EvenOdd` forbids self-overlapping
+            // batch elements), falling back to per-part checks only on hit or overlap.
+            let unbatched = if !has_sculpting && !has_stop_sections && candidates.len() > 1 {
+                let mut disjoint_batch: Vec<(usize, ZRange)> = Vec::new();
+                let mut remainder = Vec::new();
+                for &(idx, overlap) in &candidates {
+                    let b = moving[idx].bounds;
+                    if disjoint_batch
+                        .iter()
+                        .all(|&(other, _)| !bounds_overlap(b, moving[other].bounds))
+                    {
+                        disjoint_batch.push((idx, overlap));
+                    } else {
+                        remainder.push((idx, overlap));
+                    }
                 }
+                if disjoint_batch.len() > 1 {
+                    let total_paths: usize = disjoint_batch
+                        .iter()
+                        .map(|&(idx, _)| moving[idx].footprint.len())
+                        .sum();
+                    let mut batch = Vec::with_capacity(total_paths);
+                    for &(idx, _) in &disjoint_batch {
+                        batch.extend(moving[idx].footprint.iter().cloned());
+                    }
+                    if combine(&world_profile, &batch, Intersect).is_empty() {
+                        remainder
+                    } else {
+                        candidates
+                    }
+                } else {
+                    candidates
+                }
+            } else {
+                candidates
+            };
+            for (idx, overlap) in unbatched {
+                let part = &moving[idx];
                 let profile = if body.body.pose.is_identity() {
-                    let permitted_stop = |section: &Section| {
-                        section.hard_stop
-                            && section.z.high <= part.nominal.low - travel.down + Z_EPSILON
-                    };
                     // A floor stop may contact the PCB at full nominal travel.
                     // Everything else still needs the complete tolerance reserve.
                     let profile = if part.id == "pcb-reference"
                         && role == BodyRole::BottomCase
                         && sections
                             .iter()
-                            .any(|s| permitted_stop(s) && s.z.overlap(band).has_depth())
+                            .any(|s| permitted_stop(s, part) && s.z.overlap(band).has_depth())
                     {
-                        section_material(sections.iter().filter(|s| !permitted_stop(s)), band)
+                        section_material(sections.iter().filter(|s| !permitted_stop(s, part)), band)
                     } else {
                         world_profile.clone()
                     };
-                    sculpted_profile(&body.body, overlap, profile)
+                    if has_sculpting {
+                        sculpted_profile(&body.body, overlap, profile)
+                    } else {
+                        profile
+                    }
                 } else {
                     world_profile.clone()
                 };

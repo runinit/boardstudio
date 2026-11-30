@@ -8,11 +8,9 @@ use super::geometry::{
     PROCEDURAL_KEYCAP_PREFIX, PROCEDURAL_LEGEND_PREFIX, enabled_board_reference,
     legacy_key_bindings, procedural_legend,
 };
-use boardstudio_core_kernel::geometry::normalize_case_profile_region;
-use boardstudio_core_kernel::geometry2d::polygon_path;
 use boardstudio_model::model::{
     BoardReference, Contour, PartKind, PcbModel, Pose2, Pose3, ProjectDoc, ResolvedModule,
-    SceneDelta, Transform, Vec2, Vec3,
+    SceneDelta, Transform, Vec2, Vec3, polygon_contains,
 };
 use boardstudio_web_host::renderer_host::{
     LivePreviewBuffers, OutlineContour, SceneMeshEntry, TransientBoardOutline,
@@ -196,11 +194,169 @@ fn remove_collinear_and_tiny(ring: &[Vec2], indices: Vec<usize>) -> Vec<usize> {
     clean.into()
 }
 
+#[derive(Clone, Copy)]
+struct DraftEdge {
+    idx: usize,
+    a: Vec2,
+    b: Vec2,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+
+impl DraftEdge {
+    fn new(idx: usize, a: Vec2, b: Vec2) -> Self {
+        Self {
+            idx,
+            a,
+            b,
+            min_x: a.x.min(b.x),
+            max_x: a.x.max(b.x),
+            min_y: a.y.min(b.y),
+            max_y: a.y.max(b.y),
+        }
+    }
+
+    fn overlaps_y(self, other: Self) -> bool {
+        self.max_y >= other.min_y && other.max_y >= self.min_y
+    }
+}
+
+struct DraftRingBounds {
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+
+fn validate_draft_ring(ring: &[Vec2]) -> Option<(Vec<Vec2>, Vec<DraftEdge>, DraftRingBounds)> {
+    let mut clean: Vec<Vec2> = Vec::with_capacity(ring.len());
+    for &point in ring {
+        if !finite_point(point) {
+            return None;
+        }
+        if clean.last().is_none_or(|&last| last != point) {
+            clean.push(point);
+        }
+    }
+    if clean.len() > 1 && clean.first() == clean.last() {
+        clean.pop();
+    }
+    let n = clean.len();
+    if n < 3 {
+        return None;
+    }
+    let area: f64 = clean[1..]
+        .windows(2)
+        .map(|edge| turn(clean[0], edge[0], edge[1]))
+        .sum();
+    if !area.is_finite() || area == 0.0 {
+        return None;
+    }
+    for i in 0..n {
+        let prev = clean[(i + n - 1) % n];
+        let here = clean[i];
+        let next = clean[(i + 1) % n];
+        let dot = (prev.x - here.x) * (next.x - here.x) + (prev.y - here.y) * (next.y - here.y);
+        if turn(prev, here, next) == 0.0 && dot > 0.0 {
+            return None;
+        }
+    }
+    let mut bounds = DraftRingBounds {
+        min_x: clean[0].x,
+        max_x: clean[0].x,
+        min_y: clean[0].y,
+        max_y: clean[0].y,
+    };
+    let mut edges: Vec<DraftEdge> = (0..n)
+        .map(|i| {
+            let edge = DraftEdge::new(i, clean[i], clean[(i + 1) % n]);
+            bounds.min_x = bounds.min_x.min(edge.min_x);
+            bounds.max_x = bounds.max_x.max(edge.max_x);
+            bounds.min_y = bounds.min_y.min(edge.min_y);
+            bounds.max_y = bounds.max_y.max(edge.max_y);
+            edge
+        })
+        .collect();
+    edges.sort_unstable_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    Some((clean, edges, bounds))
+}
+
+fn point_on_segment_box(p: Vec2, a: Vec2, b: Vec2) -> bool {
+    p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y)
+}
+
+fn segments_touch(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> bool {
+    let d1 = turn(b0, b1, a0);
+    let d2 = turn(b0, b1, a1);
+    let d3 = turn(a0, a1, b0);
+    let d4 = turn(a0, a1, b1);
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    {
+        return true;
+    }
+    (d1 == 0.0 && point_on_segment_box(a0, b0, b1))
+        || (d2 == 0.0 && point_on_segment_box(a1, b0, b1))
+        || (d3 == 0.0 && point_on_segment_box(b0, a0, a1))
+        || (d4 == 0.0 && point_on_segment_box(b1, a0, a1))
+}
+
+fn has_self_contact(edges: &[DraftEdge], n: usize) -> bool {
+    for (pos, &a) in edges.iter().enumerate() {
+        for &b in edges[pos + 1..].iter().take_while(|b| b.min_x <= a.max_x) {
+            let (i, j) = (a.idx.min(b.idx), a.idx.max(b.idx));
+            if j == i + 1 || (i == 0 && j == n - 1) || !a.overlaps_y(b) {
+                continue;
+            }
+            if segments_touch(a.a, a.b, b.a, b.b) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn cross_edges_touch(a_edges: &[DraftEdge], b_edges: &[DraftEdge]) -> bool {
+    // Standard two-ring sorted sweep matching `cross_ring_candidates`.
+    for &a in a_edges {
+        for &b in b_edges.iter().take_while(|b| b.min_x <= a.max_x) {
+            if b.max_x < a.min_x || !a.overlaps_y(b) {
+                continue;
+            }
+            if segments_touch(a.a, a.b, b.a, b.b) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether two draft rings bound a valid rim with one strictly interior hole.
 pub fn is_strict_inset(outer: &[Vec2], inset: &[Vec2]) -> bool {
-    // Use exact signs on AABB-filtered edge pairs for both self-contact and
-    // outer-boundary crossings, including edges with both endpoints inside.
-    normalize_case_profile_region(&polygon_path(outer), &[polygon_path(inset)]).is_ok()
+    // Sweep AABB-filtered `f64` edges for self-contact and outer-boundary
+    // crossings without allocating arbitrary-precision rationals on draft frames.
+    let Some((outer_clean, outer_edges, outer_bounds)) = validate_draft_ring(outer) else {
+        return false;
+    };
+    let Some((inset_clean, inset_edges, inset_bounds)) = validate_draft_ring(inset) else {
+        return false;
+    };
+    if inset_bounds.min_x <= outer_bounds.min_x
+        || inset_bounds.max_x >= outer_bounds.max_x
+        || inset_bounds.min_y <= outer_bounds.min_y
+        || inset_bounds.max_y >= outer_bounds.max_y
+    {
+        return false;
+    }
+    if has_self_contact(&inset_edges, inset_clean.len())
+        || has_self_contact(&outer_edges, outer_clean.len())
+        || cross_edges_touch(&outer_edges, &inset_edges)
+    {
+        return false;
+    }
+    polygon_contains(&outer_clean, inset_clean[0])
 }
 
 /// Triangulate a simple ring with CCW output, using the original vertex indices.
@@ -1712,5 +1868,45 @@ mod tests {
             [7., -6., 0.]
         );
         assert!(buffers.highlights.is_empty() && buffers.proxies.is_empty());
+    }
+
+    #[test]
+    fn strict_inset_accepts_valid_hole_and_rejects_crossings_and_outside() {
+        let p = |x, y| Vec2 { x, y };
+        let outer = vec![p(0., 0.), p(10., 0.), p(10., 10.), p(0., 10.)];
+        assert!(is_strict_inset(
+            &outer,
+            &[p(2., 2.), p(8., 2.), p(8., 8.), p(2., 8.)]
+        ));
+        assert!(!is_strict_inset(
+            &outer,
+            &[p(0., 2.), p(8., 2.), p(8., 8.), p(2., 8.)]
+        ));
+        assert!(!is_strict_inset(
+            &outer,
+            &[p(2., 2.), p(12., 2.), p(12., 8.), p(2., 8.)]
+        ));
+        assert!(!is_strict_inset(
+            &outer,
+            &[p(12., 2.), p(18., 2.), p(18., 8.), p(12., 8.)]
+        ));
+        // Bow-tie self-intersection inside the outer ring must be rejected.
+        assert!(!is_strict_inset(
+            &outer,
+            &[p(2., 2.), p(8., 8.), p(8., 2.), p(2., 8.)]
+        ));
+        // Self-touching collapsed neck inside outer ring must be rejected.
+        assert!(!is_strict_inset(
+            &outer,
+            &[
+                p(1., 1.),
+                p(9., 1.),
+                p(9., 9.),
+                p(5., 9.),
+                p(5., 5.),
+                p(9., 5.),
+                p(1., 5.),
+            ]
+        ));
     }
 }

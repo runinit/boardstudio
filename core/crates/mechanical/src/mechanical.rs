@@ -1151,21 +1151,50 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         config: &effective_config,
         result,
     };
-    let mut frame_contours = resolver.resolve_frame_contours(contours);
+    let early_gbo = (!contours.is_empty() && dimensions_are_valid(resolver.config))
+        .then(|| {
+            document
+                .boards
+                .iter()
+                .find(|board| board.id == resolver.config.board_id)
+                .map(|board| gasket_board_outline(document, resolver.config, board))
+        })
+        .flatten();
+    // Preserve diagnostic order (`frame-outline` before `validate_base_inputs`)
+    // whenever `gasket_board_outline` does not supply replacement contours, while
+    // avoiding a duplicate 200ms `expanded_outline` before replacement.
+    let mut frame_contours = match &early_gbo {
+        Some(Ok(Some(_))) => Vec::new(),
+        _ => resolver.resolve_frame_contours(contours),
+    };
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
         return resolver.result;
     };
-    let outline = match gasket_board_outline(document, resolver.config, board) {
-        Ok(outline) => outline,
-        Err(message) => {
-            resolver.issue(
-                "plate-base-outline",
-                Severity::Error,
-                &message,
-                vec![board.id.clone()],
-            );
-            return resolver.result;
-        }
+    let outline = match early_gbo {
+        Some(result) => match result {
+            Ok(outline) => outline,
+            Err(message) => {
+                resolver.issue(
+                    "plate-base-outline",
+                    Severity::Error,
+                    &message,
+                    vec![board.id.clone()],
+                );
+                return resolver.result;
+            }
+        },
+        None => match gasket_board_outline(document, resolver.config, board) {
+            Ok(outline) => outline,
+            Err(message) => {
+                resolver.issue(
+                    "plate-base-outline",
+                    Severity::Error,
+                    &message,
+                    vec![board.id.clone()],
+                );
+                return resolver.result;
+            }
+        },
     };
     let (contours, base_board_contours) = outline.as_ref().map_or((contours, None), |outline| {
         let base = &outline.base_board_contours;
@@ -1598,6 +1627,34 @@ pub fn expanded_outline(
     amount: f64,
     revision: u64,
 ) -> Result<Vec<Contour>, String> {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    type CacheKey = (Vec<Contour>, u64);
+    type CacheEntry = (CacheKey, Result<Vec<Contour>, String>);
+    thread_local! {
+        static EXPANDED_OUTLINE_CACHE: RefCell<VecDeque<CacheEntry>> =
+            const { RefCell::new(VecDeque::new()) };
+    }
+    let amount_bits = if amount == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        amount.to_bits()
+    };
+    if let Some(hit) = EXPANDED_OUTLINE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pos = cache
+            .iter()
+            .position(|((cached_contours, cached_bits), _)| {
+                *cached_bits == amount_bits && cached_contours.as_slice() == contours
+            })?;
+        let entry = cache.remove(pos)?;
+        cache.push_back(entry.clone());
+        Some(entry.1)
+    }) {
+        return hit;
+    }
+
     let mut body_ir = plate_case_ir(
         revision,
         "mechanical-frame-outline",
@@ -1612,17 +1669,26 @@ pub fn expanded_outline(
         revision,
         bodies: vec![body_ir],
     };
-    let prepared = crate::case::prepare(&ir)?;
-    let mut expanded: Vec<Contour> = prepared.bodies[0]
-        .regions
-        .iter()
-        .map(|region| Contour {
-            points: region.outer.clone(),
-            hole: false,
-        })
-        .collect();
-    expanded.extend(contours.iter().filter(|c| c.hole).cloned());
-    Ok(expanded)
+    let result = crate::case::prepare(&ir).map(|prepared| {
+        let mut expanded: Vec<Contour> = prepared.bodies[0]
+            .regions
+            .iter()
+            .map(|region| Contour {
+                points: region.outer.clone(),
+                hole: false,
+            })
+            .collect();
+        expanded.extend(contours.iter().filter(|c| c.hole).cloned());
+        expanded
+    });
+    EXPANDED_OUTLINE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 8 {
+            cache.pop_front();
+        }
+        cache.push_back(((contours.to_vec(), amount_bits), result.clone()));
+    });
+    result
 }
 
 /// Bundled fit geometry with documented switch dimensions.

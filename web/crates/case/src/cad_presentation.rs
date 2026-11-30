@@ -6,7 +6,7 @@ use crate::viewport_camera::current_exact_case;
 use boardstudio_application::{Durability, GenerationStatus};
 use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_model::mechanical_export::{
-    MechanicalExportOptions, mechanical_export_options,
+    MechanicalExportOptions, mechanical_export_options_if_cached,
 };
 use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_primitives::{
@@ -265,9 +265,12 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
         .as_ref()
         .zip(current_scene.as_deref())
         .is_some_and(|(owner, scene)| exact_scene(owner, scene));
+    // Read export options only from already-cached mechanical resolution so
+    // first-frame renders never trigger a synchronous resolution on the UI
+    // thread before `use_accepted_resolution` runs after paint.
     let mechanical_exports = current_scope
         .as_ref()
-        .and_then(|scope| mechanical_export_options(snapshot, scope));
+        .and_then(|scope| mechanical_export_options_if_cached(snapshot, scope));
     let export_current = saved
         && instance_selection.is_current(&model)
         && model.gesture.is_none()
@@ -790,11 +793,11 @@ fn CasePanelBody(
                 .map(|preview| &preview.owner.scope)
         })
         .cloned();
-    let allow_draft_over_stale = generation_failed
-        || mechanical_settings
-            .as_ref()
-            .is_some_and(crate::mechanical_settings::MechanicalSettingsState::resolution_settled)
-            && !generation_ready;
+    let allow_draft_over_stale = should_allow_draft_over_stale(
+        generation_failed,
+        generation_owner.as_ref(),
+        mechanical_settings.as_ref(),
+    );
     let mechanical = mechanical_settings
         .as_ref()
         .and_then(|settings| settings.identity().zip(mechanical_scene?.assembly.as_ref()));
@@ -868,6 +871,31 @@ fn CasePanelBody(
             }
         }
     }
+}
+
+fn should_allow_draft_over_stale(
+    generation_failed: bool,
+    generation_owner: Option<&CaseGenerationOwner>,
+    mechanical_settings: Option<&crate::mechanical_settings::MechanicalSettingsState>,
+) -> bool {
+    if generation_failed {
+        return true;
+    }
+    // Drop a retained same-scope scene only once mechanical resolution has
+    // settled for the current owner and blocks generation. A transient `!saved`
+    // window while persistence is in flight must keep holding the retained
+    // scene rather than triggering a synchronous draft fallback.
+    mechanical_settings.is_some_and(|settings| {
+        settings.resolution_settled()
+            && generation_owner.is_some_and(|owner| {
+                settings.identity().is_some_and(|id| {
+                    id.scope == owner.scope
+                        && id.token == owner.token
+                        && id.revision == owner.revision
+                })
+            })
+            && !settings.generation_ready
+    })
 }
 
 fn exact_scene(owner: &CaseGenerationOwner, scene: &CadScene) -> bool {
@@ -1336,5 +1364,144 @@ mod tests {
                 assert_eq!(runtime.model().generation, terminal);
             });
         }
+    }
+
+    #[component]
+    fn SavingStaleRetentionHost(
+        settled_blocked: PtrRc<
+            Cell<
+                Option<(
+                    bool,
+                    CaseGenerationOwner,
+                    crate::mechanical_settings::MechanicalSettingsState,
+                )>,
+            >,
+        >,
+    ) -> Element {
+        let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+        use_hook(move || store.workspace.set(Workspace::Case));
+        use_context_provider(|| store.instance_selection);
+        let case_state = crate::workspace::use_case_workspace_state();
+        let on_finding = use_callback(|_: String| {});
+        let state = crate::mechanical_settings::use_mechanical_settings(case_state, on_finding);
+        let runtime = use_context::<Rc<Runtime>>();
+        let snapshot = runtime.model().accepted.unwrap();
+        let scope = runtime.scope().unwrap();
+        let owner = CaseGenerationOwner {
+            scope,
+            token: snapshot.token,
+            revision: snapshot.document.revision,
+        };
+        let allow = should_allow_draft_over_stale(false, Some(&owner), Some(&state));
+        settled_blocked.0.set(Some((allow, owner, state)));
+        rsx! {}
+    }
+
+    #[test]
+    fn saving_edit_keeps_holding_retained_scene_while_blocked_edit_allows_draft() {
+        use boardstudio_application::Resolution;
+        use boardstudio_model::{
+            mechanical::change::{
+                MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
+            },
+            model::{EditCommand, EditOperation, EditPhase},
+        };
+
+        let runtime = new_native_runtime();
+        let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
+        config.closure_mounts = Some(vec![]);
+        let document = TestDoc::new("saving-stale-retention")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 40., y: 30. })
+            .with(|doc| {
+                doc.mechanical = Some(config);
+            })
+            .build();
+        boardstudio_web_runtime::test_support::block_on(
+            boardstudio_web_runtime::test_support::project_name_test_support::open_document(
+                &runtime, document,
+            ),
+        );
+
+        let captured = PtrRc(Rc::new(Cell::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            SavingStaleRetentionHost,
+            SavingStaleRetentionHostProps {
+                settled_blocked: captured.clone(),
+            },
+        );
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+
+        let scope = runtime.scope().unwrap();
+        runtime
+            .commit_with("Wall thickness", |snapshot| {
+                Resolution::Submit(EditCommand {
+                    base_revision: snapshot.document.revision,
+                    transaction_id: "wall-saving".into(),
+                    phase: EditPhase::Commit,
+                    target_ids: vec![scope.board_id.clone()],
+                    operation: EditOperation::ApplyMechanicalEdit {
+                        edit: Box::new(MechanicalEdit {
+                            target: MechanicalTarget::Board {
+                                board_id: scope.board_id.clone(),
+                            },
+                            change: MechanicalChange::SetDimension {
+                                field: MechanicalDimension::WallThickness,
+                                value: 2.5,
+                            },
+                            mounting_hole: None,
+                        }),
+                    },
+                })
+            })
+            .unwrap();
+        assert!(matches!(
+            runtime.model().durability,
+            Durability::Saving { .. }
+        ));
+        dom.render_immediate_to_vec();
+        let (allow_while_saving, owner_saving, state_saving) = captured.0.take().unwrap();
+        assert!(state_saving.resolution_settled());
+        assert!(state_saving.generation_ready);
+        assert!(
+            !allow_while_saving,
+            "in-flight persistence must keep holding retained same-scope scene instead of falling back to draft"
+        );
+
+        // Blocking state once settled for the current owner must allow draft fallback.
+        let mut blocked_config =
+            boardstudio_web_runtime::test_support::default_mech_config("board");
+        blocked_config.closure_mounts = Some(vec![]);
+        blocked_config.opening_allowance = Some(2.0);
+        let blocked_doc = TestDoc::new("saving-stale-retention")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 40., y: 30. })
+            .with(|doc| {
+                doc.mechanical = Some(blocked_config);
+            })
+            .build();
+        boardstudio_web_runtime::test_support::block_on(
+            boardstudio_web_runtime::test_support::project_name_test_support::open_document(
+                &runtime,
+                blocked_doc,
+            ),
+        );
+        dom.render_immediate_to_vec();
+        let (allow_when_blocked, owner_blocked, state_blocked) = captured.0.take().unwrap();
+        assert!(state_blocked.resolution_settled());
+        assert!(!state_blocked.generation_ready);
+        assert!(allow_when_blocked);
+        // Mismatched owner from the prior revision must not drop the new revision's retained scene.
+        assert!(!should_allow_draft_over_stale(
+            false,
+            Some(&owner_saving),
+            Some(&state_blocked),
+        ));
+        assert!(should_allow_draft_over_stale(
+            true,
+            Some(&owner_blocked),
+            Some(&state_saving),
+        ));
     }
 }

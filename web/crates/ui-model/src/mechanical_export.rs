@@ -2,7 +2,7 @@
 
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::case_readiness::case_outline_available;
-use boardstudio_web_host::cad_jobs::resolved_mechanical_cached;
+use boardstudio_web_host::cad_jobs::{resolved_mechanical_cached, try_resolved_mechanical_cached};
 use boardstudio_web_runtime::runtime::{MechanicalPackageBlocker, MechanicalPackageScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +53,24 @@ impl MechanicalExportOptions {
     }
 }
 
+fn export_options_from_assembly(
+    assembly: &boardstudio_model::model::MechanicalAssembly,
+    configuration: &boardstudio_model::model::MechanicalConfiguration,
+) -> MechanicalExportOptions {
+    let readiness = |scope: MechanicalPackageScope| match scope.check(assembly, configuration) {
+        Err(blocker) => MechanicalExportReadiness::Blocked(blocker),
+        Ok(()) if scope.has_warnings(assembly, configuration) => {
+            MechanicalExportReadiness::ReadyWithWarnings
+        }
+        Ok(()) => MechanicalExportReadiness::Ready,
+    };
+    MechanicalExportOptions {
+        full: readiness(MechanicalPackageScope::Full),
+        printed: readiness(MechanicalPackageScope::Jlc3dpStl),
+        cnc: readiness(MechanicalPackageScope::JlcCncStep),
+    }
+}
+
 pub fn mechanical_export_options(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
@@ -61,16 +79,19 @@ pub fn mechanical_export_options(
         return None;
     }
     let (assembly, configuration) = resolved_mechanical_cached(snapshot, scope).ok()?;
-    let readiness = |scope: MechanicalPackageScope| match scope.check(&assembly, &configuration) {
-        Err(blocker) => MechanicalExportReadiness::Blocked(blocker),
-        Ok(()) if scope.has_warnings(&assembly, &configuration) => {
-            MechanicalExportReadiness::ReadyWithWarnings
-        }
-        Ok(()) => MechanicalExportReadiness::Ready,
-    };
-    Some(MechanicalExportOptions {
-        full: readiness(MechanicalPackageScope::Full),
-        printed: readiness(MechanicalPackageScope::Jlc3dpStl),
-        cnc: readiness(MechanicalPackageScope::JlcCncStep),
-    })
+    Some(export_options_from_assembly(&assembly, &configuration))
+}
+
+/// Read mechanical package export readiness only if mechanical resolution is
+/// already cached for `(snapshot, scope)`, avoiding synchronous resolution
+/// before first paint on interactive edits.
+pub fn mechanical_export_options_if_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Option<MechanicalExportOptions> {
+    if !case_outline_available(&snapshot.document, &snapshot.scene, &scope.board_id) {
+        return None;
+    }
+    let (assembly, configuration) = try_resolved_mechanical_cached(snapshot, scope)?;
+    Some(export_options_from_assembly(&assembly, &configuration))
 }
