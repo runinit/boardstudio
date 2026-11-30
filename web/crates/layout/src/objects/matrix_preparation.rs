@@ -1,7 +1,7 @@
 //! Shared admission and definition preparation for matrix creation.
 use crate::matrix_setup_operation::{MatrixSetupRequest, PreparedMatrix, prepare_matrix};
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, Durability, Lifecycle, ReadModel, Scope};
+use boardstudio_application::{AcceptedSnapshot, Lifecycle, ReadModel, Scope};
 use boardstudio_web_ui_model::Workspace;
 use dioxus::prelude::*;
 #[cfg(test)]
@@ -83,12 +83,14 @@ pub(super) async fn prepare_matrix_definitions(
 }
 
 pub(super) fn use_creation_source() {
-    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+    let store = boardstudio_web_ui_model::try_use_app_store();
+    let durability_ready = crate::part_placement::use_placement_durability_ready(store);
+    if let Some(store) = store {
         let _ = store.scope.read();
         let _ = store.snapshot_meta.read();
         let _ = store.document.read();
         let _ = store.lifecycle.read();
-        let _ = store.durability.read();
+        let _ = durability_ready();
         let _ = (store.has_gesture)();
         let _ = (store.is_previewing)();
     }
@@ -108,10 +110,9 @@ pub(super) fn matrix_source<'a>(
         return None;
     }
     let snapshot = model.accepted.as_ref()?;
-    let durability_ready = matches!(
-        model.durability,
-        Durability::Saved { revision } | Durability::Saving { revision }
-            if revision == snapshot.document.revision
+    let durability_ready = crate::part_placement::placement_durability_ready(
+        &model.durability,
+        Some(snapshot.document.revision),
     );
     if snapshot.session_epoch != scope.session_epoch
         || snapshot.document.id != scope.document_id
@@ -197,7 +198,7 @@ pub(super) fn owner_session_current(
                 && snapshot.session_epoch == scope.session_epoch
         })
         && model.lifecycle == Lifecycle::Ready
-        && model.durability == (Durability::Saved { revision })
+        && crate::part_placement::placement_durability_ready(&model.durability, Some(revision))
         && model.active_board_id == board_id
         && model.accepted.as_ref().is_some_and(|snapshot| {
             snapshot.token == snapshot_token && snapshot.document.revision == revision

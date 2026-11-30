@@ -9,7 +9,9 @@ use boardstudio_core_mechanical::electrical::{ElectricalMode, ElectricalPlan};
 /// Shared bordered card wrapper for the wiring detail groups.
 pub(crate) const WIRING_CARD_CLS: &str = "mt-2.5 pt-0.5 border-t border-border [&_ul]:grid [&_ul]:gap-[7px] [&_ul]:my-2 [&_ul]:p-0 [&_ul]:list-none [&_li]:flex [&_li]:justify-between [&_li]:gap-2 [&_li]:text-xs";
 use boardstudio_model::model::{Board, Net, PartDefinition, PartKind, ProjectDoc};
-use boardstudio_web_ui_model::{AppStore, Workspace, ZMK_TARGET_VERSION, tree, use_app_store};
+use boardstudio_web_ui_model::{
+    AppStore, PtrArc, PtrRc, Workspace, ZMK_TARGET_VERSION, tree, use_app_store,
+};
 use boardstudio_web_ui_shared::inspector_fields::{InspectorSection, TOUCH_CLS};
 use boardstudio_web_ui_shared::inspector_primitives::{
     ChoiceRow, DisclosureCard, FindingCard, RelationCard, RelationLine, SectionHeading,
@@ -251,6 +253,21 @@ fn BoardWiring(
             }
         }
     });
+    let document_key = PtrArc(document.clone());
+    let controller_choices = use_memo(use_reactive(
+        (&document_key, &board_id),
+        |(document, board_id)| {
+            document
+                .boards
+                .iter()
+                .find(|board| board.id == board_id)
+                .map(|board| board_controller_choices(&document, board))
+                .unwrap_or_default()
+        },
+    ));
+    let mut board_source = props.source.clone();
+    board_source.active_part_id = None;
+    board_source.ui_scope = board_source.identity.scope.clone();
     let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
         return rsx! {};
     };
@@ -260,7 +277,7 @@ fn BoardWiring(
             .iter()
             .find(|configuration| configuration.board_id == board.id)
     });
-    let controller_choices = board_controller_choices(document, board);
+    let controller_choices = controller_choices.read();
     let plan = matching_plan.as_deref();
     let notice = wiring_resolution_notice(&props.resolution, &props.source.identity);
     let pending = matches!(notice, WiringResolutionNotice::Pending);
@@ -291,11 +308,6 @@ fn BoardWiring(
         .unwrap_or("No controller");
     let used_pins = plan.map(used_pins).unwrap_or_default();
     let free_pins = plan.map(|plan| plan.free_pins.as_slice()).unwrap_or(&[]);
-    let pin_rows = plan
-        .map(|plan| pins::assignments(&props.source, plan))
-        .unwrap_or_default();
-    let locked_count = pin_rows.iter().filter(|row| row.locked).count();
-    let assignment_groups = pins::group_assignments(&pin_rows);
     let existing_connections =
         plan.and_then(|plan| connections::existing_connection_review(&props.source.document, plan));
     let existing_names = existing_connections
@@ -593,28 +605,8 @@ fn BoardWiring(
                 }
             }
 
-            if let Some(plan) = plan {
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Pin overrides".to_owned() }
-                    DisclosureCard {
-                        title: format!("Locked pins ({locked_count})"),
-                        default_open: false,
-                        if plan.mode == ElectricalMode::Matrix {
-                            {pins::assignment_group("Row pins", &assignment_groups.rows, plan, on_pin)}
-                            {pins::assignment_group("Column pins", &assignment_groups.columns, plan, on_pin)}
-                            {pins::assignment_group("Peripheral pins", &assignment_groups.other, plan, on_pin)}
-                        } else {
-                            for row in assignment_groups.other.iter() {
-                                {pins::assignment_row(row, plan, on_pin)}
-                            }
-                        }
-                        if pin_rows.is_empty() {
-                            p { class: "od-hint", "Resolve the board to inspect controller, matrix, and peripheral pin locks." }
-                        } else {
-                            p { class: "od-hint", "Locked pins are preserved when you re-resolve the matrix." }
-                        }
-                    }
-                }
+            if let Some(plan) = matching_plan.clone() {
+                BoardPinOverrides { source: board_source, plan: PtrRc(plan), on_pin }
             }
 
             section { class: "od-panel-section",
@@ -636,6 +628,42 @@ fn BoardWiring(
                         onclick: move |_| workspace_signal.set(Workspace::Keymap),
                         "Open Keymap"
                     }
+                }
+            }
+        }
+    }
+}
+
+// Feedback and part selection do not change the accepted plan's pin groups.
+#[component]
+fn BoardPinOverrides(
+    source: PcbWiringSource,
+    plan: PtrRc<ElectricalPlan>,
+    on_pin: EventHandler<(String, Option<String>)>,
+) -> Element {
+    let pin_rows = pins::assignments(&source, &plan);
+    let locked_count = pin_rows.iter().filter(|row| row.locked).count();
+    let assignment_groups = pins::group_assignments(&pin_rows);
+    let plan = &*plan;
+    rsx! {
+        section { class: "od-panel-section",
+            SectionHeading { title: "Pin overrides".to_owned() }
+            DisclosureCard {
+                title: format!("Locked pins ({locked_count})"),
+                default_open: false,
+                if plan.mode == ElectricalMode::Matrix {
+                    {pins::assignment_group("Row pins", &assignment_groups.rows, plan, on_pin)}
+                    {pins::assignment_group("Column pins", &assignment_groups.columns, plan, on_pin)}
+                    {pins::assignment_group("Peripheral pins", &assignment_groups.other, plan, on_pin)}
+                } else {
+                    for row in assignment_groups.other.iter() {
+                        {pins::assignment_row(row, plan, on_pin)}
+                    }
+                }
+                if pin_rows.is_empty() {
+                    p { class: "od-hint", "Resolve the board to inspect controller, matrix, and peripheral pin locks." }
+                } else {
+                    p { class: "od-hint", "Locked pins are preserved when you re-resolve the matrix." }
                 }
             }
         }

@@ -6,15 +6,16 @@ use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 use crate::{
     keycaps_workspace::use_clearance_assessment,
     keymap::{
-        BindingEditor, BindingProjectionSources, BindingTarget, EncoderEditor, KeymapCanvas,
-        KeymapNavigation, KeymapPanel, LayerSource, MacroEditor, use_binding_operations,
-        use_encoder_inputs, use_layer_operations, use_macro_operations,
+        BindingProjectionSources, EncoderEditor, KeymapCanvas, KeymapNavigation, KeymapPanel,
+        LayerSource, MacroEditor, use_binding_operations, use_encoder_inputs, use_layer_operations,
+        use_macro_operations,
     },
     runtime::Runtime,
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
+    finding_navigation::KeycapsFitState,
     selection::{SelectionAdapter, active_board_scope_matches},
     state::{Assembly3dMode, LayoutOwnerIdentity},
     tree::accepted_board_contours,
@@ -84,7 +85,6 @@ fn KeymapWorkspaceBody(
     let _ = store.scope.read();
     let _ = store.snapshot_meta.read();
     let _ = store.document.read();
-    let _ = store.selection.read();
     let _ = store.layers.footprints.read();
     let _ = store.layers.hidden.read();
     let _ = store.instance_selection.0.read();
@@ -92,7 +92,6 @@ fn KeymapWorkspaceBody(
     let _ = store.panels.active.read();
 
     let adapter = use_context::<SelectionAdapter>();
-    let gesture_host = use_context::<CanvasGestureHost>();
     let wiring = use_context::<SharedPcbWiring>();
     let fallback_layer = use_signal(|| "base".to_owned());
     let ActiveLayer(layer_id) =
@@ -106,14 +105,7 @@ fn KeymapWorkspaceBody(
         let runtime = runtime.clone();
         move || instance_selection.is_current(&runtime.model())
     });
-    let model = Rc::new(runtime.model());
-    let document = store.resolved_document_or(&snapshot);
-    let target_z = board_midplane_z(&document, &render_scope.board_id);
-    let scene = model
-        .display_preview
-        .clone()
-        .unwrap_or_else(|| snapshot.scene.clone());
-
+    let model = runtime.model();
     let layout_owner = LayoutOwnerIdentity {
         scope: Some(render_scope.clone()),
         token: Some(snapshot.token),
@@ -180,31 +172,10 @@ fn KeymapWorkspaceBody(
         snapshot.token,
         snapshot.document.revision,
     );
-    let selected_part_ids = store.selection.read().part_ids.clone();
-    let selected_ids: BTreeSet<String> = selected_part_ids.iter().cloned().collect();
-    let selected_key_id = selected_part_ids.first().cloned();
-    let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
-        store,
-        model: &model,
-        snapshot: &snapshot,
-        document,
-        scene,
-        render_scope: &render_scope,
-        layout_owner: &layout_owner,
-        active_workspace: Workspace::Keymap,
-        assembly_3d,
-        gesture_host: Some(&gesture_host),
-        workspace_bounds: view
-            .as_deref()
-            .and_then(|view| keymap_bounds(view, &contours)),
-        selection_bounds: view
-            .as_deref()
-            .and_then(|view| crate::keymap::selected_bounds(view, &selected_ids)),
-    });
     let on_view_mode = design_consumer_view_mode_handler(
         store.runtime(),
         store.workspace,
-        layout_owner,
+        layout_owner.clone(),
         assembly_3d,
     );
     let on_toggle_footprints = toggle_footprints(store.layers);
@@ -310,7 +281,6 @@ fn KeymapWorkspaceBody(
             KeymapNavigation {
                 view,
                 active_layer_id: layer_id(),
-                selected_key_id: selected_key_id.clone(),
                 layer_operations_enabled: layer_actions.enabled,
                 layer_feedback: layer_actions.feedback,
                 on_layer_operation: layer_actions.on_operation,
@@ -324,54 +294,48 @@ fn KeymapWorkspaceBody(
             p { class: "od-hint p-3.5", role: "status", "Layers are unavailable for the current board." }
         }
     };
-    let inspector_view = if let Some(view) = view.clone() {
-        let ba = binding_actions;
-        let layer_index = view
-            .layers
-            .iter()
-            .position(|layer| layer.id.as_ref() == active_layer_id)
-            .unwrap_or(0);
-        let active_layer_name = view
-            .layers
-            .get(layer_index)
-            .map_or_else(|| "Base".to_owned(), |layer| layer.name.to_string());
-        let selected_key_label = ba.projection.as_ref().map(|proj| proj.key_label.clone());
-        let zmk_snippet = match wiring.current_resolution(&runtime, true) {
+    let layer_index = view
+        .as_ref()
+        .and_then(|view| {
+            view.layers
+                .iter()
+                .position(|layer| layer.id.as_ref() == active_layer_id)
+        })
+        .unwrap_or(0);
+    let resolution = wiring.current_resolution(&runtime, view.is_some());
+    let document = boardstudio_web_ui_model::store::PtrArc(snapshot.document.clone());
+    let zmk_snippet = use_memo(use_reactive(
+        (
+            &document,
+            &snapshot.token,
+            &render_scope.board_id,
+            &resolution,
+            &layer_index,
+        ),
+        |(document, token, board_id, resolution, layer_index)| match resolution {
             PcbWiringResolution::Current { identity, plan, .. }
-                if identity.token == snapshot.token
-                    && identity.scope.board_id == render_scope.board_id =>
+                if identity.token == token && identity.scope.board_id == board_id =>
             {
                 boardstudio_web_runtime::firmware_request_adapter::zmk_board_layer_preview(
-                    &snapshot.document,
+                    &document,
                     &plan,
                     layer_index,
                 )
             }
             PcbWiringResolution::Failed { message, .. } => Err(message),
             _ => Err("Waiting for the current board’s firmware matrix order.".into()),
-        };
+        },
+    ));
+    let inspector_view = if let Some(view) = view.clone() {
+        let ba = binding_actions;
+        let active_layer_name = view
+            .layers
+            .get(layer_index)
+            .map_or_else(|| "Base".to_owned(), |layer| layer.name.to_string());
         let encoder_count = ba
             .encoder_projection
             .as_ref()
             .map_or(0, |proj| proj.rows.len());
-        let keys_editor = if let (Some(proj), Some(key_id)) =
-            (ba.projection.as_ref(), selected_key_id.as_ref())
-        {
-            rsx! {
-                BindingEditor {
-                    label: proj.key_label.clone(),
-                    active_layer_id: proj.effective_layer_id.clone(),
-                    target: BindingTarget::Key { key_id: key_id.clone() },
-                    value: proj.binding.clone(),
-                    layers: proj.layers.clone(),
-                    macros: proj.macros.clone(),
-                    enabled: ba.enabled,
-                    on_commit: ba.on_commit,
-                }
-            }
-        } else {
-            rsx! {}
-        };
         let encoders_editor = ba.encoder_projection.as_ref().map_or_else(
             || rsx! { p { class: "od-hint", "No rotary encoders on this board." } },
             |proj| rsx! { EncoderEditor { projection: proj.clone(), enabled: ba.enabled, on_commit: ba.on_commit } },
@@ -380,14 +344,15 @@ fn KeymapWorkspaceBody(
             KeymapPanel {
                 view,
                 active_layer_name,
-                selected_key_id,
-                selected_key_label,
-                zmk_snippet,
+                document,
+                layer_index,
+                zmk_snippet: zmk_snippet(),
                 encoder_count,
                 on_export,
                 firmware_export_enabled,
                 binding_error: ba.error,
-                keys_editor,
+                binding_enabled: ba.enabled,
+                on_binding_commit: ba.on_commit,
                 encoders_editor,
             }
         }
@@ -398,6 +363,72 @@ fn KeymapWorkspaceBody(
             }
         }
     };
+    rsx! {
+        KeymapStage2d {
+            render_scope, snapshot, layout_owner, assembly_3d, view, contours,
+            keycaps_fit: fit.state,
+            on_select_key, on_view_mode,
+            objects: objects_view,
+            inspector: inspector_view,
+            toolbar, toolbar_shelf, toolbar_shelf_open, guide,
+        }
+    }
+}
+
+/// The shared canvas hook also owns the dock's guarded zoom-to-selection
+/// callback, so keep both in this stage scope when the selected keys change.
+#[component]
+fn KeymapStage2d(
+    render_scope: Scope,
+    snapshot: AcceptedSnapshot,
+    layout_owner: LayoutOwnerIdentity,
+    assembly_3d: Signal<bool>,
+    view: Option<Rc<KeymapView>>,
+    contours: Rc<[Contour]>,
+    keycaps_fit: Option<KeycapsFitState>,
+    on_select_key: EventHandler<String>,
+    on_view_mode: EventHandler<bool>,
+    objects: Element,
+    inspector: Element,
+    toolbar: Element,
+    toolbar_shelf: Option<Element>,
+    toolbar_shelf_open: bool,
+    guide: ChromeGuideSlots,
+) -> Element {
+    let store = use_app_store();
+    let gesture_host = use_context::<CanvasGestureHost>();
+    let model = store.runtime().model();
+    let document = store.resolved_document_or(&snapshot);
+    let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
+    let target_z = use_memo(use_reactive(
+        (&document_key, &render_scope.board_id),
+        |(document, board_id)| board_midplane_z(&document, &board_id),
+    ));
+    let scene = model
+        .display_preview
+        .clone()
+        .unwrap_or_else(|| snapshot.scene.clone());
+    let selected_ids: BTreeSet<_> = store.selection.read().part_ids.iter().cloned().collect();
+    let workspace_bounds = use_memo(use_reactive((&view, &contours), |(view, contours)| {
+        view.as_deref()
+            .and_then(|view| keymap_bounds(view, &contours))
+    }));
+    let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
+        store,
+        model: &model,
+        snapshot: &snapshot,
+        document,
+        scene,
+        render_scope: &render_scope,
+        layout_owner: &layout_owner,
+        active_workspace: Workspace::Keymap,
+        assembly_3d,
+        gesture_host: Some(&gesture_host),
+        workspace_bounds: workspace_bounds(),
+        selection_bounds: view
+            .as_deref()
+            .and_then(|view| crate::keymap::selected_bounds(view, &selected_ids)),
+    });
     let is_3d = assembly_3d();
     let morph = use_stage_morph(
         is_3d,
@@ -405,7 +436,7 @@ fn KeymapWorkspaceBody(
         store.camera,
         canvas_setup.scene_bounds.bounds,
         canvas_setup.surface_size,
-        target_z,
+        target_z(),
     );
     let render_keymap_2d = |handlers| {
         if let Some(view) = view.clone() {
@@ -428,7 +459,7 @@ fn KeymapWorkspaceBody(
         || {
             rsx! {
                 AssemblyViewer3d {
-                    keycaps_fit: fit.state,
+                    keycaps_fit,
                     morph_tween: morph.tween,
                     on_morph_settled: Some(morph.on_settled),
                     on_first_frame: Some(morph.on_first_frame),
@@ -441,8 +472,8 @@ fn KeymapWorkspaceBody(
         WorkspaceChrome {
             workspace: Workspace::Keymap,
             panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Keymap),
-            objects: Some(objects_view),
-            inspector: Some(inspector_view),
+            objects: Some(objects),
+            inspector: Some(inspector),
             toolbar: Some(toolbar),
             toolbar_shelf,
             toolbar_shelf_open,

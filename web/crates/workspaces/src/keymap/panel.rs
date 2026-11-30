@@ -1,9 +1,12 @@
 //! Dedicated `Keymap > Bindings` and `Keymap > Layers` panels.
+use super::editors::BindingEditor;
 use super::view::KeymapView;
+use crate::binding::{BindingLayerChoice, BindingMacroChoice, BindingTarget};
 use crate::encoder::EncoderEditorProjection;
 use crate::layer_edit::{KeymapLayerFeedback, KeymapLayerOperation};
-use boardstudio_model::model::KeymapMacro;
+use boardstudio_model::model::{KeyBinding, KeymapMacro, ProjectDoc};
 use boardstudio_web_ui_model::ZMK_TARGET_VERSION;
+use boardstudio_web_ui_model::{store::PtrArc, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     SelectField, TOUCH_CLS, TextCommitField, TextField,
 };
@@ -23,7 +26,6 @@ use std::rc::Rc;
 pub fn KeymapNavigation(
     view: Rc<KeymapView>,
     active_layer_id: String,
-    selected_key_id: Option<String>,
     layer_operations_enabled: bool,
     layer_feedback: Option<KeymapLayerFeedback>,
     on_layer_operation: EventHandler<KeymapLayerOperation>,
@@ -39,15 +41,6 @@ pub fn KeymapNavigation(
         .position(|l| l.id.as_ref() == active_layer_id)
         .unwrap_or(0);
     let active = view.layers.get(active_idx);
-    let mut query = use_signal(String::new);
-    let q = query().to_lowercase();
-    let mut key_opts = vec![(String::new(), "Select a key…".to_owned())];
-    for k in view.keys.iter().filter(|k| k.search_index.contains(&q)) {
-        key_opts.push((
-            k.id.to_string(),
-            format!("{} · {}", k.reference, k.binding_title),
-        ));
-    }
     let key_count = view.keys.len();
     let encoder_rows = encoder_projection
         .as_deref()
@@ -168,18 +161,52 @@ pub fn KeymapNavigation(
                 DisclosureCard {
                     title: format!("Find a key ({key_count})"),
                     default_open: false,
-                    TextField {
-                        id: format!("keymap-key-search-{}", dioxus::core::current_scope_id().0),
-                        label: "Find a key".to_owned(), aria_label: "Find a key", r#type: InputType::Search,
-                        value: query(), oninput: move |e: FormEvent| query.set(e.value()),
-                    }
-                    SelectField::<String> {
-                        label: "Key".to_owned(), aria_label: "Selected key",
-                        value: selected_key_id.unwrap_or_default(), options: key_opts,
-                        on_commit: move |v: String| if !v.is_empty() { on_select_key.call(v); },
+                    KeymapKeyFinder {
+                        view,
+                        search_id: format!("keymap-key-search-{}", dioxus::core::current_scope_id().0),
+                        on_select_key,
                     }
                 }
             }
+        }
+    }
+}
+
+#[component]
+fn KeymapKeyFinder(
+    view: Rc<KeymapView>,
+    search_id: String,
+    on_select_key: EventHandler<String>,
+) -> Element {
+    let store = use_app_store();
+    let selected_key_id = store.selection.read().part_ids.first().cloned();
+    let mut query = use_signal(String::new);
+    let key_options = use_memo(use_reactive((&view,), move |(view,)| {
+        let query = query().to_lowercase();
+        std::iter::once((String::new(), "Select a key…".to_owned()))
+            .chain(
+                view.keys
+                    .iter()
+                    .filter(|key| key.search_index.contains(&query))
+                    .map(|key| {
+                        (
+                            key.id.to_string(),
+                            format!("{} · {}", key.reference, key.binding_title),
+                        )
+                    }),
+            )
+            .collect::<Vec<_>>()
+    }));
+    rsx! {
+        TextField {
+            id: search_id,
+            label: "Find a key".to_owned(), aria_label: "Find a key", r#type: InputType::Search,
+            value: query(), oninput: move |e: FormEvent| query.set(e.value()),
+        }
+        SelectField::<String> {
+            label: "Key".to_owned(), aria_label: "Selected key",
+            value: selected_key_id.unwrap_or_default(), options: key_options(),
+            on_commit: move |v: String| if !v.is_empty() { on_select_key.call(v); },
         }
     }
 }
@@ -189,14 +216,15 @@ pub fn KeymapNavigation(
 pub fn KeymapPanel(
     view: Rc<KeymapView>,
     active_layer_name: String,
-    selected_key_id: Option<String>,
-    selected_key_label: Option<String>,
+    document: PtrArc<ProjectDoc>,
+    layer_index: usize,
     zmk_snippet: Result<String, String>,
     encoder_count: usize,
     on_export: EventHandler<()>,
     firmware_export_enabled: bool,
     binding_error: Option<String>,
-    keys_editor: Element,
+    binding_enabled: bool,
+    on_binding_commit: EventHandler<(String, BindingTarget, KeyBinding)>,
     encoders_editor: Element,
 ) -> Element {
     let assigned = view
@@ -213,24 +241,14 @@ pub fn KeymapPanel(
     let zmk_title = format!("Live {ZMK_TARGET_VERSION}");
     rsx! {
         div { class: "od-panel-stack",
-            section { class: "od-panel-section", "aria-label": "Selected binding", tabindex: "-1",
-                SectionHeading {
-                    title: "Selected binding".to_owned(),
-                }
-                if let Some(msg) = binding_error {
-                    Alert { variant: AlertVariant::Destructive, "{msg}" }
-                }
-                if let Some(key_label) = selected_key_label {
-                    KeyValueRow {
-                        label: "Key".to_owned(),
-                        value: format!("{key_label} · {active_layer_name}"),
-                    }
-                }
-                if selected_key_id.is_some() {
-                    {keys_editor}
-                } else {
-                    p { class: "od-hint", "Select a key on the layout to edit its tap, hold, or layer binding." }
-                }
+            KeymapSelectedBindingSection {
+                view: view.clone(),
+                active_layer_name: active_layer_name.clone(),
+                document,
+                layer_index,
+                binding_error,
+                enabled: binding_enabled,
+                on_commit: on_binding_commit,
             }
 
             section { class: "od-panel-section", "aria-label": "Encoder bindings", tabindex: "-1",
@@ -262,6 +280,73 @@ pub fn KeymapPanel(
                     onclick: move |_| on_export.call(()),
                     "Export firmware"
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn KeymapSelectedBindingSection(
+    view: Rc<KeymapView>,
+    active_layer_name: String,
+    document: PtrArc<ProjectDoc>,
+    layer_index: usize,
+    binding_error: Option<String>,
+    enabled: bool,
+    on_commit: EventHandler<(String, BindingTarget, KeyBinding)>,
+) -> Element {
+    let store = use_app_store();
+    let selection = store.selection.read();
+    let selected_key_id = selection.part_ids.first();
+    let key = selected_key_id.and_then(|id| view.keys.iter().find(|key| key.id.as_ref() == id));
+    let (layers, macros) = use_memo(use_reactive((&view, &document), |(view, document)| {
+        let layers = view
+            .layers
+            .iter()
+            .map(|layer| BindingLayerChoice {
+                id: layer.id.to_string(),
+                name: layer.name.to_string(),
+            })
+            .collect::<Rc<[_]>>();
+        let macros = document
+            .keymap
+            .as_ref()
+            .filter(|map| !map.layers.is_empty())
+            .into_iter()
+            .flat_map(|map| &map.macros)
+            .map(|item| BindingMacroChoice {
+                id: item.id.clone(),
+                name: item.name.clone(),
+            })
+            .collect::<Rc<[_]>>();
+        (layers, macros)
+    }))();
+    let layer = document
+        .keymap
+        .as_ref()
+        .and_then(|map| map.layers.get(layer_index));
+
+    rsx! {
+        section { class: "od-panel-section", "aria-label": "Selected binding", tabindex: "-1",
+            SectionHeading { title: "Selected binding".to_owned() }
+            if let Some(msg) = binding_error {
+                Alert { variant: AlertVariant::Destructive, "{msg}" }
+            }
+            if let Some(key) = key {
+                KeyValueRow {
+                    label: "Key".to_owned(),
+                    value: format!("{} · {active_layer_name}", key.reference),
+                }
+                BindingEditor {
+                    label: key.reference.to_string(),
+                    active_layer_id: layer.map_or_else(|| "base".to_owned(), |layer| layer.id.clone()),
+                    target: BindingTarget::Key { key_id: key.id.to_string() },
+                    value: layer.and_then(|layer| layer.bindings.get(key.id.as_ref())).cloned()
+                        .unwrap_or(if layer_index > 0 { KeyBinding::Transparent } else { KeyBinding::None }),
+                    layers, macros, enabled, on_commit,
+                }
+            } else if selected_key_id.is_none() {
+                p { class: "od-hint", "Select a key on the layout to edit its tap, hold, or layer binding." }
             }
         }
     }
