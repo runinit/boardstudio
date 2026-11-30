@@ -1,6 +1,6 @@
 use super::*;
 use crate::geometry2d::contour_bounds;
-use crate::mechanical::resolve;
+use crate::mechanical::{plate_case_ir, resolve};
 use crate::test_support::{configuration, rectangle, switch_document};
 use std::f64::consts::FRAC_1_SQRT_2;
 
