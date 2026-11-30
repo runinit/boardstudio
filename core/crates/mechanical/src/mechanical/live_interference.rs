@@ -10,8 +10,8 @@
 
 use super::keepouts::{KeepoutKind, KeepoutMap, edge_distance, mount_radius, mount_z_band};
 use crate::geometry2d::{
-    add, distance, inside_outline, is_finite_polygon, points_bounds, regular_polygon, scale,
-    segments_cross,
+    add, distance, inside_outline, is_finite_polygon, overlaps, points_bounds, regular_polygon,
+    scale, segments_cross,
 };
 use crate::mechanical::change::MechanicalMountCollection;
 use crate::mechanical::inputs::MechanicalInputs;
@@ -54,7 +54,8 @@ pub struct LiveClearanceSnapshot {
     mounts: Vec<(Mount, MechanicalMountCollection)>,
     battery: Option<MechanicalBattery>,
     clearance: f64,
-    radial_wall: f64,
+    gasket_pad_inner: f64,
+    gasket_upper_z: Option<(f64, f64)>,
     minimum_wall: f64,
     settings_tolerance: f64,
     pcb_bottom: f64,
@@ -148,13 +149,13 @@ impl LiveClearanceSnapshot {
     /// edge of the compiled gasket pad. Pad spans `[pad_inner, pad_inner + width]`
     /// along `support.normal`.
     pub fn gasket_pad_inner_offset(&self) -> f64 {
-        0.0
+        self.gasket_pad_inner
     }
 
     /// Upper gasket pad Z band `(z_min, z_max)` when the gasket style seats an
     /// upper pad above the carrier; `None` when only a lower pad exists.
     pub fn gasket_pad_upper_z(&self, _support: &MechanicalGasketSupport) -> Option<(f64, f64)> {
-        None
+        self.gasket_upper_z
     }
 
     /// Evaluate `target` against this snapshot while additionally ignoring the
@@ -163,9 +164,9 @@ impl LiveClearanceSnapshot {
     pub fn evaluate_drag_ignoring(
         &self,
         target: &DragTarget,
-        _extra_ignore: &[String],
+        extra_ignore: &[String],
     ) -> Vec<LiveInterference> {
-        evaluate_drag(self, target)
+        evaluate(self, target, extra_ignore)
     }
 }
 
@@ -192,11 +193,24 @@ pub fn build_live_snapshot(
     inputs: &MechanicalInputs,
     assembly: &MechanicalAssembly,
 ) -> LiveClearanceSnapshot {
-    let contours = &inputs.board_contours;
     let config = super::stack::resolve_profiles(document, &inputs.configuration)
         .map(|stage| stage.config)
         .unwrap_or_else(|| inputs.configuration.clone());
-    let (keepout_map, outer) = match document.boards.iter().find(|b| b.id == config.board_id) {
+    let board = document.boards.iter().find(|b| b.id == config.board_id);
+    // Mirror `resolve`: swap in the tabbed board outline before placement so
+    // keepouts, base rings, and the frame all see the compiler's contours.
+    let effective;
+    let contours: &[Contour] = match board {
+        Some(board) => match super::gasket_board_outline(document, &config, board) {
+            Ok(Some(outline)) => {
+                effective = outline.board_contours;
+                &effective
+            }
+            _ => &inputs.board_contours,
+        },
+        None => &inputs.board_contours,
+    };
+    let (keepout_map, frame) = match board {
         Some(board) => {
             let mut resolver = super::MechanicalResolver {
                 document,
@@ -213,10 +227,13 @@ pub fn build_live_snapshot(
                 config.wall_thickness + config.clearance,
                 document.revision,
             )
-            .unwrap_or_else(|_| contours.clone());
+            .unwrap_or_else(|_| contours.to_vec());
             (KeepoutMap::from_configuration(&config), frame)
         }
     };
+    // Walls come from the final compiled shell silhouette (gasket envelope
+    // and auto-closure bezel expansion included), never a re-derived offset.
+    let outer = assembly_outer_rings(assembly).unwrap_or(frame);
     let keepouts = keepout_map
         .entries()
         .iter()
@@ -242,20 +259,6 @@ pub fn build_live_snapshot(
             supports.push(support.clone());
         }
     }
-    let mounts = config
-        .mounts
-        .iter()
-        .cloned()
-        .map(|mount| (mount, MechanicalMountCollection::Suspension))
-        .chain(
-            config
-                .closure_mounts
-                .iter()
-                .flatten()
-                .cloned()
-                .map(|mount| (mount, MechanicalMountCollection::Closure)),
-        )
-        .collect();
     let default_settings;
     let settings = match config.internal_gasket.as_ref() {
         Some(settings) => settings,
@@ -268,6 +271,31 @@ pub fn build_live_snapshot(
         Some(architecture) => matches!(architecture, EnclosureArchitecture::Gasket { .. }),
         None => config.mount == MechanicalMount::Gasket,
     };
+    let mut mounts: Vec<(Mount, MechanicalMountCollection)> = config
+        .mounts
+        .iter()
+        .cloned()
+        .map(|mount| (mount, MechanicalMountCollection::Suspension))
+        .collect();
+    let mut closure_mounts: Vec<Mount> = config.closure_mounts.iter().flatten().cloned().collect();
+    // Mirror `resolve` (auto closures are adopted and added as keepouts when
+    // none are authored) and the internal gasket compiler (its closures are
+    // compiled shell bosses): adopt the resolved assembly's closure mounts
+    // so dragging into one is never a false green.
+    if config.closure_mounts.is_none() || is_gasket {
+        for mount in &assembly.suggested_mounts {
+            if let Some(existing) = closure_mounts.iter_mut().find(|m| m.id == mount.id) {
+                existing.clone_from(mount);
+            } else {
+                closure_mounts.push(mount.clone());
+            }
+        }
+    }
+    mounts.extend(
+        closure_mounts
+            .into_iter()
+            .map(|mount| (mount, MechanicalMountCollection::Closure)),
+    );
     let (travel_down, travel_up, travel_tolerance) = if !is_gasket {
         (0.0, 0.0, 0.0)
     } else if let Some(EnclosureArchitecture::Gasket {
@@ -306,9 +334,29 @@ pub fn build_live_snapshot(
     } else {
         None
     };
+    let (derived_pad_inner, gasket_upper_z) = derive_gasket_pads(assembly, &supports);
+    let gasket_pad_inner = derived_pad_inner.unwrap_or_else(|| {
+        if is_gasket {
+            // No compiled pad bodies (e.g. O-ring cord or a blocked build):
+            // fall back to the envelope front offset plus the tab margin.
+            let lateral = match &config.architecture {
+                Some(EnclosureArchitecture::Gasket {
+                    compression: Some(spec),
+                    ..
+                }) => spec.lateral_clearance_mm,
+                _ => 0.0,
+            };
+            let front = (settings.support_clearance.unwrap_or(config.clearance)
+                + settings.tolerance)
+                .max(lateral);
+            sanitized(front) + SUPPORT_END_GAP_MM
+        } else {
+            0.0
+        }
+    });
     LiveClearanceSnapshot {
         keepouts,
-        base_rings: contours.clone(),
+        base_rings: contours.to_vec(),
         outer,
         holes,
         supports,
@@ -316,7 +364,8 @@ pub fn build_live_snapshot(
         mounts,
         battery: config.battery.clone(),
         clearance: sanitized(config.clearance),
-        radial_wall: sanitized(super::placement::radial_wall(&config)),
+        gasket_pad_inner,
+        gasket_upper_z,
         minimum_wall: sanitized(settings.minimum_wall) + sanitized(settings.tolerance),
         settings_tolerance: sanitized(settings.tolerance),
         pcb_bottom: keepout_map.pcb_bottom(),
@@ -328,6 +377,86 @@ pub fn build_live_snapshot(
         travel_tolerance,
         tray_driver_radius,
     }
+}
+
+/// Final compiled shell silhouette: the resolved bottom body's contours
+/// (includes the gasket envelope and auto-closure bezel expansion).
+fn assembly_outer_rings(assembly: &MechanicalAssembly) -> Option<Vec<Contour>> {
+    let bottom = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|entry| entry.body.id == "bottom")?;
+    bottom
+        .contours
+        .iter()
+        .any(|contour| !contour.hole && contour.points.len() >= 3)
+        .then(|| bottom.contours.clone())
+}
+
+/// Recover `env.pad_inner` and the upper pad Z band from the compiled gasket
+/// pad bodies in `assembly` (zero drift: no envelope recomputation). Rect
+/// and sock pads expose `pad_inner` as their inner edge; the tadpole bulb is
+/// centred at `pad_inner + width / 2`.
+fn derive_gasket_pads(
+    assembly: &MechanicalAssembly,
+    supports: &[MechanicalGasketSupport],
+) -> (Option<f64>, Option<(f64, f64)>) {
+    let body = |id: &str| {
+        assembly
+            .case
+            .bodies
+            .iter()
+            .find(|entry| entry.body.id == id)
+    };
+    let mut pad_inner = None;
+    let mut upper = None;
+    for support in supports {
+        if upper.is_none() {
+            upper = ["upper", "sock-upper", "tadpole-upper"]
+                .iter()
+                .find_map(|suffix| body(&format!("gasket:{}:{suffix}", support.id)))
+                .and_then(|entry| entry.body.z.map(|z| (z, z + entry.body.thickness)))
+                .filter(|band| valid_band(*band).is_some());
+        }
+        if pad_inner.is_none() {
+            let along_normal = |point: Vec2| {
+                (point.x - support.at.x) * support.normal.x
+                    + (point.y - support.at.y) * support.normal.y
+            };
+            pad_inner = ["lower", "sock"]
+                .iter()
+                .find_map(|suffix| body(&format!("gasket:{}:{suffix}", support.id)))
+                .and_then(|entry| {
+                    entry
+                        .contours
+                        .iter()
+                        .filter(|contour| !contour.hole)
+                        .flat_map(|contour| contour.points.iter())
+                        .map(|point| along_normal(*point))
+                        .fold(None, |acc: Option<f64>, value| {
+                            Some(acc.map_or(value, |best| best.min(value)))
+                        })
+                })
+                .or_else(|| {
+                    body(&format!("gasket:{}:tadpole", support.id)).and_then(|entry| {
+                        let points: Vec<Vec2> = entry
+                            .contours
+                            .iter()
+                            .filter(|contour| !contour.hole)
+                            .flat_map(|contour| contour.points.iter().copied())
+                            .collect();
+                        (!points.is_empty())
+                            .then(|| along_normal(centroid(&points)) - support.width / 2.0)
+                    })
+                })
+                .filter(|value| value.is_finite() && *value >= 0.0);
+        }
+        if pad_inner.is_some() && upper.is_some() {
+            break;
+        }
+    }
+    (pad_inner, upper)
 }
 
 /// One lowered footprint: polygon plus optional circle fast path over one Z band.
@@ -380,8 +509,13 @@ fn circle_shape(at: Vec2, radius: f64, z_band: (f64, f64), required: f64) -> Opt
     Some(lowered)
 }
 
-/// Oriented support footprint (plan §3.3); `None` for degenerate geometry.
-fn support_points(support: &MechanicalGasketSupport) -> Option<Vec<Vec2>> {
+/// Compiled gasket pad footprint (plan §3.3): spans
+/// `[pad_inner, pad_inner + width]` outward along `normal` from `at`, via
+/// the compiler's own `gasket_pad_footprint`; `None` for degenerate geometry.
+fn support_points(
+    snapshot: &LiveClearanceSnapshot,
+    support: &MechanicalGasketSupport,
+) -> Option<Vec<Vec2>> {
     if !finite_point(support.at)
         || !finite_point(support.tangent)
         || !finite_point(support.normal)
@@ -389,29 +523,21 @@ fn support_points(support: &MechanicalGasketSupport) -> Option<Vec<Vec2>> {
         || support.length <= 0.0
         || !support.width.is_finite()
         || support.width <= 0.0
+        || !snapshot.gasket_pad_inner.is_finite()
+        || snapshot.gasket_pad_inner < 0.0
         || distance(support.tangent, Vec2 { x: 0.0, y: 0.0 }) <= 1e-9
         || distance(support.normal, Vec2 { x: 0.0, y: 0.0 }) <= 1e-9
     {
         return None;
     }
-    let half_length = support.length / 2.0;
-    let half_width = support.width / 2.0;
-    let points = [
-        (-half_length, -half_width),
-        (half_length, -half_width),
-        (half_length, half_width),
-        (-half_length, half_width),
-    ]
-    .map(|(tangent, normal)| {
-        add(
-            support.at,
-            add(
-                scale(support.tangent, tangent),
-                scale(support.normal, normal),
-            ),
-        )
-    })
-    .to_vec();
+    let points = super::gasket::gasket_pad_footprint(
+        support.at,
+        support.tangent,
+        support.normal,
+        support.length,
+        support.width,
+        snapshot.gasket_pad_inner,
+    );
     is_finite_polygon(&points).then_some(points)
 }
 
@@ -447,9 +573,18 @@ fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Option<Lowere
             {
                 ignore_owners.push(pair.id.clone());
             }
+            let points = support_points(snapshot, support)?;
+            let mut shapes = vec![shape(points.clone(), z, required)?];
+            // The upper pad (when the style seats one) drags with the support
+            // on the same footprint above the carrier.
+            if let Some(upper) = snapshot.gasket_upper_z
+                && let Some(upper_shape) = shape(points, widened(snapshot, upper), required)
+            {
+                shapes.push(upper_shape);
+            }
             Some(Lowered {
                 target_id: support.id.clone(),
-                shapes: vec![shape(support_points(support)?, z, required)?],
+                shapes,
                 ignore_owners,
                 wall_required: snapshot.minimum_wall,
             })
@@ -469,20 +604,11 @@ fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Option<Lowere
                 return None;
             }
             let radius = mount_radius(mount)?;
-            let top = match collection {
-                MechanicalMountCollection::Closure => snapshot.plate_bottom,
-                MechanicalMountCollection::Suspension => {
-                    if mount
-                        .id
-                        .starts_with(super::placement::MOUNT_PROPOSAL_PREFIX)
-                    {
-                        snapshot.plate_bottom
-                    } else {
-                        snapshot.suspension_top
-                    }
-                }
-            };
-            let band = mount_z_band(mount, top, snapshot.stack_range);
+            let band = mount_z_band(
+                mount,
+                mount_top(snapshot, mount, *collection),
+                snapshot.stack_range,
+            );
             let required = snapshot.clearance.max(0.2);
             let mut shapes = vec![circle_shape(mount.at, radius, band, required)?];
             // Tray standoffs also test the driver-access radius above the PCB,
@@ -499,11 +625,15 @@ fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Option<Lowere
                 upper.ignore_keycap = true;
                 shapes.push(upper);
             }
+            // The boss radius already carries the radial wall around the hole
+            // (`hole/2 + radial_wall`) and `outer` is the shell exterior, so
+            // the wall only owes the placement setback beyond the boss edge —
+            // requiring a further `radial_wall` double-counts it.
             Some(Lowered {
                 target_id: mount.id.clone(),
                 shapes,
                 ignore_owners: vec![mount.id.clone()],
-                wall_required: snapshot.radial_wall,
+                wall_required: required,
             })
         }
         DragTarget::Port {
@@ -677,40 +807,50 @@ fn signed_gap(
         .copied()
         .filter(|point| polygon_contains(a_points, *point))
         .collect();
-    let crossed = a_points
-        .iter()
-        .zip(a_points.iter().cycle().skip(1))
-        .take(a_points.len())
-        .any(|(a_from, a_to)| {
-            b_points
-                .iter()
-                .zip(b_points.iter().cycle().skip(1))
-                .take(b_points.len())
-                .any(|(b_from, b_to)| segments_cross(*a_from, *a_to, *b_from, *b_to))
-        });
-    if inside_a.is_empty() && inside_b.is_empty() && !crossed {
+    // Fast disjoint path: separated rings with no containment cannot overlap.
+    if inside_a.is_empty() && inside_b.is_empty() && ring_gap > 0.0 {
         return (ring_gap, marker);
     }
+    // Overlap is decided by area, separately from depth: `polygon_contains`
+    // counts on-boundary vertices as inside, so shared-edge overlaps would
+    // otherwise measure zero depth and read as touching/clear.
+    if !overlaps(a_points, b_points) {
+        return (ring_gap, marker);
+    }
+    // Overlapping (positive area): never return a non-negative gap. Depth is
+    // measured from strictly interior vertices only; on-boundary vertices
+    // (depth ~0) are ignored.
     let mut penetration = f64::INFINITY;
     let mut deepest = marker;
     for (vertices, ring) in [(&inside_a, b_points), (&inside_b, a_points)] {
         for vertex in vertices {
             let depth = edge_distance(ring, *vertex);
-            if depth < penetration {
+            if depth > 1e-9 && depth < penetration {
                 penetration = depth;
                 deepest = *vertex;
             }
         }
     }
     if !penetration.is_finite() {
-        // Pure edge crossing with no vertex inside either ring.
-        penetration = ring_gap.max(1e-6);
+        // Shared-edge overlap/containment or a pure edge crossing: fall back
+        // to centroid depth when a centroid lies strictly inside.
+        for (points, ring) in [(a_points, b_points), (b_points, a_points)] {
+            let centre = centroid(points);
+            if polygon_contains(ring, centre) {
+                let depth = edge_distance(ring, centre);
+                if depth > 1e-9 && depth < penetration {
+                    penetration = depth;
+                    deepest = centre;
+                }
+            }
+        }
     }
-    if penetration <= 1e-9 {
-        (0.0, marker)
-    } else {
-        (-penetration, deepest)
+    if !penetration.is_finite() {
+        // Every sample lies on the boundary (e.g. a full-height strip
+        // overlap): report a small negative epsilon, never a clear gap.
+        penetration = 1e-6;
     }
+    (-penetration, deepest)
 }
 
 /// Red/amber classification shared by every check group: overlap is always
@@ -1025,7 +1165,7 @@ fn check_siblings(
         _ => None,
     };
     for (mount, collection) in &snapshot.mounts {
-        if target_mount_id == Some(mount.id.as_str()) {
+        if target_mount_id == Some(mount.id.as_str()) || lowered.ignore_owners.contains(&mount.id) {
             continue;
         }
         let Some(radius) = mount_radius(mount) else {
@@ -1076,10 +1216,12 @@ fn check_siblings(
         _ => None,
     };
     for sibling in &snapshot.supports {
-        if target_support.is_some_and(|support| is_self_or_pair(support, sibling)) {
+        if target_support.is_some_and(|support| is_self_or_pair(support, sibling))
+            || lowered.ignore_owners.contains(&sibling.id)
+        {
             continue;
         }
-        let Some(points) = support_points(sibling) else {
+        let Some(points) = support_points(snapshot, sibling) else {
             continue;
         };
         let Some(band) = valid_band((sibling.z, sibling.z + sibling.thickness)) else {
@@ -1116,6 +1258,7 @@ fn check_siblings(
     // The battery normally participates as a snapshot keepout; only fall back
     // to the sibling placement when no such keepout was built.
     if !matches!(target, DragTarget::Battery { .. })
+        && !lowered.ignore_owners.iter().any(|id| id == "battery")
         && let Some(battery) = &snapshot.battery
         && !snapshot
             .keepouts
@@ -1154,9 +1297,18 @@ pub fn evaluate_drag(
     snapshot: &LiveClearanceSnapshot,
     target: &DragTarget,
 ) -> Vec<LiveInterference> {
-    let Some(lowered) = lower(snapshot, target) else {
+    evaluate(snapshot, target, &[])
+}
+
+fn evaluate(
+    snapshot: &LiveClearanceSnapshot,
+    target: &DragTarget,
+    extra_ignore: &[String],
+) -> Vec<LiveInterference> {
+    let Some(mut lowered) = lower(snapshot, target) else {
         return Vec::new();
     };
+    lowered.ignore_owners.extend(extra_ignore.iter().cloned());
     let mut hits = Vec::new();
     check_keepouts(snapshot, &lowered, &mut hits);
     check_walls(snapshot, &lowered, target, &mut hits);
@@ -1221,7 +1373,6 @@ mod tests {
             base_rings: vec![rectangle(0.0, 0.0, 100.0, 60.0)],
             outer: vec![rectangle(0.0, 0.0, 100.0, 60.0)],
             clearance: 0.5,
-            radial_wall: 1.9,
             minimum_wall: 2.05,
             settings_tolerance: 0.05,
             pcb_bottom: -1.6,
@@ -1494,16 +1645,29 @@ mod tests {
         assert!(hits[0].deficit_mm > 0.0);
 
         let snapshot = base_snapshot();
+        // Boss edge 1.5 mm inside the outer wall clears the placement setback
+        // (0.5): the boss radius already carries the radial wall, so no
+        // further wall margin is owed (previously double-counted as amber).
+        assert!(
+            evaluate_drag(
+                &snapshot,
+                &DragTarget::Mount {
+                    mount: boss("m1", v(96.0, 30.0), 5.0),
+                    collection: MechanicalMountCollection::Suspension,
+                },
+            )
+            .is_empty()
+        );
         let hits = evaluate_drag(
             &snapshot,
             &DragTarget::Mount {
-                mount: boss("m1", v(96.0, 30.0), 5.0),
+                mount: boss("m1", v(97.2, 30.0), 5.0),
                 collection: MechanicalMountCollection::Suspension,
             },
         );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].kind, LiveBlockerKind::CaseWall);
-        assert_close(hits[0].deficit_mm, -1.5);
+        assert_close(hits[0].deficit_mm, -0.3);
         assert!(hits[0].near);
         let hits = evaluate_drag(
             &snapshot,
@@ -2013,8 +2177,10 @@ mod tests {
             .expect("top-edge support")
             .clone();
         assert!(baseline.fit_error.is_none(), "{baseline:?}");
-        // Pin a short support so the ±20 mm sweep reaches clear poses; the
-        // auto-sized baseline strip spans most of the top edge.
+        // Pin a short support so the sweep reaches clear poses; the
+        // auto-sized baseline strip spans most of the top edge. The ±38 mm
+        // extremes drive the pad into the compiled corner closures, which
+        // the compiler flags through the support pocket.
         let pin = |anchor: f64| MechanicalGasketAnchor {
             length: Some(12.0),
             width: Some(baseline.width),
@@ -2037,9 +2203,17 @@ mod tests {
             document.mechanical = Some(gasket_config(vec![pin(anchor)]));
             document
         };
-        let base_document = pinned_document(baseline.anchor);
+        // Snapshot from a fitting accepted pose (clear of the switch): a
+        // generation-blocked base never compiles its gasket shells, so its
+        // bottom contours would still be the pre-envelope frame.
+        let base_document = pinned_document(baseline.anchor - 20.0 / 240.0);
         let base_config = base_document.mechanical.clone().expect("config");
         let base_assembly = crate::mechanical::resolve(&base_document, &contours);
+        assert!(
+            !base_assembly.generation_blocked,
+            "snapshot base must compile: {:?}",
+            base_assembly.diagnostics
+        );
         let snapshot = build_live_snapshot(
             &base_document,
             &inputs_for(&base_document, &base_config, &contours),
@@ -2049,7 +2223,7 @@ mod tests {
         let mut red_count = 0;
         let mut clear_unflagged = false;
         let mut summary = Vec::new();
-        for offset in -20..=20 {
+        for offset in -38..=38 {
             let document = pinned_document(baseline.anchor + f64::from(offset) * step);
             let assembly = crate::mechanical::resolve(&document, &contours);
             let resolved = assembly
@@ -2081,8 +2255,8 @@ mod tests {
             if !red && resolved.fit_error.is_none() {
                 clear_unflagged = true;
             }
-            if offset == 0 {
-                assert!(red, "support over the switch must be red: {hits:?}");
+            if offset == 38 || offset == -38 {
+                assert!(red, "pad over the corner closure must be red: {hits:?}");
             }
             summary.push(format!(
                 "k={offset} at=({:.1},{:.1}) len={:.1} red={red} fit={:?} hits={hits:?}",
@@ -2160,5 +2334,321 @@ mod tests {
         }
         assert!(red_count >= 5, "red_count={red_count}");
         assert!(clear_count >= 5, "clear_count={clear_count}");
+    }
+
+    #[test]
+    fn gasket_pad_polygon_matches_compiled_pad_and_upper_band() {
+        let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
+        let mut config = configuration("board");
+        config.method = PlateMethod::Printed;
+        config.mount = MechanicalMount::Gasket;
+        config.gasket_travel = Some(0.2);
+        config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+        config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+        let mut document = switch_document(Vec::new(), Vec::new());
+        document.mechanical = Some(config.clone());
+        let assembly = crate::mechanical::resolve(&document, &contours);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let snapshot = build_live_snapshot(
+            &document,
+            &inputs_for(&document, &config, &contours),
+            &assembly,
+        );
+        // `env.pad_inner` recovered from the compiled pads (top-edge anchor
+        // at y=40 seats its pad at y=40.75).
+        assert_close(snapshot.gasket_pad_inner_offset(), 0.75);
+        let support = assembly
+            .gasket_supports
+            .iter()
+            .find(|s| s.normal.y > 0.9)
+            .expect("top-edge support");
+        let live = support_points(&snapshot, support).expect("pad footprint");
+        let compiled = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == format!("gasket:{}:lower", support.id))
+            .expect("compiled lower pad")
+            .contours[0]
+            .points
+            .clone();
+        assert_eq!(live, compiled);
+        assert!(live.iter().all(|p| p.y > support.at.y));
+        let (z_min, z_max) = snapshot
+            .gasket_pad_upper_z(support)
+            .expect("upper pad band");
+        assert_close(z_min, 5.0);
+        assert_close(z_max, 6.7);
+        // Walls are the compiled gasket envelope (bottom body contours), far
+        // outside the naive wall+clearance frame.
+        let bottom = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "bottom")
+            .expect("bottom body");
+        assert_eq!(snapshot.outer, bottom.contours);
+        let (min, _) = points_bounds(&snapshot.outer[0].points);
+        assert!(min.x < -5.0, "envelope outer offset, got {min:?}");
+        for mount in &assembly.suggested_mounts {
+            assert!(
+                snapshot
+                    .mounts
+                    .iter()
+                    .any(|(m, c)| { m.id == mount.id && *c == MechanicalMountCollection::Closure }),
+                "missing gasket closure {}",
+                mount.id
+            );
+        }
+    }
+    /// Parity: sweeping a mount into the case wall and around the corner,
+    /// every red live hit must be flagged by the full compiler for the
+    /// same pose (amber exempt).
+    #[test]
+    fn parity_wall_and_corner_red_hits_are_compiler_flagged() {
+        let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
+        let make_document = |at: Vec2| {
+            let mut config = rigid_configuration("board");
+            config.mounts = vec![boss("m1", at, 5.0)];
+            let mut document = switch_document(Vec::new(), Vec::new());
+            document.mechanical = Some(config);
+            document
+        };
+        let flagged =
+            |assembly: &MechanicalAssembly| assembly.generation_blocked || case_error(assembly);
+        let base_document = make_document(v(10.0, 20.0));
+        let base_config = base_document.mechanical.clone().expect("config");
+        let base_assembly = crate::mechanical::resolve(&base_document, &contours);
+        assert!(
+            !flagged(&base_assembly),
+            "baseline must be clean: {:?}",
+            base_assembly.diagnostics
+        );
+        let snapshot = build_live_snapshot(
+            &base_document,
+            &inputs_for(&base_document, &base_config, &contours),
+            &base_assembly,
+        );
+        let mut poses: Vec<Vec2> = (70..=86).map(|x| v(f64::from(x), 20.0)).collect();
+        poses.extend((0..=12).map(|t| v(72.0 + f64::from(t), 32.0 + f64::from(t))));
+        let mut red_count = 0;
+        let mut clear_count = 0;
+        for at in poses {
+            let assembly = crate::mechanical::resolve(&make_document(at), &contours);
+            let hits = evaluate_drag(
+                &snapshot,
+                &DragTarget::Mount {
+                    mount: boss("m1", at, 5.0),
+                    collection: MechanicalMountCollection::Suspension,
+                },
+            );
+            if hits.iter().any(|hit| hit.deficit_mm > 0.0) {
+                red_count += 1;
+                assert!(
+                    flagged(&assembly),
+                    "at={at:?}: red {hits:?} but compiler clean ({:?})",
+                    assembly
+                        .diagnostics
+                        .iter()
+                        .map(|d| d.id.clone())
+                        .collect::<Vec<_>>()
+                );
+            } else {
+                clear_count += 1;
+            }
+        }
+        assert!(red_count >= 3, "red_count={red_count}");
+        assert!(clear_count >= 3, "clear_count={clear_count}");
+    }
+    #[test]
+    fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
+        let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
+        let make_document = |closure_mounts: Option<Vec<Mount>>| {
+            let mut config = rigid_configuration("board");
+            config.closure_mounts = closure_mounts;
+            config.mounts = vec![];
+            let parts = (0..6)
+                .map(|i| part_at(&format!("sw{i}"), "sw-def", 15.0 + 10.0 * i as f64, 20.0))
+                .collect();
+            let mut document = switch_document(
+                parts,
+                vec![generator_definition(
+                    "sw-def",
+                    "ceoloide/switch_mx",
+                    json!({}),
+                )],
+            );
+            document.mechanical = Some(config);
+            document
+        };
+        let base_document = make_document(None);
+        let base_config = base_document.mechanical.clone().expect("config");
+        assert!(base_config.closure_mounts.is_none());
+        let assembly = crate::mechanical::resolve(&base_document, &contours);
+        assert!(
+            assembly.suggested_mounts.len() >= 2,
+            "{:?}",
+            assembly.suggested_mounts
+        );
+        let snapshot = build_live_snapshot(
+            &base_document,
+            &inputs_for(&base_document, &base_config, &contours),
+            &assembly,
+        );
+        for mount in &assembly.suggested_mounts {
+            assert!(
+                snapshot
+                    .mounts
+                    .iter()
+                    .any(|(m, c)| { m.id == mount.id && *c == MechanicalMountCollection::Closure }),
+                "missing auto closure {}",
+                mount.id
+            );
+        }
+        let first = assembly.suggested_mounts[0].clone();
+        let second = assembly.suggested_mounts[1].clone();
+        let mut dragged = first.clone();
+        dragged.at = second.at;
+        let hits = evaluate_drag(
+            &snapshot,
+            &DragTarget::Mount {
+                mount: dragged,
+                collection: MechanicalMountCollection::Closure,
+            },
+        );
+        assert!(
+            hits.iter().any(|hit| {
+                hit.kind == LiveBlockerKind::SiblingMount
+                    && hit.blocker_id == second.id
+                    && hit.deficit_mm > 0.0
+            }),
+            "{hits:?}"
+        );
+        // The same pose committed as explicit closures is compiler-flagged.
+        let mut committed = assembly.suggested_mounts.clone();
+        committed[0].at = second.at;
+        let committed_assembly =
+            crate::mechanical::resolve(&make_document(Some(committed)), &contours);
+        assert!(
+            committed_assembly.generation_blocked || case_error(&committed_assembly),
+            "compiler clean for overlapping closures: {:?}",
+            committed_assembly
+                .diagnostics
+                .iter()
+                .map(|d| d.id.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn signed_gap_never_clears_overlapping_aligned_rectangles() {
+        let square = rect(0.0, 0.0, 10.0, 10.0);
+        for (other, expected) in [
+            (rect(2.0, 2.0, 4.0, 4.0), Some(-2.0)),
+            (rect(0.0, 0.0, 10.0, 5.0), Some(-2.5)),
+            (rect(5.0, 5.0, 15.0, 15.0), Some(-5.0)),
+            (rect(0.0, 0.0, 10.0, 10.0), Some(-5.0)),
+            (rect(10.0, 0.0, 20.0, 10.0), Some(0.0)),
+            (rect(10.0, 10.0, 20.0, 20.0), Some(0.0)),
+            (rect(12.0, 0.0, 20.0, 10.0), Some(2.0)),
+            (rect(5.0, 0.0, 15.0, 10.0), None),
+        ] {
+            let (gap, marker) = signed_gap(&square, None, &other, None);
+            assert!(finite_point(marker), "{other:?}");
+            match expected {
+                Some(expected) => assert_close(gap, expected),
+                None => assert!(gap < 0.0 && gap > -0.01, "gap={gap}"),
+            }
+            if overlaps(&square, &other) {
+                assert!(gap < 0.0, "overlapping {other:?} read gap={gap}");
+            }
+        }
+        // Through `evaluate_drag` against a zero-required clearance keepout
+        // (the battery envelope already carries its margin): a shared-edge
+        // overlap must be red, never clear; merely touching stays clear.
+        let mut snapshot = base_snapshot();
+        snapshot.keepouts = vec![keepout(
+            "battery",
+            KeepoutKind::BatteryAndCable,
+            rect(50.0, 25.0, 60.0, 35.0),
+            (-6.0, 6.5),
+        )];
+        let hits = evaluate_drag(
+            &snapshot,
+            &component("dragged", rect(45.0, 25.0, 55.0, 35.0), (0.5, 1.5)),
+        );
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].kind, LiveBlockerKind::Battery);
+        assert!(hits[0].deficit_mm > 0.0 && !hits[0].near);
+        assert!(
+            evaluate_drag(
+                &snapshot,
+                &component("dragged", rect(40.0, 25.0, 50.0, 35.0), (0.5, 1.5))
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn evaluate_drag_ignoring_skips_co_dragged_siblings() {
+        let mut snapshot = base_snapshot();
+        snapshot.keepouts = vec![keepout(
+            "p2",
+            KeepoutKind::ComponentBody,
+            rect(48.0, 27.0, 60.0, 40.0),
+            (0.0, 2.0),
+        )];
+        let target = component("p1", rect(45.0, 25.0, 55.0, 35.0), (0.5, 1.5));
+        assert!(
+            evaluate_drag(&snapshot, &target)
+                .iter()
+                .any(|hit| hit.blocker_id == "p2")
+        );
+        assert!(
+            snapshot
+                .evaluate_drag_ignoring(&target, &["p2".into()])
+                .is_empty()
+        );
+
+        let mut snapshot = base_snapshot();
+        snapshot.mounts = vec![(
+            boss("m2", v(50.0, 30.0), 5.0),
+            MechanicalMountCollection::Suspension,
+        )];
+        let target = DragTarget::Mount {
+            mount: boss("m1", v(54.0, 30.0), 5.0),
+            collection: MechanicalMountCollection::Suspension,
+        };
+        assert!(
+            evaluate_drag(&snapshot, &target)
+                .iter()
+                .any(|hit| hit.blocker_id == "m2")
+        );
+        assert!(
+            snapshot
+                .evaluate_drag_ignoring(&target, &["m2".into()])
+                .is_empty()
+        );
+
+        let mut snapshot = base_snapshot();
+        snapshot.supports = vec![support("s2", v(50.0, 30.0))];
+        let target = DragTarget::GasketSupport {
+            support: support("s1", v(51.0, 32.0)),
+        };
+        assert!(
+            evaluate_drag(&snapshot, &target)
+                .iter()
+                .any(|hit| hit.blocker_id == "s2")
+        );
+        assert!(
+            snapshot
+                .evaluate_drag_ignoring(&target, &["s2".into()])
+                .is_empty()
+        );
+        assert!(
+            !snapshot
+                .evaluate_drag_ignoring(&target, &["nope".into()])
+                .is_empty()
+        );
     }
 }
