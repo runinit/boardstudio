@@ -294,6 +294,9 @@ pub(crate) fn capture_board_contours(
     Ok(picked)
 }
 
+/// Generic worker-slot reuse; the warm path uses [`reuse_scope_worker_slot`].
+/// Retained (and covered in `tests`) for non-`Scope` slots.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn reuse_worker_slot<K: Clone + PartialEq, W>(
     slot: &RefCell<Option<(K, Rc<W>)>>,
     scope: &K,
@@ -305,6 +308,31 @@ pub(crate) fn reuse_worker_slot<K: Clone + PartialEq, W>(
         .as_ref()
         .and_then(|(current, worker)| (current == scope && usable(worker)).then(|| worker.clone()));
     if let Some(worker) = current {
+        return Ok(worker);
+    }
+    let worker = create()?;
+    *slot.borrow_mut() = Some((scope.clone(), worker.clone()));
+    Ok(worker)
+}
+
+/// Warm worker reuse across intra-project tab/half switches: the visit epoch
+/// (`scope_epoch`) changes while the location (project, board, instance)
+/// stays put, so match with [`Scope::same_location`] and rebind the stored
+/// scope to the current visit. Eviction still happens on project change/close
+/// via the caller's `session_epoch` check in `on_session_refresh`.
+pub(crate) fn reuse_scope_worker_slot<W>(
+    slot: &RefCell<Option<(Scope, Rc<W>)>>,
+    scope: &Scope,
+    usable: impl FnOnce(&W) -> bool,
+    create: impl FnOnce() -> Result<Rc<W>, String>,
+) -> Result<Rc<W>, String> {
+    let current = slot.borrow().as_ref().and_then(|(current, worker)| {
+        (current.same_location(scope) && usable(worker)).then(|| worker.clone())
+    });
+    if let Some(worker) = current {
+        slot.borrow_mut().as_mut().map(|(stored, _)| {
+            stored.scope_epoch = scope.scope_epoch;
+        });
         return Ok(worker);
     }
     let worker = create()?;

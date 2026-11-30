@@ -12,6 +12,13 @@ pub fn build_case(input: JsValue) -> Result<JsValue, JsValue> {
     case_result_to_js(build_case_data(ir).map_err(js_error)?)
 }
 
+/// String variant of [`build_case`]: the worker passes already-serialized JSON.
+#[wasm_bindgen]
+pub fn build_case_json(input_json: &str) -> Result<JsValue, JsValue> {
+    let ir: PreparedCaseIR = deserialize_json(input_json)?;
+    case_result_to_js(build_case_data(ir).map_err(js_error)?)
+}
+
 fn build_case_data(ir: PreparedCaseIR) -> Result<CaseResultData, String> {
     let entry = cache::body(&ir, "", true, &mut |_| Ok(()))?;
     let step = boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
@@ -90,6 +97,42 @@ pub fn preview_body(
     Ok(result)
 }
 
+/// String variant of [`preview_body`]: the worker passes already-serialized JSON.
+#[wasm_bindgen]
+pub fn preview_body_json(
+    input_json: &str,
+    key: String,
+    progress: js_sys::Function,
+    allow_fast_preview: Option<bool>,
+) -> Result<JsValue, JsValue> {
+    let ir: PreparedCaseIR = deserialize_json(input_json)?;
+    let (mesh, exact) =
+        preview_body_data(&ir, &key, allow_fast_preview.unwrap_or(false), |phase| {
+            progress
+                .call1(&JsValue::NULL, &JsValue::from_str(phase))
+                .map(|_| ())
+                .map_err(|_| "Progress callback failed".to_string())
+        })
+        .map_err(js_error)?;
+    let result = mesh_to_js(&mesh)?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("exact"),
+        &JsValue::from_bool(exact),
+    )?;
+    Ok(result)
+}
+
+/// Warm the exact-model cache for one body without building or transferring a
+/// mesh. `Exact`/`ExportStep` pre-warming calls this instead of `preview_body`
+/// so no discarded `Float32Array` is allocated for the warm-up call.
+#[wasm_bindgen]
+pub fn warm_exact_body_json(input_json: &str, key: String) -> Result<JsValue, JsValue> {
+    let ir: PreparedCaseIR = deserialize_json(input_json)?;
+    cache::body(&ir, &key, false, &mut |_| Ok(())).map_err(js_error)?;
+    Ok(JsValue::from_bool(true))
+}
+
 fn preview_body_data(
     ir: &PreparedCaseIR,
     key: &str,
@@ -112,6 +155,13 @@ fn preview_body_data(
 #[wasm_bindgen]
 pub fn build_assembly(input: JsValue) -> Result<JsValue, JsValue> {
     let ir: PreparedCaseAssemblyIR = deserialize(input)?;
+    case_result_to_js(build_assembly_data(ir).map_err(js_error)?)
+}
+
+/// String variant of [`build_assembly`]: the worker passes already-serialized JSON.
+#[wasm_bindgen]
+pub fn build_assembly_json(input_json: &str) -> Result<JsValue, JsValue> {
+    let ir: PreparedCaseAssemblyIR = deserialize_json(input_json)?;
     case_result_to_js(build_assembly_data(ir).map_err(js_error)?)
 }
 
@@ -187,9 +237,10 @@ fn full_assembly_data(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let total: usize = bodies.iter().map(|body| body.mesh.positions.len()).sum();
     let mut mesh = MeshData {
-        positions: Vec::new(),
-        normals: Vec::new(),
+        positions: Vec::with_capacity(total),
+        normals: Vec::with_capacity(total),
     };
     for body in &bodies {
         mesh.positions.extend_from_slice(&body.mesh.positions);
@@ -245,6 +296,28 @@ pub fn export_cached_assembly(input: JsValue, keys: JsValue) -> Result<JsValue, 
         .unwrap_or(false);
     let ir: PreparedCaseAssemblyIR = deserialize(input)?;
     let keys: Vec<String> = deserialize(keys)?;
+    if !step_only {
+        return case_result_to_js(full_assembly_data(&ir, &keys).map_err(js_error)?);
+    }
+    let (revision, step) = step_only_data(&ir, &keys).map_err(js_error)?;
+    let result = Object::new();
+    set(&result, "revision", &JsValue::from_f64(revision as f64))?;
+    set(&result, "step", &Uint8Array::from(step.as_slice()))?;
+    Ok(result.into())
+}
+
+/// String variant of [`export_cached_assembly`]: both payloads arrive as JSON.
+#[wasm_bindgen]
+pub fn export_cached_assembly_json(input_json: &str, keys_json: &str) -> Result<JsValue, JsValue> {
+    // `stepOnly` rides inside the JSON payload; no `Reflect` walk is needed.
+    let raw: serde_json::Value = deserialize_json(input_json)?;
+    let step_only = raw
+        .get("stepOnly")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let ir: PreparedCaseAssemblyIR = serde_json::from_value(raw)
+        .map_err(|error| js_error(format!("Invalid CAD input: {error}")))?;
+    let keys: Vec<String> = deserialize_json(keys_json)?;
     if !step_only {
         return case_result_to_js(full_assembly_data(&ir, &keys).map_err(js_error)?);
     }

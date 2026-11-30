@@ -40,7 +40,10 @@ impl CacheIdentity {
             && self.session_epoch == snapshot.session_epoch
             && self.doc_revision == snapshot.document.revision
             && self.scene_revision == snapshot.scene.revision
-            && self.scope == *scope
+            // Warm retention is keyed on location, not the visit epoch: tab/half
+            // switches bump `scope_epoch` without changing the accepted project.
+            // `session_epoch` above still evicts everything on project change/close.
+            && self.scope.same_location(scope)
             && self
                 .doc_weak
                 .upgrade()
@@ -988,12 +991,19 @@ mod tests {
             &live_clearance_snapshot_cached(&other_revision, &scope).unwrap()
         ));
 
-        let mut other_scope = scope.clone();
-        other_scope.scope_epoch = 1;
-        assert!(!Rc::ptr_eq(
+        let mut same_location = scope.clone();
+        same_location.scope_epoch = 1;
+        assert!(Rc::ptr_eq(
             &first,
-            &live_clearance_snapshot_cached(&snapshot, &other_scope).unwrap()
-        ));
+            &live_clearance_snapshot_cached(&snapshot, &same_location).unwrap()
+        ), "same-location tab switch retains the warm build");
+
+        let mut new_epoch = scope.clone();
+        new_epoch.session_epoch = SessionEpoch(2);
+        assert!(matches!(
+            live_clearance_snapshot_cached(&snapshot, &new_epoch),
+            Err(CadJobError::Stale(_))
+        ), "project change evicts the warm build");
 
         let mut other_doc = snapshot.clone();
         other_doc.document = std::sync::Arc::new((*snapshot.document).clone());
@@ -1042,7 +1052,6 @@ mod tests {
             (&new_token, &scope),
             (&new_revision, &scope),
             (&new_document, &scope),
-            (&snapshot, &new_scope),
         ] {
             assert!(try_resolved_mechanical_cached(snapshot, scope).is_none());
             assert!(!Rc::ptr_eq(
@@ -1050,6 +1059,18 @@ mod tests {
                 &effective_inputs_cached(snapshot, scope).unwrap()
             ));
         }
+        // Same-location scope bumps retain the warm resolution; only a new
+        // project (session epoch) evicts.
+        let (retained, _) = try_resolved_mechanical_cached(&snapshot, &new_scope)
+            .expect("same-location tab switch retains the warm resolution");
+        assert!(Rc::ptr_eq(&assembly, &retained));
+        assert!(Rc::ptr_eq(
+            &inputs,
+            &effective_inputs_cached(&snapshot, &new_scope).unwrap()
+        ));
+        let mut new_epoch = scope.clone();
+        new_epoch.session_epoch = SessionEpoch(2);
+        assert!(try_resolved_mechanical_cached(&snapshot, &new_epoch).is_none());
         let mut stale = snapshot.clone();
         Arc::make_mut(&mut stale.scene).revision += 1;
         assert!(matches!(

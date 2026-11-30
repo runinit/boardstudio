@@ -31,7 +31,7 @@ impl Runtime {
         let key = self.native_case_preview_key()?;
         self.previews.native_case_preview.published_if(|preview| {
             preview.lease.matches(&preview.owner)
-                && preview.owner.scope == key.scope
+                && preview.owner.scope.same_location(&key.scope)
                 && preview.content_fingerprint == key.content_fingerprint
         })
     }

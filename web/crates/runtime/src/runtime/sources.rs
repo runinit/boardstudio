@@ -191,16 +191,20 @@ impl Runtime {
             .cad_scene()
             .filter(|scene| {
                 scene.exact
-                    && scene.scope == scope
+                    && scene.scope.same_location(&scope)
                     && scene.token == token
                     && scene.prepared.revision == revision
             })
             .map(|scene| scene.prepared.clone());
-        let physical_document;
+        let physical_inputs;
         let document = if physical_case {
-            physical_document = captured_case_document(&accepted, &scope)
-                .map_err(|error| format!("Could not capture physical Case keycaps: {error:?}"))?;
-            &physical_document
+            // Borrow the cached projection instead of cloning the whole `ProjectDoc`.
+            physical_inputs =
+                boardstudio_web_host::cad_jobs::captured_case_inputs_cached(&accepted, &scope)
+                    .map_err(|error| {
+                        format!("Could not capture physical Case keycaps: {error:?}")
+                    })?;
+            &physical_inputs.0
         } else {
             &accepted.document
         };
@@ -247,7 +251,7 @@ impl Runtime {
             .cached_keycaps_cad_preview
             .borrow()
             .as_ref()
-            .filter(|preview| preview.scope == input.scope && preview.specs == input.specs)
+            .filter(|preview| preview.scope.same_location(&input.scope) && preview.specs == input.specs)
             .filter(|_| self.snapshot_current(input.token, &input.scope))
             .cloned()
     }
