@@ -38,6 +38,11 @@ pub(crate) fn validate_options(options: ExportMeshOptions) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn chord_span(radius: f64, budget: f64) -> f64 {
+    // Sagitta = 2 r sin²(angle / 4); this form stays stable for small angles.
+    4. * (0.5 * (budget / radius)).sqrt().min(1.).asin()
+}
+
 fn curve_steps(curve: EdgeCurve, budget: f64, angular: f64) -> usize {
     let (radius, sweep) = match curve {
         EdgeCurve::Line => return 1,
@@ -48,8 +53,7 @@ fn curve_steps(curve: EdgeCurve, budget: f64, angular: f64) -> usize {
             ..
         } => (major_radius, sweep),
     };
-    // Sagitta = 2 r sin²(angle / 4); this form stays stable for small angles.
-    let chord_span = 4. * (0.5 * (budget / radius)).sqrt().min(1.).asin();
+    let chord_span = chord_span(radius, budget);
     let span = angular.min(chord_span);
     let needed = (sweep.abs() / span).ceil() as usize;
     // The extra step retains the qualified analysis chord margin.

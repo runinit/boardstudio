@@ -58,3 +58,11 @@ pub fn preview_flat_sheet_mesh(
 ) -> Result<Option<MeshBuffers>, String> {
     layered::preview_flat_sheet_mesh(input)
 }
+
+/// Meshes prepared 2.5D geometry directly. Ambiguous and unsupported geometry
+/// returns `None` so callers can build the exact model instead.
+pub fn preview_layered_mesh(
+    input: &boardstudio_contracts::PreparedCaseIR,
+) -> Result<Option<MeshBuffers>, String> {
+    layered::preview::build(input)
+}

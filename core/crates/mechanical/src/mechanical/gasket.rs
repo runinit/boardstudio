@@ -1852,6 +1852,128 @@ mod tests {
     }
 
     #[test]
+    fn switching_gasket_carrier_pcb_to_plate_and_back_preserves_saved_pcb_tab_supports() {
+        let (mut doc, contours) = switched_board();
+        doc.outline.push(OutlineFeature::Polygon {
+            id: "base-perimeter".into(),
+            anchor_part_id: None,
+            points: contours[0].points.clone(),
+            operation: Operation::Add,
+        });
+        doc.boards[0].outline_ids.push("base-perimeter".into());
+        let tab = gasket_tab_catalogue_definition();
+        for (id, reference, x, y, rotation) in [
+            ("gasket-tab/1", "GT1", 60., 60., 0.),
+            ("gasket-tab/2", "GT2", 120., 30., 270.),
+        ] {
+            doc.parts.push(part_full(
+                id,
+                &tab.id,
+                reference,
+                x,
+                y,
+                rotation,
+                Side::Front,
+            ));
+            doc.boards[0].part_ids.push(id.into());
+        }
+        doc.definitions.push(tab);
+        gasket_configured(
+            &mut doc,
+            GasketStyle::PoronStrip,
+            GasketCarrier::Pcb,
+            PlateMode::Plated,
+            Some(cherish_compression()),
+            Some(CaseClosureSpec::Screws { hardware_id: None }),
+            None,
+        );
+        let set_carrier = |doc: &mut ProjectDoc, new_carrier| {
+            let Some(EnclosureArchitecture::Gasket { carrier, .. }) =
+                &mut doc.mechanical.as_mut().unwrap().architecture
+            else {
+                panic!("configured gasket architecture");
+            };
+            *carrier = new_carrier;
+        };
+        let config = doc.mechanical.as_mut().unwrap();
+        // Allow the physical PCB tabs to clear the cavity with either carrier.
+        config.clearance = 1.2;
+        config.gasket_layout = Some(fallback_gasket_layout());
+        let assembly = crate::mechanical::resolve(&doc, &contours);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let saved: Vec<_> = assembly
+            .gasket_supports
+            .iter()
+            .filter(|support| support.id.contains(":gasket-tab/"))
+            .map(|support| MechanicalGasketAnchor {
+                id: support.id.clone(),
+                region_id: support.region_id.clone(),
+                outline_key: support.outline_key.clone(),
+                anchor: support.anchor,
+                length: Some(support.length),
+                width: Some(support.width),
+                placement: Some(GasketPlacement::User),
+                unlinked: support.unlinked,
+            })
+            .collect();
+        assert_eq!(saved.len(), 2);
+        doc.mechanical
+            .as_mut()
+            .unwrap()
+            .gasket_layout
+            .as_mut()
+            .unwrap()
+            .supports = saved.clone();
+
+        set_carrier(&mut doc, GasketCarrier::Plate);
+        let plate = crate::mechanical::resolve(&doc, &contours);
+        assert!(!plate.generation_blocked, "{:?}", plate.diagnostics);
+        assert!(
+            plate
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Severity::Error)
+        );
+        assert!(!plate.gasket_supports.is_empty());
+        assert!(
+            plate
+                .gasket_supports
+                .iter()
+                .all(|s| !s.id.contains(":gasket-tab/"))
+        );
+        crate::case::prepare(&plate.case).unwrap();
+        assert_eq!(
+            doc.mechanical
+                .as_ref()
+                .unwrap()
+                .gasket_layout
+                .as_ref()
+                .unwrap()
+                .supports,
+            saved
+        );
+
+        set_carrier(&mut doc, GasketCarrier::Pcb);
+        let restored = crate::mechanical::resolve(&doc, &contours);
+        assert!(!restored.generation_blocked, "{:?}", restored.diagnostics);
+        assert_eq!(restored.gasket_supports.len(), saved.len());
+        for anchor in saved {
+            let support = restored
+                .gasket_supports
+                .iter()
+                .find(|s| s.id == anchor.id)
+                .unwrap();
+            assert_eq!(support.region_id, anchor.region_id);
+            assert_eq!(support.outline_key, anchor.outline_key);
+            assert_eq!(support.anchor, anchor.anchor);
+            assert_eq!(Some(support.length), anchor.length);
+            assert_eq!(Some(support.width), anchor.width);
+            assert_eq!(support.placement, anchor.placement);
+        }
+        crate::case::prepare(&restored.case).unwrap();
+    }
+
+    #[test]
     fn invalid_carrier_style_combinations_error_actionably() {
         for (style, carrier, plate_mode) in [
             (
