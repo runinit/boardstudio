@@ -373,9 +373,9 @@ impl ExteriorProfileSpec {
     pub fn validate(&self) -> Result<(), String> {
         if !self.typing_angle_deg.is_finite()
             || self.typing_angle_deg < 0.0
-            || self.typing_angle_deg > 25.0
+            || self.typing_angle_deg > 15.0
         {
-            return Err("Typing angle must be between 0 and 25 degrees.".into());
+            return Err("Typing angle must be between 0 and 15 degrees.".into());
         }
         if let Some(chin) = self.front_chin_height_mm {
             require_finite_positive(chin, "Front chin height")?;

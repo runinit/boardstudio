@@ -517,6 +517,27 @@ fn apply_typing_wedge(
         normal,
         semantic: Some(FeatureSemantic::TypingWedge),
     });
+    // A Sandwich bottom starts life as a flat laser-cut `ClosedPlate` sheet;
+    // the wedge turns it into a variable-thickness milled/printed foot while
+    // its top face (the stack interface) stays flat. Say so instead of
+    // silently emitting a sheet DXF that cannot be cut as drawn.
+    if matches!(
+        ctx.config.architecture,
+        Some(EnclosureArchitecture::Sandwich { .. })
+    ) {
+        push_warning(
+            diagnostics,
+            "typing-wedge-sandwich",
+            format!(
+                "Typing angle {angle:.1}° wedges the Sandwich bottom plate from \
+                 {:.2} mm at the front to {:.2} mm at the rear; it is no longer a flat \
+                 laser-cut sheet and must be milled or printed as a wedge.",
+                floor_top - z_front,
+                floor_top - z_rear
+            ),
+            vec![body.id.clone()],
+        );
+    }
     // Seat exposed underside weights flush against the sloped underside plane:
     // rotate the local frame by `-theta` about X so local `+Z` aligns with the
     // plane normal `(0, sin(theta), cos(theta))`, with the weight's top mating
@@ -2071,5 +2092,371 @@ mod tests {
             "{:?}",
             assembly.diagnostics
         );
+    }
+
+    fn angle_profile(angle: f64) -> ExteriorProfileSpec {
+        ExteriorProfileSpec {
+            typing_angle_deg: angle,
+            ..ExteriorProfileSpec::default()
+        }
+    }
+
+    fn arch_doc(architecture: EnclosureArchitecture, profile: ExteriorProfileSpec) -> ProjectDoc {
+        let mut doc = switch_document(vec![], vec![]);
+        let mut config = configuration("board");
+        config.architecture = Some(architecture);
+        config.exterior_profile = profile;
+        doc.mechanical = Some(config);
+        doc
+    }
+
+    fn mount_two_piece() -> TwoPieceSpec {
+        TwoPieceSpec {
+            bezel_top_height: 8.0,
+            bezel_margin: 4.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+        }
+    }
+
+    fn sandwich_layers() -> Vec<StackLayerSpec> {
+        [
+            ("base", StackLayerKind::ClosedPlate, 3.0),
+            ("mid", StackLayerKind::OpenMidFrame, 8.1),
+            ("plate", StackLayerKind::SwitchPlate, 1.5),
+            ("bezel", StackLayerKind::OpenMidFrame, 3.0),
+        ]
+        .into_iter()
+        .map(|(id, kind, thickness)| StackLayerSpec {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            thickness,
+            inset: None,
+        })
+        .collect()
+    }
+
+    fn gasket_fixture_doc(
+        profile: ExteriorProfileSpec,
+        carrier: GasketCarrier,
+        closure: Option<CaseClosureSpec>,
+    ) -> (ProjectDoc, Vec<Contour>) {
+        let input: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
+        ))
+        .unwrap();
+        let mut document: ProjectDoc = serde_json::from_value(input["document"].clone()).unwrap();
+        let contours: Vec<Contour> = serde_json::from_value(input["contours"].clone()).unwrap();
+        let config = document.mechanical.as_mut().unwrap();
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier,
+            plate_mode: PlateMode::Plated,
+            compression: Some(GasketCompressionSpec::poron_default()),
+            closure,
+            two_piece: None,
+        });
+        config.exterior_profile = profile;
+        (document, contours)
+    }
+
+    /// Exact typing-wedge contract shared by every architecture: the wedge
+    /// plane passes through the front base (`z_front == flat_base`) and drops
+    /// to `z_rear` at the rear edge, the floor/mating interface
+    /// (`body.z + thickness == flat_top`) never moves, the front floor never
+    /// thins, stock extends 1 mm below the rear corner for the clip, and the
+    /// lowered `BodyOp` body carries zero legacy fields with empty prepared
+    /// cavities.
+    #[track_caller]
+    fn assert_typing_wedge(
+        assembly: &MechanicalAssembly,
+        angle_deg: f64,
+        flat_base: f64,
+        flat_top: f64,
+        label: &str,
+    ) {
+        assert!(
+            !assembly.generation_blocked,
+            "{label} @{angle_deg}: {:?}",
+            assembly.diagnostics
+        );
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .all(|finding| finding.id != "mechanical:sculpting-lower"),
+            "{label} @{angle_deg} skipped the wedge: {:?}",
+            assembly.diagnostics
+        );
+        let prepared = crate::case::prepare(&assembly.case)
+            .unwrap_or_else(|error| panic!("{label} @{angle_deg} prepare: {error}"));
+        for (shell, prep) in assembly.case.bodies.iter().zip(&prepared.bodies) {
+            if shell.body.ops.is_empty() {
+                continue;
+            }
+            assert!(
+                shell
+                    .body
+                    .mounts
+                    .as_ref()
+                    .is_none_or(|mounts| mounts.is_empty())
+                    && shell
+                        .body
+                        .features
+                        .as_ref()
+                        .is_none_or(|features| features.is_empty())
+                    && shell
+                        .body
+                        .openings
+                        .as_ref()
+                        .is_none_or(|openings| openings.is_empty()),
+                "{label} @{angle_deg}: {} mixes BodyOp ops with legacy fields",
+                shell.body.id
+            );
+            assert!(
+                prep.regions.iter().all(|region| region.cavities.is_empty()),
+                "{label} @{angle_deg}: {} prepared cavities must stay empty for BodyOp bodies",
+                shell.body.id
+            );
+        }
+        let bottom = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|shell| shell.body.effective_role() == BodyRole::BottomCase)
+            .unwrap_or_else(|| panic!("{label} @{angle_deg}: missing BottomCase"));
+        let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
+        assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
+        let theta = angle_deg.to_radians();
+        assert!((normal.x - 0.0).abs() < 1e-9, "{label} normal = {normal:?}");
+        assert!(
+            (normal.y + theta.sin()).abs() < 1e-9,
+            "{label} normal = {normal:?}"
+        );
+        assert!(
+            (normal.z + theta.cos()).abs() < 1e-9,
+            "{label} normal = {normal:?}"
+        );
+        let (lo, hi) = contour_bounds(&bottom.contours);
+        let z_front = origin.z;
+        let z_rear = z_front - (hi.y - lo.y) * theta.tan();
+        assert!(
+            (origin.y - lo.y).abs() < 1e-9,
+            "{label} @{angle_deg}: wedge datum must sit on the front edge"
+        );
+        assert!(
+            (z_front - flat_base).abs() < 1e-6,
+            "{label} @{angle_deg}: z_front {z_front} != flat base {flat_base}"
+        );
+        assert!(
+            (bottom.body.z.unwrap() - z_rear).abs() < 1e-6,
+            "{label} @{angle_deg}: body.z {:?} != z_rear {z_rear}",
+            bottom.body.z
+        );
+        // The wedge only adds material under the floor toward the rear: the
+        // floor top / mating interface and the front floor thickness are exact.
+        assert!(
+            (bottom.body.z.unwrap() + bottom.body.thickness - flat_top).abs() < 1e-6,
+            "{label} @{angle_deg}: floor top moved from {flat_top}"
+        );
+        assert!(
+            (flat_top - z_front - (flat_top - flat_base)).abs() < 1e-6,
+            "{label} @{angle_deg}: front floor thinned"
+        );
+        let slab_min = bottom
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::Extrude { z_min, .. } => Some(*z_min),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (slab_min - (z_rear - 1.0)).abs() < 1e-6,
+            "{label} @{angle_deg}: stock min {slab_min} != z_rear - 1.0 ({})",
+            z_rear - 1.0
+        );
+    }
+
+    #[test]
+    fn customizable_typing_angles_wedge_every_architecture() {
+        type Builder = fn(ExteriorProfileSpec) -> (ProjectDoc, Vec<Contour>);
+        let cases: [(&str, Builder); 9] = [
+            ("tray-recessed", |profile| {
+                (tray_doc(profile, vec![]), pcb())
+            }),
+            ("tray-low-profile", |profile| {
+                let mut doc = tray_doc(profile, vec![]);
+                doc.mechanical.as_mut().unwrap().tray_profile = Some(TrayProfile::LowProfile);
+                (doc, pcb())
+            }),
+            ("top-mount", |profile| {
+                (
+                    arch_doc(
+                        EnclosureArchitecture::TopMount {
+                            two_piece: mount_two_piece(),
+                        },
+                        profile,
+                    ),
+                    pcb(),
+                )
+            }),
+            ("bottom-mount", |profile| {
+                (
+                    arch_doc(
+                        EnclosureArchitecture::BottomMount {
+                            two_piece: mount_two_piece(),
+                        },
+                        profile,
+                    ),
+                    pcb(),
+                )
+            }),
+            ("integrated-plate", |profile| {
+                (
+                    arch_doc(
+                        EnclosureArchitecture::IntegratedPlate {
+                            two_piece: mount_two_piece(),
+                        },
+                        profile,
+                    ),
+                    pcb(),
+                )
+            }),
+            ("sandwich", |profile| {
+                (
+                    arch_doc(
+                        EnclosureArchitecture::Sandwich {
+                            layers: sandwich_layers(),
+                        },
+                        profile,
+                    ),
+                    pcb(),
+                )
+            }),
+            ("gasket-plate-screws", |profile| {
+                gasket_fixture_doc(
+                    profile,
+                    GasketCarrier::Plate,
+                    Some(CaseClosureSpec::Screws { hardware_id: None }),
+                )
+            }),
+            ("gasket-pcb-screws", |profile| {
+                gasket_fixture_doc(
+                    profile,
+                    GasketCarrier::Pcb,
+                    Some(CaseClosureSpec::Screws { hardware_id: None }),
+                )
+            }),
+            ("gasket-pcb-magnets", |profile| {
+                gasket_fixture_doc(
+                    profile,
+                    GasketCarrier::Pcb,
+                    Some(CaseClosureSpec::Magnets {
+                        diameter_mm: 3.0,
+                        depth_mm: 2.1,
+                        step_height_mm: 3.0,
+                        radial_clearance_mm: 0.15,
+                        min_per_half: 4,
+                    }),
+                )
+            }),
+        ];
+        for (label, build) in cases {
+            let (flat_doc, contours) = build(ExteriorProfileSpec::default());
+            let flat = resolve(&flat_doc, &contours);
+            assert!(
+                !flat.generation_blocked,
+                "{label} flat baseline blocked: {:?}",
+                flat.diagnostics
+            );
+            let flat_bottom = flat
+                .case
+                .bodies
+                .iter()
+                .find(|shell| shell.body.effective_role() == BodyRole::BottomCase)
+                .unwrap_or_else(|| panic!("{label} flat: missing BottomCase"));
+            let flat_base = flat_bottom.body.z.unwrap();
+            let flat_top = flat_base + flat_bottom.body.thickness;
+            for angle in [4.5, 6.0, 8.0, 12.0] {
+                let (doc, contours) = build(angle_profile(angle));
+                let assembly = resolve(&doc, &contours);
+                assert_typing_wedge(&assembly, angle, flat_base, flat_top, label);
+            }
+        }
+    }
+
+    #[test]
+    fn sandwich_typing_wedge_warns_that_the_bottom_plate_leaves_flat_sheet() {
+        let doc = arch_doc(
+            EnclosureArchitecture::Sandwich {
+                layers: sandwich_layers(),
+            },
+            angle_profile(6.0),
+        );
+        let assembly = resolve(&doc, &pcb());
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert!(
+            assembly.diagnostics.iter().any(|finding| {
+                finding.id == "mechanical:typing-wedge-sandwich"
+                    && finding.severity == Severity::Warning
+            }),
+            "{:?}",
+            assembly.diagnostics
+        );
+        let bottom = body(&assembly, "bottom");
+        let (_, _, semantic) = clip_plane(bottom, "typing-wedge");
+        assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+    }
+
+    #[test]
+    fn split_two_half_tray_tilts_both_halves_on_one_datum() {
+        // 10 mm inter-half gap so the expanded frame outline stays two
+        // disjoint outer rings (a 4 mm gap would merge under the wall offset).
+        let halves = vec![
+            rectangle(0.0, 0.0, 25.0, 40.0),
+            rectangle(35.0, 0.0, 60.0, 40.0),
+        ];
+        let flat = resolve(&tray_doc(ExteriorProfileSpec::default(), vec![]), &halves);
+        assert!(!flat.generation_blocked, "{:?}", flat.diagnostics);
+        let flat_bottom = body(&flat, "bottom");
+        let flat_base = flat_bottom.body.z.unwrap();
+        let flat_top = flat_base + flat_bottom.body.thickness;
+
+        let doc = tray_doc(angle_profile(6.5), vec![]);
+        let assembly = resolve(&doc, &halves);
+        assert_typing_wedge(&assembly, 6.5, flat_base, flat_top, "split-tray");
+        let bottom = body(&assembly, "bottom");
+        assert!(
+            bottom.body.allow_multi_shell,
+            "split halves must lower with allow_multi_shell preserved"
+        );
+        let slabs: Vec<(f64, f64)> = bottom
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::Extrude {
+                    id, z_min, z_max, ..
+                } if id.starts_with("sculpt:slab:") => Some((*z_min, *z_max)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slabs.len(), 2, "one slab per half: {:?}", bottom.body.ops);
+        assert_eq!(
+            slabs[0], slabs[1],
+            "both halves share identical wedge stock bounds"
+        );
+        let prepared = crate::case::prepare(&assembly.case).unwrap();
+        let prepared_bottom = prepared
+            .bodies
+            .iter()
+            .find(|prep| prep.body.id == "bottom")
+            .unwrap();
+        assert_eq!(prepared_bottom.regions.len(), 2);
     }
 }

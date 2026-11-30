@@ -7,7 +7,28 @@ use super::{Fields, MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{CherryLipSpec, ExteriorProfileSpec};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
 use dioxus::prelude::*;
+
+/// Steepest customizable typing angle the wedge compiler accepts; mirrors
+/// the `ExteriorProfileSpec::validate` bound in Core.
+pub(crate) const TYPING_ANGLE_MAX_DEG: f64 = 15.0;
+
+/// One-click typing angles shown beside the free-form field; any other
+/// angle in `0°..=15°` (0.5° steps) stays typeable in the numeric field.
+pub(crate) const TYPING_ANGLE_PRESETS: [(&str, f64); 4] =
+    [("Flat 0°", 0.0), ("5°", 5.0), ("6°", 6.0), ("7°", 7.0)];
+
+pub(crate) fn with_typing_angle(
+    profile: &ExteriorProfileSpec,
+    angle_deg: f64,
+) -> ExteriorProfileSpec {
+    let mut next = profile.clone();
+    if angle_deg.is_finite() {
+        next.typing_angle_deg = angle_deg.clamp(0.0, TYPING_ANGLE_MAX_DEG);
+    }
+    next
+}
 
 pub(crate) fn default_cherry_lip() -> CherryLipSpec {
     CherryLipSpec {
@@ -67,16 +88,27 @@ pub(crate) fn ExteriorProfileSection(
                     unit: "°",
                     value: profile.typing_angle_deg,
                     min: 0.0,
-                    max: 25.0,
+                    max: TYPING_ANGLE_MAX_DEG,
                     step: 0.5,
                     on_commit: {
                         let profile = profile.clone();
-                        move |value| {
-                            let mut next = profile.clone();
-                            next.typing_angle_deg = value;
-                            commit_profile(send, next);
-                        }
+                        move |value| commit_profile(send, with_typing_angle(&profile, value))
                     },
+                }
+                div { class: "flex flex-wrap gap-1.5", role: "group", "aria-label": "Quick typing angles",
+                    for (label, angle) in TYPING_ANGLE_PRESETS {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            size: ButtonSize::Sm,
+                            aria_label: "Set typing angle to {label}",
+                            aria_pressed: profile.typing_angle_deg == angle,
+                            onclick: {
+                                let profile = profile.clone();
+                                move |_| commit_profile(send, with_typing_angle(&profile, angle))
+                            },
+                            "{label}"
+                        }
+                    }
                 }
                 ToggleField {
                     label: "Limit front chin height",
@@ -206,5 +238,63 @@ pub(crate) fn ExteriorProfileSection(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_angle_presets_and_custom_angles_commit_valid_profiles() {
+        let empty = ExteriorProfileSpec::default();
+        assert_eq!(
+            TYPING_ANGLE_PRESETS.map(|(_, angle)| angle),
+            [0.0, 5.0, 6.0, 7.0]
+        );
+        for (_, angle) in TYPING_ANGLE_PRESETS {
+            let next = with_typing_angle(&empty, angle);
+            assert_eq!(next.typing_angle_deg, angle);
+            next.validate().expect("preset angle stays valid");
+        }
+        assert!(with_typing_angle(&empty, 0.0).is_default());
+        assert_eq!(active_feature_count(&with_typing_angle(&empty, 5.0)), 1);
+
+        // Any customizable angle between presets survives untouched.
+        let custom = with_typing_angle(&empty, 6.5);
+        assert_eq!(custom.typing_angle_deg, 6.5);
+        custom.validate().expect("custom 6.5° angle stays valid");
+
+        // Out-of-range and non-finite edits never fail Core validation.
+        assert_eq!(
+            with_typing_angle(&empty, 20.0).typing_angle_deg,
+            TYPING_ANGLE_MAX_DEG
+        );
+        assert_eq!(with_typing_angle(&empty, -2.0).typing_angle_deg, 0.0);
+        assert_eq!(with_typing_angle(&custom, f64::NAN).typing_angle_deg, 6.5);
+        with_typing_angle(&empty, 20.0)
+            .validate()
+            .expect("clamped angle stays valid");
+    }
+
+    #[test]
+    fn front_chin_toggle_keeps_a_tuned_height_and_clears_cleanly() {
+        let empty = ExteriorProfileSpec::default();
+        let enabled = with_front_chin(&empty, true);
+        assert_eq!(enabled.front_chin_height_mm, Some(default_chin_height_mm()));
+        enabled.validate().expect("default chin stays valid");
+
+        let mut tuned = enabled.clone();
+        tuned.front_chin_height_mm = Some(17.5);
+        assert_eq!(
+            with_front_chin(&tuned, true).front_chin_height_mm,
+            Some(17.5)
+        );
+        assert!(
+            with_front_chin(&tuned, false)
+                .front_chin_height_mm
+                .is_none()
+        );
+        assert!(with_front_chin(&tuned, false).is_default());
     }
 }
