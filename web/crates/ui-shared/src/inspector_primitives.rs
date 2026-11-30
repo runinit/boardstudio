@@ -284,10 +284,43 @@ pub fn DisclosureCard(
     #[props(into, optional)] badge: Option<String>,
     #[props(default)] badge_tone: StatusBadgeTone,
     #[props(default)] default_open: bool,
+    #[props(into, optional)] finding_key: Option<String>,
     children: Element,
 ) -> Element {
+    let is_open = use_signal(|| default_open);
+    #[cfg(target_arch = "wasm32")]
+    let listener =
+        use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<crate::DomEventListener>)));
+    let on_mount = move |event: MountedEvent| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use boardstudio_web_host::dom;
+            let Some(details) = dom::mounted_element(&event) else {
+                return;
+            };
+            let target = details.clone();
+            let mut is_open = is_open;
+            // Native summary activation and finding navigation both set the
+            // same details element. Read its state once per native toggle.
+            let mut sync_open = move || {
+                let open = dom::has_attribute(&details, "open");
+                if *is_open.peek() != open {
+                    is_open.set(open);
+                }
+            };
+            sync_open();
+            *listener.borrow_mut() = crate::DomEventListener::listen(
+                target.as_web_sys().as_ref(),
+                "toggle",
+                false,
+                move |_| sync_open(),
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = event;
+    };
     rsx! {
-        details { class: "od-disclosure", open: default_open,
+        details { class: "od-disclosure", open: is_open(), onmounted: on_mount,
             summary {
                 svg {
                     view_box: "0 0 24 24",
@@ -304,7 +337,12 @@ pub fn DisclosureCard(
                     StatusBadge { label: badge, tone: badge_tone }
                 }
             }
-            div { class: "od-disc-body", {children} }
+            div {
+                class: "od-disc-body",
+                tabindex: finding_key.as_ref().map(|_| "-1"),
+                "data-case-finding": finding_key,
+                if is_open() { {children} }
+            }
         }
     }
 }

@@ -90,63 +90,71 @@ impl CaseSelection {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct CaseKeycapsSource {
     scope: Scope,
-    token: SnapshotToken,
-    revision: u64,
-    prepared: Option<boardstudio_model::model::PreparedCaseAssemblyIR>,
+    content_fingerprint: [u8; 32],
+    // Only exact prepared bodies enter the fit resolver. Their content is
+    // comparable across accepted revisions.
+    exact: Option<Rc<crate::runtime::CadScene>>,
+}
+
+impl PartialEq for CaseKeycapsSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && self.content_fingerprint == other.content_fingerprint
+            && match (&self.exact, &other.exact) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a.prepared.bodies == b.prepared.bodies,
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 fn use_case_keycaps(
     runtime: Rc<Runtime>,
     scope: &Scope,
-    token: SnapshotToken,
-    revision: u64,
+    exact: Option<Rc<CadScene>>,
 ) -> (Option<Rc<crate::runtime::KeycapsCadPreview>>, Element) {
     let store = use_app_store();
-    // Targeted subscriptions replacing the blanket runtime-version read. The
-    // keycap source below stays a live runtime read.
-    let _scope = (store.scope)();
-    let _snapshot_meta = (store.snapshot_meta)();
-    let _document = store.document.read().clone();
-    let _cad_scene = store.previews.cad_scene.read().clone();
-    let source = runtime
-        .model()
-        .accepted
+    let snapshot_meta = (store.snapshot_meta)();
+    let fingerprint = use_memo(use_reactive((&snapshot_meta, scope), {
+        let runtime = runtime.clone();
+        move |(_, scope)| {
+            let accepted = runtime.with_model(|model| model.accepted.clone())?;
+            crate::runtime::keycaps_input_fingerprint(&accepted, &scope)
+        }
+    }))();
+    let current = runtime
+        .with_model(|model| model.accepted.clone())
         .filter(|accepted| {
-            // Snapshot-exact keycap source: the scope still names the live
-            // accepted snapshot via ScopedOwner (token and revision included).
-            ScopedOwner::new(scope.clone(), token, revision).is_current(
-                runtime.scope().as_ref(),
-                Some(accepted),
-                None,
-            ) && accepted.document.keycaps.is_some()
-        })
-        .map(|_| CaseKeycapsSource {
+            snapshot_meta.is_some_and(|meta| {
+                ScopedOwner::new(scope.clone(), meta.token, meta.revision).is_current(
+                    runtime.scope().as_ref(),
+                    Some(accepted),
+                    None,
+                )
+            })
+        });
+    let source = fingerprint
+        .zip(current.as_ref())
+        .map(|(content_fingerprint, _)| CaseKeycapsSource {
             scope: scope.clone(),
-            token,
-            revision,
-            prepared: runtime
-                .cad_scene()
-                .filter(|scene| {
-                    scene.exact
-                        && scene.scope == *scope
-                        && scene.token == token
-                        && scene.snapshot.document.revision == revision
-                        && scene.prepared.revision == revision
-                })
-                .map(|scene| scene.prepared.clone()),
+            content_fingerprint,
+            exact,
         });
     let mut retry = use_signal(|| 0_u64);
     let resolved = use_memo(use_reactive((&source, &retry()), {
         let runtime = runtime.clone();
         move |(source, _retry)| {
-            source.as_ref().map(|source| {
+            source.map(|source| {
+                let accepted = runtime
+                    .with_model(|model| model.accepted.clone())
+                    .ok_or("No accepted Keycaps source")?;
                 runtime.resolve_case_keycaps_preview(
-                    source.scope.clone(),
-                    source.token,
-                    source.revision,
+                    source.scope,
+                    accepted.token,
+                    accepted.document.revision,
                 )
             })
         }
@@ -162,12 +170,12 @@ fn use_case_keycaps(
             let input = if blocked {
                 None
             } else {
-                source
+                current
                     .as_ref()
-                    .map(|source| crate::runtime::KeycapsPreviewInput {
-                        scope: source.scope.clone(),
-                        token: source.token,
-                        revision: source.revision,
+                    .map(|accepted| crate::runtime::KeycapsPreviewInput {
+                        scope: scope.clone(),
+                        token: accepted.token,
+                        revision: accepted.document.revision,
                         specs: fit.specs.clone(),
                     })
             };
@@ -289,20 +297,11 @@ pub(crate) fn CaseViewport(
     let mechanical_settings =
         try_use_context::<mechanical_settings::MechanicalSettingsSlot>().map(|slot| slot.current());
     let scope = source.scope();
-    let (retained_scene, preview, fallback_identity) = match &source {
-        CaseViewportSource::Scene { scene, pcb_preview } => (
-            Some(scene.clone()),
-            pcb_preview.clone(),
-            (scene.token, scene.snapshot.document.revision),
-        ),
-        CaseViewportSource::Preview(preview) => (
-            None,
-            Some(preview.clone()),
-            (
-                preview.owner.snapshot_token,
-                preview.accepted_document.revision,
-            ),
-        ),
+    let (retained_scene, preview) = match &source {
+        CaseViewportSource::Scene { scene, pcb_preview } => {
+            (Some(scene.clone()), pcb_preview.clone())
+        }
+        CaseViewportSource::Preview(preview) => (None, Some(preview.clone())),
     };
     let live_preview = (use_context::<crate::CaseGenerationState>().live_preview)();
     let mechanical = mechanical_settings.as_ref().and_then(|settings| {
@@ -312,11 +311,8 @@ pub(crate) fn CaseViewport(
     });
     let (displayed_scene, exact_scene) =
         use_case_scenes(&runtime, scope, retained_scene, live_preview, mechanical);
-    let (token, revision) = displayed_scene.as_ref().map_or(fallback_identity, |scene| {
-        (scene.token, scene.snapshot.document.revision)
-    });
     let (keycaps_preview, keycaps_feedback) =
-        use_case_keycaps(runtime.clone(), scope, token, revision);
+        use_case_keycaps(runtime.clone(), scope, exact_scene.clone());
     let instance_selection = use_context::<InstanceSelection>();
     let selection_adapter = use_context::<SelectionAdapter>();
     let selection = use_context::<CaseSelection>();
@@ -651,13 +647,9 @@ fn select_native_preview_model(
     {
         return false;
     }
-    let Some(part_id) = crate::case_preview::native_preview_pick_part_id(
-        preview,
-        &identity.scope,
-        identity.snapshot_token,
-        identity.revision,
-        model_reference,
-    ) else {
+    let Some(part_id) =
+        crate::case_preview::native_preview_pick_part_id(preview, &identity.scope, model_reference)
+    else {
         return false;
     };
     let Some(context) = crate::objects::context_for_part(&model, &part_id) else {

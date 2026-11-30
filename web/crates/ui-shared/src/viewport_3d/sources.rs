@@ -24,27 +24,40 @@ pub fn use_keycaps_cad_preview(
     input: Option<KeycapsPreviewInput>,
 ) -> KeycapsCadPreviewState {
     let active = use_hook(|| Rc::new(Cell::new(None::<Task>)));
-    let mut preview = use_signal(|| None::<(KeycapsPreviewInput, Rc<KeycapsCadPreview>)>);
+    let mut preview = use_signal(|| None::<Rc<KeycapsCadPreview>>);
     let mut error = use_signal(|| None::<(KeycapsPreviewInput, String)>);
     let mut retry_generation = use_signal(|| 0_u64);
     use_effect(use_reactive((&input, &retry_generation()), {
         let runtime = runtime.clone();
         move |(input, _retry)| {
+            let ready = input
+                .as_ref()
+                .and_then(|input| runtime.cached_keycaps_cad_preview(input));
             if let Some(task) = active.take() {
                 task.cancel();
             }
-            preview.set(None);
-            error.set(None);
-            let Some(input) = input else { return };
-            if let Some(ready) = runtime.cached_keycaps_cad_preview(&input) {
-                preview.set(Some((input, ready)));
+            if error.peek().is_some() {
+                error.set(None);
+            }
+            if let Some(ready) = ready {
+                if !preview
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|previous| Rc::ptr_eq(previous, &ready))
+                {
+                    preview.set(Some(ready));
+                }
                 return;
             }
+            if preview.peek().is_some() {
+                preview.set(None);
+            }
+            let Some(input) = input else { return };
             let runtime = runtime.clone();
             // Dioxus drops the task on unmount, which cancels just this worker job.
             active.set(Some(spawn(async move {
                 match runtime.request_keycaps_cad_preview(input.clone()).await {
-                    Ok(ready) => preview.set(Some((input, ready))),
+                    Ok(ready) => preview.set(Some(ready)),
                     Err(message) => error.set(Some((input, message))),
                 }
             })));
@@ -52,7 +65,11 @@ pub fn use_keycaps_cad_preview(
     }));
     let retry = use_callback(move |_| retry_generation += 1);
     let preview = preview()
-        .and_then(|(source, ready)| (input.as_ref() == Some(&source)).then_some(ready))
+        .filter(|ready| {
+            input
+                .as_ref()
+                .is_some_and(|input| ready.scope == input.scope && ready.specs == input.specs)
+        })
         .or_else(|| runtime.cached_keycaps_cad_preview(input.as_ref()?));
     let error =
         error().and_then(|(failed, message)| (input.as_ref() == Some(&failed)).then_some(message));

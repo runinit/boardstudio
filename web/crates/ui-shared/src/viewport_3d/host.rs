@@ -392,24 +392,12 @@ pub fn Viewport3D(
         let runtime = runtime.clone();
         let source = source.clone();
         let scope = view.identity.0.clone();
-        // A retained canonical scene keeps the keycaps it was projected with, so
-        // they must match the scene's own identity rather than the newer accepted one.
-        let retained_keycaps = source
-            .is_retained()
-            .then_some((view.identity.1, view.identity.2));
         Rc::new(move || {
             runtime.scope().as_ref() == Some(&scope)
                 && source.is_current(&runtime)
-                && keycaps_preview.as_ref().is_none_or(|preview| {
-                    runtime.scope().as_ref() == Some(&preview.scope)
-                        && match retained_keycaps {
-                            Some(identity) => identity == (preview.token, preview.revision),
-                            None => runtime.model().accepted.as_ref().is_some_and(|accepted| {
-                                accepted.token == preview.token
-                                    && accepted.document.revision == preview.revision
-                            }),
-                        }
-                })
+                && keycaps_preview
+                    .as_ref()
+                    .is_none_or(|preview| runtime.scope().as_ref() == Some(&preview.scope))
         })
     });
     let generated_layers = projection
@@ -715,10 +703,6 @@ impl SourceView<'_> {
 }
 
 impl ViewportSource {
-    fn is_retained(&self) -> bool {
-        matches!(self, Self::Layout(_, Some(_)))
-    }
-
     fn view<'a>(
         &'a self,
         model_rows: Option<&'a ModelDeliveryRows>,
@@ -744,7 +728,7 @@ impl ViewportSource {
                     (None, None) => return None,
                 };
                 let preview = case.preview.as_ref().filter(|preview| {
-                    preview.owner.scope == *identity.0 && preview.owner.snapshot_token == identity.1
+                    preview.owner.scope == *identity.0 && preview.lease.matches(&preview.owner)
                 });
                 Some(SourceView {
                     identity,
@@ -811,6 +795,11 @@ impl ViewportSource {
     pub(super) fn is_current(&self, runtime: &Runtime) -> bool {
         match self {
             Self::Case(case) => {
+                if let Some(preview) = &case.preview
+                    && !preview.lease.matches(&preview.owner)
+                {
+                    return false;
+                }
                 if let Some(scene) = &case.scene {
                     let scope = runtime.scope();
                     if scope.as_ref() != Some(&scene.scope) {
@@ -1708,8 +1697,10 @@ mod host_tests {
         assert!(
             key(&base, "dark", Some(&current_keycaps)) != key(&base, "dark", Some(&keycaps(10, 3)))
         );
-        // Mismatched keycaps bypass the cache so `project_source` reports them.
-        assert!(key(&base, "dark", Some(&keycaps(9, 4))).is_none());
+        // The keycap generation can remain current across newer viewer revisions.
+        assert!(
+            key(&base, "dark", Some(&keycaps(9, 4))) == key(&base, "dark", Some(&current_keycaps))
+        );
 
         let case_source = ViewportSource::Case(CaseViewerSource {
             scene: None,
