@@ -1,11 +1,28 @@
 //! Private page-action admission for Case generation.
 //!
 //! This is the page-level projection of the shared Core capability used again
-//! by `cad_jobs::preparation_request`. Keep the presentation path allocation-
-//! free because it evaluates during ordinary renders.
+//! by `cad_jobs::preparation_request`.
 
+use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
-use boardstudio_model::model::{ProjectDoc, SceneDelta};
+use boardstudio_model::model::ProjectDoc;
+use boardstudio_model::model::SceneDelta;
+use boardstudio_web_host::cad_jobs::effective_inputs_cached;
+
+pub fn is_ready_for_snapshot(
+    snapshot: &AcceptedSnapshot,
+    resolved_document: &ProjectDoc,
+    scope: &Scope,
+    configured: bool,
+) -> bool {
+    boardstudio_model::case_readiness::case_preparation_ready(
+        resolved_document,
+        &snapshot.scene,
+        &scope.board_id,
+        configured,
+    ) && effective_inputs_cached(snapshot, scope)
+        .is_ok_and(|inputs| inputs.case_findings_are_clear())
+}
 
 /// Whether the selected target may generate Case output.
 ///
@@ -168,21 +185,27 @@ mod tests {
     #[test]
     fn a_case_conflict_naming_one_half_blocks_only_that_half() {
         let (document, scene) = conflicted_pair_scene();
-        // The conflicted half is not admitted...
-        assert!(
-            !is_ready(&document, &scene, "main-board", true, Some("right")),
-            "the half whose linked feature cannot fit its outline is not admitted"
-        );
-        // ...while the half the finding does not name keeps its own readiness.
-        assert!(
-            is_ready(&document, &scene, "main-board", true, Some("left")),
-            "a conflict naming only the sibling half cannot block this half"
-        );
-        // A board-level reading covers every half of that board.
-        assert!(
-            !is_ready(&document, &scene, "main-board", true, None),
-            "the board-level admission covers the conflicted half"
-        );
+        let snapshot = AcceptedSnapshot {
+            token: boardstudio_application::SnapshotToken(1),
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            document: std::sync::Arc::new(document),
+            scene: std::sync::Arc::new(scene),
+        };
+        for (instance_id, expected) in [(Some("right"), false), (Some("left"), true), (None, false)]
+        {
+            let scope = Scope {
+                session_epoch: snapshot.session_epoch,
+                scope_epoch: 0,
+                document_id: snapshot.document.id.clone(),
+                board_id: "main-board".into(),
+                instance_id: instance_id.map(str::to_owned),
+            };
+            assert_eq!(
+                is_ready_for_snapshot(&snapshot, &snapshot.document, &scope, true),
+                expected,
+                "readiness for {instance_id:?}"
+            );
+        }
     }
 
     #[test]

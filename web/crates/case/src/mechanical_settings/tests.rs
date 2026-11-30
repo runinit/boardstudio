@@ -603,6 +603,14 @@ mod render_tests {
         let state = use_mechanical_settings(case_state, on_finding);
         assert!(state.status.as_ref().is_some_and(|status| status.editable));
         ready.set(Some(state.generation_ready));
+        if let Some(hole_loaded) = try_use_context::<Rc<Cell<bool>>>() {
+            hole_loaded.set(
+                state
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.hole_loaded),
+            );
+        }
         let slot = use_reactive_slot(state);
         use_context_provider(|| MechanicalSettingsSlot(slot));
         let basics_only = try_use_context::<bool>().unwrap_or(true);
@@ -656,6 +664,35 @@ mod render_tests {
             ready.get().expect("settings state was projected"),
             changes.edits,
         )
+    }
+
+    #[test]
+    fn mounting_hole_load_leaves_the_accepted_resolution_memo_warm() {
+        let document = TestDoc::new("hole-load")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|document| document.mechanical = Some(default_mech_config("board")))
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).unwrap();
+        let hole_loaded = Rc::new(Cell::new(false));
+        let mut dom = VirtualDom::new(settings_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context(hole_loaded.clone());
+        dom.provide_root_context(Rc::new(Cell::new(None::<bool>)));
+
+        let before = SETTINGS_RESOLVES.with(Cell::get);
+        dom.rebuild_to_vec();
+        assert!(!hole_loaded.get());
+        assert_eq!(SETTINGS_RESOLVES.with(Cell::get) - before, 1);
+        for _ in 0..4 {
+            dom.render_immediate_to_vec();
+            if hole_loaded.get() {
+                break;
+            }
+        }
+        assert!(hole_loaded.get(), "the real mounting-hole loader completed");
+        assert_eq!(SETTINGS_RESOLVES.with(Cell::get) - before, 1);
     }
 
     fn attribute_values(edits: &[Mutation], name: &str) -> Vec<String> {

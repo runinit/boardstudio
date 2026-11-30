@@ -7,6 +7,7 @@
 //! presentation all reuse it. Filled in by the effective-inputs slice.
 use crate::geometry::board_contours;
 use crate::model::*;
+use std::collections::BTreeMap;
 
 use super::change::MechanicalTarget;
 
@@ -216,6 +217,7 @@ pub fn resolved_pair_gasket_supports(
         Err(_) => destination_contours(board_contours, instance),
     };
     let mut resolved = Vec::new();
+    let mut author_supports = BTreeMap::new();
     for feature in &pair.features {
         if feature.kind != MechanicalFeatureKind::GasketSupport {
             continue;
@@ -230,13 +232,23 @@ pub fn resolved_pair_gasket_supports(
         if member.state != MechanicalFeatureState::Linked {
             continue;
         }
-        let Some(author_support) =
-            author_resolved_gasket_support(document, board_contours, feature)?
+        let supports = match author_supports.entry(feature.author.as_str()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                author_resolved_gasket_assembly(document, board_contours, &feature.author)?,
+            ),
+        };
+        let Some(author_member) = super::features::feature_member(feature, &feature.author) else {
+            continue;
+        };
+        let Some(author_support) = supports
+            .iter()
+            .find(|support| support.id == author_member.feature_id)
         else {
             continue;
         };
         let mut support = if feature.author == *instance_id {
-            author_support
+            author_support.clone()
         } else {
             let mapping = if pair
                 .members
@@ -247,7 +259,7 @@ pub fn resolved_pair_gasket_supports(
             } else {
                 super::features::inverse_pose(pair.mapping)
             };
-            super::features::mirror_support(mapping, &author_support)
+            super::features::mirror_support(mapping, author_support)
         };
         support.id.clone_from(&member.feature_id);
         support.pair_id = Some(feature.id.clone());
@@ -285,33 +297,33 @@ pub(super) fn pair_support_conflict(
         .map(|other| format!("The linked gasket overlaps local feature {other}."))
 }
 
-/// The author's resolved support, from the author's accepted contours.
-fn author_resolved_gasket_support(
+/// Resolve all supports once in the author's accepted coordinate frame.
+fn author_resolved_gasket_assembly(
     document: &ProjectDoc,
     board_contours: &[BoardContours],
-    feature: &MechanicalFeature,
-) -> Result<Option<MechanicalGasketSupport>, String> {
+    author_id: &str,
+) -> Result<Vec<MechanicalGasketSupport>, String> {
     let projected = boardstudio_core_kernel::outline_edit::resolved_doc(document);
     let document = projected.as_ref();
     let author_target = MechanicalTarget::Instance {
-        instance_id: feature.author.clone(),
+        instance_id: author_id.to_owned(),
     };
     // The author's configuration is read without the gasket projection so resolving its
     // own support cannot recurse through this path.
     let configuration =
         effective_inputs_inner(document, board_contours, &author_target, false)?.configuration;
     let Some(hardware) = document.hardware.as_ref() else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let Some(author) = hardware
         .instances
         .iter()
-        .find(|instance| instance.id == feature.author)
+        .find(|instance| instance.id == author_id)
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let mut author_document = document.clone();
-    author_document.physical_instance_id = Some(feature.author.clone());
+    author_document.physical_instance_id = Some(author_id.to_owned());
     author_document.mechanical = Some(configuration);
     // The author's own anchor is already projected into that configuration, so the
     // recursive resolve must not reflect any pair-linked gasket support itself: that
@@ -338,16 +350,14 @@ fn author_resolved_gasket_support(
     if author.flipped {
         contours = mirror_contours(contours);
     }
-    let assembly = crate::mechanical::resolve(&author_document, &contours);
-    let member_feature_id = feature
-        .members
-        .iter()
-        .find(|member| member.instance_id == feature.author)
-        .map(|member| member.feature_id.as_str());
-    Ok(assembly
-        .gasket_supports
-        .into_iter()
-        .find(|support| Some(support.id.as_str()) == member_feature_id))
+    #[cfg(test)]
+    AUTHOR_GASKET_RESOLVES.with(|count| count.set(count.get() + 1));
+    Ok(crate::mechanical::resolve(&author_document, &contours).gasket_supports)
+}
+
+#[cfg(test)]
+thread_local! {
+    static AUTHOR_GASKET_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Recomputes one board's contours when the caller has no accepted projection for it.

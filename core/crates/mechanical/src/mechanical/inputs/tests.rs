@@ -1063,3 +1063,133 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
         .unwrap();
     assert!((moved.at.x - first.at.x - 20.).abs() < 0.001);
 }
+
+#[test]
+fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit() {
+    use crate::mechanical::{default_gasket_layout, default_internal_gasket, features};
+
+    let mut local = configuration("board");
+    local.mount = MechanicalMount::Gasket;
+    local.bottom_thickness = 3.0;
+    local.gasket_travel = Some(0.2);
+    local.gasket_layout = Some(default_gasket_layout());
+    local.internal_gasket = Some(InternalGasketConfiguration {
+        support_count: 6,
+        auto_count: Some(false),
+        ..default_internal_gasket()
+    });
+    let construction = SharedEnclosureSpec::from_configuration(&local);
+    let mut right = instance(
+        "right",
+        "board",
+        MechanicalConstructionOwnership::Pair,
+        Some(local.clone()),
+    );
+    right.half = "right".into();
+    right.flipped = true;
+    let mut hardware = hardware(
+        vec![
+            instance(
+                "left",
+                "board",
+                MechanicalConstructionOwnership::Pair,
+                Some(local),
+            ),
+            right,
+        ],
+        None,
+        HardwareTransport::None,
+    );
+    hardware.topology = HardwareTopology::Split;
+    // The translated reflection sends some supports outside the destination half.
+    let mapping = pose(35.0, 0.0, 0.0);
+    hardware.pairs.push(mirror_pair(
+        "gasket-pair",
+        ["left", "right"],
+        mapping,
+        construction,
+        vec![],
+    ));
+    let mut document = document_with(board("board", vec![], 1.6), hardware);
+    let contours = [BoardContours {
+        board_id: "board".into(),
+        contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
+    }];
+    let generated = author_resolved_gasket_assembly(&document, &contours, "left").unwrap();
+    assert_eq!(generated.len(), 6);
+    let pair = &mut document.hardware.as_mut().unwrap().pairs[0];
+    pair.features = generated
+        .iter()
+        .map(|support| MechanicalFeature {
+            id: format!("shared/{}", support.id),
+            kind: MechanicalFeatureKind::GasketSupport,
+            author: "left".into(),
+            value: MechanicalFeatureValue::GasketSupport {
+                anchor: MechanicalGasketAnchor {
+                    region_id: support.region_id.clone(),
+                    outline_key: support.outline_key.clone(),
+                    width: Some(support.width),
+                    length: Some(support.length),
+                    ..anchor_at(&support.id, support.anchor)
+                },
+            },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: "left".into(),
+                    feature_id: support.id.clone(),
+                    state: MechanicalFeatureState::Linked,
+                },
+                MechanicalFeatureMember {
+                    instance_id: "right".into(),
+                    feature_id: format!("right/{}", support.id),
+                    state: MechanicalFeatureState::Linked,
+                },
+            ],
+        })
+        .collect();
+
+    let count_before = AUTHOR_GASKET_RESOLVES.with(std::cell::Cell::get);
+    let actual = effective_inputs(
+        &document,
+        &contours,
+        &MechanicalTarget::Instance {
+            instance_id: "right".into(),
+        },
+    )
+    .unwrap()
+    .gasket_supports;
+    assert_eq!(
+        AUTHOR_GASKET_RESOLVES.with(std::cell::Cell::get) - count_before,
+        1
+    );
+    assert_eq!(actual.len(), 6);
+
+    let hardware = document.hardware.as_ref().unwrap();
+    let destination = crate::mechanical::expanded_outline(
+        &destination_contours(&contours, &hardware.instances[1]),
+        hardware.pairs[0].construction.clearance + hardware.pairs[0].construction.wall_thickness,
+        document.revision,
+    )
+    .unwrap();
+    // Unbatched reference resolves the full author assembly afresh for each member.
+    for (actual, feature) in actual.iter().zip(&hardware.pairs[0].features) {
+        let author = author_resolved_gasket_assembly(&document, &contours, "left")
+            .unwrap()
+            .into_iter()
+            .find(|support| support.id == feature.members[0].feature_id)
+            .unwrap();
+        let mut expected = features::mirror_support(mapping, &author);
+        expected.id.clone_from(&feature.members[1].feature_id);
+        expected.pair_id = Some(feature.id.clone());
+        expected.mirror_axis = None;
+        if !super::super::inside_outline(expected.at, &destination) {
+            expected.fit_error = Some(
+                "The reflected gasket support does not associate with this half's board outline."
+                    .into(),
+            );
+        }
+        assert_eq!(actual, &expected);
+    }
+    assert!(actual.iter().any(|support| support.fit_error.is_none()));
+    assert!(actual.iter().any(|support| support.fit_error.is_some()));
+}
