@@ -132,18 +132,8 @@ pub struct BindingProjectionSources {
     pub current_encoder_projection: Rc<dyn Fn() -> Option<EncoderInputProjection>>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct BindingEditorProjection {
-    pub effective_layer_id: String,
-    pub key_label: String,
-    pub binding: KeyBinding,
-    pub layers: Rc<[BindingLayerChoice]>,
-    pub macros: Rc<[BindingMacroChoice]>,
-}
-
 pub struct BindingActions {
     pub enabled: bool,
-    pub projection: Option<Rc<BindingEditorProjection>>,
     pub encoder_projection: Option<Rc<EncoderEditorProjection>>,
     pub error: Option<String>,
     pub on_commit: EventHandler<(String, BindingTarget, KeyBinding)>,
@@ -160,7 +150,7 @@ pub fn use_binding_operations(
     let model = runtime.model();
     let enabled =
         workspace() == Workspace::Keymap && admission_current() && sources.source.is_some();
-    let (projection, encoder_projection) = if let (Some(src), Some(snap), Some(view)) = (
+    let encoder_projection = if let (Some(src), Some(snap), Some(_view)) = (
         sources.source.as_ref(),
         model.accepted.as_ref(),
         sources.view.as_ref(),
@@ -214,16 +204,6 @@ pub fn use_binding_operations(
                     KeyBinding::None
                 })
         };
-        let key_proj = model.selected_part_ids.first().and_then(|id| {
-            let k = view.keys.iter().find(|k| k.id.as_ref() == id.as_str())?;
-            Some(Rc::new(BindingEditorProjection {
-                effective_layer_id: eff_layer.clone(),
-                key_label: k.reference.to_string(),
-                binding: read_key(id),
-                layers: layers.clone(),
-                macros: macros.clone(),
-            }))
-        });
         let enc_proj = sources.encoder_projection.read().as_ref().map(|ep| {
             let rows: Vec<_> = ep
                 .encoders
@@ -258,9 +238,9 @@ pub fn use_binding_operations(
             })
         });
         let _ = src;
-        (key_proj, enc_proj)
+        enc_proj
     } else {
-        (None, None)
+        None
     };
     let latest_board_id = use_hook(|| Rc::new(RefCell::new(None::<String>)));
     *latest_board_id.borrow_mut() = sources.source.as_ref().map(|s| s.scope.board_id.clone());
@@ -304,7 +284,6 @@ pub fn use_binding_operations(
     );
     BindingActions {
         enabled,
-        projection,
         encoder_projection,
         error: error(),
         on_commit,

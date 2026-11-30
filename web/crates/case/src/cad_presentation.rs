@@ -590,7 +590,7 @@ pub fn CasePanel(
     let actions = use_case_actions(generation_ready);
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),
-        native_preview_slice.key,
+        runtime.native_case_preview_key(),
     );
     use_effect(use_reactive((&native_preview_slice.snapshot,), {
         let runtime = runtime.clone();

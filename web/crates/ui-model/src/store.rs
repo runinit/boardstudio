@@ -81,9 +81,8 @@ mod reactive {
     use boardstudio_model::model::{ProjectDoc, SceneDelta};
     use boardstudio_web_runtime::runtime::Runtime;
     use boardstudio_web_runtime::{
-        case_preview::NativePreviewSnapshot,
-        layout_viewer_source::LayoutPreviewSnapshot,
-        runtime::{CadScene, NativeCasePreviewKey},
+        case_preview::NativePreviewSnapshot, layout_viewer_source::LayoutPreviewSnapshot,
+        runtime::CadScene,
     };
     use dioxus::prelude::*;
     use dioxus::signals::{BorrowError, BorrowMutError};
@@ -141,7 +140,6 @@ mod reactive {
         pub snapshot: Option<PtrRc<NativePreviewSnapshot>>,
         pub pending: bool,
         pub error: Option<String>,
-        pub key: Option<NativeCasePreviewKey>,
     }
 
     #[derive(Clone, Default, PartialEq)]
@@ -231,7 +229,6 @@ mod reactive {
             snapshot: runtime.native_case_preview().map(PtrRc),
             pending: runtime.native_case_preview_pending(),
             error: runtime.native_case_preview_error(),
-            key: runtime.native_case_preview_key(),
         }
     }
 
@@ -604,14 +601,12 @@ mod reactive {
                 }
             }
 
-            if need_doc || dirty.contains(DirtySlices::PREVIEWS) {
+            if dirty.contains(DirtySlices::PREVIEWS) {
+                set_rc_opt(self.previews.cad_scene, rt.cad_scene());
                 set_if_changed(
                     self.previews.native_case_preview,
                     read_native_case_preview(&rt),
                 );
-            }
-            if dirty.contains(DirtySlices::PREVIEWS) {
-                set_rc_opt(self.previews.cad_scene, rt.cad_scene());
                 set_if_changed(self.previews.layout_preview, read_layout_preview(&rt));
                 bump_tick(self.previews.model_delivery_tick);
             }

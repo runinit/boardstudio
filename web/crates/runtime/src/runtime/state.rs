@@ -377,7 +377,10 @@ impl PreviewState {
         let scope_changed = scope_changed || closed;
         let mut previews_changed = false;
         if scope_changed || snapshot_changed {
-            let source = if scope_changed {
+            let need_pcb_fingerprint = !scope_changed
+                && (self.native_case_preview_fingerprint.get().is_some()
+                    || self.last_pcb_preview.borrow().is_some());
+            let source = if !need_pcb_fingerprint {
                 None
             } else {
                 let session = session.borrow();

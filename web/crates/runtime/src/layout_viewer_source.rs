@@ -69,8 +69,6 @@ pub struct LayoutPreviewSnapshot {
 /// Keycap metadata from the exact mesh generation supplied to the current viewer.
 pub struct LayoutKeycapPickSource<'a> {
     pub scope: &'a Scope,
-    pub snapshot_token: SnapshotToken,
-    pub revision: u64,
     pub generation: u64,
     pub rendered_generation: u64,
     pub specs: &'a [KeycapSpec],
@@ -290,8 +288,6 @@ impl LayoutPreviewSnapshot {
         {
             let keycaps = keycaps?;
             if keycaps.scope != scope
-                || keycaps.snapshot_token != snapshot.token
-                || keycaps.revision != snapshot.document.revision
                 || keycaps.generation == 0
                 || keycaps.generation != keycaps.rendered_generation
                 || keycaps

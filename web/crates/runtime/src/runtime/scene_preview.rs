@@ -58,6 +58,7 @@ impl Runtime {
     }
 
     pub fn native_case_preview(&self) -> Option<Rc<NativePreviewSnapshot>> {
+        self.previews.native_case_preview.published()?;
         let key = self.native_case_preview_key()?;
         self.previews.native_case_preview.published_if(|preview| {
             preview.lease.matches(&preview.owner)

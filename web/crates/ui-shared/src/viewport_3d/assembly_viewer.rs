@@ -323,12 +323,9 @@ pub fn AssemblyViewer3d(
         if let Some(preview) = canonical_preview {
             let model_rows = runtime.layout_model_delivery(&preview);
             let keycaps_preview = keycaps.preview.as_ref().filter(|caps| {
-                keycaps_input.as_ref().is_some_and(|input| {
-                    caps.scope == input.scope
-                        && caps.token == input.token
-                        && caps.revision == input.revision
-                        && caps.specs == input.specs
-                })
+                keycaps_input
+                    .as_ref()
+                    .is_some_and(|input| caps.scope == input.scope && caps.specs == input.specs)
             });
             // A stale fit can have no CAD input while its new snapshot is being
             // assessed. Keep the retained CAD bodies through that interval.
@@ -501,8 +498,6 @@ pub fn AssemblyViewer3d(
                     .zip(rendered_keycaps_generation)
                     .map(|(keycaps, rendered_generation)| LayoutKeycapPickSource {
                         scope: &keycaps.scope,
-                        snapshot_token: keycaps.token,
-                        revision: keycaps.revision,
                         generation: keycaps.generation,
                         rendered_generation,
                         specs: &keycaps.specs,
