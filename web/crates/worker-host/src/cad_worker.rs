@@ -998,8 +998,7 @@ impl WorkerQueue {
         };
         if !same_scope(scope, &entry.scope)
             || &entry.reference != reference
-            || serde_json::to_vec(&operand.analysis_mesh).ok()
-                != serde_json::to_vec(&Some(&entry.descriptor)).ok()
+            || operand.analysis_mesh.as_ref() != Some(&entry.descriptor)
             || entry.positions.len() != positions.len()
             || entry.tags != tags
             || entry

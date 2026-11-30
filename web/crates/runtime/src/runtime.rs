@@ -46,8 +46,8 @@ use crate::platform::{
 use boardstudio_web_host::cad_jobs::{
     CadCollisionQuery, CadGeneratedAnalysis, CadGeneratedAnalysisRequest, CadJobError,
     CadOperation, CadRequest, CadResult, CadSnapshotIdentity, CadStepImportOptions, CadVendorStep,
-    MAX_SAFE_INTEGER, captured_case_document, captured_case_scene, captured_pcb_source,
-    prepare_captured_case, validate_reply,
+    MAX_SAFE_INTEGER, captured_case_inputs_cached, captured_pcb_source, prepare_captured_case,
+    validate_reply,
 };
 
 pub(crate) fn content_fingerprint(input: &impl serde::Serialize) -> Option<[u8; 32]> {
@@ -103,11 +103,14 @@ fn captured_board_contours(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> Result<Option<Vec<boardstudio_model::model::Contour>>, CadJobError> {
-    Ok(captured_case_scene(snapshot, scope)?
+    // Borrow the cached scene's contours instead of cloning the whole `SceneDelta`.
+    let captured = captured_case_inputs_cached(snapshot, scope)?;
+    Ok(captured
+        .1
         .board_contours
-        .into_iter()
+        .iter()
         .find(|board| board.board_id == scope.board_id)
-        .map(|board| board.contours))
+        .map(|board| board.contours.clone()))
 }
 
 struct PhysicalStepAssembly {
@@ -132,7 +135,7 @@ pub struct KeycapsPreviewInput {
 // depend only on the physical scope and the resolved specs.
 impl PartialEq for KeycapsPreviewInput {
     fn eq(&self, other: &Self) -> bool {
-        self.scope == other.scope && self.specs == other.specs
+        self.scope.same_location(&other.scope) && self.specs == other.specs
     }
 }
 

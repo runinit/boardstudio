@@ -73,7 +73,7 @@ pub(crate) fn current_cad_scene(
     accepted: &AcceptedSnapshot,
 ) -> Option<Rc<CadScene>> {
     let scene = cached.as_ref()?;
-    if &scene.scope != current_scope {
+    if !scene.scope.same_location(current_scope) {
         return None;
     }
     if scene.token != accepted.token
@@ -90,6 +90,8 @@ pub(crate) fn current_cad_scene(
         let mut rebound = (**scene).clone();
         rebound.token = accepted.token;
         rebound.snapshot = accepted.clone();
+        // Rebind the visit epoch so the retained scene matches the current tab/half.
+        rebound.scope = current_scope.clone();
         let revision = accepted.document.revision;
         rebound.result.revision = revision;
         rebound.prepared.revision = revision;
@@ -146,7 +148,7 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
                     && entry.session_epoch == snapshot.session_epoch
                     && entry.doc_revision == snapshot.document.revision
                     && entry.scene_revision == snapshot.scene.revision
-                    && entry.scope == *scope
+                    && entry.scope.same_location(scope)
                     && entry
                         .doc_weak
                         .upgrade()
@@ -440,7 +442,7 @@ pub fn may_rebind_completed_case_result(
     current_fingerprint: Option<[u8; 32]>,
 ) -> bool {
     exact
-        && scene_scope == current_scope
+        && scene_scope.same_location(current_scope)
         && scene_token != current_token
         && scene_fingerprint.is_some()
         && scene_fingerprint == current_fingerprint
@@ -451,7 +453,7 @@ pub fn same_owner_completed_scene_for_display(
     scene_scope: &Scope,
     current_scope: &Scope,
 ) -> bool {
-    exact && scene_scope == current_scope
+    exact && scene_scope.same_location(current_scope)
 }
 
 #[derive(Clone, Copy)]

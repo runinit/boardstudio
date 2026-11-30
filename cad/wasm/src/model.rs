@@ -12,6 +12,10 @@ pub use generated::{
     analyze_generated_body, build_assembly, build_case, export_cached_assembly, export_stl_body,
     preview_body,
 };
+// JSON-string entrypoints (`build_case_json`, `preview_body_json`,
+// `build_assembly_json`, `export_cached_assembly_json`, `warm_exact_body_json`)
+// stay exported from `generated` for the worker boundary without a crate-level
+// re-export until Rust-side callers exist.
 pub use keycaps::build_keycaps;
 pub use vendor_step::{bake_bundled_step_model, read_baked_step_model, read_step_model};
 
@@ -41,6 +45,12 @@ pub(crate) struct CaseResultData {
 fn deserialize<T: for<'de> Deserialize<'de>>(input: JsValue) -> Result<T, JsValue> {
     serde_wasm_bindgen::from_value(input)
         .map_err(|error| js_error(format!("Invalid CAD input: {error}")))
+}
+
+pub(crate) fn deserialize_json<T: for<'de> Deserialize<'de>>(input: &str) -> Result<T, JsValue> {
+    // Worker-side JSON-string entrypoints skip the `JSON.parse` +
+    // `serde_wasm_bindgen::from_value` round trip on already-serialized inputs.
+    serde_json::from_str(input).map_err(|error| js_error(format!("Invalid CAD input: {error}")))
 }
 
 fn js_error(message: impl ToString) -> JsValue {

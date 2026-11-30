@@ -575,6 +575,27 @@ fn validate_result_payload(request: &CadRequest, result: &CadResult) -> Result<(
     Ok(())
 }
 
+/// Geometry identity shared by the main-thread mesh cache and the worker-side
+/// per-body cache keys, so metadata edits reuse warm meshes on both sides.
+/// Strips `revision`, `id`, `name`, `board_id` and `material_id` identically:
+/// only physical geometry (ops, regions, thickness, clearance, mounts, …)
+/// participates in the digest.
+pub fn body_geometry_fingerprint(body: &PreparedCaseIR) -> Option<[u8; 32]> {
+    let mut geometry = body.clone();
+    geometry.revision = 0;
+    geometry.body.id.clear();
+    geometry.body.name.clear();
+    geometry.body.board_id.clear();
+    geometry.body.material_id = None;
+    let bytes = serde_json::to_vec(&geometry).ok()?;
+    let hex = sha256_hex(&bytes);
+    let mut digest = [0; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
+    }
+    Some(digest)
+}
+
 /// Shares the production generated geometry cache's m1 revision. Include the
 /// complete prepared body, rather than presentation meshes or a STEP source hash.
 pub fn generated_geometry_identity(body: &PreparedCaseIR) -> Result<String, String> {

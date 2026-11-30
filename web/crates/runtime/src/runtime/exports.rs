@@ -3,6 +3,7 @@ use super::state::CachedCaseBodyMesh;
 use super::*;
 use boardstudio_model::model::BodyRole;
 use boardstudio_web_host::cad_jobs::CadReplyOutcome;
+use boardstudio_web_host::cad_jobs::body_geometry_fingerprint;
 use std::{future::poll_fn, task::Poll};
 
 const CASE_BODY_MESH_CACHE_CAPACITY: usize = 64;
@@ -468,17 +469,6 @@ impl Runtime {
             Err("Export lease is no longer current.".into())
         }
     }
-}
-
-fn body_geometry_fingerprint(ir: &PreparedCaseIR) -> Option<[u8; 32]> {
-    // Match the CAD provider's geometry key so metadata edits can reuse meshes.
-    let mut geometry = ir.clone();
-    geometry.revision = 0;
-    geometry.body.id.clear();
-    geometry.body.name.clear();
-    geometry.body.board_id.clear();
-    geometry.body.material_id = None;
-    content_fingerprint(&geometry)
 }
 
 fn body_pool_slot(body: &PreparedCaseIR, capacity: usize) -> usize {

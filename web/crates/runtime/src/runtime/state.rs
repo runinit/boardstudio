@@ -78,7 +78,7 @@ impl CadWorkerPool {
         self.case_preview_pool
             .borrow()
             .as_ref()
-            .filter(|(current, _)| current == scope)
+            .filter(|(current, _)| current.same_location(scope))
             .map_or_else(platform::cad_pool_size, |(_, slots)| slots.len())
     }
 
@@ -91,13 +91,16 @@ impl CadWorkerPool {
             .case_preview_pool
             .borrow()
             .as_ref()
-            .is_some_and(|(current, _)| current != scope)
+            .is_some_and(|(current, _)| !current.same_location(scope))
         {
             self.close_case_preview_pool();
         }
         let mut pool = self.case_preview_pool.borrow_mut();
-        let (_, slots) =
+        let (stored, slots) =
             pool.get_or_insert_with(|| (scope.clone(), vec![None; platform::cad_pool_size()]));
+        // Rebind the visit epoch so the next capacity check sees the current
+        // tab/half; the workers themselves stay warm across `scope_epoch` bumps.
+        stored.scope_epoch = scope.scope_epoch;
         let slot = slots
             .get_mut(index)
             .ok_or("invalid Case preview worker slot")?;
@@ -121,7 +124,7 @@ impl CadWorkerPool {
         slot: &RefCell<Option<(Scope, Rc<CadWorker>)>>,
         scope: &Scope,
     ) -> Result<Rc<CadWorker>, String> {
-        crate::model_delivery::reuse_worker_slot(
+        crate::model_delivery::reuse_scope_worker_slot(
             slot,
             scope,
             |worker| !worker.is_closed(),
@@ -415,14 +418,10 @@ impl PreviewState {
                     let accepted = accepted.as_ref()?;
                     crate::case_preview::pcb_preview_fingerprint(accepted, scope)
                 });
-                if self.native_case_preview.is_stale(|owner| {
-                    accepted.as_ref().is_some_and(|(_, accepted)| {
-                        accepted.as_ref().is_some_and(|accepted| {
-                            crate::case_preview::pcb_preview_fingerprint(accepted, &owner.scope)
-                                == self.native_case_preview_fingerprint.get()
-                        })
-                    })
-                }) {
+                // `current_fp` is computed once above; reuse it here instead of
+                // re-hashing the PCB inputs per preview owner (scope is unchanged
+                // on this path, so every owner shares the current identity).
+                if current_fp != self.native_case_preview_fingerprint.get() {
                     self.cancel_native_case_preview(workers);
                     previews_changed = true;
                 }

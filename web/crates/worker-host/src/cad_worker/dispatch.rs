@@ -157,9 +157,8 @@ async fn execute_operation(
                 "geometryIdentity",
                 &JsValue::from_str(&metadata.geometry_identity),
             )?;
-            let decoded = decode_generated_analysis(analysis.clone()).map_err(failed)?;
-            crate::cad_jobs::validate_generated_analysis(metadata, identity.revision, &decoded)
-                .map_err(failed)?;
+            // Single validation lives on the main thread (`validate_completed_reply`):
+            // the worker only checks body/revision identity above before staging.
             let result = revision_object(identity.revision)?;
             js_set(&result, "generatedAnalysis", &analysis)?;
             result.into()
@@ -276,15 +275,16 @@ async fn execute_operation(
                     let key = prepared_body_cache_key(identity, body).map_err(failed)?;
                     let key_js = JsValue::from_str(&key);
                     keys.push(&key_js);
-                    let progress = Closure::<dyn FnMut(JsValue, JsValue)>::new(|_, _| {});
+                    // Pass the body as a JSON string: the CAD side deserializes
+                    // with `serde_json` directly (no `JSON.parse` +
+                    // `serde_wasm_bindgen` round trip) and `warm_exact_body_json`
+                    // publishes no mesh, so no discarded `Float32Array` transfer
+                    // is built for this warm-up call.
+                    let json =
+                        serde_json::to_string(body).map_err(|error| failed(error.to_string()))?;
                     invoke(
-                        "preview_body",
-                        &[
-                            json_to_js(body)?,
-                            key_js,
-                            progress.as_ref().clone(),
-                            JsValue::FALSE,
-                        ],
+                        "warm_exact_body_json",
+                        &[JsValue::from_str(&json), key_js],
                     )?;
                     yield_to_worker().await;
                     queue.borrow().notify_progress(&request.request_id);
@@ -357,11 +357,8 @@ async fn execute_operation(
                 .map_err(failed)?,
             );
             exact_fields(&result, &["mesh", "bounds", "vendorStep"]).map_err(failed)?;
-            let decoded = decode_vendor_step(vendor).map_err(failed)?;
-            let mesh = decode_mesh(get(&result, "mesh")?).map_err(failed)?;
-            let bounds = strict_metadata(get(&result, "bounds")?).map_err(failed)?;
-            crate::cad_jobs::validate_vendor_step(expected, step_options, &mesh, &bounds, &decoded)
-                .map_err(failed)?;
+            // Single validation lives on the main thread (`validate_completed_reply`);
+            // the worker only checks the reply shape here before forwarding.
             result
         }
         CadOperation::CollisionQuery => {
@@ -456,17 +453,15 @@ fn prepared_body_cache_key(
     identity: &CadSnapshotIdentity,
     body: &PreparedCaseIR,
 ) -> Result<String, String> {
-    let mut geometry = serde_json::to_value(&body.body).map_err(|error| error.to_string())?;
-    if let Some(fields) = geometry.as_object_mut() {
-        fields.remove("id");
-        fields.remove("name");
+    // Share the main-thread geometry digest so metadata edits reuse warm
+    // meshes on both sides of the worker boundary (same strip set).
+    let fingerprint = crate::cad_jobs::body_geometry_fingerprint(body)
+        .ok_or_else(|| "body geometry is not fingerprintable".to_string())?;
+    let mut digest = String::with_capacity(64);
+    for byte in fingerprint {
+        use std::fmt::Write as _;
+        let _ = write!(digest, "{byte:02x}");
     }
-    let input = serde_json::to_vec(&serde_json::json!({
-        "body": geometry,
-        "regions": &body.regions,
-    }))
-    .map_err(|error| error.to_string())?;
-    let digest = sha256_hex(&input);
     Ok(format!(
         "m1/{}/{}/{}/{}/{digest}",
         identity.session_epoch,
