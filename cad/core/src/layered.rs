@@ -1,9 +1,10 @@
 //! Layered case and PCB construction. Every operation before topology assembly is planar.
-use crate::ExactModel;
+use crate::{ExactModel, MeshBuffers};
 use boardstudio_contracts::{
     BodyOp, CaseFeature, CaseKind, ExactRing, FeatureSemantic, MechanicalShape, Mount, MountKind,
     Pose3, PreparedCaseIR, RingSegment, Vec2,
 };
+use cavalier_contours::polyline::PlineSource;
 pub(crate) mod brep;
 mod brep3d;
 mod contours;
@@ -11,6 +12,7 @@ mod pcb;
 pub(crate) mod tessellation;
 mod topology;
 use contours::{Profile, Ring, difference, from_rings, polygon, union};
+use std::collections::HashMap;
 
 #[derive(Clone)]
 struct Feature {
@@ -447,10 +449,123 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
     .map_err(|error: String| format!("Case body '{}': {error}", input.body.id))
 }
 
-fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
-    if input.regions.is_empty() {
-        return Err("Case requires at least one prepared region".into());
+fn has_legacy_features(input: &PreparedCaseIR) -> bool {
+    let body = &input.body;
+    body.pcb_source.is_some()
+        || body.gasket.is_some()
+        || body.features.as_ref().is_some_and(|f| !f.is_empty())
+        || body.openings.as_ref().is_some_and(|o| !o.is_empty())
+        || body.mounts.as_ref().is_some_and(|m| !m.is_empty())
+        || input
+            .regions
+            .iter()
+            .any(|r| !r.mounts.is_empty() || !r.cavities.is_empty() || !r.gaskets.is_empty())
+}
+
+fn is_pure_flat_sheet(input: &PreparedCaseIR) -> bool {
+    if input.body.kind != CaseKind::Plate || has_legacy_features(input) {
+        return false;
     }
+    match input.body.ops.as_slice() {
+        [] => !input.regions.is_empty(),
+        [BodyOp::Extrude { outer, holes, .. }] => std::iter::once(outer)
+            .chain(holes)
+            .flat_map(|ring| &ring.segments)
+            .all(|segment| matches!(segment, RingSegment::Line { .. })),
+        _ => false,
+    }
+}
+
+pub(super) fn preview_flat_sheet_mesh(
+    input: &PreparedCaseIR,
+) -> Result<Option<MeshBuffers>, String> {
+    if !is_pure_flat_sheet(input) {
+        return Ok(None);
+    }
+    let body = &input.body;
+    let preview = || {
+        check_coordinates(input)?;
+        let pose = (!body.pose.is_identity()).then_some(body.pose);
+        let mut mesh = MeshBuffers::default();
+        let mut append = |outer: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>, low, high| {
+            let (outer, holes) =
+                boardstudio_contracts::normalize_case_profile_region(&outer, &holes)
+                    .map_err(|error| format!("case profile {error}"))?;
+            // Retain the exact path's f64 contour checks and vertex cleanup.
+            let profile = contours::from_normalized_region(&outer, &holes)?;
+            for region in &profile {
+                let points = |ring: &Ring| {
+                    ring.iter_vertexes()
+                        .map(|point| spade::Point2::new(point.x, point.y))
+                        .collect::<Vec<_>>()
+                };
+                let rings = std::iter::once(points(region.outer()))
+                    .chain(region.holes().iter().map(|hole| {
+                        let mut points = points(hole);
+                        points.reverse();
+                        points
+                    }))
+                    .collect();
+                match tessellation::append_sheet(&mut mesh, rings, low, high, pose) {
+                    Ok(()) => {}
+                    Err(tessellation::CapError::Constraint(_)) => return Ok(false),
+                    Err(tessellation::CapError::Invalid(error)) => return Err(error),
+                }
+            }
+            Ok(true)
+        };
+        if let [
+            BodyOp::Extrude {
+                id,
+                outer,
+                holes,
+                z_min,
+                z_max,
+                ..
+            },
+        ] = body.ops.as_slice()
+        {
+            if id.is_empty() {
+                return Err("Op id must not be empty".into());
+            }
+            check_op_span(id, *z_min, *z_max)?;
+            // Match exact Extrude's closure tolerance before normalizing its linear rings.
+            let vertices = |ring, id: &str, hole| -> Result<Vec<_>, String> {
+                Ok(contours::exact_ring_to_ring(ring, id, hole)?
+                    .iter_vertexes()
+                    .map(|p| [p.x, p.y])
+                    .collect())
+            };
+            let outer = vertices(outer, id, false)?;
+            let holes = holes
+                .iter()
+                .enumerate()
+                .map(|(index, ring)| vertices(ring, &format!("{id}:hole{index}"), true))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !append(outer, holes, *z_min, *z_max)? {
+                return Ok(None);
+            }
+        } else {
+            let (low, _, total) = body_dimensions(input)?;
+            let high = low + total;
+            let points = |ring: &[Vec2]| ring.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
+            for region in &input.regions {
+                if !append(
+                    points(&region.outer),
+                    region.holes.iter().map(|hole| points(hole)).collect(),
+                    low,
+                    high,
+                )? {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(mesh))
+    };
+    preview().map_err(|error: String| format!("Case body '{}': {error}", body.id))
+}
+
+fn body_dimensions(input: &PreparedCaseIR) -> Result<(f64, f64, f64), String> {
     let body = &input.body;
     let base = body.z.unwrap_or(0.);
     let wall = if body.kind == CaseKind::Plate {
@@ -472,6 +587,15 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             body.id
         ));
     }
+    Ok((base, wall, total))
+}
+
+fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
+    if input.regions.is_empty() {
+        return Err("Case requires at least one prepared region".into());
+    }
+    let body = &input.body;
+    let (base, wall, total) = body_dimensions(input)?;
     // Blind receiver seats (heat-set inserts, tapped holes) terminate inside the
     // stock: their mount drills stay bounded to the seat bore instead of punching
     // through the far exterior face.
@@ -766,95 +890,88 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         };
         let mut bands = Vec::with_capacity(heights.len() - 1);
         let mut before = Vec::new();
-        for i in 0..heights.len() - 1 {
-            let low = heights[i];
-            let high = heights[i + 1];
+        let check_before = before_openings != features.len() && !body.allow_multi_shell;
+        let mut profiles = HashMap::<(bool, Vec<bool>), Profile>::new();
+        for window in heights.windows(2) {
+            let [low, high] = [window[0], window[1]];
             let has_initial = low >= base && high <= top;
-            let active_cone_before = features[..before_openings]
+            let active: Vec<_> = features
                 .iter()
-                .any(|f| f.cone.is_some() && low >= f.low && high <= f.high);
-            let lower_before = apply_features(
-                if has_initial { initial.clone() } else { vec![] },
-                low,
-                high,
-                low,
-                &features[..before_openings],
-            )?;
-            let upper_before = if active_cone_before {
-                let base_profile = if has_initial { initial.clone() } else { vec![] };
-                apply_features(base_profile, low, high, high, &features[..before_openings])?
+                .map(|f| low >= f.low && high <= f.high)
+                .collect();
+            let (active_before, active_openings) = active.split_at(before_openings);
+            let (before_features, openings) = features.split_at(before_openings);
+            let has_cone = before_features
+                .iter()
+                .zip(active_before)
+                .any(|(f, &active)| active && f.cone.is_some());
+            let base_profile = || if has_initial { initial.clone() } else { vec![] };
+            let mut profile_at = |z, base: Profile, slice, mask: &[bool]| {
+                // Cone containment and radii both depend on this band's endpoints.
+                if has_cone || !mask.iter().any(|&active| active) {
+                    return apply_features(base, low, high, z, slice);
+                }
+                match profiles.entry((has_initial, mask.to_vec())) {
+                    std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let profile = apply_features(base, low, high, z, slice)?;
+                        Ok(entry.insert(profile).clone())
+                    }
+                }
+            };
+            let lower_before = profile_at(low, base_profile(), before_features, active_before)?;
+            let upper_before = if has_cone {
+                apply_features(base_profile(), low, high, high, before_features)?
             } else {
                 lower_before.clone()
             };
-            if before_openings != features.len() {
-                if active_cone_before {
-                    for cone in features[..before_openings]
+            if check_before {
+                let mut active = active.clone();
+                active[before_openings..].fill(false);
+                before.push(topology::Band {
+                    low,
+                    high,
+                    initial: has_initial,
+                    active,
+                    lower: lower_before.clone(),
+                    upper: upper_before.clone(),
+                });
+            }
+            let (lower, upper) = if active_openings.iter().any(|&active| active) {
+                if has_cone {
+                    for cone in before_features
                         .iter()
-                        .filter(|f| f.cone.is_some() && low >= f.low && high <= f.high)
+                        .zip(active_before)
+                        .filter_map(|(f, &active)| (active && f.cone.is_some()).then_some(f))
                     {
-                        for opening in features[before_openings..]
+                        for (opening, _) in openings
                             .iter()
-                            .filter(|f| low >= f.low && high <= f.high)
+                            .zip(active_openings)
+                            .filter(|&(_, active)| *active)
                         {
                             contours::check_cone_opening(cone, opening, low, high)
                                 .map_err(|error| format!("Region {region_index}: {error}"))?;
                         }
                     }
                 }
-                let lower = apply_features(
-                    lower_before.clone(),
-                    low,
-                    high,
-                    low,
-                    &features[before_openings..],
-                )?;
-                let upper = if active_cone_before {
-                    apply_features(
-                        upper_before.clone(),
-                        low,
-                        high,
-                        high,
-                        &features[before_openings..],
-                    )?
+                let lower = profile_at(low, lower_before, openings, &active)?;
+                let upper = if has_cone {
+                    apply_features(upper_before, low, high, high, openings)?
                 } else {
                     lower.clone()
                 };
-                bands.push(topology::Band {
-                    low,
-                    high,
-                    initial: has_initial,
-                    active: features
-                        .iter()
-                        .map(|f| low >= f.low && high <= f.high)
-                        .collect(),
-                    lower,
-                    upper,
-                });
-                before.push(topology::Band {
-                    low,
-                    high,
-                    initial: has_initial,
-                    active: features
-                        .iter()
-                        .enumerate()
-                        .map(|(n, f)| n < before_openings && low >= f.low && high <= f.high)
-                        .collect(),
-                    lower: lower_before,
-                    upper: upper_before,
-                });
+                (lower, upper)
             } else {
-                bands.push(topology::Band {
-                    low,
-                    high,
-                    initial: has_initial,
-                    active: features
-                        .iter()
-                        .map(|f| low >= f.low && high <= f.high)
-                        .collect(),
-                    lower: lower_before,
-                    upper: upper_before,
-                });
-            }
+                (lower_before, upper_before)
+            };
+            bands.push(topology::Band {
+                low,
+                high,
+                initial: has_initial,
+                active,
+                lower,
+                upper,
+            });
         }
         if !body.allow_multi_shell
             && !before.is_empty()
@@ -915,16 +1032,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     if ops.is_empty() {
         return Err("Case body has no ops".into());
     }
-    if body.pcb_source.is_some()
-        || body.gasket.is_some()
-        || body.features.as_ref().is_some_and(|f| !f.is_empty())
-        || body.openings.as_ref().is_some_and(|o| !o.is_empty())
-        || body.mounts.as_ref().is_some_and(|m| !m.is_empty())
-        || input
-            .regions
-            .iter()
-            .any(|r| !r.mounts.is_empty() || !r.cavities.is_empty() || !r.gaskets.is_empty())
-    {
+    if has_legacy_features(input) {
         return Err(
             "Case body cannot combine BodyOp ops with legacy features, openings, mounts, gasket, or pcb_source"
                 .into(),
@@ -1265,7 +1373,8 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         }
     }
 
-    let mut bands = Vec::with_capacity(heights.len().saturating_sub(1));
+    let mut bands: Vec<topology::Band> = Vec::with_capacity(heights.len().saturating_sub(1));
+    let mut profiles = HashMap::<Vec<bool>, usize>::new();
     for window in heights.windows(2) {
         let [low, high] = [window[0], window[1]];
         let active: Vec<bool> = features
@@ -1276,7 +1385,15 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             .iter()
             .zip(&active)
             .any(|(f, &is_active)| is_active && f.cone.is_some());
-        let lower = apply_ops(low, high, low, &prepared_ops, &features, &active, &frame)?;
+        let lower = if has_cone {
+            apply_ops(low, high, low, &prepared_ops, &features, &active, &frame)?
+        } else if let Some(&index) = profiles.get(&active) {
+            bands[index].lower.clone()
+        } else {
+            let profile = apply_ops(low, high, low, &prepared_ops, &features, &active, &frame)?;
+            profiles.insert(active.clone(), bands.len());
+            profile
+        };
         let upper = if has_cone {
             apply_ops(low, high, high, &prepared_ops, &features, &active, &frame)?
         } else {

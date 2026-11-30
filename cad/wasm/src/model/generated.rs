@@ -17,7 +17,7 @@ fn build_case_data(ir: PreparedCaseIR) -> Result<CaseResultData, String> {
     let step = boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
         id: &ir.body.id,
         name: &ir.body.name,
-        model: &entry.model,
+        model: entry.exact_model()?,
     }])?;
     let mesh = entry
         .mesh
@@ -60,11 +60,7 @@ fn export_stl_body_data(
     ir: &PreparedCaseIR,
     options: ExportMeshOptions,
 ) -> Result<(Vec<u8>, StlVerificationReport), String> {
-    if ir.revision > MAX_REVISION {
-        return Err("Invalid CAD revision".into());
-    }
-    // A cold manufacturing export leaves the preview cache and its eviction order intact.
-    let model = boardstudio_cad::build_case(ir)?;
+    let model = cache::stl_model(ir)?;
     boardstudio_cad::export_stl_with_report(&model, options)
         .map_err(|error| format!("Case body '{}': {error}", ir.body.id))
 }
@@ -74,9 +70,10 @@ pub fn preview_body(
     input: JsValue,
     key: String,
     progress: js_sys::Function,
+    allow_fast_sheet: Option<bool>,
 ) -> Result<JsValue, JsValue> {
     let ir: PreparedCaseIR = deserialize(input)?;
-    let mesh = preview_body_data(&ir, &key, |phase| {
+    let mesh = preview_body_data(&ir, &key, allow_fast_sheet.unwrap_or(false), |phase| {
         progress
             .call1(&JsValue::NULL, &JsValue::from_str(phase))
             .map(|_| ())
@@ -89,14 +86,19 @@ pub fn preview_body(
 fn preview_body_data(
     ir: &PreparedCaseIR,
     key: &str,
+    allow_fast_sheet: bool,
     mut progress: impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<std::rc::Rc<MeshData>, String> {
-    let entry = cache::body(ir, key, true, &mut progress)?;
+    let entry = if allow_fast_sheet {
+        cache::preview_mesh_only(ir, key, &mut progress)?
+    } else {
+        cache::body(ir, key, true, &mut progress)?
+    };
     entry
         .mesh
         .as_ref()
         .cloned()
-        .ok_or_else(|| "Exact preview has no mesh".into())
+        .ok_or_else(|| "Case preview has no mesh".into())
 }
 
 #[wasm_bindgen]
@@ -142,12 +144,14 @@ fn assembly_step(
         .bodies
         .iter()
         .zip(entries)
-        .map(|(body, entry)| boardstudio_cad::StepBody {
-            id: &body.body.id,
-            name: &body.body.name,
-            model: &entry.model,
+        .map(|(body, entry)| {
+            Ok(boardstudio_cad::StepBody {
+                id: &body.body.id,
+                name: &body.body.name,
+                model: entry.exact_model()?,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, String>>()?;
     boardstudio_cad::export_step_bodies(&bodies)
 }
 
@@ -245,7 +249,7 @@ fn generated_body_analysis_data(
     }
     // Reuse exact geometry only; analysis is never part of ordinary preview admission.
     let entry = cache::analysis_body(ir)?;
-    boardstudio_cad::mesh_profile_for_analysis(&entry.model, options.target_deflection_mm)
+    boardstudio_cad::mesh_profile_for_analysis(entry.exact_model()?, options.target_deflection_mm)
 }
 
 #[wasm_bindgen]
@@ -274,7 +278,7 @@ pub fn analyze_generated_body(input: JsValue, options: JsValue) -> Result<JsValu
     }
     let entry = cache::analysis_body(&ir).map_err(js_error)?;
     let prepared = boardstudio_cad::qualification::prepare_generated_analysis(
-        &entry.model,
+        entry.exact_model().map_err(js_error)?,
         options.target_deflection_mm,
     )
     .map_err(js_error)?;

@@ -51,3 +51,10 @@ mod layered;
 pub fn build_case(input: &boardstudio_contracts::PreparedCaseIR) -> Result<ExactModel, String> {
     layered::build_layered_case(input)
 }
+
+/// Tessellates a simple flat sheet for display. Other inputs need the exact CAD path.
+pub fn preview_flat_sheet_mesh(
+    input: &boardstudio_contracts::PreparedCaseIR,
+) -> Result<Option<MeshBuffers>, String> {
+    layered::preview_flat_sheet_mesh(input)
+}

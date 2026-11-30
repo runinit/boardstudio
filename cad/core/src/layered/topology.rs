@@ -8,7 +8,7 @@ use super::{
 };
 use cavalier_contours::polyline::*;
 use cgmath::{EuclideanSpace, InnerSpace};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, String>;
 pub(super) struct Band {
     pub low: f64,
@@ -207,6 +207,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             points.push(p);
         }
     }
+    points.sort_unstable_by(|a, b| a.xy[0].total_cmp(&b.xy[0]));
     PartitionIndex { points, by_circle }
 }
 fn arc_distance(center: [f64; 2], from: [f64; 2], to: [f64; 2], sign: f64) -> f64 {
@@ -233,8 +234,10 @@ fn partitions(
         let max_x = a.x.max(b.x) + pad;
         let min_y = a.y.min(b.y) - pad;
         let max_y = a.y.max(b.y) + pad;
-        for p in &index.points {
-            if p.xy[0] < min_x || p.xy[0] > max_x || p.xy[1] < min_y || p.xy[1] > max_y {
+        let start = index.points.partition_point(|p| p.xy[0] < min_x);
+        let end = index.points.partition_point(|p| p.xy[0] <= max_x);
+        for p in &index.points[start..end] {
+            if p.xy[1] < min_y || p.xy[1] > max_y {
                 continue;
             }
             let x = p.xy[0] - a.x;
@@ -582,14 +585,20 @@ fn merge(mut patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
     while let Some(seed) = patches.pop() {
         let support = seed.support;
         let reversed = seed.reversed;
-        let mut boundary = seed.wire.to_vec();
-        let mut boundary_edges: HashSet<usize> = seed.wire.iter().map(|e| e.index).collect();
+        // Tombstones preserve the former insertion order when choosing each wire's seed.
+        let mut boundary = seed.wire.map(Some).to_vec();
+        let mut boundary_edges: HashMap<_, _> = seed
+            .wire
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.index, i))
+            .collect();
         let mut strips = vec![seed.strip];
         loop {
             let index = patches.iter().position(|p| {
                 p.wire
                     .iter()
-                    .any(|edge| boundary_edges.contains(&edge.index))
+                    .any(|edge| boundary_edges.contains_key(&edge.index))
             });
             let Some(index) = index else {
                 break;
@@ -597,35 +606,47 @@ fn merge(mut patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
             let patch = patches.remove(index);
             strips.push(patch.strip);
             for edge in patch.wire {
-                if boundary_edges.remove(&edge.index) {
-                    let Some(i) = boundary.iter().position(|e| e.index == edge.index) else {
+                if let Some(i) = boundary_edges.remove(&edge.index) {
+                    let Some(old) = boundary[i].take() else {
                         return Err("wall merge boundary disagrees with its edge set".into());
                     };
-                    if boundary[i].forward == edge.forward {
+                    if old.forward == edge.forward {
                         return Err("coincident wall patches have inconsistent orientation".into());
                     }
-                    boundary.remove(i);
                 } else {
-                    boundary_edges.insert(edge.index);
-                    boundary.push(edge);
+                    boundary_edges.insert(edge.index, boundary.len());
+                    boundary.push(Some(edge));
                 }
             }
         }
+        let mut outgoing = HashMap::<_, Vec<_>>::new();
+        for (i, edge) in boundary.iter().enumerate() {
+            if let Some(edge) = edge {
+                outgoing
+                    .entry(edge.vertices(topology)[0])
+                    .or_default()
+                    .push(i);
+            }
+        }
         let mut wires = vec![];
-        while let Some(first) = boundary.pop() {
+        for i in (0..boundary.len()).rev() {
+            let Some(first) = boundary[i].take() else {
+                continue;
+            };
             let [start, mut end] = first.vertices(topology);
+            outgoing.get_mut(&start).and_then(Vec::pop);
             let mut edges = vec![first];
             while end != start {
-                let matches: Vec<_> = boundary
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.vertices(topology)[0] == end)
-                    .map(|(i, _)| i)
-                    .collect();
-                if matches.len() != 1 {
+                let Some(indices) = outgoing.get_mut(&end) else {
                     return Err("wall merge leaves an open or branching boundary".into());
-                }
-                let edge = boundary.remove(matches[0]);
+                };
+                let &[next] = indices.as_slice() else {
+                    return Err("wall merge leaves an open or branching boundary".into());
+                };
+                indices.clear();
+                let Some(edge) = boundary[next].take() else {
+                    return Err("wall merge boundary disagrees with its adjacency map".into());
+                };
                 end = edge.vertices(topology)[1];
                 edges.push(edge);
             }

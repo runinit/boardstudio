@@ -216,6 +216,7 @@ async fn execute_operation(
                             json_to_js(body)?,
                             JsValue::from_str(&key),
                             progress.as_ref().clone(),
+                            JsValue::from_bool(request.operation == CadOperation::Preview),
                         ],
                     )?;
                     let object = Object::new();
@@ -267,7 +268,12 @@ async fn execute_operation(
                     let progress = Closure::<dyn FnMut(JsValue, JsValue)>::new(|_, _| {});
                     invoke(
                         "preview_body",
-                        &[json_to_js(body)?, key_js, progress.as_ref().clone()],
+                        &[
+                            json_to_js(body)?,
+                            key_js,
+                            progress.as_ref().clone(),
+                            JsValue::FALSE,
+                        ],
                     )?;
                     yield_to_worker().await;
                     queue.borrow().notify_progress(&request.request_id);
