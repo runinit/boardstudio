@@ -38,11 +38,11 @@ async fn invalid_raw_pcb_source_settles_export_without_delivery() {
         token: accepted.token,
         snapshot: accepted,
         result: CadResult::default(),
-        prepared: nominal.prepared,
+        prepared: Rc::new(nominal.prepared),
         physical_fingerprint: None,
-        mechanical: nominal.mechanical_assembly,
+        mechanical: nominal.mechanical_assembly.map(Rc::new),
         exact: true,
-        contours: vec![],
+        contours: Rc::from([]),
     });
     runtime.start_generation(scope.clone());
     let job_id = support::take_held_effects(&runtime)

@@ -330,9 +330,9 @@ pub(crate) fn reuse_scope_worker_slot<W>(
         (current.same_location(scope) && usable(worker)).then(|| worker.clone())
     });
     if let Some(worker) = current {
-        slot.borrow_mut().as_mut().map(|(stored, _)| {
+        if let Some((stored, _)) = slot.borrow_mut().as_mut() {
             stored.scope_epoch = scope.scope_epoch;
-        });
+        }
         return Ok(worker);
     }
     let worker = create()?;
