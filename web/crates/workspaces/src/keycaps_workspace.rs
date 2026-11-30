@@ -52,7 +52,7 @@ use boardstudio_web_ui_shared::{
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 /// World-space bounding box of the projected Keycaps keys and board contours.
 pub fn keycaps_bounds(view: &KeycapsView, contours: &[Contour]) -> Option<(f64, f64, f64, f64)> {
@@ -123,7 +123,6 @@ fn KeycapsWorkspaceBody(
     let _ = store.workspace.read();
 
     let adapter = use_context::<SelectionAdapter>();
-    let gesture_host = use_context::<CanvasGestureHost>();
     let fallback_assembly_3d = use_signal(|| false);
     let assembly_3d = try_use_context::<Assembly3dMode>().map_or(fallback_assembly_3d, |m| m.0);
     let navigation = try_use_context::<FindingNavigator>();
@@ -132,10 +131,6 @@ fn KeycapsWorkspaceBody(
     let instance_selection = store.instance_selection;
     let model = Rc::new(runtime.model());
     let document = store.resolved_document_or(&snapshot);
-    let scene = model
-        .display_preview
-        .clone()
-        .unwrap_or_else(|| snapshot.scene.clone());
 
     let layout_owner = LayoutOwnerIdentity {
         scope: Some(render_scope.clone()),
@@ -145,9 +140,6 @@ fn KeycapsWorkspaceBody(
     };
     let current_scope = Some(render_scope.clone());
     let fit = use_clearance_assessment(&model, current_scope.as_ref());
-    let focused_finding = navigation
-        .as_ref()
-        .and_then(|nav| nav.current_focused_finding());
     let on_finding = {
         let navigation = navigation;
         let scope = render_scope.clone();
@@ -191,27 +183,11 @@ fn KeycapsWorkspaceBody(
         },
         crate::keycaps_scene::use_board_key_selection(&snapshot, &model.active_board_id),
     );
-    let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
-        store,
-        model: &model,
-        snapshot: &snapshot,
-        document: document.clone(),
-        scene,
-        render_scope: &render_scope,
-        layout_owner: &layout_owner,
-        active_workspace: Workspace::Keycaps,
-        assembly_3d,
-        gesture_host: Some(&gesture_host),
-        workspace_bounds: keycaps_view
-            .as_deref()
-            .and_then(|view| keycaps_bounds(view, &contours)),
-        selection_bounds: None,
-    });
     let selected_part_ids = store.selection.read().part_ids.clone();
     let on_view_mode = design_consumer_view_mode_handler(
         store.runtime(),
         store.workspace,
-        layout_owner,
+        layout_owner.clone(),
         assembly_3d,
     );
     let on_toggle_footprints = toggle_footprints(store.layers);
@@ -464,17 +440,99 @@ fn KeycapsWorkspaceBody(
             }
         }
     };
+    rsx! {
+        KeycapsStage2d {
+            render_scope: render_scope.clone(),
+            snapshot,
+            layout_owner,
+            assembly_3d,
+            view: keycaps_view,
+            contours,
+            keycaps_fit: fit.state,
+            on_select_key,
+            on_view_mode,
+            objects: objects_view,
+            inspector: inspector_view,
+            toolbar,
+            toolbar_shelf,
+            toolbar_shelf_open,
+            guide,
+        }
+    }
+}
+
+/// 2D/3D stage shell mirroring `KeymapStage2d`: owns the canvas hook, the
+/// memoized bounds/target-Z projections and the morph controller, so key
+/// selection, settings and toolbar edits above never re-run stage setup.
+#[component]
+fn KeycapsStage2d(
+    render_scope: Scope,
+    snapshot: AcceptedSnapshot,
+    layout_owner: LayoutOwnerIdentity,
+    assembly_3d: Signal<bool>,
+    view: Option<Rc<KeycapsView>>,
+    contours: Rc<[Contour]>,
+    keycaps_fit: Option<KeycapsFitState>,
+    on_select_key: EventHandler<String>,
+    on_view_mode: EventHandler<bool>,
+    objects: Element,
+    inspector: Element,
+    toolbar: Element,
+    toolbar_shelf: Option<Element>,
+    toolbar_shelf_open: bool,
+    guide: ChromeGuideSlots,
+) -> Element {
+    let store = use_app_store();
+    let gesture_host = use_context::<CanvasGestureHost>();
+    let runtime = store.runtime();
+    let model = runtime.model();
+    let document = store.resolved_document_or(&snapshot);
+    let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
+    let scene = model
+        .display_preview
+        .clone()
+        .unwrap_or_else(|| snapshot.scene.clone());
+    let selected_ids: BTreeSet<_> = store.selection.read().part_ids.iter().cloned().collect();
+    // Memoized world-space bounds and midplane: `use_workspace_canvas` and
+    // the morph controller below re-run only when the view, contours or
+    // keycap configuration actually change.
+    let workspace_bounds = use_memo(use_reactive((&view, &contours), |(view, contours)| {
+        view.as_deref()
+            .and_then(|view| keycaps_bounds(view, &contours))
+    }));
+    let target_z = use_memo(use_reactive(
+        (&document_key, &render_scope.board_id),
+        |(document, board_id)| board_midplane_z(&document, &board_id),
+    ));
+    let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
+        store,
+        model: &model,
+        snapshot: &snapshot,
+        document: document.clone(),
+        scene,
+        render_scope: &render_scope,
+        layout_owner: &layout_owner,
+        active_workspace: Workspace::Keycaps,
+        assembly_3d,
+        gesture_host: Some(&gesture_host),
+        workspace_bounds: workspace_bounds(),
+        selection_bounds: None,
+    });
     let is_3d = assembly_3d();
+    let focused_finding = try_use_context::<FindingNavigator>()
+        .as_ref()
+        .and_then(|nav| nav.current_focused_finding());
     let morph = use_stage_morph(
         is_3d,
-        keycaps_view.is_some(),
+        view.is_some(),
         store.camera,
         canvas_setup.scene_bounds.bounds,
         canvas_setup.surface_size,
-        board_midplane_z(&document, &render_scope.board_id),
+        target_z(),
     );
     let render_keycaps_2d = |handlers| {
-        if let Some(view) = keycaps_view.clone() {
+        if let Some(view) = view.clone() {
+            let selected = selected_ids.clone();
             rsx! {
                 section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "Keycaps workspace",
                     {svg_canvas_viewport(
@@ -487,7 +545,7 @@ fn KeycapsWorkspaceBody(
                             KeycapsCanvas {
                                 view,
                                 contours: contours.clone(),
-                                selected_ids: selected_part_ids.iter().cloned().collect(),
+                                selected_ids: selected,
                                 on_select_key,
                             }
                         },
@@ -505,7 +563,7 @@ fn KeycapsWorkspaceBody(
         || {
             rsx! {
                 AssemblyViewer3d {
-                    keycaps_fit: fit.state,
+                    keycaps_fit,
                     focused_finding,
                     morph_tween: morph.tween,
                     on_morph_settled: Some(morph.on_settled),
@@ -519,8 +577,8 @@ fn KeycapsWorkspaceBody(
         WorkspaceChrome {
             workspace: Workspace::Keycaps,
             panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Keycaps),
-            objects: Some(objects_view),
-            inspector: Some(inspector_view),
+            objects: Some(objects),
+            inspector: Some(inspector),
             toolbar: Some(toolbar),
             toolbar_shelf,
             toolbar_shelf_open,

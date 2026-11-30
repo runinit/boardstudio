@@ -505,16 +505,28 @@ fn use_renderer_updates(
     // Layout's projected rail subscribes to it, so an unconditional bump re-renders
     // the stage and re-runs this effect in a loop while a selection is active.
     let applied_display = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
+    // Rust-level fingerprints of the last forwarded display/handles inputs.
+    // `display_state`/`handles_value` build fresh `serde_json::Value` trees on
+    // every call, so gate them on `PartialEq` first and skip the allocation
+    // (and the host round-trip) when nothing changed.
+    let applied_display_inputs = use_hook(|| {
+        Rc::new(RefCell::new(
+            None::<(CaseDisplay, String, Vec<String>, String, TransientView)>,
+        ))
+    });
     // A parked canvas starts its new lease with resetView. The mounted effect
     // replays the active pose even when the warm payload skipped setScene.
     let applied_live_preview = use_hook(|| Rc::new(RefCell::new(None::<Rc<LivePreviewBuffers>>)));
     let applied_handles = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
+    let applied_handles_inputs = use_hook(|| Rc::new(RefCell::new(None::<Vec<ViewportHandle>>)));
     // Keep paired inputs together within the eight-dependency `use_reactive` limit.
     let selection = (
         props.overlay.selected_layer.clone(),
         props.selected_ids.clone(),
     );
-    let live = (interaction.handles.clone(), props.live_preview.clone());
+    // Live drag frames ride in their own effect below: 60 Hz Move frames only
+    // touch the live preview slot, so the scene/display/handles effect here
+    // never re-runs per pointer move.
     use_effect(use_reactive(
         (
             &props.projection,
@@ -523,11 +535,13 @@ fn use_renderer_updates(
             &selection,
             &props.theme,
             &transient,
-            &live,
+            &interaction.handles,
             &mounted,
         ),
         {
             let interaction = interaction.clone();
+            let submitted = submitted.clone();
+            let applied_live_preview = applied_live_preview.clone();
             move |(
                 projection,
                 handle_projection,
@@ -535,7 +549,7 @@ fn use_renderer_updates(
                 (layer, selected_ids),
                 theme,
                 transient,
-                (handles, live_preview),
+                handles,
                 mounted,
             )| {
                 let current = (interaction.source.0)();
@@ -579,38 +593,83 @@ fn use_renderer_updates(
                             }
                         }
                     }
-                    let same_preview = match (&*applied_live_preview.borrow(), &live_preview) {
-                        (Some(previous), Some(current)) => {
-                            Rc::ptr_eq(previous, current) || previous == current
+                    // Live preview frames are forwarded by the dedicated effect
+                    // below; scene acceptance above already cleared the tracked
+                    // slot so a stale drag frame can never replay onto a scene.
+                    let display_inputs = (
+                        display.clone(),
+                        layer.clone(),
+                        selected_ids.clone(),
+                        theme.clone(),
+                        transient,
+                    );
+                    if applied_display_inputs.borrow().as_ref() != Some(&display_inputs) {
+                        let state =
+                            display_state(&display, &layer, &selected_ids, &theme, transient)?;
+                        let previous = applied_display.borrow().clone();
+                        if previous.as_ref() != Some(&state) {
+                            host.set_display_state(state.clone())?;
+                            *applied_display.borrow_mut() = Some(state.clone());
+                            // A selection highlight changes no geometry or camera pose.
+                            if !only_selection_changed(previous.as_ref(), &state)
+                                && let Some(bridge) = &interaction.bridge
+                            {
+                                bridge.bump_camera_revision();
+                            }
                         }
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if !same_preview {
-                        host.set_live_preview(live_preview.as_deref())?;
-                        *applied_live_preview.borrow_mut() = live_preview.clone();
+                        *applied_display_inputs.borrow_mut() = Some(display_inputs);
                     }
-
-                    let state = display_state(&display, &layer, &selected_ids, &theme, transient)?;
-                    let previous = applied_display.borrow().clone();
-                    if previous.as_ref() != Some(&state) {
-                        host.set_display_state(state.clone())?;
-                        *applied_display.borrow_mut() = Some(state.clone());
-                        // A selection highlight changes no geometry or camera pose.
-                        if !only_selection_changed(previous.as_ref(), &state)
-                            && let Some(bridge) = &interaction.bridge
-                        {
-                            bridge.bump_camera_revision();
+                    if applied_handles_inputs.borrow().as_ref() != Some(&handles) {
+                        let handles_value = handles_value(&handles)?;
+                        if applied_handles.borrow().as_ref() != Some(&handles_value) {
+                            host.set_handles(handles_value.clone())?;
+                            *applied_handles.borrow_mut() = Some(handles_value);
                         }
-                    }
-                    let handles = handles_value(&handles)?;
-                    if applied_handles.borrow().as_ref() != Some(&handles) {
-                        host.set_handles(handles.clone())?;
-                        *applied_handles.borrow_mut() = Some(handles);
+                        *applied_handles_inputs.borrow_mut() = Some(handles.clone());
                     }
                     Ok(())
                 })();
                 if let Err(error) = result {
+                    interaction.fail(error);
+                }
+            }
+        },
+    ));
+    // Dedicated 60 Hz live-drag effect, isolated from the scene / display /
+    // handles effect above: Move frames only compare one `Rc` slot and forward
+    // the buffers, so they never rebuild display/handles `Value` trees.
+    use_effect(use_reactive(
+        (&props.projection, &props.live_preview, &mounted),
+        {
+            let interaction = interaction.clone();
+            let submitted = submitted.clone();
+            let applied_live_preview = applied_live_preview.clone();
+            move |(projection, live_preview, mounted)| {
+                if !mounted || !interaction.current() {
+                    return;
+                }
+                let same_preview = match (&*applied_live_preview.borrow(), &live_preview) {
+                    (Some(previous), Some(current)) => {
+                        Rc::ptr_eq(previous, current) || previous == current
+                    }
+                    (None, None) => true,
+                    _ => false,
+                };
+                if same_preview {
+                    return;
+                }
+                let Some(host) = interaction.host.borrow().clone() else {
+                    return;
+                };
+                // Only scenes accepted for this projection identity may show a
+                // live frame; a superseded mount leaves the slot untouched.
+                if submitted.get() < projection.identity.renderer_sequence || !interaction.current()
+                {
+                    return;
+                }
+                if let Err(error) = host.set_live_preview(live_preview.as_deref()).map(|()| {
+                    *applied_live_preview.borrow_mut() = live_preview.clone();
+                }) {
                     interaction.fail(error);
                 }
             }

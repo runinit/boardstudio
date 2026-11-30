@@ -1,11 +1,11 @@
 use boardstudio_model::model::{
-    BoardReference, Contour, KeycapSpec, PartKind, PcbModel, PcbPreview, ProjectDoc, Side,
+    BoardReference, Contour, KeycapSpec, Matrix, PartKind, PcbModel, PcbPreview, ProjectDoc, Side,
     Transform, Vec2,
 };
 use boardstudio_web_host::renderer_host::SceneMeshEntry;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -310,6 +310,32 @@ pub(super) fn procedural_layout_bodies_filtered(
     let default_keycap_color = procedural_keycap_color(theme);
     let keycap_config = document.keycaps.as_ref();
     let board_keycap_settings = keycap_config.and_then(|config| config.boards.get(board_id));
+    // Pre-index matrices once: the switch branch below used to scan every
+    // matrix and allocate a `format!` prefix per part (`O(P*M)` per frame).
+    let matrix_by_part: HashMap<&str, &Matrix> = document
+        .matrices
+        .iter()
+        .flat_map(|matrix| {
+            matrix
+                .part_ids
+                .iter()
+                .map(|id| (id.as_str(), matrix))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let matrix_prefixes: Vec<(String, &Matrix)> = document
+        .matrices
+        .iter()
+        .map(|matrix| (format!("matrix/{}/", matrix.id), matrix))
+        .collect();
+    let part_matrix = |part_id: &str| {
+        matrix_by_part.get(part_id).copied().or_else(|| {
+            matrix_prefixes
+                .iter()
+                .find(|(prefix, _)| part_id.contains(prefix.as_str()))
+                .map(|(_, matrix)| *matrix)
+        })
+    };
     let entry = |part: &boardstudio_model::model::Part,
                  color: &str,
                  (positions, normals): (Vec<f32>, Vec<f32>)| {
@@ -353,9 +379,7 @@ pub(super) fn procedural_layout_bodies_filtered(
             board_top
         };
         if definition.kind == PartKind::Switch {
-            let matrix = document.matrices.iter().find(|m| {
-                m.part_ids.contains(&part.id) || part.id.contains(&format!("matrix/{}/", m.id))
-            });
+            let matrix = part_matrix(part.id.as_str());
             let matrix_settings =
                 keycap_config.and_then(|config| matrix.and_then(|m| config.matrices.get(&m.id)));
             let key_settings = keycap_config.and_then(|config| config.keys.get(&part.id));

@@ -285,51 +285,35 @@ pub(crate) fn use_case_scenes(
     (displayed, exact)
 }
 
+/// Canvas-scope Case stage: owns every signal written at 60 Hz during a
+/// handle drag (`live_frame`, `live_callout`, `handle_preview`,
+/// `gesture_field`, `gesture_message`, `edit_mode`) plus the gesture dispatch
+/// itself, so Move frames re-render only this leaf — never the `CaseViewport`
+/// shell (keycap fit, `runtime.model()` reads and selection summaries stay
+/// put until low-frequency state actually changes).
 #[component]
-pub(crate) fn CaseViewport(
+fn CaseViewportStage(
     source: CaseViewportSource,
+    keycaps_preview: Option<Rc<crate::runtime::KeycapsCadPreview>>,
     model_rows: Option<crate::model_delivery::ModelDeliveryRows>,
+    selected_layer: String,
+    display: CaseDisplay,
+    selected_reference: Option<String>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let mechanical_settings =
         try_use_context::<mechanical_settings::MechanicalSettingsSlot>().map(|slot| slot.current());
     let live_preview = (use_context::<crate::CaseGenerationState>().live_preview)();
     let CaseViewportSource {
-        scope,
+        scope: _,
         displayed_scene,
         exact_scene,
         preview,
     } = source;
-    let scope = &scope;
-    // Current and retained completed scenes can both anchor the keycap fit.
-    let keycaps_scene = displayed_scene.clone().filter(|scene| scene.exact);
-    let (keycaps_preview, keycaps_feedback) =
-        use_case_keycaps(runtime.clone(), scope, keycaps_scene);
     let instance_selection = use_context::<InstanceSelection>();
     let selection_adapter = use_context::<SelectionAdapter>();
     let selection = use_context::<CaseSelection>();
     let theme = use_context::<ResolvedAppearance>().0;
-    let selected_reference = {
-        let selected = selection_adapter
-            .selected_context
-            .read()
-            .clone()
-            .filter(|selected| selected.scope == *scope);
-        crate::case_selection::selected_part_summary(&runtime.model(), selected.as_ref())
-            .map(|summary| summary.title)
-    };
-    let display = selection.display_value(scope);
-    let selected_layer = displayed_scene.as_ref().map_or_else(
-        || "pcb".to_owned(),
-        |scene| {
-            let layer = selection.layer_id(scope);
-            if is_layer(scene, &layer) {
-                layer
-            } else {
-                String::new()
-            }
-        },
-    );
     let focus_request = exact_scene.as_ref().and_then(|scene| {
         let layer = selection.layer.read();
         let id = layer
@@ -575,6 +559,60 @@ pub(crate) fn CaseViewport(
                 hide_inline_toolbar,
                 overlay: live_callout_overlay,
             }
+        }
+    }
+}
+
+/// Case viewport shell: resolves accepted scenes, keycap fit and selection
+/// summaries (low-frequency state) and hosts [`CaseViewportStage`], which
+/// owns every signal written at 60 Hz during a handle drag.
+#[component]
+pub(crate) fn CaseViewport(
+    source: CaseViewportSource,
+    model_rows: Option<crate::model_delivery::ModelDeliveryRows>,
+) -> Element {
+    let runtime = use_context::<Rc<Runtime>>();
+    // Current and retained completed scenes can both anchor the keycap fit.
+    let keycaps_scene = source.displayed_scene.clone().filter(|scene| scene.exact);
+    let (keycaps_preview, keycaps_feedback) =
+        use_case_keycaps(runtime.clone(), &source.scope, keycaps_scene);
+    let selection_adapter = use_context::<SelectionAdapter>();
+    let selection = use_context::<CaseSelection>();
+    let selected_reference = {
+        let selected = selection_adapter
+            .selected_context
+            .read()
+            .clone()
+            .filter(|selected| selected.scope == source.scope);
+        crate::case_selection::selected_part_summary(&runtime.model(), selected.as_ref())
+            .map(|summary| summary.title)
+    };
+    let display = selection.display_value(&source.scope);
+    let selected_layer = source.displayed_scene.as_ref().map_or_else(
+        || "pcb".to_owned(),
+        |scene| {
+            let layer = selection.layer_id(&source.scope);
+            if is_layer(scene, &layer) {
+                layer
+            } else {
+                String::new()
+            }
+        },
+    );
+    // Gesture delivery can change while the accepted scene and viewport props stay identical.
+    let _preview_tick = (boardstudio_web_ui_model::use_app_store()
+        .previews
+        .model_delivery_tick)();
+    let exact_scene = source.exact_scene.clone();
+    let preview = source.preview.clone();
+    rsx! {
+        CaseViewportStage {
+            source,
+            keycaps_preview,
+            model_rows: model_rows.clone(),
+            selected_layer,
+            display,
+            selected_reference,
         }
         {keycaps_feedback}
         if let Some(scene) = exact_scene {

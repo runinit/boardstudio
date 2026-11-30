@@ -388,9 +388,11 @@ mod browser {
         pub panels: CompactPanelState,
     }
 
+    /// Shared project document: cheap `Arc` clone per load instead of a full
+    /// `ProjectDoc` deep clone on every component placement.
     pub type DefinitionLoader = Rc<
         dyn Fn(
-            ProjectDoc,
+            std::sync::Arc<ProjectDoc>,
             String,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<PartDefinition, String>>>,
@@ -1143,7 +1145,7 @@ mod browser {
             u64,
         ),
     ) {
-        let loaded = (c.host.load_definition)((*accepted.document).clone(), def_id).await;
+        let loaded = (c.host.load_definition)(accepted.document.clone(), def_id).await;
         if !c.alive.get() || c.ui.read().request_id != req_id {
             return;
         }
@@ -1190,7 +1192,7 @@ mod browser {
     ) {
         let res = match src_def {
             Some(d) => Ok(d),
-            None => (c.host.load_definition)((*accepted.document).clone(), def_id).await,
+            None => (c.host.load_definition)(accepted.document.clone(), def_id).await,
         };
         if !c.alive.get()
             || c.ui
@@ -1297,8 +1299,9 @@ mod browser {
                 load_definition: Rc::new(|doc, id| {
                     Box::pin(async move {
                         doc.definitions
-                            .into_iter()
+                            .iter()
                             .find(|def| def.id == id)
+                            .cloned()
                             .ok_or_else(|| format!("Unknown part definition {id}"))
                     })
                 }),
