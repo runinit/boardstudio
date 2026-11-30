@@ -74,12 +74,31 @@ fn orient_sign_fast(a: &Pt, b: &Pt, c: &Pt) -> Option<Ordering> {
     let [ax, ay] = a.input_xy?;
     let [bx, by] = b.input_xy?;
     let [cx, cy] = c.input_xy?;
+    // Exact axis-aligned fast check: orthogonal vertices never allocate BigRational.
+    if (ax == bx && bx == cx) || (ay == by && by == cy) {
+        return Some(Ordering::Equal);
+    }
     let left = (bx - ax) * (cy - ay);
     let right = (by - ay) * (cx - ax);
     let det = left - right;
     let err = 4.0 * f64::EPSILON * (left.abs() + right.abs());
     (det.is_finite() && err.is_finite() && det.abs() > err && det.abs() > f64::MIN_POSITIVE * 16.0)
         .then(|| det.total_cmp(&0.0))
+}
+
+// Error-bounded f64 dot-product sign filter for adjacent collinear checks.
+// Returns None when rounding or underflow could flip the sign.
+fn dot_sign_fast(prev: [f64; 2], here: [f64; 2], next: [f64; 2]) -> Option<Ordering> {
+    let dx1 = prev[0] - here[0];
+    let dy1 = prev[1] - here[1];
+    let dx2 = next[0] - here[0];
+    let dy2 = next[1] - here[1];
+    let p1 = dx1 * dx2;
+    let p2 = dy1 * dy2;
+    let dot = p1 + p2;
+    let err = 4.0 * f64::EPSILON * (p1.abs() + p2.abs());
+    (dot.is_finite() && err.is_finite() && dot.abs() > err && dot.abs() > f64::MIN_POSITIVE * 16.0)
+        .then(|| dot.total_cmp(&0.0))
 }
 
 fn orient_sign(a: &Pt, b: &Pt, c: &Pt) -> Ordering {
@@ -295,13 +314,21 @@ fn validate_poly(p: &[[f64; 2]]) -> Result<Ring, String> {
         let prev = &points[(i + n - 1) % n];
         let here = &points[i];
         let next = &points[(i + 1) % n];
-        if orient_sign(prev, here, next) == Ordering::Equal
-            && dot(&prev.sub(here), &next.sub(here)) > Rat::zero()
-        {
-            return Err(format!(
-                "adjacent collinear backtracking unsupported at {:?}",
-                here.input_xy
-            ));
+        if orient_sign(prev, here, next) == Ordering::Equal {
+            let fast = match (prev.input_xy, here.input_xy, next.input_xy) {
+                (Some(p), Some(h), Some(q)) => dot_sign_fast(p, h, q),
+                _ => None,
+            };
+            let is_backtrack = match fast {
+                Some(ordering) => ordering == Ordering::Greater,
+                None => dot(&prev.sub(here), &next.sub(here)) > Rat::zero(),
+            };
+            if is_backtrack {
+                return Err(format!(
+                    "adjacent collinear backtracking unsupported at {:?}",
+                    here.input_xy
+                ));
+            }
         }
     }
     let mut bounds = EdgeBox::new(0, normalized[0], normalized[0]);
@@ -352,6 +379,82 @@ fn validate_poly(p: &[[f64; 2]]) -> Result<Ring, String> {
         ));
     }
     Ok(ring)
+}
+/// X-sweep self-intersection predicate reusing `validate_poly`'s exact
+/// machinery (`OnceCell<Rat>` + `orient_sign_fast` + `dot_sign_fast`).
+///
+/// Normalization and collinear-touching semantics match
+/// `support_polygon_has_self_intersection`: exact consecutive duplicates and
+/// one closing duplicate are ignored, non-finite points fail closed as
+/// `true`, fewer than three distinct vertices return `false`, and any
+/// adjacent reversal or non-adjacent touch/crossing returns `true`.
+/// Zero-area alone never decides: a simple ring always has nonzero area,
+/// so every degenerate case is caught by the reversal/sweep checks below.
+pub(crate) fn ring_has_self_intersection(ring: &[[f64; 2]]) -> bool {
+    for point in ring.iter() {
+        if point.iter().any(|x| !x.is_finite()) {
+            return true;
+        }
+    }
+    let mut normalized: Vec<[f64; 2]> = Vec::with_capacity(ring.len());
+    for point in ring.iter().copied() {
+        if normalized.last().is_none_or(|last| *last != point) {
+            normalized.push(point);
+        }
+    }
+    if normalized.len() > 1 && normalized.first() == normalized.last() {
+        normalized.pop();
+    }
+    let n = normalized.len();
+    if n < 3 {
+        return false;
+    }
+    let points: Vec<_> = normalized.iter().copied().map(Pt::from_finite).collect();
+    for i in 0..n {
+        let prev = &points[(i + n - 1) % n];
+        let here = &points[i];
+        let next = &points[(i + 1) % n];
+        if orient_sign(prev, here, next) == Ordering::Equal {
+            let fast = match (prev.input_xy, here.input_xy, next.input_xy) {
+                (Some(p), Some(h), Some(q)) => dot_sign_fast(p, h, q),
+                _ => None,
+            };
+            let is_backtrack = match fast {
+                Some(ordering) => ordering == Ordering::Greater,
+                None => dot(&prev.sub(here), &next.sub(here)) > Rat::zero(),
+            };
+            if is_backtrack {
+                return true;
+            }
+        }
+    }
+    let mut edges: Vec<_> = normalized
+        .iter()
+        .zip(normalized.iter().cycle().skip(1))
+        .enumerate()
+        .map(|(i, (&a, &b))| EdgeBox::new(i, a, b))
+        .collect();
+    edges.sort_unstable_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    let ring_ref = Ring {
+        points,
+        edges,
+        bounds: EdgeBox::new(0, normalized[0], normalized[0]),
+    };
+    for (pos, a) in ring_ref.edges.iter().enumerate() {
+        for b in ring_ref.edges[pos + 1..]
+            .iter()
+            .take_while(|b| b.min_x <= a.max_x)
+        {
+            let (i, j) = (a.idx.min(b.idx), a.idx.max(b.idx));
+            if j == i + 1 || (i == 0 && j == n - 1) || !a.overlaps_y(*b) {
+                continue;
+            }
+            if segments_touch(ring_ref.edge(i), ring_ref.edge(j)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 /// Validate one operand in unit tests without measuring area.
 #[cfg(test)]
@@ -950,6 +1053,95 @@ mod tests {
             let mut bb = vec![vec![Rat::zero(), Rat::one()]; b.points.len()];
             assert!(!add_breaks(&a, &b, &mut ba, &mut bb));
         }
+    }
+
+    #[test]
+    fn dot_filter_matches_exact_dot_near_cancellation_and_at_extreme_scales() {
+        let mut state = 42_u64;
+        let mut sample = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 11) as f64) * 2f64.powi(-53) - 0.5
+        };
+        for scale in [1e-300, 1e-150, 1e-8, 1.0, 1e150, 1e200] {
+            for _ in 0..48 {
+                let [px, py, hx, hy, nx, ny] = std::array::from_fn(|_| scale * sample());
+                let prev = Pt::from_finite([px, py]);
+                let here = Pt::from_finite([hx, hy]);
+                let next = Pt::from_finite([nx, ny]);
+                let exact = dot(&prev.sub(&here), &next.sub(&here)).cmp(&Rat::zero());
+                if let Some(fast) =
+                    dot_sign_fast([px, py], [hx, hy], [nx, ny])
+                {
+                    assert_eq!(fast, exact, "{px} {py} {hx} {hy} {nx} {ny}");
+                }
+            }
+        }
+        // Axis-aligned reversals are exactly collinear; continuations are exact too.
+        assert_eq!(
+            dot_sign_fast([0.0, 0.0], [1.0, 0.0], [0.0, 0.0]),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            dot_sign_fast([0.0, 0.0], [1.0, 0.0], [2.0, 0.0]),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            dot_sign_fast([0.0, 0.0], [0.0, 1.0], [0.0, 2.0]),
+            Some(Ordering::Less)
+        );
+    }
+
+    #[test]
+    fn axis_aligned_orient_fast_path_reports_collinear_without_rational() {
+        let a = Pt::from_finite([0.0, 1.0]);
+        let b = Pt::from_finite([2.0, 1.0]);
+        let c = Pt::from_finite([5.0, 1.0]);
+        assert_eq!(orient_sign_fast(&a, &b, &c), Some(Ordering::Equal));
+        let d = Pt::from_finite([1.0, 0.0]);
+        let e = Pt::from_finite([1.0, 2.0]);
+        let f = Pt::from_finite([1.0, 5.0]);
+        assert_eq!(orient_sign_fast(&d, &e, &f), Some(Ordering::Equal));
+        assert!(a.exact.get().is_none());
+        assert!(b.exact.get().is_none());
+    }
+
+    #[test]
+    fn ring_predicate_matches_validate_poly_on_adversarial_rings() {
+        let cases: &[&[[f64; 2]]] = &[
+            &[[0., 0.], [4., 0.], [4., 4.], [2., 0.], [0., 4.]],
+            &[[0., 0.], [4., 0.], [4., 4.], [2., 0.], [1., 0.], [0., 4.]],
+            &[[0., 0.], [4., 0.], [2., 0.], [2., 4.]],
+            &[[0., 0.], [2., 0.], [4., 0.], [4., 4.], [0., 4.]],
+            &[[0., 0.], [2., 0.], [2., 2.], [0., 2.]],
+            &[[0., 0.], [0., 0.], [2., 0.], [2., 2.], [0., 2.], [0., 0.]],
+            &[[0., 0.], [4., 0.], [4., 1.], [2., 1.], [2., 0.], [0., 1.]],
+            &[[0., 0.], [4., 0.], [4., 4.], [2., 1e-12], [0., 4.]],
+            &[[0., 0.], [1e-200, 0.], [0., 1e-200]],
+            &[[0., 0.], [1e200, 0.], [0., 1e200]],
+        ];
+        for ring in cases {
+            let mut normalized: Vec<[f64; 2]> = Vec::with_capacity(ring.len());
+            for point in ring.iter().copied() {
+                if normalized.last().is_none_or(|last| *last != point) {
+                    normalized.push(point);
+                }
+            }
+            if normalized.len() > 1 && normalized.first() == normalized.last() {
+                normalized.pop();
+            }
+            let expected = if normalized.len() < 3 {
+                false
+            } else {
+                validate_poly(&normalized).is_err()
+            };
+            assert_eq!(ring_has_self_intersection(ring), expected, "{ring:?}");
+        }
+        assert!(ring_has_self_intersection(&[
+            [0., 0.],
+            [2., 0.],
+            [0., f64::NAN]
+        ]));
+        assert!(!ring_has_self_intersection(&[[0., 0.], [1., 0.]]));
     }
 
     #[test]

@@ -281,10 +281,119 @@ pub fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     cross(a, b, c) * cross(a, b, d) < 0.0 && cross(c, d, a) * cross(c, d, b) < 0.0
 }
 
+/// Minimum Euclidean distance between two axis-aligned bounding boxes.
+///
+/// Uses `hypot` on the per-axis gaps to match the pinned distance contract.
+pub fn bounds_min_distance(a: (Vec2, Vec2), b: (Vec2, Vec2)) -> f64 {
+    let ((a_min, a_max), (b_min, b_max)) = (a, b);
+    let dx = if a_max.x < b_min.x {
+        b_min.x - a_max.x
+    } else if b_max.x < a_min.x {
+        a_min.x - b_max.x
+    } else {
+        0.0
+    };
+    let dy = if a_max.y < b_min.y {
+        b_min.y - a_max.y
+    } else if b_max.y < a_min.y {
+        a_min.y - b_max.y
+    } else {
+        0.0
+    };
+    dx.hypot(dy)
+}
+
+/// Offset a convex 4-vertex rectangle outward by `amount`.
+///
+/// Returns `None` for non-rectangles, non-convex quads, non-finite geometry,
+/// or degenerate edges. Preserves the input winding and the exact evaluation
+/// order of the mechanical fast path (`hypot` edge lengths, outward normals
+/// from the signed area, `tolerance * (prev + curr)` per-vertex expansion).
+pub fn offset_convex_rectangle(points: &[Vec2], amount: f64) -> Option<Vec<Vec2>> {
+    const Z_EPSILON: f64 = 1e-8;
+    if points.len() != 4 || amount < 0.0 || !amount.is_finite() {
+        return None;
+    }
+    let area2: f64 = points[1..]
+        .windows(2)
+        .map(|w| {
+            (w[0].x - points[0].x) * (w[1].y - points[0].y)
+                - (w[0].y - points[0].y) * (w[1].x - points[0].x)
+        })
+        .sum();
+    if !area2.is_finite() || area2 == 0.0 {
+        return None;
+    }
+    let ccw = area2 > 0.0;
+    let mut edges = [[0.0_f64; 2]; 4];
+    let mut normals = [[0.0_f64; 2]; 4];
+    for i in 0..4 {
+        let a = points[i];
+        let b = points[(i + 1) % 4];
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len = dx.hypot(dy);
+        if !len.is_finite() || len <= Z_EPSILON {
+            return None;
+        }
+        edges[i] = [dx, dy];
+        normals[i] = if ccw {
+            [dy / len, -dx / len]
+        } else {
+            [-dy / len, dx / len]
+        };
+    }
+    for i in 0..4 {
+        let e0 = edges[i];
+        let e1 = edges[(i + 1) % 4];
+        let l0 = e0[0].hypot(e0[1]);
+        let l1 = e1[0].hypot(e1[1]);
+        let dot = e0[0] * e1[0] + e0[1] * e1[1];
+        if dot.abs() > 1e-7 * l0 * l1 {
+            return None;
+        }
+    }
+    let mut expanded: Vec<Vec2> = (0..4)
+        .map(|i| {
+            let prev = normals[(i + 3) % 4];
+            let curr = normals[i];
+            Vec2 {
+                x: points[i].x + amount * (prev[0] + curr[0]),
+                y: points[i].y + amount * (prev[1] + curr[1]),
+            }
+        })
+        .collect();
+    if !ccw {
+        expanded.reverse();
+    }
+    Some(expanded)
+}
+
 pub fn ring_distance(a: &[Vec2], b: &[Vec2]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return f64::INFINITY;
+    }
     let mut gap = f64::INFINITY;
     for (&a0, &a1) in a.iter().zip(a.iter().cycle().skip(1)).take(a.len()) {
         for (&b0, &b1) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
+            let a_min = Vec2 {
+                x: a0.x.min(a1.x),
+                y: a0.y.min(a1.y),
+            };
+            let a_max = Vec2 {
+                x: a0.x.max(a1.x),
+                y: a0.y.max(a1.y),
+            };
+            let b_min = Vec2 {
+                x: b0.x.min(b1.x),
+                y: b0.y.min(b1.y),
+            };
+            let b_max = Vec2 {
+                x: b0.x.max(b1.x),
+                y: b0.y.max(b1.y),
+            };
+            if bounds_min_distance((a_min, a_max), (b_min, b_max)) >= gap {
+                continue;
+            }
             if segments_cross(a0, a1, b0, b1) {
                 return 0.0;
             }
@@ -331,6 +440,81 @@ mod tests {
             &rect_corners(Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 2.0, y: 2.0 }),
             &rect_corners(Vec2 { x: 2.0, y: 0.0 }, Vec2 { x: 4.0, y: 2.0 }),
         ));
+    }
+
+    #[test]
+    fn convex_rectangle_offset_matches_mechanical_fast_path() {
+        let rect = vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 4.0, y: 0.0 },
+            Vec2 { x: 4.0, y: 2.0 },
+            Vec2 { x: 0.0, y: 2.0 },
+        ];
+        let expanded = offset_convex_rectangle(&rect, 0.5).unwrap();
+        assert_eq!(expanded.len(), 4);
+        assert_eq!(expanded[0], Vec2 { x: -0.5, y: -0.5 });
+        assert_eq!(expanded[2], Vec2 { x: 4.5, y: 2.5 });
+        // Winding is preserved: clockwise input stays clockwise (same corner
+        // set, reversed order).
+        let mut cw = rect.clone();
+        cw.reverse();
+        let expanded_cw = offset_convex_rectangle(&cw, 0.5).unwrap();
+        assert_eq!(expanded_cw.len(), 4);
+        let mut got: Vec<(u64, u64)> = expanded_cw
+            .iter()
+            .map(|p| (p.x.to_bits(), p.y.to_bits()))
+            .collect();
+        got.sort_unstable();
+        let mut want: Vec<(u64, u64)> = expanded
+            .iter()
+            .map(|p| (p.x.to_bits(), p.y.to_bits()))
+            .collect();
+        want.sort_unstable();
+        assert_eq!(got, want);
+        // Non-rectangles and degenerate inputs fail closed.
+        assert!(
+            offset_convex_rectangle(&rect[..3], 0.5).is_none()
+        );
+        assert!(offset_convex_rectangle(&rect, f64::NAN).is_none());
+        assert!(offset_convex_rectangle(&rect, -0.5).is_none());
+        let skewed = vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 4.0, y: 0.0 },
+            Vec2 { x: 5.0, y: 2.0 },
+            Vec2 { x: 0.0, y: 2.0 },
+        ];
+        assert!(offset_convex_rectangle(&skewed, 0.5).is_none());
+    }
+
+    #[test]
+    fn bounds_distance_is_exact_and_feeds_ring_distance() {
+        let a = (
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 2.0, y: 2.0 },
+        );
+        let b = (
+            Vec2 { x: 5.0, y: 1.0 },
+            Vec2 { x: 6.0, y: 3.0 },
+        );
+        assert_eq!(bounds_min_distance(a, b), 3.0);
+        assert_eq!(
+            bounds_min_distance(a, a).to_bits(),
+            (0.0_f64).hypot(0.0).to_bits()
+        );
+        let r1 = vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 2.0, y: 0.0 },
+            Vec2 { x: 2.0, y: 2.0 },
+            Vec2 { x: 0.0, y: 2.0 },
+        ];
+        let r2 = vec![
+            Vec2 { x: 5.0, y: 0.0 },
+            Vec2 { x: 6.0, y: 0.0 },
+            Vec2 { x: 6.0, y: 1.0 },
+            Vec2 { x: 5.0, y: 1.0 },
+        ];
+        assert_eq!(ring_distance(&r1, &r2), 3.0);
+        assert!(bounds_min_distance(points_bounds(&r1), points_bounds(&r2)) <= ring_distance(&r1, &r2));
     }
 
     #[test]

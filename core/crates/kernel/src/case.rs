@@ -930,6 +930,62 @@ fn offset_single(path: &[Vec2], distance: f64, id: &str) -> Result<Vec<Vec<Vec2>
         .collect())
 }
 
+// Offset only the outer contours on the shared 0.001 mm grid without building
+// a dummy `CaseIR`/`CaseAssemblyIR`/`CaseBody`. Factored from the
+// clearance path in `prepare`: normalize once, run one `outline`, and keep
+// the first ring of every booleaned shape as an outer contour.
+pub fn offset_outer_contours(contours: &[Contour], amount: f64) -> Result<Vec<Contour>, String> {
+    const ID: &str = "offset_outer_contours";
+    if contours.is_empty() {
+        return Err(format!("Case body '{ID}' requires at least one outer contour"));
+    }
+    if amount == 0.0 {
+        return Ok(contours.to_vec());
+    }
+    let input = normalize_contours(contours, ID)?;
+    let shapes = offset_shapes(&input, amount, ID, "offset")?;
+    Ok(shapes
+        .into_iter()
+        .filter_map(|shape| {
+            shape.first().map(|outer| Contour {
+                points: from_path(outer),
+                hole: false,
+            })
+        })
+        .collect())
+}
+
+// Group already-booleaned `i_overlay` output into outer/hole regions without
+// redundant `BigRational` re-validation. Holes join the smallest containing
+// outer by exact `polygon_contains`; orphans are dropped like the validating
+// path rejects them, but without allocating an error.
+pub fn group_outer_and_holes(contours: &[Contour]) -> Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> {
+    let (holes, outers): (Vec<_>, Vec<_>) = contours
+        .iter()
+        .partition(|contour| contour.hole);
+    let mut regions: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = outers
+        .into_iter()
+        .map(|outer| (outer.points.clone(), Vec::new()))
+        .collect();
+    for hole in holes {
+        let mut best: Option<usize> = None;
+        let mut best_area = f64::INFINITY;
+        for (index, (outer, _)) in regions.iter().enumerate() {
+            if hole.points.iter().all(|&point| polygon_contains(outer, point)) {
+                let area = area_float(outer);
+                if area < best_area {
+                    best_area = area;
+                    best = Some(index);
+                }
+            }
+        }
+        if let Some(index) = best {
+            regions[index].1.push(hole.points.clone());
+        }
+    }
+    regions
+}
+
 fn scaled_distance(distance: f64, id: &str, label: &str) -> Result<i64, String> {
     if !distance.is_finite() || distance.abs() * SCALE > MAX_SCALED_COORD {
         return Err(format!(
@@ -1461,6 +1517,49 @@ mod tests {
             height: 2.,
         }]);
         assert!(prepare(&assembly(body)).unwrap_err().contains("opening"));
+    }
+
+    #[test]
+    fn outer_offset_matches_prepare_clearance_path_without_dummy_ir() {
+        let outer = rectangle(0.0, 0.0, 30.0, 20.0, false);
+        let offset = offset_outer_contours(std::slice::from_ref(&outer), 1.0).unwrap();
+        assert_eq!(offset.len(), 1);
+        assert!(!offset[0].hole);
+        assert_eq!(offset[0].points.len(), 4);
+        // Zero amount preserves the input contours bit-for-bit.
+        let same = offset_outer_contours(std::slice::from_ref(&outer), 0.0).unwrap();
+        assert_eq!(same, vec![outer.clone()]);
+        // The direct path agrees with the prepared clearance region outer.
+        let mut body = input(CaseKind::Plate, vec![outer]);
+        body.body.clearance = 1.0;
+        let prepared = prepare(&assembly(body)).unwrap();
+        assert_eq!(offset[0].points, prepared.bodies[0].regions[0].outer);
+        assert!(offset_outer_contours(&[], 1.0).is_err());
+    }
+
+    #[test]
+    fn outer_and_hole_grouping_nests_without_revalidation() {
+        let outer = rectangle(0.0, 0.0, 40.0, 40.0, false);
+        let hole = rectangle(10.0, 10.0, 20.0, 20.0, true);
+        let island = rectangle(15.0, 15.0, 10.0, 10.0, false);
+        let grouped = group_outer_and_holes(&[outer.clone(), hole.clone(), island.clone()]);
+        assert_eq!(grouped.len(), 2);
+        let big = grouped
+            .iter()
+            .find(|(o, _)| o.len() == 4 && area(o) > 1000.0)
+            .unwrap();
+        assert_eq!(big.1.len(), 1);
+        assert_eq!(big.1[0], hole.points);
+        let small = grouped
+            .iter()
+            .find(|(o, _)| o.len() == 4 && area(o) < 1000.0)
+            .unwrap();
+        assert!(small.1.is_empty());
+        // Orphan holes are dropped instead of erroring.
+        let orphan = rectangle(100.0, 100.0, 5.0, 5.0, true);
+        let grouped = group_outer_and_holes(&[outer, orphan]);
+        assert_eq!(grouped.len(), 1);
+        assert!(grouped[0].1.is_empty());
     }
 
     #[test]
