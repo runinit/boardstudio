@@ -121,7 +121,6 @@ fn KeycapsWorkspaceBody(
     let _ = store.layers.hidden.read();
     let _ = store.instance_selection.0.read();
     let _ = store.workspace.read();
-    let _ = store.panels.active.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let gesture_host = use_context::<CanvasGestureHost>();

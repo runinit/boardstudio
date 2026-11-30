@@ -1,7 +1,8 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
 use super::{
-    CanvasAttributes, HighlightSeverity, LivePreviewBuffers, ProjectedPoint, RendererStatus,
-    SceneMeshBuffers, SceneMeshEntry, Status, parse_css_color,
+    CanvasAttributes, HighlightSeverity, LivePreviewBuffers, ParkPlacement, ProjectedPoint,
+    RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status, WARM_POOL_CAPACITY, park_placement,
+    parse_css_color,
 };
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
@@ -41,7 +42,6 @@ struct Canvas {
     saved_scene_source: RefCell<Option<SavedScene>>,
     packets: RefCell<[Option<JsValue>; 4]>,
     uploaded_base_key: Cell<Option<u64>>,
-    uploaded_bodies: RefCell<Vec<UploadedBody>>,
     // Last live-preview `proxies` array sent this gesture, re-attached to the
     // saved replay packet when pose-only wire frames omit it (renderer retains
     // the upload), so context restoration still replays a self-contained frame.
@@ -59,6 +59,11 @@ struct Canvas {
     parked: Cell<bool>,
     lost: Cell<bool>,
     submissions: Cell<u32>,
+    // Consecutive backing-buffer resizes under the current lease; kept in a
+    // cell so no-op `ResizeObserver` callbacks touch zero DOM attributes.
+    resize_count: Cell<u32>,
+    // Last applied device pixel ratio; tracked in a cell for the same reason.
+    last_dpr: Cell<f64>,
     // Accepted full scenes and patches under the current lease.
     scene_submissions: Cell<u32>,
     body_patches: Cell<u32>,
@@ -69,8 +74,6 @@ struct Canvas {
     dpr: RefCell<Option<Listener>>,
     last_css_size: Cell<(f64, f64)>,
 }
-
-const WARM_POOL_CAPACITY: usize = 3;
 
 thread_local! {
     static WARM_POOL: RefCell<Vec<Rc<Canvas>>> = const { RefCell::new(Vec::new()) };
@@ -246,7 +249,6 @@ impl RendererPageHost {
                 saved_scene_source: RefCell::new(None),
                 packets: RefCell::new([None, None, None, None]),
                 uploaded_base_key: Cell::new(None),
-                uploaded_bodies: RefCell::new(Vec::new()),
                 live_proxies: RefCell::new(None),
                 lease: Cell::new(1),
                 sequence: Cell::new(0),
@@ -256,6 +258,8 @@ impl RendererPageHost {
                 parked: Cell::new(false),
                 lost: Cell::new(false),
                 submissions: Cell::new(0),
+                resize_count: Cell::new(0),
+                last_dpr: Cell::new(1.0),
                 scene_submissions: Cell::new(0),
                 body_patches: Cell::new(0),
                 frame: Cell::new(None),
@@ -281,6 +285,8 @@ impl RendererPageHost {
         canvas.sequence.set(0);
         canvas.last_css_size.set((0.0, 0.0));
         canvas.submissions.set(0);
+        canvas.resize_count.set(0);
+        canvas.last_dpr.set(0.0);
         canvas.scene_submissions.set(0);
         canvas.body_patches.set(0);
         *canvas.status.borrow_mut() = status;
@@ -297,8 +303,6 @@ impl RendererPageHost {
             "data-render-submissions",
             "data-scene-submissions",
             "data-body-patches",
-            "data-resize-count",
-            "data-dpr",
         ] {
             c.element.remove_attribute(name).map_err(js_error)?;
         }
@@ -380,28 +384,34 @@ impl RendererPageHost {
             .filter(|_| base_key.is_some())
             .map(body_entries)
             .unwrap_or_default();
-        let patch = base_key.is_some()
-            && base_key == c.uploaded_base_key.get()
-            && c.has_method("patchBodies")
-            && c.saved_scene_source
-                .borrow()
-                .as_ref()
-                .is_some_and(|(previous, _, _)| {
+        let (patch, previous) = {
+            let saved = c.saved_scene_source.borrow();
+            let (authored_match, previous) = saved.as_ref().map_or(
+                (false, Vec::new()),
+                |(previous_input, meshes, _)| {
                     // These authored fields also affect full-scene base geometry.
-                    input.get("view").and_then(Value::as_str) != Some("exploded")
-                        && ["theme", "boardStyle", "view", "selectedLayer", "hidden"]
-                            .iter()
-                            .all(|key| previous.get(key) == input.get(key))
-                });
+                    let authored_match =
+                        input.get("view").and_then(Value::as_str) != Some("exploded")
+                            && ["theme", "boardStyle", "view", "selectedLayer", "hidden"]
+                                .iter()
+                                .all(|key| previous_input.get(key) == input.get(key));
+                    // Diff `patchBodies` directly against the saved scene source
+                    // instead of a duplicate uploaded-bodies mirror.
+                    (authored_match, body_entries(meshes))
+                },
+            );
+            (
+                base_key.is_some()
+                    && base_key == c.uploaded_base_key.get()
+                    && c.has_method("patchBodies")
+                    && authored_match,
+                previous,
+            )
+        };
         let (method, packet) = if patch {
             (
                 "patchBodies",
-                body_patch_packet(
-                    &input,
-                    &c.uploaded_bodies.borrow(),
-                    &uploaded,
-                    renderer_sequence,
-                )?,
+                body_patch_packet(&input, &previous, &uploaded, renderer_sequence)?,
             )
         } else {
             ("setScene", scene_packet(&input, meshes, renderer_sequence)?)
@@ -414,7 +424,6 @@ impl RendererPageHost {
             Err(error) => {
                 if patch {
                     c.uploaded_base_key.set(None);
-                    c.uploaded_bodies.borrow_mut().clear();
                 }
                 return Err(error);
             }
@@ -422,7 +431,6 @@ impl RendererPageHost {
         if accepted {
             *c.scene_key.borrow_mut() = scene_key;
             c.uploaded_base_key.set(base_key);
-            *c.uploaded_bodies.borrow_mut() = uploaded;
             *c.saved_scene_source.borrow_mut() =
                 meshes.map(|meshes| (input, meshes.clone(), renderer_sequence));
             // Both acceptance paths return live objects to their authored placement.
@@ -798,16 +806,36 @@ impl RendererPageHost {
     }
 
     /// Detach the `<canvas>` from the DOM and keep the WebGL2 context, compiled
-    /// shaders, and uploaded GPU meshes warm in a bounded single-slot pool for
-    /// instant reattach on the next 3D mount. Falls back to `dispose()` if the
-    /// context is lost or already disposed, and leaves a canvas another view
-    /// has since re-acquired alone.
+    /// shaders, and uploaded GPU meshes warm in a bounded 3-slot
+    /// (`WARM_POOL_CAPACITY`) pool for instant reattach on the next 3D mount.
+    /// Falls back to `dispose()` if the context is lost or already disposed,
+    /// and leaves a canvas another view has since re-acquired alone. An
+    /// unkeyed scratch canvas (Parts/draft) never evicts a keyed warm scene:
+    /// when the pool is already full of keyed canvases it is disposed
+    /// immediately instead of parking.
     pub fn park(&self) -> Result<(), String> {
         let c = &self.canvas;
         if !self.current() || c.disposed.get() || c.parked.get() {
             return Ok(());
         }
         if c.lost.get() {
+            return self.dispose();
+        }
+        // Decide before touching the DOM: an unkeyed scratch canvas must not
+        // clobber keyed warm scenes when the pool is already full of them.
+        let dispose_instead = WARM_POOL.with(|pool| {
+            let pool = pool.borrow();
+            let keyed: Vec<bool> = pool
+                .iter()
+                .filter(|existing| !Rc::ptr_eq(existing, c))
+                .map(|canvas| canvas.scene_key.borrow().is_some())
+                .collect();
+            matches!(
+                park_placement(&keyed, c.scene_key.borrow().is_some()),
+                ParkPlacement::Dispose
+            )
+        });
+        if dispose_instead {
             return self.dispose();
         }
         c.parked.set(true);
@@ -827,13 +855,21 @@ impl RendererPageHost {
         let evicted = WARM_POOL.with(|pool| {
             let mut pool = pool.borrow_mut();
             pool.retain(|existing| !Rc::ptr_eq(existing, c));
-            let evicted = (pool.len() >= WARM_POOL_CAPACITY).then(|| pool.remove(0));
+            let keyed: Vec<bool> = pool
+                .iter()
+                .map(|canvas| canvas.scene_key.borrow().is_some())
+                .collect();
+            // Re-checked above on an unmodified pool; only a keyed park with
+            // room, or an eviction choice, can reach this insert.
+            let evict = match park_placement(&keyed, c.scene_key.borrow().is_some()) {
+                ParkPlacement::Park { evict } => evict,
+                ParkPlacement::Dispose => None,
+            };
+            let evicted = evict.map(|pos| pool.remove(pos));
             pool.push(Rc::clone(c));
             evicted
         });
-        if let Some(previous) = evicted
-            && !Rc::ptr_eq(&previous, c)
-        {
+        if let Some(previous) = evicted {
             previous.parked.set(false);
             let _ = dispose_canvas(&previous);
         }
@@ -865,7 +901,6 @@ fn dispose_canvas(c: &Canvas) -> Result<(), String> {
     c.dpr.borrow_mut().take();
     c.scene_key.borrow_mut().take();
     c.uploaded_base_key.set(None);
-    c.uploaded_bodies.borrow_mut().clear();
     c.saved_scene_source.borrow_mut().take();
     c.packets.replace([None, None, None, None]);
     c.live_proxies.borrow_mut().take();
@@ -1071,18 +1106,14 @@ impl Canvas {
             canvas.set_width(width);
             canvas.set_height(height);
             self.call("resize", &[width.into(), height.into()])?;
-            let count = canvas
-                .get_attribute("data-resize-count")
-                .and_then(|value| value.parse::<u32>().ok())
-                .unwrap_or(0)
-                .saturating_add(1);
-            canvas.set_attribute("data-resize-count", &count.to_string())?;
+            let count = self.resize_count.get().saturating_add(1);
+            self.resize_count.set(count);
             if self.submissions.get() > 0 {
                 // Resizing a WebGL2 canvas synchronously clears its drawing buffer;
                 // redraw in the same turn so panel/window resizes never flash blank.
                 let _ = self.cancel_frame();
                 // A failed redraw parks the canvas like a failed frame, but the
-                // resize bookkeeping below (`last_css_size`, `data-dpr`, `Resized`)
+                // resize bookkeeping below (`last_css_size`, `last_dpr`, `Resized`)
                 // still completes so a later restore measures a consistent canvas.
                 if let Err(error) = self.draw() {
                     self.fail_frame(error);
@@ -1094,7 +1125,9 @@ impl Canvas {
         if css_changed {
             self.last_css_size.set(css_size);
         }
-        canvas.set_attribute("data-dpr", &dpr.to_string())?;
+        if self.last_dpr.get() != dpr {
+            self.last_dpr.set(dpr);
+        }
         if pixel_changed || css_changed {
             self.emit_status(RendererStatus::Resized);
         }

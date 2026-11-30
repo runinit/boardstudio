@@ -17,6 +17,7 @@ use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub struct NativeCasePreviewKey {
     pub content_fingerprint: [u8; 32],
 }
 
-type CapturedCaseInputs = (ProjectDoc, boardstudio_model::model::SceneDelta);
+type CapturedCaseInputs = (ProjectDoc, Arc<boardstudio_model::model::SceneDelta>);
 
 thread_local! {
     // Projection identity comes from the host's scope- and snapshot-checked cache.

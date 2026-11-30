@@ -10,7 +10,7 @@ use boardstudio_web_worker_host::cad_jobs::{
     CadSnapshotIdentity, revision_supported_by_cad_boundary,
 };
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -59,6 +59,10 @@ impl<T> CaseCache<T> {
         Self(VecDeque::new())
     }
 
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
     fn get(&self, snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<Rc<T>> {
         self.0
             .iter()
@@ -84,14 +88,25 @@ struct ResolvedMechanicalCacheEntry {
 }
 
 thread_local! {
-    static CAPTURED_CASE_CACHE: RefCell<CaseCache<(ProjectDoc, SceneDelta)>> =
+    static CAPTURED_CASE_CACHE: RefCell<CaseCache<(ProjectDoc, Arc<SceneDelta>)>> =
         const { RefCell::new(CaseCache::new()) };
     static EFFECTIVE_INPUTS_CACHE: RefCell<CaseCache<MechanicalInputs>> =
         const { RefCell::new(CaseCache::new()) };
     static RESOLVED_MECHANICAL_CACHE: RefCell<VecDeque<ResolvedMechanicalCacheEntry>> =
         const { RefCell::new(VecDeque::new()) };
-    static LIVE_CLEARANCE_CACHE: RefCell<CaseCache<LiveClearanceSnapshot>> =
+    static LIVE_CLEARANCE_CACHE: RefCell<CaseCache<Result<Rc<LiveClearanceSnapshot>, CadJobError>>> =
         const { RefCell::new(CaseCache::new()) };
+}
+
+/// Release every project-scoped host cache (captured case inputs, effective
+/// inputs, resolved mechanical assemblies and live clearance snapshots).
+/// Called when the accepted project changes so a new document can never read
+/// the previous project's cached projections.
+pub fn clear_captured_case_caches() {
+    CAPTURED_CASE_CACHE.with(|cache| cache.borrow_mut().clear());
+    EFFECTIVE_INPUTS_CACHE.with(|cache| cache.borrow_mut().clear());
+    RESOLVED_MECHANICAL_CACHE.with(|cache| cache.borrow_mut().clear());
+    LIVE_CLEARANCE_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
 /// Read a resolved assembly for this accepted identity without resolving on a miss.
@@ -185,6 +200,9 @@ pub fn resolved_mechanical_cached(
 /// identity plus token, session epoch, doc/scene revision and scope, bounded
 /// to four entries), so a stale snapshot is structurally impossible. Callers
 /// capture the returned `Rc` at gesture start; the Move path never resolves.
+/// Failures cache alongside successes so a board whose snapshot cannot build
+/// never re-resolves on every drag Move; a new accepted identity naturally
+/// misses and retries.
 pub fn live_clearance_snapshot_cached(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
@@ -195,22 +213,28 @@ pub fn live_clearance_snapshot_cached(
         "case scene scope or accepted revision changed",
     )?;
     if let Some(hit) = LIVE_CLEARANCE_CACHE.with(|cache| cache.borrow().get(snapshot, scope)) {
-        return Ok(hit);
+        return (*hit).clone();
     }
-    let (assembly, _) = resolved_mechanical_cached(snapshot, scope)?;
-    let captured = captured_case_inputs_cached(snapshot, scope)?;
-    // Same effective-inputs read the compiler resolves against (already
-    // mirrored for the active scope), so live hits cannot drift from commit.
-    let inputs = effective_inputs_cached(snapshot, scope)?;
-    let value = Rc::new(
-        boardstudio_core_mechanical::mechanical::build_live_snapshot(
-            &captured.0,
-            &inputs,
-            &assembly,
-        ),
-    );
-    LIVE_CLEARANCE_CACHE.with(|cache| cache.borrow_mut().insert(snapshot, scope, value.clone()));
-    Ok(value)
+    let computed = (|| {
+        let (assembly, _) = resolved_mechanical_cached(snapshot, scope)?;
+        let captured = captured_case_inputs_cached(snapshot, scope)?;
+        // Same effective-inputs read the compiler resolves against (already
+        // mirrored for the active scope), so live hits cannot drift from commit.
+        let inputs = effective_inputs_cached(snapshot, scope)?;
+        Ok(Rc::new(
+            boardstudio_core_mechanical::mechanical::build_live_snapshot(
+                &captured.0,
+                &inputs,
+                &assembly,
+            ),
+        ))
+    })();
+    LIVE_CLEARANCE_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .insert(snapshot, scope, Rc::new(computed.clone()))
+    });
+    computed
 }
 
 /// Return cached consumer-owned effective document and scene for the selected physical board
@@ -218,7 +242,7 @@ pub fn live_clearance_snapshot_cached(
 pub fn captured_case_inputs_cached(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
-) -> Result<Rc<(ProjectDoc, SceneDelta)>, CadJobError> {
+) -> Result<Rc<(ProjectDoc, Arc<SceneDelta>)>, CadJobError> {
     check_scope_current(
         snapshot,
         scope,
@@ -245,7 +269,7 @@ pub fn captured_case_scene(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> Result<SceneDelta, CadJobError> {
-    captured_case_inputs_cached(snapshot, scope).map(|entry| entry.1.clone())
+    captured_case_inputs_cached(snapshot, scope).map(|entry| (*entry.1).clone())
 }
 
 /// The snapshot still matches `scope`; anything else is stale, never partial.
@@ -364,7 +388,8 @@ fn captured_case_inputs(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> Result<(ProjectDoc, SceneDelta), CadJobError> {
-    captured_case_inputs_cached(snapshot, scope).map(|entry| (*entry).clone())
+    captured_case_inputs_cached(snapshot, scope)
+        .map(|entry| (entry.0.clone(), (*entry.1).clone()))
 }
 
 fn prepared_case_cached(
@@ -392,6 +417,31 @@ fn prepared_case_cached(
         }
     });
     computed.map_err(CadJobError::Blocked)
+}
+
+/// Reuse the cached full-assembly prepared CAD for single-process JLC exports,
+/// filtered to `keep` body ids. Reads only the host cache (populated by Case
+/// preview/generation or a Full export) without resolving on a miss, so callers
+/// fall back to a direct `CoreEngine::prepare_case` of their subset. Returns
+/// `None` when there is no cached preparation or none of its bodies is kept.
+pub fn prepared_case_bodies_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    keep: &BTreeSet<&str>,
+) -> Option<PreparedCaseAssemblyIR> {
+    let cached = RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| entry.identity.matches(snapshot, scope))
+            .and_then(|entry| entry.prepared.clone())
+            .and_then(|result| result.ok())
+    })?;
+    let mut prepared = (*cached).clone();
+    prepared
+        .bodies
+        .retain(|body| keep.contains(body.body.id.as_str()));
+    (!prepared.bodies.is_empty()).then_some(prepared)
 }
 
 /// Prepare CAD from the selected accepted snapshot. STEP includes the nominal PCB body.
@@ -514,9 +564,9 @@ fn validate_prepared(
 
 fn effective_case_inputs(
     document: &ProjectDoc,
-    scene: &SceneDelta,
+    scene: &Arc<SceneDelta>,
     scope: &Scope,
-) -> Result<(ProjectDoc, SceneDelta), CadJobError> {
+) -> Result<(ProjectDoc, Arc<SceneDelta>), CadJobError> {
     let board = document
         .boards
         .iter()
@@ -556,12 +606,15 @@ fn effective_case_inputs(
         boardstudio_core_mechanical::mechanical::inputs::effective_document(document, &target)
             .map_err(CadJobError::Blocked)?;
 
-    let mut effective_scene = scene.clone();
+    let mut effective_scene = Arc::clone(scene);
     if flipped {
         // The scene transform and contour mirroring are not part of the document
         // projection, so the host keeps them and mirrors the accepted scene's own
         // target-board contours in place. Core's `effective_document` returns the
         // same contours for its own resolver and clearance projection.
+        // `Arc::make_mut` clones the accepted scene only when it is shared
+        // (the common case); an already-unique scene mutates in place.
+        let scene = Arc::make_mut(&mut effective_scene);
         let selected_parts = effective
             .boards
             .iter()
@@ -570,13 +623,13 @@ fn effective_case_inputs(
             .part_ids
             .iter()
             .collect::<std::collections::HashSet<_>>();
-        for transform in &mut effective_scene.transforms {
+        for transform in &mut scene.transforms {
             if selected_parts.contains(&transform.id) {
                 transform.pose.at.x = -transform.pose.at.x;
                 transform.pose.rotation = -transform.pose.rotation;
             }
         }
-        for board_contours in &mut effective_scene.board_contours {
+        for board_contours in &mut scene.board_contours {
             if board_contours.board_id == scope.board_id {
                 for contour in &mut board_contours.contours {
                     for point in &mut contour.points {
@@ -588,7 +641,11 @@ fn effective_case_inputs(
         }
     }
     if effective.mechanical.is_some() && target_contours.iter().any(|contour| !contour.hole) {
-        match effective_scene
+        // Replacing contours mutates even when nothing is flipped, so this
+        // also goes through `Arc::make_mut` (a no-op clone when the flipped
+        // branch above already uniquified the scene).
+        let scene = Arc::make_mut(&mut effective_scene);
+        match scene
             .board_contours
             .iter_mut()
             .find(|entry| entry.board_id == scope.board_id)
@@ -596,7 +653,7 @@ fn effective_case_inputs(
             Some(entry) if !entry.contours.iter().any(|contour| !contour.hole) => {
                 entry.contours = target_contours;
             }
-            None => effective_scene.board_contours.push(BoardContours {
+            None => scene.board_contours.push(BoardContours {
                 board_id: scope.board_id.clone(),
                 contours: target_contours,
             }),
@@ -649,7 +706,7 @@ pub fn effective_inputs_cached(
     Ok(value)
 }
 
-type PreparationInputs = (CadSnapshotIdentity, Rc<(ProjectDoc, SceneDelta)>, bool);
+type PreparationInputs = (CadSnapshotIdentity, Rc<(ProjectDoc, Arc<SceneDelta>)>, bool);
 
 fn preparation_inputs(
     snapshot: &AcceptedSnapshot,

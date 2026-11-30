@@ -11,7 +11,7 @@ use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange, MechanicalEdit, MechanicalTarget,
 };
 use boardstudio_core_mechanical::mechanical::{
-    MechanicalEditDisposition, clearance, effective_inputs, evaluate_edit,
+    MechanicalEditDisposition, clearance, evaluate_edit,
 };
 use boardstudio_model::model::{EditOperation, PartDefinition, Vec2};
 use std::collections::BTreeMap;
@@ -60,14 +60,13 @@ impl Runtime {
                 board_id: scope.board_id.clone(),
             },
         };
-        let (assembly, _) =
+        let (assembly, configuration) =
             self.resolve_accepted_mechanical_settings(accepted.clone(), scope.clone())?;
-        let desired = desired_board_hole_map(accepted, &scope, &assembly, &target)?;
+        let desired = desired_board_hole_map(accepted, &scope, &assembly)?;
         let existing = generated_board_hole_map(accepted, &scope.board_id);
-        let closures_saved =
-            effective_inputs(&accepted.document, &accepted.scene.board_contours, &target)
-                .ok()
-                .is_some_and(|inputs| inputs.configuration.closure_mounts.is_some());
+        // The assembly resolved above already carries the accepted configuration
+        // for this scope; reuse it instead of re-resolving effective inputs.
+        let closures_saved = configuration.closure_mounts.is_some();
         if desired == existing
             && !assembly.closure_holes_blocking_fabrication()
             && (closures_saved || assembly.suggested_mounts.is_empty())
@@ -131,7 +130,6 @@ fn desired_board_hole_map(
     accepted: &AcceptedSnapshot,
     scope: &Scope,
     assembly: &MechanicalAssembly,
-    _target: &MechanicalTarget,
 ) -> Result<BTreeMap<HoleKey, i64>, String> {
     let mut holes = BTreeMap::<HoleKey, i64>::new();
     for requirement in clearance::desired_board_holes(

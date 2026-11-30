@@ -313,20 +313,6 @@ impl Drop for KeycapsPreviewJob<'_> {
     }
 }
 
-/// One resolved (or failed) live-clearance lookup, keyed by the accepted
-/// identity it was resolved against. Failures cache alongside successes so
-/// a board whose snapshot cannot build never re-resolves on every drag
-/// Move; a new accepted identity naturally misses and retries.
-pub(super) struct LiveClearanceCache {
-    pub(super) scope: Scope,
-    pub(super) token: SnapshotToken,
-    pub(super) session_epoch: boardstudio_application::SessionEpoch,
-    pub(super) document_revision: u64,
-    pub(super) scene_revision: u64,
-    pub(super) document: std::sync::Weak<ProjectDoc>,
-    pub(super) snapshot: Option<Rc<boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot>>,
-}
-
 pub(super) struct CachedCaseBodyMesh {
     pub(super) scope: Scope,
     pub(super) fingerprint: [u8; 32],
@@ -341,7 +327,6 @@ pub(super) struct PreviewState {
     pub(super) case_body_mesh_cache: RefCell<VecDeque<CachedCaseBodyMesh>>,
     pub(super) cached_keycaps_cad_preview: RefCell<Option<Rc<KeycapsCadPreview>>>,
     pub(super) last_pcb_preview: RefCell<Option<([u8; 32], PcbPreview)>>,
-    pub(super) live_clearance: RefCell<Option<LiveClearanceCache>>,
     pub(super) native_case_preview: NativePreviewState,
     // Content identity of the pending, published or failed generation in the slot.
     pub(super) native_case_preview_fingerprint: Cell<Option<[u8; 32]>>,
@@ -466,6 +451,15 @@ impl PreviewState {
             previews_changed |= self.cad_scene.borrow_mut().take().is_some();
             self.case_body_mesh_cache.borrow_mut().clear();
             workers.close_case_workers();
+            // Project-scoped host caches must not leak into the next project:
+            // evict the physical fingerprint, captured case inputs, effective
+            // inputs, resolved mechanical assemblies and live clearance
+            // snapshots (failures included). `CollisionState` analysis caches
+            // are keyed by scope/token and validated before every read; their
+            // explicit eviction is coordinator Pass XD wiring (this method has
+            // no `CollisionState` handle).
+            crate::case_generation_lifecycle::clear_physical_fingerprint_cache();
+            boardstudio_web_host::cad_jobs::clear_captured_case_caches();
         } else if scope_changed {
             // Cancel only an in-flight keycap preview request; retain the warm
             // keycap worker, keycap mesh cache, Case exact CadScene, and Case

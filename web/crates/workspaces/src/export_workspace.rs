@@ -8,7 +8,7 @@ use crate::zmk_firmware_export::{
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode};
 use boardstudio_model::model::OutlineExportFormat;
 use boardstudio_web_ui_model::mechanical_export::{
-    MechanicalExportReadiness, mechanical_export_options,
+    MechanicalExportReadiness, mechanical_export_options, mechanical_export_options_if_cached,
 };
 use boardstudio_web_ui_model::{
     AppStore, Workspace, selection::SelectionAdapter, store::SnapshotMeta, use_app_store,
@@ -140,6 +140,27 @@ pub fn ExportWorkspace(
         .as_ref()
         .and_then(|s| s.document.boards.iter().find(|b| b.id == active_board_id))
         .map_or_else(|| "this board".into(), |b| b.name.clone());
+    // Read mechanical options only from the already-cached resolution so
+    // switching to Export never blocks first paint on a synchronous resolve;
+    // a post-paint `request_frame` warms the cache and re-renders below.
+    let mut mechanical_tick = use_signal(|| 0u64);
+    let _ = mechanical_tick();
+    {
+        let mechanical_snap = snap.clone();
+        let mechanical_scope = scope.clone();
+        use_effect(use_reactive(
+            (&mechanical_snap, &mechanical_scope),
+            move |(snap, scope)| {
+                dom::request_frame(move || {
+                    if let (Some(snap), Some(scope)) = (snap.as_ref(), scope.as_ref()) {
+                        let _ = mechanical_export_options(snap, scope);
+                    }
+                    let next = mechanical_tick().wrapping_add(1);
+                    mechanical_tick.set(next);
+                });
+            },
+        ));
+    }
     let durability = durability_label(&store.durability.read());
     let embed_used_models = store.status.read().embed_used_models;
     let rows = export_rows(
@@ -345,7 +366,7 @@ fn export_rows(
     let outline_ready = sel.map_or(scene.readiness.outline, |r| r.outline);
     let outline_msg = "Review the board outline and layout findings.";
     let wire_msg = "Review the layout and resolve controller wiring in PCB.";
-    let mechanical = scope.and_then(|scope| mechanical_export_options(snap, scope));
+    let mechanical = scope.and_then(|scope| mechanical_export_options_if_cached(snap, scope));
     let needs_pcb_holes = mechanical.is_some_and(|options| options.needs_pcb_holes());
     let keycaps_ready = scene.revision == doc.revision && doc.boards.iter().any(|b| b.id == bid);
     let mut rows = vec![
