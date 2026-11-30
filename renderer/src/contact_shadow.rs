@@ -27,15 +27,15 @@ pub(crate) fn rasterize_contact_shadow(
         let cx = (c.x - min_x) * inv_x;
         let cy = (c.y - min_y) * inv_y;
 
-        let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-        if area.abs() < 0.25 {
-            continue;
-        }
         let min_x = ax.min(bx).min(cx);
         let max_x = ax.max(bx).max(cx);
         let min_y = ay.min(by).min(cy);
         let max_y = ay.max(by).max(cy);
         if max_x < 0.0 || min_x >= size as f32 || max_y < 0.0 || min_y >= size as f32 {
+            continue;
+        }
+        let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        if area.abs() < 1e-4 {
             continue;
         }
         let avg_z = (a.z + b.z + c.z) * (1.0 / 3.0);
@@ -128,11 +128,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn culls_sub_texel_vertical_and_outside_triangles() {
+    fn culls_degenerate_vertical_and_outside_triangles_while_keeping_fine_meshes() {
         let horizontal = [[4., 4., 0.], [20., 4., 0.], [4., 20., 0.]].map(Vec3::from);
         let culled = [
             [[20., 20., 0.], [20., 30., 0.], [20., 30., 6.]],
-            [[28.1, 28.1, 0.], [28.72, 28.48, 0.], [28.48, 28.72, 0.]],
+            [[28.1, 28.1, 0.], [28.101, 28.101, 0.], [28.102, 28.102, 0.]],
             [[40., 4., 0.], [50., 4., 0.], [40., 14., 0.]],
         ]
         .map(|triangle| triangle.map(Vec3::from));
@@ -147,6 +147,57 @@ mod tests {
         let footprint = rasterize(&[]);
         assert!(footprint.iter().any(|pixel| pixel[0] > 128));
         assert_eq!(rasterize(&culled), footprint);
+
+        // A finely subdivided horizontal quad whose triangles are individually
+        // < 0.25 texel^2 must still cast a solid footprint collectively.
+        let mut fine_tris = Vec::new();
+        let steps = 40;
+        let x0 = 10.0_f32;
+        let step = 8.0_f32 / steps as f32;
+        for iy in 0..steps {
+            for ix in 0..steps {
+                let px0 = x0 + ix as f32 * step;
+                let px1 = px0 + step;
+                let py0 = x0 + iy as f32 * step;
+                let py1 = py0 + step;
+                fine_tris.push([
+                    Vec3::new(px0, py0, 0.0),
+                    Vec3::new(px1, py0, 0.0),
+                    Vec3::new(px1, py1, 0.0),
+                ]);
+                fine_tris.push([
+                    Vec3::new(px0, py0, 0.0),
+                    Vec3::new(px1, py1, 0.0),
+                    Vec3::new(px0, py1, 0.0),
+                ]);
+            }
+        }
+        let fine_pixels =
+            rasterize_contact_shadow(fine_tris.into_iter(), 0.0, [0.0, 0.0, 32.0, 32.0], 32);
+        let coarse_pixels = rasterize_contact_shadow(
+            [
+                [
+                    Vec3::new(10.0, 10.0, 0.0),
+                    Vec3::new(18.0, 10.0, 0.0),
+                    Vec3::new(18.0, 18.0, 0.0),
+                ],
+                [
+                    Vec3::new(10.0, 10.0, 0.0),
+                    Vec3::new(18.0, 18.0, 0.0),
+                    Vec3::new(10.0, 18.0, 0.0),
+                ],
+            ]
+            .into_iter(),
+            0.0,
+            [0.0, 0.0, 32.0, 32.0],
+            32,
+        );
+        let center = fine_pixels[(31 - 14) * 32 + 14][0];
+        assert!(
+            center > 120,
+            "expected fine mesh shadow coverage, got {center}"
+        );
+        assert_eq!(fine_pixels, coarse_pixels);
     }
 
     #[test]

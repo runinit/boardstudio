@@ -308,19 +308,22 @@ impl Runtime {
         let mut batches = vec![(Vec::new(), Vec::new()); capacity];
         let mut meshes = Vec::with_capacity(prepared.bodies.len());
         {
-            let cache = self.previews.case_body_mesh_cache.borrow();
+            let mut cache = self.previews.case_body_mesh_cache.borrow_mut();
             for (index, body) in prepared.bodies.iter().enumerate() {
                 let fingerprint = body_geometry_fingerprint(body);
-                let cached = fingerprint.and_then(|fingerprint| {
-                    cache.iter().find(|entry| {
+                let hit_pos = fingerprint.and_then(|fingerprint| {
+                    cache.iter().position(|entry| {
                         entry.scope.same_location(scope) && entry.fingerprint == fingerprint
                     })
                 });
-                if let Some(cached) = cached {
-                    let mut mesh = cached.mesh.clone();
+                if let Some(pos) = hit_pos
+                    && let Some(entry) = cache.remove(pos)
+                {
+                    let mut mesh = entry.mesh.clone();
                     mesh.id.clone_from(&body.body.id);
                     mesh.name.clone_from(&body.body.name);
-                    meshes.push((index, None, mesh, cached.fast_preview));
+                    meshes.push((index, None, mesh, entry.fast_preview));
+                    cache.push_back(entry);
                 } else {
                     let (indices, bodies) = &mut batches[body_pool_slot(body, capacity)];
                     indices.push((index, fingerprint));

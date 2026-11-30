@@ -406,10 +406,19 @@ impl RendererPageHost {
         } else {
             ("setScene", scene_packet(&input, meshes, renderer_sequence)?)
         };
-        let accepted = self
-            .call(method, std::slice::from_ref(&packet))?
-            .as_bool()
-            .ok_or_else(|| format!("Renderer {method} returned no scene acceptance result"))?;
+        let reply = self.call(method, std::slice::from_ref(&packet));
+        let accepted = match reply {
+            Ok(value) => value
+                .as_bool()
+                .ok_or_else(|| format!("Renderer {method} returned no scene acceptance result"))?,
+            Err(error) => {
+                if patch {
+                    c.uploaded_base_key.set(None);
+                    c.uploaded_bodies.borrow_mut().clear();
+                }
+                return Err(error);
+            }
+        };
         if accepted {
             *c.scene_key.borrow_mut() = scene_key;
             c.uploaded_base_key.set(base_key);

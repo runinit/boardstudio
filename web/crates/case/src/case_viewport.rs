@@ -222,6 +222,7 @@ pub(crate) fn use_case_scenes(
     scope: Option<&Scope>,
     retained: Option<Rc<CadScene>>,
     live_preview: bool,
+    allow_draft_over_stale: bool,
     mechanical: Option<(&ScopedOwner, &Rc<MechanicalAssembly>)>,
 ) -> (Option<Rc<CadScene>>, Option<Rc<CadScene>>) {
     let owner = runtime.with_model(|model| {
@@ -243,7 +244,10 @@ pub(crate) fn use_case_scenes(
         .cloned();
     // Wait for the inspector's accepted assembly so a cold draft never starts
     // a second synchronous mechanical resolution on the viewport render path.
-    let draft_owner = owner.filter(|_| live_preview && retained_same_scope.is_none());
+    // Hold a prior completed same-scope scene while the next worker preview is
+    // settling, but fall back to the live draft if the edit is blocked or fails.
+    let hold_retained_same_scope = retained_same_scope.is_some() && !allow_draft_over_stale;
+    let draft_owner = owner.filter(|_| live_preview && !hold_retained_same_scope);
     let assembly = mechanical
         .filter(|(owner, assembly)| {
             Some(*owner) == draft_owner.as_ref() && assembly.revision == owner.revision
@@ -274,7 +278,10 @@ pub(crate) fn use_case_scenes(
             )
         }
     }));
-    let displayed = retained_same_scope.or_else(|| draft_owner.and_then(|_| draft_scene()));
+    let displayed = exact
+        .clone()
+        .or_else(|| draft_owner.and_then(|_| draft_scene()))
+        .or(retained_same_scope);
     (displayed, exact)
 }
 
@@ -765,6 +772,7 @@ mod tests {
     #[derive(Default)]
     struct Scenes {
         live_preview: Cell<bool>,
+        allow_draft_over_stale: Cell<bool>,
         displayed: RefCell<Option<Rc<CadScene>>>,
         exact: RefCell<Option<Rc<CadScene>>>,
     }
@@ -782,6 +790,7 @@ mod tests {
             Some(&scope),
             runtime.cad_scene(),
             scenes.live_preview.get(),
+            scenes.allow_draft_over_stale.get(),
             Some((&owner, &assembly)),
         );
         *scenes.displayed.borrow_mut() = displayed;
@@ -844,6 +853,14 @@ mod tests {
         assert!(scenes.exact.borrow().is_none());
         scenes.live_preview.set(true);
         assert!(Rc::ptr_eq(&rerender(), &previous));
+
+        // When the next edit settles as blocked or failed, live preview falls back
+        // to the draft for the new snapshot instead of keeping stale geometry.
+        scenes.allow_draft_over_stale.set(true);
+        let fallback_draft = rerender();
+        assert!(!fallback_draft.exact);
+        assert!(scenes.exact.borrow().is_none());
+        scenes.allow_draft_over_stale.set(false);
 
         let exact = Rc::new(CadScene {
             exact: true,

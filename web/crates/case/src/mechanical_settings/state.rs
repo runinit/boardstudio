@@ -141,6 +141,10 @@ impl MechanicalSettingsState {
         self.status.as_ref().map(|status| &status.identity)
     }
 
+    pub(crate) fn resolution_settled(&self) -> bool {
+        self.pair_ready
+    }
+
     pub(crate) fn submit_patch(&self, patch: MechanicalSettingsPatch) -> bool {
         let Some(status) = self.status.as_ref() else {
             return false;

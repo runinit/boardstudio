@@ -790,6 +790,11 @@ fn CasePanelBody(
                 .map(|preview| &preview.owner.scope)
         })
         .cloned();
+    let allow_draft_over_stale = generation_failed
+        || mechanical_settings
+            .as_ref()
+            .is_some_and(crate::mechanical_settings::MechanicalSettingsState::resolution_settled)
+            && !generation_ready;
     let mechanical = mechanical_settings
         .as_ref()
         .and_then(|settings| settings.identity().zip(mechanical_scene?.assembly.as_ref()));
@@ -798,11 +803,14 @@ fn CasePanelBody(
         scope.as_ref(),
         current_scene,
         live_preview(),
+        allow_draft_over_stale,
         mechanical,
     );
     let preview_mode = displayed_scene.as_ref().map_or("none", |scene| {
         if !scene.exact {
             "draft"
+        } else if exact_scene.is_none() {
+            "stale"
         } else if scene.is_fast_preview() {
             "fast-2.5d"
         } else {

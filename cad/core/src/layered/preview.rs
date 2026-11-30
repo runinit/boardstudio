@@ -937,17 +937,30 @@ impl Components {
     }
 }
 
-// Shared vertices identify boundary components. Their signed volume detects
-// enclosed void shells and disconnected clip results without sewing edges.
+// Shared undirected edges identify boundary components and reject non-manifold
+// edge touches (> 2 incident triangles) or corner-only touches (0 shared edges).
 fn surface_components(triangles: &[Triangle], require_single: bool) -> bool {
     let mut components = Components::default();
-    let mut owners = HashMap::with_capacity(triangles.len() / 2);
+    let mut edges: HashMap<([u64; 3], [u64; 3]), (usize, u8)> =
+        HashMap::with_capacity((triangles.len() * 3) / 2);
+    let vertex_key = |p: Point3| [p.x, p.y, p.z].map(|v| if v == 0. { 0 } else { v.to_bits() });
     for triangle in triangles {
         let id = components.add();
-        for p in triangle {
-            let key = [p.x, p.y, p.z].map(|v| if v == 0. { 0 } else { v.to_bits() });
-            let owner = *owners.entry(key).or_insert(id);
-            components.join(id, owner);
+        let keys = triangle.map(vertex_key);
+        for (a, b) in [(keys[0], keys[1]), (keys[1], keys[2]), (keys[2], keys[0])] {
+            let key = if a <= b { (a, b) } else { (b, a) };
+            match edges.get_mut(&key) {
+                Some(&mut (owner, ref mut uses)) => {
+                    *uses = uses.saturating_add(1);
+                    if *uses > 2 {
+                        return false;
+                    }
+                    components.join(id, owner);
+                }
+                None => {
+                    edges.insert(key, (id, 1));
+                }
+            }
         }
     }
     if components.count == 0 || (require_single && components.count != 1) {

@@ -339,3 +339,54 @@ fn sealed_internal_void_defers_to_exact_shell_validation() {
             .contains("sealed void shell")
     );
 }
+
+#[test]
+fn corner_and_edge_only_touching_prisms_defer_to_exact_validation() {
+    let corner_touch = ops_case(
+        vec![
+            BodyOp::Extrude {
+                id: "lower".into(),
+                outer: exact_rect(0., 0., 4., 4.),
+                holes: vec![],
+                z_min: 0.,
+                z_max: 2.,
+                semantic: None,
+            },
+            BodyOp::UnionPrism {
+                id: "diag".into(),
+                ring: exact_rect(4., 4., 8., 8.),
+                z_min: 2.,
+                z_max: 4.,
+                allow_exterior: true,
+                semantic: None,
+            },
+        ],
+        false,
+    );
+    assert!(preview_layered_mesh(&corner_touch).unwrap().is_none());
+    assert!(build_case(&corner_touch).is_err());
+
+    let edge_touch = ops_case(
+        vec![
+            BodyOp::Extrude {
+                id: "lower".into(),
+                outer: exact_rect(0., 0., 4., 4.),
+                holes: vec![],
+                z_min: 0.,
+                z_max: 2.,
+                semantic: None,
+            },
+            BodyOp::UnionPrism {
+                id: "adjacent".into(),
+                ring: exact_rect(4., 0., 8., 4.),
+                z_min: 2.,
+                z_max: 4.,
+                allow_exterior: true,
+                semantic: None,
+            },
+        ],
+        false,
+    );
+    assert!(preview_layered_mesh(&edge_touch).unwrap().is_none());
+    assert!(build_case(&edge_touch).is_err());
+}
