@@ -200,7 +200,7 @@ pub fn evaluate_drag(
 
 Each `DragTarget` variant first lowers to a common `(footprint: &[Vec2], circle: Option<(Vec2, f64)>, z_band, required_clearance, ignore: &[String])`:
 
-- **GasketSupport:** oriented rect from `at ± tangent*length/2 ± normal*width/2`; Z band from the carrier datum already on the support (`z .. z+thickness`, widened by travel in §3.4). Ignores itself + linked pair.
+- **GasketSupport:** oriented rect from `at ± tangent*length/2 + normal*[pad_inner, pad_inner + width]` — the compiled pad spans `[pad_inner, pad_inner + width]` outward along `normal` from the board-edge anchor `at` (`gasket_pad_footprint`, shared with the gasket compiler), never centred on `at`. Z bands: the lower pad `z .. z+thickness` already on the support plus the upper pad band when the style seats one (`LiveClearanceSnapshot::gasket_pad_upper_z`), both widened by travel in §3.4. Ignores itself + linked pair.
 - **Mount / tray standoff:** circle at `mount.at` with `placement`-consistent radius (`boss_diameter` else `hole_diameter`, `/2`); Z band = boss span below its suspension top (reuse `KeepoutMap::add_mount_below` logic via a shared `mount_z_band` helper). Tray standoffs additionally test the smaller driver-access radius above `pcb_bottom` (the `MountSearch::upper_clearance` split) and report head/driver hits as `Component`/`Switch` with the same deficit math.
 - **GasketTab / Port / Component:** caller-supplied polygon + explicit Z band (component band from `keepouts::component_band` + profile volumes; port band swept by gasket travel when on a floating carrier, mirroring `ports.rs`).
 - **Battery:** `part_geometry::battery_keepout(battery, clearance)` rect + under-PCB Z band, as in `placement::battery`.

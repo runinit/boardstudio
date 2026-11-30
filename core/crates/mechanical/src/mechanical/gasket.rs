@@ -26,6 +26,30 @@ fn rectangle(c: &Candidate, length: f64, inside: f64, outside: f64) -> Vec<Vec2>
     .map(|(t, n)| add(c.at, add(scale(c.tangent, t), scale(c.normal, n))))
     .to_vec()
 }
+/// Compiled gasket pad footprint shared by the internal gasket compiler and
+/// the live interference evaluator: the pad spans
+/// `[pad_inner, pad_inner + width]` outward along `normal` from `at` (the
+/// board-edge anchor), never centred on it.
+pub(crate) fn gasket_pad_footprint(
+    at: Vec2,
+    tangent: Vec2,
+    normal: Vec2,
+    length: f64,
+    width: f64,
+    pad_inner: f64,
+) -> Vec<Vec2> {
+    rectangle(
+        &Candidate {
+            at,
+            tangent,
+            normal,
+            anchor: 0.,
+        },
+        length,
+        -pad_inner,
+        pad_inner + width,
+    )
+}
 fn union(contours: &[Contour], extras: &[Vec<Vec2>]) -> Vec<Contour> {
     let Some((first, rest)) = extras.split_first() else {
         return contours.to_vec();

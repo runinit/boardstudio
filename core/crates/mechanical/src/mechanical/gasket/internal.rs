@@ -1538,11 +1538,13 @@ impl InternalGasket<'_> {
             self.settings.minimum_wall + self.settings.tolerance,
             self.document.revision,
         );
-        let pad = rectangle(
-            candidate,
+        let pad = gasket_pad_footprint(
+            candidate.at,
+            candidate.tangent,
+            candidate.normal,
             length,
-            -self.env.pad_inner,
-            self.env.pad_inner + width,
+            width,
+            self.env.pad_inner,
         );
         let tower = rectangle(
             candidate,
@@ -2111,11 +2113,13 @@ impl InternalGasket<'_> {
             else {
                 return Err("Linked gasket support is missing its placement.".into());
             };
-            let pad = rectangle(
-                candidate,
+            let pad = gasket_pad_footprint(
+                candidate.at,
+                candidate.tangent,
+                candidate.normal,
                 *length,
-                -self.env.pad_inner,
-                self.env.pad_inner + width,
+                *width,
+                self.env.pad_inner,
             );
             if support.fit_error.is_none() {
                 support.fit_error = inputs::pair_support_conflict(self.document, support, &pad)
@@ -3046,7 +3050,14 @@ impl InternalGasket<'_> {
                             material: mat_name.clone(),
                             notes: notes.into(),
                         });
-                    let pad = rectangle(c, *length, -env.pad_inner, env.pad_inner + width);
+                    let pad = gasket_pad_footprint(
+                        c.at,
+                        c.tangent,
+                        c.normal,
+                        *length,
+                        *width,
+                        env.pad_inner,
+                    );
                     push_gasket_pad_bodies(
                         self.config,
                         self.document.revision,
