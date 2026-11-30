@@ -226,13 +226,29 @@ impl Runtime {
                     "Case revision exceeds the exact integer range of the CAD boundary.".into(),
                 );
             }
-            let prepared = CoreEngine::prepare_case(&CaseAssemblyIR {
-                revision,
-                bodies: selected
-                    .iter()
-                    .map(|(_, body, _)| (*body).clone())
-                    .collect(),
-            })?;
+            // JLC single-process packages reuse the host's cached full-assembly
+            // preparation when warm (populated by Case preview/generation or a
+            // Full export), filtered to this package's bodies, instead of
+            // re-running Core preparation on every export.
+            let keep: BTreeSet<&str> = selected
+                .iter()
+                .map(|(_, body, _)| body.body.id.as_str())
+                .collect();
+            let prepared =
+                match boardstudio_web_host::cad_jobs::prepared_case_bodies_cached(
+                    initial_snapshot,
+                    scope,
+                    &keep,
+                ) {
+                    Some(prepared) => prepared,
+                    None => CoreEngine::prepare_case(&CaseAssemblyIR {
+                        revision,
+                        bodies: selected
+                            .iter()
+                            .map(|(_, body, _)| (*body).clone())
+                            .collect(),
+                    })?,
+                };
             (
                 super::export_bytes::snapshot_identity(initial_snapshot, scope),
                 prepared,
@@ -572,6 +588,9 @@ fn reject_unsaved_pcb_holes(
         .into_iter()
         .flat_map(|hardware| hardware.instances.iter())
         .filter(|instance| instance.board_id == scope.board_id)
+        // The current scope was already resolved above; resolving it again
+        // would duplicate the same check.
+        .filter(|instance| Some(&instance.id) != scope.instance_id.as_ref())
         .any(|instance| {
             let mut instance_scope = scope.clone();
             instance_scope.instance_id = Some(instance.id.clone());
@@ -606,7 +625,7 @@ async fn request_mechanical_cad(
         request.stl_options = Some(ExportMeshQuality::StandardPrint.options());
     }
     let reply = worker
-        .request(request.clone())
+        .request(&request)
         .await
         .map_err(|error| format!("CAD mechanical geometry failed: {error}"))?;
     validate_reply(&request, reply, identity)

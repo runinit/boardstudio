@@ -206,11 +206,11 @@ struct RendererSceneProjection {
     payload: Rc<ProjectedScenePayload>,
 }
 
-const WARM_PROJECTION_CAPACITY: usize = 2;
+const WARM_PROJECTION_CAPACITY: usize = 3;
 
 thread_local! {
-    /// Bounded 2-slot warm scene payload cache paired with the warm WebGL2 host
-    /// pool. Keeps both Design/Keycaps 3D and Case 3D payloads warm at once so
+    /// Bounded 3-slot warm scene payload cache paired with the warm WebGL2 host
+    /// pool. Keeps Design/Keycaps 3D and Case 3D payloads warm at once so
     /// repeat 2D <-> 3D and Layout/Keycaps <-> Case switches skip re-serializing
     /// `board_packet` JSON and re-building mesh vectors.
     static WARM_PROJECTION_CACHE: RefCell<Vec<(WarmSceneKey, Rc<ProjectedScenePayload>)>> =
@@ -1727,13 +1727,20 @@ mod host_tests {
         });
         assert!(key(&case_source, "dark", None).is_none());
 
-        // Two distinct scenes stay warm simultaneously; a third evicts the LRU slot.
+        // Three distinct scenes stay warm simultaneously; a fourth evicts the LRU slot.
         let light = fetch(key(&base, "light", None));
         assert_ne!(light.warm_scene_key, first.warm_scene_key);
-        assert!(Rc::ptr_eq(&first, &fetch(key(&base, "dark", None))));
         let third = fetch(key(&base, "high-contrast", None));
         assert_ne!(third.warm_scene_key, first.warm_scene_key);
-        assert!(!Rc::ptr_eq(&light, &fetch(key(&base, "light", None))));
+        // All three stay warm: revisits reproject nothing.
+        let projections_before = projected.get();
+        assert!(Rc::ptr_eq(&first, &fetch(key(&base, "dark", None))));
+        assert!(Rc::ptr_eq(&light, &fetch(key(&base, "light", None))));
+        assert!(Rc::ptr_eq(&third, &fetch(key(&base, "high-contrast", None))));
+        assert_eq!(projected.get(), projections_before);
+        let fourth = fetch(key(&base, "sepia", None));
+        assert_ne!(fourth.warm_scene_key, first.warm_scene_key);
+        assert!(!Rc::ptr_eq(&first, &fetch(key(&base, "dark", None))));
         let projections = projected.get();
         clear_warm_projection_cache();
         fetch(key(&base, "dark", None));

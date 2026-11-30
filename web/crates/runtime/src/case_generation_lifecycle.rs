@@ -17,6 +17,13 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 const PHYSICAL_FINGERPRINT_CACHE_CAP: usize = 8;
+
+/// Release the cached physical fingerprints so the next project never reuses
+/// the previous project's Case result identity. Called when the accepted
+/// project changes, alongside the host's `clear_captured_case_caches`.
+pub(crate) fn clear_physical_fingerprint_cache() {
+    PHYSICAL_FINGERPRINT_CACHE.with(|cache| cache.borrow_mut().clear());
+}
 pub const AUTO_GENERATION_DEBOUNCE_MS: u32 = 40;
 
 struct PhysicalFingerprintCacheEntry {

@@ -13,6 +13,43 @@ mod backend;
 
 pub use backend::*;
 
+/// Backend-selected warm-pool capacity: Layout 3D, Keycaps 3D and Case 3D
+/// canvases all stay warm simultaneously across intra-project switches.
+/// The wasm backend parks canvases here; the native backend has no canvases.
+/// Only compiled where a backend can reference it (wasm) or under test.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) const WARM_POOL_CAPACITY: usize = 3;
+
+/// Placement decision for parking a canvas into the bounded warm pool.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ParkPlacement {
+    /// Park the canvas, first evicting the pool slot at `evict` (`None` when
+    /// the pool still has room).
+    Park { evict: Option<usize> },
+    /// Drop the parking canvas instead of parking it.
+    Dispose,
+}
+
+/// Decide where a parking canvas goes. An unkeyed scratch canvas (Parts or a
+/// draft preview) must never clobber a keyed warm scene, so when the pool is
+/// already full of keyed canvases it is disposed immediately. Otherwise an
+/// unkeyed slot is evicted before FIFO-evicting the oldest keyed slot.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn park_placement(pool_keyed: &[bool], parking_keyed: bool) -> ParkPlacement {
+    if !parking_keyed
+        && pool_keyed.iter().filter(|keyed| **keyed).count() >= WARM_POOL_CAPACITY
+    {
+        return ParkPlacement::Dispose;
+    }
+    if pool_keyed.len() < WARM_POOL_CAPACITY {
+        return ParkPlacement::Park { evict: None };
+    }
+    ParkPlacement::Park {
+        evict: Some(pool_keyed.iter().rposition(|keyed| !keyed).unwrap_or(0)),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RendererStatus {
     ContextLost,
@@ -312,6 +349,46 @@ mod tests {
         for (a, e) in actual.iter().zip(expected) {
             assert!((a - e).abs() < 0.002, "{value}: {actual:?} != {expected:?}");
         }
+    }
+
+    #[test]
+    fn unkeyed_park_disposes_against_three_keyed_canvases() {
+        // Parts/draft scratch parking against a full pool of keyed scenes
+        // (Layout 3D + Keycaps 3D + Case 3D) must dispose, never evict keyed.
+        assert_eq!(
+            park_placement(&[true, true, true], false),
+            ParkPlacement::Dispose,
+            "unkeyed park against 3 keyed canvases disposes immediately"
+        );
+        assert_eq!(
+            park_placement(&[true, true], false),
+            ParkPlacement::Park { evict: None },
+            "unkeyed park with room parks without evicting"
+        );
+    }
+
+    #[test]
+    fn keyed_park_prefers_evicting_unkeyed_slot() {
+        assert_eq!(
+            park_placement(&[true, true, true], true),
+            ParkPlacement::Park { evict: Some(0) },
+            "full keyed pool FIFO-evicts the oldest slot"
+        );
+        assert_eq!(
+            park_placement(&[true, false, true], true),
+            ParkPlacement::Park { evict: Some(1) },
+            "a keyed park evicts the unkeyed slot before any keyed one"
+        );
+        assert_eq!(
+            park_placement(&[false, false, false], true),
+            ParkPlacement::Park { evict: Some(2) },
+            "the most recently parked unkeyed slot is evicted first"
+        );
+        assert_eq!(
+            park_placement(&[true, true], true),
+            ParkPlacement::Park { evict: None },
+            "keyed park with room evicts nothing"
+        );
     }
 
     #[test]
