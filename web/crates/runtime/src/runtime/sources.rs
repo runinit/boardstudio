@@ -1,6 +1,68 @@
 //! Source resolution for mechanical settings, electrical previews and keycap previews.
 use super::*;
 
+/// Keycap fit reads board-space parts, matrix membership, legend bindings and
+/// the effective switch-family override when a definition supplies no family.
+pub fn keycaps_input_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<[u8; 32]> {
+    let captured =
+        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(snapshot, scope).ok()?;
+    let document = &captured.0;
+    let keycaps = document.keycaps.as_ref()?;
+    let board = document
+        .boards
+        .iter()
+        .find(|board| board.id == scope.board_id)?;
+    let parts: Vec<_> = document
+        .parts
+        .iter()
+        .filter(|part| board.part_ids.contains(&part.id))
+        .map(|part| {
+            let definition = document
+                .definitions
+                .iter()
+                .find(|definition| definition.id == part.definition_id);
+            let switch_family_override = definition.and_then(|definition| {
+                if definition
+                    .mechanical_profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.switch_family.is_some())
+                {
+                    return None;
+                }
+                document
+                    .mechanical
+                    .as_ref()?
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.definition_id == definition.id)?
+                    .switch_family
+            });
+            let matrix = document
+                .matrices
+                .iter()
+                .find(|matrix| matrix.part_ids.contains(&part.id));
+            (
+                part,
+                boardstudio_core::evaluated_part_pose(document, part),
+                definition,
+                switch_family_override,
+                matrix.map(|matrix| &matrix.id),
+            )
+        })
+        .collect();
+    let base = document
+        .keymap
+        .as_ref()
+        .and_then(|keymap| keymap.layers.first())
+        .map(|layer| &layer.bindings);
+    let legacy = document
+        .hardware
+        .as_ref()
+        .and_then(|hardware| hardware.board(&scope.board_id))
+        .map(|board| &board.key_bindings);
+    content_fingerprint(&(keycaps, board.thickness, parts, base, legacy))
+}
+
 impl Runtime {
     /// Resolve mechanical settings against the exact accepted source and the proposed canonical
     /// document. The proposal carrier exists only for the existing effective-case projection;
@@ -176,7 +238,7 @@ impl Runtime {
             .ok_or_else(|| "The accepted preview source changed.".into())
     }
 
-    /// Read the last completed preview for this exact accepted source.
+    /// Reuse completed meshes when the live input resolves to the same specs.
     pub fn cached_keycaps_cad_preview(
         &self,
         input: &KeycapsPreviewInput,
@@ -185,9 +247,9 @@ impl Runtime {
             .cached_keycaps_cad_preview
             .borrow()
             .as_ref()
-            .filter(|(cached_input, _)| cached_input == input)
+            .filter(|preview| preview.scope == input.scope && preview.specs == input.specs)
             .filter(|_| self.snapshot_current(input.token, &input.scope))
-            .map(|(_, preview)| preview.clone())
+            .cloned()
     }
 
     /// Build meshes on a scope-owned worker independent of Case generation and STEP export.
@@ -204,7 +266,15 @@ impl Runtime {
 
         let result = {
             let request = async {
+                if !job.is_current() {
+                    return Err("Keycap CAD preview was cancelled or superseded.".into());
+                }
                 let worker = self.workers.keycaps_preview_worker(&input.scope)?;
+                let ready = job.dispatch_when_ready(worker.ready()).await;
+                if let Err(error) = ready {
+                    self.workers.retire_failed_keycaps_worker(&worker);
+                    return Err(error);
+                }
                 let identity = super::export_bytes::snapshot_identity(&accepted, &input.scope);
                 let result = worker
                     .request_keycaps_preview(
@@ -234,7 +304,13 @@ impl Runtime {
 
         job.finish()?;
         let bodies = result?;
-        self.ensure_keycaps_source_current(&accepted, &input.scope)?;
+        // A newer accepted revision can still reuse these exact specs. Only the
+        // active job may publish, and callers match the result to current specs.
+        if self.scope().as_ref() != Some(&input.scope)
+            || self.with_model(|model| model.lifecycle == Lifecycle::Closed)
+        {
+            return Err("The accepted preview source changed.".into());
+        }
         let preview = Rc::new(KeycapsCadPreview {
             generation,
             scope: input.scope.clone(),
@@ -243,7 +319,7 @@ impl Runtime {
             specs: input.specs.clone(),
             bodies,
         });
-        *self.previews.cached_keycaps_cad_preview.borrow_mut() = Some((input, preview.clone()));
+        *self.previews.cached_keycaps_cad_preview.borrow_mut() = Some(preview.clone());
         Ok(preview)
     }
 }
@@ -253,14 +329,54 @@ mod tests {
     use super::*;
     use crate::test_support::block_on;
     use crate::test_support::{
-        in_process_support::opened_session, new_native_runtime, project_name_test_support::install,
+        in_process_support::opened_session,
+        new_native_runtime,
+        project_name_test_support::{install, install_memory_persistence, run_pending},
     };
+
+    #[test]
+    fn keycap_startup_cancellation_skips_dispatch_and_a_failed_cancel_retires_the_worker() {
+        use std::task::{Context, Waker};
+
+        let runtime = new_native_runtime();
+        let (_, _, scope) = opened_session();
+        let worker = Rc::new(CadWorker::mock(|_| unreachable!()));
+        let pool = &runtime.workers;
+        pool.inject_keycaps_preview_worker(scope.clone(), worker.clone());
+
+        let starting = pool.begin_keycaps_preview().unwrap();
+        let (release, held) = futures_channel::oneshot::channel();
+        let mut readiness = std::pin::pin!(starting.dispatch_when_ready(held));
+        assert!(
+            readiness
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+
+        let replacement = pool.begin_keycaps_preview().unwrap();
+        assert!(worker.cancellations().is_empty());
+        release.send(()).unwrap();
+        assert!(block_on(readiness).is_err());
+
+        block_on(replacement.dispatch_when_ready(worker.ready())).unwrap();
+        pool.cancel_keycaps_preview_with(|_, id| {
+            assert_eq!(id, replacement.id());
+            Err("closed transport")
+        });
+        assert!(!replacement.is_current());
+        assert!(worker.is_closed());
+        // Native setup fails without an injected worker. Verify the failing slot
+        // was retired, rather than just bypassed by the worker getter.
+        assert!(pool.keycaps_preview_worker_retired_for_test());
+    }
 
     #[test]
     fn keycaps_preview_reuses_completed_meshes_and_retires_worker_at_close() {
         let runtime = new_native_runtime();
         let (session, accepted, scope) = opened_session();
         install(&runtime, session);
+        install_memory_persistence(&runtime);
         let worker = Rc::new(CadWorker::mock(|_| {
             unreachable!("only keycap jobs use this worker")
         }));
@@ -295,6 +411,25 @@ mod tests {
         assert!(Rc::ptr_eq(&first, &second));
         assert_eq!(calls.get(), 1);
 
+        let accepted = runtime
+            .commit_with("Advance snapshot with unchanged keycap specs", |_| {
+                boardstudio_application::Resolution::submit(
+                    vec![],
+                    boardstudio_model::model::EditOperation::RenameProject {
+                        name: "Keycaps preview reuse".into(),
+                    },
+                )
+            })
+            .unwrap();
+        let input = KeycapsPreviewInput {
+            token: accepted.token,
+            revision: accepted.document.revision,
+            ..input
+        };
+        let rebased = block_on(runtime.request_keycaps_cad_preview(input.clone())).unwrap();
+        assert!(Rc::ptr_eq(&first, &rebased));
+        assert_eq!(calls.get(), 1);
+
         let mut changed = input.clone();
         changed.specs.push(
             serde_json::from_value(serde_json::json!({
@@ -319,6 +454,7 @@ mod tests {
         // Successful jobs release their cancellation ownership but leave the worker warm.
         let retired = runtime.workers.begin_keycaps_preview().unwrap();
         let retired_id = retired.id();
+        block_on(retired.dispatch_when_ready(worker.ready())).unwrap();
         let next = runtime.workers.begin_keycaps_preview().unwrap();
         drop(retired);
         assert!(next.is_current());
@@ -327,6 +463,7 @@ mod tests {
         assert!(!worker.is_closed());
 
         runtime.close();
+        block_on(run_pending(&runtime));
         assert!(worker.is_closed());
         assert!(
             runtime

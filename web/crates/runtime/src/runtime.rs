@@ -50,6 +50,16 @@ use boardstudio_web_host::cad_jobs::{
     prepare_captured_case, validate_reply,
 };
 
+pub(crate) fn content_fingerprint(input: &impl serde::Serialize) -> Option<[u8; 32]> {
+    let bytes = serde_json::to_vec(input).ok()?;
+    let hex = boardstudio_core_kernel::hash::sha256_hex(&bytes);
+    let mut digest = [0; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
+    }
+    Some(digest)
+}
+
 fn new_cad_worker() -> Result<Rc<CadWorker>, String> {
     platform::new_cad_worker().map(Rc::new)
 }
@@ -107,13 +117,23 @@ struct PhysicalStepAssembly {
 }
 
 pub use crate::case_generation_lifecycle::CadScene;
+pub use crate::case_preview::NativeCasePreviewKey;
+pub use sources::keycaps_input_fingerprint;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct KeycapsPreviewInput {
     pub scope: Scope,
     pub token: SnapshotToken,
     pub revision: u64,
     pub specs: Vec<KeycapSpec>,
+}
+
+// Tokens and revisions qualify the request at admission. The generated meshes
+// depend only on the physical scope and the resolved specs.
+impl PartialEq for KeycapsPreviewInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.scope == other.scope && self.specs == other.specs
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -818,6 +838,14 @@ impl Runtime {
     }
     pub fn cancel_native_case_preview(&self) {
         self.previews.cancel_native_case_preview(&self.workers);
+    }
+
+    /// Dispose of any pending preparation on Case unmount while keeping a
+    /// completed PCB and its model delivery warm for the same content.
+    pub fn cancel_pending_native_case_preview(&self) {
+        if self.previews.native_case_preview.published().is_none() {
+            self.cancel_native_case_preview();
+        }
     }
 
     pub fn observe_operation(

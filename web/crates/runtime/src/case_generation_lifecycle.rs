@@ -3,9 +3,9 @@
 //! Session remains the authority for accepting a generation request. This
 //! state only prevents the presentation from repeatedly dispatching the same
 //! request after status notifications.
+use crate::runtime::content_fingerprint;
 use boardstudio_application::AcceptedSnapshot;
 use boardstudio_application::{GenerationStatus, Scope, SessionEpoch, SnapshotToken};
-use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_core_mechanical::mechanical::MechanicalInputs;
 #[cfg(test)]
 use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
@@ -316,15 +316,7 @@ fn case_fingerprint_for_inputs(
         "modules": document.modules,
         "moduleDefinitions": document.module_definitions,
     });
-    let bytes = serde_json::to_vec(&fingerprint).ok()?;
-    let hex = sha256_hex(&bytes);
-    // Keep the binary fingerprint used by CadScene and its callers.
-    let mut digest = [0u8; 32];
-    for (index, slot) in digest.iter_mut().enumerate() {
-        let pair = hex.get(index * 2..index * 2 + 2)?;
-        *slot = u8::from_str_radix(pair, 16).ok()?;
-    }
-    Some(digest)
+    content_fingerprint(&fingerprint)
 }
 
 fn strip_electrical_parameters(
@@ -366,12 +358,6 @@ impl AutomaticCaseGeneration {
 
     pub fn is_pending(&self, sequence: u64) -> bool {
         self.debounce_sequence.get() == sequence
-    }
-
-    pub fn attempted_other_owner(&self, owner: &CaseGenerationOwner) -> bool {
-        self.attempted
-            .as_ref()
-            .is_some_and(|attempted| attempted != owner)
     }
 
     /// Read-only check matching [`Self::observe`], so callers can peek before

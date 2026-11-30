@@ -1,6 +1,5 @@
 //! Mounted lifetime of the native Case preview producer.
-use crate::runtime::Runtime;
-use boardstudio_application::{Scope, SnapshotToken};
+use crate::runtime::{NativeCasePreviewKey, Runtime};
 use boardstudio_web_runtime::platform::spawn_detached;
 use dioxus::prelude::*;
 use std::{
@@ -10,33 +9,29 @@ use std::{
 };
 
 pub(crate) trait CasePreviewPort {
-    fn cancel_native_case_preview(&self);
+    fn cancel_pending_native_case_preview(&self);
     fn prepare_native_case_preview(
         self: &Rc<Self>,
-        scope: Scope,
-        token: SnapshotToken,
-        revision: u64,
+        key: NativeCasePreviewKey,
     ) -> impl Future<Output = Result<(), String>>;
 }
 
 impl CasePreviewPort for Runtime {
-    fn cancel_native_case_preview(&self) {
-        Runtime::cancel_native_case_preview(self);
+    fn cancel_pending_native_case_preview(&self) {
+        Runtime::cancel_pending_native_case_preview(self);
     }
 
     fn prepare_native_case_preview(
         self: &Rc<Self>,
-        scope: Scope,
-        token: SnapshotToken,
-        revision: u64,
+        key: NativeCasePreviewKey,
     ) -> impl Future<Output = Result<(), String>> {
-        Runtime::prepare_native_case_preview(self, scope, token, revision)
+        Runtime::prepare_native_case_preview_for_key(self, key)
     }
 }
 
 pub(crate) fn use_native_case_preview_port<R: CasePreviewPort + 'static>(
     runtime: Rc<R>,
-    source: Option<(Scope, SnapshotToken, u64)>,
+    source: Option<NativeCasePreviewKey>,
 ) {
     let request_lifetime = use_hook(|| Rc::new(RefCell::new(None::<Rc<Cell<bool>>>)));
     let dropping = request_lifetime.clone();
@@ -45,14 +40,14 @@ pub(crate) fn use_native_case_preview_port<R: CasePreviewPort + 'static>(
         if let Some(active) = dropping.borrow_mut().take() {
             active.set(false);
         }
-        cancelling.cancel_native_case_preview();
+        cancelling.cancel_pending_native_case_preview();
     });
     use_effect(use_reactive((&source,), move |(source,)| {
         if let Some(active) = request_lifetime.borrow_mut().take() {
             active.set(false);
         }
-        runtime.cancel_native_case_preview();
-        if let Some((scope, token, revision)) = source {
+        runtime.cancel_pending_native_case_preview();
+        if let Some(key) = source {
             let active = Rc::new(Cell::new(true));
             *request_lifetime.borrow_mut() = Some(active.clone());
             let runtime = runtime.clone();
@@ -62,15 +57,13 @@ pub(crate) fn use_native_case_preview_port<R: CasePreviewPort + 'static>(
                 if !active.get() {
                     return;
                 }
-                let _ = runtime
-                    .prepare_native_case_preview(scope, token, revision)
-                    .await;
+                let _ = runtime.prepare_native_case_preview(key).await;
             });
         }
     }));
 }
 
-pub fn use_native_case_preview(runtime: Rc<Runtime>, source: Option<(Scope, SnapshotToken, u64)>) {
+pub fn use_native_case_preview(runtime: Rc<Runtime>, source: Option<NativeCasePreviewKey>) {
     use_native_case_preview_port(runtime, source);
 }
 
@@ -79,13 +72,13 @@ mod native_tests {
     //! Native `VirtualDom` lifecycle invariants for the preview hook, driven through the shared
     //! detached queue instead of the browser microtask queue.
     use super::*;
-    use boardstudio_application::SessionEpoch;
+    use boardstudio_application::{Scope, SessionEpoch};
     use boardstudio_web_runtime::platform::{pending_detached, poll_detached};
     use std::task::{Context, Poll};
 
     pub fn use_native_case_preview<R: CasePreviewPort + 'static>(
         runtime: Rc<R>,
-        source: Option<(Scope, SnapshotToken, u64)>,
+        source: Option<NativeCasePreviewKey>,
     ) {
         use_native_case_preview_port(runtime, source);
     }
@@ -100,15 +93,13 @@ mod native_tests {
     }
 
     impl CasePreviewPort for Runtime {
-        fn cancel_native_case_preview(&self) {
+        fn cancel_pending_native_case_preview(&self) {
             self.cancellations.set(self.cancellations.get() + 1);
         }
 
         async fn prepare_native_case_preview(
             self: &Rc<Self>,
-            _: Scope,
-            _: SnapshotToken,
-            _: u64,
+            _: NativeCasePreviewKey,
         ) -> Result<(), String> {
             self.starts.set(self.starts.get() + 1);
             let owner = self.cancellations.get();
@@ -129,17 +120,16 @@ mod native_tests {
 
     fn mounted_preview() -> Element {
         let runtime = use_context::<Rc<Runtime>>();
-        let source = (!runtime.away.get()).then_some((
-            Scope {
+        let source = (!runtime.away.get()).then_some(NativeCasePreviewKey {
+            scope: Scope {
                 session_epoch: SessionEpoch(1),
                 scope_epoch: 0,
                 document_id: "doc".into(),
                 board_id: "board".into(),
                 instance_id: None,
             },
-            SnapshotToken(43),
-            12,
-        ));
+            content_fingerprint: [1; 32],
+        });
         use_native_case_preview(runtime, source);
         rsx! { div { "Case preview" } }
     }

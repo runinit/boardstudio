@@ -319,8 +319,8 @@ pub(super) struct WarmSceneKey {
     source: WarmSource,
     theme: String,
     board_style: &'static str,
-    /// `(generation, scope, token, revision)` of the keycap bodies appended.
-    keycaps: Option<(u64, Scope, SnapshotToken, u64)>,
+    /// The generation and scope of the keycap bodies appended.
+    keycaps: Option<(u64, Scope)>,
 }
 
 /// A delivered model's id, mesh identity (a re-delivered STEP/normals/colors
@@ -347,6 +347,11 @@ pub(super) fn warm_models(model_rows: Option<&ModelDeliveryRows>) -> Vec<WarmMod
 
 #[derive(Clone, PartialEq)]
 enum WarmSource {
+    Case {
+        scene: Option<SameRc<CadScene>>,
+        preview: Option<SameRc<NativePreviewSnapshot>>,
+        models: Vec<WarmModel>,
+    },
     Layout {
         preview: SameRc<LayoutPreviewSnapshot>,
         models: Vec<WarmModel>,
@@ -363,7 +368,7 @@ enum WarmSource {
 }
 
 /// The warm cache key for `source`, or `None` when the projection must not be
-/// cached: interactive Case/Parts sources, and keycap bodies that do not match
+/// cached: draft Case or interactive Parts sources, and keycap bodies outside
 /// `identity` (so `project_source` still reports that mismatch).
 pub(super) fn warm_scene_key(
     source: &ViewportSource,
@@ -373,7 +378,7 @@ pub(super) fn warm_scene_key(
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
 ) -> Option<WarmSceneKey> {
-    let (scope, token, revision) = identity;
+    let (scope, _, _) = identity;
     let source = match source {
         ViewportSource::Layout(preview, _) => WarmSource::Layout {
             preview: SameRc(Rc::downgrade(preview)),
@@ -391,22 +396,35 @@ pub(super) fn warm_scene_key(
                 scene: SameArc(std::sync::Arc::downgrade(&procedural.scene)),
             }
         }
-        ViewportSource::Case(_) | ViewportSource::Parts(_, _) => return None,
+        ViewportSource::Case(case) => {
+            if case.scene.as_ref().is_some_and(|scene| !scene.exact) {
+                return None;
+            }
+            let scene = case
+                .scene
+                .as_ref()
+                .map(|scene| SameRc(Rc::downgrade(scene)));
+            let preview = case
+                .preview
+                .as_ref()
+                .filter(|preview| {
+                    preview.owner.scope == *scope && preview.lease.matches(&preview.owner)
+                })
+                .map(|preview| SameRc(Rc::downgrade(preview)));
+            if scene.is_none() && preview.is_none() {
+                return None;
+            }
+            WarmSource::Case {
+                scene,
+                preview,
+                models: warm_models(model_rows),
+            }
+        }
+        ViewportSource::Parts(_, _) => return None,
     };
     let keycaps = match keycaps_preview {
-        Some(keycaps)
-            if keycaps.scope != *scope
-                || keycaps.token != token
-                || keycaps.revision != revision =>
-        {
-            return None;
-        }
-        Some(keycaps) => Some((
-            keycaps.generation,
-            keycaps.scope.clone(),
-            keycaps.token,
-            keycaps.revision,
-        )),
+        Some(keycaps) if keycaps.scope != *scope => return None,
+        Some(keycaps) => Some((keycaps.generation, keycaps.scope.clone())),
         None => None,
     };
     Some(WarmSceneKey {
@@ -465,10 +483,7 @@ fn append_keycap_bodies(
     identity: &ViewerIdentity,
 ) -> Result<(), String> {
     if let Some(keycaps) = keycaps_preview {
-        if keycaps.scope != identity.scope
-            || keycaps.token != identity.snapshot_token
-            || keycaps.revision != identity.revision
-        {
+        if keycaps.scope != identity.scope {
             return Err("Keycap preview does not match the current viewer source".into());
         }
         for body in &keycaps.bodies {
@@ -622,10 +637,28 @@ mod tests {
         assert_eq!(mesh.explosion_group.as_deref(), Some("lower-gasket"));
         assert_eq!(payload.input["keepCamera"], true);
 
-        runtime.set_cad_scene_test(Some(Rc::new(CadScene {
+        let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
+        assert!(warm_scene_key(&source, viewer, "dark", "pcb", None, None).is_none());
+
+        let exact = Rc::new(CadScene {
             exact: true,
             ..(*draft).clone()
-        })));
+        });
+        runtime.set_cad_scene_test(Some(exact.clone()));
         assert!(!source.is_current(&runtime));
+        let ViewportSource::Case(mut case) = source else {
+            unreachable!()
+        };
+        case.scene = Some(exact);
+        let source = ViewportSource::Case(case);
+        let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None);
+        assert!(key.is_some());
+        let first = warm_projection(key.clone(), |key| {
+            project_source(&source, &identity, "dark", "pcb", None, None, None, key)
+        })
+        .unwrap();
+        let warm = warm_projection(key, |_| panic!("exact Case remount reprojected")).unwrap();
+        assert!(Rc::ptr_eq(&first, &warm));
+        crate::viewport_3d::clear_warm_projection_cache();
     }
 }

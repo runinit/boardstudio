@@ -1,5 +1,6 @@
 //! The CAD scene, native Case preview and parts library preview.
 use super::*;
+use crate::case_preview::{pcb_fingerprint_for_inputs, pcb_preview_fingerprint};
 use std::sync::Arc;
 
 impl Runtime {
@@ -57,9 +58,11 @@ impl Runtime {
     }
 
     pub fn native_case_preview(&self) -> Option<Rc<NativePreviewSnapshot>> {
+        let key = self.native_case_preview_key()?;
         self.previews.native_case_preview.published_if(|preview| {
             preview.lease.matches(&preview.owner)
-                && self.snapshot_current(preview.owner.snapshot_token, &preview.owner.scope)
+                && preview.owner.scope == key.scope
+                && preview.content_fingerprint == key.content_fingerprint
         })
     }
 
@@ -75,14 +78,17 @@ impl Runtime {
             .current_error(|owner| self.preview_owner_is_current(owner))
     }
 
-    pub fn native_case_preview_key(&self) -> Option<(Scope, SnapshotToken, u64)> {
+    pub fn native_case_preview_key(&self) -> Option<NativeCasePreviewKey> {
+        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
+            return None;
+        }
         let scope = self.scope()?;
         let accepted = self.accepted_snapshot()?;
-        crate::model_delivery::accepted_matches_scope(&accepted, &scope).then_some((
+        let content_fingerprint = pcb_preview_fingerprint(&accepted, &scope)?;
+        Some(NativeCasePreviewKey {
             scope,
-            accepted.token,
-            accepted.document.revision,
-        ))
+            content_fingerprint,
+        })
     }
 
     pub fn native_model_delivery(
@@ -177,15 +183,12 @@ impl Runtime {
         is_current: Rc<dyn Fn() -> bool>,
     ) -> ModelDeliveryPorts {
         let weak = Rc::downgrade(self);
-        let scope_load = scope.clone();
         let current_load = is_current.clone();
         let load_verified_bytes = Rc::new(
             move |asset: ResolvedModelAsset| -> ModelFuture<Option<VerifiedModelBytes>> {
                 Box::pin(load_verified_model_asset(
                     weak.clone(),
                     asset,
-                    scope_load.clone(),
-                    token,
                     current_load.clone(),
                 ))
             },
@@ -234,8 +237,6 @@ impl Runtime {
 async fn load_verified_model_asset(
     weak: Weak<Runtime>,
     asset: ResolvedModelAsset,
-    scope: Scope,
-    token: SnapshotToken,
     is_current: Rc<dyn Fn() -> bool>,
 ) -> Result<Option<VerifiedModelBytes>, String> {
     let sha256 = asset.sha256.clone();
@@ -261,7 +262,7 @@ async fn load_verified_model_asset(
     } else {
         runtime.load_document_asset(&sha256).await?
     };
-    if !is_current() || !runtime.snapshot_current(token, &scope) {
+    if !is_current() {
         return Err("Model asset request became stale after loading".into());
     }
     let Some(bytes) = bytes else {
@@ -384,23 +385,41 @@ impl Runtime {
         expected_token: SnapshotToken,
         expected_revision: u64,
     ) -> Result<(), String> {
-        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
-            return Err("The project is closed.".into());
-        }
-        let _ =
-            self.accepted_for_preview(&expected_scope, expected_token, expected_revision, "Case")?;
-        if self.native_case_preview().is_some() || self.native_case_preview_pending() {
-            return Ok(());
-        }
-        crate::platform::yield_for_paint().await;
-        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
-            return Err("The project is closed.".into());
-        }
         let accepted =
             self.accepted_for_preview(&expected_scope, expected_token, expected_revision, "Case")?;
+        let content_fingerprint = pcb_preview_fingerprint(&accepted, &expected_scope)
+            .ok_or("Could not fingerprint the accepted Case board preview")?;
+        self.prepare_native_case_preview_for_key(NativeCasePreviewKey {
+            scope: expected_scope,
+            content_fingerprint,
+        })
+        .await
+    }
+
+    pub async fn prepare_native_case_preview_for_key(
+        self: &Rc<Self>,
+        key: NativeCasePreviewKey,
+    ) -> Result<(), String> {
+        if self.native_case_preview_key().as_ref() != Some(&key) {
+            return Err("The accepted Case preview source changed before preparation".into());
+        }
         if self.native_case_preview().is_some() || self.native_case_preview_pending() {
             return Ok(());
         }
+        let slot = &self.previews.native_case_preview;
+        let generation = slot.generation();
+        crate::platform::yield_for_paint().await;
+        if self.native_case_preview_key().as_ref() != Some(&key) || slot.generation() != generation
+        {
+            return Err("The accepted Case preview source changed before preparation".into());
+        }
+        let accepted = self
+            .accepted_snapshot()
+            .ok_or("No accepted Case preview source")?;
+        let expected_scope = key.scope;
+        self.previews
+            .native_case_preview_fingerprint
+            .set(Some(key.content_fingerprint));
         let (operation, capture) = self.capture_slot(
             &self.previews.native_case_preview,
             &accepted,
@@ -538,8 +557,12 @@ impl Runtime {
     }
 
     pub(super) fn preview_owner_is_current(&self, owner: &CasePreviewOwnerIdentity) -> bool {
-        self.snapshot_current(owner.snapshot_token, &owner.scope)
-            && self.previews.native_case_preview.generation() == owner.projection_generation
+        self.previews.native_case_preview.generation() == owner.projection_generation
+            && self.native_case_preview_key().is_some_and(|key| {
+                key.scope == owner.scope
+                    && self.previews.native_case_preview_fingerprint.get()
+                        == Some(key.content_fingerprint)
+            })
     }
 
     /// One Core request shared by canonical Layout
@@ -547,7 +570,7 @@ impl Runtime {
     /// each workflow; this method owns only the established preview pipeline.
     pub(super) fn run_preview_pipeline(
         &self,
-        mut request: PrepareExportRequest,
+        request: PrepareExportRequest,
         scope: &Scope,
         source_generation: u64,
         share_pcb_preview: bool,
@@ -568,26 +591,20 @@ impl Runtime {
             return Err("Accepted board preview source became stale".into());
         }
         let key = if share_pcb_preview {
-            // Both callers already projected mirrored parts. For boards without mounted
-            // modules, the extra Case metadata has no bearing on KiCad preview. Module
-            // support and placement can read it, so those documents must match in full.
-            let doc = &mut request.document;
-            if doc.modules.is_empty() {
-                doc.mechanical = None;
-                doc.mechanical_auto = false;
-                doc.physical_instance_id = None;
-                doc.mirrored_pairs.clear();
-            }
-            if let Some((key, preview)) = self.previews.last_pcb_preview.borrow().as_ref()
-                && request.expected_revision == key.expected_revision
-                && request.target == key.target
-                && request.document == key.document
-                && request.contours == key.contours
-                && request.model_paths == key.model_paths
+            let key = pcb_fingerprint_for_inputs(
+                &request.document,
+                &scope.board_id,
+                &request.contours,
+                &request.model_paths,
+            );
+            if let Some((cached, preview)) = self.previews.last_pcb_preview.borrow().as_ref()
+                && key.as_ref() == Some(cached)
             {
-                return Ok(preview.clone());
+                let mut preview = preview.clone();
+                preview.revision = request.expected_revision;
+                return Ok(preview);
             }
-            Some(request.clone())
+            key
         } else {
             None
         };
@@ -606,12 +623,16 @@ impl Runtime {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use super::Rc;
     use crate::test_support::block_on;
     use crate::test_support::{
         in_process_support::board_document, new_native_runtime,
         project_name_test_support::open_document,
     };
     use boardstudio_application::Resolution;
+    use boardstudio_model::mechanical::change::{
+        MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
+    };
     use boardstudio_model::model::{
         EditOperation, HardwareConfiguration, HardwareTopology, Operation, OutlineFeature,
         PhysicalBoardInstance, Vec2,
@@ -664,11 +685,47 @@ mod tests {
         let (layout_key, layout_pcb) = cache.borrow().clone().unwrap();
         block_on(runtime.prepare_native_case_preview(scope.clone(), accepted.token, revision))
             .unwrap();
-        assert_eq!(
-            cache.borrow().as_ref().unwrap().0.snapshot_token,
-            layout_key.snapshot_token
-        );
-        assert_eq!(runtime.native_case_preview().unwrap().preview, layout_pcb);
+        assert_eq!(cache.borrow().as_ref().unwrap().0, layout_key);
+        let initial = runtime.native_case_preview().unwrap();
+        assert_eq!(initial.preview, layout_pcb);
+        let key = runtime.native_case_preview_key().unwrap();
+        runtime.set_native_model_delivery_test(&initial, Default::default());
+
+        let mechanical = runtime
+            .commit_with("Change wall thickness", |_| {
+                Resolution::submit(
+                    vec![],
+                    EditOperation::ApplyMechanicalEdit {
+                        edit: Box::new(MechanicalEdit {
+                            target: MechanicalTarget::Instance {
+                                instance_id: "left".into(),
+                            },
+                            change: MechanicalChange::SetDimension {
+                                field: MechanicalDimension::WallThickness,
+                                value: 3.5,
+                            },
+                            mounting_hole: None,
+                        }),
+                    },
+                )
+            })
+            .unwrap();
+        assert_ne!(mechanical.token, accepted.token);
+        assert_eq!(runtime.native_case_preview_key().as_ref(), Some(&key));
+        assert!(Rc::ptr_eq(
+            &runtime.native_case_preview().unwrap(),
+            &initial
+        ));
+        assert!(runtime.native_model_delivery(&initial).is_some());
+        assert_eq!(cache.borrow().as_ref().unwrap().1.revision, revision);
+
+        // Returning to Case keeps the published preview and its delivered models.
+        runtime.cancel_pending_native_case_preview();
+        block_on(runtime.prepare_native_case_preview_for_key(key)).unwrap();
+        assert!(Rc::ptr_eq(
+            &runtime.native_case_preview().unwrap(),
+            &initial
+        ));
 
         let revised = runtime
             .commit_with("Rename PCB preview fixture", |_| {
@@ -681,6 +738,9 @@ mod tests {
             })
             .unwrap();
         assert!(cache.borrow().is_none());
+        assert!(!initial.lease.is_active());
+        assert!(runtime.native_case_preview().is_none());
+        assert!(runtime.native_model_delivery(&initial).is_none());
         block_on(runtime.prepare_layout_preview(scope, revised.token, revised.document.revision))
             .unwrap();
         assert_eq!(
@@ -698,7 +758,7 @@ mod tests {
             revised.document.revision,
         ))
         .unwrap();
-        let canonical = cache.borrow().as_ref().unwrap().0.snapshot_token.clone();
+        let canonical = cache.borrow().as_ref().unwrap().0;
         block_on(runtime.prepare_native_case_preview(
             scope,
             revised.token,
@@ -709,6 +769,6 @@ mod tests {
             runtime.native_case_preview().unwrap().preview.contours,
             layout_pcb.contours
         );
-        assert_eq!(cache.borrow().as_ref().unwrap().0.snapshot_token, canonical);
+        assert_eq!(cache.borrow().as_ref().unwrap().0, canonical);
     }
 }

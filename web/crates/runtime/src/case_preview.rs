@@ -9,13 +9,121 @@ use crate::model_delivery::{
     PreviewLease, PreviewSlot, capture_board_contours, capture_board_preview_request,
     impl_preview_snapshot,
 };
+use crate::runtime::content_fingerprint;
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
+use boardstudio_model::model::Contour;
 use boardstudio_model::model::{BoardReference, Part, PcbPreview, ProjectDoc, Transform, Vec2};
-use boardstudio_web_host::cad_jobs::{captured_case_document, captured_case_scene};
+use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeCasePreviewKey {
+    pub scope: Scope,
+    pub content_fingerprint: [u8; 32],
+}
+
+type CapturedCaseInputs = (ProjectDoc, boardstudio_model::model::SceneDelta);
+
+thread_local! {
+    // Projection identity comes from the host's scope- and snapshot-checked cache.
+    static PCB_FINGERPRINT: std::cell::RefCell<Option<(Weak<CapturedCaseInputs>, [u8; 32])>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub fn pcb_preview_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<[u8; 32]> {
+    let captured = captured_case_inputs_cached(snapshot, scope).ok()?;
+    PCB_FINGERPRINT.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((source, fingerprint)) = cache.as_ref()
+            && source
+                .upgrade()
+                .is_some_and(|source| Rc::ptr_eq(&source, &captured))
+        {
+            return Some(*fingerprint);
+        }
+        let (document, scene) = captured.as_ref();
+        let contours =
+            capture_board_contours(document, scene, &scope.board_id, "accepted Case", false)
+                .ok()?;
+        let fingerprint = pcb_fingerprint_for_inputs(
+            document,
+            &scope.board_id,
+            &contours,
+            &preview_model_paths(document),
+        )?;
+        *cache = Some((Rc::downgrade(&captured), fingerprint));
+        Some(fingerprint)
+    })
+}
+
+/// The board and model inputs are already projected to the producer's frame.
+/// Mounted modules also read mechanical support and placement configuration.
+pub(crate) fn pcb_fingerprint_for_inputs(
+    document: &ProjectDoc,
+    board_id: &str,
+    contours: &[Contour],
+    model_paths: &BTreeMap<String, String>,
+) -> Option<[u8; 32]> {
+    let board = document.boards.iter().find(|board| board.id == board_id)?;
+    let part_ids: BTreeSet<_> = board.part_ids.iter().collect();
+    let parts: Vec<_> = document
+        .parts
+        .iter()
+        .filter(|part| part_ids.contains(&part.id))
+        .map(|part| (part, boardstudio_core::evaluated_part_pose(document, part)))
+        .collect();
+    let definition_ids: BTreeSet<_> = parts.iter().map(|(part, _)| &part.definition_id).collect();
+    let definitions: Vec<_> = document
+        .definitions
+        .iter()
+        .filter(|definition| definition_ids.contains(&definition.id))
+        .collect();
+    let board_references: Vec<_> = document
+        .board_references
+        .iter()
+        .filter(|reference| reference.board_id == board_id)
+        .collect();
+    let flipped = document.physical_instance_id.as_ref().is_some_and(|id| {
+        document
+            .hardware
+            .iter()
+            .flat_map(|hardware| &hardware.instances)
+            .any(|instance| &instance.id == id && instance.flipped)
+    });
+    let module_context = (!document.modules.is_empty()).then_some((
+        &document.mechanical,
+        document.mechanical_auto,
+        &document.mirrored_pairs,
+        &document.physical_instance_id,
+        &document.hardware,
+        &document.boards,
+        &document.parts,
+        &document.definitions,
+        &document.matrices,
+        &document.layouts,
+    ));
+    content_fingerprint(&(
+        (
+            &document.id,
+            &document.name,
+            &document.format,
+            board,
+            flipped,
+            contours,
+        ),
+        (parts, definitions, &document.nets),
+        (board_references, model_paths, &document.assets),
+        (
+            &document.modules,
+            &document.module_definitions,
+            &document.embedded_circuits,
+            module_context,
+        ),
+    ))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CasePreviewOwnerIdentity {
@@ -51,6 +159,7 @@ pub type CasePreviewOwnerLease = PreviewLease<CasePreviewOwnerIdentity>;
 
 #[derive(Clone, Debug)]
 pub struct NativePreviewCapture {
+    pub content_fingerprint: [u8; 32],
     pub owner: CasePreviewOwnerIdentity,
     pub lease: Rc<CasePreviewOwnerLease>,
     pub document: ProjectDoc,
@@ -61,6 +170,7 @@ pub struct NativePreviewCapture {
 
 #[derive(Clone, Debug)]
 pub struct NativePreviewSnapshot {
+    pub content_fingerprint: [u8; 32],
     pub owner: CasePreviewOwnerIdentity,
     pub lease: Rc<CasePreviewOwnerLease>,
     pub accepted_document: ProjectDoc,
@@ -152,9 +262,6 @@ pub fn part_for_native_preview_reference(
     preview: &PcbPreview,
     pick: &str,
 ) -> Option<String> {
-    if preview.revision != document.revision {
-        return None;
-    }
     let parts = preview_model_part_ids(document, transforms, board_id, preview);
     let mut matches = preview
         .models
@@ -177,16 +284,12 @@ pub fn part_for_native_preview_reference(
 pub fn native_preview_pick_part_id(
     preview: &NativePreviewSnapshot,
     scope: &Scope,
-    snapshot_token: SnapshotToken,
-    revision: u64,
     model_reference: &str,
 ) -> Option<String> {
     let owner = &preview.owner;
     if !preview.lease.matches(owner)
         || owner.scope != *scope
-        || owner.snapshot_token != snapshot_token
         || preview.accepted_document.id != scope.document_id
-        || preview.accepted_document.revision != revision
     {
         return None;
     }
@@ -215,19 +318,20 @@ pub fn capture_native_preview(
     if request_token.is_empty() {
         return Err("Case preview request token must not be empty".into());
     }
-    let document = captured_case_document(snapshot, scope)
-        .map_err(|error| format!("Could not capture accepted physical Case document: {error:?}"))?;
+    let captured = captured_case_inputs_cached(snapshot, scope)
+        .map_err(|error| format!("Could not capture accepted physical Case inputs: {error:?}"))?;
+    let (document, scene) = captured.as_ref();
     if document.revision != snapshot.document.revision {
         return Err("Physical Case projection changed the accepted revision".into());
     }
     if document.physical_instance_id.as_deref() != scope.instance_id.as_deref() {
         return Err("Physical Case projection selected another instance".into());
     }
-    let scene = captured_case_scene(snapshot, scope)
-        .map_err(|error| format!("Could not capture accepted physical Case contours: {error:?}"))?;
     let contours =
-        capture_board_contours(&document, &scene, &scope.board_id, "accepted Case", false)?;
-    let path_assets = preview_model_paths(&document);
+        capture_board_contours(document, scene, &scope.board_id, "accepted Case", false)?;
+    let path_assets = preview_model_paths(document);
+    let content_fingerprint = pcb_preview_fingerprint(snapshot, scope)
+        .ok_or("Could not fingerprint the accepted Case board preview")?;
     let owner = CasePreviewOwnerIdentity::capture(
         snapshot,
         scope,
@@ -237,7 +341,7 @@ pub fn capture_native_preview(
     // `captured_case_document` already projects `mirrored_pairs` via `resolved_document`.
     // Re-running `resolved_document` here would duplicate every mirrored part ID.
     let request = capture_board_preview_request(
-        &document,
+        document,
         &scope.board_id,
         &contours,
         &path_assets,
@@ -247,9 +351,10 @@ pub fn capture_native_preview(
 
     let lease = CasePreviewOwnerLease::new(owner.clone());
     Ok(NativePreviewCapture {
+        content_fingerprint,
         owner,
         lease,
-        document,
+        document: document.clone(),
         contours,
         path_assets,
         request,
@@ -276,6 +381,7 @@ pub fn accept_native_preview(
         capture.contours
     };
     Ok(NativePreviewSnapshot {
+        content_fingerprint: capture.content_fingerprint,
         owner: capture.owner,
         lease: capture.lease,
         accepted_document: capture.document,
@@ -564,6 +670,7 @@ mod native_preview_pick_tests {
         };
         let lease = CasePreviewOwnerLease::new(owner.clone());
         let preview = NativePreviewSnapshot {
+            content_fingerprint: [0; 32],
             owner,
             lease,
             accepted_document: document,
@@ -574,27 +681,13 @@ mod native_preview_pick_tests {
         };
 
         assert_eq!(
-            native_preview_pick_part_id(&preview, &scope, SnapshotToken(43), 12, "left-U1"),
+            native_preview_pick_part_id(&preview, &scope, "left-U1"),
             Some("left/U1".into())
         );
         let mut stale_scope = scope.clone();
         stale_scope.instance_id = Some("right-half".into());
-        for (scope, token, revision, reference) in [
-            (&stale_scope, 43, 12, "left-U1"),
-            (&scope, 44, 12, "left-U1"),
-            (&scope, 43, 13, "left-U1"),
-            (&scope, 43, 12, "another-model"),
-        ] {
-            assert!(
-                native_preview_pick_part_id(
-                    &preview,
-                    scope,
-                    SnapshotToken(token),
-                    revision,
-                    reference
-                )
-                .is_none()
-            );
+        for (scope, reference) in [(&stale_scope, "left-U1"), (&scope, "another-model")] {
+            assert!(native_preview_pick_part_id(&preview, scope, reference).is_none());
         }
 
         let state = NativePreviewState::default();

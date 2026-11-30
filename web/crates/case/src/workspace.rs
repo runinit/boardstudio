@@ -13,7 +13,9 @@ use boardstudio_model::model::{HardwareTopology, HardwareTransport};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     finding_navigation::{CaseTargetSelection, presented_findings},
-    physical_setup::{PhysicalSetupHandle, PhysicalSetupIntent},
+    physical_setup::{
+        CaseInstanceProjection, PhysicalSetupHandle, PhysicalSetupIntent, PhysicalSetupProjection,
+    },
     selection::{SelectionAdapter, context_is_current},
     use_app_store,
 };
@@ -35,6 +37,53 @@ use tree::{
     DisplayAction, DisplayRequest, ObjectsInput, TreeAction, apply_display_request,
     apply_tree_action, objects,
 };
+
+#[component]
+fn AssemblySetupBody(
+    physical_proj: PhysicalSetupProjection,
+    inst: CaseInstanceProjection,
+) -> Element {
+    let physical_setup = try_use_context::<PhysicalSetupHandle>();
+    rsx! {
+        if physical_proj.topology == HardwareTopology::Split {
+            SelectField::<String> {
+                label: "Half connection".to_owned(),
+                value: (if physical_proj.transport == HardwareTransport::Wired { "wired" } else { "wireless" }).to_owned(),
+                options: vec![("wireless".into(), "Wireless · local battery on each half".into()), ("wired".into(), "Wired serial · local power on each half".into())],
+                disabled: physical_proj.busy,
+                on_commit: move |v: String| {
+                    if let Some(handle) = physical_setup {
+                        handle.submit(PhysicalSetupIntent::CaseTransport(if v == "wired" { HardwareTransport::Wired } else { HardwareTransport::Wireless }));
+                    }
+                },
+            }
+            if physical_proj.transport == HardwareTransport::Wired {
+                Callout { "Use a straight TRRS cable: tip and ring 2 carry crossed TX/RX, sleeve is ground, ring 1 is unused." }
+            }
+        }
+        p { class: "od-hint", "{inst.name} · {inst.board_label} · {inst.role}" }
+        SelectField::<String> {
+            label: "PCB design".to_owned(), value: inst.board_id.clone(),
+            options: physical_proj.case_boards.iter().map(|b| (b.id.clone(), b.name.clone())).collect(),
+            disabled: physical_proj.busy,
+            on_commit: move |id: String| {
+                if let Some(handle) = physical_setup {
+                    handle.submit(PhysicalSetupIntent::CasePcbDesign(id));
+                }
+            },
+        }
+        ToggleField {
+            label: "Turn PCB over for this half".to_owned(), checked: inst.flipped,
+            disabled_reason: physical_proj.busy.then(|| "Updating…".into()),
+            on_commit: move |v: bool| {
+                if let Some(handle) = physical_setup {
+                    handle.submit(PhysicalSetupIntent::CaseFlip(v));
+                }
+            },
+        }
+        if inst.has_board_reference { Callout { "Imported routing is a reference. Review it after changing the assembly." } }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct CaseWorkspaceState {
@@ -270,43 +319,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                             boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                                 title: "Assembly setup".to_owned(),
                                 default_open: false,
-                                if physical_proj.topology == HardwareTopology::Split {
-                                    SelectField::<String> {
-                                        label: "Half connection".to_owned(),
-                                        value: (if physical_proj.transport == HardwareTransport::Wired { "wired" } else { "wireless" }).to_owned(),
-                                        options: vec![("wireless".into(), "Wireless · local battery on each half".into()), ("wired".into(), "Wired serial · local power on each half".into())],
-                                        disabled: physical_proj.busy,
-                                        on_commit: move |v: String| {
-                                            if let Some(handle) = physical_setup {
-                                                handle.submit(PhysicalSetupIntent::CaseTransport(if v == "wired" { HardwareTransport::Wired } else { HardwareTransport::Wireless }));
-                                            }
-                                        },
-                                    }
-                                    if physical_proj.transport == HardwareTransport::Wired {
-                                        Callout { "Use a straight TRRS cable: tip and ring 2 carry crossed TX/RX, sleeve is ground, ring 1 is unused." }
-                                    }
-                                }
-                                p { class: "od-hint", "{inst.name} · {inst.board_label} · {inst.role}" }
-                                SelectField::<String> {
-                                    label: "PCB design".to_owned(), value: inst.board_id.clone(),
-                                    options: physical_proj.case_boards.iter().map(|b| (b.id.clone(), b.name.clone())).collect(),
-                                    disabled: physical_proj.busy,
-                                    on_commit: move |id: String| {
-                                        if let Some(handle) = physical_setup {
-                                            handle.submit(PhysicalSetupIntent::CasePcbDesign(id));
-                                        }
-                                    },
-                                }
-                                ToggleField {
-                                    label: "Turn PCB over for this half".to_owned(), checked: inst.flipped,
-                                    disabled_reason: physical_proj.busy.then(|| "Updating…".into()),
-                                    on_commit: move |v: bool| {
-                                        if let Some(handle) = physical_setup {
-                                            handle.submit(PhysicalSetupIntent::CaseFlip(v));
-                                        }
-                                    },
-                                }
-                                if inst.has_board_reference { Callout { "Imported routing is a reference. Review it after changing the assembly." } }
+                                AssemblySetupBody { physical_proj: physical_proj.clone(), inst }
                             }
                         }
                         if let Some(fb) = physical_proj.feedback.clone() { p { class: "od-hint", role: "status", "{fb}" } }

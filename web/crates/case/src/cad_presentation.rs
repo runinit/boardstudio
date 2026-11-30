@@ -590,7 +590,7 @@ pub fn CasePanel(
     let actions = use_case_actions(generation_ready);
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),
-        runtime.native_case_preview_key(),
+        native_preview_slice.key,
     );
     use_effect(use_reactive((&native_preview_slice.snapshot,), {
         let runtime = runtime.clone();
@@ -599,7 +599,9 @@ pub fn CasePanel(
             // runtime changes must not re-enter the completed batch.
             if let Some(preview) = snapshot {
                 let runtime = runtime.clone();
-                spawn(async move {
+                // Delivery belongs to the retained preview lease and can finish
+                // while another workspace is mounted.
+                platform::spawn_detached(async move {
                     if let Err(error) = runtime.deliver_native_case_models(preview.0.clone()).await
                     {
                         runtime.report(format!("Case model delivery failed: {error}"));
@@ -708,12 +710,10 @@ fn CasePanelBody(
     let retry_preview = use_callback({
         let runtime = runtime.clone();
         move |()| {
-            if let Some((scope, token, revision)) = runtime.native_case_preview_key() {
+            if let Some(key) = runtime.native_case_preview_key() {
                 let runtime = runtime.clone();
                 spawn(async move {
-                    let _ = runtime
-                        .prepare_native_case_preview(scope, token, revision)
-                        .await;
+                    let _ = runtime.prepare_native_case_preview_for_key(key).await;
                 });
             }
         }
@@ -746,23 +746,18 @@ fn CasePanelBody(
                                 && accepted.document.revision == owner.revision
                         })
                     });
+                if !automatic_generation.peek().enabled()
+                    || !live
+                    || !accepted_is_current
+                    || generation_busy
                 {
-                    let state = automatic_generation.peek();
-                    if !state.enabled() || !live || !accepted_is_current {
-                        return;
-                    }
-                    if generation_busy && !state.attempted_other_owner(&owner) {
-                        return;
-                    }
-                }
-                if generation_busy {
-                    runtime.cancel_generation();
+                    return;
                 }
                 if !automatic_generation.peek().should_observe(
                     Some(&owner),
                     generation_ready,
                     has_reusable_result,
-                    false,
+                    generation_busy,
                 ) {
                     return;
                 }
