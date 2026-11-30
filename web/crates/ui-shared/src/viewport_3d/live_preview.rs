@@ -9,8 +9,8 @@ use super::geometry::{
     legacy_key_bindings, procedural_legend,
 };
 use boardstudio_model::model::{
-    BoardReference, Contour, PartKind, PcbModel, Pose2, ProjectDoc, ResolvedModule, SceneDelta,
-    Transform, Vec2,
+    BoardReference, Contour, PartKind, PcbModel, Pose2, Pose3, ProjectDoc, ResolvedModule,
+    SceneDelta, Transform, Vec2, Vec3,
 };
 use boardstudio_web_host::renderer_host::{
     LivePreviewBuffers, OutlineContour, SceneMeshEntry, TransientBoardOutline,
@@ -130,6 +130,295 @@ fn push_quad(
 ) {
     push_triangle(positions, normals, a, b, c);
     push_triangle(positions, normals, a, c, d);
+}
+
+fn turn(a: Vec2, b: Vec2, c: Vec2) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+fn ccw_indices(ring: &[Vec2]) -> Vec<usize> {
+    if ring.len() < 3 || !ring.iter().copied().all(finite_point) {
+        return Vec::new();
+    }
+    let mut indices = Vec::with_capacity(ring.len());
+    for i in 0..ring.len() {
+        if ring[i] != ring[(i + 1) % ring.len()] {
+            indices.push(i);
+        }
+    }
+    let area: f64 = ring[1..]
+        .windows(2)
+        .map(|edge| turn(ring[0], edge[0], edge[1]))
+        .sum();
+    if !area.is_finite() || area == 0.0 {
+        return Vec::new();
+    }
+    if area < 0.0 {
+        indices.reverse();
+    }
+    indices
+}
+
+/// Triangulate a simple ring with CCW output, using the original vertex indices.
+/// An untriangulable ring returns no indices. The solid builder can then use its bounds.
+pub fn triangulate_simple_polygon(ring: &[Vec2]) -> Vec<[usize; 3]> {
+    let mut vertices = ccw_indices(ring);
+    let mut triangles = Vec::with_capacity(vertices.len().saturating_sub(2));
+    if vertices.iter().enumerate().all(|(i, &b)| {
+        let n = vertices.len();
+        turn(
+            ring[vertices[(i + n - 1) % n]],
+            ring[b],
+            ring[vertices[(i + 1) % n]],
+        ) > 0.0
+    }) {
+        // Strictly convex outlines can be triangulated in linear time.
+        triangles.extend(
+            vertices
+                .get(1..)
+                .unwrap_or_default()
+                .windows(2)
+                .map(|edge| [vertices[0], edge[0], edge[1]]),
+        );
+        return triangles;
+    }
+    while vertices.len() > 3 {
+        let n = vertices.len();
+        let ear = (0..n).find_map(|i| {
+            let triangle = [
+                vertices[(i + n - 1) % n],
+                vertices[i],
+                vertices[(i + 1) % n],
+            ];
+            let [a, b, c] = triangle.map(|index| ring[index]);
+            let area = turn(a, b, c);
+            if area == 0.0 && (b.x - a.x) * (b.x - c.x) + (b.y - a.y) * (b.y - c.y) <= 0.0 {
+                return Some((i, None));
+            }
+            (area > 0.0
+                && !vertices.iter().map(|&index| ring[index]).any(|p| {
+                    // A bridged hole repeats both ends of the bridge.
+                    p != a
+                        && p != b
+                        && p != c
+                        && turn(a, b, p) >= 0.0
+                        && turn(b, c, p) >= 0.0
+                        && turn(c, a, p) >= 0.0
+                }))
+            .then_some((i, Some(triangle)))
+        });
+        let Some((i, triangle)) = ear else {
+            return Vec::new();
+        };
+        triangles.extend(triangle);
+        vertices.remove(i);
+    }
+    if let [a, b, c] = vertices[..]
+        && turn(ring[a], ring[b], ring[c]) > 0.0
+    {
+        triangles.push([a, b, c]);
+    }
+    triangles
+}
+
+type DraftMesh = (Vec<f32>, Vec<f32>);
+
+fn prism_mesh(
+    ring: &[Vec2],
+    wall_rings: &[&[Vec2]],
+    triangles: &[[usize; 3]],
+    z_top: f64,
+    bottom: impl Fn(Vec2) -> f64,
+    pose: Option<Pose3>,
+) -> Option<DraftMesh> {
+    if triangles.is_empty() || !z_top.is_finite() {
+        return None;
+    }
+    let place = |p: Vec2, z| {
+        let p = Vec3 { x: p.x, y: p.y, z };
+        let p = pose.map_or(p, |pose| pose.transform_point(p));
+        [p.x as f32, p.y as f32, p.z as f32]
+    };
+    let vertex_pair = |&p: &Vec2| {
+        let z = bottom(p);
+        let pair = (place(p, z), place(p, z_top));
+        (z.is_finite() && z <= z_top && pair.0.iter().chain(&pair.1).all(|value| value.is_finite()))
+            .then_some(pair)
+    };
+    let caps = ring.iter().map(vertex_pair).collect::<Option<Vec<_>>>()?;
+    if caps.iter().all(|(low, high)| low == high) {
+        return None;
+    }
+    let faces = 2 * (triangles.len() + wall_rings.iter().map(|ring| ring.len()).sum::<usize>());
+    let (mut positions, mut normals) =
+        (Vec::with_capacity(faces * 9), Vec::with_capacity(faces * 9));
+    for &[a, b, c] in triangles {
+        push_triangle(
+            &mut positions,
+            &mut normals,
+            caps[a].1,
+            caps[b].1,
+            caps[c].1,
+        );
+        push_triangle(
+            &mut positions,
+            &mut normals,
+            caps[c].0,
+            caps[b].0,
+            caps[a].0,
+        );
+    }
+    for ring in wall_rings {
+        let mut prev = vertex_pair(ring.last()?)?;
+        for point in *ring {
+            let next = vertex_pair(point)?;
+            push_quad(&mut positions, &mut normals, prev.0, next.0, next.1, prev.1);
+            prev = next;
+        }
+    }
+    (!positions.is_empty()).then_some((positions, normals))
+}
+
+fn solid_prism(
+    ring: &[Vec2],
+    z_top: f64,
+    bottom: impl Fn(Vec2) -> f64,
+    pose: Option<Pose3>,
+) -> Option<DraftMesh> {
+    let triangles = triangulate_simple_polygon(ring);
+    if !triangles.is_empty() {
+        let wall: Vec<_> = ccw_indices(ring).into_iter().map(|i| ring[i]).collect();
+        return prism_mesh(ring, &[&wall], &triangles, z_top, bottom, pose);
+    }
+    let &first = ring.first()?;
+    let mut low = first;
+    let mut high = first;
+    for &p in ring {
+        if !finite_point(p) {
+            return None;
+        }
+        low = Vec2 {
+            x: low.x.min(p.x),
+            y: low.y.min(p.y),
+        };
+        high = Vec2 {
+            x: high.x.max(p.x),
+            y: high.y.max(p.y),
+        };
+    }
+    if low.x == high.x || low.y == high.y {
+        return None;
+    }
+    let bounds = [
+        low,
+        Vec2 {
+            x: high.x,
+            y: low.y,
+        },
+        high,
+        Vec2 {
+            x: low.x,
+            y: high.y,
+        },
+    ];
+    prism_mesh(
+        &bounds,
+        &[&bounds],
+        &[[0, 1, 2], [0, 2, 3]],
+        z_top,
+        bottom,
+        pose,
+    )
+}
+
+/// Flat-capped solid over a polygon in local body coordinates.
+pub fn extruded_polygon_mesh(
+    ring: &[Vec2],
+    z_min: f64,
+    z_max: f64,
+    pose: Option<Pose3>,
+) -> Option<DraftMesh> {
+    solid_prism(ring, z_max, |_| z_min, pose)
+}
+
+/// Flat top over the bottom plane (origin, normal), evaluated before applying the pose.
+pub fn sloped_prism_mesh(
+    ring: &[Vec2],
+    z_top: f64,
+    (origin, normal): (Vec3, Vec3),
+    pose: Option<Pose3>,
+) -> Option<DraftMesh> {
+    if normal.z == 0.0 || !normal.z.is_finite() {
+        return None;
+    }
+    solid_prism(
+        ring,
+        z_top,
+        |p| origin.z - ((p.x - origin.x) * normal.x + (p.y - origin.y) * normal.y) / normal.z,
+        pose,
+    )
+}
+
+/// Extrude a wall between two nested simple rings. Bridge the cavity into
+/// the cap outline for ear clipping, keeping the bridge out of the walls.
+pub fn hollow_rim_mesh(
+    outer: &[Vec2],
+    inner: &[Vec2],
+    z_min: f64,
+    z_max: f64,
+    pose: Option<Pose3>,
+) -> Option<DraftMesh> {
+    if inner.is_empty() {
+        return extruded_polygon_mesh(outer, z_min, z_max, pose);
+    }
+    let mut outer: Vec<_> = ccw_indices(outer).into_iter().map(|i| outer[i]).collect();
+    let mut inner: Vec<_> = ccw_indices(inner)
+        .into_iter()
+        .rev()
+        .map(|i| inner[i])
+        .collect();
+    let (hole_start, &hole) = inner
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.x.total_cmp(&b.x))?;
+    inner.rotate_left(hole_start);
+    let (edge_end, x) = outer
+        .iter()
+        .zip(outer.iter().cycle().skip(1))
+        .enumerate()
+        .filter_map(|(i, (a, b))| {
+            if (a.y > hole.y) == (b.y > hole.y) {
+                return None;
+            }
+            let x = if a.y == hole.y {
+                a.x
+            } else if b.y == hole.y {
+                b.x
+            } else {
+                a.x + (b.x - a.x) * (hole.y - a.y) / (b.y - a.y)
+            };
+            (x > hole.x).then_some(((i + 1) % outer.len(), x))
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))?;
+    let bridge = Vec2 { x, y: hole.y };
+    let edge_start = (edge_end + outer.len() - 1) % outer.len();
+    let start = if bridge == outer[edge_start] {
+        edge_start
+    } else {
+        if bridge != outer[edge_end] {
+            outer.insert(edge_end, bridge);
+        }
+        edge_end
+    };
+    outer.rotate_left(start);
+    let cap: Vec<_> = [bridge]
+        .into_iter()
+        .chain(inner.iter().copied())
+        .chain([hole])
+        .chain(outer.iter().copied())
+        .collect();
+    let triangles = triangulate_simple_polygon(&cap);
+    prism_mesh(&cap, &[&outer, &inner], &triangles, z_max, |_| z_min, pose)
 }
 
 /// Package tessellated proxy geometry, rejecting empty or non-finite output.
@@ -593,6 +882,162 @@ pub fn is_pose_only_board_compatible(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn points(coords: &[[f64; 2]]) -> Vec<Vec2> {
+        coords.iter().map(|&[x, y]| Vec2 { x, y }).collect()
+    }
+
+    #[test]
+    fn triangulates_simple_rings_in_either_winding() {
+        let square = [[0., 0.], [4., 0.], [4., 4.], [0., 4.]];
+        let l = [[0., 0.], [4., 0.], [4., 1.], [1., 1.], [1., 4.], [0., 4.]];
+        let thumb = [[0., 1.], [2., 1.], [2., 0.], [4., 0.], [4., 4.], [0., 4.]];
+        let collinear = [[0., 0.], [2., 0.], [4., 0.], [4., 4.], [0., 4.], [0., 0.]];
+        let line = [[0., 0.], [1., 1.], [2., 2.]];
+        for (coords, expected_area) in [
+            (square.as_slice(), 16.),
+            (l.as_slice(), 7.),
+            (thumb.as_slice(), 14.),
+            (collinear.as_slice(), 16.),
+            (line.as_slice(), 0.),
+        ] {
+            let mut ring = points(coords);
+            for _ in 0..2 {
+                let triangles = triangulate_simple_polygon(&ring);
+                let area = triangles
+                    .iter()
+                    .map(|triangle| {
+                        let [a, b, c] = triangle.map(|i| ring[i]);
+                        let center = Vec2 {
+                            x: (a.x + b.x + c.x) / 3.,
+                            y: (a.y + b.y + c.y) / 3.,
+                        };
+                        assert!(boardstudio_model::model::polygon_contains(&ring, center));
+                        let area = turn(a, b, c) / 2.;
+                        assert!(area > 0.);
+                        area
+                    })
+                    .sum::<f64>();
+                assert_eq!(area, expected_area);
+                ring.reverse();
+            }
+        }
+        let bow_tie = points(&[[0., 0.], [4., 4.], [4., 0.], [0., 4.]]);
+        assert!(triangulate_simple_polygon(&bow_tie).is_empty());
+        let (positions, _) = extruded_polygon_mesh(&bow_tie, 0., 1., None).unwrap();
+        assert_eq!(
+            positions.len(),
+            12 * 9,
+            "degenerate stock uses its XY bounds"
+        );
+        assert!(extruded_polygon_mesh(&points(&[[0., 0.], [2., 0.]]), 0., 1., None).is_none());
+    }
+
+    #[test]
+    fn wedge_faces_match_the_typing_plane_and_point_outward() {
+        let mut ring = points(&[[0., 0.], [4., 0.], [4., 4.], [0., 4.]]);
+        let origin = Vec3 {
+            x: 0.,
+            y: 0.,
+            z: 2.,
+        };
+        for (degrees, pose) in [
+            (0_f64, None),
+            (7., Some(Pose3::translation(2., 3., 5.))),
+            (15., None),
+        ] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let normal = Vec3 {
+                x: 0.,
+                y: -sin,
+                z: -cos,
+            };
+            let (positions, normals) =
+                sloped_prism_mesh(&ring, 5., (origin, normal), pose).unwrap();
+            assert_eq!(positions.len(), 12 * 9);
+            let shift = pose.unwrap_or_default().origin;
+            for (point, faced) in positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(normals.as_chunks::<3>().0)
+            {
+                let [x, y, z] = [
+                    f64::from(point[0]) - shift.x,
+                    f64::from(point[1]) - shift.y,
+                    f64::from(point[2]) - shift.z,
+                ];
+                assert!(point.iter().chain(faced).all(|v| v.is_finite()));
+                assert!((faced.iter().map(|v| v * v).sum::<f32>() - 1.).abs() < 1e-6);
+                if faced[2] < 0. {
+                    assert!((z - (2. - y * degrees.to_radians().tan())).abs() < 1e-6);
+                    assert!((f64::from(faced[1]) + sin).abs() < 1e-6);
+                    assert!((f64::from(faced[2]) + cos).abs() < 1e-6);
+                } else if faced[2] > 0. {
+                    assert_eq!(z, 5.);
+                } else {
+                    assert!(f64::from(faced[0]) * (x - 2.) + f64::from(faced[1]) * (y - 2.) > 0.);
+                }
+            }
+            ring.reverse();
+        }
+        assert!(
+            sloped_prism_mesh(
+                &ring,
+                5.,
+                (
+                    origin,
+                    Vec3 {
+                        x: 1.,
+                        y: 0.,
+                        z: 0.
+                    }
+                ),
+                None
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn rim_caps_leave_the_cavity_open_and_wall_normals_face_it() {
+        let outer = points(&[[0., 0.], [5., 0.], [5., 5.], [0., 5.]]);
+        let inner = points(&[[1., 1.], [4., 1.], [2., 4.]]);
+        let (positions, normals) = hollow_rim_mesh(&outer, &inner, 0., 2., None).unwrap();
+        let mut top_area = 0.;
+        let mut cavity_faces = 0;
+        for (triangle, normals) in positions
+            .as_chunks::<9>()
+            .0
+            .iter()
+            .zip(normals.as_chunks::<9>().0)
+        {
+            if normals[2] > 0. {
+                let [a, b, c] = [0, 3, 6].map(|i| Vec2 {
+                    x: f64::from(triangle[i]),
+                    y: f64::from(triangle[i + 1]),
+                });
+                top_area += turn(a, b, c) / 2.;
+                let center = Vec2 {
+                    x: (a.x + b.x + c.x) / 3.,
+                    y: (a.y + b.y + c.y) / 3.,
+                };
+                assert!(!boardstudio_model::model::polygon_contains(&inner, center));
+            } else if normals[2] == 0.
+                && triangle.as_chunks::<3>().0.iter().all(|p| {
+                    inner.contains(&Vec2 {
+                        x: f64::from(p[0]),
+                        y: f64::from(p[1]),
+                    })
+                })
+            {
+                cavity_faces += 1;
+                assert!(normals[0] * (2. - triangle[0]) + normals[1] * (2. - triangle[1]) > 0.);
+            }
+        }
+        assert_eq!(top_area, 20.5);
+        assert_eq!(cavity_faces, 6);
+    }
     use crate::viewport_3d::geometry::{
         PrismPlacement, procedural_layout_bodies_filtered, procedural_part_for_pick,
         transformed_module_points,
