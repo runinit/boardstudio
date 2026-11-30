@@ -1020,11 +1020,13 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
         .apply(receiver, &args.iter().collect::<Array>())
 }
 
+type HighlightColorCache = (String, ([f32; 4], [f32; 4]));
+
 thread_local! {
     /// Resolved highlight RGBA keyed on the document element's theme
     /// signature (class + inline style), so `getComputedStyle` runs once
     /// per theme change instead of on every live frame.
-    static HIGHLIGHT_COLORS: RefCell<Option<(String, ([f32; 4], [f32; 4]))>> =
+    static HIGHLIGHT_COLORS: RefCell<Option<HighlightColorCache>> =
         const { RefCell::new(None) };
 }
 

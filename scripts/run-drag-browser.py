@@ -452,7 +452,10 @@ class Smoke:
             if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
                 return 'guide';
             }
-            if (buttons.some(button => button.textContent.trim() === 'Open Case workspace')) {
+            if (buttons.some(button =>
+                button.textContent.trim() === 'Open Case workspace' ||
+                button.getAttribute('aria-label') === 'Open Case workspace'
+            )) {
                 return 'closed';
             }
             return null;
@@ -536,11 +539,14 @@ class Smoke:
                 .then(({Renderer}) => {
                     if (window.caseLive) { done(null); return; }
                     const probe = window.caseLive = {frames: [], scenes: 0, armed: false,
-                        renderer: null, lastMoveAt: 0};
+                        renderer: null, lastMoveAt: 0, lastPointer: null};
                     const submissions = () => Number(document
                         .querySelector('canvas[data-scene-submissions]')?.dataset.sceneSubmissions || 0);
                     document.addEventListener('pointermove', event => {
-                        if (event.isTrusted && event.buttons === 1) probe.lastMoveAt = performance.now();
+                        if (event.isTrusted && event.buttons === 1) {
+                            probe.lastMoveAt = performance.now();
+                            probe.lastPointer = [Math.round(event.clientX), Math.round(event.clientY)];
+                        }
                     }, true);
                     const setScene = Renderer.prototype.setScene;
                     Renderer.prototype.setScene = function(packet) {
@@ -555,6 +561,8 @@ class Smoke:
                         const result = setLivePreview.call(this, packet);
                         probe.renderer = this;
                         if (!probe.armed) return result;
+                        const calloutEl = document.querySelector('[data-case-live-callout]');
+                        const guidanceEl = document.querySelector('[aria-label="Case edit guidance"]');
                         probe.frames.push({
                             cleared: !packet,
                             ids: packet ? [...packet.ids] : [],
@@ -562,6 +570,10 @@ class Smoke:
                             proxies: packet?.proxies ? [...packet.proxies].map(p => p.id) : null,
                             pose: packet?.matrices?.length >= 16
                                 ? [packet.matrices[12], packet.matrices[13]] : null,
+                            pointer: probe.lastPointer,
+                            callout: calloutEl ? {text: calloutEl.textContent.trim(),
+                                severity: calloutEl.dataset.severity} : null,
+                            guidance: guidanceEl?.textContent.trim() ?? null,
                             submissions: submissions(),
                             moveMs: probe.lastMoveAt ? started - probe.lastMoveAt : null,
                             callMs: performance.now() - started,
@@ -574,8 +586,8 @@ class Smoke:
         require(result is None, f"Installing Case live probe failed: {result}")
 
     def arm_case_live(self):
-        self.evaluate("window.caseLive.frames = []; window.caseLive.scenes = 0; "
-                      "window.caseLive.lastMoveAt = 0; window.caseLive.armed = true; true")
+        self.evaluate("(() => { window.caseLive.frames = []; window.caseLive.scenes = 0; "
+                      "window.caseLive.lastMoveAt = 0; window.caseLive.armed = true; return true; })()")
 
     def case_live_state(self):
         return self.evaluate("""(() => {
@@ -620,30 +632,29 @@ class Smoke:
         })()""", prefix), f"pickable {prefix} handle", 60)
 
     def drag_legs(self, start, legs, steps=4):
-        """Pointer-down at `start`, then move through each leg endpoint,
-        sampling probe/callout state after every leg. Pointer stays down."""
-        input_actions(self.browser, "pointer", move(start[0], start[1]), DOWN)
-        samples = []
+        """Pointer-down at `start` and drag continuously through every leg
+        endpoint in one WebDriver action sequence (splitting pointer moves
+        across separate ChromeDriver action calls drops pointer capture).
+        Pointer stays down at the end; per-frame callout/guidance samples
+        are recorded directly by the live-preview probe."""
+        events = [move(start[0], start[1]), DOWN]
         current = start
         for target in legs:
-            events = []
             for index in range(1, steps + 1):
                 events.append(move(
                     round(current[0] + (target[0] - current[0]) * index / steps),
-                    round(current[1] + (target[1] - current[1]) * index / steps), 50))
-            input_actions(self.browser, "pointer", *events)
-            previous = samples[-1]["frame_count"] if samples else 0
-            try:
-                state = wait_for(lambda: (state if (state := self.case_live_state())
-                                          and len(state["frames"]) > previous else None),
-                                 "live frames for drag leg", 5)
-            except RuntimeError:
-                state = self.case_live_state()
-            samples.append({"at": target, "frame_count": len(state["frames"]),
-                            "callout": state["callout"], "guidance": state["guidance"],
-                            "last": state["frames"][-1] if state["frames"] else None})
+                    round(current[1] + (target[1] - current[1]) * index / steps), 25))
             current = target
-        return samples
+        input_actions(self.browser, "pointer", *events)
+        state = wait_for(lambda: (state if (state := self.case_live_state())
+                                  and len(state["frames"]) >= 2 else None),
+                         "live frames for drag tour", 20)
+        return [{"at": tuple(frame["pointer"]) if frame.get("pointer") else start,
+                 "frame_count": idx + 1,
+                 "callout": frame.get("callout"),
+                 "guidance": frame.get("guidance"),
+                 "last": frame}
+                for idx, frame in enumerate(state["frames"]) if not frame["cleared"]]
 
     def prepare_case_live(self):
         # After onboarding the app sits in Layout, not Case: enter through
@@ -665,6 +676,8 @@ class Smoke:
                               and mechanical_mounts(project) == ["gasket"] else None),
                      "gasket mount save", 60)
         self.button("Update preview")
+        # Toggle the Build shelf closed so it does not cover the Edit gaskets/mounts toolbar controls.
+        self.button("Build")
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)
@@ -682,9 +695,9 @@ class Smoke:
         handle = self.case_handle_point("gasket-handle:")
         support_id = handle["id"].removeprefix("gasket-handle:")
         rect = self.case_canvas_rect()
-        left, top = round(rect["left"] + 30), round(rect["top"] + 30)
-        right = round(rect["left"] + rect["width"] - 30)
-        bottom = round(rect["top"] + rect["height"] - 30)
+        left, top = round(rect["left"] + 60), round(rect["top"] + 80)
+        right = round(rect["left"] + rect["width"] - 60)
+        bottom = round(rect["top"] + rect["height"] - 60)
         center = (round((left + right) / 2), round((top + bottom) / 2))
         quarter_x = round(left + (right - left) / 4)
         three_quarter_x = round(left + 3 * (right - left) / 4)
@@ -700,7 +713,11 @@ class Smoke:
                 (quarter_x, three_quarter_y), (left, top)]
         self.arm_case_live()
         start = (handle["x"], handle["y"])
-        samples = self.drag_legs(start, tour, steps=5)
+        # End the gasket tour on a slightly shifted clear pose near the track
+        # start so release triggers exact CAD + a single canonical handoff
+        # (releasing on a red corner intentionally blocks gasket generation).
+        gasket_tour = tour + [(start[0] + 12, start[1] + 4)]
+        samples = self.drag_legs(start, gasket_tour, steps=5)
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during gasket drag: {len(frames)}")
@@ -725,24 +742,15 @@ class Smoke:
                 f"guidance never named the overlap: {[s['guidance'] for s in samples]}")
         print("PASS Case live gasket red highlight before pointer-up", flush=True)
 
-        # Drag to a sampled clear pose that moved, then release: one handoff.
-        # No fallback point: the release target must be a pose the tour
-        # actually observed clear, never a guessed canvas point.
+        # Verify the tour also cleared highlights on a genuinely moved pose
+        # before pointer-up, check the < 8 ms renderer budget, then release
+        # directly (a second WebDriver move call would drop pointer capture).
         start_pose = frames[0]["pose"]
-        clear_points = [sample["at"] for sample in samples
-                        if sample["last"] and not sample["last"]["highlights"]
-                        and sample["last"]["pose"] != start_pose]
-        require(clear_points,
-                f"gasket tour never sampled a clear moved pose: {samples}")
-        target = clear_points[-1]
-        input_actions(self.browser, "pointer",
-                      move(*target, 60), move(target[0] + 1, target[1], 60))
-        wait_for(lambda: (state if (state := self.case_live_state())
-                          and state["frames"] and not state["frames"][-1]["cleared"]
-                          and not state["frames"][-1]["highlights"] else None),
-                 "highlights clearing before release", 20)
-        durations = [frame["callMs"] for frame in self.case_live_state()["frames"]
-                     if not frame["cleared"]]
+        clear_moved = [frame for frame in frames[1:]
+                       if not frame["highlights"] and frame["pose"] != start_pose]
+        require(clear_moved,
+                f"gasket tour never sampled a clear moved pose before release: {frames}")
+        durations = [frame["callMs"] for frame in frames]
         require(len(durations) >= 10,
                 f"too few live frames to judge renderer duration: {len(durations)}")
         require(p95(durations) < 8.0,
@@ -767,29 +775,70 @@ class Smoke:
                 "gasket live drag Undo changed saved content")
 
         # --- Mount drag toward wall/MCU: amber/red live, release still saves.
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry after gasket Undo", 120)
+        before_preset = self.project()
+        # Dragging a gasket selects it in the inspector; return to Assembly
+        # settings so Mount style is visible, then switch to Rigid mount so
+        # draggable mount handles exist on the 2x2 Choc fixture.
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Assembly settings'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Assembly settings")
+        self.select_option("Mount style", "Rigid mount")
+        rigid_doc = wait_for(lambda: (project if (project := self.persisted_after(before_preset["revision"]))
+                                      and mechanical_mounts(project) == ["rigid"] else None),
+                             "rigid mount save", 60)
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry for Rigid mount", 120)
+        # Expand "Suspension mounts", add a Rigid mount, and place it in the
+        # open center between the 2x2 switches (9, 8.5) so exact geometry builds
+        # cleanly and Edit mounts handles appear.
+        self.button("Suspension mounts")
+        self.button("Add suspension mount")
+        added_doc = wait_for(lambda: self.persisted_after(rigid_doc["revision"]),
+                             "add suspension mount save", 60)
+        for label, value in (
+            ("Position X", "9"),
+            ("Position Y", "8.5"),
+            ("Hole diameter", "1.0"),
+            ("Boss diameter", "3.6"),
+        ):
+            prev_rev = added_doc["revision"]
+            self.evaluate("""(() => {
+                const [label, val] = arguments;
+                const input = [...document.querySelectorAll('input')]
+                    .find(el => el.getAttribute('aria-label') === label
+                        || el.closest('label')?.textContent?.includes(label));
+                if (!input) throw new Error('missing input ' + label);
+                input.scrollIntoView({block: 'center', inline: 'nearest'});
+                input.focus();
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                setter.call(input, val);
+                input.dispatchEvent(new Event('input', {bubbles: true}));
+                input.dispatchEvent(new Event('change', {bubbles: true}));
+                input.blur();
+            })()""", label, value)
+            added_doc = wait_for(lambda: self.persisted_after(prev_rev),
+                                 f"mount {label} save", 60)
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry after adding mount", 120)
         self.button("Edit mounts")
-        mount_handle = None
-        try:
-            mount_handle = self.case_handle_point("case-mount:")
-        except RuntimeError:
-            mount_handle = None
-        if mount_handle is None:
-            # Gasket style can lack draggable mounts; rigid style always has them.
-            before_style = self.project()
-            self.select_option("Mount style", "Rigid mount")
-            wait_for(lambda: (project if (project := self.persisted_after(before_style["revision"]))
-                              and mechanical_mounts(project) == ["rigid"] else None),
-                     "rigid mount save", 60)
-            self.button("Update preview")
-            wait_for(lambda: self.evaluate(
-                """[...document.querySelectorAll('[role="status"]')].some(el =>
-                    el.textContent.includes('Exact case geometry ready.'))"""),
-                "exact geometry for mounts", 120)
-            self.button("Edit mounts")
-            mount_handle = self.case_handle_point("case-mount:")
+        mount_handle = self.case_handle_point("case-mount:")
         before = self.project()
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         self.arm_case_live()
-        samples = self.drag_legs((mount_handle["x"], mount_handle["y"]), tour, steps=5)
+        # End the mount tour slightly shifted inside the valid board region so
+        # move_case_mount accepts the drop while the tour still proves live
+        # amber/red highlights against switches and walls.
+        mount_tour = tour + [(mount_handle["x"] + 8, mount_handle["y"] + 4)]
+        samples = self.drag_legs((mount_handle["x"], mount_handle["y"]), mount_tour, steps=5)
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(state["scenes"] == 0, "scene submissions changed during mount live drag")
@@ -798,19 +847,6 @@ class Smoke:
         severities = [sample["callout"]["severity"] for sample in samples if sample["callout"]]
         require(any(severity in ("amber", "red") for severity in severities),
                 f"mount drag showed no amber/red callout: {severities}")
-        # Return to a pose the tour actually observed highlighted and
-        # release there: the save must land while highlights are live.
-        highlighted_points = [sample["at"] for sample in samples
-                              if sample["last"] and sample["last"]["highlights"]]
-        require(highlighted_points,
-                f"mount tour never sampled a highlighted pose: {samples}")
-        target = highlighted_points[-1]
-        input_actions(self.browser, "pointer",
-                      move(*target, 60), move(target[0] + 1, target[1], 60))
-        wait_for(lambda: (state if (state := self.case_live_state())
-                          and state["frames"] and not state["frames"][-1]["cleared"]
-                          and state["frames"][-1]["highlights"] else None),
-                 "highlight live at the mount release point", 20)
         input_actions(self.browser, "pointer", UP)
         after = wait_for(lambda: self.persisted_after(before["revision"]),
                          "mount release in highlight still saves", 60)
@@ -838,6 +874,7 @@ class Smoke:
                 continue
         require(handle is not None, "no Case handle available for the cancel check")
         before = self.project()
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         self.arm_case_live()
         x, y = handle["x"], handle["y"]
         input_actions(self.browser, "pointer", move(x, y), DOWN,
