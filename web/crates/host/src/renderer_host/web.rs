@@ -442,6 +442,16 @@ impl RendererPageHost {
             let proxies = Array::new_with_length(preview.proxies.len() as u32);
             for (index, proxy) in preview.proxies.iter().enumerate() {
                 let entry = mesh_entry_to_js(&proxy.mesh).map_err(js_error)?;
+                // The mesh can name its source stack layer while the proxy
+                // id still addresses its independent live pose.
+                if proxy.mesh.id != proxy.id {
+                    Reflect::set(
+                        &entry,
+                        &"explosionLayer".into(),
+                        &proxy.mesh.id.as_str().into(),
+                    )
+                    .map_err(js_error)?;
+                }
                 Reflect::set(
                     entry.unchecked_ref::<Object>(),
                     &"id".into(),
@@ -472,6 +482,42 @@ impl RendererPageHost {
 
     pub fn orbit(&self, x: f64, y: f64) -> Result<(), String> {
         self.update("orbit", &[x.into(), y.into()]).map(|_| ())
+    }
+
+    pub fn pan(&self, dx_css: f64, dy_css: f64) -> Result<(), String> {
+        let (_, css_height) = self.canvas_css_size();
+        let scale = f64::from(self.canvas.element.height()) / css_height.max(1.0);
+        self.update("pan", &[(dx_css * scale).into(), (dy_css * scale).into()])
+            .map(|_| ())
+    }
+
+    pub fn space_pan_listeners(held: Rc<Cell<bool>>) -> [Option<crate::dom::DomEventListener>; 3] {
+        use crate::dom;
+        let keydown = dom::listen_window("keydown", false, {
+            let held = held.clone();
+            move |event| {
+                let event: web_sys::KeyboardEvent = event.unchecked_into();
+                if event.code() == "Space" {
+                    let editing = dom::document_active_element().is_some_and(|element| {
+                        dom::closest(&element, "input, textarea, select, [contenteditable]")
+                            .is_some()
+                    });
+                    held.set(!editing && !event.default_prevented());
+                }
+            }
+        });
+        // Clear even if a focused control consumes the keyup.
+        let keyup = dom::listen_window("keyup", true, {
+            let held = held.clone();
+            move |event| {
+                let event: web_sys::KeyboardEvent = event.unchecked_into();
+                if event.code() == "Space" {
+                    held.set(false);
+                }
+            }
+        });
+        let blur = dom::listen_window("blur", false, move |_| held.set(false));
+        [keydown, keyup, blur]
     }
 
     pub fn zoom(&self, factor: f64) -> Result<(), String> {

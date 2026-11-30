@@ -24,8 +24,8 @@ use crate::{
     },
     is_stale_scene_revision,
     math::{
-        aabb_corners, component_model_transform, is_board_body, is_print_layer, live_pose_matrices,
-        pcb_model_transform, physical_pcb_transform, ray_intersects_aabb,
+        aabb_corners, camera_pan_delta, component_model_transform, is_board_body, is_print_layer,
+        live_pose_matrices, pcb_model_transform, physical_pcb_transform, ray_intersects_aabb,
     },
 };
 // Keep stack helpers private while exercising the same source in native tests.
@@ -190,6 +190,8 @@ struct LiveHighlightInput {
 struct LiveProxyInput {
     id: String,
     color: Option<String>,
+    explosion_group: Option<String>,
+    explosion_layer: Option<String>,
     mesh: MeshInput,
     #[serde(deserialize_with = "optional_float_buffer")]
     lines: Option<Vec<f32>>,
@@ -490,6 +492,7 @@ pub struct Renderer {
     revision: u64,
     /// Accepted board context a live outline drag re-tessellates against.
     board_base: Option<BoardBaseContext>,
+    mechanical_stack: Vec<StackLayerInput>,
     /// Live outline-drag board body and selection stroke. While present they
     /// replace the accepted board body and its print layers (`scene_objects`).
     transient_board: Option<Vec<RenderObject>>,
@@ -506,7 +509,7 @@ pub struct Renderer {
     section_clip: Option<Vec4>,
     /// Cached vertex shader for `WorldLines`, built once so uploads never allocate a dummy mesh.
     line_vertex_shader: String,
-    /// Set once an explicit pose, preset, orbit or zoom places the camera, so a
+    /// Set once an explicit pose, preset, orbit, pan or zoom places the camera, so a
     /// `keepCamera` scene that replaces an empty one keeps that pose instead of
     /// re-fitting (the 2D<->3D morph places its pose before the first scene lands).
     camera_placed: bool,
@@ -613,6 +616,7 @@ impl Renderer {
             focused_ids: Vec::new(),
             revision: 0,
             board_base: None,
+            mechanical_stack: Vec::new(),
             transient_board: None,
             transient_board_fingerprint: None,
             proxies: Vec::new(),
@@ -698,7 +702,11 @@ impl Renderer {
         }
         let highlights = validate_live_highlights(&input.highlights)?;
         let proxy_objects = match input.proxies {
-            Some(proxies) => Some(build_live_proxies(proxies, &self.state.theme)?),
+            Some(proxies) => Some(build_live_proxies(
+                proxies,
+                &self.state.theme,
+                &self.mechanical_stack,
+            )?),
             None => None,
         };
         match input.board_outline {
@@ -968,6 +976,36 @@ impl Renderer {
         self.update_camera();
     }
 
+    #[wasm_bindgen(js_name = pan)]
+    pub fn pan(&mut self, delta_x: f32, delta_y: f32) {
+        let delta = camera_pan_delta(
+            self.yaw,
+            self.pitch,
+            self.distance,
+            self.fov_y_degrees,
+            self.height as f32,
+            delta_x,
+            delta_y,
+        );
+        if delta == [0.0; 3] {
+            return;
+        }
+        let target = self.target + Vec3::from(delta);
+        let offset = target - self.bounds_center;
+        let magnitude = offset.magnitude();
+        if !magnitude.is_finite() {
+            return;
+        }
+        let limit = self.bounds_radius.max(1.0) * 50.0;
+        self.target = if magnitude > limit {
+            self.bounds_center + offset * (limit / magnitude)
+        } else {
+            target
+        };
+        self.camera_placed = true;
+        self.update_camera();
+    }
+
     #[wasm_bindgen(js_name = zoom)]
     pub fn zoom(&mut self, factor: f32) {
         if factor.is_finite() && factor > 0.0 {
@@ -1018,6 +1056,7 @@ impl Renderer {
                     revision: 0,
                     keep_camera: true,
                     board_base: None,
+                    mechanical_stack: Vec::new(),
                 };
                 push_data(&mut built, &handle.id, data, [1., 0.65, 0.15, 1.], 0.6, 0.0);
                 let mut object = built.objects.remove(0);

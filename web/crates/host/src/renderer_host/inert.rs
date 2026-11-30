@@ -89,6 +89,16 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
+    pub fn pan(&self, _dx_css: f64, _dy_css: f64) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn space_pan_listeners(
+        _held: std::rc::Rc<std::cell::Cell<bool>>,
+    ) -> [Option<crate::dom::DomEventListener>; 3] {
+        [None, None, None]
+    }
+
     pub fn zoom(&self, _factor: f64) -> Result<(), String> {
         Err("3D renderer is unavailable in this build".into())
     }

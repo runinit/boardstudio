@@ -1,3 +1,10 @@
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraDragTool {
+    #[default]
+    Orbit,
+    Pan,
+}
+
 pub(super) fn wheel_zoom(delta: f64) -> f64 {
     (delta.signum() * (delta.abs() * 0.001).min(1.0)).exp()
 }

@@ -7,6 +7,7 @@ pub(super) struct BuiltScene {
     pub(super) revision: u64,
     pub(super) keep_camera: bool,
     pub(super) board_base: Option<BoardBaseContext>,
+    pub(super) mechanical_stack: Vec<StackLayerInput>,
 }
 
 /// What a transient live board outline needs from the accepted board scene, so
@@ -109,6 +110,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         revision: input.revision,
         keep_camera: input.keep_camera,
         board_base: None,
+        mechanical_stack: Vec::new(),
     };
     if input.kind == "case" {
         if let Some(mesh) = input.case_mesh {
@@ -609,6 +611,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         let radius = (max - min).magnitude() / 2.0;
         output.bounds = Some((center, radius));
     }
+    output.mechanical_stack = input.mechanical_stack;
     Ok(output)
 }
 

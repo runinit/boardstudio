@@ -19,7 +19,9 @@ use boardstudio_core_mechanical::mechanical::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
     evaluate_drag,
 };
-use boardstudio_model::model::{MechanicalGasketSupport, Mount, Pose2, Vec2};
+use boardstudio_model::model::{
+    BodyRole, CaseBody, ExplosionGroup, MechanicalGasketSupport, Mount, Pose2, Vec2,
+};
 use boardstudio_web_host::renderer_host::{
     HighlightSeverity, LiveHighlight, LivePreviewBuffers, LiveProxy, SceneMeshEntry,
 };
@@ -139,17 +141,12 @@ fn linked_pair<'a>(
 
 /// Boss proxy Z band: the carrying body's base up the mount's boss height
 /// (mirrors the base/top derivation in `mount_constraints`).
-fn mount_proxy_band(scene: &CadScene, body_id: &str, mount: &Mount) -> Option<(f64, f64)> {
-    let body = scene
-        .prepared
-        .bodies
-        .iter()
-        .find(|body| body.body.id == body_id)?;
-    let base = body.body.z.unwrap_or(0.0);
+fn mount_proxy_band(body: &CaseBody, mount: &Mount) -> Option<(f64, f64)> {
+    let base = body.z.unwrap_or(0.0);
     let height = mount
         .height
         .filter(|height| height.is_finite() && *height > 0.0)
-        .unwrap_or(body.body.thickness);
+        .unwrap_or(body.thickness);
     (base.is_finite() && height.is_finite() && height > 0.0).then_some((base, base + height))
 }
 
@@ -188,32 +185,42 @@ pub(crate) fn capture_live(
                     support_id: support.id.clone(),
                     baseline: support.clone(),
                 };
-                let id = gasket_proxy_id(&support.id);
-                let mesh = oriented_box_proxy(
-                    &id,
-                    centre,
-                    support.tangent,
-                    support.length,
-                    support.width,
-                    (support.z, support.z + support.thickness),
-                )?;
-                proxies.push(ProxySpec {
-                    id,
-                    mesh,
-                    baseline: baseline(),
-                });
                 // Pad-above-carrier styles seat a second (upper) pad over
                 // the same footprint; it drags rigidly with the lower pad.
-                if let Some(upper_z) = snapshot.gasket_pad_upper_z(support) {
-                    let id = gasket_upper_proxy_id(&support.id);
-                    let mesh = oriented_box_proxy(
-                        &id,
+                let pads = [
+                    (
+                        gasket_proxy_id(&support.id),
+                        ExplosionGroup::LowerGasket,
+                        Some((support.z, support.z + support.thickness)),
+                    ),
+                    (
+                        gasket_upper_proxy_id(&support.id),
+                        ExplosionGroup::UpperGasket,
+                        snapshot.gasket_pad_upper_z(support),
+                    ),
+                ];
+                let pad_prefix = format!("gasket:{}", support.id);
+                for (id, group, band) in pads {
+                    let Some(band) = band else { continue };
+                    // Reuse the compiled pad's exact stack rank when present.
+                    // The group covers styles without one body per support.
+                    let layer = assembly.case.bodies.iter().find(|pad| {
+                        pad.body.explosion_group == Some(group)
+                            && pad
+                                .body
+                                .id
+                                .rsplit_once(':')
+                                .is_some_and(|(prefix, _)| prefix == pad_prefix)
+                    });
+                    let mut mesh = oriented_box_proxy(
+                        layer.map_or(id.as_str(), |pad| &pad.body.id),
                         centre,
                         support.tangent,
                         support.length,
                         support.width,
-                        upper_z,
+                        band,
                     )?;
+                    mesh.explosion_group = Some(group.as_str().into());
                     proxies.push(ProxySpec {
                         id,
                         mesh,
@@ -228,16 +235,31 @@ pub(crate) fn capture_live(
             body_id,
         } => {
             let id = mount_proxy_id(*collection, &mount.id);
+            let body = &scene
+                .prepared
+                .bodies
+                .iter()
+                .find(|body| body.body.id == *body_id)?
+                .body;
             let radius = mount_radius(mount);
             let hole_radius = mount.hole_diameter / 2.0;
             let hole = (hole_radius > 0.0 && hole_radius < radius).then_some(hole_radius);
-            let mesh = boss_cylinder_proxy(
-                &id,
+            let mut mesh = boss_cylinder_proxy(
+                &body.id,
                 mount.at,
                 radius,
-                mount_proxy_band(scene, body_id, mount)?,
+                mount_proxy_band(body, mount)?,
                 hole,
             )?;
+            mesh.explosion_group = body
+                .explosion_group
+                .or_else(|| match body.effective_role() {
+                    BodyRole::BottomCase => Some(ExplosionGroup::BottomShell),
+                    BodyRole::TopCase => Some(ExplosionGroup::TopShell),
+                    BodyRole::Plate => Some(ExplosionGroup::Plate),
+                    _ => None,
+                })
+                .map(|group| group.as_str().into());
             proxies.push(ProxySpec {
                 id,
                 mesh,
@@ -915,6 +937,118 @@ mod tests {
             (min_y - 20.0).abs() < 1e-5 && (max_y - 23.0).abs() < 1e-5,
             "pad proxy must span [pad_inner, pad_inner + width] along the normal: {min_y}..{max_y}"
         );
+    }
+
+    #[test]
+    fn gasket_proxies_carry_the_compiled_pad_layers() {
+        use boardstudio_core_mechanical::mechanical::{
+            MechanicalTarget, build_live_snapshot, effective_inputs,
+        };
+        use boardstudio_model::model::CaseIR;
+        use boardstudio_web_runtime::test_support::TestDoc;
+
+        let mut assembly = empty_assembly();
+        let supports = vec![support("s1", v(10.0, 20.0), None)];
+        assembly.gasket_supports = supports.clone();
+        let pads = [
+            ("gasket:s1:lower", ExplosionGroup::LowerGasket, 2.0),
+            ("gasket:s1:upper", ExplosionGroup::UpperGasket, 5.0),
+        ];
+        assembly.case.bodies = pads
+            .iter()
+            .map(|&(id, group, z)| CaseIR {
+                revision: 7,
+                body: CaseBody {
+                    id: id.into(),
+                    explosion_group: Some(group),
+                    z: Some(z),
+                    thickness: 1.0,
+                    ..Default::default()
+                },
+                contours: Vec::new(),
+            })
+            .collect();
+        let scene = make_scene(assembly);
+        let document = TestDoc::new("gasket-proxy").board("board", &[]).build();
+        let inputs = effective_inputs(
+            &document,
+            &[],
+            &MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+        )
+        .unwrap();
+        let snapshot = build_live_snapshot(&document, &inputs, scene.mechanical.as_ref().unwrap());
+        let capture = capture_live(
+            Rc::new(snapshot),
+            &scene,
+            &[],
+            &[],
+            &LiveDragKind::Gasket {
+                support_id: "s1",
+                supports: &supports,
+            },
+        )
+        .unwrap();
+        let frame = build_case_live_frame(&capture, &LivePending::Gasket(&supports), &[]);
+        assert_eq!(
+            frame.ids,
+            [gasket_proxy_id("s1"), gasket_upper_proxy_id("s1")]
+        );
+        assert_eq!(frame.proxies.len(), pads.len());
+        for (proxy, (id, group, _)) in frame.proxies.iter().zip(pads) {
+            assert_eq!(proxy.mesh.id, id);
+            assert_eq!(proxy.mesh.explosion_group.as_deref(), Some(group.as_str()));
+        }
+    }
+
+    #[test]
+    fn mount_proxy_carries_the_carrier_layer_and_explosion_group() {
+        use boardstudio_model::model::PreparedCaseIR;
+
+        for (body_id, role, group, expected) in [
+            ("bottom", BodyRole::BottomCase, None, "bottom-shell"),
+            ("top-case", BodyRole::TopCase, None, "top-shell"),
+            (
+                "layer:bezel",
+                BodyRole::TopCase,
+                Some(ExplosionGroup::TopShell),
+                "top-shell",
+            ),
+        ] {
+            let mut scene = make_scene(empty_assembly());
+            scene.prepared.bodies.push(PreparedCaseIR {
+                revision: 7,
+                body: CaseBody {
+                    id: body_id.into(),
+                    role: Some(role),
+                    explosion_group: group,
+                    z: Some(1.0),
+                    thickness: 2.0,
+                    ..Default::default()
+                },
+                regions: Vec::new(),
+            });
+            let mount = mount("m1", v(10.0, 20.0));
+            let capture = capture_live(
+                Rc::new(LiveClearanceSnapshot::default()),
+                &scene,
+                &[],
+                std::slice::from_ref(&mount),
+                &LiveDragKind::Mount {
+                    collection: Collection::Closure,
+                    mount: &mount,
+                    body_id,
+                },
+            )
+            .unwrap();
+            let [proxy] = capture.proxies.as_slice() else {
+                panic!("one mount proxy expected")
+            };
+            assert_eq!(proxy.id, mount_proxy_id(Collection::Closure, "m1"));
+            assert_eq!(proxy.mesh.id, body_id);
+            assert_eq!(proxy.mesh.explosion_group.as_deref(), Some(expected));
+        }
     }
 
     #[test]

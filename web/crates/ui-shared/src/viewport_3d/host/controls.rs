@@ -17,6 +17,7 @@ use crate::ui::{
 use crate::viewport_3d::assembly_layers::{
     CaseAssemblyLayer, CaseAssemblyLayers, CaseComponentLayer,
 };
+use crate::viewport_3d::camera::CameraDragTool;
 use boardstudio_web_host::renderer_host::RendererPageHost;
 use dioxus::prelude::*;
 
@@ -44,6 +45,7 @@ pub(crate) fn ViewerChrome(
     mut edit_mode: Signal<Option<usize>>,
     status: Signal<String>,
     camera: EventHandler<Viewport3dCommand>,
+    drag_tool: Signal<CameraDragTool>,
     select_layer: EventHandler<String>,
     change_display: EventHandler<CaseDisplay>,
     #[props(default)] hide_inline_toolbar: bool,
@@ -199,6 +201,7 @@ pub(crate) fn ViewerChrome(
                 }
                 {children}
                 {stage_overlay}
+                CameraDragControls { drag_tool }
                 if let Some(message) = overlay.gesture_message.as_deref() {
                     p { class: "pointer-events-none absolute top-14 left-3 z-[3] m-0 max-w-[calc(100%-24px)] rounded-sm border border-border bg-card px-2 py-1.5 text-foreground", role: "status", "aria-label": "Case edit guidance", "{message}" }
                 }
@@ -207,6 +210,31 @@ pub(crate) fn ViewerChrome(
                 }
             }
             {docked_layers}
+        }
+    }
+}
+
+#[component]
+fn CameraDragControls(mut drag_tool: Signal<CameraDragTool>) -> Element {
+    let index = usize::from(drag_tool() == CameraDragTool::Pan);
+    rsx! {
+        div {
+            class: "absolute bottom-3 right-3 z-[3]",
+            onkeydown: crate::keyboard::stop_space_pan,
+            ToggleGroup {
+                aria_label: "Camera drag tool",
+                horizontal: true,
+                pressed: Some([index].into_iter().collect()),
+                on_pressed_change: move |next: std::collections::HashSet<usize>| {
+                    if next.contains(&0) {
+                        drag_tool.set(CameraDragTool::Orbit);
+                    } else if next.contains(&1) {
+                        drag_tool.set(CameraDragTool::Pan);
+                    }
+                },
+                {icon_toggle(0, "Orbit")}
+                {icon_toggle(1, "Pan")}
+            }
         }
     }
 }
@@ -476,6 +504,8 @@ fn viewer_control_icon(label: &str) -> Element {
         "Fit" => "M7 2H2v5M13 2h5v5M2 13v5h5M18 13v5h-5M6 6h8v8H6z",
         "Top" => "M3 5h14v11H3zM3 5l7-3 7 3M7 8h6",
         "Bottom" => "M3 4h14v11H3zM3 15l7 3 7-3M7 12h6",
+        "Orbit" => "M16 6a7 7 0 1 0 1 7M16 2v4h-4M10 8v4M8 10h4",
+        "Pan" => "M10 2v16M2 10h16M7 5l3-3 3 3M7 15l3 3 3-3M5 7l-3 3 3 3M15 7l3 3-3 3",
         "Shaded" => "m10 2 7 4v8l-7 4-7-4V6ZM3 6l7 4 7-4M10 10v8",
         "Wireframe" => "m10 2 7 4v8l-7 4-7-4V6ZM3 6l7 4 7-4M10 10v8M10 2v8M3 14l7-4 7 4",
         "Hybrid" => "m10 2 7 4v8l-7 4-7-4V6ZM3 6l7 4 7-4M10 10v8M13 8v8",

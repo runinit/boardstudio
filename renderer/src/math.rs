@@ -227,6 +227,41 @@ pub(crate) fn camera_up_for_angles(yaw: f32, pitch: f32) -> [f32; 3] {
     [-cos_y * sin_p, -sin_y * sin_p, cos_p]
 }
 
+/// Translate the camera parallel to its target plane for a grab drag in device pixels.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn camera_pan_delta(
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    fov_y_degrees: f32,
+    viewport_height: f32,
+    delta_x: f32,
+    delta_y: f32,
+) -> [f32; 3] {
+    if ![
+        yaw,
+        pitch,
+        distance,
+        fov_y_degrees,
+        viewport_height,
+        delta_x,
+        delta_y,
+    ]
+    .into_iter()
+    .all(f32::is_finite)
+    {
+        return [0.0; 3];
+    }
+    let up = camera_up_for_angles(yaw, pitch);
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
+    let right = [-sin_yaw, cos_yaw, 0.0];
+    let half_fov = (fov_y_degrees.clamp(1.0, 120.0) * 0.5).to_radians();
+    let units_per_px = 2.0 * distance.max(0.1) * half_fov.tan() / viewport_height.max(1.0);
+    std::array::from_fn(|axis| {
+        (-delta_x * units_per_px) * right[axis] + (delta_y * units_per_px) * up[axis]
+    })
+}
+
 /// Copper, mask and silkscreen print layers, batched under the board's `"pcb"` id.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn is_print_layer(groups: &[String]) -> bool {
@@ -397,6 +432,76 @@ mod handle_tests {
 mod projection_tests {
     use super::*;
     use three_d::{Camera, Viewport, Zero};
+
+    #[test]
+    fn camera_pan_matches_perspective_projection_at_the_target_plane() {
+        use std::f32::consts::FRAC_PI_2;
+        use three_d::InnerSpace;
+
+        let close = |actual: f32, expected: f32| {
+            assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
+        };
+        for (yaw, pitch) in [
+            (-FRAC_PI_2, 1.56_f32),
+            (FRAC_PI_2, -1.56),
+            (0.78, 0.55),
+            (2.25, -0.85),
+        ] {
+            let ray = Vec3::new(
+                yaw.cos() * pitch.cos(),
+                yaw.sin() * pitch.cos(),
+                pitch.sin(),
+            );
+            let up = Vec3::from(camera_up_for_angles(yaw, pitch));
+            let distance = 100.0;
+            let height = 600.0;
+            let fov = 34.0;
+            for (dx, dy) in [(28.0, 0.0), (0.0, 19.0), (-25.0, -21.0)] {
+                let pan = |distance, fov, height| {
+                    Vec3::from(camera_pan_delta(yaw, pitch, distance, fov, height, dx, dy))
+                };
+                let delta = pan(distance, fov, height);
+                close(delta.dot(ray), 0.0);
+                let camera = Camera::new_perspective(
+                    Viewport::new_at_origo(800, 600),
+                    delta + ray * distance,
+                    delta,
+                    up,
+                    three_d::degrees(fov),
+                    1.0,
+                    500.0,
+                );
+                let point =
+                    project_point(camera.projection() * camera.view(), 800.0, height, [0.0; 3]);
+                close(point[0], 400.0 + dx);
+                close(point[1], 300.0 + dy);
+                assert_eq!(pan(distance * 2.0, fov, height), delta * 2.0);
+                assert_eq!(pan(distance, fov, height * 2.0), delta * 0.5);
+                let tan_ratio = 34.0_f32.to_radians().tan() / 17.0_f32.to_radians().tan();
+                close(
+                    (pan(distance, fov * 2.0, height) - delta * tan_ratio).magnitude(),
+                    0.0,
+                );
+            }
+        }
+        let top_right = camera_pan_delta(-FRAC_PI_2, 1.56, 100.0, 34.0, 600.0, 1.0, 0.0);
+        assert!(top_right[0] < 0.0 && top_right[1].abs() < 1e-6 && top_right[2] == 0.0);
+    }
+
+    #[test]
+    fn camera_pan_rejects_non_finite_inputs() {
+        for axis in 0..7 {
+            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut args = [0.78, 0.55, 100.0, 34.0, 600.0, 28.0, 19.0];
+                args[axis] = invalid;
+                let [yaw, pitch, distance, fov, height, dx, dy] = args;
+                assert_eq!(
+                    camera_pan_delta(yaw, pitch, distance, fov, height, dx, dy),
+                    [0.0; 3]
+                );
+            }
+        }
+    }
 
     fn test_camera() -> Camera {
         Camera::new_perspective(

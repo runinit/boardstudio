@@ -5,6 +5,103 @@ use wasm_bindgen_test::*;
 wasm_bindgen_test_configure!(run_in_browser);
 
 #[wasm_bindgen_test]
+fn live_proxies_follow_explosion_state_and_refresh_reused_meshes() {
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    let mut renderer = Renderer::new(canvas).unwrap();
+    let scene = Function::new_no_args(
+        "return {
+            revision: 1, keepCamera: true,
+            board: { thickness: 1.6, contours: [{ points: [
+                {x:-4,y:-4}, {x:4,y:-4}, {x:4,y:4}, {x:-4,y:4}
+            ] }] },
+            mechanicalStack: [
+                { id: 'top-case', z: 5, thickness: 2 },
+                { id: 'bottom', z: 0, thickness: 2 }
+            ],
+            bodies: [{
+                id: 'bottom', explosionGroup: 'bottom-shell',
+                mesh: { positions: new Float32Array([-1,-1,0, 1,-1,0, 0,1,0]) }
+            }]
+        };",
+    );
+    assert!(
+        renderer
+            .set_scene(scene.call0(&JsValue::NULL).unwrap())
+            .unwrap()
+    );
+    let frame = Function::new_with_args(
+        "group",
+        "return {
+            ids: ['mount', 'gasket'],
+            matrices: new Float32Array([
+                1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,3,1,
+                1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,3,1
+            ]),
+            proxies: [
+                { id: 'mount', explosionLayer: 'bottom', explosionGroup: 'bottom-shell' },
+                { id: 'gasket', explosionGroup: group }
+            ].map(proxy => ({
+                ...proxy,
+                mesh: { positions: new Float32Array([-1,-1,0, 1,-1,0, 0,1,0]) },
+                lines: new Float32Array([-1,-1,0, 1,-1,0])
+            }))
+        };",
+    );
+    let submit = |renderer: &mut Renderer, group: &str| {
+        renderer
+            .set_live_preview(frame.call1(&JsValue::NULL, &group.into()).unwrap())
+            .unwrap();
+    };
+    let state = Function::new_with_args("view,explodeAmount", "return {view, explodeAmount};");
+    let set_view = |renderer: &mut Renderer, view: &str, amount: f64| {
+        renderer
+            .set_state(
+                state
+                    .call2(&JsValue::NULL, &view.into(), &amount.into())
+                    .unwrap(),
+            )
+            .unwrap();
+    };
+    let assert_lifts = |renderer: &Renderer, mount: f32, gasket: f32| {
+        assert_eq!(renderer.proxies.len(), 2);
+        for (proxy, lift) in renderer.proxies.iter().zip([mount, gasket]) {
+            assert_eq!(proxy.object.geometry.transformation().w.z, 3.0 + lift);
+            assert_eq!(
+                proxy.lines.as_ref().unwrap().geometry.transformation.w.z,
+                3.0 + lift
+            );
+        }
+        let body = renderer
+            .objects
+            .iter()
+            .find(|object| object.id == "bottom")
+            .unwrap();
+        assert_eq!(body.object.geometry.transformation().w.z, mount);
+    };
+
+    submit(&mut renderer, "lower-gasket");
+    set_view(&mut renderer, "assembled", 2.0);
+    assert_lifts(&renderer, 0.0, 0.0);
+    for (amount, mount, gasket) in [(0.5, -6.0, -24.0), (2.0, -24.0, -96.0)] {
+        set_view(&mut renderer, "exploded", amount);
+        assert_lifts(&renderer, mount, gasket);
+    }
+    // Identical geometry exercises the cache hit, but the new layer offset
+    // still takes effect with the current explode amount.
+    submit(&mut renderer, "upper-gasket");
+    assert_lifts(&renderer, -24.0, -24.0);
+    set_view(&mut renderer, "assembled", 2.0);
+    assert_lifts(&renderer, 0.0, 0.0);
+}
+
+#[wasm_bindgen_test]
 fn live_preview_updates_uploaded_meshes_and_resets_missing_and_reused_objects() {
     let canvas = web_sys::window()
         .unwrap()

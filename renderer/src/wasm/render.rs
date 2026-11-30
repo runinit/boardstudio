@@ -25,6 +25,7 @@ impl Renderer {
             .collect();
         self.revision = items.revision;
         self.board_base = items.board_base;
+        self.mechanical_stack = items.mechanical_stack;
         self.transient_board = None;
         self.transient_board_fingerprint = None;
         // Single clear contract: an accepted scene drops live proxies and
@@ -38,7 +39,7 @@ impl Renderer {
         }
         self.apply_state();
         // A `keepCamera` scene re-fits only when it replaces an empty scene and no
-        // explicit pose/orbit/zoom has placed the camera yet.
+        // explicit pose/orbit/pan/zoom has placed the camera yet.
         if !items.keep_camera || (was_empty && !self.objects.is_empty() && !self.camera_placed) {
             self.fit_camera();
         } else {
@@ -102,7 +103,9 @@ impl Renderer {
                     .iter()
                     .position(|old| old.id == object.id && old.fingerprint == fingerprint)
                 {
-                    previous.swap_remove(index)
+                    let mut old = previous.swap_remove(index);
+                    old.explode = object.explode;
+                    old
                 } else {
                     let mut uploaded = self.upload(object, fingerprint);
                     uploaded.groups = vec!["LiveProxies".into()];
@@ -216,6 +219,7 @@ impl Renderer {
             revision: 0,
             keep_camera: true,
             board_base: None,
+            mechanical_stack: Vec::new(),
         };
         push_data(
             &mut built,
@@ -796,6 +800,7 @@ pub(super) fn validate_live_highlights(
 pub(super) fn build_live_proxies(
     proxies: Vec<LiveProxyInput>,
     theme: &str,
+    mechanical_stack: &[StackLayerInput],
 ) -> Result<Vec<SceneObject>, JsValue> {
     let mut built = BuiltScene {
         objects: Vec::new(),
@@ -803,6 +808,7 @@ pub(super) fn build_live_proxies(
         revision: 0,
         keep_camera: true,
         board_base: None,
+        mechanical_stack: Vec::new(),
     };
     for proxy in proxies {
         if proxy.id.is_empty() {
@@ -811,6 +817,8 @@ pub(super) fn build_live_proxies(
         let LiveProxyInput {
             id,
             color,
+            explosion_group,
+            explosion_layer,
             mesh,
             lines,
         } = proxy;
@@ -835,11 +843,16 @@ pub(super) fn build_live_proxies(
             .unwrap_or_else(|| body_base_color(theme, &id));
         built.objects.retain(|object| object.id != id);
         push_mesh(&mut built, &id, mesh, Mat4::identity(), color, 0.68, 0.03)?;
+        let object = built
+            .objects
+            .last_mut()
+            .ok_or_else(|| JsValue::from_str("Live proxy mesh was not built"))?;
+        object.explode = body_explode_offset(
+            mechanical_stack,
+            explosion_layer.as_deref().unwrap_or(&id),
+            explosion_group.as_deref(),
+        );
         if let Some(lines) = lines {
-            let object = built
-                .objects
-                .last_mut()
-                .ok_or_else(|| JsValue::from_str("Live proxy mesh was not built"))?;
             push_transformed_lines(&mut object.lines, lines, Mat4::identity())?;
         }
     }
