@@ -16,6 +16,7 @@ use crate::ui::{
     select::{Select, SelectOption},
 };
 use dioxus::prelude::*;
+use std::rc::Rc;
 
 /// A draft belongs to the owner and accepted value against which it was edited.
 pub struct DraftField<'a, K> {
@@ -405,7 +406,7 @@ pub fn TextCommitField(
 pub fn SelectFieldView(
     label: String,
     selected_index: Option<usize>,
-    labels: Vec<String>,
+    labels: Rc<[String]>,
     #[props(into, optional)] placeholder: Option<String>,
     #[props(into, optional)] disabled_reason: Option<String>,
     #[props(into, optional)] id: Option<String>,
@@ -418,6 +419,13 @@ pub fn SelectFieldView(
         id.unwrap_or_else(|| format!("inspector-select-{}", dioxus::core::current_scope_id().0));
     let disabled = disabled || disabled_reason.is_some();
     let long = labels.len() > 12;
+    let mut combobox_open = use_signal(|| false);
+    let visible_options = if long && !combobox_open() {
+        let index = selected_index.unwrap_or(labels.len()).min(labels.len());
+        index..(index + 1).min(labels.len())
+    } else {
+        0..labels.len()
+    };
     let has_match = selected_index.is_some();
     let selected_key = selected_index.map(|index| index.to_string());
     let current = use_memo(use_reactive((&selected_key,), |(s,)| s));
@@ -441,8 +449,9 @@ pub fn SelectFieldView(
                         id, class: COMBO_CLS, aria_label: name.clone(), list_aria_label: name,
                         placeholder: placeholder.unwrap_or_default(), value: Some(current.into()), disabled,
                         on_value_change: decode,
-                        for (index, t) in labels.into_iter().enumerate() {
-                            ComboboxOption { class: TOUCH_CLS, index, value: index.to_string(), text_value: t.clone(), "{t}" }
+                        on_open_change: move |open| combobox_open.set(open),
+                        for index in visible_options {
+                            ComboboxOption { key: "{index}", class: TOUCH_CLS, index, value: index.to_string(), text_value: labels[index].clone(), "{labels[index]}" }
                         }
                     }
                 }
@@ -454,7 +463,7 @@ pub fn SelectFieldView(
                     if let Some(text) = empty_placeholder {
                         SelectOption { class: TOUCH_CLS, index: 0usize, value: PLACEHOLDER_KEY.to_owned(), disabled: true, text_value: text.clone(), "{text}" }
                     }
-                    for (index, t) in labels.into_iter().enumerate() {
+                    for (index, t) in labels.iter().enumerate() {
                         SelectOption { class: TOUCH_CLS, index: index + offset, value: index.to_string(), text_value: t.clone(), "{t}" }
                     }
                 }
@@ -488,7 +497,7 @@ pub fn SelectField<T: Clone + PartialEq + 'static>(
     SelectFieldView(SelectFieldViewProps {
         label,
         selected_index,
-        labels,
+        labels: labels.into(),
         placeholder,
         disabled_reason,
         id,
@@ -1074,5 +1083,190 @@ mod commit_field_tests {
         let epoch4 = STATE.take().expect("epoch4").epoch;
         assert_ne!(epoch4, epoch3);
         assert_ne!(*state.failed_epoch.peek(), Some(epoch4));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod combobox_tests {
+    use super::*;
+    use boardstudio_web_runtime::test_support::settle_vdom;
+    use dioxus::{
+        core::{DynamicNode, ElementId, Mutation, VNode},
+        html::{HtmlEventConverter, ModifiersInteraction, PlatformEventData, set_event_converter},
+    };
+    use std::{cell::RefCell, future::Future};
+
+    #[derive(Clone)]
+    struct TestKey(Key);
+
+    impl ModifiersInteraction for TestKey {
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::empty()
+        }
+    }
+
+    impl HasKeyboardData for TestKey {
+        fn key(&self) -> Key {
+            self.0.clone()
+        }
+
+        fn code(&self) -> Code {
+            Code::Unidentified
+        }
+
+        fn location(&self) -> Location {
+            Location::Standard
+        }
+
+        fn is_auto_repeating(&self) -> bool {
+            false
+        }
+
+        fn is_composing(&self) -> bool {
+            false
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    // Native Dioxus is built without its serialized event converter.
+    struct KeyboardEventConverter;
+
+    macro_rules! unused_events {
+        ($($method:ident -> $data:ident),+ $(,)?) => {$(
+            fn $method(&self, _: &PlatformEventData) -> dioxus::html::$data {
+                unreachable!("the fixture dispatches only keyboard events")
+            }
+        )+};
+    }
+
+    impl HtmlEventConverter for KeyboardEventConverter {
+        fn convert_keyboard_data(&self, event: &PlatformEventData) -> KeyboardData {
+            KeyboardData::new(event.downcast::<TestKey>().unwrap().clone())
+        }
+
+        unused_events! {
+            convert_animation_data -> AnimationData,
+            convert_cancel_data -> CancelData,
+            convert_clipboard_data -> ClipboardData,
+            convert_composition_data -> CompositionData,
+            convert_drag_data -> DragData,
+            convert_focus_data -> FocusData,
+            convert_form_data -> FormData,
+            convert_image_data -> ImageData,
+            convert_media_data -> MediaData,
+            convert_mounted_data -> MountedData,
+            convert_mouse_data -> MouseData,
+            convert_pointer_data -> PointerData,
+            convert_resize_data -> ResizeData,
+            convert_scroll_data -> ScrollData,
+            convert_selection_data -> SelectionData,
+            convert_toggle_data -> ToggleData,
+            convert_touch_data -> TouchData,
+            convert_transition_data -> TransitionData,
+            convert_visible_data -> VisibleData,
+            convert_wheel_data -> WheelData,
+        }
+    }
+
+    const CHOICES: usize = 15;
+
+    fn fixture() -> Element {
+        let committed = use_context::<Rc<RefCell<Vec<usize>>>>();
+        let mut selected = use_signal(|| 7);
+        rsx! {
+            SelectField::<usize> {
+                label: "Choice",
+                value: selected(),
+                options: (0..CHOICES).map(|i| (i, format!("Choice {i}"))).collect(),
+                on_commit: move |next| {
+                    committed.borrow_mut().push(next);
+                    selected.set(next);
+                },
+            }
+        }
+    }
+
+    fn mounted_options(dom: &VirtualDom) -> usize {
+        fn count(node: &VNode) -> usize {
+            node.dynamic_nodes
+                .iter()
+                .map(|child| match child {
+                    DynamicNode::Component(component)
+                        if component.name == std::any::type_name_of_val(&ComboboxOption) =>
+                    {
+                        1
+                    }
+                    DynamicNode::Fragment(children) => children.iter().map(count).sum(),
+                    _ => 0,
+                })
+                .sum()
+        }
+        // The keyed wrappers are in the list's render tree even when its options
+        // have no DOM nodes. Include the entire small fixture's scope range.
+        (0..(CHOICES * 8))
+            .filter_map(|id| dom.get_scope(ScopeId(id)))
+            .filter_map(|scope| scope.try_root_node())
+            .map(count)
+            .sum()
+    }
+
+    fn key(dom: &mut VirtualDom, input: ElementId, key: Key) -> Vec<Mutation> {
+        dom.runtime().handle_event(
+            "keydown",
+            Event::new(
+                Rc::new(PlatformEventData::new(Box::new(TestKey(key)))),
+                true,
+            )
+            .into_any(),
+            input,
+        );
+        let mut edits = Vec::new();
+        settle_vdom(|cx| {
+            edits.extend(dom.render_immediate_to_vec().edits);
+            std::pin::pin!(dom.wait_for_work()).poll(cx)
+        });
+        edits
+    }
+
+    fn sets_value(edits: &[Mutation], input: ElementId, label: &str) -> bool {
+        edits.iter().any(|edit| {
+            matches!(edit, Mutation::SetAttribute {
+            name: "value", value: dioxus::core::AttributeValue::Text(value), id, ..
+        } if *id == input && value == label)
+        })
+    }
+
+    #[test]
+    fn long_field_mounts_only_the_selection_until_opened_and_commits_a_choice() {
+        set_event_converter(Box::new(KeyboardEventConverter));
+        let commits = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let mut dom = VirtualDom::new(fixture);
+        dom.provide_root_context(commits.clone());
+        let mut edits = dom.rebuild_to_vec().edits;
+        let input = edits
+            .iter()
+            .find_map(|edit| match edit {
+                Mutation::NewEventListener { name, id } if name == "keydown" => Some(*id),
+                _ => None,
+            })
+            .expect("combobox input keyboard listener");
+        settle_vdom(|cx| {
+            edits.extend(dom.render_immediate_to_vec().edits);
+            std::pin::pin!(dom.wait_for_work()).poll(cx)
+        });
+        assert_eq!(mounted_options(&dom), 1);
+        assert!(sets_value(&edits, input, "Choice 7"));
+
+        key(&mut dom, input, Key::ArrowDown);
+        assert_eq!(mounted_options(&dom), CHOICES);
+
+        key(&mut dom, input, Key::End);
+        let edits = key(&mut dom, input, Key::Enter);
+        assert_eq!(&*commits.borrow(), &[CHOICES - 1]);
+        assert_eq!(mounted_options(&dom), 1);
+        assert!(sets_value(&edits, input, "Choice 14"));
     }
 }

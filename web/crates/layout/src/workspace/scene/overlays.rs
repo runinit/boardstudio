@@ -1,0 +1,585 @@
+use super::stage_3d::ProjectedRail;
+use super::{LayoutCanvasInputs, polygon_points};
+use crate::mirrored_pair_geometry;
+use crate::objects::{
+    self, LayoutSnapSettings, LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession,
+    ScopedTreeContext, TreeContext,
+};
+use crate::outline::{OutlineDraftCanvasOverlay, OutlineInspectorData, OutlineRuntimeHandle};
+use crate::outline_snapping;
+use crate::part_placement::PartPlacementSession;
+use crate::screen_scale::px_to_world;
+use crate::workspace::canvas::{SpacingGhost, snap_origins};
+use crate::workspace::canvas_adapter::matrix_snap_parameters;
+use crate::{anchor_badge, part_rail};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
+use boardstudio_model::model::{Matrix, MatrixScene, ProjectDoc, Vec2};
+use boardstudio_web_ui_model::AppStore;
+use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::finding_navigation::FocusedFinding;
+use boardstudio_web_ui_model::selection::SelectionAdapter;
+use boardstudio_web_ui_model::selection::current_tree_context;
+use boardstudio_web_ui_model::spacing_ghost;
+use boardstudio_web_ui_model::split_focus;
+use boardstudio_web_ui_model::state::LayerVisibility;
+use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
+use boardstudio_web_ui_model::tree::OwnedTreeCellAnchor;
+use boardstudio_web_ui_model::tree::tree_cell_anchor_for_owner;
+use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::FocusedFindingMarker;
+use boardstudio_web_ui_shared::{
+    canvas_surface::{SceneBounds, SvgRef},
+    footprint_graphics::FootprintGraphics,
+};
+use dioxus::prelude::*;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+fn preview_cell_rects(
+    prefix: &str,
+    cells: Vec<mirrored_pair_geometry::PairPreviewCell>,
+) -> Element {
+    rsx! {
+        for cell in cells {
+            g { key: "{prefix}{cell.row}-{cell.column}", transform: "translate({cell.center.x} {cell.center.y}) rotate({cell.rotation})",
+                rect { class: "fill-primary/20 stroke-primary stroke-[0.35]", x: "{-cell.size.x / 2.0}", y: "{-cell.size.y / 2.0}", width: "{cell.size.x}", height: "{cell.size.y}", rx: "1" }
+            }
+        }
+    }
+}
+
+pub(crate) fn scene_placement_previews(
+    layer_visibility: &LayerVisibility,
+    matrix_placement: &MatrixPlacementSession,
+    mirrored_pair: &MirroredPairSession,
+) -> Element {
+    rsx! {
+        if !(layer_visibility.hidden)().contains("Keys") {
+            if let Some(active) = matrix_placement.placement.as_ref() {
+                g {
+                    class: "pointer-events-none",
+                    "aria-label": "Matrix placement preview",
+                    transform: "translate({active.matrix.origin.x} {active.matrix.origin.y})",
+                    {preview_cell_rects("", mirrored_pair_geometry::preview_cells(&active.scene, &active.matrix))}
+                }
+            }
+            if let Some(active_pair) = mirrored_pair.placement.as_ref() {
+                {
+                    let pair = &active_pair.pair;
+                    let line_half_height = f64::from(pair.matrix.rows) * pair.matrix.pitch.y / 2.0 + 16.0;
+                    rsx! {
+                        g { class: "pointer-events-none", "aria-label": "Mirrored pair placement preview", transform: "translate({pair.center.x} {pair.center.y})",
+                            line { class: "stroke-primary stroke-[0.35] [stroke-dasharray:2_2]", x1: "0", x2: "0", y1: "{-line_half_height}", y2: "{line_half_height}" }
+                            {preview_cell_rects("left-", mirrored_pair_geometry::preview_cells(&active_pair.left_scene, &pair.matrix))}
+                            {preview_cell_rects("right-", mirrored_pair_geometry::preview_cells(&active_pair.right_scene, &pair.right_preview))}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same tool inventory and target drive both the SVG and projected rails.
+pub(super) fn use_layout_rails(
+    input: &LayoutCanvasInputs<'_>,
+    stage: Option<ProjectedRail>,
+) -> Element {
+    let state = input.layout_state;
+    let selection = input.selection;
+    let active_tool = (state.transform_tool())();
+    let handles = (state.transform_handles())();
+    let on_focus_half = {
+        let document = input.snapshot.document.clone();
+        let context = selection
+            .selected_tree_context
+            .as_ref()
+            .map(|selected| selected.context.clone());
+        let mut split_focus = state.split_focus();
+        use_callback(move |()| {
+            if let Some(context) = &context
+                && let Some(half) = split_focus::context_half(&document, context)
+                && half != split_focus()
+            {
+                split_focus.set(half);
+            }
+        })
+    };
+    let (target, pick_owner, tools, snap_settings, snap_origins) =
+        if let Some((matrix, projection, context)) = &selection.layout_transform_target {
+            let tools = objects::transform_tools(context, active_tool, handles, None)
+                .into_iter()
+                .filter(|tool| {
+                    *tool != objects::LayoutTransformTool::Anchor || matrix.anchor.is_some()
+                })
+                .collect();
+            (
+                objects::RailTarget::Matrix {
+                    matrix: matrix.clone(),
+                    projection: projection.clone(),
+                    context: context.clone(),
+                },
+                objects::AnchorPickOwner::Matrix {
+                    matrix: matrix.clone(),
+                    projection: projection.clone(),
+                    context: context.clone(),
+                },
+                tools,
+                (state.snap_settings())(),
+                input.overlay.outline_snap_origins.clone(),
+            )
+        } else if let (Some((part_id, facts)), Some(selected), Some(snap)) = (
+            &selection.part_rail_selection,
+            &selection.selected_tree_context,
+            selection.part_rail_snap,
+        ) {
+            (
+                objects::RailTarget::Part {
+                    part_id: part_id.clone(),
+                    snap,
+                    on_focus_half,
+                },
+                objects::AnchorPickOwner::Part {
+                    part_id: part_id.clone(),
+                },
+                objects::transform_tools(&selected.context, active_tool, handles, Some(*facts)),
+                LayoutSnapSettings::default(),
+                Rc::new(Vec::new()),
+            )
+        } else {
+            return rsx! {};
+        };
+    if tools.is_empty() {
+        return rsx! {};
+    }
+    let pick = tools
+        .contains(&objects::LayoutTransformTool::Anchor)
+        .then_some(pick_owner);
+    let runtime = objects::LayoutTransformRuntime(input.store.runtime());
+    let surface = input.svg.clone();
+    let (view_x, view_y, width, height) = (
+        input.camera.view_x,
+        input.camera.view_y,
+        input.camera.width,
+        input.camera.height,
+    );
+    let surface_size = Some(input.zoom_surface_size);
+    let splay_affect = state.splay_affect();
+    let anchor_points_2d: Vec<Vec2> = input
+        .visible
+        .iter()
+        .filter(|part| input.model.selected_part_ids.contains(&part.id))
+        .map(|part| {
+            let at = input
+                .camera
+                .canvas_source
+                .scene
+                .transforms
+                .iter()
+                .find(|transform| transform.id == part.id)
+                .map_or(part.pose.at, |transform| transform.pose.at);
+            let half_h = objects::part_world_top_offset(&input.snapshot.document, part);
+            Vec2 {
+                x: at.x,
+                y: at.y + half_h,
+            }
+        })
+        .collect();
+    let anchor_bounds_2d = input.camera.bounds;
+    let rail = {
+        let (runtime, surface) = (runtime.clone(), surface.clone());
+        move |anchor_button: Option<Element>| {
+            rsx! {
+                objects::LayoutRailOverlay {
+                    runtime: runtime.clone(),
+                    surface: surface.clone(),
+                    target: target.clone(),
+                    tools: tools.clone(),
+                    snap_settings: snap_settings.clone(),
+                    snap_origins: snap_origins.clone(),
+                    splay_affect, surface_size, view_x, view_y, width, height,
+                    stage_size: stage.as_ref().map(|stage| stage.size),
+                    stage_anchor: stage.as_ref().and_then(|stage| stage.anchor),
+                    dock_clearance: stage.as_ref().map_or(0.0, |stage| stage.dock_clearance),
+                    stage_plane: stage.as_ref().and_then(|stage| stage.plane),
+                    anchor_button,
+                    active_tool,
+                    anchor_points_2d: Some(anchor_points_2d.clone()),
+                    anchor_bounds_2d: Some(anchor_bounds_2d),
+                }
+            }
+        }
+    };
+    if let Some(pick_owner) = pick {
+        rsx! {
+            objects::LayoutAnchorPickOverlay {
+                runtime,
+                pick_owner,
+                project: stage.map(|stage| stage.project),
+                projected_rail: stage.map(|_| rail.into()),
+            }
+        }
+    } else {
+        rail(None)
+    }
+}
+
+pub(super) fn placement_preview(
+    part_placement: &PartPlacementSession,
+    document: &ProjectDoc,
+    board_id: &str,
+    width: f64,
+    zoom_surface_size: Signal<(f64, f64)>,
+) -> Element {
+    rsx! {
+        if let Some(placement) = part_placement.projection.as_ref() {
+            {
+                let definition = placement.pending.definition.clone();
+                let at = placement.pending.part.pose.at;
+                let mirrored_at = crate::part_placement::plan::mirrored_preview_pose(
+                    document,
+                    board_id,
+                    placement.owner.layout_id.as_deref(),
+                    at,
+                );
+                let courtyard = polygon_points(&definition.courtyard);
+                let reference = placement.pending.part.reference.clone();
+                let preview_courtyard_top = definition
+                    .courtyard
+                    .iter()
+                    .map(|point| point.y)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let preview_courtyard_top = if preview_courtyard_top.is_finite() {
+                    preview_courtyard_top
+                } else {
+                    0.0
+                };
+                let preview_label_font = px_to_world(11.0, width, zoom_surface_size().0);
+                let preview_label_y = preview_courtyard_top - px_to_world(12.0, width, zoom_surface_size().0);
+                let render_ghost = |pos: Vec2, preview_kind: &'static str| {
+                    rsx! {
+                        g {
+                            class: "pointer-events-none opacity-[0.68]",
+                            "data-placement-preview": preview_kind,
+                            transform: "translate({pos.x},{pos.y})",
+                            "aria-hidden": "true",
+                            polygon { points: "{courtyard}", class: "fill-selected stroke-primary stroke-[0.7] [stroke-dasharray:2_1]" }
+                            FootprintGraphics {
+                                definition: definition.clone(),
+                                parameters: placement.pending.part.generator_parameters.clone(),
+                            }
+                            for pad in &definition.pads {
+                                g { transform: "translate({pad.at.x} {pad.at.y}) rotate({pad.rotation.unwrap_or(0.0)})",
+                                    if pad.plated != Some(false) {
+                                        rect { class: "fill-geometry-part stroke-none", x: "{-pad.size.x / 2.0}", y: "{-pad.size.y / 2.0}", width: "{pad.size.x}", height: "{pad.size.y}" }
+                                    }
+                                    if let Some(drill) = pad.drill {
+                                        circle { class: "fill-canvas stroke-geometry-outline stroke-[0.1]", r: "{drill / 2.0}" }
+                                    }
+                                }
+                            }
+                            text { transform: "scale(1,-1)", text_anchor: "middle", class: "pointer-events-none fill-geometry-label font-mono", style: "font-size:{preview_label_font}px", x: "0", y: "{preview_label_y}", "{reference}" }
+                        }
+                    }
+                };
+                rsx! {
+                    {render_ghost(at, "part")}
+                    if let Some(mirror_pos) = mirrored_at {
+                        {render_ghost(mirror_pos, "part-mirror")}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finding_marker_draft(
+    runtime: &Rc<crate::runtime::Runtime>,
+    focused_finding: Option<FocusedFinding>,
+    scope: &Scope,
+    snapshot: &AcceptedSnapshot,
+    model: &ReadModel,
+    outline_inspector: Option<&OutlineInspectorData>,
+    overlay: &OutlineOverlay,
+    svg: &SvgRef,
+    camera: &SceneBounds,
+) -> Element {
+    let (view_x, view_y, width, height) =
+        (camera.view_x, camera.view_y, camera.width, camera.height);
+    rsx! {
+        FocusedFindingMarker {
+            workspace: Workspace::Layout,
+            scope: Some(scope.clone()),
+            token: Some(snapshot.token),
+            revision: Some(snapshot.document.revision),
+            active_board_id: model.active_board_id.clone(),
+            finding: focused_finding,
+            markers: Rc::from(snapshot.scene.finding_markers.clone()),
+        }
+        if let Some(data) = outline_inspector.filter(|d| (d.session.ui.drawing_operation)().is_some()) {
+            OutlineDraftCanvasOverlay {
+                key: "{overlay.outline_overlay_key.as_deref().unwrap_or_default()}-draft",
+                session: data.session.clone(),
+                snap_paths: data.geometry.snap_paths.clone(),
+                runtime: OutlineRuntimeHandle::new(runtime.clone()),
+                svg: svg.clone(),
+                view_x,
+                view_y,
+                width,
+                height,
+                snap_settings: overlay.outline_snap_settings.clone(),
+                pitch: overlay.outline_pitch,
+                origins: overlay.outline_snap_origins.as_ref().clone(),
+            }
+        }
+    }
+}
+
+pub(crate) struct CanvasSelectionState {
+    pub selected_tree_context: Option<ScopedTreeContext>,
+    pub canvas_anchor_badge: Option<anchor_badge::AnchorBadge>,
+    pub spacing_ghost_prop: Option<SpacingGhost>,
+    pub layout_transform_target: Option<(Rc<Matrix>, Rc<MatrixScene>, TreeContext)>,
+    pub part_rail_selection: Option<(String, part_rail::PartRailFacts)>,
+    pub part_rail_snap: Option<objects::GestureSnapInputs>,
+}
+
+pub(crate) fn use_canvas_selection_state(
+    store: AppStore,
+    snapshot: &AcceptedSnapshot,
+    model: &ReadModel,
+    document: &Arc<ProjectDoc>,
+    scope: &Scope,
+    owner: &LayoutOwnerIdentity,
+    camera: &SceneBounds,
+) -> CanvasSelectionState {
+    let adapter = use_context::<SelectionAdapter>();
+    let layout_state = use_context::<LayoutWorkspaceState>();
+    let runtime = store.runtime();
+
+    let mut last_spacing_seen = use_signal(|| None::<spacing_ghost::SeenAccepted>);
+    let mut spacing_ghost_state = use_signal(|| None::<spacing_ghost::SpacingGhostState>);
+    let ghost_effect_runtime = runtime.clone();
+    let ghost_effect_selection = adapter.selected_context;
+    use_effect(move || {
+        let _ = store.snapshot_meta.read();
+        let _ = store.document.read();
+        let _ = store.scene.read();
+        let _ = store.selection.read();
+        let tree_context = (ghost_effect_selection)();
+        let model = ghost_effect_runtime.model();
+        let Some(snapshot) = model.accepted.clone() else {
+            return;
+        };
+        let current = spacing_ghost::AcceptedView {
+            revision: snapshot.document.revision,
+            transaction: snapshot.scene.transaction_id.clone(),
+            document: snapshot.document.clone(),
+            scene: snapshot.scene.clone(),
+            selected_ids: model.selected_part_ids.clone(),
+            selected_context: tree_context,
+        };
+        let seen_before = last_spacing_seen.peek().clone();
+        let ghost_before = spacing_ghost_state.peek().clone();
+        match spacing_ghost::advance_spacing_ghost(
+            seen_before.as_ref(),
+            &current,
+            ghost_before.as_ref(),
+        ) {
+            spacing_ghost::GhostAdvance::Keep => {}
+            spacing_ghost::GhostAdvance::Set { seen, ghost } => {
+                if Some(&seen) != seen_before.as_ref() {
+                    last_spacing_seen.set(Some(seen));
+                }
+                if ghost != ghost_before {
+                    spacing_ghost_state.set(ghost);
+                }
+            }
+        }
+    });
+
+    let layer_visibility = store.layers;
+    let layout_snap_settings = layout_state.snap_settings();
+    let selected_tree_context = current_tree_context(&adapter, model, scope);
+    let canvas_anchor_badge = (!(layer_visibility.hidden)().contains("Keys"))
+        .then(|| {
+            selected_tree_context.as_ref().and_then(|selected| {
+                let scene_refs: Vec<_> = camera.canvas_source.scene.matrix_scenes.iter().collect();
+                anchor_badge::anchor_badge(
+                    &camera.canvas_source.document,
+                    &scene_refs,
+                    Some(&selected.context),
+                )
+            })
+        })
+        .flatten();
+    let spacing_ghost_prop = spacing_ghost_state
+        .read()
+        .clone()
+        .filter(|state| {
+            state.revision == snapshot.document.revision
+                && state.selected_ids == model.selected_part_ids
+                && state.selected_context == selected_tree_context
+                && model.display_preview.is_none()
+        })
+        .map(|state| SpacingGhost {
+            scene: state.scene.clone(),
+            delta_mm: state.delta_mm,
+            axis_x: state.axis_x,
+        });
+
+    let accepted_source = &camera.accepted_canvas_source;
+    let canvas_source = &camera.canvas_source;
+    let transform_matrix_id = selected_tree_context
+        .as_ref()
+        .filter(|selected| selected.scope == *scope)
+        .and_then(|selected| objects::matrix_id_for_context(&selected.context).map(str::to_owned));
+    let layout_transform_target = use_memo(use_reactive(
+        (
+            accepted_source,
+            canvas_source,
+            &transform_matrix_id,
+            &selected_tree_context,
+        ),
+        |(accepted_src, src, matrix_id, selected)| {
+            let matrix_id = matrix_id.as_ref()?;
+            let matrix = accepted_src
+                .document
+                .matrices
+                .iter()
+                .find(|matrix| matrix.id == *matrix_id)
+                .cloned()
+                .map(Rc::new)?;
+            let projection = src
+                .scene
+                .matrix_scenes
+                .iter()
+                .find(|matrix| matrix.matrix_id == *matrix_id)
+                .cloned()
+                .map(Rc::new)?;
+            Some((matrix, projection, selected.as_ref()?.context.clone()))
+        },
+    ))();
+
+    let (part_rail_selection, part_rail_snap) = selected_tree_context
+        .as_ref()
+        .and_then(|selected| match &selected.context {
+            TreeContext::Component {
+                part_id: Some(part_id),
+                matrix_id: None,
+                ..
+            } => {
+                let part = document.parts.iter().find(|part| &part.id == part_id)?;
+                let anchor_pitch = part
+                    .anchor
+                    .as_ref()
+                    .and_then(|anchor| {
+                        document
+                            .matrices
+                            .iter()
+                            .find(|matrix| matrix.id == anchor.matrix_id)
+                    })
+                    .map(|matrix| matrix.pitch);
+                Some((
+                    (
+                        part_id.clone(),
+                        part_rail::PartRailFacts {
+                            anchored: part.anchor.is_some(),
+                            anchor_column: part.anchor.as_ref().map_or(0, |anchor| anchor.column),
+                            locked: part.locked == Some(true),
+                            member_or_companion: document
+                                .matrices
+                                .iter()
+                                .any(|matrix| matrix.part_ids.contains(part_id)),
+                        },
+                    ),
+                    objects::gesture_snap_inputs(
+                        &layout_snap_settings.read().clone(),
+                        anchor_pitch,
+                        None,
+                    ),
+                ))
+            }
+            _ => None,
+        })
+        .unzip();
+
+    let transform_tool_owner = (
+        owner.scope.clone(),
+        owner.scope.as_ref().map_or(0, |s| s.scope_epoch),
+        layout_transform_target
+            .as_ref()
+            .map(|(matrix, _, _)| matrix.id.clone()),
+        Workspace::Layout,
+        false, // Both stage modes share the same transform-tool owner.
+    );
+    use_effect(use_reactive((&transform_tool_owner,), move |(owner,)| {
+        layout_state.observe_transform_tool_owner(owner);
+    }));
+
+    CanvasSelectionState {
+        selected_tree_context,
+        canvas_anchor_badge,
+        spacing_ghost_prop,
+        layout_transform_target,
+        part_rail_selection,
+        part_rail_snap,
+    }
+}
+
+pub(crate) struct OutlineOverlay {
+    pub outline_pitch: Vec2,
+    pub outline_snap_origins: Rc<Vec<outline_snapping::Origin>>,
+    pub outline_snap_settings: LayoutSnapSettings,
+    pub canvas_grid: objects::LayoutCanvasGridStyle,
+    pub outline_overlay_key: Option<String>,
+}
+
+pub(crate) fn use_outline_overlay(
+    model: &ReadModel,
+    scope: &Scope,
+    owner: &LayoutOwnerIdentity,
+    tree_cell_anchor: &Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
+    camera: &SceneBounds,
+    zoom_surface_size: Signal<(f64, f64)>,
+    outline_inspector: Option<&OutlineInspectorData>,
+) -> OutlineOverlay {
+    let adapter = use_context::<SelectionAdapter>();
+    let layout_state = use_context::<LayoutWorkspaceState>();
+    let accepted_source = &camera.accepted_canvas_source;
+    let layout_snap_settings = layout_state.snap_settings();
+    let width = camera.width;
+    let outline_pitch = {
+        let retained = tree_cell_anchor_for_owner(tree_cell_anchor, owner);
+        matrix_snap_parameters(model, scope, &adapter, retained.as_ref())
+            .0
+            .unwrap_or(Vec2 { x: 19.05, y: 19.05 })
+    };
+    let outline_snap_origins = use_memo(use_reactive((accepted_source,), |(source,)| {
+        Rc::new(snap_origins(
+            &source.document,
+            &source.board_id,
+            &source.scene,
+        ))
+    }))();
+    let outline_snap_settings = layout_snap_settings.read().clone();
+    let outline_grid_active =
+        outline_inspector.is_some_and(|data| (data.session.ui.editing_points)());
+    let canvas_grid = objects::layout_canvas_grid_style(
+        width,
+        zoom_surface_size().0,
+        outline_pitch.x,
+        outline_snap_settings.snap_fraction,
+        outline_grid_active,
+    );
+    let outline_overlay_key = outline_inspector.map(|data| {
+        data.session
+            .canvas_edit_key(data.versions.active_version_id.as_deref())
+    });
+    OutlineOverlay {
+        outline_pitch,
+        outline_snap_origins,
+        outline_snap_settings,
+        canvas_grid,
+        outline_overlay_key,
+    }
+}

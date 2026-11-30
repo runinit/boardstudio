@@ -84,6 +84,28 @@ fn category_glyph(kind: CatalogCategory) -> Element {
     }
 }
 
+#[component]
+fn CatalogRowItem(
+    id: Rc<str>,
+    label: Rc<str>,
+    spec: Rc<str>,
+    category: CatalogCategory,
+    selected: bool,
+    on_select: EventHandler<Rc<str>>,
+) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            class: if selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
+            aria_pressed: selected,
+            onclick: move |_| on_select.call(id.clone()),
+            span { class: "objects-tree-glyph", {category_glyph(category)} }
+            span { class: "objects-tree-label", "{label}" }
+            span { class: "objects-tree-meta", "{spec}" }
+        }
+    }
+}
+
 /// Dedicated `Parts > Catalog` tab: search, 5-category filter, flat groups, and sticky placement footer.
 #[component]
 pub fn PartsLibraryPanel(
@@ -151,12 +173,49 @@ pub fn PartsLibraryPanel(
                     && let Some((_, _, rows)) =
                         groups.iter_mut().find(|(kind, _, _)| *kind == category)
                 {
-                    rows.push((entry.clone(), entry_spec_meta(entry)));
+                    rows.push((
+                        Rc::<str>::from(entry.definition.id.as_str()),
+                        Rc::<str>::from(preferred_label(&entry.definition)),
+                        Rc::<str>::from(entry_spec_meta(entry)),
+                    ));
                 }
             }
             Some((by_id, default_id, assemblies, groups))
         },
     ));
+    #[cfg(target_arch = "wasm32")]
+    let row_limit = {
+        let mut show_all_rows = use_signal(|| false);
+        let unfiltered = active_category == CatalogCategory::All && search.is_empty();
+        let catalog_available = use_memo(move || catalog_rows.read().is_some());
+        use_effect(use_reactive((&unfiltered,), move |(unfiltered,)| {
+            if unfiltered && catalog_available() && !*show_all_rows.peek() {
+                // Dioxus cancels this task when the catalog panel unmounts.
+                spawn(async move {
+                    boardstudio_web_runtime::platform::yield_for_paint().await;
+                    show_all_rows.set(true);
+                });
+            }
+        }));
+        if unfiltered && !show_all_rows() {
+            24
+        } else {
+            usize::MAX
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let row_limit = usize::MAX;
+
+    let on_select_entry = use_callback({
+        let scope = scope.clone();
+        move |id: Rc<str>| {
+            assembly_selection.set(None);
+            selected.set(Some((scope.clone(), id.to_string())));
+            view_generation.set(view_generation() + 1);
+            generation.with_mut(|value| *value = value.wrapping_add(1));
+            preview_activation.with_mut(|value| *value = value.wrapping_add(1));
+        }
+    });
     let catalog_rows = catalog_rows.read();
     let (content, footer) = if let Some((by_id, default_id, visible_assemblies, groups)) =
         catalog_rows.as_ref()
@@ -171,6 +230,7 @@ pub fn PartsLibraryPanel(
         let no_matches =
             visible_assemblies.is_empty() && groups.iter().all(|(_, _, rows)| rows.is_empty());
 
+        let mut remaining_rows = row_limit.saturating_sub(visible_assemblies.len());
         let list = rsx! {
             div { class: "od-catalog-list",
                 if !visible_assemblies.is_empty() {
@@ -206,34 +266,25 @@ pub fn PartsLibraryPanel(
                 }
 
                 for (group_category, label, rows) in groups.iter().filter(|(_, _, rows)| !rows.is_empty()) {
-                    div { key: "{label}", class: "od-catalog-group", role: "group", aria_label: "{label}",
-                        SectionHeading { title: (*label).to_owned() }
-                        for (entry, spec) in rows {
-                            {
-                                let is_selected = active_assembly.is_none()
-                                    && selected_id.map(String::as_str) == Some(entry.definition.id.as_str());
-                                let id = entry.definition.id.clone();
-                                let scope = scope.clone();
-                                rsx! {
-                                    button {
-                                        key: "{entry.definition.id}",
-                                        r#type: "button",
-                                        class: if is_selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
-                                        aria_pressed: is_selected,
-                                        onclick: move |_| {
-                                            assembly_selection.set(None);
-                                            selected.set(Some((scope.clone(), id.clone())));
-                                            view_generation.set(view_generation() + 1);
-                                            generation.with_mut(|value| *value = value.wrapping_add(1));
-                                            preview_activation.with_mut(|value| *value = value.wrapping_add(1));
-                                        },
-                                        span { class: "objects-tree-glyph", {category_glyph(*group_category)} }
-                                        span { class: "objects-tree-label", "{preferred_label(&entry.definition)}" }
-                                        span { class: "objects-tree-meta", "{spec}" }
+                    {
+                        let visible = rows.len().min(remaining_rows);
+                        remaining_rows -= visible;
+                        (visible > 0).then(|| rsx! {
+                            div { key: "{label}", class: "od-catalog-group", role: "group", aria_label: "{label}",
+                                SectionHeading { title: (*label).to_owned() }
+                                for (id, name, spec) in &rows[..visible] {
+                                    CatalogRowItem {
+                                        key: "{id}",
+                                        id: id.clone(),
+                                        label: name.clone(),
+                                        spec: spec.clone(),
+                                        category: *group_category,
+                                        selected: active_assembly.is_none() && selected_id.map(String::as_str) == Some(id.as_ref()),
+                                        on_select: on_select_entry,
                                     }
                                 }
                             }
-                        }
+                        })
                     }
                 }
 

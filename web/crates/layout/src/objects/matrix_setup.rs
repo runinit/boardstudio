@@ -217,12 +217,14 @@ pub fn use_matrix_placement(
         input,
     };
 
-    let source = boardstudio_web_ui_model::try_use_app_store().map(|store| {
+    let store = boardstudio_web_ui_model::try_use_app_store();
+    let durability_ready = crate::part_placement::use_placement_durability_ready(store);
+    let source = store.map(|store| {
         (
             (store.snapshot_meta)(),
             (store.scope)(),
             (store.lifecycle)(),
-            (store.durability)(),
+            durability_ready(),
         )
     });
     use_effect(use_reactive((&source, &(ctx.input.workspace)()), {
@@ -546,4 +548,120 @@ async fn prepare_placement(
         return Err("Core returned an incomplete matrix placement preview.".into());
     }
     Ok(Some((matrix, defs, scenes.remove(0))))
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::*;
+    use boardstudio_web_runtime::test_support::{
+        TestDoc, block_on, project_name_test_support, settle_vdom,
+    };
+    use boardstudio_web_ui_model::{AppStore, use_app_store};
+    use std::future::Future;
+
+    #[derive(Clone)]
+    struct Probe {
+        runtime: Rc<Runtime>,
+        store: Rc<Cell<Option<AppStore>>>,
+        renders: Rc<Cell<usize>>,
+    }
+
+    fn fixture() -> Element {
+        let probe = use_context::<Probe>();
+        let store = boardstudio_web_ui_model::store::use_app_store_test_provider(probe.runtime);
+        probe.store.set(Some(store));
+        rsx! { PlacementHost {} }
+    }
+
+    #[component]
+    fn PlacementHost() -> Element {
+        let probe = use_context::<Probe>();
+        probe.renders.set(probe.renders.get() + 1);
+        let store = use_app_store();
+        let interaction = crate::canvas_interaction::use_layout_interaction();
+        use_context_provider(|| interaction);
+        let selected_context = use_signal(|| None);
+        let anchor_scope = use_signal(|| None);
+        let orientation = use_signal(Default::default);
+        let _ = use_matrix_placement(
+            probe.runtime.clone(),
+            MatrixPlacementInput {
+                selected_context,
+                anchor_scope,
+                workspace: store.workspace,
+                assembly_orientation: crate::parts::PartsAssemblyOrientation(orientation),
+            },
+        );
+        let _ = super::super::matrix_setup_controller::use_matrix_setup(
+            probe.runtime.clone(),
+            selected_context,
+            anchor_scope,
+            store.workspace,
+        );
+        let _ =
+            crate::part_placement::use_part_placement(crate::part_placement::PartPlacementHost {
+                runtime: probe.runtime,
+                load_definition: Rc::new(|_, id| Box::pin(async move { Err(id) })),
+                workspace: store.workspace,
+                adapter: boardstudio_web_ui_model::selection::SelectionAdapter::new(
+                    selected_context,
+                    anchor_scope,
+                ),
+                layout_selection_kind: use_signal(Default::default),
+                guide_preferences: use_signal(|| None),
+                parts_query: use_signal(String::new),
+                parts_selection: use_signal(|| None),
+                snap_settings: use_signal(Default::default),
+                layout_target: use_signal(|| None),
+                canvas_center: Rc::new(Vec2::default),
+                panels: store.panels,
+            });
+        rsx! {}
+    }
+
+    #[test]
+    fn finishing_the_same_save_does_not_render_the_placement_host() {
+        let runtime = project_name_test_support::new_runtime();
+        block_on(project_name_test_support::open_document(
+            &runtime,
+            TestDoc::new("placement-save").board("board", &[]).build(),
+        ));
+        let revision = runtime.model().accepted.unwrap().document.revision;
+        let probe = Probe {
+            runtime,
+            store: Rc::default(),
+            renders: Rc::default(),
+        };
+        let mut dom = VirtualDom::new(fixture);
+        dom.provide_root_context(probe.clone());
+        dom.rebuild_in_place();
+        let settle = |dom: &mut VirtualDom| {
+            settle_vdom(|cx| {
+                dom.render_immediate_to_vec();
+                std::pin::pin!(dom.wait_for_work()).poll(cx)
+            });
+        };
+        let mut durability = probe.store.get().unwrap().durability;
+        settle(&mut dom);
+        let initial_renders = probe.renders.get();
+        durability.set(Durability::Saving { revision });
+        settle(&mut dom);
+        let saving_renders = probe.renders.get();
+        assert!(initial_renders > 0);
+        assert_eq!(saving_renders, initial_renders);
+
+        durability.set(Durability::Saved { revision });
+        settle(&mut dom);
+        assert_eq!(probe.renders.get(), saving_renders);
+
+        durability.set(Durability::Failed {
+            revision,
+            reason: "save failed".into(),
+        });
+        settle(&mut dom);
+        assert!(
+            probe.renders.get() > saving_renders,
+            "failure must still invalidate readiness"
+        );
+    }
 }

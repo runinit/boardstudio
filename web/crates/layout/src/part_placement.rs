@@ -22,16 +22,37 @@ mod test_support;
 pub use browser::{DefinitionLoader, PartPlacementHost, PartPlacementSession, use_part_placement};
 
 use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Resolution, Scope, SessionEpoch, SnapshotToken,
+    AcceptedSnapshot, Durability, EditResolver, Resolution, Scope, SessionEpoch, SnapshotToken,
 };
 use boardstudio_model::model::{
     EditOperation, MatrixAssembly, MatrixCell, Part, PartDefinition, PartKind, ProjectDoc, Vec2,
 };
 use boardstudio_web_catalogue::matrix_input::matrix_input_available;
-use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext, matrix_visible_on_board};
+use boardstudio_web_ui_model::{AppStore, Workspace};
+use dioxus::prelude::{Memo, ReadableExt, use_memo};
 use plan::placement_operation_for_intent;
 use std::rc::Rc;
+
+pub(crate) fn placement_durability_ready(durability: &Durability, revision: Option<u64>) -> bool {
+    matches!(durability, Durability::Saved { revision: current } | Durability::Saving { revision: current }
+        if Some(*current) == revision)
+}
+
+pub(crate) fn use_placement_durability_ready(store: Option<AppStore>) -> Memo<bool> {
+    use_memo(move || {
+        store.is_some_and(|store| {
+            placement_durability_ready(
+                &store.durability.read(),
+                store
+                    .snapshot_meta
+                    .read()
+                    .as_ref()
+                    .map(|meta| meta.revision),
+            )
+        })
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlacementWorkflow {
@@ -314,7 +335,7 @@ mod browser {
     use super::{
         ActivePartPlacement, ComponentPlacementAction, PlacementCapture, PlacementOwner,
         PlacementWorkflow, component_part, controller_part, key_component_resolver,
-        placement_resolver,
+        placement_durability_ready, placement_resolver, use_placement_durability_ready,
     };
     use crate::canvas_interaction::{CanvasMode, LayoutInteraction};
     use crate::objects::{self, LayoutSnapSettings};
@@ -401,19 +422,24 @@ mod browser {
         Option<ScopedTreeContext>,
     );
 
-    fn snapshot_saved(rt: &Runtime, acc: &AcceptedSnapshot) -> bool {
-        let m = rt.model();
+    fn snapshot_ready(m: &ReadModel, acc: &AcceptedSnapshot) -> bool {
         m.lifecycle == Lifecycle::Ready
-            && m.durability
-                == (Durability::Saved {
-                    revision: acc.document.revision,
-                })
+            && placement_durability_ready(&m.durability, Some(acc.document.revision))
             && m.accepted.as_ref().is_some_and(|c| {
                 c.token == acc.token
                     && c.session_epoch == acc.session_epoch
                     && c.document.id == acc.document.id
                     && c.document.revision == acc.document.revision
             })
+    }
+
+    fn snapshot_saved(rt: &Runtime, acc: &AcceptedSnapshot) -> bool {
+        let model = rt.model();
+        model.durability
+            == (Durability::Saved {
+                revision: acc.document.revision,
+            })
+            && snapshot_ready(&model, acc)
     }
 
     fn chooser_live(
@@ -426,7 +452,7 @@ mod browser {
             ws == Workspace::Parts
                 && generation == *g
                 && rt.scope().as_ref() == Some(s)
-                && snapshot_saved(rt, a)
+                && snapshot_ready(&rt.model(), a)
         })
     }
 
@@ -564,14 +590,16 @@ mod browser {
             alive,
             inter,
         };
-        let render_snap = h.runtime.model().accepted.filter(|a| {
-            snapshot_saved(&h.runtime, a)
+        let model = h.runtime.model();
+        let render_snap = model.accepted.as_ref().filter(|a| {
+            snapshot_ready(&model, a)
                 && h.runtime.scope().as_ref().is_some_and(|s| {
                     a.document.id == s.document_id && a.session_epoch == s.session_epoch
                 })
         });
         let epoch = h.runtime.scope_epoch();
         let guard = render_snap
+            .cloned()
             .zip(h.runtime.scope())
             .map(|(a, s)| (a, s, epoch, (h.workspace)(), (h.adapter.selected_context)()));
         let chooser = ui.read().chooser.clone();
@@ -583,12 +611,14 @@ mod browser {
             .as_ref()
             .is_some_and(|s| guide_wiring(&(h.guide_preferences)(), &s.document.id));
 
-        let source = boardstudio_web_ui_model::try_use_app_store().map(|store| {
+        let store = boardstudio_web_ui_model::try_use_app_store();
+        let durability_ready = use_placement_durability_ready(store);
+        let source = store.map(|store| {
             (
                 (store.snapshot_meta)(),
                 (store.scope)(),
                 (store.lifecycle)(),
-                (store.durability)(),
+                durability_ready(),
             )
         });
         let c_eff = c.clone();

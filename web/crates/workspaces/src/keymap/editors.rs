@@ -6,7 +6,9 @@ use crate::binding::{
 use crate::encoder::EncoderEditorProjection;
 use crate::macro_edit::MacroEditAction;
 use boardstudio_model::model::{EncoderDirection, KeyBinding, KeymapMacro, MacroChange, MacroStep};
-use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, TextCommitField};
+use boardstudio_web_ui_shared::inspector_fields::{
+    NumericField, SelectField, SelectFieldView, TextCommitField,
+};
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, DisclosureCard};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -15,11 +17,50 @@ use boardstudio_web_ui_shared::ui::{
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-fn keycode_options() -> Vec<(String, String)> {
-    KEYCODE_CHOICES
-        .iter()
-        .map(|(v, l)| ((*v).to_owned(), (*l).to_owned()))
-        .collect()
+#[derive(Clone, Copy, PartialEq)]
+enum BindingChoices {
+    Keycode,
+    Behavior,
+    Modifier,
+}
+
+#[component]
+fn StaticBindingSelect(
+    label: String,
+    #[props(into, optional)] aria_label: Option<String>,
+    value: String,
+    choices: BindingChoices,
+    disabled: bool,
+    on_commit: EventHandler<String>,
+) -> Element {
+    let (values, labels) = use_hook(|| {
+        let (values, labels): (Vec<_>, Vec<_>) = match choices {
+            BindingChoices::Keycode => KEYCODE_CHOICES.iter().copied().unzip(),
+            BindingChoices::Behavior => Behavior::ALL
+                .iter()
+                .map(|(b, label)| (b.value(), *label))
+                .unzip(),
+            BindingChoices::Modifier => HOLD_MODIFIERS.iter().map(|&m| (m, m)).unzip(),
+        };
+        (
+            Rc::<[_]>::from(values),
+            labels
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Rc<[String]>>(),
+        )
+    });
+    let selected_index = values.iter().position(|candidate| *candidate == value);
+    rsx! {
+        SelectFieldView {
+            label, aria_label, selected_index, labels, disabled,
+            on_select_index: move |index: usize| {
+                if let Some(value) = values.get(index) {
+                    on_commit.call((*value).to_owned());
+                }
+            },
+        }
+    }
 }
 
 #[component]
@@ -34,10 +75,6 @@ pub fn BindingEditor(
     on_commit: EventHandler<(String, BindingTarget, KeyBinding)>,
 ) -> Element {
     let behavior = Behavior::from_binding(&value);
-    let behavior_opts: Vec<_> = Behavior::ALL
-        .iter()
-        .map(|(b, l)| (b.value().to_owned(), (*l).to_owned()))
-        .collect();
     let layer_opts: Vec<_> = layers
         .iter()
         .map(|l| (l.id.clone(), l.name.clone()))
@@ -45,10 +82,6 @@ pub fn BindingEditor(
     let macro_opts: Vec<_> = macros
         .iter()
         .map(|m| (m.id.clone(), m.name.clone()))
-        .collect();
-    let mod_opts: Vec<_> = HOLD_MODIFIERS
-        .iter()
-        .map(|m| ((*m).to_owned(), (*m).to_owned()))
         .collect();
     let emit = {
         let (lid, tgt) = (active_layer_id.clone(), target.clone());
@@ -90,9 +123,9 @@ pub fn BindingEditor(
                     }
                 },
             }
-            SelectField::<String> {
+            StaticBindingSelect {
                 label: "All behaviors".to_owned(), aria_label: format!("Behavior for {label}"),
-                value: behavior.value().to_owned(), options: behavior_opts, disabled: !enabled,
+                value: behavior.value().to_owned(), choices: BindingChoices::Behavior, disabled: !enabled,
                 on_commit: move |v: String| if let Some(b) = Behavior::from_value(&v) { e_beh(choose_behavior(b, &v_beh, &layers, &macros)); },
             }
             div { class: if has_two_cols { "od-field-row" } else { "grid min-w-0 gap-2" },
@@ -101,9 +134,9 @@ pub fn BindingEditor(
                     KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. } => Some(("Tap", tap.clone())),
                     _ => None,
                 } {
-                    SelectField::<String> {
+                    StaticBindingSelect {
                         label: kc_label.to_owned(), aria_label: format!("{kc_label} for {label}"),
-                        value: kc_val, options: keycode_options(), disabled: !enabled,
+                        value: kc_val, choices: BindingChoices::Keycode, disabled: !enabled,
                         on_commit: move |v: String| if let Some(next) = with_keycode(&v_kc, v) { e_kc(next); },
                     }
                 }
@@ -111,9 +144,9 @@ pub fn BindingEditor(
                     {
                         let tap = tap.clone();
                         rsx! {
-                            SelectField::<String> {
+                            StaticBindingSelect {
                                 label: "Hold modifier".to_owned(), aria_label: format!("Hold modifier for {label}"),
-                                value: hold.clone(), options: mod_opts, disabled: !enabled,
+                                value: hold.clone(), choices: BindingChoices::Modifier, disabled: !enabled,
                                 on_commit: move |v: String| e_hold(KeyBinding::ModTap { hold: v, tap: tap.clone() }),
                             }
                         }
@@ -267,7 +300,7 @@ pub fn MacroEditor(
                                                     on_commit: move |v: f64| on_action.call(MacroEditAction::Change { macro_id: id_v.clone(), change: MacroChange::Step { index: idx, value: MacroStep::Wait { ms: v.round() as u32 } } }),
                                                 }
                                             } else {
-                                                SelectField::<String> {
+                                                StaticBindingSelect {
                                                     label: "Keycode".to_owned(),
                                                     value: match step {
                                                         MacroStep::Tap { binding: KeyBinding::KeyPress { keycode } }
@@ -275,7 +308,7 @@ pub fn MacroEditor(
                                                         | MacroStep::Release { binding: KeyBinding::KeyPress { keycode } } => keycode.clone(),
                                                         _ => "A".into(),
                                                     },
-                                                    options: keycode_options(), disabled: !enabled,
+                                                    choices: BindingChoices::Keycode, disabled: !enabled,
                                                     on_commit: move |kc: String| {
                                                         let b = KeyBinding::KeyPress { keycode: kc };
                                                         let next = match step_clone {

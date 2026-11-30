@@ -3,6 +3,8 @@ use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Lifecycle, Scope};
 use boardstudio_web_ui_model::wiring::{PcbWiringResolution, WiringPlanIdentity};
 use dioxus::prelude::*;
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// One wiring solve shared by the PCB, Keymap and Export workspaces and the
@@ -59,7 +61,22 @@ pub fn use_pcb_wiring_shared(runtime: Rc<Runtime>, enabled: bool) -> SharedPcbWi
             }
         }
     });
+    #[cfg(target_arch = "wasm32")]
+    let pending = use_hook(|| Rc::new(Cell::new(None::<dioxus::core::Task>)));
+    #[cfg(target_arch = "wasm32")]
+    use_drop({
+        let pending = pending.clone();
+        move || {
+            if let Some(task) = pending.take() {
+                task.cancel();
+            }
+        }
+    });
     use_effect(use_reactive((&identity,), move |(identity,)| {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(task) = pending.take() {
+            task.cancel();
+        }
         let Some(target) = identity else {
             return;
         };
@@ -67,9 +84,25 @@ pub fn use_pcb_wiring_shared(runtime: Rc<Runtime>, enabled: bool) -> SharedPcbWi
             &*resolution.peek(),
             PcbWiringResolution::Current { identity: resolved, .. } if resolved == &target
         );
-        if !already_current {
-            resolve.call(());
+        if already_current {
+            return;
         }
+        #[cfg(target_arch = "wasm32")]
+        if matches!(&*resolution.peek(), PcbWiringResolution::Idle) {
+            let runtime = runtime.clone();
+            let pending_slot = pending.clone();
+            pending.set(Some(spawn(async move {
+                boardstudio_web_runtime::platform::yield_for_paint().await;
+                pending_slot.take();
+                if matches!(&*resolution.peek(), PcbWiringResolution::Idle)
+                    && current_input(&runtime).is_some_and(|(identity, _, _)| identity == target)
+                {
+                    resolve.call(());
+                }
+            })));
+            return;
+        }
+        resolve.call(());
     }));
     SharedPcbWiring {
         resolution_signal: resolution,
