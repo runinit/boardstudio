@@ -6,9 +6,9 @@
 use boardstudio_application::AcceptedSnapshot;
 use boardstudio_application::{GenerationStatus, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core_kernel::hash::sha256_hex;
-use boardstudio_core_mechanical::mechanical::{
-    MechanicalInputs, MechanicalTarget, effective_inputs,
-};
+use boardstudio_core_mechanical::mechanical::MechanicalInputs;
+#[cfg(test)]
+use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
 use boardstudio_model::model::{ProjectDoc, SceneDelta};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -150,15 +150,7 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
     #[cfg(test)]
     PHYSICAL_FINGERPRINT_COMPUTE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
 
-    let target = match &scope.instance_id {
-        Some(instance_id) => MechanicalTarget::Instance {
-            instance_id: instance_id.clone(),
-        },
-        None => MechanicalTarget::Board {
-            board_id: scope.board_id.clone(),
-        },
-    };
-    let computed = effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target)
+    let computed = boardstudio_web_host::cad_jobs::effective_inputs_cached(snapshot, scope)
         .ok()
         .and_then(|inputs| case_fingerprint_for_inputs(snapshot, scope, &inputs));
 
