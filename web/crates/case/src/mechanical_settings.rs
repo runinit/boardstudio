@@ -419,12 +419,27 @@ fn use_accepted_resolution(
     workspace: Signal<Workspace>,
 ) -> (bool, Option<Rc<MechanicalAssembly>>) {
     let mut deferred = use_signal(|| None::<(SnapshotKey, Option<Rc<MechanicalAssembly>>)>);
+    let has_resolved_scope = use_hook(|| Rc::new(std::cell::RefCell::new(None::<Scope>)));
     let warm = use_memo(use_reactive((key,), {
         let runtime = runtime.clone();
+        let has_resolved_scope = has_resolved_scope.clone();
         move |(key,)| {
             let key = key?;
-            try_resolved_mechanical_cached(&key.accepted(&runtime)?, &key.scope)
-                .map(|(assembly, _)| assembly)
+            let accepted = key.accepted(&runtime)?;
+            if let Some((assembly, _)) = try_resolved_mechanical_cached(&accepted, &key.scope) {
+                *has_resolved_scope.borrow_mut() = Some(key.scope.clone());
+                return Some(assembly);
+            }
+            // Only defer by 1 paint frame on cold Case tab entry for a new
+            // scope; same-scope edits resolve synchronously so draft preview
+            // renders on the same frame without a 1-frame unresolved flicker.
+            if has_resolved_scope.borrow().as_ref() == Some(&key.scope) {
+                return runtime
+                    .resolve_accepted_mechanical_settings(accepted, key.scope)
+                    .ok()
+                    .map(|(assembly, _)| assembly);
+            }
+            None
         }
     }))();
     let pending_key = key.as_ref().filter(|_| warm.is_none()).cloned();
@@ -438,6 +453,7 @@ fn use_accepted_resolution(
             return;
         };
         let runtime = runtime.clone();
+        let has_resolved_scope = has_resolved_scope.clone();
         task.set(Some(spawn(async move {
             boardstudio_web_runtime::platform::yield_for_paint().await;
             if *workspace.peek() != Workspace::Case || runtime.scope().as_ref() != Some(&key.scope)
@@ -451,6 +467,7 @@ fn use_accepted_resolution(
                 .resolve_accepted_mechanical_settings(accepted, key.scope.clone())
                 .ok()
                 .map(|(assembly, _)| assembly);
+            *has_resolved_scope.borrow_mut() = Some(key.scope.clone());
             deferred.set(Some((key, assembly)));
         })));
     }));

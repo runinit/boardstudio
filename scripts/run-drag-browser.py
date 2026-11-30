@@ -759,11 +759,14 @@ class Smoke:
         input_actions(self.browser, "pointer", UP)
         after = wait_for(lambda: self.persisted_after(before["revision"]),
                          "gasket live drag durable revision", 60)
-        wait_for(lambda: self.case_live_state()["scenes"] == 1, "single canonical handoff", 120)
+        # Wait for exact geometry to land, then verify bounded post-release
+        # handoff (instant draft + async PCB/keycap settle + exact CAD).
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after gasket save", 120)
+        scenes = self.case_live_state()["scenes"]
+        require(1 <= scenes <= 4, f"expected bounded handoff setScene calls, got {scenes}")
         before_anchors, after_anchors = gasket_anchors(before), gasket_anchors(after)
         require(after_anchors.get(support_id) is not None
                 and after_anchors[support_id] != before_anchors.get(support_id),
