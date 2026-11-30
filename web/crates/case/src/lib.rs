@@ -24,6 +24,7 @@ pub(crate) mod parts {
 }
 
 pub use boardstudio_web_ui_shared::case_display;
+mod case_draft_preview;
 pub mod case_generation_admission;
 pub mod case_gesture_math;
 mod case_handles;

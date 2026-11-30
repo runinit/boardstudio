@@ -54,12 +54,28 @@ pub(super) fn project_source(
                     .unwrap_or_default();
                 for body in &scene.result.bodies {
                     let descriptor = descriptors.iter().find(|d| d.id == body.id);
-                    let prepared_body = scene.prepared.bodies.iter().find(|b| b.body.id == body.id);
+                    let source_body = if scene.prepared.bodies.is_empty() {
+                        scene.mechanical.as_ref().and_then(|assembly| {
+                            assembly
+                                .case
+                                .bodies
+                                .iter()
+                                .map(|ir| &ir.body)
+                                .find(|b| b.id == body.id)
+                        })
+                    } else {
+                        scene
+                            .prepared
+                            .bodies
+                            .iter()
+                            .map(|ir| &ir.body)
+                            .find(|b| b.id == body.id)
+                    };
                     let role = descriptor
                         .map(|d| d.role)
-                        .or_else(|| prepared_body.map(|b| b.body.effective_role()));
-                    let explosion_group = prepared_body
-                        .and_then(|b| b.body.explosion_group)
+                        .or_else(|| source_body.map(|b| b.effective_role()));
+                    let explosion_group = source_body
+                        .and_then(|b| b.explosion_group)
                         .map(|group| group.as_str());
                     let color = role.map(crate::viewport_3d::assembly_projection::body_role_color);
                     bodies.push(body_entry(body, color, explosion_group));
@@ -527,4 +543,89 @@ fn model_entries(
         }
     }
     models
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_model::model::{ExplosionGroup, PreparedCaseAssemblyIR, Vec2};
+    use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult, resolved_mechanical_cached};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
+
+    #[test]
+    fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("draft-renderer")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
+            .with(|doc| doc.mechanical = Some(default_mech_config("board")))
+            .build();
+        runtime.open_project(document).unwrap();
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.model().accepted.unwrap();
+        let revision = snapshot.document.revision;
+        let identity = ViewerIdentity {
+            scope: scope.clone(),
+            snapshot_token: snapshot.token,
+            revision,
+            renderer_sequence: 1,
+        };
+        let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
+        let mut assembly = (*assembly).clone();
+        let body = &mut assembly.case.bodies[0].body;
+        body.explosion_group = Some(ExplosionGroup::LowerGasket);
+        let body_id = body.id.clone();
+        let draft = Rc::new(CadScene {
+            scope,
+            token: snapshot.token,
+            contours: snapshot.scene.board_contours[0].contours.clone(),
+            snapshot,
+            result: CadResult {
+                revision,
+                bodies: vec![CadBodyMesh {
+                    id: body_id.clone(),
+                    name: body.name.clone(),
+                    positions: vec![0., 0., 1., 1., 0., 1., 0., 1., 1.],
+                    normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.],
+                }],
+                ..CadResult::default()
+            },
+            prepared: PreparedCaseAssemblyIR {
+                revision,
+                bodies: Vec::new(),
+            },
+            physical_fingerprint: None,
+            mechanical: Some(assembly),
+            exact: false,
+        });
+        let source = ViewportSource::Case(CaseViewerSource {
+            scene: Some(draft.clone()),
+            preview: None,
+            toolbar_extra: None,
+            edit_labels: Vec::new(),
+            edit_mode: None,
+            handle_source: None,
+            handles: Vec::new(),
+            handle_preview: None,
+            gesture_message: None,
+            selected_reference: None,
+        });
+        assert!(source.is_current(&runtime));
+        let payload =
+            project_source(&source, &identity, "dark", "pcb", None, None, None, None).unwrap();
+        let mesh = payload
+            .meshes
+            .bodies
+            .iter()
+            .find(|mesh| mesh.id == body_id)
+            .unwrap();
+        assert_eq!(mesh.explosion_group.as_deref(), Some("lower-gasket"));
+        assert_eq!(payload.input["keepCamera"], true);
+
+        runtime.set_cad_scene_test(Some(Rc::new(CadScene {
+            exact: true,
+            ..(*draft).clone()
+        })));
+        assert!(!source.is_current(&runtime));
+    }
 }

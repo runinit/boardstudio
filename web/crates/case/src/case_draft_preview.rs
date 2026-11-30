@@ -1,0 +1,308 @@
+//! Viewport-local geometry for the interval before accepted exact CAD is ready.
+
+use crate::runtime::CadScene;
+use boardstudio_application::{AcceptedSnapshot, Scope};
+use boardstudio_model::model::{
+    BodyOp, BodyRole, CaseIR, CaseKind, Contour, FeatureSemantic, MechanicalAssembly,
+    PreparedCaseAssemblyIR, Vec2, polygon_contains, polygon_signed_area,
+};
+use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult};
+use boardstudio_web_ui_shared::viewport_3d::live_preview::{
+    extruded_polygon_mesh, hollow_rim_mesh, sloped_prism_mesh,
+};
+use std::rc::Rc;
+
+pub(crate) fn build_draft_case_scene(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    assembly: &MechanicalAssembly,
+    contours: &[Contour],
+) -> Option<Rc<CadScene>> {
+    if assembly.case.bodies.is_empty() {
+        return None;
+    }
+    let revision = snapshot.document.revision;
+    let bodies = assembly
+        .case
+        .bodies
+        .iter()
+        .map(|ir| draft_body(ir, contours))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Rc::new(CadScene {
+        scope: scope.clone(),
+        token: snapshot.token,
+        snapshot: snapshot.clone(),
+        result: CadResult {
+            revision,
+            bodies,
+            ..CadResult::default()
+        },
+        prepared: PreparedCaseAssemblyIR {
+            revision,
+            bodies: Vec::new(),
+        },
+        physical_fingerprint: None,
+        mechanical: Some(assembly.clone()),
+        exact: false,
+        contours: contours.to_vec(),
+    }))
+}
+
+fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
+    let body = &ir.body;
+    let contours = if ir.contours.iter().any(|contour| !contour.hole) {
+        &ir.contours
+    } else {
+        board_contours
+    };
+    let base = body.z.unwrap_or(0.0);
+    let wall = body.wall_height.unwrap_or(0.0).max(0.0);
+    let slab_base = if body.kind == CaseKind::Lid {
+        base + wall
+    } else {
+        base
+    };
+    let slab_top = slab_base + body.thickness;
+    let has_rim = wall > 0.0 && body.kind != CaseKind::Plate;
+    let open_slab = matches!(
+        body.effective_role(),
+        BodyRole::TopCase | BodyRole::MidLayer
+    );
+    let pose = (!body.pose.is_identity()).then_some(body.pose);
+    let wedge = body.ops.iter().find_map(|op| match op {
+        BodyOp::ClipPlane {
+            origin,
+            normal,
+            semantic: Some(FeatureSemantic::TypingWedge),
+            ..
+        } => Some((*origin, *normal)),
+        _ => None,
+    });
+    let mut mesh = CadBodyMesh {
+        id: body.id.clone(),
+        name: body.name.clone(),
+        positions: Vec::new(),
+        normals: Vec::new(),
+    };
+    let mut append = |(positions, normals): (Vec<f32>, Vec<f32>)| {
+        if mesh.positions.is_empty() {
+            mesh.positions = positions;
+            mesh.normals = normals;
+        } else {
+            mesh.positions.extend(positions);
+            mesh.normals.extend(normals);
+        }
+    };
+
+    for outer in contours.iter().filter(|contour| !contour.hole) {
+        let ring = &outer.points;
+        // Keep the main opening in a bezel or frame. Small fabrication cutouts
+        // and the exact shell's CSG features arrive with the exact scene.
+        let opening = contours
+            .iter()
+            .filter(|contour| (has_rim || open_slab) && contour.hole)
+            .map(|contour| contour.points.as_slice())
+            .filter(|hole| hole.first().is_some_and(|&p| polygon_contains(ring, p)))
+            .map(|hole| (polygon_signed_area(hole).abs(), hole))
+            .max_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, hole)| hole);
+        let slab = if let Some(plane) = wedge {
+            sloped_prism_mesh(ring, slab_top, plane, pose)
+        } else if open_slab && let Some(opening) = opening {
+            hollow_rim_mesh(ring, opening, slab_base, slab_top, pose)
+        } else {
+            None
+        };
+        append(slab.or_else(|| extruded_polygon_mesh(ring, slab_base, slab_top, pose))?);
+
+        if has_rim {
+            let inset = body
+                .wall_thickness
+                .and_then(|width| inset_ring(ring, width));
+            let cavity = inset.as_deref().or(opening).unwrap_or_default();
+            let (low, high) = if body.kind == CaseKind::Tray {
+                (slab_top, slab_top + wall)
+            } else {
+                (base, slab_base)
+            };
+            append(
+                hollow_rim_mesh(ring, cavity, low, high, pose)
+                    .or_else(|| extruded_polygon_mesh(ring, low, high, pose))?,
+            );
+        }
+    }
+    (!mesh.positions.is_empty()).then_some(mesh)
+}
+
+/// Intersect the adjacent offset lines at each corner. A collapsed draft
+/// inset falls back to an authored opening or solid stock.
+fn inset_ring(ring: &[Vec2], width: f64) -> Option<Vec<Vec2>> {
+    let ring = if ring.first() == ring.last() && !ring.is_empty() {
+        &ring[..ring.len() - 1]
+    } else {
+        ring
+    };
+    let area = polygon_signed_area(ring);
+    if area == 0.0 || !area.is_finite() || !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    let normal = |a: Vec2, b: Vec2| {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let length = dx.hypot(dy);
+        (length > 0.0).then(|| {
+            let gain = area.signum() / length;
+            Vec2 {
+                x: -dy * gain,
+                y: dx * gain,
+            }
+        })
+    };
+    let n = ring.len();
+    let inset = (0..n)
+        .map(|i| {
+            let p = ring[i];
+            let a = normal(ring[(i + n - 1) % n], p)?;
+            let b = normal(p, ring[(i + 1) % n])?;
+            let scale = width / (1.0 + a.x * b.x + a.y * b.y);
+            let q = Vec2 {
+                x: p.x + scale * (a.x + b.x),
+                y: p.y + scale * (a.y + b.y),
+            };
+            (q.x.is_finite() && q.y.is_finite()).then_some(q)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let inset_area = polygon_signed_area(&inset);
+    (inset_area * area > 0.0
+        && inset_area.abs() < area.abs()
+        && (0..n).all(|i| {
+            let j = (i + 1) % n;
+            // Past collapse, corresponding edges can point backwards even if
+            // the polygon still appears to have the same winding.
+            (ring[j].x - ring[i].x) * (inset[j].x - inset[i].x)
+                + (ring[j].y - ring[i].y) * (inset[j].y - inset[i].y)
+                > 0.0
+        }))
+    .then_some(inset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_application::{CoreEngine, SessionEpoch, SnapshotToken};
+    use boardstudio_model::model::{EnclosureArchitecture, ProjectDoc, TwoPieceSpec};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, empty_scene};
+    use std::sync::Arc;
+
+    #[test]
+    fn configured_bodies_keep_draft_identity_foam_visibility_and_typing_wedge() {
+        let gasket: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../core/tests/fixtures/internal-gasket-v1/rectangle.json"
+        ))
+        .unwrap();
+        let gasket_doc: ProjectDoc = serde_json::from_value(gasket["document"].clone()).unwrap();
+        let contours: Vec<Contour> = serde_json::from_value(gasket["contours"].clone()).unwrap();
+        let two_piece = EnclosureArchitecture::TwoPiece {
+            spec: TwoPieceSpec {
+                bezel_top_height: 8.0,
+                bezel_margin: 4.0,
+                parting_seam_z: None,
+                lip: None,
+                blocker: None,
+            },
+        };
+        for (gasket, architecture, tilt, foam) in [
+            (false, None, 0., true),
+            (true, None, 0., false),
+            (false, Some(two_piece.clone()), 7., true),
+            (false, Some(two_piece), 0., false),
+        ] {
+            let document = if gasket {
+                gasket_doc.clone()
+            } else {
+                TestDoc::new("case-draft")
+                    .board("board", &[])
+                    .with(|doc| {
+                        let mut configuration = default_mech_config("board");
+                        configuration.architecture = architecture;
+                        configuration.exterior_profile.typing_angle_deg = tilt;
+                        configuration.plate_foam_thickness = if foam { 2. } else { 0. };
+                        configuration.bottom_foam_thickness = if foam { 1. } else { 0. };
+                        doc.mechanical = Some(configuration);
+                    })
+                    .build()
+            };
+            let snapshot = AcceptedSnapshot {
+                token: SnapshotToken(7),
+                session_epoch: SessionEpoch(1),
+                scene: empty_scene(document.revision),
+                document: Arc::new(document),
+            };
+            let scope = Scope {
+                session_epoch: snapshot.session_epoch,
+                scope_epoch: 0,
+                document_id: snapshot.document.id.clone(),
+                board_id: "board".into(),
+                instance_id: None,
+            };
+            let assembly = CoreEngine::resolve_mechanical(&snapshot.document, &contours);
+            let draft = build_draft_case_scene(&snapshot, &scope, &assembly, &contours).unwrap();
+            assert!(!draft.exact);
+            assert_eq!(draft.scope, scope);
+            assert_eq!(draft.token, snapshot.token);
+            assert_eq!(draft.result.revision, snapshot.document.revision);
+            assert_eq!(draft.prepared.revision, snapshot.document.revision);
+            assert!(draft.prepared.bodies.is_empty());
+            assert!(draft.physical_fingerprint.is_none());
+            assert_eq!(draft.result.bodies.len(), assembly.case.bodies.len());
+            let draft_irs = &draft.mechanical.as_ref().unwrap().case.bodies;
+            for ((mesh, ir), draft_ir) in draft
+                .result
+                .bodies
+                .iter()
+                .zip(&assembly.case.bodies)
+                .zip(draft_irs)
+            {
+                assert_eq!(mesh.id, ir.body.id);
+                assert_eq!(draft_ir.body.explosion_group, ir.body.explosion_group);
+                assert!(!mesh.positions.is_empty());
+                assert_eq!(mesh.positions.len(), mesh.normals.len());
+                assert!(
+                    mesh.positions
+                        .iter()
+                        .chain(&mesh.normals)
+                        .all(|v| v.is_finite())
+                );
+            }
+            let has = |id| draft.result.bodies.iter().any(|mesh| mesh.id == id);
+            assert!(has("bottom") && has("plate"));
+            assert_eq!(has("plate-foam"), foam);
+            assert_eq!(has("bottom-foam"), foam);
+            if gasket {
+                assert!(
+                    draft_irs
+                        .iter()
+                        .any(|ir| ir.body.effective_role() == BodyRole::GasketElement)
+                );
+            }
+            if has("top-case") {
+                let bottom = draft
+                    .result
+                    .bodies
+                    .iter()
+                    .find(|body| body.id == "bottom")
+                    .unwrap();
+                assert_eq!(
+                    bottom
+                        .normals
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .any(|n| n[2] < 0. && n[1].abs() > 0.01),
+                    tilt > 0.
+                );
+            } else {
+                assert_eq!(tilt, 0.);
+            }
+        }
+    }
+}

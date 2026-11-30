@@ -17,6 +17,8 @@ use crate::shared_viewer::{
 };
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::{Scope, SnapshotToken};
+use boardstudio_model::model::MechanicalAssembly;
+use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
 use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
@@ -217,6 +219,67 @@ impl CaseViewportSource {
     }
 }
 
+fn use_case_scenes(
+    runtime: &Rc<Runtime>,
+    scope: &Scope,
+    retained: Option<Rc<CadScene>>,
+    live_preview: bool,
+    mechanical: Option<(&ScopedOwner, &Rc<MechanicalAssembly>)>,
+) -> (Option<Rc<CadScene>>, Option<Rc<CadScene>>) {
+    let owner = runtime.with_model(|model| {
+        model
+            .accepted
+            .as_ref()
+            .map(|snapshot| ScopedOwner::capture(snapshot, scope.clone()))
+    });
+    let exact = retained
+        .as_ref()
+        .filter(|scene| {
+            scene.exact
+                && owner.as_ref().is_some_and(|owner| {
+                    owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
+                        && scene.token == owner.token
+                })
+        })
+        .cloned();
+    // Wait for the inspector's accepted assembly so a cold draft never starts
+    // a second synchronous mechanical resolution on the viewport render path.
+    let draft_owner = owner.filter(|_| live_preview && exact.is_none());
+    let assembly = mechanical
+        .filter(|(owner, _)| Some(*owner) == draft_owner.as_ref())
+        .map(|(_, assembly)| assembly.clone());
+    let assembly_ptr = assembly.as_ref().map(Rc::as_ptr);
+    let draft_scene = use_memo(use_reactive((&draft_owner, &assembly_ptr), {
+        let runtime = runtime.clone();
+        move |(owner, _)| {
+            let owner = owner?;
+            let assembly = assembly.as_ref()?;
+            let snapshot = runtime.with_model(|model| model.accepted.clone())?;
+            if !owner.is_current(runtime.scope().as_ref(), Some(&snapshot), None) {
+                return None;
+            }
+            let captured = captured_case_inputs_cached(&snapshot, &owner.scope).ok()?;
+            let contours = captured
+                .1
+                .board_contours
+                .iter()
+                .find(|entry| entry.board_id == owner.scope.board_id)
+                .map_or(&[][..], |entry| entry.contours.as_slice());
+            crate::case_draft_preview::build_draft_case_scene(
+                &snapshot,
+                &owner.scope,
+                assembly,
+                contours,
+            )
+        }
+    }));
+    let displayed = exact
+        .clone()
+        .or_else(|| draft_owner.and_then(|_| draft_scene()))
+        .or(retained);
+    (displayed, exact)
+}
+
 #[component]
 pub(crate) fn CaseViewport(
     source: CaseViewportSource,
@@ -226,24 +289,35 @@ pub(crate) fn CaseViewport(
     let mechanical_settings =
         try_use_context::<mechanical_settings::MechanicalSettingsSlot>().map(|slot| slot.current());
     let scope = source.scope();
-    let (token, revision, scene, preview) = match &source {
+    let (retained_scene, preview, fallback_identity) = match &source {
         CaseViewportSource::Scene { scene, pcb_preview } => (
-            scene.token,
-            scene.snapshot.document.revision,
             Some(scene.clone()),
             pcb_preview.clone(),
+            (scene.token, scene.snapshot.document.revision),
         ),
         CaseViewportSource::Preview(preview) => (
-            preview.owner.snapshot_token,
-            preview.accepted_document.revision,
             None,
             Some(preview.clone()),
+            (
+                preview.owner.snapshot_token,
+                preview.accepted_document.revision,
+            ),
         ),
     };
+    let live_preview = (use_context::<crate::CaseGenerationState>().live_preview)();
+    let mechanical = mechanical_settings.as_ref().and_then(|settings| {
+        settings
+            .identity()
+            .zip(settings.scene.as_ref()?.assembly.as_ref())
+    });
+    let (displayed_scene, exact_scene) =
+        use_case_scenes(&runtime, scope, retained_scene, live_preview, mechanical);
+    let (token, revision) = displayed_scene.as_ref().map_or(fallback_identity, |scene| {
+        (scene.token, scene.snapshot.document.revision)
+    });
     let (keycaps_preview, keycaps_feedback) =
         use_case_keycaps(runtime.clone(), scope, token, revision);
     let instance_selection = use_context::<InstanceSelection>();
-    let live_preview = (use_context::<crate::CaseGenerationState>().live_preview)();
     let selection_adapter = use_context::<SelectionAdapter>();
     let selection = use_context::<CaseSelection>();
     let theme = use_context::<ResolvedAppearance>().0;
@@ -257,7 +331,7 @@ pub(crate) fn CaseViewport(
             .map(|summary| summary.title)
     };
     let display = selection.display_value(scope);
-    let selected_layer = scene.as_ref().map_or_else(
+    let selected_layer = displayed_scene.as_ref().map_or_else(
         || "pcb".to_owned(),
         |scene| {
             let layer = selection.layer_id(scope);
@@ -268,7 +342,7 @@ pub(crate) fn CaseViewport(
             }
         },
     );
-    let focus_request = scene.as_ref().and_then(|scene| {
+    let focus_request = exact_scene.as_ref().and_then(|scene| {
         let layer = selection.layer.read();
         let id = layer
             .as_ref()
@@ -286,7 +360,7 @@ pub(crate) fn CaseViewport(
             target_ids: vec![id],
         })
     });
-    let handles = scene.as_ref().map_or_else(Vec::new, |scene| {
+    let handles = exact_scene.as_ref().map_or_else(Vec::new, |scene| {
         let settings = mechanical_settings
             .as_ref()
             .filter(|settings| settings.is_editable_for(&scene.scope, &scene.snapshot));
@@ -306,13 +380,8 @@ pub(crate) fn CaseViewport(
     let edit_mode = use_signal(|| None::<usize>);
     let mut gesture_field = use_signal(|| None::<String>);
     let mut gesture_message = use_signal(|| None::<String>);
-    let drag_key = (
-        scope.clone(),
-        token,
-        revision,
-        scene.as_ref().map(Rc::as_ptr),
-    );
-    let last_drag_key = use_hook(|| Rc::new(RefCell::new(drag_key.clone())));
+    let drag_key = exact_scene.as_ref().map(Rc::as_ptr);
+    let last_drag_key = use_hook(|| Rc::new(RefCell::new(drag_key)));
     use_effect(use_reactive((&drag_key, &live_preview), {
         let gesture = gesture.clone();
         let last_drag_key = last_drag_key.clone();
@@ -339,15 +408,12 @@ pub(crate) fn CaseViewport(
         }
     });
     let current = {
-        let scene = scene.clone();
+        let scene = displayed_scene.clone();
         let preview = preview.clone();
         let runtime = runtime.clone();
         Rc::new(move |identity: &ViewerIdentity| match scene.as_ref() {
             Some(scene) => {
                 let model = runtime.model();
-                // Snapshot-exact viewer ownership via ScopedOwner: the identity
-                // still names both the viewed scene snapshot and the live
-                // accepted snapshot (token and revision included).
                 let owner: ScopedOwner = ScopedOwner::new(
                     identity.scope.clone(),
                     identity.snapshot_token,
@@ -356,10 +422,16 @@ pub(crate) fn CaseViewport(
                 instance_selection.is_current(&model)
                     && owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
                     && owner.is_current(runtime.scope().as_ref(), model.accepted.as_ref(), None)
-                    && runtime
-                        .cad_scene()
-                        .as_ref()
-                        .is_some_and(|current| Rc::ptr_eq(current, scene))
+                    && {
+                        let retained = runtime.cad_scene();
+                        if scene.exact {
+                            retained.is_some_and(|current| Rc::ptr_eq(&current, scene))
+                        } else {
+                            retained.is_none_or(|current| {
+                                !current.exact || current.token != scene.token
+                            })
+                        }
+                    }
             }
             None => preview.as_ref().is_some_and(|preview| {
                 identity.scope == preview.owner.scope
@@ -372,7 +444,8 @@ pub(crate) fn CaseViewport(
     };
     let on_signal = {
         let runtime = runtime.clone();
-        let scene = scene.clone();
+        let displayed_scene = displayed_scene.clone();
+        let exact_scene = exact_scene.clone();
         let preview = preview.clone();
         let handles = handles.clone();
         let settings = mechanical_settings.clone();
@@ -398,35 +471,41 @@ pub(crate) fn CaseViewport(
                 runtime.report(message);
                 return;
             }
-            let Some(scene) = scene.as_ref() else { return };
             match event.kind {
-                ViewerSignalKind::Picked(id) | ViewerSignalKind::LayerSelected(id)
-                    if is_layer(scene, &id) =>
-                {
-                    selection.select_layer(scene.scope.clone(), id.clone());
+                ViewerSignalKind::Picked(id) | ViewerSignalKind::LayerSelected(id) => {
+                    if let Some(scene) = displayed_scene
+                        .as_ref()
+                        .filter(|scene| is_layer(scene, &id))
+                    {
+                        selection.select_layer(scene.scope.clone(), id);
+                    }
                 }
                 ViewerSignalKind::HandleGesture {
                     phase,
                     handle_id,
                     point,
-                } => handle_case_gesture(
-                    scene,
-                    &event.identity,
-                    settings.as_ref(),
-                    &handles,
-                    &gesture,
-                    &mut handle_preview,
-                    &mut live_frame,
-                    &mut live_callout,
-                    &mut gesture_field,
-                    &mut gesture_message,
-                    selection,
-                    &runtime,
-                    live_preview,
-                    phase,
-                    &handle_id,
-                    point,
-                ),
+                } => {
+                    if let Some(scene) = exact_scene.as_ref() {
+                        handle_case_gesture(
+                            scene,
+                            &event.identity,
+                            settings.as_ref(),
+                            &handles,
+                            &gesture,
+                            &mut handle_preview,
+                            &mut live_frame,
+                            &mut live_callout,
+                            &mut gesture_field,
+                            &mut gesture_message,
+                            selection,
+                            &runtime,
+                            live_preview,
+                            phase,
+                            &handle_id,
+                            point,
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -440,16 +519,13 @@ pub(crate) fn CaseViewport(
     let _preview_tick = (boardstudio_web_ui_model::use_app_store()
         .previews
         .model_delivery_tick)();
-    // The retained exact scene is always the displayed scene; live drag
-    // feedback rides the `live_preview` frame channel over it (Wave H).
-    let displayed_scene = scene.clone();
-    let mechanical_for_scene = scene.as_ref().and(mechanical_settings.as_ref());
+    let mechanical_for_scene = exact_scene.as_ref().and(mechanical_settings.as_ref());
     let toolbar_extra = case_edit_extra(
         &selected_layer,
         mechanical_for_scene,
         edit_mode(),
         runtime.clone(),
-        scene.clone(),
+        exact_scene.clone(),
     );
     let gesture_message = (|| {
         let Some(field_id) = gesture_field() else {
@@ -491,9 +567,9 @@ pub(crate) fn CaseViewport(
                     toolbar_extra,
                     edit_labels: vec!["Edit gaskets", "Edit mounts"],
                     edit_mode: Some(edit_mode),
-                    handle_source: scene.clone(),
+                    handle_source: exact_scene.clone(),
                     handles: handles.iter().map(crate::case_handles::viewport_handle).collect(),
-                    handle_preview: handle_preview()
+                    handle_preview: exact_scene.as_ref().and(handle_preview())
                         .map(|preview| preview.iter().map(crate::case_handles::viewport_handle).collect()),
                     gesture_message,
                     selected_reference,
@@ -501,7 +577,7 @@ pub(crate) fn CaseViewport(
                 keycaps_preview,
                 model_rows: model_rows.clone(),
                 selected_layer,
-                live_preview: live_frame(),
+                live_preview: exact_scene.as_ref().and(live_frame()),
                 display,
                 resolved_theme: theme,
                 on_signal,
@@ -513,7 +589,7 @@ pub(crate) fn CaseViewport(
             }
         }
         {keycaps_feedback}
-        if let Some(scene) = scene {
+        if let Some(scene) = exact_scene {
             crate::case_collision::CaseCollisionChecks { scene, preview, model_rows }
         }
     }
@@ -698,4 +774,106 @@ fn case_edit_extra(
         Some(unlink) => unlink,
         None => rsx! { p { "Select a gasket in Objects to unlink its mirrored support pair." } },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::CollisionCheckInput;
+    use boardstudio_model::model::Vec2;
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
+    use dioxus::core::{ScopeId, VirtualDom};
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Scenes {
+        live_preview: Cell<bool>,
+        displayed: RefCell<Option<Rc<CadScene>>>,
+        exact: RefCell<Option<Rc<CadScene>>>,
+    }
+
+    fn scene_host() -> Element {
+        let runtime = use_context::<Rc<Runtime>>();
+        let scenes = use_context::<Rc<Scenes>>();
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.model().accepted.unwrap();
+        let owner = ScopedOwner::capture(&snapshot, scope.clone());
+        let (assembly, _) =
+            boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&snapshot, &scope).unwrap();
+        let (displayed, exact) = use_case_scenes(
+            &runtime,
+            &scope,
+            runtime.cad_scene(),
+            scenes.live_preview.get(),
+            Some((&owner, &assembly)),
+        );
+        *scenes.displayed.borrow_mut() = displayed;
+        *scenes.exact.borrow_mut() = exact;
+        rsx! {}
+    }
+
+    #[test]
+    fn draft_is_display_only_and_current_exact_scene_replaces_it() {
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-draft-isolation")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
+            .with(|doc| doc.mechanical = Some(default_mech_config("board")))
+            .build();
+        runtime.open_project(document).unwrap();
+        let scenes = Rc::new(Scenes::default());
+        scenes.live_preview.set(true);
+        let mut dom = VirtualDom::new(scene_host);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context(scenes.clone());
+        dom.rebuild_to_vec();
+
+        let draft = scenes
+            .displayed
+            .borrow()
+            .clone()
+            .expect("live preview builds a draft");
+        assert!(!draft.exact);
+        assert!(
+            scenes.exact.borrow().is_none(),
+            "handles and collisions have no source"
+        );
+        assert!(crate::case_handles::project_handles(&draft, true, None).is_empty());
+        assert!(!runtime.collision_check_ready(&CollisionCheckInput::new(
+            draft.clone(),
+            None,
+            None
+        )));
+        assert!(runtime.cad_scene().is_none());
+        let mut rerender = || {
+            dom.mark_dirty(ScopeId::APP);
+            dom.render_immediate_to_vec();
+            scenes.displayed.borrow().clone().unwrap()
+        };
+        assert!(Rc::ptr_eq(&rerender(), &draft));
+
+        let mut previous = (*draft).clone();
+        previous.exact = true;
+        previous.token = SnapshotToken(previous.token.0 - 1);
+        previous.snapshot.token = previous.token;
+        let previous = Rc::new(previous);
+        runtime.set_cad_scene_test(Some(previous.clone()));
+        assert!(Rc::ptr_eq(&rerender(), &draft));
+        assert!(Rc::ptr_eq(&runtime.cad_scene().unwrap(), &previous));
+
+        scenes.live_preview.set(false);
+        assert!(Rc::ptr_eq(&rerender(), &previous));
+        assert!(scenes.exact.borrow().is_none());
+        scenes.live_preview.set(true);
+        assert!(!rerender().exact);
+
+        let exact = Rc::new(CadScene {
+            exact: true,
+            ..(*draft).clone()
+        });
+        runtime.set_cad_scene_test(Some(exact.clone()));
+        assert!(Rc::ptr_eq(&rerender(), &exact));
+        assert!(Rc::ptr_eq(scenes.exact.borrow().as_ref().unwrap(), &exact));
+        assert!(runtime.collision_check_ready(&CollisionCheckInput::new(exact, None, None)));
+    }
 }

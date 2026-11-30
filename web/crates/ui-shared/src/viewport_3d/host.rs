@@ -21,8 +21,8 @@ use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
 use boardstudio_web_runtime::parts_preview::PartsPreviewSnapshot;
 use boardstudio_web_runtime::runtime::{CadScene, KeycapsCadPreview, Runtime};
-use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::state::WorkspaceState;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -812,16 +812,25 @@ impl ViewportSource {
         match self {
             Self::Case(case) => {
                 if let Some(scene) = &case.scene {
-                    runtime.scope().as_ref() == Some(&scene.scope)
-                        && runtime
-                            .model()
-                            .accepted
-                            .as_ref()
-                            .is_some_and(|snapshot| snapshot.token == scene.token)
-                        && runtime
-                            .cad_scene()
-                            .as_ref()
-                            .is_some_and(|current| Rc::ptr_eq(current, scene))
+                    let scope = runtime.scope();
+                    if scope.as_ref() != Some(&scene.scope) {
+                        return false;
+                    }
+                    let retained = runtime.cad_scene();
+                    if scene.exact {
+                        // The runtime may retain the previous exact scene while a new one builds.
+                        retained.is_some_and(|current| Rc::ptr_eq(&current, scene))
+                    } else {
+                        let owner = ScopedOwner::new(
+                            scene.scope.clone(),
+                            scene.token,
+                            scene.snapshot.document.revision,
+                        );
+                        runtime.with_model(|model| {
+                            owner.is_current(scope.as_ref(), model.accepted.as_ref(), None)
+                        }) && retained
+                            .is_none_or(|current| !current.exact || current.token != scene.token)
+                    }
                 } else if let Some(preview) = &case.preview {
                     runtime.native_case_preview().is_some_and(|current| {
                         current.owner == preview.owner && Rc::ptr_eq(&current.lease, &preview.lease)
