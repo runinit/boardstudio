@@ -123,9 +123,24 @@ impl CadWorkerPool {
     }
 }
 
+/// One resolved (or failed) live-clearance lookup, keyed by the accepted
+/// identity it was resolved against. Failures cache alongside successes so
+/// a board whose snapshot cannot build never re-resolves on every drag
+/// Move; a new accepted identity naturally misses and retries.
+pub(super) struct LiveClearanceCache {
+    pub(super) scope: Scope,
+    pub(super) token: SnapshotToken,
+    pub(super) session_epoch: boardstudio_application::SessionEpoch,
+    pub(super) document_revision: u64,
+    pub(super) scene_revision: u64,
+    pub(super) document: std::sync::Weak<ProjectDoc>,
+    pub(super) snapshot: Option<Rc<boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot>>,
+}
+
 #[derive(Default)]
 pub(super) struct PreviewState {
     pub(super) cad_scene: RefCell<Option<Rc<CadScene>>>,
+    pub(super) live_clearance: RefCell<Option<LiveClearanceCache>>,
     pub(super) native_case_preview: NativePreviewState,
     pub(super) case_model_delivery: ModelDeliveryAdapter,
     pub(super) native_model_delivery: RefCell<NativeModelDeliveryState>,

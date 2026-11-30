@@ -253,8 +253,17 @@ fn parse_oklch_color(inner: &str) -> Option<[f32; 4]> {
         None => (inner, None),
     };
     let mut coords = coords.split_whitespace();
-    let lightness: f64 = coords.next()?.parse().ok()?;
-    let chroma: f64 = coords.next()?.parse().ok()?;
+    // CSS allows lightness (and chroma) as percentages: `oklch(62% 0.2 25)`
+    // is lightness 0.62; percentage chroma maps 100% to 0.4 per spec.
+    let percent_or = |token: &str, percent_scale: f64| -> Option<f64> {
+        if let Some(percent) = token.strip_suffix('%') {
+            percent.parse::<f64>().ok().map(|v| v * percent_scale)
+        } else {
+            token.parse::<f64>().ok()
+        }
+    };
+    let lightness: f64 = percent_or(coords.next()?, 0.01)?;
+    let chroma: f64 = percent_or(coords.next()?, 0.004)?;
     let hue: f64 = coords.next()?.parse().ok()?;
     if coords.next().is_some() || ![lightness, chroma, hue].iter().all(|v| v.is_finite()) {
         return None;
@@ -325,6 +334,12 @@ mod tests {
         );
         assert_color("oklch(1 0 0)", [1.0, 1.0, 1.0, 1.0]);
         assert_color("oklch(0 0 0)", [0.0, 0.0, 0.0, 1.0]);
+        // Percentage lightness/chroma forms equal their fraction forms.
+        assert_color("oklch(65% 0.16 55)", [0.84208, 0.43615, 0.01427, 1.0]);
+        assert_color(
+            "oklch(62% 50% 25)",
+            parse_css_color("oklch(0.62 0.2 25)").unwrap_or_else(|| panic!("fraction form parses")),
+        );
     }
 
     #[test]

@@ -4,10 +4,12 @@
 //! The capture is taken once at gesture Start — an `Rc<LiveClearanceSnapshot>`
 //! (host-cached per accepted revision), proxy meshes authored at the accepted
 //! pose, and a pose-only fingerprint of the scene. Every Move then evaluates
-//! the draft synchronously (`evaluate_drag`) and poses the uploaded proxies by
-//! id; only the Start frame carries proxy mesh bytes, later frames omit
-//! `proxies` so the renderer retains the uploaded set. No CAD job, document
-//! clone, or debounce sits on the Move path.
+//! the draft synchronously (`evaluate_drag`) and poses the proxies by id.
+//! Every frame (Start and Move alike) carries the full proxy set: the `Rc`
+//! mesh buffers make resending cheap and the renderer fingerprint-reuses the
+//! GPU upload, so a coalesced Start or a mid-drag scene resubmit can never
+//! strand a drag without its proxies. No CAD job, document clone, or debounce
+//! sits on the Move path.
 
 use crate::case_gesture_math::mount_radius;
 use crate::mechanical_settings::MechanicalMountCollection as Collection;
@@ -17,7 +19,7 @@ use boardstudio_core_mechanical::mechanical::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
     evaluate_drag,
 };
-use boardstudio_model::model::{MechanicalAssembly, MechanicalGasketSupport, Mount, Pose2, Vec2};
+use boardstudio_model::model::{MechanicalGasketSupport, Mount, Pose2, Vec2};
 use boardstudio_web_host::renderer_host::{
     HighlightSeverity, LiveHighlight, LivePreviewBuffers, LiveProxy, SceneMeshEntry,
 };
@@ -25,7 +27,10 @@ use boardstudio_web_ui_shared::viewport_3d::live_preview::{
     boss_cylinder_proxy, live_translation_matrix, oriented_box_proxy, push_live_pose,
     rigid_2d_delta_matrix,
 };
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 /// The dragged geometry a capture is taken for, borrowed from the gesture
 /// draft at Start.
@@ -76,9 +81,17 @@ pub(crate) struct CaseLiveCapture {
     scope: Scope,
     token: SnapshotToken,
     revision: u64,
-    /// Pose-only fingerprint: the accepted assembly the retained scene was
-    /// projected from. Supports/tracks/stack/part descriptors ride inside it.
-    assembly: MechanicalAssembly,
+    /// Cheap pose-only fingerprint of the accepted assembly the retained
+    /// scene was projected from (revision + support/track/stack/body shape).
+    /// Compared per Move instead of deep-comparing the whole assembly.
+    assembly_revision: u64,
+    support_ids: Vec<String>,
+    track_count: usize,
+    stack_len: usize,
+    body_count: usize,
+    /// Part id → human reference (`SW12`), resolved once at Start so Move
+    /// frames never look parts up for labels or delivered-model tints.
+    part_references: BTreeMap<String, String>,
     suspension_ids: Vec<String>,
     closure_ids: Vec<String>,
     contour_count: usize,
@@ -87,8 +100,18 @@ pub(crate) struct CaseLiveCapture {
     pub(crate) last_frame: Option<Rc<LivePreviewBuffers>>,
 }
 
+impl CaseLiveCapture {
+    pub(crate) fn part_references(&self) -> &BTreeMap<String, String> {
+        &self.part_references
+    }
+}
+
 pub(crate) fn gasket_proxy_id(support_id: &str) -> String {
     format!("live-proxy:gasket:{support_id}")
+}
+
+pub(crate) fn gasket_upper_proxy_id(support_id: &str) -> String {
+    format!("live-proxy:gasket:{support_id}:upper")
 }
 
 pub(crate) fn mount_proxy_id(collection: Collection, mount_id: &str) -> String {
@@ -153,10 +176,22 @@ pub(crate) fn capture_live(
                 posed.push(pair);
             }
             for support in posed {
+                // The compiled pad spans `[pad_inner, pad_inner + width]`
+                // along the support normal, so its centre sits half a width
+                // beyond the pad's inner edge — not on `support.at`.
+                let centre_offset = snapshot.gasket_pad_inner_offset() + support.width * 0.5;
+                let centre = Vec2 {
+                    x: support.at.x + support.normal.x * centre_offset,
+                    y: support.at.y + support.normal.y * centre_offset,
+                };
+                let baseline = || ProxyBaseline::Gasket {
+                    support_id: support.id.clone(),
+                    baseline: support.clone(),
+                };
                 let id = gasket_proxy_id(&support.id);
                 let mesh = oriented_box_proxy(
                     &id,
-                    support.at,
+                    centre,
                     support.tangent,
                     support.length,
                     support.width,
@@ -165,11 +200,26 @@ pub(crate) fn capture_live(
                 proxies.push(ProxySpec {
                     id,
                     mesh,
-                    baseline: ProxyBaseline::Gasket {
-                        support_id: support.id.clone(),
-                        baseline: support.clone(),
-                    },
+                    baseline: baseline(),
                 });
+                // Pad-above-carrier styles seat a second (upper) pad over
+                // the same footprint; it drags rigidly with the lower pad.
+                if let Some(upper_z) = snapshot.gasket_pad_upper_z(support) {
+                    let id = gasket_upper_proxy_id(&support.id);
+                    let mesh = oriented_box_proxy(
+                        &id,
+                        centre,
+                        support.tangent,
+                        support.length,
+                        support.width,
+                        upper_z,
+                    )?;
+                    proxies.push(ProxySpec {
+                        id,
+                        mesh,
+                        baseline: baseline(),
+                    });
+                }
             }
         }
         LiveDragKind::Mount {
@@ -203,7 +253,23 @@ pub(crate) fn capture_live(
         scope: scene.scope.clone(),
         token: scene.token,
         revision: scene.snapshot.document.revision,
-        assembly: assembly.clone(),
+        assembly_revision: assembly.revision,
+        support_ids: assembly
+            .gasket_supports
+            .iter()
+            .map(|support| support.id.clone())
+            .collect(),
+        track_count: assembly.gasket_tracks.len(),
+        stack_len: assembly.stack.len(),
+        body_count: assembly.case.bodies.len(),
+        part_references: scene
+            .snapshot
+            .document
+            .parts
+            .iter()
+            .filter(|part| !part.reference.trim().is_empty())
+            .map(|part| (part.id.clone(), part.reference.clone()))
+            .collect(),
         suspension_ids: suspension.iter().map(|mount| mount.id.clone()).collect(),
         closure_ids: closure.iter().map(|mount| mount.id.clone()).collect(),
         contour_count: scene.contours.len(),
@@ -213,10 +279,10 @@ pub(crate) fn capture_live(
 }
 
 /// Pose-only gate (§2.5): the retained exact scene may stand in for the drag
-/// only while scope/token/revision, the full mechanical assembly, and the
-/// configuration mount sets are unchanged since capture. The draft itself
-/// differs from accepted only in the dragged target (+ mirror pair) by
-/// construction of the gesture math.
+/// only while scope/token/revision, the mechanical assembly fingerprint,
+/// and the configuration mount sets are unchanged since capture. The draft
+/// itself differs from accepted only in the dragged target (+ mirror pair)
+/// by construction of the gesture math.
 pub(crate) fn is_case_pose_only_compatible(
     capture: &CaseLiveCapture,
     scene: &CadScene,
@@ -229,7 +295,16 @@ pub(crate) fn is_case_pose_only_compatible(
         && scene.snapshot.document.revision == capture.revision
         && scene.prepared.revision == capture.revision
         && scene.contours.len() == capture.contour_count
-        && scene.mechanical.as_ref() == Some(&capture.assembly)
+        && scene.mechanical.as_ref().is_some_and(|assembly| {
+            assembly.revision == capture.assembly_revision
+                && assembly.gasket_tracks.len() == capture.track_count
+                && assembly.stack.len() == capture.stack_len
+                && assembly.case.bodies.len() == capture.body_count
+                && capture
+                    .support_ids
+                    .iter()
+                    .eq(assembly.gasket_supports.iter().map(|support| &support.id))
+        })
         && capture
             .suspension_ids
             .iter()
@@ -249,12 +324,17 @@ pub(crate) fn evaluate_live(
     pending: &LivePending<'_>,
 ) -> Vec<LiveInterference> {
     let mut hits = Vec::new();
+    // A support with both pads has two proxies but is one drag target.
+    let mut evaluated: BTreeSet<&str> = BTreeSet::new();
     match pending {
         LivePending::Gasket(supports) => {
             for proxy in &capture.proxies {
                 let ProxyBaseline::Gasket { support_id, .. } = &proxy.baseline else {
                     continue;
                 };
+                if !evaluated.insert(support_id.as_str()) {
+                    continue;
+                }
                 if let Some(support) = supports.iter().find(|support| &support.id == support_id) {
                     hits.extend(evaluate_drag(
                         &capture.snapshot,
@@ -270,6 +350,9 @@ pub(crate) fn evaluate_live(
                 let ProxyBaseline::Mount { mount_id, .. } = &proxy.baseline else {
                     continue;
                 };
+                if !evaluated.insert(mount_id.as_str()) {
+                    continue;
+                }
                 if let Some(mount) = mounts.iter().find(|mount| &mount.id == mount_id) {
                     hits.extend(evaluate_drag(
                         &capture.snapshot,
@@ -299,19 +382,56 @@ fn support_pose(support: &MechanicalGasketSupport) -> Pose2 {
     }
 }
 
-fn proxy_id_for_target(capture: &CaseLiveCapture, target_id: &str) -> Option<String> {
+/// Every proxy standing in for `target_id` (a gasket support may carry a
+/// lower and an upper pad proxy; both tint together).
+fn proxy_ids_for_target<'a>(capture: &'a CaseLiveCapture, target_id: &str) -> Vec<&'a str> {
     capture
         .proxies
         .iter()
-        .find_map(|proxy| match &proxy.baseline {
+        .filter_map(|proxy| match &proxy.baseline {
             ProxyBaseline::Gasket { support_id, .. } if support_id == target_id => {
-                Some(proxy.id.clone())
+                Some(proxy.id.as_str())
             }
             ProxyBaseline::Mount { mount_id, .. } if mount_id == target_id => {
-                Some(proxy.id.clone())
+                Some(proxy.id.as_str())
             }
             _ => None,
         })
+        .collect()
+}
+
+/// Renderer scene object ids that stand for one blocker, so the tint lands
+/// on geometry the user can see: exact gasket pad bodies, keycap bodies,
+/// shell bodies for the case wall, and part placeholders / delivered models
+/// (addressed by part id and by human reference) for component blockers.
+/// Unknown ids are ignored by the renderer, so over-naming is harmless.
+fn blocker_scene_ids(capture: &CaseLiveCapture, hit: &LiveInterference) -> Vec<String> {
+    let id = hit.blocker_id.trim();
+    let mut ids: Vec<String> = match hit.kind {
+        LiveBlockerKind::CaseWall => vec!["bottom".to_owned(), "top".to_owned()],
+        LiveBlockerKind::SiblingGasket => {
+            vec![format!("gasket:{id}:lower"), format!("gasket:{id}:upper")]
+        }
+        LiveBlockerKind::KeycapEnvelope => vec![
+            format!("keycap:{id}"),
+            format!("keycap-legend:{id}"),
+            id.to_owned(),
+        ],
+        _ => vec![id.to_owned()],
+    };
+    if let Some(reference) = capture.part_references.get(id)
+        && !ids.iter().any(|existing| existing == reference)
+    {
+        ids.push(reference.clone());
+    }
+    // A blocker that is itself proxied this gesture (e.g. the mirror pair)
+    // tints through its proxies as well as its exact bodies.
+    for proxy_id in proxy_ids_for_target(capture, id) {
+        if !ids.iter().any(|existing| existing == proxy_id) {
+            ids.push(proxy_id.to_owned());
+        }
+    }
+    ids
 }
 
 fn severity_of(hit: &LiveInterference) -> HighlightSeverity {
@@ -322,27 +442,26 @@ fn severity_of(hit: &LiveInterference) -> HighlightSeverity {
     }
 }
 
-/// Build one live frame: rigid poses for the dragged proxies (and no one
-/// else) plus the full highlight set for `hits`. `include_proxies` is true
-/// only for the Start frame; Move frames leave `proxies` empty so the host
-/// omits them from the wire and the renderer retains the uploaded meshes.
+/// Build one live frame: the full proxy set (every frame — the renderer
+/// fingerprint-reuses unchanged GPU uploads, so a coalesced Start or a
+/// mid-drag resubmit can never lose them), rigid poses for the dragged
+/// proxies (and no one else), plus the full highlight set for `hits`.
 pub(crate) fn build_case_live_frame(
     capture: &CaseLiveCapture,
     pending: &LivePending<'_>,
     hits: &[LiveInterference],
-    include_proxies: bool,
 ) -> LivePreviewBuffers {
-    let mut buffers = LivePreviewBuffers::default();
-    if include_proxies {
-        buffers.proxies = capture
+    let mut buffers = LivePreviewBuffers {
+        proxies: capture
             .proxies
             .iter()
             .map(|proxy| LiveProxy {
                 id: proxy.id.clone(),
                 mesh: proxy.mesh.clone(),
             })
-            .collect();
-    }
+            .collect(),
+        ..LivePreviewBuffers::default()
+    };
     for proxy in &capture.proxies {
         let matrix = match (&proxy.baseline, pending) {
             (
@@ -377,9 +496,10 @@ pub(crate) fn build_case_live_frame(
     let mut tints: BTreeMap<String, HighlightSeverity> = BTreeMap::new();
     for hit in hits {
         let severity = severity_of(hit);
-        for id in proxy_id_for_target(capture, &hit.target_id)
+        for id in proxy_ids_for_target(capture, &hit.target_id)
             .into_iter()
-            .chain([hit.blocker_id.clone()])
+            .map(str::to_owned)
+            .chain(blocker_scene_ids(capture, hit))
         {
             tints
                 .entry(id)
@@ -398,9 +518,17 @@ pub(crate) fn build_case_live_frame(
     buffers
 }
 
-/// Human label for one blocker, e.g. `SW12 socket` / `case wall`.
-pub(crate) fn blocker_label(hit: &LiveInterference) -> String {
-    let id = hit.blocker_id.trim();
+/// Human label for one blocker, e.g. `SW12 socket` / `case wall`. Part
+/// blockers name their Start-resolved reference (`SW12`) instead of the raw
+/// part id; ids that already read as references pass through unchanged.
+pub(crate) fn blocker_label(
+    references: Option<&BTreeMap<String, String>>,
+    hit: &LiveInterference,
+) -> String {
+    let raw = hit.blocker_id.trim();
+    let id = references
+        .and_then(|references| references.get(raw))
+        .map_or(raw, String::as_str);
     match hit.kind {
         LiveBlockerKind::CaseWall => "case wall".to_owned(),
         LiveBlockerKind::Battery => "battery".to_owned(),
@@ -418,8 +546,11 @@ pub(crate) fn blocker_label(hit: &LiveInterference) -> String {
 /// Terse viewport callout for the worst hit: `⚠ -0.8 mm · SW12 socket` (red)
 /// or `0.2 mm clear · case wall` (amber). One decimal only — the live deficit
 /// is a closest-approach estimate, never labelled exact.
-pub(crate) fn callout_text(hit: &LiveInterference) -> String {
-    let label = blocker_label(hit);
+pub(crate) fn callout_text(
+    references: Option<&BTreeMap<String, String>>,
+    hit: &LiveInterference,
+) -> String {
+    let label = blocker_label(references, hit);
     if hit.deficit_mm > 0.0 {
         format!("\u{26a0} -{:.1} mm \u{b7} {label}", hit.deficit_mm)
     } else {
@@ -428,18 +559,21 @@ pub(crate) fn callout_text(hit: &LiveInterference) -> String {
 }
 
 /// Guidance-line text for a valid move with live evaluation available.
-pub(crate) fn guidance_text(hits: &[LiveInterference]) -> String {
+pub(crate) fn guidance_text(
+    references: Option<&BTreeMap<String, String>>,
+    hits: &[LiveInterference],
+) -> String {
     match hits.first() {
         None => "Release to place.".to_owned(),
         Some(hit) if hit.deficit_mm > 0.0 => format!(
             "Overlaps {} by {:.1} mm \u{2014} release to place anyway, or keep dragging.",
-            blocker_label(hit),
+            blocker_label(references, hit),
             hit.deficit_mm
         ),
         Some(hit) => format!(
-            "Tight: {:.1} mm to {} \u{2014} release to place.",
+            "Too close to {} ({:.1} mm clear) \u{2014} release to place.",
+            blocker_label(references, hit),
             -hit.deficit_mm,
-            blocker_label(hit)
         ),
     }
 }
@@ -453,9 +587,12 @@ pub(crate) struct LiveCallout {
     pub red: bool,
 }
 
-pub(crate) fn worst_callout(hits: &[LiveInterference]) -> Option<LiveCallout> {
+pub(crate) fn worst_callout(
+    references: Option<&BTreeMap<String, String>>,
+    hits: &[LiveInterference],
+) -> Option<LiveCallout> {
     hits.first().map(|hit| LiveCallout {
-        text: callout_text(hit),
+        text: callout_text(references, hit),
         at: hit.marker_pose.at,
         z: hit.marker_pose.z,
         red: hit.deficit_mm > 0.0,
@@ -610,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn start_frame_uploads_dragged_and_pair_proxies_move_frame_poses_only() {
+    fn every_frame_carries_dragged_and_pair_proxies_and_poses_only_them() {
         let supports = vec![
             support("s1", v(10.0, 20.0), Some("s2")),
             support("s2", v(90.0, 20.0), Some("s1")),
@@ -622,14 +759,23 @@ mod tests {
         pending[1].at = v(86.0, 20.0);
         pending[2].at = v(51.0, 55.0);
 
-        let start = build_case_live_frame(&capture, &LivePending::Gasket(&supports), &[], true);
+        let start = build_case_live_frame(&capture, &LivePending::Gasket(&supports), &[]);
         assert_eq!(start.proxies.len(), 2, "dragged + pair upload once");
         assert!(start.highlights.is_empty());
 
-        let moved = build_case_live_frame(&capture, &LivePending::Gasket(&pending), &[], false);
-        assert!(
-            moved.proxies.is_empty(),
-            "Move frames retain uploaded proxies"
+        let moved = build_case_live_frame(&capture, &LivePending::Gasket(&pending), &[]);
+        assert_eq!(
+            moved
+                .proxies
+                .iter()
+                .map(|proxy| proxy.id.as_str())
+                .collect::<Vec<_>>(),
+            start
+                .proxies
+                .iter()
+                .map(|proxy| proxy.id.as_str())
+                .collect::<Vec<_>>(),
+            "Move frames carry the same proxy set as Start (H3)"
         );
         assert_eq!(
             moved.ids,
@@ -650,7 +796,7 @@ mod tests {
             hit("s1", "SW12", LiveBlockerKind::HotswapSocket, 0.8),
             hit("s1", "case-wall", LiveBlockerKind::CaseWall, -0.2),
         ];
-        let frame = build_case_live_frame(&capture, &LivePending::Gasket(&supports), &hits, false);
+        let frame = build_case_live_frame(&capture, &LivePending::Gasket(&supports), &hits);
         let by_id: BTreeMap<_, _> = frame
             .highlights
             .iter()
@@ -662,33 +808,52 @@ mod tests {
             "worst severity wins for the dragged proxy"
         );
         assert_eq!(by_id.get("SW12"), Some(&HighlightSeverity::Red));
-        assert_eq!(by_id.get("case-wall"), Some(&HighlightSeverity::Amber));
+        // CaseWall blockers tint the shell bodies, not the raw owner id.
+        assert_eq!(by_id.get("bottom"), Some(&HighlightSeverity::Amber));
+        assert_eq!(by_id.get("top"), Some(&HighlightSeverity::Amber));
+        assert!(!by_id.contains_key("case-wall"));
     }
 
     #[test]
     fn guidance_and_callout_cover_clear_amber_and_red() {
-        assert_eq!(guidance_text(&[]), "Release to place.");
-        assert_eq!(worst_callout(&[]), None);
+        assert_eq!(guidance_text(None, &[]), "Release to place.");
+        assert_eq!(worst_callout(None, &[]), None);
 
         let amber = hit("s1", "case-wall", LiveBlockerKind::CaseWall, -0.24);
-        assert_eq!(callout_text(&amber), "0.2 mm clear \u{b7} case wall");
+        assert_eq!(callout_text(None, &amber), "0.2 mm clear \u{b7} case wall");
         assert_eq!(
-            guidance_text(std::slice::from_ref(&amber)),
-            "Tight: 0.2 mm to case wall \u{2014} release to place."
+            guidance_text(None, std::slice::from_ref(&amber)),
+            "Too close to case wall (0.2 mm clear) \u{2014} release to place."
         );
-        let callout = worst_callout(std::slice::from_ref(&amber)).expect("amber callout");
+        let callout = worst_callout(None, std::slice::from_ref(&amber)).expect("amber callout");
         assert!(!callout.red && callout.at == v(12.0, 20.0) && (callout.z - 2.5).abs() < 1e-9);
 
         let red = hit("s1", "SW12", LiveBlockerKind::HotswapSocket, 0.84);
-        assert_eq!(callout_text(&red), "\u{26a0} -0.8 mm \u{b7} SW12 socket");
         assert_eq!(
-            guidance_text(std::slice::from_ref(&red)),
+            callout_text(None, &red),
+            "\u{26a0} -0.8 mm \u{b7} SW12 socket"
+        );
+        assert_eq!(
+            guidance_text(None, std::slice::from_ref(&red)),
             "Overlaps SW12 socket by 0.8 mm \u{2014} release to place anyway, or keep dragging."
         );
-        assert!(worst_callout(std::slice::from_ref(&red)).expect("red").red);
+        assert!(
+            worst_callout(None, std::slice::from_ref(&red))
+                .expect("red")
+                .red
+        );
         assert_eq!(
-            blocker_label(&hit("m1", "U1", LiveBlockerKind::Component, 1.0)),
+            blocker_label(None, &hit("m1", "U1", LiveBlockerKind::Component, 1.0)),
             "U1"
+        );
+        // Start-resolved references replace raw part ids in labels (M2).
+        let references: BTreeMap<String, String> =
+            [("part-uuid-12".to_owned(), "SW12".to_owned())].into();
+        let by_id = hit("s1", "part-uuid-12", LiveBlockerKind::HotswapSocket, 0.5);
+        assert_eq!(blocker_label(Some(&references), &by_id), "SW12 socket");
+        assert_eq!(
+            callout_text(Some(&references), &by_id),
+            "\u{26a0} -0.5 mm \u{b7} SW12 socket"
         );
     }
 
@@ -733,8 +898,67 @@ mod tests {
     }
 
     #[test]
+    fn gasket_proxy_is_centred_on_the_compiled_pad_span() {
+        // Default snapshot: pad_inner offset 0, so the pad spans
+        // [0, width] along the normal from `at` and its centre sits at
+        // at + normal * width/2 = (10, 20 + 1.5).
+        let supports = vec![support("s1", v(10.0, 20.0), None)];
+        let (_scene, capture) = gasket_capture(supports);
+        assert_eq!(capture.proxies.len(), 1, "no upper pad in this style");
+        let positions = &capture.proxies[0].mesh.positions;
+        let ys: Vec<f32> = positions.iter().skip(1).step_by(3).copied().collect();
+        let (min_y, max_y) = (
+            ys.iter().copied().fold(f32::INFINITY, f32::min),
+            ys.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        );
+        assert!(
+            (min_y - 20.0).abs() < 1e-5 && (max_y - 23.0).abs() < 1e-5,
+            "pad proxy must span [pad_inner, pad_inner + width] along the normal: {min_y}..{max_y}"
+        );
+    }
+
+    #[test]
+    fn blocker_scene_ids_map_to_visible_scene_objects() {
+        let supports = vec![support("s1", v(10.0, 20.0), None)];
+        let (_scene, mut capture) = gasket_capture(supports);
+        capture
+            .part_references
+            .insert("part-1".to_owned(), "SW1".to_owned());
+        assert_eq!(
+            blocker_scene_ids(
+                &capture,
+                &hit("s1", "g2", LiveBlockerKind::SiblingGasket, 1.0)
+            ),
+            ["gasket:g2:lower", "gasket:g2:upper"]
+        );
+        assert_eq!(
+            blocker_scene_ids(
+                &capture,
+                &hit("s1", "part-1", LiveBlockerKind::KeycapEnvelope, 1.0)
+            ),
+            ["keycap:part-1", "keycap-legend:part-1", "part-1", "SW1"]
+        );
+        assert_eq!(
+            blocker_scene_ids(
+                &capture,
+                &hit("s1", "part-1", LiveBlockerKind::Component, 1.0)
+            ),
+            ["part-1", "SW1"],
+            "delivered models are addressed by reference as well as part id"
+        );
+        assert_eq!(
+            blocker_scene_ids(
+                &capture,
+                &hit("s1", "case-wall", LiveBlockerKind::CaseWall, 1.0)
+            ),
+            ["bottom", "top"]
+        );
+    }
+
+    #[test]
     fn proxy_ids_follow_the_live_proxy_scheme() {
         assert_eq!(gasket_proxy_id("s1"), "live-proxy:gasket:s1");
+        assert_eq!(gasket_upper_proxy_id("s1"), "live-proxy:gasket:s1:upper");
         assert_eq!(
             mount_proxy_id(Collection::Suspension, "m1"),
             "live-proxy:mount:suspension/m1"

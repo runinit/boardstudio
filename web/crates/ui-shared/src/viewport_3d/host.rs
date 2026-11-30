@@ -328,15 +328,14 @@ pub fn Viewport3D(
     let handle_projection = case
         .and_then(|case| case.handle_source.clone())
         .filter(|accepted| {
-            // A disposable gesture preview inherits handles only from the current accepted scene.
+            // Handles ride the retained exact scene only: the displayed
+            // scene and the runtime's current scene must both be the
+            // accepted source the handles were projected from.
             view.cad.is_some_and(|displayed| {
                 runtime
                     .cad_scene()
                     .is_some_and(|current| Rc::ptr_eq(&current, accepted))
-                    && (Rc::ptr_eq(displayed, accepted)
-                        || runtime
-                            .case_gesture_preview_scene(accepted)
-                            .is_some_and(|preview| Rc::ptr_eq(displayed, &preview)))
+                    && Rc::ptr_eq(displayed, accepted)
             })
         })
         .map(|source| CaseHandleProjection {
@@ -819,14 +818,10 @@ impl ViewportSource {
                             .accepted
                             .as_ref()
                             .is_some_and(|snapshot| snapshot.token == scene.token)
-                        && (runtime
+                        && runtime
                             .cad_scene()
                             .as_ref()
                             .is_some_and(|current| Rc::ptr_eq(current, scene))
-                            || runtime
-                                .case_gesture_preview_scene(scene)
-                                .as_ref()
-                                .is_some_and(|current| Rc::ptr_eq(current, scene)))
                 } else if let Some(preview) = &case.preview {
                     runtime.native_case_preview().is_some_and(|current| {
                         current.owner == preview.owner && Rc::ptr_eq(&current.lease, &preview.lease)

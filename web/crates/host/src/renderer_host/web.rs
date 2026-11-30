@@ -414,8 +414,11 @@ impl RendererPageHost {
         // pre-Wave-H shape, the renderer reads a missing `highlights` as no
         // tints, and a missing `proxies` as "keep the uploaded set" so pose-only
         // frames never resend mesh bytes.
-        if !preview.highlights.is_empty() {
-            let (red, amber) = highlight_colors()?;
+        // A theme-token failure degrades to an untinted frame rather than
+        // dropping the whole live frame (poses/proxies still land).
+        if !preview.highlights.is_empty()
+            && let Ok((red, amber)) = highlight_colors()
+        {
             let highlights = Array::new_with_length(preview.highlights.len() as u32);
             for (index, highlight) in preview.highlights.iter().enumerate() {
                 let entry = Object::new();
@@ -1017,6 +1020,14 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
         .apply(receiver, &args.iter().collect::<Array>())
 }
 
+thread_local! {
+    /// Resolved highlight RGBA keyed on the document element's theme
+    /// signature (class + inline style), so `getComputedStyle` runs once
+    /// per theme change instead of on every live frame.
+    static HIGHLIGHT_COLORS: RefCell<Option<(String, ([f32; 4], [f32; 4]))>> =
+        const { RefCell::new(None) };
+}
+
 /// Resolve the live-highlight `--destructive` (red) and `--warning` (amber)
 /// theme tokens to RGBA for the current theme, so tint colours always come
 /// from `web/tailwind.css` and never from a literal in Rust.
@@ -1026,6 +1037,19 @@ fn highlight_colors() -> Result<([f32; 4], [f32; 4]), String> {
         .document()
         .and_then(|document| document.document_element())
         .ok_or("Live highlight theme is unavailable: no document element")?;
+    let signature = format!(
+        "{}|{}",
+        element.class_name(),
+        element.get_attribute("style").unwrap_or_default()
+    );
+    if let Some(colors) = HIGHLIGHT_COLORS.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .and_then(|(key, colors)| (*key == signature).then_some(*colors))
+    }) {
+        return Ok(colors);
+    }
     let style = window
         .get_computed_style(&element)
         .map_err(js_error)?
@@ -1036,7 +1060,11 @@ fn highlight_colors() -> Result<([f32; 4], [f32; 4]), String> {
             format!("Live highlight theme token {name} has no usable colour (got {value:?})")
         })
     };
-    Ok((token("--destructive")?, token("--warning")?))
+    let colors = (token("--destructive")?, token("--warning")?);
+    HIGHLIGHT_COLORS.with(|cache| {
+        *cache.borrow_mut() = Some((signature, colors));
+    });
+    Ok(colors)
 }
 
 fn mesh_entry_to_js(entry: &SceneMeshEntry) -> Result<JsValue, JsValue> {

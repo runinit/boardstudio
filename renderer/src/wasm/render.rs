@@ -80,8 +80,12 @@ impl Renderer {
         self.transient_board = None;
         self.transient_board_fingerprint = None;
         self.proxies.clear();
-        self.live_highlights.clear();
-        self.refresh_live_tints();
+        // Nothing to un-tint when no highlight was ever applied (Layout
+        // drags stay at zero tint overhead).
+        if !self.live_highlights.is_empty() {
+            self.live_highlights.clear();
+            self.refresh_live_tints();
+        }
         self.live_preview_active = false;
     }
 

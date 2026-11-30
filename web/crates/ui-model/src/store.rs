@@ -154,7 +154,6 @@ mod reactive {
     #[derive(Clone, Copy)]
     pub struct PreviewSlices {
         pub cad_scene: Signal<Option<PtrRc<CadScene>>>,
-        pub case_gesture_message: Signal<Option<String>>,
         pub native_case_preview: Signal<NativeCasePreviewSlice>,
         pub layout_preview: Signal<LayoutPreviewSlice>,
         /// Bumped on `DirtySlices::PREVIEWS` so model-delivery row readers re-query without
@@ -369,14 +368,8 @@ mod reactive {
             });
 
             let initial_status = read_status(&runtime);
-            let (
-                initial_cad_scene,
-                initial_gesture_msg,
-                initial_native_preview,
-                initial_layout_preview,
-            ) = (
+            let (initial_cad_scene, initial_native_preview, initial_layout_preview) = (
                 runtime.cad_scene().map(PtrRc),
-                runtime.case_gesture_preview_message(),
                 read_native_case_preview(&runtime),
                 read_layout_preview(&runtime),
             );
@@ -408,7 +401,6 @@ mod reactive {
 
             let previews = PreviewSlices {
                 cad_scene: use_signal(move || initial_cad_scene),
-                case_gesture_message: use_signal(move || initial_gesture_msg),
                 native_case_preview: use_signal(move || initial_native_preview),
                 layout_preview: use_signal(move || initial_layout_preview),
                 model_delivery_tick: use_signal(|| 0u64),
@@ -613,10 +605,6 @@ mod reactive {
 
             if dirty.contains(DirtySlices::PREVIEWS) {
                 set_rc_opt(self.previews.cad_scene, rt.cad_scene());
-                set_if_changed(
-                    self.previews.case_gesture_message,
-                    rt.case_gesture_preview_message(),
-                );
                 set_if_changed(
                     self.previews.native_case_preview,
                     read_native_case_preview(&rt),

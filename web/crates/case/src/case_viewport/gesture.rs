@@ -185,20 +185,17 @@ pub(super) fn handle_case_gesture(
             let Some(draft) = start_drag(scene, settings, selection, &handle.target) else {
                 return;
             };
-            // Capture once at Start; the Start frame uploads proxies, later
-            // Move frames pose them by id alone.
+            // Capture once at Start; every frame carries the proxy set
+            // (fingerprint-reused by the renderer) and poses it by id.
             let (capture, frame, start_callout) = if live_preview {
                 match start_live_capture(scene, settings, runtime, &draft) {
                     Some(mut capture) => {
                         let hits = evaluate_live(&capture, &pending_of(&draft));
-                        let frame = Rc::new(build_case_live_frame(
-                            &capture,
-                            &pending_of(&draft),
-                            &hits,
-                            true,
-                        ));
+                        let frame =
+                            Rc::new(build_case_live_frame(&capture, &pending_of(&draft), &hits));
                         capture.last_frame = Some(frame.clone());
-                        (Some(capture), Some(frame), worst_callout(&hits))
+                        let start_callout = worst_callout(Some(capture.part_references()), &hits);
+                        (Some(capture), Some(frame), start_callout)
                     }
                     None => (None, None, None),
                 }
@@ -254,6 +251,14 @@ pub(super) fn handle_case_gesture(
                 } else {
                     Vec::new()
                 };
+                let references = capture.as_ref().map(|capture| capture.part_references());
+                // Resolve labels before the frame update mutably borrows the
+                // capture for its no-op culling slot.
+                let move_callout = if gate_ok {
+                    worst_callout(references, &hits)
+                } else {
+                    None
+                };
                 let invalid = (!valid || !hits.is_empty()).then_some(());
                 let (overlay, guidance) = match draft {
                     CaseGestureDraft::Gasket {
@@ -265,7 +270,7 @@ pub(super) fn handle_case_gesture(
                         if !valid {
                             "No valid gasket perimeter position here.".to_owned()
                         } else if gate_ok {
-                            guidance_text(&hits)
+                            guidance_text(references, &hits)
                         } else if live_preview {
                             "Live fit preview unavailable \u{2014} release to place.".to_owned()
                         } else {
@@ -288,7 +293,7 @@ pub(super) fn handle_case_gesture(
                             "Placement blocked by the case edge, openings, or another mount."
                                 .to_owned()
                         } else if gate_ok {
-                            guidance_text(&hits)
+                            guidance_text(references, &hits)
                         } else if live_preview {
                             "Live fit preview unavailable \u{2014} release to save mount position."
                                 .to_owned()
@@ -300,12 +305,8 @@ pub(super) fn handle_case_gesture(
                 let update = if gate_ok {
                     match capture.as_mut() {
                         Some(capture) => {
-                            let frame = Rc::new(build_case_live_frame(
-                                capture,
-                                &pending_of(draft),
-                                &hits,
-                                false,
-                            ));
+                            let frame =
+                                Rc::new(build_case_live_frame(capture, &pending_of(draft), &hits));
                             if capture
                                 .last_frame
                                 .as_ref()
@@ -324,7 +325,6 @@ pub(super) fn handle_case_gesture(
                 } else {
                     FrameUpdate::Keep
                 };
-                let move_callout = if gate_ok { worst_callout(&hits) } else { None };
                 (overlay, guidance, update, move_callout)
             };
             preview.set(Some(handle_overlay));

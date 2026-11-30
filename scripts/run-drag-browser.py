@@ -438,22 +438,37 @@ class Smoke:
         require(self.project() == before_3d, "Switching Layout back to 2D wrote an IndexedDB revision")
         print("PASS Layout 3D handle rail and 2D/3D parity", flush=True)
 
-    def prepare_collision(self):
-        self.button("Open Case workspace")
-        settings = wait_for(lambda: self.evaluate("""(() => {
+    def enter_case_settings(self):
+        """Enter the Case workspace from wherever the app currently sits
+        (Layout after onboarding, the Setup Guide, or full Case settings)
+        and open the Build settings. Always waits for the entry probe so a
+        still-rendering workspace switcher is never misread as absent."""
+        probe = """(() => {
             const buttons = [...document.querySelectorAll('button,[role="button"]')]
                 .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
+            if (buttons.some(button => button.getAttribute('aria-label') === 'Mount style')) {
+                return 'open';
+            }
             if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
                 return 'guide';
             }
-            if (buttons.some(button => button.getAttribute('aria-label') === 'Mount style')) {
-                return 'full';
+            if (buttons.some(button => button.textContent.trim() === 'Open Case workspace')) {
+                return 'closed';
             }
             return null;
-        })()"""), "Auto Case or Setup Guide settings")
+        })()"""
+        settings = wait_for(lambda: self.evaluate(probe), "Case workspace entry state")
+        if settings == "closed":
+            self.button("Open Case workspace")
+            settings = wait_for(
+                lambda: (state if (state := self.evaluate(probe)) in ("guide", "open") else None),
+                "Auto Case or Setup Guide settings")
         if settings == "guide":
             self.button("Open full case settings")
         self.button("Build")
+
+    def prepare_collision(self):
+        self.enter_case_settings()
         selector = '[aria-label="Live preview"]'
         checked = wait_for(lambda: self.evaluate(
             "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')"),
@@ -631,36 +646,9 @@ class Smoke:
         return samples
 
     def prepare_case_live(self):
-        settings = self.evaluate("""(() => {
-            const buttons = [...document.querySelectorAll('button,[role="button"]')]
-                .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
-            if (buttons.some(button => button.getAttribute('aria-label') === 'Mount style')) {
-                return 'open';
-            }
-            if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
-                return 'guide';
-            }
-            if (buttons.some(button => button.textContent.trim() === 'Open Case workspace')) {
-                return 'closed';
-            }
-            return null;
-        })()""")
-        if settings == "closed":
-            self.button("Open Case workspace")
-            settings = wait_for(lambda: self.evaluate("""(() => {
-                const buttons = [...document.querySelectorAll('button,[role="button"]')]
-                    .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
-                if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
-                    return 'guide';
-                }
-                if (buttons.some(button => button.getAttribute('aria-label') === 'Mount style')) {
-                    return 'open';
-                }
-                return null;
-            })()"""), "Auto Case or Setup Guide settings")
-        if settings == "guide":
-            self.button("Open full case settings")
-        self.button("Build")
+        # After onboarding the app sits in Layout, not Case: enter through
+        # the same waited entry helper the collision suite uses.
+        self.enter_case_settings()
         selector = '[aria-label="Live preview"]'
         checked = wait_for(lambda: self.evaluate(
             "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')"),
@@ -698,8 +686,18 @@ class Smoke:
         right = round(rect["left"] + rect["width"] - 30)
         bottom = round(rect["top"] + rect["height"] - 30)
         center = (round((left + right) / 2), round((top + bottom) / 2))
+        quarter_x = round(left + (right - left) / 4)
+        three_quarter_x = round(left + 3 * (right - left) / 4)
+        quarter_y = round(top + (bottom - top) / 4)
+        three_quarter_y = round(top + 3 * (bottom - top) / 4)
+        # Corners, edge midpoints and quarter points: the tour must sample
+        # both a highlighted pose and a genuinely clear moved pose.
         tour = [(left, top), (right, top), (right, bottom), (left, bottom),
-                (left, top), center, (right, bottom), (left, top)]
+                (left, top), center, (right, bottom), (left, top),
+                (center[0], top), (right, center[1]), (center[0], bottom),
+                (left, center[1]), (quarter_x, quarter_y),
+                (three_quarter_x, quarter_y), (three_quarter_x, three_quarter_y),
+                (quarter_x, three_quarter_y), (left, top)]
         self.arm_case_live()
         start = (handle["x"], handle["y"])
         samples = self.drag_legs(start, tour, steps=5)
@@ -709,8 +707,9 @@ class Smoke:
         require(frames[0]["proxies"] and any(
             proxy.startswith("live-proxy:gasket:") for proxy in frames[0]["proxies"]),
             f"Start frame must upload gasket proxies: {frames[0]}")
-        require(all(frame["proxies"] is None for frame in frames[1:]),
-                "Move frames must omit proxies so the renderer retains the upload")
+        require(all(frame["proxies"] == frames[0]["proxies"] for frame in frames),
+                "every live frame must carry the full proxy set; the renderer "
+                "fingerprint-reuses the upload (sceneSubmissions stays flat below)")
         require(all(frame["submissions"] == state["submissions"] for frame in frames)
                 and state["scenes"] == 0,
                 f"scene submissions changed during live drag: {state['scenes']} setScene calls")
@@ -727,11 +726,15 @@ class Smoke:
         print("PASS Case live gasket red highlight before pointer-up", flush=True)
 
         # Drag to a sampled clear pose that moved, then release: one handoff.
+        # No fallback point: the release target must be a pose the tour
+        # actually observed clear, never a guessed canvas point.
         start_pose = frames[0]["pose"]
         clear_points = [sample["at"] for sample in samples
                         if sample["last"] and not sample["last"]["highlights"]
                         and sample["last"]["pose"] != start_pose]
-        target = clear_points[-1] if clear_points else center
+        require(clear_points,
+                f"gasket tour never sampled a clear moved pose: {samples}")
+        target = clear_points[-1]
         input_actions(self.browser, "pointer",
                       move(*target, 60), move(target[0] + 1, target[1], 60))
         wait_for(lambda: (state if (state := self.case_live_state())
@@ -740,10 +743,11 @@ class Smoke:
                  "highlights clearing before release", 20)
         durations = [frame["callMs"] for frame in self.case_live_state()["frames"]
                      if not frame["cleared"]]
-        if len(durations) >= 10:
-            require(p95(durations) < 8.0,
-                    f"live frame renderer duration p95 {p95(durations):.2f} ms exceeds 8 ms "
-                    f"over {len(durations)} frames")
+        require(len(durations) >= 10,
+                f"too few live frames to judge renderer duration: {len(durations)}")
+        require(p95(durations) < 8.0,
+                f"live frame renderer duration p95 {p95(durations):.2f} ms exceeds 8 ms "
+                f"over {len(durations)} frames")
         input_actions(self.browser, "pointer", UP)
         after = wait_for(lambda: self.persisted_after(before["revision"]),
                          "gasket live drag durable revision", 60)
@@ -794,6 +798,19 @@ class Smoke:
         severities = [sample["callout"]["severity"] for sample in samples if sample["callout"]]
         require(any(severity in ("amber", "red") for severity in severities),
                 f"mount drag showed no amber/red callout: {severities}")
+        # Return to a pose the tour actually observed highlighted and
+        # release there: the save must land while highlights are live.
+        highlighted_points = [sample["at"] for sample in samples
+                              if sample["last"] and sample["last"]["highlights"]]
+        require(highlighted_points,
+                f"mount tour never sampled a highlighted pose: {samples}")
+        target = highlighted_points[-1]
+        input_actions(self.browser, "pointer",
+                      move(*target, 60), move(target[0] + 1, target[1], 60))
+        wait_for(lambda: (state if (state := self.case_live_state())
+                          and state["frames"] and not state["frames"][-1]["cleared"]
+                          and state["frames"][-1]["highlights"] else None),
+                 "highlight live at the mount release point", 20)
         input_actions(self.browser, "pointer", UP)
         after = wait_for(lambda: self.persisted_after(before["revision"]),
                          "mount release in highlight still saves", 60)

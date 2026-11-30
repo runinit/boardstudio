@@ -14,7 +14,7 @@ drag = importlib.import_module("run-drag-browser")
 
 class DragBrowserTests(unittest.TestCase):
     def test_collision_setup_waits_for_its_rigid_edit_before_generation(self):
-        for settings in ("full", "guide"):
+        for settings in ("open", "guide", "closed"):
             with self.subTest(settings=settings):
                 smoke = drag.Smoke(Mock())
                 initial = {"revision": 3}
@@ -24,14 +24,25 @@ class DragBrowserTests(unittest.TestCase):
                 events = []
                 smoke.project = Mock(return_value=initial)
                 smoke.button = Mock(side_effect=lambda name: events.append(name))
-                smoke.evaluate = Mock(side_effect=[settings, "true", "false"])
+                # Entry probe (waited), re-probe after opening when closed,
+                # then the live-preview state polls.
+                probes = [settings]
+                if settings == "closed":
+                    probes.append("guide")
+                probes += ["true", "false"]
+                smoke.evaluate = Mock(side_effect=probes)
                 smoke.click = Mock(side_effect=lambda selector: events.append(selector))
                 smoke.select_option = Mock(side_effect=lambda name, value: events.append((name, value)))
                 smoke.persisted_after = Mock(side_effect=[None, rigid])
                 smoke.prepare_collision()
-                guide = ["Open full case settings"] if settings == "guide" else []
-                self.assertEqual(events, ["Open Case workspace", *guide, "Build", '[aria-label="Live preview"]',
-                                          ("Mount style", "Rigid mount"), "Update preview"])
+                expected = []
+                if settings == "closed":
+                    expected.append("Open Case workspace")
+                if settings in ("closed", "guide"):
+                    expected.append("Open full case settings")
+                expected += ["Build", '[aria-label="Live preview"]',
+                             ("Mount style", "Rigid mount"), "Update preview"]
+                self.assertEqual(events, expected)
                 self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])
 
     def test_service_worker_is_stubbed_without_changing_other_assets(self):

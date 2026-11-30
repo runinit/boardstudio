@@ -695,12 +695,17 @@ impl Renderer {
                 self.transient_board_fingerprint = None;
             }
         }
+        let tints_changed = !self.live_highlights.is_empty() || !highlights.is_empty();
         self.live_highlights = highlights;
         if let Some(objects) = proxy_objects {
             self.replace_proxies(objects);
         }
         self.set_object_poses(|id| poses.get(id).copied());
-        self.refresh_live_tints();
+        // Pose-only frames with no tint history (Layout drags) skip the
+        // whole-scene tint pass entirely.
+        if tints_changed {
+            self.refresh_live_tints();
+        }
         if !self.live_preview_active {
             self.live_preview_active = true;
             self.update_shadows();

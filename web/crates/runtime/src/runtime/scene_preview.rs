@@ -1,5 +1,6 @@
-//! The CAD scene, Case gesture preview, native Case preview and parts library preview.
+//! The CAD scene, native Case preview and parts library preview.
 use super::*;
+use std::sync::Arc;
 
 impl Runtime {
     pub fn cad_scene(&self) -> Option<Rc<CadScene>> {
@@ -12,32 +13,47 @@ impl Runtime {
         )
     }
 
-    /// Wave H cutover: per-move provisional CAD is deleted. Case drags ride
-    /// the shared `Viewport3D` live-frame channel (GPU proxies + highlights
-    /// over the retained exact scene), so no disposable gesture scene is
-    /// ever published. Retained as the admission seam shared viewers and
-    /// the collision check still probe; always `None`.
-    pub fn case_gesture_preview_scene(&self, _source: &CadScene) -> Option<Rc<CadScene>> {
-        None
-    }
-
-    /// See [`Self::case_gesture_preview_scene`]: no provisional preview runs,
-    /// so there is never a provisional-preview status to report.
-    pub fn case_gesture_preview_message(&self) -> Option<String> {
-        None
-    }
-
     /// Read-only live clearance snapshot for the accepted revision at
     /// `scope`, shared by Case handle drags and Layout-originated part
     /// drags. Built once per `(document, token, revision, scope)` by the
     /// host cache; callers capture it at gesture start and evaluate Move
     /// frames synchronously against it — the Move path never resolves.
+    /// Resolution failures are cached against the same accepted identity,
+    /// so a board whose snapshot cannot build does not re-resolve on every
+    /// Move-frame render.
     pub fn live_clearance_snapshot(
         &self,
         scope: &Scope,
     ) -> Option<Rc<boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot>> {
         let accepted = self.accepted_snapshot()?;
-        boardstudio_web_host::cad_jobs::live_clearance_snapshot_cached(&accepted, scope).ok()
+        {
+            let cache = self.previews.live_clearance.borrow();
+            if let Some(entry) = cache.as_ref()
+                && entry.scope == *scope
+                && entry.token == accepted.token
+                && entry.session_epoch == accepted.session_epoch
+                && entry.document_revision == accepted.document.revision
+                && entry.scene_revision == accepted.scene.revision
+                && entry
+                    .document
+                    .upgrade()
+                    .is_some_and(|document| Arc::ptr_eq(&document, &accepted.document))
+            {
+                return entry.snapshot.clone();
+            }
+        }
+        let snapshot =
+            boardstudio_web_host::cad_jobs::live_clearance_snapshot_cached(&accepted, scope).ok();
+        *self.previews.live_clearance.borrow_mut() = Some(super::state::LiveClearanceCache {
+            scope: scope.clone(),
+            token: accepted.token,
+            session_epoch: accepted.session_epoch,
+            document_revision: accepted.document.revision,
+            scene_revision: accepted.scene.revision,
+            document: Arc::downgrade(&accepted.document),
+            snapshot: snapshot.clone(),
+        });
+        snapshot
     }
 
     pub fn native_case_preview(&self) -> Option<Rc<NativePreviewSnapshot>> {

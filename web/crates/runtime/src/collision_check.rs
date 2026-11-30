@@ -39,7 +39,6 @@ impl CollisionCheckInput {
             && runtime
                 .cad_scene()
                 .is_some_and(|scene| Rc::ptr_eq(&scene, &self.scene))
-            && runtime.case_gesture_preview_scene(&self.scene).is_none()
             && self.preview.as_ref().is_none_or(|expected| {
                 runtime
                     .native_case_preview()
