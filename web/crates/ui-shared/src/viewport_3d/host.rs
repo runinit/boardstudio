@@ -1736,7 +1736,10 @@ mod host_tests {
         let projections_before = projected.get();
         assert!(Rc::ptr_eq(&first, &fetch(key(&base, "dark", None))));
         assert!(Rc::ptr_eq(&light, &fetch(key(&base, "light", None))));
-        assert!(Rc::ptr_eq(&third, &fetch(key(&base, "high-contrast", None))));
+        assert!(Rc::ptr_eq(
+            &third,
+            &fetch(key(&base, "high-contrast", None))
+        ));
         assert_eq!(projected.get(), projections_before);
         let fourth = fetch(key(&base, "sepia", None));
         assert_ne!(fourth.warm_scene_key, first.warm_scene_key);

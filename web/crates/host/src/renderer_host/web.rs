@@ -386,20 +386,20 @@ impl RendererPageHost {
             .unwrap_or_default();
         let (patch, previous) = {
             let saved = c.saved_scene_source.borrow();
-            let (authored_match, previous) = saved.as_ref().map_or(
-                (false, Vec::new()),
-                |(previous_input, meshes, _)| {
-                    // These authored fields also affect full-scene base geometry.
-                    let authored_match =
-                        input.get("view").and_then(Value::as_str) != Some("exploded")
+            let (authored_match, previous) =
+                saved
+                    .as_ref()
+                    .map_or((false, Vec::new()), |(previous_input, meshes, _)| {
+                        // These authored fields also affect full-scene base geometry.
+                        let authored_match = input.get("view").and_then(Value::as_str)
+                            != Some("exploded")
                             && ["theme", "boardStyle", "view", "selectedLayer", "hidden"]
                                 .iter()
                                 .all(|key| previous_input.get(key) == input.get(key));
-                    // Diff `patchBodies` directly against the saved scene source
-                    // instead of a duplicate uploaded-bodies mirror.
-                    (authored_match, body_entries(meshes))
-                },
-            );
+                        // Diff `patchBodies` directly against the saved scene source
+                        // instead of a duplicate uploaded-bodies mirror.
+                        (authored_match, body_entries(meshes))
+                    });
             (
                 base_key.is_some()
                     && base_key == c.uploaded_base_key.get()

@@ -239,6 +239,7 @@ impl Runtime {
                 snapshot_changed,
                 &self.workers,
                 &self.session,
+                &self.collision,
             ) {
                 dirty |= DirtySlices::PREVIEWS;
             }

@@ -234,21 +234,20 @@ impl Runtime {
                 .iter()
                 .map(|(_, body, _)| body.body.id.as_str())
                 .collect();
-            let prepared =
-                match boardstudio_web_host::cad_jobs::prepared_case_bodies_cached(
-                    initial_snapshot,
-                    scope,
-                    &keep,
-                ) {
-                    Some(prepared) => prepared,
-                    None => CoreEngine::prepare_case(&CaseAssemblyIR {
-                        revision,
-                        bodies: selected
-                            .iter()
-                            .map(|(_, body, _)| (*body).clone())
-                            .collect(),
-                    })?,
-                };
+            let prepared = match boardstudio_web_host::cad_jobs::prepared_case_bodies_cached(
+                initial_snapshot,
+                scope,
+                &keep,
+            ) {
+                Some(prepared) => prepared,
+                None => CoreEngine::prepare_case(&CaseAssemblyIR {
+                    revision,
+                    bodies: selected
+                        .iter()
+                        .map(|(_, body, _)| (*body).clone())
+                        .collect(),
+                })?,
+            };
             (
                 super::export_bytes::snapshot_identity(initial_snapshot, scope),
                 prepared,

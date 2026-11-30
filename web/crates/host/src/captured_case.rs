@@ -388,8 +388,7 @@ fn captured_case_inputs(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> Result<(ProjectDoc, SceneDelta), CadJobError> {
-    captured_case_inputs_cached(snapshot, scope)
-        .map(|entry| (entry.0.clone(), (*entry.1).clone()))
+    captured_case_inputs_cached(snapshot, scope).map(|entry| (entry.0.clone(), (*entry.1).clone()))
 }
 
 fn prepared_case_cached(
@@ -603,8 +602,12 @@ fn effective_case_inputs(
     // target-contour mirroring that are not part of the document projection.
     let target = mechanical_target(scope);
     let (effective, target_contours) =
-        boardstudio_core_mechanical::mechanical::inputs::effective_document(document, &target)
-            .map_err(CadJobError::Blocked)?;
+        boardstudio_core_mechanical::mechanical::inputs::effective_document_with_contours(
+            document,
+            &target,
+            &scene.board_contours,
+        )
+        .map_err(CadJobError::Blocked)?;
 
     let mut effective_scene = Arc::clone(scene);
     if flipped {

@@ -37,9 +37,7 @@ pub(crate) enum ParkPlacement {
 /// unkeyed slot is evicted before FIFO-evicting the oldest keyed slot.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn park_placement(pool_keyed: &[bool], parking_keyed: bool) -> ParkPlacement {
-    if !parking_keyed
-        && pool_keyed.iter().filter(|keyed| **keyed).count() >= WARM_POOL_CAPACITY
-    {
+    if !parking_keyed && pool_keyed.iter().filter(|keyed| **keyed).count() >= WARM_POOL_CAPACITY {
         return ParkPlacement::Dispose;
     }
     if pool_keyed.len() < WARM_POOL_CAPACITY {

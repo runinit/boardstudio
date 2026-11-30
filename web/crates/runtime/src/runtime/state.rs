@@ -367,6 +367,7 @@ impl PreviewState {
         snapshot_changed: bool,
         workers: &CadWorkerPool,
         session: &RefCell<Session>,
+        collision: &CollisionState,
     ) -> bool {
         // Closed sessions retain their last accepted document for the library.
         let (closed, epoch) = {
@@ -454,10 +455,9 @@ impl PreviewState {
             // Project-scoped host caches must not leak into the next project:
             // evict the physical fingerprint, captured case inputs, effective
             // inputs, resolved mechanical assemblies and live clearance
-            // snapshots (failures included). `CollisionState` analysis caches
-            // are keyed by scope/token and validated before every read; their
-            // explicit eviction is coordinator Pass XD wiring (this method has
-            // no `CollisionState` handle).
+            // snapshots (failures included) and generated collision analyses.
+            collision.generated_analysis_cache.borrow_mut().clear();
+            collision.generated_analysis_prepared.borrow_mut().clear();
             crate::case_generation_lifecycle::clear_physical_fingerprint_cache();
             boardstudio_web_host::cad_jobs::clear_captured_case_caches();
         } else if scope_changed {
