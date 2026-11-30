@@ -1268,12 +1268,12 @@ fn mesh_entry_to_js(
     let mesh = Object::new();
     if let Some(hash) = geometry_hash {
         // Forwarded to the renderer's `MeshInput.geometryHash` so upload
-        // skips re-hashing every float (JS numbers carry 53 bits of it,
-        // which is ample for a reuse fingerprint).
+        // skips re-hashing every float. Sent as BigInt: a full-range u64
+        // does not survive JS f64 numbers.
         Reflect::set(
             &mesh,
             &"geometryHash".into(),
-            &JsValue::from_f64(hash as f64),
+            &JsValue::bigint_from_str(&hash.to_string()),
         )?;
     }
     Reflect::set(
