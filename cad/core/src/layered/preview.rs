@@ -534,8 +534,18 @@ fn apply(
                             // The cone can still belong to a separate material
                             // island inside this void, such as a bored boss.
                             continue 'regions;
-                        } else if !hole.is_coaxial(cone.center) || !fits(&small, hole) {
+                        } else if !hole.is_coaxial(cone.center) {
                             return None;
+                        } else {
+                            // Coaxial cone bores use the exact hole radius instead of the
+                            // padded bounding-box fit so preview matches the exact kernel.
+                            let [hx0, hy0, hx1, hy1] = hole.0.bounds;
+                            let [sx0, sy0, sx1, sy1] = small.0.bounds;
+                            let hole_radius = (hx1 - hx0).max(hy1 - hy0) / 2.;
+                            let cone_radius = (sx1 - sx0).max(sy1 - sy0) / 2.;
+                            if hole_radius > cone_radius {
+                                return None;
+                            }
                         }
                     }
                     if owner.replace((i, keep)).is_some() {
@@ -825,13 +835,27 @@ fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> 
                         ..Default::default()
                     },
                 );
-                let inner = offsets
-                    .into_iter()
-                    .map(|pline| Some(PreviewRegion::filled(PreviewRing::new(pline)?)))
-                    .collect::<Option<Vec<_>>>()?;
-                if inner.is_empty() {
-                    return None;
-                }
+                let inner = {
+                    // Cavalier reports inward-offset islands and trapped voids as
+                    // separate loops. Keep the exact kernel's sign convention
+                    // (contours.rs): positive-area loops are material, the rest are
+                    // voids owned by an outer loop.
+                    let mut outers = vec![];
+                    let mut holes = vec![];
+                    for pline in offsets {
+                        let positive = pline.area() > 0.0;
+                        let ring = PreviewRing::new(pline)?;
+                        if positive {
+                            outers.push(ring);
+                        } else {
+                            holes.push(ring);
+                        }
+                    }
+                    if outers.is_empty() {
+                        return None;
+                    }
+                    assign_holes(outers, holes)?
+                };
                 let cutter = if *inset > 0. {
                     subtract_preview(&[PreviewRegion::filled(ring)], &inner)?
                 } else {
@@ -939,32 +963,61 @@ impl Components {
 
 // Shared undirected edges identify boundary components and reject non-manifold
 // edge touches (> 2 incident triangles) or corner-only touches (0 shared edges).
+type EdgeUse = (usize, u8, i8);
 fn surface_components(triangles: &[Triangle], require_single: bool) -> bool {
     let mut components = Components::default();
-    let mut edges: HashMap<([u64; 3], [u64; 3]), (usize, u8)> =
+    let mut edges: HashMap<([u64; 3], [u64; 3]), EdgeUse> =
         HashMap::with_capacity((triangles.len() * 3) / 2);
     let vertex_key = |p: Point3| [p.x, p.y, p.z].map(|v| if v == 0. { 0 } else { v.to_bits() });
     for triangle in triangles {
         let id = components.add();
         let keys = triangle.map(vertex_key);
         for (a, b) in [(keys[0], keys[1]), (keys[1], keys[2]), (keys[2], keys[0])] {
-            let key = if a <= b { (a, b) } else { (b, a) };
+            // Directed winding must cancel across a shared edge: +1 for a < b,
+            // -1 for a > b. Equal orientations mark inverted adjacent triangles.
+            let (key, direction) = if a <= b { ((a, b), 1i8) } else { ((b, a), -1) };
             match edges.get_mut(&key) {
-                Some(&mut (owner, ref mut uses)) => {
+                Some(&mut (owner, ref mut uses, ref mut balance)) => {
                     *uses = uses.saturating_add(1);
+                    *balance = balance.saturating_add(direction);
                     if *uses > 2 {
                         return false;
                     }
                     components.join(id, owner);
                 }
                 None => {
-                    edges.insert(key, (id, 1));
+                    edges.insert(key, (id, 1, direction));
                 }
             }
         }
     }
+    // Open cracks leave boundary edges used once; inverted pairs keep two uses
+    // but carry a non-zero winding balance.
+    if !edges
+        .values()
+        .all(|&(_, uses, balance)| uses == 2 && balance == 0)
+    {
+        return false;
+    }
     if components.count == 0 || (require_single && components.count != 1) {
         return false;
+    }
+    if components.count > 1 {
+        // Distinct shells sharing a vertex are non-manifold at STL export
+        // (brep.rs); reject corner-only contacts the edge map cannot see.
+        let mut owner: HashMap<[u64; 3], usize> = HashMap::with_capacity(triangles.len());
+        for (i, triangle) in triangles.iter().enumerate() {
+            let root = components.root(i);
+            for key in triangle.map(vertex_key) {
+                match owner.get(&key) {
+                    Some(&first) if first != root => return false,
+                    Some(_) => {}
+                    None => {
+                        owner.insert(key, root);
+                    }
+                }
+            }
+        }
     }
     let mut volumes = vec![0.; triangles.len()];
     for (i, &[a, b, c]) in triangles.iter().enumerate() {
@@ -1526,6 +1579,57 @@ pub(crate) fn build(input: &PreparedCaseIR) -> Result<Option<MeshBuffers>, Strin
         let Ok((ops, clips)) = layered_and_3d_ops(input) else {
             return Ok(None);
         };
+        // The exact B-rep trimmer rejects any ClipPlane that trims a conical
+        // surface (brep3d/clip.rs), while the faceted preview would silently
+        // succeed. Defer when a trailing plane cuts a cone envelope so preview
+        // never disagrees with exact.
+        if !clips.is_empty()
+            && ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::SubtractCone { .. }))
+        {
+            let cones = ops.iter().filter_map(|op| match op {
+                BodyOp::SubtractCone {
+                    at,
+                    r_bottom,
+                    r_top,
+                    z_min,
+                    z_max,
+                    ..
+                } => Some(([at.x, at.y], r_bottom.max(*r_top), [*z_min, *z_max])),
+                _ => None,
+            });
+            for clip_op in clips {
+                let BodyOp::ClipPlane { origin, normal, .. } = clip_op else {
+                    continue;
+                };
+                let length =
+                    (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+                if !length.is_finite() || length <= 1e-12 {
+                    return Ok(None);
+                }
+                let n = [normal.x / length, normal.y / length, normal.z / length];
+                for ([cx, cy], r_max, [z0, z1]) in cones.clone() {
+                    // Sample the cone's bounding cylinder; a straddling plane trims it.
+                    let mut min = f64::INFINITY;
+                    let mut max = f64::NEG_INFINITY;
+                    for sx in [-1., 1.] {
+                        for sy in [-1., 1.] {
+                            for &z in &[z0, z1] {
+                                let d = (cx + sx * r_max - origin.x) * n[0]
+                                    + (cy + sy * r_max - origin.y) * n[1]
+                                    + (z - origin.z) * n[2];
+                                min = min.min(d);
+                                max = max.max(d);
+                            }
+                        }
+                    }
+                    if min < -Z_EPS && max > Z_EPS {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         (preview_ops(input, ops), clips)
     };
     let Some(mut triangles) = triangles.filter(|triangles| !triangles.is_empty()) else {
@@ -1558,10 +1662,90 @@ pub(crate) fn build(input: &PreparedCaseIR) -> Result<Option<MeshBuffers>, Strin
     }
     let pose = (!input.body.pose.is_identity()).then_some(input.body.pose);
     let mut mesh = MeshBuffers::default();
+    mesh.positions.reserve(triangles.len().saturating_mul(9));
+    mesh.normals.reserve(triangles.len().saturating_mul(9));
     for triangle in triangles {
         if push_generated_triangle(&mut mesh, place_triangle(triangle, pose)).is_err() {
             return Ok(None);
         }
     }
     Ok(Some(mesh))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tri(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Triangle {
+        [
+            Point3::new(a[0], a[1], a[2]),
+            Point3::new(b[0], b[1], b[2]),
+            Point3::new(c[0], c[1], c[2]),
+        ]
+    }
+
+    /// Closed unit tetrahedron with consistent outward winding.
+    fn tetra() -> Vec<Triangle> {
+        let (a, b, c, d) = ([0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+        vec![tri(a, c, b), tri(a, b, d), tri(a, d, c), tri(b, c, d)]
+    }
+
+    #[test]
+    fn closed_tetrahedron_is_a_single_component() {
+        assert!(surface_components(&tetra(), true));
+    }
+
+    #[test]
+    fn open_crack_leaves_boundary_edges() {
+        // A lone triangle and a tetrahedron missing one face both leave edges
+        // with a single use that the volume check alone cannot always catch.
+        assert!(!surface_components(
+            &[tri([0., 0., 0.], [1., 0., 0.], [0., 1., 0.])],
+            false
+        ));
+        let mut open = tetra();
+        open.pop();
+        assert!(!surface_components(&open, true));
+        assert!(!surface_components(&open, false));
+    }
+
+    #[test]
+    fn inverted_adjacent_winding_keeps_two_uses_with_balance() {
+        // Flipping one face keeps every edge doubly used but breaks winding
+        // cancellation across its three shared edges.
+        let mut inverted = tetra();
+        inverted[1] = tri([0., 0., 0.], [0., 0., 1.], [1., 0., 0.]);
+        assert!(!surface_components(&inverted, true));
+        assert!(!surface_components(&inverted, false));
+    }
+
+    #[test]
+    fn corner_touching_shells_share_no_edge_but_share_a_vertex() {
+        // Two tetrahedra meeting at exactly one vertex form two closed shells
+        // that are non-manifold at STL export (brep.rs): every edge is doubly
+        // used with balanced winding, so only the vertex check can reject them.
+        let mut second = tetra();
+        for triangle in &mut second {
+            for point in triangle {
+                // Translation preserves outward winding; B == C'' is the only
+                // shared vertex.
+                *point = Point3::new(point.x + 1., point.y - 1., point.z);
+            }
+        }
+        let mut touching = tetra();
+        touching.extend(second);
+        assert!(!surface_components(&touching, false));
+
+        // Disjoint shells stay accepted when multi-shell output is allowed.
+        let mut separate = tetra();
+        let mut shifted = tetra();
+        for triangle in &mut shifted {
+            for point in triangle {
+                *point = Point3::new(point.x + 10., point.y, point.z);
+            }
+        }
+        separate.extend(shifted);
+        assert!(!surface_components(&separate, true));
+        assert!(surface_components(&separate, false));
+    }
 }

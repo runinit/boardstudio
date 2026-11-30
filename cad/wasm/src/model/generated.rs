@@ -204,8 +204,38 @@ fn full_assembly_data(
 }
 
 fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, Vec<u8>), String> {
-    let entries = assembly_entries(ir, keys, false)?;
-    Ok((ir.revision, assembly_step(ir, &entries)?))
+    // Cold STEP exports reuse warm exact models but never publish new entries,
+    // so manufacturing exports cannot evict warm previews.
+    if ir.bodies.is_empty() {
+        return Err("Case assembly requires at least one body".into());
+    }
+    if ir.revision > MAX_REVISION {
+        return Err("Invalid CAD revision".into());
+    }
+    if keys.len() != ir.bodies.len() {
+        return Err("Invalid CAD cache keys".into());
+    }
+    if ir.bodies.iter().any(|body| body.revision != ir.revision) {
+        return Err("Case assembly contains a stale body revision".into());
+    }
+    let models = ir
+        .bodies
+        .iter()
+        .map(cache::step_model)
+        .collect::<Result<Vec<_>, _>>()?;
+    let bodies = ir
+        .bodies
+        .iter()
+        .zip(&models)
+        .map(|(body, model)| {
+            Ok(boardstudio_cad::StepBody {
+                id: &body.body.id,
+                name: &body.body.name,
+                model,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((ir.revision, boardstudio_cad::export_step_bodies(&bodies)?))
 }
 
 #[wasm_bindgen]
