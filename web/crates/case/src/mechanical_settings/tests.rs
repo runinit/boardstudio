@@ -1267,3 +1267,39 @@ fn stack_parent_options_offer_the_surface_and_other_eligible_parts() {
         })
     );
 }
+
+#[test]
+fn foam_toggles_omit_the_layer_off_and_restore_the_default_on() {
+    // MX gap (3.5 mm) derives the 3.0 mm plate-foam default; a low-profile
+    // gap (2.2 mm) derives 2.0 mm. Off always omits the layer with `0.0`.
+    for (gap, restored) in [(3.5, 3.0), (2.2, 2.0)] {
+        assert_eq!(
+            plate_foam_toggle_patch(true, gap),
+            MechanicalSettingsPatch::SetDimension {
+                field: MechanicalDimension::PlateFoamThickness,
+                value: restored,
+            }
+        );
+        assert_eq!(
+            plate_foam_toggle_patch(false, gap),
+            MechanicalSettingsPatch::SetDimension {
+                field: MechanicalDimension::PlateFoamThickness,
+                value: 0.0,
+            }
+        );
+    }
+    assert_eq!(
+        bottom_foam_toggle_patch(true),
+        MechanicalSettingsPatch::SetDimension {
+            field: MechanicalDimension::BottomFoamThickness,
+            value: 1.5,
+        }
+    );
+    assert_eq!(
+        bottom_foam_toggle_patch(false),
+        MechanicalSettingsPatch::SetDimension {
+            field: MechanicalDimension::BottomFoamThickness,
+            value: 0.0,
+        }
+    );
+}

@@ -113,7 +113,10 @@ fn enable_and_disable_create_and_clear_the_configuration() {
     assert_eq!(created.mount, MechanicalMount::Tray);
     assert_eq!(created.plate_thickness, 1.5);
     assert_eq!(created.wall_thickness, 2.0);
-    assert_eq!(created.bottom_foam_thickness, 0.0);
+    // Acoustic foam is on by default: MX fallback gap 3.5 mm derives 3.0 mm
+    // plate foam, and the bottom foam uses the shared 1.5 mm default.
+    assert_eq!(created.plate_foam_thickness, 3.0);
+    assert_eq!(created.bottom_foam_thickness, 1.5);
     assert_eq!(created.part_processes.as_ref().unwrap().len(), 4);
     assert_eq!(
         created.closure_mounts,

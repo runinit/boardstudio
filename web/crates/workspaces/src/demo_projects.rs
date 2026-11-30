@@ -979,6 +979,14 @@ mod demo_rebuild_tests {
             "wireless fixture keeps the Floating-PCB Tab Gasket: {:?}",
             mechanical.architecture
         );
+        assert_eq!(
+            (
+                mechanical.plate_foam_thickness,
+                mechanical.bottom_foam_thickness
+            ),
+            (3.0, 1.5),
+            "wireless fixture keeps the default acoustic foam"
+        );
 
         let mut engine = CoreEngine::new();
         let opened = engine.open(doc.clone()).expect("open wireless fixture");
@@ -1228,6 +1236,17 @@ mod demo_rebuild_tests {
                     },
                 )
                 .unwrap_or_else(|err| panic!("{label}: effective_document failed: {err}"));
+            // Acoustic foam is on by default (MX: 3.0 mm plate foam, 1.5 mm
+            // bottom foam) and every preset must resolve with it in place.
+            let mechanical = eff_doc.mechanical.as_ref().expect("effective mechanical");
+            assert_eq!(
+                (
+                    mechanical.plate_foam_thickness,
+                    mechanical.bottom_foam_thickness
+                ),
+                (3.0, 1.5),
+                "{label}: default acoustic foam stays on"
+            );
             let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
             assert!(
                 !assembly.generation_blocked,
