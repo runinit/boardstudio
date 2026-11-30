@@ -68,7 +68,19 @@ pub(crate) struct MechanicalEditStatus {
     pub(crate) on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
-#[derive(Clone, PartialEq)]
+/// Pointer-aware equality for shared allocations: `Rc::ptr_eq` short-circuits
+/// the deep comparison so `use_reactive_slot_eq` stays O(1) while the same
+/// resolved assembly/configuration flows through, with identical semantics
+/// (deep equality) when the pointers differ.
+fn ptr_eq_opt<T: PartialEq>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct MechanicalSceneData {
     pub(crate) layers: Rc<[MechanicalLayerRow]>,
     pub(crate) gasket_supports: Rc<[MechanicalGasketSupportRow]>,
@@ -80,6 +92,21 @@ pub(crate) struct MechanicalSceneData {
     pub(crate) findings: Rc<[Finding]>,
     pub(crate) assembly: Option<Rc<MechanicalAssembly>>,
     pub(crate) quick_fixes: Rc<[DfmQuickFix]>,
+}
+
+impl PartialEq for MechanicalSceneData {
+    fn eq(&self, other: &Self) -> bool {
+        self.layers == other.layers
+            && self.gasket_supports == other.gasket_supports
+            && self.fit_parts == other.fit_parts
+            && self.fit_parts_resolved == other.fit_parts_resolved
+            && self.hardware_mounts == other.hardware_mounts
+            && self.suggested_mounts == other.suggested_mounts
+            && self.suggested_suspension_mounts == other.suggested_suspension_mounts
+            && self.findings == other.findings
+            && ptr_eq_opt(&self.assembly, &other.assembly)
+            && self.quick_fixes == other.quick_fixes
+    }
 }
 
 #[derive(Clone)]
@@ -183,7 +210,9 @@ pub(super) enum MechanicalState {
 }
 
 /// Everything projected from the accepted document for one scope, token and revision.
-#[derive(Clone, PartialEq)]
+/// `configuration`/`preview` compare by allocation identity first so the settings
+/// slot stays O(1) across ticks that reuse the same resolved configuration.
+#[derive(Clone)]
 pub(crate) struct Source {
     pub(super) configuration: Option<Rc<MechanicalConfiguration>>,
     pub(super) preview: Option<Rc<MechanicalConfiguration>>,
@@ -192,6 +221,18 @@ pub(crate) struct Source {
     pub(super) hole_loaded: bool,
     pub(super) part_mounting: Rc<[part_mounting::PartMountingRow]>,
     pub(super) pair_counterpart: Option<String>,
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        ptr_eq_opt(&self.configuration, &other.configuration)
+            && ptr_eq_opt(&self.preview, &other.preview)
+            && self.mechanical_state == other.mechanical_state
+            && self.auto_ports == other.auto_ports
+            && self.hole_loaded == other.hole_loaded
+            && self.part_mounting == other.part_mounting
+            && self.pair_counterpart == other.pair_counterpart
+    }
 }
 
 fn project_source(

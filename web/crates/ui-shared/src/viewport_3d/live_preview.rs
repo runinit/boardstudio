@@ -9,14 +9,14 @@ use super::geometry::{
     legacy_key_bindings, procedural_legend,
 };
 use boardstudio_model::model::{
-    BoardReference, Contour, PartKind, PcbModel, Pose2, Pose3, ProjectDoc, ResolvedModule,
+    BoardReference, Contour, Part, PartKind, PcbModel, Pose2, Pose3, ProjectDoc, ResolvedModule,
     SceneDelta, Transform, Vec2, Vec3, polygon_contains,
 };
 use boardstudio_web_host::renderer_host::{
     LivePreviewBuffers, OutlineContour, SceneMeshEntry, TransientBoardOutline,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     rc::Rc,
 };
 
@@ -1086,38 +1086,69 @@ pub fn is_pose_only_board_compatible(
     {
         return false;
     }
+    // Pre-index parts, definitions and module definitions once: the pose-only
+    // tail below used to `find` linearly per part (`O(P^2)`) and clone a `Part`
+    // per id. Index maps make it `O(P)` with zero clones.
+    let prev_parts: HashMap<&str, &Part> = prev
+        .parts
+        .iter()
+        .map(|part| (part.id.as_str(), part))
+        .collect();
+    let next_parts: HashMap<&str, &Part> = next
+        .parts
+        .iter()
+        .map(|part| (part.id.as_str(), part))
+        .collect();
+    let prev_definitions: HashMap<&str, _> = prev
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
+    let next_definitions: HashMap<&str, _> = next
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
+    let prev_module_definitions: HashMap<&str, _> = prev
+        .module_definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
+    let next_module_definitions: HashMap<&str, _> = next
+        .module_definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
     if hosted.into_iter().any(|module| {
-        prev.module_definitions
-            .iter()
-            .find(|definition| definition.id == module.definition_id)
-            != next
-                .module_definitions
-                .iter()
-                .find(|definition| definition.id == module.definition_id)
+        prev_module_definitions.get(module.definition_id.as_str())
+            != next_module_definitions.get(module.definition_id.as_str())
     }) {
         return false;
     }
     a.part_ids.iter().all(|id| {
-        let before = prev.parts.iter().find(|part| part.id == *id);
-        let after = next.parts.iter().find(|part| part.id == *id);
-        let (Some(before), Some(after)) = (before, after) else {
+        let (Some(before), Some(after)) =
+            (prev_parts.get(id.as_str()), next_parts.get(id.as_str()))
+        else {
             return false;
         };
-        let placed = boardstudio_model::model::Part {
-            pose: after.pose,
-            anchor: after.anchor.clone(),
-            ..before.clone()
-        };
-        placed == *after
-            && prev
-                .definitions
-                .iter()
-                .find(|definition| definition.id == before.definition_id)
-                == next
-                    .definitions
-                    .iter()
-                    .find(|definition| definition.id == after.definition_id)
+        same_part_pose_only(before, after)
+            && prev_definitions.get(before.definition_id.as_str())
+                == next_definitions.get(after.definition_id.as_str())
     })
+}
+
+/// Pose-only equivalence for [`is_pose_only_board_compatible`]: every field
+/// except the live `pose`/`anchor` must match, checked without cloning.
+fn same_part_pose_only(before: &Part, after: &Part) -> bool {
+    before.id == after.id
+        && before.definition_id == after.definition_id
+        && before.reference == after.reference
+        && before.side == after.side
+        && before.keycap == after.keycap
+        && before.outline == after.outline
+        && before.locked == after.locked
+        && before.properties == after.properties
+        && before.generator_parameters == after.generator_parameters
 }
 
 #[cfg(test)]

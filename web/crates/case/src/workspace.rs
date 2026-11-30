@@ -202,6 +202,10 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let on_show_mechanical_finding =
         on_show_mechanical_finding_handler(store, scope.clone(), &model, case_state.selection());
     let mechanical_settings = use_mechanical_settings(case_state, on_show_mechanical_finding);
+    // Compute the shared Case actions once for this mount (readiness cards,
+    // toolbar parts and `CasePanel` below) instead of once per consumer.
+    let _shared_actions =
+        crate::cad_presentation::use_case_actions_provider(mechanical_settings.generation_ready);
     let settings_slot =
         boardstudio_web_ui_model::state::use_reactive_slot_eq(mechanical_settings.clone());
     use_context_provider(|| crate::mechanical_settings::MechanicalSettingsSlot(settings_slot));
@@ -345,7 +349,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let canvas_view = if instance_scope_pending {
         rsx! { p { role: "status", "Selecting physical assembly…" } }
     } else {
-        rsx! { crate::cad_presentation::CasePanel { show_inline_controls: guide.active } }
+        rsx! { crate::cad_presentation::CasePanel { generation_ready: Some(mechanical_settings.generation_ready), show_inline_controls: guide.active } }
     };
     // Generation/export controls share `CasePanel`'s action state (no duplicate
     // generation effects) and stay hidden while the assembly is still resolving.

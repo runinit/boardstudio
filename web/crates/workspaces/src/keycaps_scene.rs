@@ -329,31 +329,59 @@ pub fn KeycapsCanvas(
     rsx! {
         g { "data-board-id": "{view.board_id}",
             DesignBoardOutline { contours }
-            for key in &view.keys {
-                {
-                    let (id, sel) = (key.id.clone(), selected_ids.contains(key.id.as_ref()));
-                    let (click_id, kb_id) = (id.clone(), id.clone());
-                    let fg = foreground_color(&key.color);
-                    let font_size = (4.0_f64).min(13.0 / (key.legend.encode_utf16().count().max(1) as f64) * 1.3);
-                    rsx! {
-                        g {
-                            key: "{id}",
-                            class: if sel { "cursor-pointer outline-none [&_rect]:stroke-primary [&_rect]:stroke-[0.8] [&_text]:pointer-events-none" } else { "cursor-pointer outline-none [&_rect]:stroke-border-strong [&_rect]:stroke-[0.2] hover:[&_rect]:stroke-primary hover:[&_rect]:stroke-[0.5] [&_text]:pointer-events-none" },
-                            transform: "translate({key.pose.at.x} {key.pose.at.y}) rotate({key.pose.rotation})",
-                            role: "button", tabindex: "0", "aria-pressed": sel, "aria-label": "Edit key {key.reference}",
-                            onclick: move |e| { e.stop_propagation(); on_select_key.call(click_id.to_string()); },
-                            onkeydown: move |e: KeyboardEvent| {
-                                let k = e.data().key().to_string();
-                                if k == "Enter" || k == " " { e.prevent_default(); e.stop_propagation(); on_select_key.call(kb_id.to_string()); }
-                            },
-                            rect { x: "{-key.size.x / 2.0}", y: "{-key.size.y / 2.0}", width: "{key.size.x}", height: "{key.size.y}", rx: "1.3", fill: "{key.color}" }
-                            g { transform: "scale(1 -1)",
-                                text { text_anchor: "middle", dominant_baseline: "central", fill: "{fg}", font_size: "{font_size}", if key.legend.is_empty() { "—" } else { "{key.legend}" } }
-                                text { text_anchor: "middle", y: "6", font_size: "2.1", fill: "{fg}", "{key.reference}" }
-                            }
-                        }
-                    }
+            for (index, key) in view.keys.iter().enumerate() {
+                KeycapsKeyTile {
+                    key: "{key.id}",
+                    key_item: KeycapsTileKey { view: view.clone(), index },
+                    selected: selected_ids.contains(key.id.as_ref()),
+                    on_select_key,
                 }
+            }
+        }
+    }
+}
+
+/// Memoized per-key tile mirroring `KeymapKeyTile`: pointer-identity on the
+/// shared view (plus index) skips re-rendering every key when only the
+/// selection set changes.
+#[derive(Clone)]
+struct KeycapsTileKey {
+    view: Rc<KeycapsView>,
+    index: usize,
+}
+
+impl PartialEq for KeycapsTileKey {
+    fn eq(&self, other: &Self) -> bool {
+        (Rc::ptr_eq(&self.view, &other.view) && self.index == other.index)
+            || self.view.keys[self.index] == other.view.keys[other.index]
+    }
+}
+
+#[component]
+fn KeycapsKeyTile(
+    key_item: KeycapsTileKey,
+    selected: bool,
+    on_select_key: EventHandler<String>,
+) -> Element {
+    let key = &key_item.view.keys[key_item.index];
+    let id = key.id.clone();
+    let (click_id, kb_id) = (id.clone(), id.clone());
+    let fg = foreground_color(&key.color);
+    let font_size = (4.0_f64).min(13.0 / (key.legend.encode_utf16().count().max(1) as f64) * 1.3);
+    rsx! {
+        g {
+            class: if selected { "cursor-pointer outline-none [&_rect]:stroke-primary [&_rect]:stroke-[0.8] [&_text]:pointer-events-none" } else { "cursor-pointer outline-none [&_rect]:stroke-border-strong [&_rect]:stroke-[0.2] hover:[&_rect]:stroke-primary hover:[&_rect]:stroke-[0.5] [&_text]:pointer-events-none" },
+            transform: "translate({key.pose.at.x} {key.pose.at.y}) rotate({key.pose.rotation})",
+            role: "button", tabindex: "0", "aria-pressed": selected, "aria-label": "Edit key {key.reference}",
+            onclick: move |e| { e.stop_propagation(); on_select_key.call(click_id.to_string()); },
+            onkeydown: move |e: KeyboardEvent| {
+                let k = e.data().key().to_string();
+                if k == "Enter" || k == " " { e.prevent_default(); e.stop_propagation(); on_select_key.call(kb_id.to_string()); }
+            },
+            rect { x: "{-key.size.x / 2.0}", y: "{-key.size.y / 2.0}", width: "{key.size.x}", height: "{key.size.y}", rx: "1.3", fill: "{key.color}" }
+            g { transform: "scale(1 -1)",
+                text { text_anchor: "middle", dominant_baseline: "central", fill: "{fg}", font_size: "{font_size}", if key.legend.is_empty() { "—" } else { "{key.legend}" } }
+                text { text_anchor: "middle", y: "6", font_size: "2.1", fill: "{fg}", "{key.reference}" }
             }
         }
     }

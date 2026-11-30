@@ -46,6 +46,11 @@ struct Canvas {
     // saved replay packet when pose-only wire frames omit it (renderer retains
     // the upload), so context restoration still replays a self-contained frame.
     live_proxies: RefCell<Option<JsValue>>,
+    // Pointer identity of the last uploaded proxy buffers (positions/normals
+    // data pointers plus ids). Move frames whose proxies are pointer-identical
+    // omit `"proxies"` from the wire packet so GPU buffers are reused with
+    // zero TypedArray copies. Cleared wherever `live_proxies` is.
+    live_proxy_ptrs: RefCell<Vec<LiveProxyIdentity>>,
     // Bumped on every (re-)acquire; only the `RendererPageHost` holding the
     // current lease may drive, park or dispose this canvas.
     lease: Cell<u64>,
@@ -245,6 +250,7 @@ impl RendererPageHost {
                 packets: RefCell::new([None, None, None, None]),
                 uploaded_base_key: Cell::new(None),
                 live_proxies: RefCell::new(None),
+                live_proxy_ptrs: RefCell::new(Vec::new()),
                 lease: Cell::new(1),
                 sequence: Cell::new(0),
                 renderer_sequence: Cell::new(0),
@@ -289,7 +295,7 @@ impl RendererPageHost {
             packets[2] = None;
             packets[3] = None;
         }
-        c.live_proxies.borrow_mut().take();
+        clear_live_proxies(c);
         for name in [
             "data-render-submissions",
             "data-scene-submissions",
@@ -430,7 +436,7 @@ impl RendererPageHost {
                 packets[0] = meshes.is_none().then_some(packet);
                 packets[3] = None;
             }
-            c.live_proxies.borrow_mut().take();
+            clear_live_proxies(c);
             let count = c.scene_submissions.get().saturating_add(1);
             c.scene_submissions.set(count);
             c.element
@@ -467,7 +473,7 @@ impl RendererPageHost {
         let Some(preview) = preview else {
             self.call("setLivePreview", &[JsValue::NULL])?;
             self.canvas.packets.borrow_mut()[3] = None;
-            self.canvas.live_proxies.borrow_mut().take();
+            clear_live_proxies(&self.canvas);
             return self.canvas.schedule().map_err(js_error);
         };
         let packet = Object::new();
@@ -510,6 +516,7 @@ impl RendererPageHost {
         // frames never resend mesh bytes.
         // A theme-token failure degrades to an untinted frame rather than
         // dropping the whole live frame (poses/proxies still land).
+        let mut proxies_on_wire = false;
         if !preview.highlights.is_empty()
             && let Ok((red, amber)) = highlight_colors()
         {
@@ -533,44 +540,49 @@ impl RendererPageHost {
             Reflect::set(&packet, &"highlights".into(), &highlights).map_err(js_error)?;
         }
         if !preview.proxies.is_empty() {
-            let proxies = Array::new_with_length(preview.proxies.len() as u32);
-            for (index, proxy) in preview.proxies.iter().enumerate() {
-                let entry = mesh_entry_to_js(&proxy.mesh).map_err(js_error)?;
-                // The mesh can name its source stack layer while the proxy
-                // id still addresses its independent live pose.
-                if proxy.mesh.id != proxy.id {
+            let identity = proxy_upload_identity(preview);
+            let unchanged = self.canvas.live_proxy_ptrs.borrow().as_slice() == identity.as_slice();
+            if !unchanged {
+                let proxies = Array::new_with_length(preview.proxies.len() as u32);
+                for (index, proxy) in preview.proxies.iter().enumerate() {
+                    let entry = mesh_entry_to_js(&proxy.mesh).map_err(js_error)?;
+                    // The mesh can name its source stack layer while the proxy
+                    // id still addresses its independent live pose.
+                    if proxy.mesh.id != proxy.id {
+                        Reflect::set(
+                            &entry,
+                            &"explosionLayer".into(),
+                            &proxy.mesh.id.as_str().into(),
+                        )
+                        .map_err(js_error)?;
+                    }
                     Reflect::set(
-                        &entry,
-                        &"explosionLayer".into(),
-                        &proxy.mesh.id.as_str().into(),
+                        entry.unchecked_ref::<Object>(),
+                        &"id".into(),
+                        &JsValue::from_str(&proxy.id),
                     )
                     .map_err(js_error)?;
+                    proxies.set(index as u32, entry);
                 }
-                Reflect::set(
-                    entry.unchecked_ref::<Object>(),
-                    &"id".into(),
-                    &JsValue::from_str(&proxy.id),
-                )
-                .map_err(js_error)?;
-                proxies.set(index as u32, entry);
+                *self.canvas.live_proxies.borrow_mut() = Some(proxies.clone().into());
+                *self.canvas.live_proxy_ptrs.borrow_mut() = identity;
+                Reflect::set(&packet, &"proxies".into(), &proxies).map_err(js_error)?;
+                proxies_on_wire = true;
             }
-            *self.canvas.live_proxies.borrow_mut() = Some(proxies.clone().into());
-            Reflect::set(&packet, &"proxies".into(), &proxies).map_err(js_error)?;
         }
         let wire: JsValue = packet.clone().into();
         self.call("setLivePreview", std::slice::from_ref(&wire))?;
         // Replay after context loss targets a fresh renderer with no retained
-        // upload, so the saved packet re-attaches this gesture's proxies when
-        // the wire frame posed them by id alone.
-        let saved = if preview.proxies.is_empty()
-            && let Some(proxies) = self.canvas.live_proxies.borrow().clone()
-        {
-            let replay = Object::assign(&Object::new(), &packet);
-            Reflect::set(&replay, &"proxies".into(), &proxies).map_err(js_error)?;
-            replay.into()
-        } else {
-            wire
-        };
+        // upload, so the saved packet re-attaches this gesture's proxies
+        // whenever the wire frame omitted them (empty or pointer-identical).
+        let saved =
+            if !proxies_on_wire && let Some(proxies) = self.canvas.live_proxies.borrow().clone() {
+                let replay = Object::assign(&Object::new(), &packet);
+                Reflect::set(&replay, &"proxies".into(), &proxies).map_err(js_error)?;
+                replay.into()
+            } else {
+                wire
+            };
         self.canvas.save(3, saved)
     }
 
@@ -894,7 +906,7 @@ fn dispose_canvas(c: &Canvas) -> Result<(), String> {
     c.uploaded_base_key.set(None);
     c.saved_scene_source.borrow_mut().take();
     c.packets.replace([None, None, None, None]);
-    c.live_proxies.borrow_mut().take();
+    clear_live_proxies(c);
     let errors: Vec<_> = [
         c.cancel_frame(),
         release_renderer(&c.renderer.borrow()),
@@ -1202,7 +1214,7 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
         .apply(receiver, &args.iter().collect::<Array>())
 }
 
-type HighlightColorCache = (String, ([f32; 4], [f32; 4]));
+type HighlightColorCache = (String, String, ([f32; 4], [f32; 4]));
 
 thread_local! {
     /// Resolved highlight RGBA keyed on the document element's theme
@@ -1221,16 +1233,14 @@ fn highlight_colors() -> Result<([f32; 4], [f32; 4]), String> {
         .document()
         .and_then(|document| document.document_element())
         .ok_or("Live highlight theme is unavailable: no document element")?;
-    let signature = format!(
-        "{}|{}",
-        element.class_name(),
-        element.get_attribute("style").unwrap_or_default()
-    );
+    // Compare class and inline style separately so the steady-state hit path
+    // allocates nothing (no `format!` signature string on every Move frame).
+    let class_name = element.class_name();
+    let style_attr = element.get_attribute("style").unwrap_or_default();
     if let Some(colors) = HIGHLIGHT_COLORS.with(|cache| {
-        cache
-            .borrow()
-            .as_ref()
-            .and_then(|(key, colors)| (*key == signature).then_some(*colors))
+        cache.borrow().as_ref().and_then(|(class, style, colors)| {
+            (*class == class_name && *style == style_attr).then_some(*colors)
+        })
     }) {
         return Ok(colors);
     }
@@ -1246,7 +1256,7 @@ fn highlight_colors() -> Result<([f32; 4], [f32; 4]), String> {
     };
     let colors = (token("--destructive")?, token("--warning")?);
     HIGHLIGHT_COLORS.with(|cache| {
-        *cache.borrow_mut() = Some((signature, colors));
+        *cache.borrow_mut() = Some((class_name, style_attr, colors));
     });
     Ok(colors)
 }
@@ -1304,6 +1314,33 @@ fn body_entries(meshes: &SceneMeshBuffers) -> Vec<UploadedBody> {
             )
         })
         .collect()
+}
+
+/// Pointer identity of one uploaded live proxy: the render id plus the
+/// data pointers of its mesh buffers. Move frames whose proxies are all
+/// pointer-identical reuse the GPU upload with zero TypedArray copies.
+#[derive(Clone, PartialEq, Eq)]
+struct LiveProxyIdentity {
+    id: String,
+    positions: usize,
+    normals: usize,
+}
+
+fn proxy_upload_identity(preview: &LivePreviewBuffers) -> Vec<LiveProxyIdentity> {
+    preview
+        .proxies
+        .iter()
+        .map(|proxy| LiveProxyIdentity {
+            id: proxy.id.clone(),
+            positions: Rc::as_ptr(&proxy.mesh.positions) as *const () as usize,
+            normals: Rc::as_ptr(&proxy.mesh.normals) as *const () as usize,
+        })
+        .collect()
+}
+
+fn clear_live_proxies(canvas: &Canvas) {
+    canvas.live_proxies.borrow_mut().take();
+    canvas.live_proxy_ptrs.borrow_mut().clear();
 }
 
 fn same_body((old, old_hash): &UploadedBody, (new, new_hash): &UploadedBody) -> bool {
@@ -1378,7 +1415,22 @@ fn scene_packet(
     revision: u64,
 ) -> Result<JsValue, String> {
     let js = json_to_js(input)?;
-    let packet = if let Some(base) = meshes.and_then(|meshes| meshes.base_scene.as_deref()) {
+    let packet = if let Some(base) =
+        meshes.and_then(|meshes| meshes.base_scene_key.zip(meshes.base_scene.as_deref()))
+    {
+        let (key, base) = base;
+        let base = cached_base_object(key, base)?
+            .dyn_into::<Object>()
+            .map_err(|_| "Renderer base scene packet must be an object")?;
+        let input = js
+            .dyn_ref::<Object>()
+            .ok_or("Renderer scene packet must be an object")?;
+        // Merge into a scratch object: the cached base stays pristine so
+        // repeat scenes with the same `base_scene_key` skip re-conversion.
+        let scratch = Object::assign(&Object::new(), &base);
+        let combined = Object::assign(&scratch, input);
+        stamp_scene(&combined, revision).map_err(js_error)?
+    } else if let Some(base) = meshes.and_then(|meshes| meshes.base_scene.as_deref()) {
         let base = json_to_js(base)?
             .dyn_into::<Object>()
             .map_err(|_| "Renderer base scene packet must be an object")?;
@@ -1408,6 +1460,36 @@ fn attach_mesh_buffers(packet: &Object, meshes: &SceneMeshBuffers) -> Result<(),
     }
     Reflect::set(packet, &"models".into(), &models)?;
     Ok(())
+}
+
+// Converted base-scene packets keyed by `SceneMeshBuffers::base_scene_key`.
+// `Object::assign` mutates its target, so the pristine conversion is cached
+// and merged into a scratch object per scene instead of re-serializing the
+// same static JSON on every `setScene`. A small `Vec` (linear scan, cleared
+// past 8 entries) keeps the `thread_local!` initializer `const`.
+thread_local! {
+    static BASE_SCENE_CACHE: RefCell<Vec<(u64, JsValue)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn cached_base_object(key: u64, base: &Value) -> Result<JsValue, String> {
+    if let Some(hit) = BASE_SCENE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|(entry, _)| *entry == key)
+            .map(|(_, js)| js.clone())
+    }) {
+        return Ok(hit);
+    }
+    let js = json_to_js(base)?;
+    BASE_SCENE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 8 {
+            cache.clear();
+        }
+        cache.push((key, js.clone()));
+    });
+    Ok(js)
 }
 
 /// Convert a JSON packet into plain JS objects (not ES `Map`s) so `Object.assign`

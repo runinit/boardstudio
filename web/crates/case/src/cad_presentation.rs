@@ -37,7 +37,7 @@ use crate::case_generation_lifecycle::{
 /// Compact `Case > Settings` build readiness summary card backed by the shared Case actions.
 #[component]
 pub(crate) fn CaseBuildReadinessCard(generation_ready: bool) -> Element {
-    let Some(actions) = use_case_actions(Some(generation_ready)) else {
+    let Some(actions) = use_shared_case_actions(Some(generation_ready)) else {
         return rsx! {};
     };
     let (badge, badge_tone) = actions.build_badge();
@@ -82,7 +82,7 @@ pub(crate) fn CaseBuildOutputCard(
     generation_ready: bool,
     on_open_settings: EventHandler<()>,
 ) -> Element {
-    let Some(actions) = use_case_actions(Some(generation_ready)) else {
+    let Some(actions) = use_shared_case_actions(Some(generation_ready)) else {
         return rsx! {};
     };
     let (badge, badge_tone) = actions.build_badge();
@@ -114,7 +114,7 @@ pub(crate) fn CaseBuildOutputCard(
 /// effect lives only in `CasePanel`, so surfacing these controls in the
 /// stationary toolbar never double-dispatches generation.
 #[derive(Clone)]
-struct CaseActions {
+pub(crate) struct CaseActions {
     live_preview: Signal<bool>,
     automatic_generation: Signal<AutomaticCaseGeneration>,
     generation_owner: Option<CaseGenerationOwner>,
@@ -308,6 +308,34 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     })
 }
 
+/// Workspace-scoped shared [`CaseActions`]: computed once per `CaseWorkspace`
+/// mount instead of once per toolbar/panel/readiness card (4× signal reads
+/// and resolution checks per render). Consumers under the provider read the
+/// context value with zero additional subscriptions beyond the provider's own.
+#[derive(Clone)]
+struct SharedCaseActions(Option<CaseActions>);
+
+/// Compute [`CaseActions`] once and share them with every descendant card,
+/// toolbar and panel. Call unconditionally at the workspace root.
+pub(crate) fn use_case_actions_provider(generation_ready: bool) -> Option<CaseActions> {
+    let actions = use_case_actions(Some(generation_ready));
+    use_context_provider(|| SharedCaseActions(actions.clone()));
+    actions
+}
+
+/// Read the workspace-shared [`CaseActions`]. Falls back to a direct
+/// computation for standalone mounts outside the provider (guide overlays,
+/// tests). The branch is stable per mount, so hook order never changes
+/// across re-renders of the same component.
+fn use_shared_case_actions(generation_ready: Option<bool>) -> Option<CaseActions> {
+    // The provider is static per mount, so at most one branch ever runs for a
+    // given component instance and hook order never changes across re-renders.
+    match try_use_context::<SharedCaseActions>() {
+        Some(shared) => shared.0.clone(),
+        None => use_case_actions(generation_ready),
+    }
+}
+
 /// Dedicated leaf component for the Case toolbar's Display shelf.
 ///
 /// Isolates the `CaseTransientView` subscription from `CaseWorkspace` so
@@ -388,7 +416,7 @@ pub fn use_case_toolbar_parts(
     use boardstudio_web_ui_shared::stage_toolbar::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, use_stage_toolbar_state,
     };
-    let actions = use_case_actions(Some(generation_ready));
+    let actions = use_shared_case_actions(Some(generation_ready));
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let toolbar_state = use_stage_toolbar_state(visible);
     let Some(actions) = actions else {
@@ -591,7 +619,10 @@ pub fn CasePanel(
     let _scene = store.scene.read().clone();
     let _cad_scene_slice = store.previews.cad_scene.read().clone();
     let native_preview_slice = store.previews.native_case_preview.read().clone();
-    let actions = use_case_actions(generation_ready);
+    // `generation_ready` arrives directly from the workspace's mechanical
+    // settings (never via a second `ReactiveSlot` read here); the shared
+    // actions skip the provider misses for standalone mounts.
+    let actions = use_shared_case_actions(generation_ready);
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),
         runtime.native_case_preview_key(),

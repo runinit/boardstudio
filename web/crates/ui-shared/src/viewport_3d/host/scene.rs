@@ -8,6 +8,7 @@ use boardstudio_model::model::{Board, Contour, PcbModel, ProjectDoc, Transform};
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     hash::{DefaultHasher, Hash, Hasher},
 };
@@ -310,8 +311,13 @@ fn project_case(
         hash_contours(thickness, contours, &mut hash);
     }
     procedural.is_some().hash(&mut hash);
+    // The captured tuple is immutable, so its allocation identity pins the
+    // procedural inputs; the memoized serializer skips repeat `to_vec` work.
+    let captured_id = captured
+        .as_ref()
+        .map_or(0, |entries| Rc::as_ptr(entries) as *const () as usize);
     if let Some((document, transforms, board)) = procedural {
-        hash_procedural(document, transforms, board, &mut hash)?;
+        hash_procedural(captured_id, document, transforms, board, &mut hash)?;
     }
     let key = hash.finish();
     let slot = WARM_BASE_SCENE.with(|entry| entry.borrow().upgrade());
@@ -500,12 +506,50 @@ fn hash_reference(
         .hash(hash);
 }
 
-fn hash_procedural(
+// Memoized `hash_procedural` serialization keyed by the captured-case
+// allocation identity plus document revision and board. The captured tuple
+// is immutable, so pointer identity plus revision pins the contents without
+// ABA risk; the revision guards a pathological allocator address reuse.
+// A small `Vec` (linear scan, cleared past 8 entries) keeps the
+// `thread_local!` initializer `const` without a `HashMap`.
+type ProceduralInputsKey = (usize, u64, String);
+
+thread_local! {
+    static PROCEDURAL_INPUTS_CACHE: RefCell<Vec<(ProceduralInputsKey, Vec<u8>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn procedural_cache_get(key: &ProceduralInputsKey) -> Option<Vec<u8>> {
+    PROCEDURAL_INPUTS_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|(entry, _)| entry == key)
+            .map(|(_, bytes)| bytes.clone())
+    })
+}
+
+fn procedural_cache_insert(key: ProceduralInputsKey, bytes: Vec<u8>) -> Vec<u8> {
+    PROCEDURAL_INPUTS_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 8 {
+            cache.clear();
+        }
+        cache.push((key, bytes.clone()));
+    });
+    bytes
+}
+
+fn procedural_hash_inputs(
+    captured_id: usize,
     document: &ProjectDoc,
     transforms: &[Transform],
     board: &Board,
-    hash: &mut DefaultHasher,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
+    let key = (captured_id, document.revision, board.id.clone());
+    if let Some(hit) = procedural_cache_get(&key) {
+        return Ok(hit);
+    }
     // The Case revision, board surfaces and CAD meshes never enter this fingerprint.
     let parts = boardstudio_web_ui_model::tree::board_visible_parts(document, &board.id);
     let definitions: BTreeSet<_> = parts.iter().map(|part| &part.definition_id).collect();
@@ -556,7 +600,17 @@ fn hash_procedural(
         legacy_key_bindings(document, &board.id),
     ))
     .map_err(|error| error.to_string())?;
-    inputs.hash(hash);
+    Ok(procedural_cache_insert(key, inputs))
+}
+
+fn hash_procedural(
+    captured_id: usize,
+    document: &ProjectDoc,
+    transforms: &[Transform],
+    board: &Board,
+    hash: &mut DefaultHasher,
+) -> Result<(), String> {
+    procedural_hash_inputs(captured_id, document, transforms, board)?.hash(hash);
     hash_reference(enabled_board_reference(document, &board.id), hash);
     Ok(())
 }
