@@ -40,7 +40,7 @@ impl Renderer {
         // A `keepCamera` scene re-fits only when it replaces an empty scene and no
         // explicit pose/orbit/zoom has placed the camera yet.
         if !items.keep_camera || (was_empty && !self.objects.is_empty() && !self.camera_placed) {
-            self.fit();
+            self.fit_camera();
         } else {
             self.update_camera();
         }
@@ -112,6 +112,24 @@ impl Renderer {
             .collect();
         for item in &mut self.proxies {
             item.visible = object_visible(item, &self.state, &self.focused_ids);
+            ensure_edges(&self.context, item, &self.state, false);
+            let highlight = self.live_highlights.get(&item.id).copied();
+            apply_object_state(
+                item,
+                &self.state,
+                &self.focused_ids,
+                self.section_clip,
+                highlight,
+            );
+        }
+    }
+
+    /// Apply current display state only to interactive editing handles without
+    /// scanning scene objects, updating section planes, or rebuilding shadows.
+    pub(super) fn apply_handle_state(&mut self) {
+        for item in &mut self.handles {
+            item.visible = object_visible(item, &self.state, &self.focused_ids);
+            ensure_edges(&self.context, item, &self.state, false);
             let highlight = self.live_highlights.get(&item.id).copied();
             apply_object_state(
                 item,
@@ -236,6 +254,7 @@ impl Renderer {
             .collect::<Vec<_>>();
         for item in &mut objects {
             item.visible = object_visible(item, &self.state, &self.focused_ids);
+            ensure_edges(&self.context, item, &self.state, true);
             let highlight = self.live_highlights.get(&item.id).copied();
             apply_object_state(
                 item,
@@ -252,12 +271,11 @@ impl Renderer {
 
     pub(super) fn section_equation(&self) -> (Vec4, Vec3, f32) {
         let (mut low, mut high) = bounds_of(self.visible_objects().flat_map(|object| {
-            object
-                .triangles
-                .iter()
-                .flatten()
-                .chain(&object.line_points)
-                .map(move |point| (object.pose * point.extend(1.)).truncate())
+            object.local_aabb.into_iter().flat_map(move |(min, max)| {
+                aabb_corners(min, max)
+                    .into_iter()
+                    .map(move |corner| (object.pose * corner.extend(1.)).truncate())
+            })
         }));
         if !low.x.is_finite() {
             low = Vec3::new(-1., -1., -1.);
@@ -295,24 +313,32 @@ impl Renderer {
         {
             item.visible = object_visible(item, &self.state, &self.focused_ids);
         }
-        let (equation, center, radius) = self.section_equation();
-        let rotation = match self.state.section_plane.as_str() {
-            "XY" => Mat4::identity(),
-            "XZ" => Mat4::from_angle_x(three_d::degrees(90.)),
-            _ => Mat4::from_angle_y(three_d::degrees(90.)),
+        let clip = if self.state.view == "section" {
+            let (equation, center, radius) = self.section_equation();
+            let rotation = match self.state.section_plane.as_str() {
+                "XY" => Mat4::identity(),
+                "XZ" => Mat4::from_angle_x(three_d::degrees(90.)),
+                _ => Mat4::from_angle_y(three_d::degrees(90.)),
+            };
+            self.section_plane.geometry.set_transformation(
+                Mat4::from_translation(center) * rotation * Mat4::from_scale(radius),
+            );
+            Some(equation)
+        } else {
+            None
         };
-        self.section_plane.geometry.set_transformation(
-            Mat4::from_translation(center) * rotation * Mat4::from_scale(radius),
-        );
-        let clip = (self.state.view == "section").then_some(equation);
         self.section_clip = clip;
         for item in self
             .objects
             .iter_mut()
-            .chain(&mut self.handles)
             .chain(self.transient_board.iter_mut().flatten())
-            .chain(&mut self.proxies)
         {
+            ensure_edges(&self.context, item, &self.state, true);
+            let highlight = self.live_highlights.get(&item.id).copied();
+            apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
+        }
+        for item in self.handles.iter_mut().chain(&mut self.proxies) {
+            ensure_edges(&self.context, item, &self.state, false);
             let highlight = self.live_highlights.get(&item.id).copied();
             apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
         }
@@ -339,13 +365,15 @@ impl Renderer {
                     && !is_print_layer(&o.groups)
                     && !is_keycap_legend_id(&o.id)
             });
-        let ground_key = caster_fingerprint(casters.clone());
-        self.ground.rebuild(casters.clone(), ground_key);
+        let world_key = caster_fingerprint(casters.clone());
+        let contact_key = contact_shadow_fingerprint(casters.clone());
+        self.ground
+            .update(casters.clone(), world_key, contact_key, shadows_visible);
 
         let key = (shadows_visible && casters.clone().next().is_some()).then(|| {
             let direction: [f32; 3] = self.light.direction.into();
             let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (ground_key, direction.map(f32::to_bits)).hash(&mut hash);
+            (world_key, direction.map(f32::to_bits)).hash(&mut hash);
             hash.finish()
         });
         if key != self.directional_shadow_key {
@@ -414,7 +442,7 @@ impl Renderer {
     }
 
     pub(super) fn upload(&self, item: SceneObject, fingerprint: MeshFingerprint) -> RenderObject {
-        let triangles = item
+        let triangles: Vec<[Vec3; 3]> = item
             .indices
             .as_chunks::<3>()
             .0
@@ -427,70 +455,37 @@ impl Renderer {
                 ]
             })
             .collect();
+        let (low, high) = bounds_of(
+            triangles
+                .iter()
+                .flatten()
+                .copied()
+                .chain(item.lines.iter().copied()),
+        );
+        let local_aabb = low.x.is_finite().then_some((low, high));
         // Feature edges are skipped only where no display mode can show them:
         // CAD `lines` already outline the object in every mode, and the
         // Copper/Mask/Silkscreen and procedural keycap ink have no feature outlines.
+        // Eligible meshes defer edge extraction until a mode that displays edges.
         let skip_feature_edges = !item.lines.is_empty()
             || is_print_layer(&item.groups)
             || is_procedural_legend_id(&item.id);
-        let edge_data = item.edges.unwrap_or_else(|| {
-            if skip_feature_edges {
-                MeshData::default()
-            } else {
-                let data = MeshData {
-                    positions: item.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
-                    normals: vec![],
-                    indices: item.indices.clone(),
-                    colors: None,
-                };
-                edge_mesh(&data)
-            }
-        });
-        let edge_cpu = CpuMesh {
-            positions: Positions::F32(
-                edge_data
-                    .positions
-                    .iter()
-                    .map(|p| Vec3::new(p[0], p[1], p[2]))
-                    .collect(),
-            ),
-            indices: Indices::U32(edge_data.indices),
-            normals: Some(
-                edge_data
-                    .normals
-                    .iter()
-                    .map(|p| Vec3::new(p[0], p[1], p[2]))
-                    .collect(),
-            ),
-            ..CpuMesh::default()
-        };
-        let edge_material = Self::line_material(&self.context);
-        let edge_mesh = Mesh::new(&self.context, &edge_cpu);
-        let line_shader = edge_mesh.vertex_shader_source();
-        let edges = Gm::new(
-            edge_mesh,
-            SectionMaterial {
-                physical: edge_material,
-                section: None,
-                depth_only: false,
-            },
-        );
-        let line_points = item.lines;
-        let lines = if line_points.is_empty() {
+        let edges_pending = !skip_feature_edges && !triangles.is_empty();
+        let lines = if item.lines.is_empty() {
             None
         } else {
-            let normals = vec![Vec3::new(0.0, 0.0, 1.0); line_points.len()];
+            let normals = vec![Vec3::new(0.0, 0.0, 1.0); item.lines.len()];
             let line_material = Self::line_material(&self.context);
             Some(Gm::new(
                 WorldLines {
                     context: self.context.clone(),
                     gl: self.gl.clone(),
-                    positions: VertexBuffer::new_with_data(&self.context, &line_points),
+                    positions: VertexBuffer::new_with_data(&self.context, &item.lines),
                     normals: VertexBuffer::new_with_data(&self.context, &normals),
-                    vertex_count: line_points.len() as u32,
-                    aabb: AxisAlignedBoundingBox::new_with_positions(&line_points),
+                    vertex_count: item.lines.len() as u32,
+                    aabb: AxisAlignedBoundingBox::new_with_positions(&item.lines),
                     transformation: Mat4::identity(),
-                    vertex_shader: line_shader,
+                    vertex_shader: self.line_vertex_shader.clone(),
                 },
                 SectionMaterial {
                     physical: line_material,
@@ -534,15 +529,72 @@ impl Renderer {
             fingerprint,
             visible: true,
             triangles,
-            line_points,
+            local_aabb,
             lines,
-            edges,
+            edges: None,
+            edges_pending,
             object: Gm::new(Mesh::new(&self.context, &cpu_mesh), material),
             pose: Mat4::identity(),
             handle_length: None,
             base_color: cpu_material.albedo,
         }
     }
+}
+
+pub(super) fn shows_all_edges(state: &DisplayState) -> bool {
+    matches!(state.mode.as_str(), "hybrid" | "wireframe") || state.show_hidden
+}
+
+fn needs_edges(item: &RenderObject, state: &DisplayState, is_scene_object: bool) -> bool {
+    item.visible
+        && item.edges_pending
+        && (shows_all_edges(state)
+            || (is_scene_object
+                && !state.selected_layer.is_empty()
+                && item.id == state.selected_layer))
+}
+
+fn ensure_edges(
+    context: &three_d::core::Context,
+    item: &mut RenderObject,
+    state: &DisplayState,
+    is_scene_object: bool,
+) {
+    if !needs_edges(item, state, is_scene_object) {
+        return;
+    }
+    item.edges_pending = false;
+    let edge_data = edge_mesh_from_triangles(&item.triangles);
+    if edge_data.indices.is_empty() {
+        return;
+    }
+    let edge_cpu = CpuMesh {
+        positions: Positions::F32(
+            edge_data
+                .positions
+                .iter()
+                .map(|p| Vec3::new(p[0], p[1], p[2]))
+                .collect(),
+        ),
+        indices: Indices::U32(edge_data.indices),
+        normals: Some(
+            edge_data
+                .normals
+                .iter()
+                .map(|p| Vec3::new(p[0], p[1], p[2]))
+                .collect(),
+        ),
+        ..CpuMesh::default()
+    };
+    let edge_material = Renderer::line_material(context);
+    item.edges = Some(Gm::new(
+        Mesh::new(context, &edge_cpu),
+        SectionMaterial {
+            physical: edge_material,
+            section: None,
+            depth_only: false,
+        },
+    ));
 }
 
 fn displayed_objects<'a>(
@@ -574,6 +626,18 @@ fn caster_fingerprint<'a>(casters: impl Iterator<Item = &'a RenderObject>) -> u6
     hash.finish()
 }
 
+/// Fingerprint of caster geometry and unexploded poses, invariant to `explodeAmount`
+/// Z shifts so contact-shadow rasterization does not rerun on slider ticks.
+fn contact_shadow_fingerprint<'a>(casters: impl Iterator<Item = &'a RenderObject>) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for caster in casters {
+        caster.fingerprint.geometry.hash(&mut hash);
+        let pose: [[f32; 4]; 4] = caster.pose.into();
+        pose.map(|col| col.map(f32::to_bits)).hash(&mut hash);
+    }
+    hash.finish()
+}
+
 /// Place `item` at its exploded-view offset times its live pose.
 fn sync_transform(item: &mut RenderObject, state: &DisplayState) {
     let transform = Mat4::from_translation(Vec3::new(
@@ -582,7 +646,9 @@ fn sync_transform(item: &mut RenderObject, state: &DisplayState) {
         exploded_view_offset(&state.view, item.explode, state.explode_amount),
     )) * item.pose;
     item.object.geometry.set_transformation(transform);
-    item.edges.geometry.set_transformation(transform);
+    if let Some(edges) = &mut item.edges {
+        edges.geometry.set_transformation(transform);
+    }
     if let Some(lines) = &mut item.lines {
         lines.geometry.transformation = transform;
     }
@@ -646,15 +712,13 @@ fn apply_object_state(
     } else {
         albedo
     };
-    item.edges.material.physical.render_states.depth_test = if state.show_hidden {
+    let edge_depth_test = if state.show_hidden {
         three_d::DepthTest::Always
     } else {
         three_d::DepthTest::LessOrEqual
     };
-    item.edges.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
     sync_transform(item, state);
     item.object.material.section = clip;
-    item.edges.material.section = clip;
     item.object.material.depth_only =
         state.mode == "wireframe" && !is_procedural_legend_id(&item.id);
     let selected =
@@ -676,12 +740,16 @@ fn apply_object_state(
     } else {
         Srgba::new(136, 150, 166, 255)
     };
-    item.edges.material.physical.albedo = Srgba::BLACK;
-    item.edges.material.physical.emissive = line_emissive;
+    if let Some(edges) = &mut item.edges {
+        edges.material.physical.render_states.depth_test = edge_depth_test;
+        edges.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
+        edges.material.section = clip;
+        edges.material.physical.albedo = Srgba::BLACK;
+        edges.material.physical.emissive = line_emissive;
+    }
     if let Some(lines) = &mut item.lines {
         lines.material.section = clip;
-        lines.material.physical.render_states.depth_test =
-            item.edges.material.physical.render_states.depth_test;
+        lines.material.physical.render_states.depth_test = edge_depth_test;
         lines.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
         lines.material.physical.albedo = Srgba::BLACK;
         lines.material.physical.emissive = line_emissive;

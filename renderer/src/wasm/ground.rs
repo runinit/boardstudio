@@ -9,7 +9,11 @@ const GRID_MAJOR_MM: f32 = GRID_MINOR_MM * 5.0;
 pub(super) struct GroundStage {
     mesh: Gm<Mesh, GroundMaterial>,
     center: Option<Vec3>,
+    plane_key: Option<u64>,
     shadow_key: Option<u64>,
+    shadow_rect: [f32; 4],
+    #[cfg(test)]
+    pub(super) shadow_rebuilds: u32,
 }
 
 struct GroundMaterial {
@@ -135,7 +139,11 @@ impl GroundStage {
         Self {
             mesh: Gm::new(Mesh::new(context, &CpuMesh::square()), material),
             center: None,
+            plane_key: None,
             shadow_key: None,
+            shadow_rect: [-1.0, -1.0, 2.0, 2.0],
+            #[cfg(test)]
+            shadow_rebuilds: 0,
         }
     }
 
@@ -169,62 +177,84 @@ impl GroundStage {
         self.mesh.material.shadow_visible = visible;
     }
 
-    pub(super) fn rebuild<'a>(
+    pub(super) fn update<'a>(
         &mut self,
-        objects: impl Iterator<Item = &'a RenderObject>,
-        shadow_key: u64,
+        objects: impl Iterator<Item = &'a RenderObject> + Clone,
+        plane_key: u64,
+        contact_key: u64,
+        rebuild_contact_shadow: bool,
     ) {
-        if self.shadow_key == Some(shadow_key) {
+        if self.plane_key != Some(plane_key) {
+            self.plane_key = Some(plane_key);
+            let (min, max) = bounds_of(objects.clone().flat_map(|object| {
+                // sync_transform already combined the exploded offset and live pose.
+                let transform = object.object.geometry.transformation();
+                object.local_aabb.into_iter().flat_map(move |(low, high)| {
+                    aabb_corners(low, high)
+                        .into_iter()
+                        .map(move |corner| (transform * corner.extend(1.0)).truncate())
+                })
+            }));
+            if !min.x.is_finite() {
+                self.center = None;
+                self.shadow_key = None;
+                return;
+            }
+            let center_x = (min.x + max.x) * 0.5;
+            let center_y = (min.y + max.y) * 0.5;
+            let span_x = (max.x - min.x).max(1.0);
+            let span_y = (max.y - min.y).max(1.0);
+            let radius = (span_x.hypot(span_y) * 0.5).max(40.0);
+            let grid_radius = (radius * 3.4).max(GRID_MAJOR_MM * 2.8);
+            let center = Vec3::new(center_x, center_y, min.z - 1.2);
+            self.center = Some(center);
+
+            self.mesh
+                .geometry
+                .set_transformation(Mat4::from_translation(center) * Mat4::from_scale(grid_radius));
+            self.mesh.material.grid_center = center.truncate();
+            self.mesh.material.grid_radius = grid_radius;
+
+            let pad = (span_x.max(span_y) * 0.22).max(24.0);
+            let smin_x = min.x - pad;
+            let smin_y = min.y - pad;
+            let sspan_x = span_x + pad * 2.0;
+            let sspan_y = span_y + pad * 2.0;
+            self.shadow_rect = [smin_x, smin_y, sspan_x, sspan_y];
+            self.mesh.material.shadow_bounds =
+                Vec4::new(smin_x, smin_y, 1.0 / sspan_x, 1.0 / sspan_y);
+        }
+
+        if !rebuild_contact_shadow || self.center.is_none() || self.shadow_key == Some(contact_key)
+        {
             return;
         }
-        self.shadow_key = Some(shadow_key);
-        let world_triangles = objects.flat_map(|object| {
-            // sync_transform already combined the exploded offset and live pose.
-            let transform = object.object.geometry.transformation();
+        self.shadow_key = Some(contact_key);
+        let (pose_min, _) = bounds_of(objects.clone().flat_map(|object| {
+            let pose = object.pose;
+            object.local_aabb.into_iter().flat_map(move |(low, high)| {
+                aabb_corners(low, high)
+                    .into_iter()
+                    .map(move |corner| (pose * corner.extend(1.0)).truncate())
+            })
+        }));
+        if !pose_min.x.is_finite() {
+            return;
+        }
+        let pose_triangles = objects.flat_map(|object| {
+            let pose = object.pose;
             object
                 .triangles
                 .iter()
-                .map(move |tri| tri.map(|p| (transform * p.extend(1.0)).truncate()))
+                .map(move |tri| tri.map(|p| (pose * p.extend(1.0)).truncate()))
         });
-        let mut triangles = Vec::new();
-        let (min, max) = bounds_of(
-            world_triangles
-                .inspect(|triangle| triangles.push(*triangle))
-                .flatten(),
-        );
-        if !min.x.is_finite() {
-            self.center = None;
-            return;
-        }
-        let center_x = (min.x + max.x) * 0.5;
-        let center_y = (min.y + max.y) * 0.5;
-        let span_x = (max.x - min.x).max(1.0);
-        let span_y = (max.y - min.y).max(1.0);
-        let radius = (span_x.hypot(span_y) * 0.5).max(40.0);
-        let grid_radius = (radius * 3.4).max(GRID_MAJOR_MM * 2.8);
-        let center = Vec3::new(center_x, center_y, min.z - 1.2);
-        self.center = Some(center);
-
-        self.mesh
-            .geometry
-            .set_transformation(Mat4::from_translation(center) * Mat4::from_scale(grid_radius));
-        self.mesh.material.grid_center = center.truncate();
-        self.mesh.material.grid_radius = grid_radius;
-
-        let pad = (span_x.max(span_y) * 0.22).max(24.0);
-        let smin_x = min.x - pad;
-        let smin_y = min.y - pad;
-        let sspan_x = span_x + pad * 2.0;
-        let sspan_y = span_y + pad * 2.0;
-        self.mesh.material.shadow_bounds = Vec4::new(smin_x, smin_y, 1.0 / sspan_x, 1.0 / sspan_y);
-
-        let pixels = rasterize_contact_shadow(
-            triangles.into_iter(),
-            min.z,
-            [smin_x, smin_y, sspan_x, sspan_y],
-            SHADOW_SIZE,
-        );
+        let pixels =
+            rasterize_contact_shadow(pose_triangles, pose_min.z, self.shadow_rect, SHADOW_SIZE);
         self.mesh.material.shadow_map.fill(&pixels);
+        #[cfg(test)]
+        {
+            self.shadow_rebuilds += 1;
+        }
     }
 
     pub(super) fn render(&self, target: &RenderTarget<'_>, camera: &Camera, fov_y_degrees: f32) {

@@ -69,7 +69,9 @@ fn live_preview_updates_uploaded_meshes_and_resets_missing_and_reused_objects() 
         let item = renderer.objects.iter().find(|o| o.id == id).unwrap();
         assert_eq!(item.pose.w.y, y);
         assert_eq!(item.object.geometry.transformation().w.y, y);
-        assert_eq!(item.edges.geometry.transformation().w.y, y);
+        if let Some(edges) = &item.edges {
+            assert_eq!(edges.geometry.transformation().w.y, y);
+        }
         assert_eq!(item.lines.as_ref().unwrap().geometry.transformation.w.y, y);
     };
 
@@ -361,5 +363,147 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
     renderer.reset_view();
     assert!(renderer.proxies.is_empty() && renderer.live_highlights.is_empty());
     assert_eq!(albedo_of(&renderer, "left/sw"), base_left);
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn lazy_edges_shadow_skips_and_handle_updates_preserve_rendering_invariants() {
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    let mut renderer = Renderer::new(canvas).unwrap();
+    let scene = Function::new_no_args(
+        "return {
+            revision: 1, keepCamera: false,
+            mechanicalStack: [
+                { id: 'plate', z: 4, thickness: 1.5 },
+                { id: 'pcb', z: 0, thickness: 1.6 }
+            ],
+            board: { thickness: 1.6, contours: [{ points: [
+                {x:-12,y:-5}, {x:12,y:-5}, {x:12,y:5}, {x:-12,y:5}
+            ] }] },
+            bodies: [
+                {
+                    id: 'plate',
+                    mesh: { positions: new Float32Array([-6,-3,4, 6,-3,4, 6,3,4, -6,-3,4, 6,3,4, -6,3,4]) }
+                },
+                {
+                    id: 'cad-body',
+                    mesh: { positions: new Float32Array([-2,-2,6, 2,-2,6, 0,2,6]) },
+                    lines: new Float32Array([-2,-2,6, 2,-2,6])
+                }
+            ]
+        };",
+    );
+    let make_state = Function::new_with_args(
+        "mode, view, explodeAmount, hidden",
+        "return { mode, view, explodeAmount, hidden, sectionPlane: 'YZ', sectionPosition: 0 };",
+    );
+    let set_state =
+        |renderer: &mut Renderer, mode: &str, view: &str, explode: f64, hidden: &[&str]| {
+            let hidden_js: Array = hidden.iter().map(|h| JsValue::from_str(h)).collect();
+            let state = make_state
+                .call4(
+                    &JsValue::NULL,
+                    &JsValue::from_str(mode),
+                    &JsValue::from_str(view),
+                    &explode.into(),
+                    &hidden_js,
+                )
+                .unwrap();
+            renderer.set_state(state).unwrap();
+        };
+
+    renderer.resize(400, 240);
+    set_state(&mut renderer, "shaded", "assembled", 1.0, &[]);
+    assert!(
+        renderer
+            .set_scene(scene.call0(&JsValue::NULL).unwrap())
+            .unwrap()
+    );
+
+    // Shaded mode skips feature_edges for meshes without explicit CAD lines.
+    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert!(plate.edges.is_none());
+    assert!(plate.edges_pending);
+    assert!(plate.local_aabb.is_some());
+    let cad = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "cad-body")
+        .unwrap();
+    assert!(cad.edges.is_none());
+    assert!(!cad.edges_pending);
+    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+    assert!(renderer.section_clip.is_none());
+
+    // Switching to hybrid builds edges lazily once and caches them across mode switches.
+    set_state(&mut renderer, "hybrid", "assembled", 1.0, &[]);
+    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert!(plate.edges.is_some());
+    assert!(!plate.edges_pending);
+    let cad = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "cad-body")
+        .unwrap();
+    assert!(cad.edges.is_none());
+    set_state(&mut renderer, "shaded", "assembled", 1.0, &[]);
+    set_state(&mut renderer, "wireframe", "assembled", 1.0, &[]);
+    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert!(plate.edges.is_some());
+    assert!(!plate.edges_pending);
+
+    // Exploded slider ticks must not rebuild contact shadow.
+    set_state(&mut renderer, "shaded", "exploded", 0.5, &[]);
+    set_state(&mut renderer, "shaded", "exploded", 1.0, &[]);
+    set_state(&mut renderer, "shaded", "exploded", 1.5, &[]);
+    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+
+    // Section view computes section_clip and skips contact shadow rebuilds even when layers change.
+    set_state(&mut renderer, "shaded", "section", 1.0, &["cad-body"]);
+    assert!(renderer.section_clip.is_some());
+    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+
+    // Leaving section view clears section_clip and rebuilds contact shadow for the changed casters.
+    set_state(&mut renderer, "shaded", "assembled", 1.0, &["cad-body"]);
+    assert!(renderer.section_clip.is_none());
+    assert_eq!(renderer.ground.shadow_rebuilds, 2);
+
+    // setHandles updates handles in isolation without rebuilding shadows, and handles keep pick priority.
+    renderer.view("top");
+    let handles = Function::new_no_args(
+        "return [{
+            id: 'gasket-handle:h1',
+            at: { x: 0, y: 0 },
+            tangent: { x: 1, y: 0 },
+            normal: { x: 0, y: 1 },
+            length: 4,
+            z: 0.5,
+            invalid: true
+        }];",
+    );
+    assert_eq!(
+        renderer
+            .set_handles(handles.call0(&JsValue::NULL).unwrap())
+            .unwrap(),
+        1
+    );
+    assert_eq!(renderer.ground.shadow_rebuilds, 2);
+    assert_eq!(
+        renderer.handles[0].object.material.physical.albedo,
+        Srgba::new(230, 31, 26, 255)
+    );
+    let center = renderer.project_points(&[0.0, 0.0, 4.0]).to_vec();
+    assert_eq!(center[2], 1.0);
+    assert_eq!(
+        renderer.pick(center[0], center[1]).as_deref(),
+        Some("gasket-handle:h1")
+    );
     renderer.dispose();
 }

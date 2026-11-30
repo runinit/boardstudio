@@ -123,6 +123,11 @@ num-rational = { opt-level = 2 }
 regex-automata = { opt-level = 1 }
 regex-syntax = { opt-level = 1 }
 aho-corasick = { opt-level = 1 }
+# Optimize hot workspace compute crates (inherited by wasm-check); leave UI crates at opt-level = 0.
+boardstudio-renderer = { opt-level = 2 }
+boardstudio-contracts = { opt-level = 2 }
+boardstudio-core-kernel = { opt-level = 2 }
+boardstudio-core-mechanical = { opt-level = 2 }
 # Static builds avoid Dioxus hot-reload scaffolding; wasm-dev restores it for dx serve.
 # Do NOT add dioxus-cli-config (or "*") here: dioxus-cli-config reads
 # <meta name="DIOXUS_ASSET_ROOT"> at runtime only under cfg(debug_assertions), which

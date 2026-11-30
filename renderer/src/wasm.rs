@@ -9,7 +9,7 @@ mod live_preview_tests;
 
 use aa::SupersamplePass;
 use ground::GroundStage;
-use render::{build_live_proxies, validate_live_highlights};
+use render::{build_live_proxies, shows_all_edges, validate_live_highlights};
 use scene::{
     BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, board_body_mesh, board_selection_color,
     board_selection_meshes, body_base_color, build_scene, is_keycap_legend_id,
@@ -19,13 +19,13 @@ use scene::{
 use crate::{
     ModelMesh, decode_stl, decode_wrl,
     geometry::{
-        BoardContour, MeshData, SurfaceClipper, board_mesh, box_corners, feature_edges,
-        polygon_area, stroke_mesh, surface_mesh,
+        BoardContour, MeshData, SurfaceClipper, board_mesh, box_corners,
+        feature_edges_from_triangles, polygon_area, stroke_mesh, surface_mesh,
     },
     is_stale_scene_revision,
     math::{
-        component_model_transform, is_board_body, is_print_layer, live_pose_matrices,
-        pcb_model_transform, physical_pcb_transform,
+        aabb_corners, component_model_transform, is_board_body, is_print_layer, live_pose_matrices,
+        pcb_model_transform, physical_pcb_transform, ray_intersects_aabb,
     },
 };
 // Keep stack helpers private while exercising the same source in native tests.
@@ -299,7 +299,6 @@ struct SceneObject {
     color: Srgba,
     roughness: f32,
     metallic: f32,
-    edges: Option<MeshData>,
     lines: Vec<Vec3>,
 }
 
@@ -392,9 +391,10 @@ struct RenderObject {
     fingerprint: MeshFingerprint,
     visible: bool,
     triangles: Vec<[Vec3; 3]>,
-    line_points: Vec<Vec3>,
+    local_aabb: Option<(Vec3, Vec3)>,
     lines: Option<Gm<WorldLines, SectionMaterial>>,
-    edges: Gm<Mesh, SectionMaterial>,
+    edges: Option<Gm<Mesh, SectionMaterial>>,
+    edges_pending: bool,
     object: Gm<Mesh, SectionMaterial>,
     /// Local pose, kept separate from exploded/state transforms so retained
     /// interactive objects can move without rebuilding their mesh.
@@ -504,6 +504,8 @@ pub struct Renderer {
     /// Section clip last applied by `apply_state`, reused for transient objects
     /// so a drag frame never rescans every triangle for the section plane.
     section_clip: Option<Vec4>,
+    /// Cached vertex shader for `WorldLines`, built once so uploads never allocate a dummy mesh.
+    line_vertex_shader: String,
     /// Set once an explicit pose, preset, orbit or zoom places the camera, so a
     /// `keepCamera` scene that replaces an empty one keeps that pose instead of
     /// re-fitting (the 2D<->3D morph places its pose before the first scene lands).
@@ -532,6 +534,16 @@ impl Renderer {
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
         let viewport = Viewport::new_at_origo(1, 1);
         let ground = GroundStage::new(&context);
+        let line_vertex_shader = Mesh::new(
+            &context,
+            &CpuMesh {
+                positions: Positions::F32(Vec::new()),
+                indices: Indices::U32(Vec::new()),
+                normals: Some(Vec::new()),
+                ..CpuMesh::default()
+            },
+        )
+        .vertex_shader_source();
         let mut renderer = Renderer {
             light: DirectionalLight::new(
                 &context,
@@ -607,6 +619,7 @@ impl Renderer {
             live_highlights: std::collections::HashMap::new(),
             live_preview_active: false,
             section_clip: None,
+            line_vertex_shader,
             camera_placed: false,
         };
         renderer.update_camera();
@@ -739,14 +752,11 @@ impl Renderer {
                         object.explode,
                         self.state.explode_amount,
                     );
-                    object
-                        .triangles
-                        .iter()
-                        .flatten()
-                        .chain(&object.line_points)
-                        .map(move |point| {
-                            (object.pose * point.extend(1.)).truncate() + Vec3::new(0., 0., offset)
+                    object.local_aabb.into_iter().flat_map(move |(min, max)| {
+                        aabb_corners(min, max).into_iter().map(move |corner| {
+                            (object.pose * corner.extend(1.)).truncate() + Vec3::new(0., 0., offset)
                         })
+                    })
                 }),
         )
     }
@@ -823,13 +833,13 @@ impl Renderer {
                 .map(|o| &o.object),
             &lights,
         );
-        if self.state.mode != "shaded" || self.state.show_hidden {
+        if shows_all_edges(&self.state) {
             target.render(
                 camera,
                 self.visible_objects()
                     .filter(|o| !is_print_layer(&o.groups))
                     .chain(proxies.clone())
-                    .map(|o| &o.edges),
+                    .filter_map(|o| o.edges.as_ref()),
                 &lights,
             );
         } else {
@@ -837,7 +847,7 @@ impl Renderer {
                 camera,
                 self.visible_objects()
                     .filter(|o| o.id == self.state.selected_layer)
-                    .map(|o| &o.edges),
+                    .filter_map(|o| o.edges.as_ref()),
                 &lights,
             );
         }
@@ -859,20 +869,19 @@ impl Renderer {
             self.handles.iter().filter(|o| o.visible).map(|o| &o.object),
             &lights,
         );
-        if self.state.mode != "shaded" || self.state.show_hidden {
+        if shows_all_edges(&self.state) {
             target.render(
                 camera,
-                self.handles.iter().filter(|o| o.visible).map(|o| &o.edges),
+                self.handles
+                    .iter()
+                    .filter(|o| o.visible)
+                    .filter_map(|o| o.edges.as_ref()),
                 &lights,
             );
         }
     }
 
-    #[wasm_bindgen(js_name = fit)]
-    pub fn fit(&mut self) {
-        // Fit restores the user's display projection before measuring the scene.
-        self.focused_ids.clear();
-        self.apply_state();
+    pub(super) fn fit_camera(&mut self) {
         // Hidden case bodies must not keep a small imported PCB off-centre.
         // Derive fit bounds on demand without rebuilding any geometry.
         let (low, high) = self.projected_bounds(|item| item.id != "pcb-selection");
@@ -886,6 +895,14 @@ impl Renderer {
         self.pitch = 0.55;
         self.fov_y_degrees = FOV_Y_DEGREES;
         self.update_camera();
+    }
+
+    #[wasm_bindgen(js_name = fit)]
+    pub fn fit(&mut self) {
+        // Fit restores the user's display projection before measuring the scene.
+        self.focused_ids.clear();
+        self.apply_state();
+        self.fit_camera();
     }
 
     /// Live camera pose as `[tx, ty, tz, yaw, pitch, distance, fov_y_degrees]`, the
@@ -1016,7 +1033,7 @@ impl Renderer {
                 [handle.tangent.x, handle.tangent.y],
                 [handle.normal.x, handle.normal.y],
             );
-            item.object.material.physical.albedo = if handle.invalid {
+            item.base_color = if handle.invalid {
                 Srgba::new(230, 31, 26, 255)
             } else {
                 Srgba::new(255, 166, 38, 255)
@@ -1024,7 +1041,7 @@ impl Renderer {
             next.push(item);
         }
         self.handles = next;
-        self.apply_state();
+        self.apply_handle_state();
         Ok(uploaded_count)
     }
 
@@ -1072,6 +1089,9 @@ impl Renderer {
             if picked_handle && object.handle_length.is_none() {
                 break;
             }
+            if object.triangles.is_empty() {
+                continue;
+            }
             let offset =
                 exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
             let Some(inverse) = object.pose.invert() else {
@@ -1079,6 +1099,11 @@ impl Renderer {
             };
             let origin = (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate();
             let direction = (inverse * direction.extend(0.)).truncate();
+            if let Some((min, max)) = object.local_aabb
+                && !ray_intersects_aabb(origin, direction, min, max, nearest)
+            {
+                continue;
+            }
             for triangle in &object.triangles {
                 let a = triangle[1] - triangle[0];
                 let b = triangle[2] - triangle[0];
@@ -1247,9 +1272,10 @@ fn batch_surfaces(objects: &mut Vec<SceneObject>) {
     }
     *objects = result;
 }
-fn edge_mesh(mesh: &MeshData) -> MeshData {
+fn edge_mesh_from_triangles(triangles: &[[Vec3; 3]]) -> MeshData {
     let mut result = MeshData::default();
-    for [a, b] in feature_edges(mesh) {
+    let iter = triangles.iter().map(|tri| tri.map(|p| [p.x, p.y, p.z]));
+    for [a, b] in feature_edges_from_triangles(iter, triangles.len()) {
         let a = Vec3::from(a);
         let b = Vec3::from(b);
         let direction = (b - a).normalize();
