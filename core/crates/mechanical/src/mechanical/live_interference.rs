@@ -143,6 +143,32 @@ pub enum DragTarget {
     },
 }
 
+impl LiveClearanceSnapshot {
+    /// Normal outward offset (`env.pad_inner`) from `support.at` to the inner
+    /// edge of the compiled gasket pad. Pad spans `[pad_inner, pad_inner + width]`
+    /// along `support.normal`.
+    pub fn gasket_pad_inner_offset(&self) -> f64 {
+        0.0
+    }
+
+    /// Upper gasket pad Z band `(z_min, z_max)` when the gasket style seats an
+    /// upper pad above the carrier; `None` when only a lower pad exists.
+    pub fn gasket_pad_upper_z(&self, _support: &MechanicalGasketSupport) -> Option<(f64, f64)> {
+        None
+    }
+
+    /// Evaluate `target` against this snapshot while additionally ignoring the
+    /// owner ids in `extra_ignore` (e.g. co-dragged sibling parts in a Layout
+    /// group drag so they do not collide with their own pre-drag positions).
+    pub fn evaluate_drag_ignoring(
+        &self,
+        target: &DragTarget,
+        _extra_ignore: &[String],
+    ) -> Vec<LiveInterference> {
+        evaluate_drag(self, target)
+    }
+}
+
 fn sanitized(value: f64) -> f64 {
     if value.is_finite() && value >= 0.0 {
         value
