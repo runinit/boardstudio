@@ -503,10 +503,21 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
     assert!(fixture.calls(2, "setLivePreview").is_empty());
     assert!(canvas_b.get_attribute("data-scene-submissions").is_none());
 
-    // Third acquire with a DIFFERENT scene_key reuses the restored renderer and stamps
-    // a strictly monotonic internal revision (> 1) even though caller sequence resets to 1.
+    // Distinct keyed scenes allocate separate warm slots up to capacity (3) without
+    // clobbering the parked "layout:board-1" canvas; a 4th distinct scene_key reuses
+    // the oldest LRU renderer (restored Renderer #2) and stamps a strictly monotonic
+    // internal revision (> 1) even though caller sequence resets to 1.
     host_b.park().unwrap();
     drop(host_b);
+    let host_2 = acquire(&module, slot_a, attrs, "layout:board-2", None);
+    let canvas_2 = slot_a.query_selector("canvas").unwrap().unwrap();
+    assert!(!Object::is(canvas_a.as_ref(), canvas_2.as_ref()));
+    host_2.park().unwrap();
+    drop(host_2);
+    let host_3 = acquire(&module, slot_b, attrs, "layout:board-3", None);
+    host_3.park().unwrap();
+    drop(host_3);
+
     let host_c = acquire(
         &module,
         slot_a,
@@ -514,7 +525,7 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
             accessible_name: "Case test",
             case_viewer: true,
         },
-        "layout:board-2",
+        "layout:board-4",
         None,
     );
     settle().await;
