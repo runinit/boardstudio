@@ -733,9 +733,18 @@ class Smoke:
         require(frames[0]["proxies"] and any(
             proxy.startswith("live-proxy:gasket:") for proxy in frames[0]["proxies"]),
             f"Start frame must upload gasket proxies: {frames[0]}")
-        require(all(frame["proxies"] == frames[0]["proxies"] for frame in frames),
-                "every live frame must carry the full proxy set; the renderer "
-                "fingerprint-reuses the upload (sceneSubmissions stays flat below)")
+        # Move frames may omit `proxies` when the set is pointer-unchanged;
+        # the renderer then retains the uploaded set wholesale. The
+        # effective set (omitted = retained) must stay the full proxy set
+        # for the whole drag, with no re-upload (submissions flat below).
+        effective = []
+        retained = None
+        for frame in frames:
+            if frame["proxies"] is not None:
+                retained = frame["proxies"]
+            effective.append(retained)
+        require(all(proxies == frames[0]["proxies"] for proxies in effective),
+                f"effective proxy set changed during drag: {effective[:3]}...")
         require(all(frame["submissions"] == state["submissions"] for frame in frames)
                 and state["scenes"] == 0,
                 f"scene submissions changed during live drag: {state['scenes']} setScene calls")
