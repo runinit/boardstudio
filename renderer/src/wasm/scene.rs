@@ -283,14 +283,12 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         }
         // The clipper boolean only matters for non-layout print layers over a
         // visible board; skip its construction entirely otherwise.
-        let clipper = if input.board_style != "layout"
-            && !hidden("PCB")
-            && !board.surfaces.is_empty()
-        {
-            Some(SurfaceClipper::new(&contour_refs, &holes))
-        } else {
-            None
-        };
+        let clipper =
+            if input.board_style != "layout" && !hidden("PCB") && !board.surfaces.is_empty() {
+                Some(SurfaceClipper::new(&contour_refs, &holes))
+            } else {
+                None
+            };
         if input.board_style != "layout" {
             for surface in &board.surfaces {
                 let kind = if surface.layer.ends_with(".Cu") {
@@ -715,8 +713,7 @@ pub(super) fn build_body_object_with_ranks(
     }
 
     let groups = body_groups(&body.id, &placement, mechanical_stack);
-    let explode =
-        object_explode_with_ranks(stack_ranks, &body.id, &groups, Some(&placement), None);
+    let explode = object_explode_with_ranks(stack_ranks, &body.id, &groups, Some(&placement), None);
     let transform = if view == "exploded" {
         // Preserve the authored view of standalone scene packets.
         let offset = if is_component || (keycap && !mechanical_stack.is_empty()) {

@@ -247,7 +247,7 @@ fn project_case(
                 .find(|board| board.id == scene.scope.board_id)
                 .ok_or("Case board is unavailable in the selected scene")?;
             let (thickness, contours) = preview
-                .map_or((board.thickness, scene.contours.as_slice()), |preview| {
+                .map_or((board.thickness, &scene.contours[..]), |preview| {
                     (preview.preview.thickness, preview.contours.as_slice())
                 });
             (
@@ -823,8 +823,9 @@ fn body_entry(
         name: Some(body.name.clone()),
         color: color.map(str::to_owned),
         explosion_group: explosion_group.map(str::to_owned),
-        positions: Rc::from(body.positions.as_slice()),
-        normals: Rc::from(body.normals.as_slice()),
+        // Zero-copy: the shared buffers move straight into the scene entry.
+        positions: Rc::clone(&body.positions),
+        normals: Rc::clone(&body.normals),
         colors: None,
         lines: None,
     }
@@ -947,24 +948,24 @@ mod tests {
         let draft = Rc::new(CadScene {
             scope,
             token: snapshot.token,
-            contours: snapshot.scene.board_contours[0].contours.clone(),
+            contours: snapshot.scene.board_contours[0].contours.clone().into(),
             snapshot,
             result: CadResult {
                 revision,
                 bodies: vec![CadBodyMesh {
                     id: body_id.clone(),
                     name: body.name.clone(),
-                    positions: vec![0., 0., 1., 1., 0., 1., 0., 1., 1.],
-                    normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.],
+                    positions: vec![0., 0., 1., 1., 0., 1., 0., 1., 1.].into(),
+                    normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.].into(),
                 }],
                 ..CadResult::default()
             },
-            prepared: PreparedCaseAssemblyIR {
+            prepared: Rc::new(PreparedCaseAssemblyIR {
                 revision,
                 bodies: Vec::new(),
-            },
+            }),
             physical_fingerprint: None,
-            mechanical: Some(assembly),
+            mechanical: Some(Rc::new(assembly)),
             exact: false,
         });
         (runtime, identity, draft)
@@ -1044,7 +1045,12 @@ mod tests {
         other.id = "top-test".into();
         exact.result.bodies.push(other);
         let mut edited = exact.clone();
-        edited.result.bodies[0].positions[2] += 0.5;
+        edited.result.bodies[0].positions = edited.result.bodies[0].positions[..2]
+            .iter()
+            .chain([edited.result.bodies[0].positions[2] + 0.5].iter())
+            .chain(edited.result.bodies[0].positions[3..].iter())
+            .copied()
+            .collect();
 
         let capture =
             capture_native_preview(&exact.snapshot, &identity.scope, 1, "pcb-test".into()).unwrap();
@@ -1059,7 +1065,7 @@ mod tests {
             preview: PcbPreview {
                 revision: identity.revision,
                 thickness: 1.6,
-                contours: exact.contours.clone(),
+                contours: exact.contours.to_vec(),
                 surfaces: vec![PcbSurface {
                     layer: "F.SilkS".into(),
                     points: vec![Vec2 { x: 1., y: 2. }, Vec2 { x: 3., y: 4. }],

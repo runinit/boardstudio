@@ -142,8 +142,8 @@ impl SurfaceClipper {
         let mut overlapping: Vec<&ClipRing> = Vec::new();
         let mut hole_shapes: Vec<Vec<[f32; 2]>> = Vec::new();
         for triangle in mesh.indices.as_chunks::<3>().0.iter() {
-            let positions = [triangle[0], triangle[1], triangle[2]]
-                .map(|i| mesh.positions[i as usize]);
+            let positions =
+                [triangle[0], triangle[1], triangle[2]].map(|i| mesh.positions[i as usize]);
             let polygon = positions.map(|p| [p[0], p[1]]);
             let bbox = bounds(&polygon);
             overlapping.clear();
@@ -203,11 +203,7 @@ impl SurfaceClipper {
                 )
             };
             if !hole_shapes.is_empty() {
-                shapes = shapes.overlay(
-                    &hole_shapes,
-                    OverlayRule::Difference,
-                    FillRule::EvenOdd,
-                );
+                shapes = shapes.overlay(&hole_shapes, OverlayRule::Difference, FillRule::EvenOdd);
             }
             let normal = mesh.normals[triangle[0] as usize];
             for shape in shapes {
@@ -277,13 +273,19 @@ fn strictly_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
 }
 
 fn triangle_fully_inside(polygon: &[[f32; 2]; 3], outline: &[[f32; 2]]) -> bool {
-    polygon.iter().all(|p| {
-        polygon_contains(*p, outline) || polygon_near_edge(*p, outline, 0.00001)
-    }) && !outline.iter().enumerate().any(|(i, a)| {
-        (0..3).any(|j| {
-            segments_cross(*a, outline[(i + 1) % outline.len()], polygon[j], polygon[(j + 1) % 3])
+    polygon
+        .iter()
+        .all(|p| polygon_contains(*p, outline) || polygon_near_edge(*p, outline, 0.00001))
+        && !outline.iter().enumerate().any(|(i, a)| {
+            (0..3).any(|j| {
+                segments_cross(
+                    *a,
+                    outline[(i + 1) % outline.len()],
+                    polygon[j],
+                    polygon[(j + 1) % 3],
+                )
+            })
         })
-    })
 }
 
 fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {

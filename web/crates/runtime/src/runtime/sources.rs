@@ -208,7 +208,7 @@ impl Runtime {
         } else {
             &accepted.document
         };
-        let result = CoreEngine::resolve_keycaps(document, &scope.board_id, cases.as_ref());
+        let result = CoreEngine::resolve_keycaps(document, &scope.board_id, cases.as_deref());
         if result.revision != accepted.document.revision {
             return Err("Core resolved keycap fit for another document revision.".into());
         }
@@ -251,7 +251,9 @@ impl Runtime {
             .cached_keycaps_cad_preview
             .borrow()
             .as_ref()
-            .filter(|preview| preview.scope.same_location(&input.scope) && preview.specs == input.specs)
+            .filter(|preview| {
+                preview.scope.same_location(&input.scope) && preview.specs == input.specs
+            })
             .filter(|_| self.snapshot_current(input.token, &input.scope))
             .cloned()
     }

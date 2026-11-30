@@ -567,7 +567,7 @@ pub fn use_mechanical_settings(
     let current_assembly = resolution.clone().or_else(|| {
         exact_scene
             .as_ref()
-            .and_then(|scene| scene.mechanical.clone().map(Rc::new))
+            .and_then(|scene| scene.mechanical.clone())
     });
     let display_assembly = display_scene
         .as_ref()
@@ -576,7 +576,7 @@ pub fn use_mechanical_settings(
         .as_ref()
         .is_some_and(|config| config.internal_gasket.is_some());
     let rows = project_scene_rows(
-        display_assembly.as_ref(),
+        display_assembly.as_deref(),
         current_assembly.as_deref(),
         internal_gasket,
         previous_geometry,
@@ -712,7 +712,7 @@ pub fn use_mechanical_settings(
             });
         let supports = current_assembly
             .as_deref()
-            .or(display_assembly.as_ref())
+            .or(display_assembly.as_deref())
             .into_iter()
             .flat_map(|assembly| assembly.gasket_supports.iter());
         let supports_previous = current_assembly.is_none() && previous_geometry;

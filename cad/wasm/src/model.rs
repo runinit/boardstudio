@@ -9,13 +9,10 @@ mod vendor_step;
 
 pub use collision::query_collision_mesh_pair;
 pub use generated::{
-    analyze_generated_body, build_assembly, build_case, export_cached_assembly, export_stl_body,
-    preview_body,
+    analyze_generated_body, build_assembly, build_assembly_json, build_case, build_case_json,
+    export_cached_assembly, export_cached_assembly_json, export_stl_body, preview_body,
+    preview_body_json, warm_exact_body_json,
 };
-// JSON-string entrypoints (`build_case_json`, `preview_body_json`,
-// `build_assembly_json`, `export_cached_assembly_json`, `warm_exact_body_json`)
-// stay exported from `generated` for the worker boundary without a crate-level
-// re-export until Rust-side callers exist.
 pub use keycaps::build_keycaps;
 pub use vendor_step::{bake_bundled_step_model, read_baked_step_model, read_step_model};
 

@@ -1112,14 +1112,14 @@ mod tests {
                 revision,
                 ..Default::default()
             },
-            prepared: PreparedCaseAssemblyIR {
+            prepared: Rc::new(PreparedCaseAssemblyIR {
                 revision,
                 bodies: vec![],
-            },
+            }),
             physical_fingerprint: None,
             mechanical: None,
             exact: true,
-            contours: preview.contours.clone(),
+            contours: preview.contours.clone().into(),
         });
         runtime.set_cad_scene_test(Some(scene.clone()));
         slices.cad_scene.set(Some(PtrRc(scene)));

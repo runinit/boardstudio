@@ -281,11 +281,11 @@ impl Runtime {
             token: snapshot.token,
             snapshot: snapshot.clone(),
             result,
-            prepared: prepared.prepared,
+            prepared: Rc::new(prepared.prepared),
             physical_fingerprint,
-            mechanical: prepared.mechanical_assembly,
+            mechanical: prepared.mechanical_assembly.map(Rc::new),
             exact: true,
-            contours,
+            contours: contours.into(),
         }));
         self.notify_dirty(DirtySlices::PREVIEWS);
         Ok(())
@@ -542,8 +542,8 @@ mod tests {
                 result.bodies.push(CadBodyMesh {
                     id: body.id.clone(),
                     name: body.name.clone(),
-                    positions: vec![0., 0., 0., 1., 0., 0., 0., 1., body.thickness as f32],
-                    normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.],
+                    positions: vec![0., 0., 0., 1., 0., 0., 0., 1., body.thickness as f32].into(),
+                    normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.].into(),
                 });
             }
             Ok(CadReply {

@@ -545,7 +545,7 @@ impl RendererPageHost {
             if !unchanged {
                 let proxies = Array::new_with_length(preview.proxies.len() as u32);
                 for (index, proxy) in preview.proxies.iter().enumerate() {
-                    let entry = mesh_entry_to_js(&proxy.mesh).map_err(js_error)?;
+                    let entry = mesh_entry_to_js(&proxy.mesh, None).map_err(js_error)?;
                     // The mesh can name its source stack layer while the proxy
                     // id still addresses its independent live pose.
                     if proxy.mesh.id != proxy.id {
@@ -1261,8 +1261,21 @@ fn highlight_colors() -> Result<([f32; 4], [f32; 4]), String> {
     Ok(colors)
 }
 
-fn mesh_entry_to_js(entry: &SceneMeshEntry) -> Result<JsValue, JsValue> {
+fn mesh_entry_to_js(
+    entry: &SceneMeshEntry,
+    geometry_hash: Option<u64>,
+) -> Result<JsValue, JsValue> {
     let mesh = Object::new();
+    if let Some(hash) = geometry_hash {
+        // Forwarded to the renderer's `MeshInput.geometryHash` so upload
+        // skips re-hashing every float (JS numbers carry 53 bits of it,
+        // which is ample for a reuse fingerprint).
+        Reflect::set(
+            &mesh,
+            &"geometryHash".into(),
+            &JsValue::from_f64(hash as f64),
+        )?;
+    }
     Reflect::set(
         &mesh,
         &"positions".into(),
@@ -1374,7 +1387,7 @@ fn body_patch_packet(
             .remove(entry.0.id.as_str())
             .is_some_and(|previous| same_body(previous, entry))
         {
-            upserts.push(&mesh_entry_to_js(&entry.0).map_err(js_error)?);
+            upserts.push(&mesh_entry_to_js(&entry.0, entry.1).map_err(js_error)?);
         }
     }
     let removals: Array = previous
@@ -1451,12 +1464,13 @@ fn scene_packet(
 fn attach_mesh_buffers(packet: &Object, meshes: &SceneMeshBuffers) -> Result<(), JsValue> {
     let bodies = Array::new_with_length(meshes.bodies.len() as u32);
     for (idx, entry) in meshes.bodies.iter().enumerate() {
-        bodies.set(idx as u32, mesh_entry_to_js(entry)?);
+        let hash = meshes.body_hashes.get(idx).copied().flatten();
+        bodies.set(idx as u32, mesh_entry_to_js(entry, hash)?);
     }
     Reflect::set(packet, &"bodies".into(), &bodies)?;
     let models = Array::new_with_length(meshes.models.len() as u32);
     for (idx, entry) in meshes.models.iter().enumerate() {
-        models.set(idx as u32, mesh_entry_to_js(entry)?);
+        models.set(idx as u32, mesh_entry_to_js(entry, None)?);
     }
     Reflect::set(packet, &"models".into(), &models)?;
     Ok(())

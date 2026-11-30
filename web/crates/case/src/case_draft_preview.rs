@@ -37,14 +37,14 @@ pub(crate) fn build_draft_case_scene(
             bodies,
             ..CadResult::default()
         },
-        prepared: PreparedCaseAssemblyIR {
+        prepared: Rc::new(PreparedCaseAssemblyIR {
             revision,
             bodies: Vec::new(),
-        },
+        }),
         physical_fingerprint: None,
-        mechanical: Some(assembly.clone()),
+        mechanical: Some(Rc::new(assembly.clone())),
         exact: false,
-        contours: contours.to_vec(),
+        contours: contours.to_vec().into(),
     }))
 }
 
@@ -78,19 +78,15 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
         } => Some((*origin, *normal)),
         _ => None,
     });
-    let mut mesh = CadBodyMesh {
-        id: body.id.clone(),
-        name: body.name.clone(),
-        positions: Vec::new(),
-        normals: Vec::new(),
-    };
+    let mut all_positions: Vec<f32> = Vec::new();
+    let mut all_normals: Vec<f32> = Vec::new();
     let mut append = |(positions, normals): (Vec<f32>, Vec<f32>)| {
-        if mesh.positions.is_empty() {
-            mesh.positions = positions;
-            mesh.normals = normals;
+        if all_positions.is_empty() {
+            all_positions = positions;
+            all_normals = normals;
         } else {
-            mesh.positions.extend(positions);
-            mesh.normals.extend(normals);
+            all_positions.extend(positions);
+            all_normals.extend(normals);
         }
     };
 
@@ -131,7 +127,12 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
             );
         }
     }
-    (!mesh.positions.is_empty()).then_some(mesh)
+    (!all_positions.is_empty()).then_some(CadBodyMesh {
+        id: body.id.clone(),
+        name: body.name.clone(),
+        positions: all_positions.into(),
+        normals: all_normals.into(),
+    })
 }
 
 /// Intersect the adjacent offset lines at each corner. A collapsed draft
@@ -299,7 +300,7 @@ mod tests {
                 assert!(
                     mesh.positions
                         .iter()
-                        .chain(&mesh.normals)
+                        .chain(mesh.normals.iter())
                         .all(|v| v.is_finite())
                 );
             }

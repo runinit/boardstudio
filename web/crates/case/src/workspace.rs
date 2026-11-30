@@ -448,7 +448,7 @@ pub fn on_show_mechanical_finding_handler(
         let assembly = resolution
             .as_ref()
             .map(|(assembly, _)| assembly.as_ref())
-            .or_else(|| scene.as_ref().and_then(|scene| scene.mechanical.as_ref()));
+            .or_else(|| scene.as_ref().and_then(|scene| scene.mechanical.as_deref()));
         let Some(assembly) = assembly else {
             return;
         };

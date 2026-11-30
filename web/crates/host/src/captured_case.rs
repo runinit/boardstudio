@@ -993,17 +993,23 @@ mod tests {
 
         let mut same_location = scope.clone();
         same_location.scope_epoch = 1;
-        assert!(Rc::ptr_eq(
-            &first,
-            &live_clearance_snapshot_cached(&snapshot, &same_location).unwrap()
-        ), "same-location tab switch retains the warm build");
+        assert!(
+            Rc::ptr_eq(
+                &first,
+                &live_clearance_snapshot_cached(&snapshot, &same_location).unwrap()
+            ),
+            "same-location tab switch retains the warm build"
+        );
 
         let mut new_epoch = scope.clone();
         new_epoch.session_epoch = SessionEpoch(2);
-        assert!(matches!(
-            live_clearance_snapshot_cached(&snapshot, &new_epoch),
-            Err(CadJobError::Stale(_))
-        ), "project change evicts the warm build");
+        assert!(
+            matches!(
+                live_clearance_snapshot_cached(&snapshot, &new_epoch),
+                Err(CadJobError::Stale(_))
+            ),
+            "project change evicts the warm build"
+        );
 
         let mut other_doc = snapshot.clone();
         other_doc.document = std::sync::Arc::new((*snapshot.document).clone());

@@ -54,11 +54,13 @@ pub struct CadScene {
     pub token: SnapshotToken,
     pub snapshot: AcceptedSnapshot,
     pub result: boardstudio_web_host::cad_jobs::CadResult,
-    pub prepared: boardstudio_model::model::PreparedCaseAssemblyIR,
+    /// Shared IR payloads: scene clones/rebinds are O(1) (`Rc::make_mut`
+    /// copies only when a rebind rewrites revisions).
+    pub prepared: Rc<boardstudio_model::model::PreparedCaseAssemblyIR>,
     pub physical_fingerprint: Option<[u8; 32]>,
-    pub mechanical: Option<boardstudio_model::model::MechanicalAssembly>,
+    pub mechanical: Option<Rc<boardstudio_model::model::MechanicalAssembly>>,
     pub exact: bool,
-    pub contours: Vec<boardstudio_model::model::Contour>,
+    pub contours: Rc<[boardstudio_model::model::Contour]>,
 }
 
 impl CadScene {
@@ -94,11 +96,12 @@ pub(crate) fn current_cad_scene(
         rebound.scope = current_scope.clone();
         let revision = accepted.document.revision;
         rebound.result.revision = revision;
-        rebound.prepared.revision = revision;
-        for body in &mut rebound.prepared.bodies {
+        let prepared = Rc::make_mut(&mut rebound.prepared);
+        prepared.revision = revision;
+        for body in &mut prepared.bodies {
             body.revision = revision;
         }
-        if let Some(mechanical) = &mut rebound.mechanical {
+        if let Some(mechanical) = rebound.mechanical.as_mut().map(Rc::make_mut) {
             mechanical.revision = revision;
             mechanical.case.revision = revision;
             for body in &mut mechanical.case.bodies {

@@ -282,10 +282,7 @@ async fn execute_operation(
                     // is built for this warm-up call.
                     let json =
                         serde_json::to_string(body).map_err(|error| failed(error.to_string()))?;
-                    invoke(
-                        "warm_exact_body_json",
-                        &[JsValue::from_str(&json), key_js],
-                    )?;
+                    invoke("warm_exact_body_json", &[JsValue::from_str(&json), key_js])?;
                     yield_to_worker().await;
                     queue.borrow().notify_progress(&request.request_id);
                 }

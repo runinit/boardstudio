@@ -172,13 +172,43 @@ pub struct CadMesh {
     pub normals: Vec<f32>,
 }
 
+/// Serialize an `Rc<[f32]>` mesh buffer as a plain number array (serde's
+/// `rc` feature stays off so the web feature graph is unchanged).
+fn serialize_rc_f32s<S: serde::Serializer>(
+    values: &std::rc::Rc<[f32]>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(values.len()))?;
+    for value in values.iter() {
+        seq.serialize_element(value)?;
+    }
+    seq.end()
+}
+
+fn deserialize_rc_f32s<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::rc::Rc<[f32]>, D::Error> {
+    Vec::<f32>::deserialize(deserializer).map(std::rc::Rc::from)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CadBodyMesh {
     pub id: String,
     pub name: String,
-    pub positions: Vec<f32>,
-    pub normals: Vec<f32>,
+    /// Shared immutable buffers: clones are O(1) and pass straight into
+    /// `SceneMeshBuffers`/`Float32Array` without copying floats.
+    #[serde(
+        serialize_with = "serialize_rc_f32s",
+        deserialize_with = "deserialize_rc_f32s"
+    )]
+    pub positions: std::rc::Rc<[f32]>,
+    #[serde(
+        serialize_with = "serialize_rc_f32s",
+        deserialize_with = "deserialize_rc_f32s"
+    )]
+    pub normals: std::rc::Rc<[f32]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1439,8 +1469,8 @@ mod tests {
                 bodies: vec![CadBodyMesh {
                     id: "case-body".into(),
                     name: "Case body".into(),
-                    positions: vec![0.0, 0.0, 0.0],
-                    normals: vec![0.0, 0.0, 1.0],
+                    positions: vec![0.0, 0.0, 0.0].into(),
+                    normals: vec![0.0, 0.0, 1.0].into(),
                 }],
                 bounds: None,
                 ..CadResult::default()

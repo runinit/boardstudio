@@ -22,7 +22,7 @@ pub(crate) fn files(result: CadResult) -> Result<Vec<(String, Vec<u8>)>, String>
             || body
                 .positions
                 .iter()
-                .chain(&body.normals)
+                .chain(body.normals.iter())
                 .any(|x| !x.is_finite())
         {
             return Err("Keycap print bodies are missing, duplicated or malformed.".into());
@@ -34,8 +34,8 @@ pub(crate) fn files(result: CadResult) -> Result<Vec<(String, Vec<u8>)>, String>
         );
         manifest.push(serde_json::json!({"id":body.id,"name":body.name,"file":path}));
         let mesh = CadMesh {
-            positions: body.positions,
-            normals: body.normals,
+            positions: body.positions.to_vec(),
+            normals: body.normals.to_vec(),
         };
         verify_print_mesh(&mesh)?;
         push_mechanical_file(&mut files, &mut paths, path, mechanical_stl(&mesh)?)?;
@@ -141,18 +141,20 @@ mod tests {
                 positions: vec![
                     0., 0., 0., 0., 1., 0., 1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0.,
                     0., 0., 0., 1., 0., 1., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.,
-                ],
+                ]
+                .into(),
                 normals: vec![
                     0., 0., -1., 0., 0., -1., 0., 0., -1., 0., -1., 0., 0., -1., 0., 0., -1., 0.,
                     -1., 0., 0., -1., 0., 0., -1., 0., 0., 0.57735026, 0.57735026, 0.57735026,
                     0.57735026, 0.57735026, 0.57735026, 0.57735026, 0.57735026, 0.57735026,
-                ],
+                ]
+                .into(),
             }],
             ..CadResult::default()
         };
         let mut open = result.clone();
-        open.bodies[0].positions.truncate(9);
-        open.bodies[0].normals.truncate(9);
+        open.bodies[0].positions = open.bodies[0].positions[..9].into();
+        open.bodies[0].normals = open.bodies[0].normals[..9].into();
         assert!(
             files(open).is_err(),
             "open preview triangles must not become printable STL"
@@ -164,9 +166,18 @@ mod tests {
             .enumerate()
             .map(|(i, x)| if i % 3 == 0 { x + 10.0 } else { *x })
             .collect::<Vec<_>>();
-        disconnected.bodies[0].positions.extend(positions);
-        let normals = disconnected.bodies[0].normals.clone();
-        disconnected.bodies[0].normals.extend(normals);
+        disconnected.bodies[0].positions = disconnected.bodies[0]
+            .positions
+            .iter()
+            .chain(&positions)
+            .copied()
+            .collect();
+        disconnected.bodies[0].normals = disconnected.bodies[0]
+            .normals
+            .iter()
+            .chain(disconnected.bodies[0].normals.iter())
+            .copied()
+            .collect();
         assert!(
             files(disconnected).is_err(),
             "separate closed display components are not one print body"

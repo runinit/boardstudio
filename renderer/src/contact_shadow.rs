@@ -112,8 +112,7 @@ pub(crate) fn rasterize_contact_shadow_into(
 
     // Texture2D::fill reverses image rows. Supply the highest world Y first
     // so the uploaded texture's lowest V samples the lowest world Y.
-    grid
-        .chunks_exact(size)
+    grid.chunks_exact(size)
         .rev()
         .flatten()
         .copied()

@@ -1,6 +1,4 @@
-use super::scene::{
-    build_body_object_with_ranks, object_explode_with_ranks, refresh_body_groups,
-};
+use super::scene::{build_body_object_with_ranks, object_explode_with_ranks, refresh_body_groups};
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -19,8 +17,7 @@ impl Renderer {
                 .or_default()
                 .push(index);
         }
-        let mut previous: Vec<Option<RenderObject>> =
-            taken_objects.into_iter().map(Some).collect();
+        let mut previous: Vec<Option<RenderObject>> = taken_objects.into_iter().map(Some).collect();
         self.objects = items
             .objects
             .into_iter()
@@ -96,8 +93,7 @@ impl Renderer {
         self.objects
             .retain(|item| item.body.is_none() || !removals.contains(&item.id));
         // Index body objects by id once so per-upsert matching is O(1).
-        let mut body_index: HashMap<String, usize> =
-            HashMap::with_capacity(self.objects.len());
+        let mut body_index: HashMap<String, usize> = HashMap::with_capacity(self.objects.len());
         for (index, old) in self.objects.iter().enumerate() {
             if old.body.is_some() {
                 body_index.entry(old.id.clone()).or_insert(index);
@@ -504,10 +500,9 @@ impl Renderer {
             self.directional_shadow_key = key;
             self.light.clear_shadow_map();
             if key.is_some() {
-                let _ = self.light.generate_shadow_map(
-                    2048,
-                    casters.iter().map(|o| &o.object.geometry),
-                );
+                let _ = self
+                    .light
+                    .generate_shadow_map(2048, casters.iter().map(|o| &o.object.geometry));
             }
         }
     }

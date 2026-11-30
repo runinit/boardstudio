@@ -720,14 +720,14 @@ mod tests {
             token: SnapshotToken(3),
             snapshot,
             result: Default::default(),
-            prepared: PreparedCaseAssemblyIR {
+            prepared: Rc::new(PreparedCaseAssemblyIR {
                 revision: 7,
                 bodies: vec![],
-            },
+            }),
             physical_fingerprint: None,
-            mechanical: Some(assembly),
+            mechanical: Some(Rc::new(assembly)),
             exact: true,
-            contours: vec![],
+            contours: Rc::from([]),
         }
     }
 
@@ -904,7 +904,7 @@ mod tests {
         let mut assembly = empty_assembly();
         assembly.gasket_supports = vec![support("s1", v(10.0, 20.0), None)];
         let mut newer = make_scene(assembly);
-        newer.prepared.revision = 8;
+        Rc::make_mut(&mut newer.prepared).revision = 8;
         assert!(!is_case_pose_only_compatible(&capture, &newer, &[], &[]));
 
         // Support removed from the assembly breaks the gate.
@@ -1017,18 +1017,20 @@ mod tests {
             ),
         ] {
             let mut scene = make_scene(empty_assembly());
-            scene.prepared.bodies.push(PreparedCaseIR {
-                revision: 7,
-                body: CaseBody {
-                    id: body_id.into(),
-                    role: Some(role),
-                    explosion_group: group,
-                    z: Some(1.0),
-                    thickness: 2.0,
-                    ..Default::default()
-                },
-                regions: Vec::new(),
-            });
+            Rc::make_mut(&mut scene.prepared)
+                .bodies
+                .push(PreparedCaseIR {
+                    revision: 7,
+                    body: CaseBody {
+                        id: body_id.into(),
+                        role: Some(role),
+                        explosion_group: group,
+                        z: Some(1.0),
+                        thickness: 2.0,
+                        ..Default::default()
+                    },
+                    regions: Vec::new(),
+                });
             let mount = mount("m1", v(10.0, 20.0));
             let capture = capture_live(
                 Rc::new(LiveClearanceSnapshot::default()),

@@ -60,8 +60,8 @@ fn preview_reply(request: &CadRequest) -> CadReply {
         .map(|body| CadBodyMesh {
             id: body.body.id.clone(),
             name: body.body.name.clone(),
-            positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+            positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].into(),
+            normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0].into(),
         })
         .collect();
     success_reply(

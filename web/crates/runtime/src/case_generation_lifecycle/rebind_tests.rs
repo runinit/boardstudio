@@ -32,14 +32,14 @@ fn runtime_with_scene(exact: bool) -> (Rc<Runtime>, Scope, Rc<CadScene>) {
             revision: accepted.document.revision,
             ..CadResult::default()
         },
-        prepared: PreparedCaseAssemblyIR {
+        prepared: Rc::new(PreparedCaseAssemblyIR {
             revision: accepted.document.revision,
             bodies: Vec::new(),
-        },
+        }),
         physical_fingerprint: Some(fingerprint),
         mechanical: None,
         exact,
-        contours: Vec::new(),
+        contours: Rc::from([]),
     });
     (runtime, scope, scene)
 }
