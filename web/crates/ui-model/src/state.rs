@@ -140,6 +140,40 @@ pub fn use_reactive_slot<T: Clone + 'static>(value: T) -> ReactiveSlot<T> {
     }
 }
 
+/// Render-updated context slot that bumps its version only when `value`
+/// changes according to [`PartialEq`], preventing unchanged parent renders
+/// from cascading into subscribers.
+pub fn use_reactive_slot_eq<T: Clone + PartialEq + 'static>(value: T) -> ReactiveSlot<T> {
+    let cell = use_hook(|| Rc::new(RefCell::new(value.clone())));
+    let render_seq = use_hook(|| Rc::new(std::cell::Cell::new(0_u64)));
+    let changed = {
+        let mut slot = cell.borrow_mut();
+        if *slot != value {
+            *slot = value;
+            true
+        } else {
+            false
+        }
+    };
+    let seq = if changed {
+        let next = render_seq.get().wrapping_add(1);
+        render_seq.set(next);
+        next
+    } else {
+        render_seq.get()
+    };
+    let mut version = use_signal(|| seq);
+    use_effect(use_reactive((&seq,), move |(seq,)| {
+        if *version.peek() != seq {
+            version.set(seq);
+        }
+    }));
+    ReactiveSlot {
+        value: cell,
+        version,
+    }
+}
+
 /// Transient Relations highlight: the part IDs a hovered or focused Relations reference marks
 /// on the Layout canvas. It is view state only; it never reaches the document, history, saves
 /// or the selection.
@@ -383,3 +417,103 @@ pub struct TreeCellAnchorSlot(
 pub struct ActiveSvgSurface(
     pub std::rc::Rc<std::cell::RefCell<Option<boardstudio_web_host::dom::SvgElement>>>,
 );
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use dioxus::core::VirtualDom;
+    use std::cell::Cell;
+
+    #[derive(Clone)]
+    struct Ptr<T>(Rc<T>);
+
+    impl<T> PartialEq for Ptr<T> {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[component]
+    fn SlotConsumer(renders: Ptr<Cell<usize>>, seen: Ptr<Cell<u32>>) -> Element {
+        let slot = use_context::<ReactiveSlot<u32>>();
+        renders.0.set(renders.0.get() + 1);
+        seen.0.set(slot.current());
+        rsx! {}
+    }
+
+    #[component]
+    fn SlotHost(
+        value_cell: Ptr<Cell<Option<Signal<u32>>>>,
+        tick_cell: Ptr<Cell<Option<Signal<u32>>>>,
+        consumer_renders: Ptr<Cell<usize>>,
+        consumer_seen: Ptr<Cell<u32>>,
+    ) -> Element {
+        let value = use_signal(|| 10_u32);
+        let tick = use_signal(|| 0_u32);
+        value_cell.0.set(Some(value));
+        tick_cell.0.set(Some(tick));
+        let _ = tick();
+        let slot = use_reactive_slot_eq(value());
+        use_context_provider(|| slot);
+        rsx! {
+            SlotConsumer {
+                renders: consumer_renders,
+                seen: consumer_seen,
+            }
+        }
+    }
+
+    #[test]
+    fn reactive_slot_eq_skips_version_bump_when_value_is_unchanged() {
+        let value_cell = Ptr(Rc::new(Cell::new(None)));
+        let tick_cell = Ptr(Rc::new(Cell::new(None)));
+        let consumer_renders = Ptr(Rc::new(Cell::new(0)));
+        let consumer_seen = Ptr(Rc::new(Cell::new(0)));
+
+        let mut dom = VirtualDom::new_with_props(
+            SlotHost,
+            SlotHostProps {
+                value_cell: value_cell.clone(),
+                tick_cell: tick_cell.clone(),
+                consumer_renders: consumer_renders.clone(),
+                consumer_seen: consumer_seen.clone(),
+            },
+        );
+        dom.rebuild_to_vec();
+        assert_eq!(consumer_renders.0.get(), 1);
+        assert_eq!(consumer_seen.0.get(), 10);
+
+        let mut value = value_cell.0.get().expect("host initialized value");
+        let mut tick = tick_cell.0.get().expect("host initialized tick");
+
+        // Flush any post-mount effects before asserting baseline.
+        dom.render_immediate_to_vec();
+        assert_eq!(consumer_renders.0.get(), 1);
+
+        // Unrelated parent re-renders with an identical slot value must not bump version.
+        tick.set(1);
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        tick.set(2);
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        assert_eq!(
+            consumer_renders.0.get(),
+            1,
+            "unchanged slot values must not re-render ReactiveSlot subscribers"
+        );
+
+        // Changing the slot value bumps version in the post-commit effect and notifies the subscriber.
+        value.set(42);
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        assert_eq!(consumer_renders.0.get(), 2);
+        assert_eq!(consumer_seen.0.get(), 42);
+
+        // Another unchanged parent render stays quiet.
+        tick.set(3);
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        assert_eq!(consumer_renders.0.get(), 2);
+    }
+}

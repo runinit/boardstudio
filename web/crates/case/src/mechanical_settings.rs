@@ -490,6 +490,36 @@ pub fn use_mechanical_settings(
     let configuration = source
         .as_ref()
         .and_then(|source| source.configuration.clone());
+    let configured = current.as_ref().is_some_and(|(_, scope)| {
+        configuration
+            .as_deref()
+            .is_some_and(|config| config.board_id == scope.board_id)
+    });
+    let admission_key = key
+        .as_ref()
+        .map(|k| (k.scope.clone(), k.token, k.revision, configured));
+    let admission_ready = use_memo(use_reactive((&admission_key,), {
+        let runtime = runtime.clone();
+        move |(admission_key,)| {
+            let Some((scope, token, revision, configured)) = admission_key else {
+                return false;
+            };
+            let Some(accepted) = runtime.model().accepted else {
+                return false;
+            };
+            if accepted.token != token || accepted.document.revision != revision {
+                return false;
+            }
+            let resolved = store.resolved_document_or(&accepted);
+            crate::case_generation_admission::is_ready(
+                &resolved,
+                &accepted.scene,
+                &scope.board_id,
+                configured,
+                scope.instance_id.as_deref(),
+            )
+        }
+    }))();
 
     let saved = model.lifecycle == Lifecycle::Ready
         && matches!(
@@ -616,11 +646,7 @@ pub fn use_mechanical_settings(
         }
     });
 
-    let generation_ready = current.as_ref().is_some_and(|(accepted, scope)| {
-        let resolved = store.resolved_document_or(accepted);
-        let configured = configuration
-            .as_deref()
-            .is_some_and(|config| config.board_id == scope.board_id);
+    let generation_ready = current.as_ref().is_some_and(|(accepted, _)| {
         admitted
             && (!configured
                 || resolution.as_ref().is_some_and(|assembly| {
@@ -630,13 +656,7 @@ pub fn use_mechanical_settings(
                             .iter()
                             .any(|finding| finding.severity == Severity::Error)
                 }))
-            && crate::case_generation_admission::is_ready(
-                &resolved,
-                &accepted.scene,
-                &scope.board_id,
-                configured,
-                scope.instance_id.as_deref(),
-            )
+            && admission_ready
             && model.lifecycle == Lifecycle::Ready
             && matches!(
                 model.durability,
@@ -645,6 +665,13 @@ pub fn use_mechanical_settings(
             )
             && model.display_preview.is_none()
             && model.gesture.is_none()
+    });
+
+    // Stable across renders so `MechanicalProfileExtractionPort`'s `Rc::ptr_eq`
+    // stays equal across unchanged `CaseWorkspace` renders.
+    let extract_profile_port = use_hook({
+        let runtime = runtime.clone();
+        move || extract_port(&runtime)
     });
 
     // Stable across renders; the scope is read live so layer selection never
@@ -742,7 +769,7 @@ pub fn use_mechanical_settings(
                 .into(),
             assembly: current_assembly.clone(),
         };
-        (status, source, extract_port(&runtime), scene_data)
+        (status, source, extract_profile_port.clone(), scene_data)
     });
 
     let (status, source_data, extract_profile, scene_data) = match active {

@@ -292,6 +292,76 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     })
 }
 
+/// Dedicated leaf component for the Case toolbar's Display shelf.
+///
+/// Isolates the `CaseTransientView` subscription from `CaseWorkspace` so
+/// toggling assembly/display modes or dragging Section/Explode sliders never
+/// re-renders `CaseWorkspace` or `MechanicalSettings`.
+#[component]
+fn CaseDisplayShelf(has_generated_bodies: bool) -> Element {
+    use boardstudio_web_ui_shared::stage_toolbar::{stage_choice_shelf, stage_separator};
+    let case_transient = try_use_context::<CaseTransientView>().map(|slot| slot.0);
+    let display_state = use_memo(move || {
+        case_transient.map(|transient| {
+            let view = transient();
+            (view.assembly, view.mode, view.show_hidden)
+        })
+    });
+    let on_assembly = use_callback(move |assembly: AssemblyView| {
+        if let Some(mut transient) = case_transient
+            && transient.peek().assembly != assembly
+        {
+            transient.with_mut(|state| state.assembly = assembly);
+        }
+    });
+    let on_mode = use_callback(move |mode: RenderMode| {
+        if let Some(mut transient) = case_transient
+            && transient.peek().mode != mode
+        {
+            transient.with_mut(|state| state.mode = mode);
+        }
+    });
+    let (Some(mut transient), Some((assembly, mode, show_hidden))) =
+        (case_transient, display_state())
+    else {
+        return rsx! {};
+    };
+    rsx! {
+        if has_generated_bodies {
+            {stage_choice_shelf(
+                "Mechanical assembly view",
+                Some(assembly),
+                &[
+                    ("Assembled", AssemblyView::Assembled),
+                    ("Exploded", AssemblyView::Exploded),
+                    ("Section", AssemblyView::Section),
+                ],
+                on_assembly,
+            )}
+            {stage_separator()}
+        }
+        {stage_choice_shelf(
+            "Display mode",
+            Some(mode),
+            &[
+                ("Shaded", RenderMode::Shaded),
+                ("Wireframe", RenderMode::Wireframe),
+                ("Hybrid", RenderMode::Hybrid),
+            ],
+            on_mode,
+        )}
+        {stage_separator()}
+        button {
+            r#type: "button",
+            class: "layout-toolbar-control",
+            aria_label: "Show hidden lines",
+            aria_pressed: show_hidden,
+            onclick: move |_| transient.with_mut(|state| state.show_hidden = !state.show_hidden),
+            "Hidden"
+        }
+    }
+}
+
 /// Unified trigger-row + second-row shelf toolbar for the Case workspace
 /// (`Display > | Build > | Camera >`). Shares [`CaseActions`] with [`CasePanel`];
 /// the automatic-generation effect stays solely in `CasePanel`.
@@ -300,23 +370,11 @@ pub fn use_case_toolbar_parts(
     generation_ready: bool,
 ) -> boardstudio_web_ui_shared::stage_toolbar::StageToolbarParts {
     use boardstudio_web_ui_shared::stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
-        stage_separator, use_stage_toolbar_state,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, use_stage_toolbar_state,
     };
     let actions = use_case_actions(Some(generation_ready));
     let bridge = try_use_context::<Viewport3dControlBridge>();
-    let case_transient = try_use_context::<CaseTransientView>().map(|slot| slot.0);
     let toolbar_state = use_stage_toolbar_state(visible);
-    let on_assembly = use_callback(move |assembly: AssemblyView| {
-        if let Some(mut transient) = case_transient {
-            transient.with_mut(|state| state.assembly = assembly);
-        }
-    });
-    let on_mode = use_callback(move |mode: RenderMode| {
-        if let Some(mut transient) = case_transient {
-            transient.with_mut(|state| state.mode = mode);
-        }
-    });
     let Some(actions) = actions else {
         return (rsx! {}, None, false);
     };
@@ -338,47 +396,9 @@ pub fn use_case_toolbar_parts(
         .is_some_and(Viewport3dControlBridge::is_active);
     let active_group = toolbar_state.active();
     let shelf_content = match active_group {
-        Some("display") => {
-            if let Some(mut transient) = case_transient {
-                let view = transient();
-                rsx! {
-                    if has_generated_bodies {
-                        {stage_choice_shelf(
-                            "Mechanical assembly view",
-                            Some(view.assembly),
-                            &[
-                                ("Assembled", AssemblyView::Assembled),
-                                ("Exploded", AssemblyView::Exploded),
-                                ("Section", AssemblyView::Section),
-                            ],
-                            on_assembly,
-                        )}
-                        {stage_separator()}
-                    }
-                    {stage_choice_shelf(
-                        "Display mode",
-                        Some(view.mode),
-                        &[
-                            ("Shaded", RenderMode::Shaded),
-                            ("Wireframe", RenderMode::Wireframe),
-                            ("Hybrid", RenderMode::Hybrid),
-                        ],
-                        on_mode,
-                    )}
-                    {stage_separator()}
-                    button {
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        aria_label: "Show hidden lines",
-                        aria_pressed: view.show_hidden,
-                        onclick: move |_| transient.with_mut(|state| state.show_hidden = !state.show_hidden),
-                        "Hidden"
-                    }
-                }
-            } else {
-                rsx! {}
-            }
-        }
+        Some("display") => rsx! {
+            CaseDisplayShelf { has_generated_bodies }
+        },
         Some("build") => rsx! {
             div { class: "lane-custom",
                 FieldLabel { class: "flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11", html_for: live_preview_id.clone(),
@@ -657,10 +677,19 @@ fn CasePanelBody(
                         accepted.token == owner.token
                             && accepted.document.revision == owner.revision
                     });
+                let eligible = generation_ready && live && accepted_is_current;
                 let mut generation = automatic_generation;
+                if !generation.peek().should_observe(
+                    Some(&owner),
+                    eligible,
+                    has_reusable_result,
+                    generation_busy,
+                ) {
+                    return;
+                }
                 let should_start = generation.write().observe(
                     Some(owner.clone()),
-                    generation_ready && live && accepted_is_current,
+                    eligible,
                     has_reusable_result,
                     generation_busy,
                 );
@@ -927,5 +956,181 @@ mod tests {
         dom.render_immediate_to_vec();
         assert!(find(&dom, "CaseCollisionChecks").is_some());
         assert_eq!(find(&dom, "CaseViewport"), Some(viewport));
+    }
+
+    #[component]
+    fn DisplayShelfHost(
+        host_renders: PtrRc<Cell<usize>>,
+        transient_cell: PtrRc<Cell<Option<Signal<TransientView>>>>,
+    ) -> Element {
+        host_renders.0.set(host_renders.0.get() + 1);
+        let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+        let workspace = use_signal(|| Workspace::Case);
+        use_context_provider(|| WorkspaceState(workspace));
+        use_context_provider(|| store.instance_selection);
+        use_test_case_generation_state();
+        let transient = use_signal(TransientView::default);
+        transient_cell.0.set(Some(transient));
+        use_context_provider(|| CaseTransientView(transient));
+        let (toolbar, shelf, _open) = use_case_toolbar_parts(true, true);
+        rsx! {
+            {toolbar}
+            {shelf}
+            CaseDisplayShelf { has_generated_bodies: true }
+        }
+    }
+
+    #[test]
+    fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-display-leaf")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+            .build();
+        runtime.open_project(document).unwrap();
+
+        let host_renders = PtrRc(Rc::new(Cell::new(0)));
+        let transient_cell = PtrRc(Rc::new(Cell::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            DisplayShelfHost,
+            DisplayShelfHostProps {
+                host_renders: host_renders.clone(),
+                transient_cell: transient_cell.clone(),
+            },
+        );
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+        let baseline_renders = host_renders.0.get();
+        let mut transient = transient_cell
+            .0
+            .get()
+            .expect("host provided CaseTransientView");
+
+        // Slider drag changes neither CaseDisplayShelf nor its host.
+        transient.with_mut(|view| {
+            view.section_position = 0.35;
+            view.explode_amount = 0.6;
+        });
+        let slider_edits = dom.render_immediate_to_vec().edits;
+        assert_eq!(
+            host_renders.0.get(),
+            baseline_renders,
+            "slider drag must not re-render toolbar host"
+        );
+        assert!(
+            slider_edits.is_empty(),
+            "slider drag must not even dirty CaseDisplayShelf DOM"
+        );
+
+        // Mode/assembly toggles update CaseDisplayShelf without re-rendering the host.
+        transient.with_mut(|view| {
+            view.assembly = AssemblyView::Section;
+            view.mode = RenderMode::Wireframe;
+            view.show_hidden = true;
+        });
+        let mode_edits = dom.render_immediate_to_vec().edits;
+        assert_eq!(
+            host_renders.0.get(),
+            baseline_renders,
+            "toggling Section/Wireframe/Hidden must not re-render toolbar host"
+        );
+        assert!(
+            !mode_edits.is_empty(),
+            "CaseDisplayShelf leaf should reflect mode/assembly updates"
+        );
+    }
+
+    #[component]
+    fn AutomaticGenerationObserver(
+        automatic_generation: Signal<AutomaticCaseGeneration>,
+        renders: PtrRc<Cell<usize>>,
+    ) -> Element {
+        let _enabled = automatic_generation.read().enabled();
+        renders.0.set(renders.0.get() + 1);
+        rsx! {}
+    }
+
+    #[component]
+    fn ObserveGuardHost(
+        busy_cell: PtrRc<Cell<Option<Signal<bool>>>>,
+        observer_renders: PtrRc<Cell<usize>>,
+    ) -> Element {
+        let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+        let workspace = use_signal(|| Workspace::Case);
+        use_context_provider(|| WorkspaceState(workspace));
+        use_context_provider(|| store.instance_selection);
+        let selected = use_signal(|| None);
+        let anchor = use_signal(|| None);
+        use_context_provider(|| SelectionAdapter::new(selected, anchor));
+        let appearance = use_memo(|| "dark");
+        use_context_provider(|| ResolvedAppearance(appearance));
+        use_test_case_generation_state();
+        crate::workspace::use_case_workspace_state();
+        let runtime = use_context::<Rc<Runtime>>();
+        let snapshot = runtime.model().accepted.unwrap();
+        let scope = runtime.scope().unwrap();
+        let owner = CaseGenerationOwner {
+            scope,
+            token: snapshot.token,
+            revision: snapshot.document.revision,
+        };
+        let live_preview = use_signal(|| false);
+        let automatic_generation = use_signal(AutomaticCaseGeneration::new);
+        let busy = use_signal(|| false);
+        busy_cell.0.set(Some(busy));
+        let on_generate = use_callback(|()| {});
+        rsx! {
+            AutomaticGenerationObserver {
+                automatic_generation,
+                renders: observer_renders,
+            }
+            CasePanelBody {
+                live_preview,
+                automatic_generation,
+                generation_owner: Some(owner),
+                generation_ready: true,
+                has_reusable_result: false,
+                generation_busy: busy(),
+                title: "Case".to_owned(),
+                show_inline_controls: false,
+                on_generate,
+            }
+        }
+    }
+
+    #[test]
+    fn noop_automatic_generation_observe_does_not_dirty_subscribers() {
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-auto-guard")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+            .build();
+        runtime.open_project(document).unwrap();
+
+        let busy_cell = PtrRc(Rc::new(Cell::new(None)));
+        let observer_renders = PtrRc(Rc::new(Cell::new(0)));
+        let mut dom = VirtualDom::new_with_props(
+            ObserveGuardHost,
+            ObserveGuardHostProps {
+                busy_cell: busy_cell.clone(),
+                observer_renders: observer_renders.clone(),
+            },
+        );
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+        assert_eq!(observer_renders.0.get(), 1);
+
+        let mut busy = busy_cell.0.get().expect("host initialized busy signal");
+        busy.set(true);
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        busy.set(false);
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        assert_eq!(
+            observer_renders.0.get(),
+            1,
+            "no-op automatic_generation observations must not dirty subscribers"
+        );
     }
 }
