@@ -1664,13 +1664,13 @@ pub fn expanded_outline(
     let hash = expanded_outline_cache_hash(contours, amount_bits);
     if let Some(hit) = EXPANDED_OUTLINE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let pos = cache.iter().position(
-            |(cached_hash, (cached_contours, cached_bits), _)| {
+        let pos = cache
+            .iter()
+            .position(|(cached_hash, (cached_contours, cached_bits), _)| {
                 *cached_hash == hash
                     && *cached_bits == amount_bits
                     && cached_contours.as_slice() == contours
-            },
-        )?;
+            })?;
         let entry = cache.remove(pos)?;
         let result = entry.2.clone();
         cache.push_back(entry);
@@ -1679,32 +1679,15 @@ pub fn expanded_outline(
         return hit;
     }
 
-    let mut body_ir = plate_case_ir(
-        revision,
-        "mechanical-frame-outline",
-        "Frame outline",
-        "",
-        None,
-        1.0,
-        contours.iter().filter(|c| !c.hole).cloned().collect(),
-    );
-    body_ir.body.clearance = amount;
-    let ir = CaseAssemblyIR {
-        revision,
-        bodies: vec![body_ir],
-    };
-    let result = crate::case::prepare(&ir).map(|prepared| {
-        let mut expanded: Vec<Contour> = prepared.bodies[0]
-            .regions
-            .iter()
-            .map(|region| Contour {
-                points: region.outer.clone(),
-                hole: false,
-            })
-            .collect();
+    // Direct kernel offset of the outer contours (identical to the old
+    // dummy-body `case::prepare` clearance path, pinned in kernel tests);
+    // holes pass through unoffset, as before.
+    let outers: Vec<Contour> = contours.iter().filter(|c| !c.hole).cloned().collect();
+    let result = crate::case::offset_outer_contours(&outers, amount).map(|mut expanded| {
         expanded.extend(contours.iter().filter(|c| c.hole).cloned());
         expanded
     });
+    let _ = revision;
     EXPANDED_OUTLINE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.len() >= 32 {

@@ -321,7 +321,11 @@ mod support_polygon_tests {
         // reversal; non-degenerate subnormal/large triangles stay simple.
         assert!(self_intersects(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]));
         assert!(self_intersects(&[[0.0, 0.0], [0.0, 1.0], [0.0, 2.0]]));
-        assert!(!self_intersects(&[[0.0, 0.0], [1e-200, 0.0], [0.0, 1e-200]]));
+        assert!(!self_intersects(&[
+            [0.0, 0.0],
+            [1e-200, 0.0],
+            [0.0, 1e-200]
+        ]));
         assert!(!self_intersects(&[[0.0, 0.0], [1e200, 0.0], [0.0, 1e200]]));
     }
 

@@ -937,7 +937,9 @@ fn offset_single(path: &[Vec2], distance: f64, id: &str) -> Result<Vec<Vec<Vec2>
 pub fn offset_outer_contours(contours: &[Contour], amount: f64) -> Result<Vec<Contour>, String> {
     const ID: &str = "offset_outer_contours";
     if contours.is_empty() {
-        return Err(format!("Case body '{ID}' requires at least one outer contour"));
+        return Err(format!(
+            "Case body '{ID}' requires at least one outer contour"
+        ));
     }
     if amount == 0.0 {
         return Ok(contours.to_vec());
@@ -960,9 +962,7 @@ pub fn offset_outer_contours(contours: &[Contour], amount: f64) -> Result<Vec<Co
 // outer by exact `polygon_contains`; orphans are dropped like the validating
 // path rejects them, but without allocating an error.
 pub fn group_outer_and_holes(contours: &[Contour]) -> Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> {
-    let (holes, outers): (Vec<_>, Vec<_>) = contours
-        .iter()
-        .partition(|contour| contour.hole);
+    let (holes, outers): (Vec<_>, Vec<_>) = contours.iter().partition(|contour| contour.hole);
     let mut regions: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = outers
         .into_iter()
         .map(|outer| (outer.points.clone(), Vec::new()))
@@ -971,7 +971,11 @@ pub fn group_outer_and_holes(contours: &[Contour]) -> Vec<(Vec<Vec2>, Vec<Vec<Ve
         let mut best: Option<usize> = None;
         let mut best_area = f64::INFINITY;
         for (index, (outer, _)) in regions.iter().enumerate() {
-            if hole.points.iter().all(|&point| polygon_contains(outer, point)) {
+            if hole
+                .points
+                .iter()
+                .all(|&point| polygon_contains(outer, point))
+            {
                 let area = area_float(outer);
                 if area < best_area {
                     best_area = area;

@@ -1,10 +1,9 @@
 //! Exterior housing sculpting compiler: typing-angle wedges, flush angled
 //! underside weights, exterior top/bottom chamfers, front cherry lips, and
 //! horizontal side-panel fastener cross-bores (Wave 6B).
-use super::super::plate_case_ir;
 use super::CompileContext;
 use super::two_piece::lower_legacy_features_to_ops;
-use crate::case::{offset_polygon, prepare};
+use crate::case::offset_polygon;
 use crate::mechanical::joints::{blind_seat_points, near_blind_seat};
 use crate::model::*;
 
@@ -257,31 +256,17 @@ fn stock_extrusions(
     wall_z_min: f64,
     wall_z_max: f64,
 ) -> Result<Vec<BodyOp>, String> {
-    let template = plate_case_ir(
-        shell.revision,
-        format!("{}-stock", shell.body.id),
-        format!("{} stock", shell.body.id),
-        shell.body.board_id.clone(),
-        Some(slab_z_min),
-        slab_z_max - slab_z_min,
-        shell.contours.clone(),
-    );
-    let prepared = prepare(&CaseAssemblyIR {
-        revision: shell.revision,
-        bodies: vec![template],
-    })?;
+    // Shell contours are already-booleaned outlines, so grouping replaces
+    // the dummy-body `prepare` (which only re-validated and re-grouped).
     let mut ops = Vec::new();
-    for (i, region) in prepared
-        .bodies
+    for (i, (outer, holes)) in crate::case::group_outer_and_holes(&shell.contours)
         .into_iter()
-        .flat_map(|body| body.regions)
         .enumerate()
     {
         ops.push(BodyOp::Extrude {
             id: format!("sculpt:slab:{i}"),
-            outer: ExactRing::from_polygon(&region.outer),
-            holes: region
-                .holes
+            outer: ExactRing::from_polygon(&outer),
+            holes: holes
                 .iter()
                 .map(|hole| ExactRing::from_polygon(hole))
                 .collect(),
@@ -297,9 +282,9 @@ fn stock_extrusions(
                     shell.body.id
                 ));
             }
-            let raw_inner = offset_polygon(&region.outer, -wall, &shell.body.id)?;
+            let raw_inner = offset_polygon(&outer, -wall, &shell.body.id)?;
             let inner_polys = if let Some(radius) = shell.body.cavity_corner_radius {
-                crate::case::fillet_profile(&region.outer, &raw_inner, &region.outer, radius, false)
+                crate::case::fillet_profile(&outer, &raw_inner, &outer, radius, false)
                     .map(|(_, holes)| holes)
                     .unwrap_or(raw_inner)
             } else {
@@ -309,15 +294,10 @@ fn stock_extrusions(
                 .iter()
                 .map(|ring| ExactRing::from_polygon(ring))
                 .collect();
-            inner.extend(
-                region
-                    .holes
-                    .iter()
-                    .map(|hole| ExactRing::from_polygon(hole)),
-            );
+            inner.extend(holes.iter().map(|hole| ExactRing::from_polygon(hole)));
             ops.push(BodyOp::Extrude {
                 id: format!("sculpt:wall:{i}"),
-                outer: ExactRing::from_polygon(&region.outer),
+                outer: ExactRing::from_polygon(&outer),
                 holes: inner,
                 z_min: wall_z_min,
                 z_max: wall_z_max,

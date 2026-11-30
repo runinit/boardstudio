@@ -318,8 +318,7 @@ impl MountSearch<'_> {
                 if margin + 1e-7 < setback {
                     return None;
                 }
-                let pcb_edge =
-                    pcb_rings.as_ref().map(|rings| edge_min(rings, at));
+                let pcb_edge = pcb_rings.as_ref().map(|rings| edge_min(rings, at));
                 let rim = self.pcb.is_some_and(|pcb| {
                     margin >= self.rim_margin
                         && !inside_outline(at, pcb)

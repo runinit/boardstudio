@@ -472,9 +472,7 @@ mod tests {
         want.sort_unstable();
         assert_eq!(got, want);
         // Non-rectangles and degenerate inputs fail closed.
-        assert!(
-            offset_convex_rectangle(&rect[..3], 0.5).is_none()
-        );
+        assert!(offset_convex_rectangle(&rect[..3], 0.5).is_none());
         assert!(offset_convex_rectangle(&rect, f64::NAN).is_none());
         assert!(offset_convex_rectangle(&rect, -0.5).is_none());
         let skewed = vec![
@@ -488,14 +486,8 @@ mod tests {
 
     #[test]
     fn bounds_distance_is_exact_and_feeds_ring_distance() {
-        let a = (
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 2.0, y: 2.0 },
-        );
-        let b = (
-            Vec2 { x: 5.0, y: 1.0 },
-            Vec2 { x: 6.0, y: 3.0 },
-        );
+        let a = (Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 2.0, y: 2.0 });
+        let b = (Vec2 { x: 5.0, y: 1.0 }, Vec2 { x: 6.0, y: 3.0 });
         assert_eq!(bounds_min_distance(a, b), 3.0);
         assert_eq!(
             bounds_min_distance(a, a).to_bits(),
@@ -514,7 +506,9 @@ mod tests {
             Vec2 { x: 5.0, y: 1.0 },
         ];
         assert_eq!(ring_distance(&r1, &r2), 3.0);
-        assert!(bounds_min_distance(points_bounds(&r1), points_bounds(&r2)) <= ring_distance(&r1, &r2));
+        assert!(
+            bounds_min_distance(points_bounds(&r1), points_bounds(&r2)) <= ring_distance(&r1, &r2)
+        );
     }
 
     #[test]

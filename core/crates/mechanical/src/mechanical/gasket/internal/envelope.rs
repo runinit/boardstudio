@@ -28,59 +28,14 @@ pub(super) struct InternalEnvelope {
 /// boolean offset. Right angles are verified so trapezoids or rotated
 /// non-rectangular clearance volumes never take the analytic path.
 pub(super) fn expand_rectangle(points: &[Vec2], amount: f64) -> Option<Vec<Vec2>> {
-    if points.len() != 4 || !amount.is_finite() || amount < 0.0 {
-        return None;
+    // Shared kernel expansion (identical per-vertex arithmetic); the kernel
+    // normalizes winding to CCW, so restore the input winding and start
+    // vertex this module's callers expect.
+    let mut expanded = crate::geometry2d::offset_convex_rectangle(points, amount)?;
+    if crate::geometry2d::cross(points[0], points[1], points[2]) < 0.0 {
+        expanded.reverse();
     }
-    if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
-        return None;
-    }
-    let mut area2 = 0.;
-    for i in 0..4 {
-        let a = points[i];
-        let b = points[(i + 1) % 4];
-        area2 += a.x * b.y - b.x * a.y;
-    }
-    if !area2.is_finite() || area2 == 0. {
-        return None;
-    }
-    let ccw = area2 > 0.;
-    let mut dirs = [(0., 0.); 4];
-    for i in 0..4 {
-        let a = points[i];
-        let b = points[(i + 1) % 4];
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let len = dx.hypot(dy);
-        if !len.is_finite() || len <= 1e-9 {
-            return None;
-        }
-        dirs[i] = (dx / len, dy / len);
-    }
-    for i in 0..4 {
-        let (ax, ay) = dirs[i];
-        let (bx, by) = dirs[(i + 1) % 4];
-        if (ax * bx + ay * by).abs() > 1e-7 {
-            return None;
-        }
-    }
-    let outward = |(dx, dy): (f64, f64)| {
-        if ccw {
-            (dy, -dx)
-        } else {
-            (-dy, dx)
-        }
-    };
-    Some(
-        (0..4)
-            .map(|i| {
-                let (px, py) = outward(dirs[(i + 3) % 4]);
-                let (cx, cy) = outward(dirs[i]);
-                Vec2 {
-                    x: points[i].x + amount * (px + cx),
-                    y: points[i].y + amount * (py + cy),
-                }
-            })
-            .collect(),
-    )
+    Some(expanded)
 }
 
 pub(super) fn closure_land(

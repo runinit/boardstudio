@@ -53,61 +53,18 @@ fn bounds_overlap(a: Option<(Vec2, Vec2)>, b: Option<(Vec2, Vec2)>) -> bool {
 }
 
 fn offset_convex_rectangle(ring: &FloatPath, tolerance: f64) -> Option<FloatPath> {
-    if ring.len() != 4 || tolerance < 0.0 || !tolerance.is_finite() {
+    // Shared kernel expansion (identical arithmetic); only the 4-vertex
+    // `FloatPath` <-> `Vec2` conversion stays local.
+    if ring.len() != 4 {
         return None;
     }
-    let area2: f64 = ring[1..]
-        .windows(2)
-        .map(|w| {
-            (w[0][0] - ring[0][0]) * (w[1][1] - ring[0][1])
-                - (w[0][1] - ring[0][1]) * (w[1][0] - ring[0][0])
-        })
-        .sum();
-    if !area2.is_finite() || area2 == 0.0 {
-        return None;
-    }
-    let ccw = area2 > 0.0;
-    let mut edges = [[0.0_f64; 2]; 4];
-    let mut normals = [[0.0_f64; 2]; 4];
-    for i in 0..4 {
-        let a = ring[i];
-        let b = ring[(i + 1) % 4];
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let len = dx.hypot(dy);
-        if !len.is_finite() || len <= Z_EPSILON {
-            return None;
-        }
-        edges[i] = [dx, dy];
-        normals[i] = if ccw {
-            [dy / len, -dx / len]
-        } else {
-            [-dy / len, dx / len]
-        };
-    }
-    for i in 0..4 {
-        let e0 = edges[i];
-        let e1 = edges[(i + 1) % 4];
-        let l0 = e0[0].hypot(e0[1]);
-        let l1 = e1[0].hypot(e1[1]);
-        let dot = e0[0] * e1[0] + e0[1] * e1[1];
-        if dot.abs() > 1e-7 * l0 * l1 {
-            return None;
-        }
-    }
-    let mut expanded: FloatPath = (0..4)
-        .map(|i| {
-            let prev = normals[(i + 3) % 4];
-            let curr = normals[i];
-            [
-                ring[i][0] + tolerance * (prev[0] + curr[0]),
-                ring[i][1] + tolerance * (prev[1] + curr[1]),
-            ]
-        })
-        .collect();
-    if !ccw {
-        expanded.reverse();
-    }
-    Some(expanded)
+    let points: Vec<Vec2> = ring.iter().map(|&[x, y]| Vec2 { x, y }).collect();
+    crate::geometry2d::offset_convex_rectangle(&points, tolerance).map(|expanded| {
+        expanded
+            .into_iter()
+            .map(|point| [point.x, point.y])
+            .collect()
+    })
 }
 
 struct Travel {
@@ -542,10 +499,8 @@ fn section_material<'a>(
             continue;
         }
         if section.rule == BooleanOverlayRule::Difference
-            && let (Some((lo, hi)), Some((slo, shi))) = (
-                paths_bounds_2d(&profile),
-                paths_bounds_2d(&section.profile),
-            )
+            && let (Some((lo, hi)), Some((slo, shi))) =
+                (paths_bounds_2d(&profile), paths_bounds_2d(&section.profile))
             && (shi[0] <= lo[0] || slo[0] >= hi[0] || shi[1] <= lo[1] || slo[1] >= hi[1])
         {
             // Subtracting a disjoint cutter is a no-op; skipping it also
@@ -971,12 +926,10 @@ fn check_case(
                         &mut clipper,
                     )
                 });
-                let base: &[FloatPath] =
-                    section_owned.as_deref().unwrap_or(&world_profile);
-                let sculpted_owned: Option<Vec<FloatPath>> = has_sculpting
-                    .then(|| sculpted_profile(&body.body, overlap, base.to_vec()));
-                let profile: &[FloatPath] =
-                    sculpted_owned.as_deref().unwrap_or(base);
+                let base: &[FloatPath] = section_owned.as_deref().unwrap_or(&world_profile);
+                let sculpted_owned: Option<Vec<FloatPath>> =
+                    has_sculpting.then(|| sculpted_profile(&body.body, overlap, base.to_vec()));
+                let profile: &[FloatPath] = sculpted_owned.as_deref().unwrap_or(base);
                 if combine(profile, &part.footprint, Intersect).is_empty() {
                     continue;
                 }

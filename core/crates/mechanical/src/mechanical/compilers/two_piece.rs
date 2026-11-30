@@ -10,8 +10,10 @@ use crate::geometry2d::{
     regular_polygon, scale, shapes_ref_to_contours, sub,
 };
 use crate::mechanical::{
-    clearance::overlaps_pcb, dfm, expanded_outline, is_switch_position, joints,
-    keepouts::{KeepoutKind, edge_distance}, placement, plate_case_ir, ports, stack,
+    clearance::overlaps_pcb,
+    dfm, expanded_outline, is_switch_position, joints,
+    keepouts::{KeepoutKind, edge_distance},
+    placement, plate_case_ir, ports, stack,
 };
 use crate::model::*;
 use std::collections::BTreeMap;
@@ -880,29 +882,16 @@ fn profile_extrusions(
     if z_max <= z_min {
         return Ok(Vec::new());
     }
-    let body = plate_case_ir(
-        template.revision,
-        id,
-        id,
-        &template.body.board_id,
-        Some(z_min),
-        z_max - z_min,
-        contours,
-    );
-    let prepared = crate::case::prepare(&CaseAssemblyIR {
-        revision: template.revision,
-        bodies: vec![body],
-    })?;
-    Ok(prepared
-        .bodies
+    let _ = template;
+    // Contours here are already-booleaned outlines, so grouping replaces the
+    // dummy-body `case::prepare` (which only re-validated and re-grouped).
+    Ok(crate::case::group_outer_and_holes(&contours)
         .into_iter()
-        .flat_map(|body| body.regions)
         .enumerate()
-        .map(|(i, region)| BodyOp::Extrude {
+        .map(|(i, (outer, holes))| BodyOp::Extrude {
             id: format!("{id}:{i}"),
-            outer: ExactRing::from_polygon(&region.outer),
-            holes: region
-                .holes
+            outer: ExactRing::from_polygon(&outer),
+            holes: holes
                 .iter()
                 .map(|hole| ExactRing::from_polygon(hole))
                 .collect(),

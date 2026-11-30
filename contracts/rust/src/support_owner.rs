@@ -1069,9 +1069,7 @@ mod tests {
                 let here = Pt::from_finite([hx, hy]);
                 let next = Pt::from_finite([nx, ny]);
                 let exact = dot(&prev.sub(&here), &next.sub(&here)).cmp(&Rat::zero());
-                if let Some(fast) =
-                    dot_sign_fast([px, py], [hx, hy], [nx, ny])
-                {
+                if let Some(fast) = dot_sign_fast([px, py], [hx, hy], [nx, ny]) {
                     assert_eq!(fast, exact, "{px} {py} {hx} {hy} {nx} {ny}");
                 }
             }
