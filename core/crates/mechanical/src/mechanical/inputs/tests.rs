@@ -691,8 +691,14 @@ fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document
         assert_eq!(config.wall_thickness, 2.0);
         assert_eq!(config.bottom_thickness, 3.0);
         assert_eq!(config.clearance, 0.4);
-        assert_eq!(config.plate_foam_thickness, 0.0);
-        assert_eq!(config.bottom_foam_thickness, 0.0);
+        assert_eq!(
+            config.plate_foam_thickness,
+            crate::mechanical::default_plate_foam_thickness(config.plate_to_pcb)
+        );
+        assert_eq!(
+            config.bottom_foam_thickness,
+            crate::mechanical::DEFAULT_BOTTOM_FOAM_THICKNESS
+        );
         assert!(config.closure_mounts.is_none());
         let assembly = super::super::resolve(&projected, &contours);
         assert!(

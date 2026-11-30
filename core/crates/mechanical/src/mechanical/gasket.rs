@@ -1212,6 +1212,40 @@ mod tests {
     }
 
     #[test]
+    fn cherish_floating_pcb_gasket_resolves_with_default_acoustic_foam() {
+        for plate_mode in [PlateMode::Plated, PlateMode::Plateless] {
+            let (mut doc, contours) = cherish_document(plate_mode);
+            let config = doc.mechanical.as_mut().unwrap();
+            config.plate_foam_thickness =
+                crate::mechanical::default_plate_foam_thickness(config.plate_to_pcb);
+            config.bottom_foam_thickness = crate::mechanical::DEFAULT_BOTTOM_FOAM_THICKNESS;
+            assert_eq!(config.plate_foam_thickness, 3.0);
+            let assembly = crate::mechanical::resolve(&doc, &contours);
+            assert!(
+                !assembly.generation_blocked
+                    && assembly
+                        .diagnostics
+                        .iter()
+                        .all(|finding| finding.severity != Severity::Error),
+                "{plate_mode:?} with default foam: {:?}",
+                assembly.diagnostics
+            );
+            let has_body = |id: &str| assembly.case.bodies.iter().any(|entry| entry.body.id == id);
+            // Bottom foam always resolves; plate foam follows the plate
+            // itself, so plateless builds omit it even at the default
+            // thickness. Zero errors above also covers the gasket motion
+            // foam-clearance and final validation inside `generate`.
+            assert!(has_body("bottom-foam"), "{plate_mode:?} bottom foam");
+            assert_eq!(has_body("plate-foam"), plate_mode == PlateMode::Plated);
+            assert_eq!(
+                assembly.stack.iter().any(|layer| layer.id == "plate-foam"),
+                plate_mode == PlateMode::Plated
+            );
+            crate::case::prepare(&assembly.case).unwrap();
+        }
+    }
+
+    #[test]
     fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
         let mut switch = definition("switch", "switch", None);
         switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });

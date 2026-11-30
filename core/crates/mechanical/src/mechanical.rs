@@ -190,6 +190,10 @@ pub fn default_plate_foam_thickness(gap: f64) -> f64 {
     (((gap - 0.2).min(3.0) + 0.000001) * 10.0).floor().max(0.0) / 10.0
 }
 
+/// The default PCB-to-case bottom-foam thickness for new configurations.
+/// Acoustic foam layers are optional but on by default; `0.0` omits the layer.
+pub const DEFAULT_BOTTOM_FOAM_THICKNESS: f64 = 1.5;
+
 /// The default gasket layout used when gasket mounting is first selected.
 pub fn default_gasket_layout() -> MechanicalGasketLayout {
     MechanicalGasketLayout {

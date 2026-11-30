@@ -28,7 +28,10 @@ pub use boardstudio_core_mechanical::mechanical::change::{
 };
 use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
 use boardstudio_core_mechanical::mechanical::edit::{default_configuration, requires_projection};
-use boardstudio_core_mechanical::mechanical::{MechanicalEditDisposition, evaluate_edit};
+use boardstudio_core_mechanical::mechanical::{
+    DEFAULT_BOTTOM_FOAM_THICKNESS, MechanicalEditDisposition, default_plate_foam_thickness,
+    evaluate_edit,
+};
 use boardstudio_model::model::{
     DfmQuickFix, EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalAssembly,
     MechanicalBottomStyle, MechanicalConfiguration, MechanicalConstructionOwnership,
@@ -953,6 +956,32 @@ pub(crate) fn dimension(
     rsx! { NumericField { key: "{label}", label: label.to_owned(), unit, value, min, max, step, on_commit: move |value: f64| on_commit(if field == MechanicalDimension::HardwareQuantity { value.round() } else { value }) } }
 }
 
+/// The patch a plate-foam (PCB-to-plate) toggle commits: off omits the layer
+/// (`0.0`); on restores the gap-derived default thickness.
+pub(crate) fn plate_foam_toggle_patch(enabled: bool, plate_to_pcb: f64) -> MechanicalSettingsPatch {
+    MechanicalSettingsPatch::SetDimension {
+        field: MechanicalDimension::PlateFoamThickness,
+        value: if enabled {
+            default_plate_foam_thickness(plate_to_pcb)
+        } else {
+            0.0
+        },
+    }
+}
+
+/// The patch a bottom-foam (PCB-to-case) toggle commits: off omits the layer
+/// (`0.0`); on restores the shared default thickness.
+pub(crate) fn bottom_foam_toggle_patch(enabled: bool) -> MechanicalSettingsPatch {
+    MechanicalSettingsPatch::SetDimension {
+        field: MechanicalDimension::BottomFoamThickness,
+        value: if enabled {
+            DEFAULT_BOTTOM_FOAM_THICKNESS
+        } else {
+            0.0
+        },
+    }
+}
+
 /// Fields inside are natively disabled while the stack is read-only.
 #[component]
 pub(crate) fn Fields(editable: bool, children: Element) -> Element {
@@ -1258,6 +1287,9 @@ fn MechanicalSettingsBody(
         && config.mount != MechanicalMount::Gasket
         && !suggested.is_empty();
     let gasket_supports = scene.gasket_supports.clone();
+    let plate_gap = config.plate_to_pcb;
+    let plate_foam_on = config.plate_foam_thickness > 0.0;
+    let bottom_foam_on = config.bottom_foam_thickness > 0.0;
     rsx! {
         div { class: "grid min-w-0 gap-3.5 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
             section { class: "od-panel-section", "aria-label": "Mechanical diagnostics",
@@ -1359,12 +1391,18 @@ fn MechanicalSettingsBody(
                     boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                         title: "Foam, PCB & opening allowances".to_owned(),
                         default_open: false,
-                        div { class: "od-field-row",
-                            {dimension("Plate foam", MechanicalDimension::PlateFoamThickness, config.plate_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateFoamThickness, value }))}
-                            {dimension("PCB thickness", MechanicalDimension::PcbThickness, config.pcb_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PcbThickness, value }))}
+                        ToggleField { label: "Plate foam", checked: plate_foam_on,
+                            on_commit: move |enabled| send.send(plate_foam_toggle_patch(enabled, plate_gap)) }
+                        if plate_foam_on {
+                            {dimension("Plate foam thickness", MechanicalDimension::PlateFoamThickness, config.plate_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateFoamThickness, value }))}
+                        }
+                        ToggleField { label: "Bottom foam", checked: bottom_foam_on,
+                            on_commit: move |enabled| send.send(bottom_foam_toggle_patch(enabled)) }
+                        if bottom_foam_on {
+                            {dimension("Bottom foam thickness", MechanicalDimension::BottomFoamThickness, config.bottom_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomFoamThickness, value }))}
                         }
                         div { class: "od-field-row",
-                            {dimension("Bottom foam", MechanicalDimension::BottomFoamThickness, config.bottom_foam_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomFoamThickness, value }))}
+                            {dimension("PCB thickness", MechanicalDimension::PcbThickness, config.pcb_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PcbThickness, value }))}
                             {dimension("Opening allowance", MechanicalDimension::OpeningAllowance, config.opening_allowance.unwrap_or(0.0), move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::OpeningAllowance, value }))}
                         }
                     }

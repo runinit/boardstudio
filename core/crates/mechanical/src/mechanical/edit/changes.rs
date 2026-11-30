@@ -56,13 +56,16 @@ pub fn default_configuration(
     let family = initial_switch_family(document, board_id).unwrap_or(MechanicalSwitchFamily::Mx);
     let plate_thickness = crate::mechanical::default_plate_thickness(family);
     let plate_to_pcb = crate::mechanical::mounting_datum(family) - plate_thickness;
-    let plate_foam_thickness = 0.0;
+    // Acoustic foam is optional but on by default for new cases; setting a
+    // thickness to `0.0` omits that layer (plateless gasket builds also drop
+    // the plate foam with the plate itself).
+    let plate_foam_thickness = crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
     let pcb_thickness = if board.thickness.is_finite() && board.thickness > 0.0 {
         board.thickness
     } else {
         1.6
     };
-    let bottom_foam_thickness = 0.0;
+    let bottom_foam_thickness = crate::mechanical::DEFAULT_BOTTOM_FOAM_THICKNESS;
     let bottom_thickness = 3.0;
     let method = PlateMethod::Printed;
     let mut part_processes = vec![
