@@ -1627,6 +1627,23 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         &mut resolver.result.case.bodies,
         &mut resolver.result.diagnostics,
     );
+    // Keep the bottom stack layer's reported Z/thickness in sync after typing-angle sculpting.
+    if let Some(bottom) = resolver
+        .result
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.effective_role() == BodyRole::BottomCase)
+        && let Some(z) = bottom.body.z
+        && let Some(layer) = resolver
+            .result
+            .stack
+            .iter_mut()
+            .find(|layer| layer.id == bottom.body.id)
+    {
+        layer.z = z;
+        layer.thickness = bottom.body.thickness;
+    }
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
     construction::finalize_assembly(
