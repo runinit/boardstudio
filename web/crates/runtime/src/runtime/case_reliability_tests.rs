@@ -200,8 +200,16 @@ fn mechanical_packages_export_only_the_requested_process_from_an_incomplete_snap
                 Jlc3dpStl => vec![],
                 JlcCncStep => vec![BTreeSet::from(["bottom"]); 2],
                 Full => vec![
-                    BTreeSet::from(["bottom", "pcb-reference", "plate"]),
-                    BTreeSet::from(["bottom"])
+                    BTreeSet::from([
+                        "bottom",
+                        "bottom-foam",
+                        "pcb-reference",
+                        "plate",
+                        "plate-foam",
+                    ]),
+                    BTreeSet::from(["bottom"]),
+                    BTreeSet::from(["plate-foam"]),
+                    BTreeSet::from(["bottom-foam"]),
                 ],
             }
         );
