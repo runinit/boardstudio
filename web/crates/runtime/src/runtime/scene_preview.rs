@@ -12,173 +12,32 @@ impl Runtime {
         )
     }
 
-    pub fn case_gesture_preview_scene(&self, source: &CadScene) -> Option<Rc<CadScene>> {
-        let owner = self.previews.case_gesture_preview.borrow().active_owner()?;
-        if !self.case_gesture_preview_is_current(&owner)
-            || owner.scope != source.scope
-            || owner.snapshot_token != source.token
-            || owner.revision != source.snapshot.document.revision
-        {
-            return None;
-        }
-        self.previews.case_gesture_preview.borrow().scene(
-            &owner.scope,
-            owner.snapshot_token,
-            owner.revision,
-        )
+    /// Wave H cutover: per-move provisional CAD is deleted. Case drags ride
+    /// the shared `Viewport3D` live-frame channel (GPU proxies + highlights
+    /// over the retained exact scene), so no disposable gesture scene is
+    /// ever published. Retained as the admission seam shared viewers and
+    /// the collision check still probe; always `None`.
+    pub fn case_gesture_preview_scene(&self, _source: &CadScene) -> Option<Rc<CadScene>> {
+        None
     }
 
+    /// See [`Self::case_gesture_preview_scene`]: no provisional preview runs,
+    /// so there is never a provisional-preview status to report.
     pub fn case_gesture_preview_message(&self) -> Option<String> {
-        let owner = self.previews.case_gesture_preview.borrow().active_owner()?;
-        self.case_gesture_preview_is_current(&owner)
-            .then(|| self.previews.case_gesture_preview.borrow().message(&owner))
-            .flatten()
+        None
     }
 
-    /// Start a disposable preview of one Case gesture draft. It uses the
-    /// accepted scene and snapshot identity, but only the Case CAD preview
-    /// result is overlaid; it never replaces the accepted generation cache.
-    pub fn update_case_gesture_preview(
-        self: &Rc<Self>,
-        scope: Scope,
-        token: SnapshotToken,
-        revision: u64,
-        draft_document: ProjectDoc,
-    ) -> Option<CaseGesturePreviewOwner> {
+    /// Read-only live clearance snapshot for the accepted revision at
+    /// `scope`, shared by Case handle drags and Layout-originated part
+    /// drags. Built once per `(document, token, revision, scope)` by the
+    /// host cache; callers capture it at gesture start and evaluate Move
+    /// frames synchronously against it — the Move path never resolves.
+    pub fn live_clearance_snapshot(
+        &self,
+        scope: &Scope,
+    ) -> Option<Rc<boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot>> {
         let accepted = self.accepted_snapshot()?;
-        if !self.snapshot_current(token, &scope)
-            || accepted.document.revision != revision
-            || draft_document.id != accepted.document.id
-            || draft_document.revision != revision
-            || accepted.scene.revision != revision
-        {
-            return None;
-        }
-        // A newer pointer sample replaces the pending owner while retaining
-        // the last accepted provisional scene for display. Retiring only the
-        // worker job here also makes its eventual reply stale without ending
-        // the gesture overlay itself.
-        if let Some(previous) = self.previews.case_gesture_preview.borrow().active_owner()
-            && let Some((_, job)) = self
-                .previews
-                .case_gesture_preview_job
-                .borrow_mut()
-                .take_if(|(current, _)| current == &previous)
-        {
-            self.workers.cancel_case_job(&job);
-        }
-        let owner = self
-            .previews
-            .case_gesture_preview
-            .borrow_mut()
-            .begin(scope.clone(), token, revision)
-            .ok()?;
-        let job_id = format!("case-gesture-{}-{}-{}", token.0, revision, owner.generation);
-        *self.previews.case_gesture_preview_job.borrow_mut() =
-            Some((owner.clone(), job_id.clone()));
-        let mut draft_snapshot = accepted;
-        draft_snapshot.document = std::sync::Arc::new(draft_document);
-        self.notify_dirty(DirtySlices::PREVIEWS);
-        let runtime = Rc::downgrade(self);
-        let worker_job_id = job_id.clone();
-        let task_owner = owner.clone();
-        self.scheduler.spawn(async move {
-            let Some(runtime) = runtime.upgrade() else {
-                return;
-            };
-            let result = runtime
-                .prepare_case_gesture_preview(
-                    task_owner.clone(),
-                    draft_snapshot,
-                    worker_job_id.clone(),
-                )
-                .await;
-            let _ = runtime
-                .previews
-                .case_gesture_preview_job
-                .borrow_mut()
-                .take_if(|(current, _)| current == &task_owner);
-            match result {
-                Ok(scene) if runtime.case_gesture_preview_is_current(&task_owner) => {
-                    runtime
-                        .previews
-                        .case_gesture_preview
-                        .borrow_mut()
-                        .publish(&task_owner, Rc::new(scene));
-                    runtime.notify_dirty(DirtySlices::PREVIEWS);
-                }
-                Err(error) if runtime.case_gesture_preview_is_current(&task_owner) => {
-                    runtime
-                        .previews
-                        .case_gesture_preview
-                        .borrow_mut()
-                        .fail(&task_owner, error);
-                    runtime.notify_dirty(DirtySlices::PREVIEWS);
-                }
-                _ => {}
-            }
-        });
-        Some(owner)
-    }
-
-    pub(super) async fn prepare_case_gesture_preview(
-        self: &Rc<Self>,
-        owner: CaseGesturePreviewOwner,
-        snapshot: AcceptedSnapshot,
-        job_id: String,
-    ) -> Result<CadScene, String> {
-        let is_current = || self.case_gesture_preview_is_current(&owner);
-        if !is_current() {
-            return Err("Case gesture preview was superseded".into());
-        }
-        // Coalesce rapid pointer samples. A newer move advances the owner while
-        // this delay is pending, so only the latest draft reaches Core/CAD.
-        platform::sleep(45).await;
-        if !is_current() {
-            return Err("Case gesture preview was superseded".into());
-        }
-        let prepared = prepare_captured_case(&snapshot, &owner.scope, false)
-            .map_err(|error| format!("Case preview preparation failed: {error:?}"))?;
-        if !is_current() {
-            return Err("Case gesture preview was superseded".into());
-        }
-        let worker = self.workers.case_worker(&owner.scope, true)?;
-        worker.ready().await.map_err(|error| error.to_string())?;
-        if !is_current() {
-            let _ = worker.cancel(&job_id);
-            return Err("Case gesture preview was superseded".into());
-        }
-        let request = prepared_cad_request(
-            format!("{job_id}-preview"),
-            job_id,
-            &prepared.identity,
-            CadOperation::Preview,
-            prepared.prepared.clone(),
-        );
-        let reply = worker
-            .request(request.clone())
-            .await
-            .map_err(|error| error.to_string())?;
-        if !is_current() {
-            return Err("Case gesture preview was superseded".into());
-        }
-        let mut result = validate_reply(&request, reply, &prepared.identity)
-            .map_err(|error| format!("Case preview CAD failed: {error:?}"))?;
-        result.step.clear();
-        let contours = captured_board_contours(&snapshot, &owner.scope)
-            .map_err(|error| format!("Case preview contours failed: {error:?}"))?
-            .ok_or_else(|| "Case preview contours are unavailable".to_owned())?;
-        Ok(CadScene {
-            scope: owner.scope.clone(),
-            token: owner.snapshot_token,
-            snapshot,
-            result,
-            prepared: prepared.prepared,
-            physical_fingerprint: None,
-            mechanical: prepared.mechanical_assembly,
-            exact: false,
-            contours,
-        })
+        boardstudio_web_host::cad_jobs::live_clearance_snapshot_cached(&accepted, scope).ok()
     }
 
     pub fn native_case_preview(&self) -> Option<Rc<NativePreviewSnapshot>> {

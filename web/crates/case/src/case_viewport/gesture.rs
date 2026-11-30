@@ -1,11 +1,21 @@
-//! Case handle-drag state machine: gasket/mount drafts, provisional CAD
-//! preview documents and commit-on-release.
+//! Case handle-drag state machine: gasket/mount drafts, synchronous live
+//! interference frames (Wave H), and commit-on-release.
+//!
+//! Move never starts a CAD job and never clones the document: the draft is
+//! evaluated against the Start-time clearance snapshot and posed through the
+//! shared live-preview channel. Release submits exactly one patch and lets
+//! the exact CAD pipeline hand off; cancel clears every live artifact with
+//! zero revision.
 
 use super::CaseSelection;
 use crate::case_gesture_math::{
     MountMoveConstraints, move_case_mount, move_gasket_support, supports_equal_positions,
 };
 use crate::case_handles::{gasket_handles, mechanical_mounts, mount_constraints, mount_handles};
+use crate::case_live_preview::{
+    CaseLiveCapture, LiveCallout, LiveDragKind, LivePending, build_case_live_frame, capture_live,
+    evaluate_live, guidance_text, is_case_pose_only_compatible, worst_callout,
+};
 use crate::mechanical_settings::{
     self, MechanicalMountCollection as Collection, MechanicalSettingsPatchExt,
     MechanicalSettingsState as Settings, gasket_anchor,
@@ -14,9 +24,9 @@ use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
 use boardstudio_model::model::{
-    MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack, Mount, ProjectDoc, Vec2,
+    MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack, Mount, Vec2,
 };
-use boardstudio_web_host::cad_jobs::captured_case_document;
+use boardstudio_web_host::renderer_host::LivePreviewBuffers;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
@@ -67,18 +77,78 @@ impl CaseGestureDraft {
     }
 }
 
-pub(super) type CaseDrag =
-    Drag<CaseGestureDraft, crate::case_gesture_preview::CaseGesturePreviewOwner>;
+pub(super) type CaseDrag = Drag<CaseGestureDraft, CaseLiveCapture>;
 
-pub(super) fn retire_drag(
-    runtime: &Runtime,
-    gesture: &RefCell<CaseDrag>,
-) -> Option<CaseGestureDraft> {
-    let (draft, preview) = gesture.borrow_mut().retire();
-    if let Some(preview) = preview {
-        runtime.cancel_case_gesture_preview(&preview);
+/// Retire the active drag, dropping its live capture (proxies/highlights die
+/// with the next cleared live frame; no worker job exists to cancel).
+pub(super) fn retire_drag(gesture: &RefCell<CaseDrag>) -> Option<CaseGestureDraft> {
+    gesture.borrow_mut().retire().0
+}
+
+fn pending_of(draft: &CaseGestureDraft) -> LivePending<'_> {
+    match draft {
+        CaseGestureDraft::Gasket { pending, .. } => LivePending::Gasket(pending),
+        CaseGestureDraft::Mount {
+            target, pending, ..
+        } => LivePending::Mount {
+            collection: *target,
+            mounts: pending,
+        },
     }
-    draft
+}
+
+/// Current configuration mount sets, the gate's mount fingerprint source.
+/// Empty when settings/configuration vanished — the gate then fails closed.
+fn config_mounts(settings: Option<&Settings>) -> (&[Mount], &[Mount]) {
+    let Some(configuration) = settings.and_then(Settings::configuration) else {
+        return (&[], &[]);
+    };
+    (
+        mechanical_mounts(configuration, Collection::Suspension).1,
+        mechanical_mounts(configuration, Collection::Closure).1,
+    )
+}
+
+fn start_live_capture(
+    scene: &CadScene,
+    settings: Option<&Settings>,
+    runtime: &Runtime,
+    draft: &CaseGestureDraft,
+) -> Option<CaseLiveCapture> {
+    let snapshot = runtime.live_clearance_snapshot(&scene.scope)?;
+    let configuration = settings?.configuration()?;
+    let (suspension, closure) = config_mounts(settings);
+    let kind = match draft {
+        CaseGestureDraft::Gasket {
+            support_id,
+            pending,
+            ..
+        } => LiveDragKind::Gasket {
+            support_id,
+            supports: pending,
+        },
+        CaseGestureDraft::Mount {
+            target,
+            mount_id,
+            pending,
+            ..
+        } => {
+            let (body, _) = mechanical_mounts(configuration, *target);
+            LiveDragKind::Mount {
+                collection: *target,
+                mount: pending.iter().find(|mount| mount.id == *mount_id)?,
+                body_id: body,
+            }
+        }
+    };
+    capture_live(snapshot, scene, suspension, closure, &kind)
+}
+
+/// What one Move does to the viewport's live-frame signal.
+enum FrameUpdate {
+    Set(Rc<LivePreviewBuffers>),
+    Clear,
+    Keep,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -89,6 +159,8 @@ pub(super) fn handle_case_gesture(
     handles: &[ViewerHandle],
     gesture: &RefCell<CaseDrag>,
     preview: &mut Signal<Option<Vec<ViewerHandle>>>,
+    live_frame: &mut Signal<Option<Rc<LivePreviewBuffers>>>,
+    callout: &mut Signal<Option<LiveCallout>>,
     feedback_field: &mut Signal<Option<String>>,
     message: &mut Signal<Option<String>>,
     selection: CaseSelection,
@@ -113,9 +185,40 @@ pub(super) fn handle_case_gesture(
             let Some(draft) = start_drag(scene, settings, selection, &handle.target) else {
                 return;
             };
-            gesture.borrow_mut().draft = Some(draft);
+            // Capture once at Start; the Start frame uploads proxies, later
+            // Move frames pose them by id alone.
+            let (capture, frame, start_callout) = if live_preview {
+                match start_live_capture(scene, settings, runtime, &draft) {
+                    Some(mut capture) => {
+                        let hits = evaluate_live(&capture, &pending_of(&draft));
+                        let frame = Rc::new(build_case_live_frame(
+                            &capture,
+                            &pending_of(&draft),
+                            &hits,
+                            true,
+                        ));
+                        capture.last_frame = Some(frame.clone());
+                        (Some(capture), Some(frame), worst_callout(&hits))
+                    }
+                    None => (None, None, None),
+                }
+            } else {
+                (None, None, None)
+            };
+            let live_unavailable = live_preview && frame.is_none();
+            {
+                let mut gesture = gesture.borrow_mut();
+                gesture.draft = Some(draft);
+                gesture.preview = capture;
+            }
+            if let Some(frame) = frame {
+                live_frame.set(Some(frame));
+            }
+            callout.set(start_callout);
             feedback_field.set(None);
-            message.set(Some(if handle_id.starts_with("gasket-handle:") {
+            message.set(Some(if live_unavailable {
+                "Live fit preview unavailable for this drag.".to_owned()
+            } else if handle_id.starts_with("gasket-handle:") {
                 "Drag the gasket support; release to save its position.".to_owned()
             } else {
                 "Drag the mount; release to save its case position.".to_owned()
@@ -125,23 +228,48 @@ pub(super) fn handle_case_gesture(
             let Some(point) = point.map(world_xy) else {
                 return;
             };
-            let (handle_overlay, guidance, provisional) = {
+            let (handle_overlay, guidance, update, move_callout) = {
                 let mut gesture = gesture.borrow_mut();
-                let Some(draft) = gesture.draft.as_mut() else {
+                let Drag {
+                    draft,
+                    preview: capture,
+                } = &mut *gesture;
+                let Some(draft) = draft.as_mut() else {
                     return;
                 };
                 let valid = draft.move_to(point);
+                let (suspension, closure) = config_mounts(settings);
+                let was_live = capture.is_some();
+                let gate_ok = capture.as_ref().is_some_and(|capture| {
+                    is_case_pose_only_compatible(capture, scene, suspension, closure)
+                });
+                if was_live && !gate_ok {
+                    *capture = None;
+                }
+                let hits = if gate_ok {
+                    capture
+                        .as_ref()
+                        .map(|capture| evaluate_live(capture, &pending_of(draft)))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let invalid = (!valid || !hits.is_empty()).then_some(());
                 let (overlay, guidance) = match draft {
                     CaseGestureDraft::Gasket {
                         support_id,
                         pending,
                         ..
                     } => (
-                        gasket_handles(handles, pending, (!valid).then_some(support_id.as_str())),
-                        if valid {
-                            "Release to place; fit is checked after placement."
+                        gasket_handles(handles, pending, invalid.map(|()| support_id.as_str())),
+                        if !valid {
+                            "No valid gasket perimeter position here.".to_owned()
+                        } else if gate_ok {
+                            guidance_text(&hits)
+                        } else if live_preview {
+                            "Live fit preview unavailable \u{2014} release to place.".to_owned()
                         } else {
-                            "No valid gasket perimeter position here."
+                            "Release to place; fit is checked after placement.".to_owned()
                         },
                     ),
                     CaseGestureDraft::Mount {
@@ -154,36 +282,65 @@ pub(super) fn handle_case_gesture(
                             handles,
                             target,
                             pending,
-                            (!valid).then_some(mount_id.as_str()),
+                            invalid.map(|()| mount_id.as_str()),
                         ),
-                        if valid {
-                            "Release to save mount position."
-                        } else {
+                        if !valid {
                             "Placement blocked by the case edge, openings, or another mount."
+                                .to_owned()
+                        } else if gate_ok {
+                            guidance_text(&hits)
+                        } else if live_preview {
+                            "Live fit preview unavailable \u{2014} release to save mount position."
+                                .to_owned()
+                        } else {
+                            "Release to save mount position.".to_owned()
                         },
                     ),
                 };
-                let provisional = (valid && live_preview)
-                    .then(|| case_gesture_preview_document(scene, draft))
-                    .flatten();
-                (overlay, guidance, provisional)
+                let update = if gate_ok {
+                    match capture.as_mut() {
+                        Some(capture) => {
+                            let frame = Rc::new(build_case_live_frame(
+                                capture,
+                                &pending_of(draft),
+                                &hits,
+                                false,
+                            ));
+                            if capture
+                                .last_frame
+                                .as_ref()
+                                .is_some_and(|last| **last == *frame)
+                            {
+                                FrameUpdate::Keep
+                            } else {
+                                capture.last_frame = Some(frame.clone());
+                                FrameUpdate::Set(frame)
+                            }
+                        }
+                        None => FrameUpdate::Keep,
+                    }
+                } else if was_live {
+                    FrameUpdate::Clear
+                } else {
+                    FrameUpdate::Keep
+                };
+                let move_callout = if gate_ok { worst_callout(&hits) } else { None };
+                (overlay, guidance, update, move_callout)
             };
             preview.set(Some(handle_overlay));
-            message.set(Some(guidance.into()));
-            if let Some(document) = provisional
-                && let Some(owner) = runtime.update_case_gesture_preview(
-                    scene.scope.clone(),
-                    scene.token,
-                    scene.snapshot.document.revision,
-                    document,
-                )
-            {
-                gesture.borrow_mut().preview = Some(owner);
+            message.set(Some(guidance));
+            match update {
+                FrameUpdate::Set(frame) => live_frame.set(Some(frame)),
+                FrameUpdate::Clear => live_frame.set(None),
+                FrameUpdate::Keep => {}
             }
+            callout.set(move_callout);
         }
         HandleGesturePhase::End => {
-            let current = retire_drag(runtime, gesture);
+            let current = retire_drag(gesture);
             preview.set(None);
+            live_frame.set(None);
+            callout.set(None);
             if !identity_current {
                 message.set(None);
                 return;
@@ -237,7 +394,7 @@ pub(super) fn handle_case_gesture(
                 let field_id = patch.field_id();
                 if settings.is_some_and(|settings| settings.submit_patch(patch)) {
                     feedback_field.set(Some(field_id));
-                    message.set(Some("Saving position…".into()));
+                    message.set(Some("Saving position\u{2026}".into()));
                 } else {
                     message.set(Some("Position could not be submitted.".into()));
                 }
@@ -246,10 +403,21 @@ pub(super) fn handle_case_gesture(
             }
         }
         HandleGesturePhase::Cancel => {
-            retire_drag(runtime, gesture);
+            retire_drag(gesture);
             preview.set(None);
+            live_frame.set(None);
+            callout.set(None);
             feedback_field.set(None);
             message.set(Some("Move cancelled.".into()));
+        }
+        // Identity mismatch (superseded scene) mid-drag: retire silently with
+        // every live artifact cleared and zero revision, like Cancel.
+        HandleGesturePhase::Move if gesture.borrow().draft.is_some() => {
+            retire_drag(gesture);
+            preview.set(None);
+            live_frame.set(None);
+            callout.set(None);
+            message.set(None);
         }
         _ => {}
     }
@@ -310,51 +478,4 @@ fn changed_anchors<'a>(
                 .is_none_or(|old| (old.anchor - support.anchor).abs() > 1e-7)
         })
         .map(gasket_anchor)
-}
-
-fn case_gesture_preview_document(scene: &CadScene, draft: &CaseGestureDraft) -> Option<ProjectDoc> {
-    let effective = captured_case_document(&scene.snapshot, &scene.scope).ok()?;
-    let mut document = (*scene.snapshot.document).clone();
-    let mut configuration = effective.mechanical;
-    match draft {
-        CaseGestureDraft::Gasket {
-            before, pending, ..
-        } => {
-            let supports = &mut configuration.as_mut()?.gasket_layout.as_mut()?.supports;
-            for anchor in changed_anchors(before, pending) {
-                if let Some(existing) = supports
-                    .iter_mut()
-                    .find(|existing| existing.id == anchor.id)
-                {
-                    *existing = anchor;
-                } else {
-                    supports.push(anchor);
-                }
-            }
-        }
-        CaseGestureDraft::Mount {
-            target, pending, ..
-        } => match target {
-            Collection::Suspension => {
-                configuration.as_mut()?.mounts = pending.clone();
-            }
-            Collection::Closure => {
-                configuration.as_mut()?.closure_mounts = Some(pending.clone());
-            }
-        },
-    }
-    // The projection reapplies shared defaults and retains instance-local placements.
-    let target = if let Some(instance_id) = scene.scope.instance_id.as_deref() {
-        &mut document
-            .hardware
-            .as_mut()?
-            .instances
-            .iter_mut()
-            .find(|instance| instance.id == instance_id)?
-            .mechanical
-    } else {
-        &mut document.mechanical
-    };
-    *target = Some(configuration?);
-    Some(document)
 }

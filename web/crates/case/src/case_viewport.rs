@@ -3,6 +3,9 @@
 mod gesture;
 use gesture::{CaseDrag, handle_case_gesture, retire_drag};
 
+use crate::case_live_preview::LiveCallout;
+use boardstudio_web_host::renderer_host::LivePreviewBuffers;
+
 use crate::case_preview::NativePreviewSnapshot;
 use crate::mechanical_settings::{
     self, MechanicalSettingsPatchExt, MechanicalSettingsState, is_gasket_layer,
@@ -294,6 +297,11 @@ pub(crate) fn CaseViewport(
         )
     });
     let gesture = use_hook(|| Rc::new(RefCell::new(CaseDrag::default())));
+    // Canvas-scoped live drag frame + worst-hit callout (Wave H): written
+    // only by the gesture handler, read here at the canvas scope and in the
+    // callout overlay child — never at the workspace root.
+    let mut live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
+    let mut live_callout = use_signal(|| None::<LiveCallout>);
     let mut handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
     let edit_mode = use_signal(|| None::<usize>);
     let mut gesture_field = use_signal(|| None::<String>);
@@ -307,26 +315,27 @@ pub(crate) fn CaseViewport(
     let last_drag_key = use_hook(|| Rc::new(RefCell::new(drag_key.clone())));
     use_effect(use_reactive((&drag_key, &live_preview), {
         let gesture = gesture.clone();
-        let runtime = runtime.clone();
         let last_drag_key = last_drag_key.clone();
         move |(next_key, live_preview)| {
             let mut prev = last_drag_key.borrow_mut();
             if *prev != next_key {
                 *prev = next_key;
-                retire_drag(&runtime, &gesture);
+                retire_drag(&gesture);
                 handle_preview.set(None);
+                live_frame.set(None);
+                live_callout.set(None);
                 gesture_field.set(None);
                 gesture_message.set(None);
-            } else if !live_preview && let Some(owner) = gesture.borrow_mut().preview.take() {
-                runtime.cancel_case_gesture_preview(&owner);
+            } else if !live_preview && gesture.borrow_mut().preview.take().is_some() {
+                live_frame.set(None);
+                live_callout.set(None);
             }
         }
     }));
     use_drop({
-        let runtime = runtime.clone();
         let gesture = gesture.clone();
         move || {
-            retire_drag(&runtime, &gesture);
+            retire_drag(&gesture);
         }
     });
     let current = {
@@ -407,6 +416,8 @@ pub(crate) fn CaseViewport(
                     &handles,
                     &gesture,
                     &mut handle_preview,
+                    &mut live_frame,
+                    &mut live_callout,
                     &mut gesture_field,
                     &mut gesture_message,
                     selection,
@@ -429,11 +440,9 @@ pub(crate) fn CaseViewport(
     let _preview_tick = (boardstudio_web_ui_model::use_app_store()
         .previews
         .model_delivery_tick)();
-    let displayed_scene = scene.as_ref().map(|scene| {
-        runtime
-            .case_gesture_preview_scene(scene)
-            .unwrap_or_else(|| scene.clone())
-    });
+    // The retained exact scene is always the displayed scene; live drag
+    // feedback rides the `live_preview` frame channel over it (Wave H).
+    let displayed_scene = scene.clone();
     let mechanical_for_scene = scene.as_ref().and(mechanical_settings.as_ref());
     let toolbar_extra = case_edit_extra(
         &selected_layer,
@@ -442,7 +451,7 @@ pub(crate) fn CaseViewport(
         runtime.clone(),
         scene.clone(),
     );
-    let gesture_message = runtime.case_gesture_preview_message().or_else(|| {
+    let gesture_message = (|| {
         let Some(field_id) = gesture_field() else {
             return gesture_message();
         };
@@ -460,7 +469,7 @@ pub(crate) fn CaseViewport(
                     .unwrap_or_else(|| "Position could not be saved.".into()),
             ),
         }
-    });
+    })();
     // Case is 3D-only: the viewport always fills the 3D stage layer while
     // keycap feedback and collision findings stay non-overlapping siblings
     // below it inside `section[aria-label="Case assembly"]`.
@@ -470,6 +479,9 @@ pub(crate) fn CaseViewport(
     let case_transient =
         try_use_context::<crate::cad_presentation::CaseTransientView>().map(|slot| slot.0);
     let hide_inline_toolbar = case_transient.is_some();
+    let live_callout_overlay: Option<Element> = Some(rsx! {
+        CaseLiveCalloutOverlay { callout: live_callout }
+    });
     rsx! {
         div { id: "{stage.id}", class: "{stage.class}", "data-stage-mode": "{stage.data_stage_mode}",
             Viewport3D {
@@ -489,6 +501,7 @@ pub(crate) fn CaseViewport(
                 keycaps_preview,
                 model_rows: model_rows.clone(),
                 selected_layer,
+                live_preview: live_frame(),
                 display,
                 resolved_theme: theme,
                 on_signal,
@@ -496,11 +509,51 @@ pub(crate) fn CaseViewport(
                 focus_request,
                 external_transient: case_transient,
                 hide_inline_toolbar,
+                overlay: live_callout_overlay,
             }
         }
         {keycaps_feedback}
         if let Some(scene) = scene {
             crate::case_collision::CaseCollisionChecks { scene, preview, model_rows }
+        }
+    }
+}
+
+/// Projected worst-hit callout (Wave H §4.3): one terse HTML label anchored
+/// at the interference marker through the main-stage bridge. Reads the
+/// camera revision here — never at the workspace root — so orbiting during
+/// a drag only re-renders this leaf. Hidden whenever the anchor projects
+/// off-screen or behind the camera, and absent without a stage bridge.
+#[component]
+fn CaseLiveCalloutOverlay(callout: Signal<Option<LiveCallout>>) -> Element {
+    let Some(bridge) = try_use_context::<crate::shared_viewer::Viewport3dControlBridge>() else {
+        return rsx! {};
+    };
+    let _camera_revision = bridge.camera_revision();
+    let Some(callout) = callout() else {
+        return rsx! {};
+    };
+    if !bridge.is_active() {
+        return rsx! {};
+    }
+    let projected =
+        bridge.project_points(&[[callout.at.x as f32, callout.at.y as f32, callout.z as f32]]);
+    let Some(point) = projected.into_iter().next().filter(|point| point.visible) else {
+        return rsx! {};
+    };
+    let (severity, severity_class) = if callout.red {
+        ("red", "border-destructive text-destructive")
+    } else {
+        ("amber", "border-warning text-warning")
+    };
+    rsx! {
+        div {
+            class: "pointer-events-none absolute z-[4] -translate-x-1/2 -translate-y-full rounded-sm border bg-card px-2 py-1 font-mono text-xs whitespace-nowrap {severity_class}",
+            style: "left:{point.x}px; top:{point.y}px",
+            "data-case-live-callout": "true",
+            "data-severity": severity,
+            "aria-hidden": "true",
+            "{callout.text}"
         }
     }
 }

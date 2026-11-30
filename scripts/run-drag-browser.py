@@ -514,6 +514,329 @@ class Smoke:
                 f"Case findings overlap the canvas or escape the assembly: {panel}, {viewer}")
         print("PASS Case viewer with overflowing collision findings", flush=True)
 
+    def observe_case_live(self):
+        result = self.browser.execute_async("""
+            const done = arguments[0];
+            import(new URL('assets/renderer/boardstudio_renderer_wasm.js', document.baseURI))
+                .then(({Renderer}) => {
+                    if (window.caseLive) { done(null); return; }
+                    const probe = window.caseLive = {frames: [], scenes: 0, armed: false,
+                        renderer: null, lastMoveAt: 0};
+                    const submissions = () => Number(document
+                        .querySelector('canvas[data-scene-submissions]')?.dataset.sceneSubmissions || 0);
+                    document.addEventListener('pointermove', event => {
+                        if (event.isTrusted && event.buttons === 1) probe.lastMoveAt = performance.now();
+                    }, true);
+                    const setScene = Renderer.prototype.setScene;
+                    Renderer.prototype.setScene = function(packet) {
+                        const accepted = setScene.call(this, packet);
+                        probe.renderer = this;
+                        if (accepted && probe.armed) probe.scenes += 1;
+                        return accepted;
+                    };
+                    const setLivePreview = Renderer.prototype.setLivePreview;
+                    Renderer.prototype.setLivePreview = function(packet) {
+                        const started = performance.now();
+                        const result = setLivePreview.call(this, packet);
+                        probe.renderer = this;
+                        if (!probe.armed) return result;
+                        probe.frames.push({
+                            cleared: !packet,
+                            ids: packet ? [...packet.ids] : [],
+                            highlights: packet?.highlights ? [...packet.highlights].map(h => h.id) : [],
+                            proxies: packet?.proxies ? [...packet.proxies].map(p => p.id) : null,
+                            pose: packet?.matrices?.length >= 16
+                                ? [packet.matrices[12], packet.matrices[13]] : null,
+                            submissions: submissions(),
+                            moveMs: probe.lastMoveAt ? started - probe.lastMoveAt : null,
+                            callMs: performance.now() - started,
+                        });
+                        return result;
+                    };
+                    done(null);
+                }).catch(error => done(String(error)));
+        """)
+        require(result is None, f"Installing Case live probe failed: {result}")
+
+    def arm_case_live(self):
+        self.evaluate("window.caseLive.frames = []; window.caseLive.scenes = 0; "
+                      "window.caseLive.lastMoveAt = 0; window.caseLive.armed = true; true")
+
+    def case_live_state(self):
+        return self.evaluate("""(() => {
+            const probe = window.caseLive;
+            const callout = document.querySelector('[data-case-live-callout]');
+            const guidance = document.querySelector('[aria-label="Case edit guidance"]');
+            return {
+                frames: probe.frames, scenes: probe.scenes,
+                submissions: Number(document.querySelector('canvas[data-scene-submissions]')
+                    ?.dataset.sceneSubmissions || 0),
+                callout: callout && {text: callout.textContent.trim(),
+                    severity: callout.dataset.severity},
+                guidance: guidance?.textContent.trim() ?? null,
+            };
+        })()""")
+
+    def case_canvas_rect(self):
+        return wait_for(lambda: self.evaluate("""(() => {
+            const canvas = document.querySelector('canvas[data-scene-submissions]');
+            if (!canvas || !canvas.getClientRects().length) return null;
+            const rect = canvas.getBoundingClientRect();
+            return rect.width > 50 && rect.height > 50
+                ? {left: rect.left, top: rect.top, width: rect.width, height: rect.height} : null;
+        })()"""), "Case renderer canvas", 60)
+
+    def case_handle_point(self, prefix):
+        return wait_for(lambda: self.evaluate("""(() => {
+            const probe = window.caseLive, prefix = arguments[0];
+            const canvas = document.querySelector('canvas[data-scene-submissions]');
+            if (!probe?.renderer || !canvas) return null;
+            const rect = canvas.getBoundingClientRect();
+            for (let y = 5; y < rect.height; y += 8) {
+                for (let x = 5; x < rect.width; x += 8) {
+                    let id = null;
+                    try { id = probe.renderer.pick(x, y); } catch { return null; }
+                    if (id && id.startsWith(prefix)) {
+                        return {id, x: Math.round(rect.left + x), y: Math.round(rect.top + y)};
+                    }
+                }
+            }
+            return null;
+        })()""", prefix), f"pickable {prefix} handle", 60)
+
+    def drag_legs(self, start, legs, steps=4):
+        """Pointer-down at `start`, then move through each leg endpoint,
+        sampling probe/callout state after every leg. Pointer stays down."""
+        input_actions(self.browser, "pointer", move(start[0], start[1]), DOWN)
+        samples = []
+        current = start
+        for target in legs:
+            events = []
+            for index in range(1, steps + 1):
+                events.append(move(
+                    round(current[0] + (target[0] - current[0]) * index / steps),
+                    round(current[1] + (target[1] - current[1]) * index / steps), 50))
+            input_actions(self.browser, "pointer", *events)
+            previous = samples[-1]["frame_count"] if samples else 0
+            try:
+                state = wait_for(lambda: (state if (state := self.case_live_state())
+                                          and len(state["frames"]) > previous else None),
+                                 "live frames for drag leg", 5)
+            except RuntimeError:
+                state = self.case_live_state()
+            samples.append({"at": target, "frame_count": len(state["frames"]),
+                            "callout": state["callout"], "guidance": state["guidance"],
+                            "last": state["frames"][-1] if state["frames"] else None})
+            current = target
+        return samples
+
+    def prepare_case_live(self):
+        settings = self.evaluate("""(() => {
+            const buttons = [...document.querySelectorAll('button,[role="button"]')]
+                .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
+            if (buttons.some(button => button.getAttribute('aria-label') === 'Mount style')) {
+                return 'open';
+            }
+            if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
+                return 'guide';
+            }
+            if (buttons.some(button => button.textContent.trim() === 'Open Case workspace')) {
+                return 'closed';
+            }
+            return null;
+        })()""")
+        if settings == "closed":
+            self.button("Open Case workspace")
+            settings = wait_for(lambda: self.evaluate("""(() => {
+                const buttons = [...document.querySelectorAll('button,[role="button"]')]
+                    .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
+                if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
+                    return 'guide';
+                }
+                if (buttons.some(button => button.getAttribute('aria-label') === 'Mount style')) {
+                    return 'open';
+                }
+                return null;
+            })()"""), "Auto Case or Setup Guide settings")
+        if settings == "guide":
+            self.button("Open full case settings")
+        self.button("Build")
+        selector = '[aria-label="Live preview"]'
+        checked = wait_for(lambda: self.evaluate(
+            "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')"),
+            "Live preview checkbox")
+        if checked != "true":
+            self.click(selector)
+            wait_for(lambda: self.evaluate(
+                "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')") == "true",
+                "Live preview enabled")
+        before = self.project()
+        if mechanical_mounts(before) != ["gasket"]:
+            self.select_option("Mount style", "Gasket mount")
+            wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
+                              and mechanical_mounts(project) == ["gasket"] else None),
+                     "gasket mount save", 60)
+        self.button("Update preview")
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)
+
+    def case_live_drag(self):
+        self.observe_case_live()
+        self.prepare_case_live()
+        self.case_canvas_rect()
+        # Stash a renderer instance for pick scans via one canonical upload.
+        wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
+
+        # --- Gasket drag: red over a blocker before pointer-up, clear, save.
+        self.button("Edit gaskets")
+        before = self.project()
+        handle = self.case_handle_point("gasket-handle:")
+        support_id = handle["id"].removeprefix("gasket-handle:")
+        rect = self.case_canvas_rect()
+        left, top = round(rect["left"] + 30), round(rect["top"] + 30)
+        right = round(rect["left"] + rect["width"] - 30)
+        bottom = round(rect["top"] + rect["height"] - 30)
+        center = (round((left + right) / 2), round((top + bottom) / 2))
+        tour = [(left, top), (right, top), (right, bottom), (left, bottom),
+                (left, top), center, (right, bottom), (left, top)]
+        self.arm_case_live()
+        start = (handle["x"], handle["y"])
+        samples = self.drag_legs(start, tour, steps=5)
+        state = self.case_live_state()
+        frames = [frame for frame in state["frames"] if not frame["cleared"]]
+        require(len(frames) >= 2, f"expected live frames during gasket drag: {len(frames)}")
+        require(frames[0]["proxies"] and any(
+            proxy.startswith("live-proxy:gasket:") for proxy in frames[0]["proxies"]),
+            f"Start frame must upload gasket proxies: {frames[0]}")
+        require(all(frame["proxies"] is None for frame in frames[1:]),
+                "Move frames must omit proxies so the renderer retains the upload")
+        require(all(frame["submissions"] == state["submissions"] for frame in frames)
+                and state["scenes"] == 0,
+                f"scene submissions changed during live drag: {state['scenes']} setScene calls")
+        severities = [sample["callout"]["severity"] for sample in samples if sample["callout"]]
+        highlighted = [frame for frame in frames if frame["highlights"]]
+        require(highlighted, f"gasket tour never highlighted a blocker: {frames[-3:]}")
+        deficit = re.compile(r"-\d+\.\d mm")
+        red_texts = [sample["callout"]["text"] for sample in samples
+                     if sample["callout"] and deficit.search(sample["callout"]["text"])]
+        require("red" in severities and red_texts,
+                f"gasket drag never reached a red deficit callout: severities={severities} texts={red_texts}")
+        require(any(sample["guidance"] and "Overlaps" in sample["guidance"] for sample in samples),
+                f"guidance never named the overlap: {[s['guidance'] for s in samples]}")
+        print("PASS Case live gasket red highlight before pointer-up", flush=True)
+
+        # Drag to a sampled clear pose that moved, then release: one handoff.
+        start_pose = frames[0]["pose"]
+        clear_points = [sample["at"] for sample in samples
+                        if sample["last"] and not sample["last"]["highlights"]
+                        and sample["last"]["pose"] != start_pose]
+        target = clear_points[-1] if clear_points else center
+        input_actions(self.browser, "pointer",
+                      move(*target, 60), move(target[0] + 1, target[1], 60))
+        wait_for(lambda: (state if (state := self.case_live_state())
+                          and state["frames"] and not state["frames"][-1]["cleared"]
+                          and not state["frames"][-1]["highlights"] else None),
+                 "highlights clearing before release", 20)
+        durations = [frame["callMs"] for frame in self.case_live_state()["frames"]
+                     if not frame["cleared"]]
+        if len(durations) >= 10:
+            require(p95(durations) < 8.0,
+                    f"live frame renderer duration p95 {p95(durations):.2f} ms exceeds 8 ms "
+                    f"over {len(durations)} frames")
+        input_actions(self.browser, "pointer", UP)
+        after = wait_for(lambda: self.persisted_after(before["revision"]),
+                         "gasket live drag durable revision", 60)
+        wait_for(lambda: self.case_live_state()["scenes"] == 1, "single canonical handoff", 120)
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry after gasket save", 120)
+        before_anchors, after_anchors = gasket_anchors(before), gasket_anchors(after)
+        require(after_anchors.get(support_id) is not None
+                and after_anchors[support_id] != before_anchors.get(support_id),
+                f"saved anchor for {support_id} did not move: {before_anchors} -> {after_anchors}")
+        print("PASS Case live gasket release, canonical handoff and saved anchor", flush=True)
+        self.button("Undo")
+        undone = wait_for(lambda: self.persisted_after(after["revision"]), "gasket drag durable Undo", 60)
+        require(without_revision(undone) == without_revision(before),
+                "gasket live drag Undo changed saved content")
+
+        # --- Mount drag toward wall/MCU: amber/red live, release still saves.
+        self.button("Edit mounts")
+        mount_handle = None
+        try:
+            mount_handle = self.case_handle_point("case-mount:")
+        except RuntimeError:
+            mount_handle = None
+        if mount_handle is None:
+            # Gasket style can lack draggable mounts; rigid style always has them.
+            before_style = self.project()
+            self.select_option("Mount style", "Rigid mount")
+            wait_for(lambda: (project if (project := self.persisted_after(before_style["revision"]))
+                              and mechanical_mounts(project) == ["rigid"] else None),
+                     "rigid mount save", 60)
+            self.button("Update preview")
+            wait_for(lambda: self.evaluate(
+                """[...document.querySelectorAll('[role="status"]')].some(el =>
+                    el.textContent.includes('Exact case geometry ready.'))"""),
+                "exact geometry for mounts", 120)
+            self.button("Edit mounts")
+            mount_handle = self.case_handle_point("case-mount:")
+        before = self.project()
+        self.arm_case_live()
+        samples = self.drag_legs((mount_handle["x"], mount_handle["y"]), tour, steps=5)
+        state = self.case_live_state()
+        frames = [frame for frame in state["frames"] if not frame["cleared"]]
+        require(state["scenes"] == 0, "scene submissions changed during mount live drag")
+        require(any(frame["highlights"] for frame in frames),
+                f"mount tour never highlighted the wall/MCU: {frames[-3:]}")
+        severities = [sample["callout"]["severity"] for sample in samples if sample["callout"]]
+        require(any(severity in ("amber", "red") for severity in severities),
+                f"mount drag showed no amber/red callout: {severities}")
+        input_actions(self.browser, "pointer", UP)
+        after = wait_for(lambda: self.persisted_after(before["revision"]),
+                         "mount release in highlight still saves", 60)
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry after mount save", 120)
+        print("PASS Case live mount highlight and release-in-highlight save", flush=True)
+        self.button("Undo")
+        undone = wait_for(lambda: self.persisted_after(after["revision"]), "mount drag durable Undo", 60)
+        require(without_revision(undone) == without_revision(before),
+                "mount live drag Undo changed saved content")
+
+        # --- Esc cancel: no revision, no setScene, highlights cleared.
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry after Undo", 120)
+        handle = None
+        for prefix in ("gasket-handle:", "case-mount:"):
+            try:
+                handle = self.case_handle_point(prefix)
+                break
+            except RuntimeError:
+                continue
+        require(handle is not None, "no Case handle available for the cancel check")
+        before = self.project()
+        self.arm_case_live()
+        x, y = handle["x"], handle["y"]
+        input_actions(self.browser, "pointer", move(x, y), DOWN,
+                      move(x + 40, y + 20, 60), move(x + 80, y + 40, 60))
+        wait_for(lambda: len(self.case_live_state()["frames"]) >= 1, "cancel-check live frames", 20)
+        key(self.browser, ESCAPE, "keyDown", "keyUp")
+        input_actions(self.browser, "pointer", UP)
+        state = wait_for(lambda: (state if (state := self.case_live_state())
+                                  and state["frames"] and state["frames"][-1]["cleared"]
+                                  else None), "live preview cleared on cancel", 20)
+        require(state["scenes"] == 0, f"cancel submitted a scene: {state}")
+        require(state["callout"] is None, f"callout leaked after cancel: {state['callout']}")
+        self.saved()
+        require(self.project() == before, "Esc cancel wrote an IndexedDB revision")
+        print("PASS Case live drag Esc cancel", flush=True)
+
 
 def without_revision(project):
     return {key: value for key, value in project.items() if key != "revision"}
@@ -523,6 +846,22 @@ def mechanical_mounts(project):
     configurations = [project.get("mechanical")]
     configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
     return [configuration["mount"] for configuration in configurations if configuration is not None]
+
+
+def gasket_anchors(project):
+    configurations = [project.get("mechanical")]
+    configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
+    anchors = {}
+    for configuration in configurations:
+        layout = (configuration or {}).get("gasketLayout") or {}
+        for support in layout.get("supports") or []:
+            anchors[support["id"]] = support.get("anchor")
+    return anchors
+
+
+def p95(values):
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))] if ordered else 0.0
 
 
 def verify_edit(name, field, before, after):
@@ -563,6 +902,8 @@ def run(suite, site):
                 smoke.collision()
                 for suffix in ("/m1_cad_worker_bg.wasm", ".bstep"):
                     require(any(path.endswith(suffix) for path in served.copy()), f"Case did not load {suffix}")
+            if suite in ("all", "case-live"):
+                smoke.case_live_drag()
         except (OSError, RuntimeError, ValueError) as error:
             try:
                 status = browser.execute_sync("""return ({
@@ -582,7 +923,7 @@ def run(suite, site):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", default="all", choices=("all", "drag", "collision"))
+    parser.add_argument("--suite", default="all", choices=("all", "drag", "collision", "case-live"))
     args = parser.parse_args(argv)
     try:
         run(args.suite, SITE)

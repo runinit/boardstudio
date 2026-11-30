@@ -86,9 +86,54 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(keyboard["actions"][2]["value"], "\ue009")
         self.assertEqual(release["actions"], [{"type": "pointerUp", "button": 0}])
 
+    def test_case_live_setup_enables_live_preview_and_gasket_before_generation(self):
+        for settings in ("closed", "guide", "open"):
+            with self.subTest(settings=settings):
+                smoke = drag.Smoke(Mock())
+                initial = {"revision": 3}
+                gasket = {"revision": 4, "hardware": {"instances": [
+                    {"mechanical": {"mount": "gasket"}}, {"mechanical": None},
+                ]}}
+                events = []
+                smoke.project = Mock(return_value=initial)
+                smoke.button = Mock(side_effect=lambda name: events.append(name))
+                smoke.click = Mock(side_effect=lambda selector: events.append(selector))
+                smoke.select_option = Mock(side_effect=lambda name, value: events.append((name, value)))
+                smoke.persisted_after = Mock(side_effect=[None, gasket])
+                # settings probe, [re-probe after opening], live-preview state,
+                # then exact-ready polls.
+                probes = [settings]
+                if settings == "closed":
+                    probes.append("guide")
+                probes += ["false", "true", True]
+                smoke.evaluate = Mock(side_effect=probes)
+                smoke.prepare_case_live()
+                expected = []
+                if settings == "closed":
+                    expected.append("Open Case workspace")
+                if settings in ("closed", "guide"):
+                    expected.append("Open full case settings")
+                expected += ["Build", '[aria-label="Live preview"]',
+                             ("Mount style", "Gasket mount"), "Update preview"]
+                self.assertEqual(events, expected)
+                self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])
+
+    def test_p95_and_gasket_anchors_helpers(self):
+        self.assertEqual(drag.p95([]), 0.0)
+        self.assertEqual(drag.p95([1.0]), 1.0)
+        self.assertEqual(drag.p95([float(value) for value in range(100)]), 95.0)
+        project = {"mechanical": None, "hardware": {"instances": [
+            {"mechanical": {"gasketLayout": {"supports": [{"id": "s1", "anchor": 0.4}]}}},
+            {"mechanical": {"gasketLayout": None}},
+        ]}}
+        self.assertEqual(drag.gasket_anchors(project), {"s1": 0.4})
+        self.assertEqual(drag.gasket_anchors({}), {})
+
     def test_cli_defaults_to_all_and_propagates_a_failure(self):
         with patch.object(drag, "run") as run:
-            for argv, suite in (([], "all"), (["--suite", "drag"], "drag"), (["--suite", "collision"], "collision")):
+            for argv, suite in (([], "all"), (["--suite", "drag"], "drag"),
+                                (["--suite", "collision"], "collision"),
+                                (["--suite", "case-live"], "case-live")):
                 with self.subTest(suite=suite):
                     self.assertEqual(drag.main(argv), 0)
                     self.assertEqual(run.call_args, call(suite, drag.SITE))

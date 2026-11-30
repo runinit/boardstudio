@@ -126,8 +126,6 @@ impl CadWorkerPool {
 #[derive(Default)]
 pub(super) struct PreviewState {
     pub(super) cad_scene: RefCell<Option<Rc<CadScene>>>,
-    pub(super) case_gesture_preview: RefCell<CaseGesturePreviewState>,
-    pub(super) case_gesture_preview_job: RefCell<Option<(CaseGesturePreviewOwner, String)>>,
     pub(super) native_case_preview: NativePreviewState,
     pub(super) case_model_delivery: ModelDeliveryAdapter,
     pub(super) native_model_delivery: RefCell<NativeModelDeliveryState>,
@@ -137,23 +135,6 @@ pub(super) struct PreviewState {
 }
 
 impl PreviewState {
-    pub(super) fn cancel_gesture(
-        &self,
-        owner: &CaseGesturePreviewOwner,
-        workers: &CadWorkerPool,
-    ) -> bool {
-        let cancelled = self.case_gesture_preview.borrow_mut().cancel(owner);
-        if cancelled
-            && let Some((_, job)) = self
-                .case_gesture_preview_job
-                .borrow_mut()
-                .take_if(|(current, _)| current == owner)
-        {
-            workers.cancel_case_job(&job);
-        }
-        cancelled
-    }
-
     pub(super) fn cancel_native_jobs(&self, workers: &CadWorkerPool, pred: impl Fn(&str) -> bool) {
         let jobs: Vec<_> = self
             .native_model_jobs
@@ -192,10 +173,6 @@ impl PreviewState {
             self.cancel_native_case_preview(workers);
         }
         if scope_changed || snapshot_changed {
-            let owner = self.case_gesture_preview.borrow().active_owner();
-            if let Some(owner) = owner {
-                previews_changed |= self.cancel_gesture(&owner, workers);
-            }
             workers.cancel_keycaps_preview();
         }
         if scope_changed {

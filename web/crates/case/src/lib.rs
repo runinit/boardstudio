@@ -10,9 +10,7 @@
 // Modules keep the page bin's paths: `super::InstanceSelection`, `super::objects::TreeContext`,
 // `crate::presentation::model_delivery`, `crate::runtime`.
 pub(crate) use boardstudio_web_runtime::case_generation_lifecycle;
-pub(crate) use boardstudio_web_runtime::{
-    case_gesture_preview, case_preview, model_delivery, runtime,
-};
+pub(crate) use boardstudio_web_runtime::{case_preview, model_delivery, runtime};
 pub(crate) use boardstudio_web_ui_model::selection;
 pub(crate) use boardstudio_web_ui_model::state::*;
 
@@ -29,6 +27,7 @@ pub use boardstudio_web_ui_shared::case_display;
 pub mod case_generation_admission;
 pub mod case_gesture_math;
 mod case_handles;
+mod case_live_preview;
 pub mod closure_clearance;
 pub mod mechanical_pair;
 pub mod mechanical_projection;

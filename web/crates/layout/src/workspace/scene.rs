@@ -874,6 +874,191 @@ pub(crate) fn render_layout_canvas(
     )
 }
 
+/// One Layout live-interference outline: the dragged part's world footprint
+/// plus its worst hit's deficit (Wave H §4.3).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LayoutLiveHit {
+    pub part_id: String,
+    pub points: Vec<Vec2>,
+    pub deficit_mm: f64,
+    pub near: bool,
+}
+
+/// Mechanical PCB thickness for `scope` when the board carries a mechanical
+/// configuration (instance-local first, then shared). `None` disables the
+/// Layout live bridge for this board.
+fn mechanical_pcb_thickness(document: &ProjectDoc, scope: &Scope) -> Option<f64> {
+    let instance = scope.instance_id.as_deref().and_then(|instance_id| {
+        document
+            .hardware
+            .as_ref()?
+            .instances
+            .iter()
+            .find(|instance| instance.id == instance_id)
+            .and_then(|instance| instance.mechanical.as_ref())
+    });
+    instance
+        .or(document.mechanical.as_ref())
+        .map(|configuration| configuration.pcb_thickness)
+        .filter(|thickness| thickness.is_finite() && *thickness > 0.0)
+}
+
+/// Mounted-face Z band for a dragged component target. Datums put the PCB
+/// top at 0 and its bottom at `-pcb_thickness`; like the compiler's
+/// courtyard-only keepouts, the target reserves the full cavity band on its
+/// mounted face, so anything on that face can warn live. Commit remains the
+/// exact authority (§3.5).
+fn component_z_band(side: boardstudio_model::model::Side, pcb_thickness: f64) -> (f64, f64) {
+    match side {
+        boardstudio_model::model::Side::Front => (0.0, 30.0),
+        boardstudio_model::model::Side::Back => (-pcb_thickness - 30.0, -pcb_thickness),
+    }
+}
+
+/// Parts whose pose differs between the accepted document and the drag
+/// preview document, each with its preview-pose world courtyard.
+fn moved_part_courtyards(
+    accepted: &ProjectDoc,
+    preview: &ProjectDoc,
+) -> Vec<(String, boardstudio_model::model::Side, Vec<Vec2>)> {
+    preview
+        .parts
+        .iter()
+        .filter_map(|next| {
+            let before = accepted.parts.iter().find(|part| part.id == next.id)?;
+            let moved = (before.pose.at.x - next.pose.at.x).abs() > 1e-9
+                || (before.pose.at.y - next.pose.at.y).abs() > 1e-9
+                || (before.pose.rotation - next.pose.rotation).abs() > 1e-9;
+            if !moved {
+                return None;
+            }
+            let definition = preview
+                .definitions
+                .iter()
+                .find(|definition| definition.id == next.definition_id)?;
+            if definition.courtyard.len() < 3 {
+                return None;
+            }
+            let points = definition
+                .courtyard
+                .iter()
+                .map(|point| {
+                    boardstudio_core_kernel::geometry::part_to_world(
+                        *point,
+                        &next.pose,
+                        next.side.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            Some((next.id.clone(), next.side.clone(), points))
+        })
+        .collect()
+}
+
+/// Pure evaluation half of the Layout live bridge: moved parts against the
+/// cached clearance snapshot, worst hit per part.
+pub(crate) fn layout_live_hits(
+    snapshot: &boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot,
+    accepted: &ProjectDoc,
+    preview: &ProjectDoc,
+    pcb_thickness: f64,
+) -> Vec<LayoutLiveHit> {
+    moved_part_courtyards(accepted, preview)
+        .into_iter()
+        .filter_map(|(part_id, side, points)| {
+            let hits = boardstudio_core_mechanical::mechanical::evaluate_drag(
+                snapshot,
+                &boardstudio_core_mechanical::mechanical::DragTarget::Component {
+                    part_id: part_id.clone(),
+                    footprint: points.clone(),
+                    z: component_z_band(side, pcb_thickness),
+                },
+            );
+            hits.first().map(|worst| LayoutLiveHit {
+                part_id,
+                points,
+                deficit_mm: worst.deficit_mm,
+                near: worst.near,
+            })
+        })
+        .collect()
+}
+
+/// Wave H Layout bridge (§4.3/§4.4): while a part drag preview runs on a
+/// board with a mechanical configuration, outline live interference hits in
+/// the 2D SVG — red for overlap, amber for clearance shortfall — with a
+/// terse deficit label. The snapshot comes from the per-revision host cache
+/// (built once, then hits), so Move frames never resolve; with no snapshot
+/// the drag simply shows no Case feedback. No drag math changes here.
+fn layout_live_hit_overlay(input: &LayoutCanvasInputs<'_>, width: f64) -> Element {
+    if input.model.display_preview.is_none() {
+        return rsx! {};
+    }
+    let Some(pcb_thickness) = mechanical_pcb_thickness(&input.snapshot.document, input.scope)
+    else {
+        return rsx! {};
+    };
+    let preview = &input.camera.canvas_source.document;
+    if moved_part_courtyards(&input.snapshot.document, preview).is_empty() {
+        return rsx! {};
+    }
+    let runtime = input.store.runtime();
+    let Some(snapshot) = runtime.live_clearance_snapshot(input.scope) else {
+        return rsx! {};
+    };
+    let hits = layout_live_hits(&snapshot, &input.snapshot.document, preview, pcb_thickness);
+    if hits.is_empty() {
+        return rsx! {};
+    }
+    let label_font = px_to_world(11.0, width, (input.zoom_surface_size)().0);
+    let label_offset = px_to_world(12.0, width, (input.zoom_surface_size)().0);
+    rsx! {
+        for hit in hits {
+            {
+                let points = polygon_points(&hit.points);
+                let top = hit.points.iter().map(|point| point.y).fold(f64::NEG_INFINITY, f64::max);
+                let center_x = hit.points.iter().map(|point| point.x).sum::<f64>()
+                    / hit.points.len().max(1) as f64;
+                let label_y = if top.is_finite() { top - label_offset } else { 0.0 };
+                let red = hit.deficit_mm > 0.0;
+                let (severity, outline_class, label_class, label) = if red {
+                    (
+                        "red",
+                        "fill-none stroke-destructive stroke-[0.5] pointer-events-none",
+                        "fill-destructive font-mono pointer-events-none",
+                        format!("-{:.1} mm", hit.deficit_mm),
+                    )
+                } else {
+                    (
+                        "amber",
+                        "fill-none stroke-warning stroke-[0.5] pointer-events-none",
+                        "fill-warning font-mono pointer-events-none",
+                        format!("{:.1} mm", -hit.deficit_mm),
+                    )
+                };
+                rsx! {
+                    g {
+                        key: "live-hit:{hit.part_id}",
+                        "data-live-hit": severity,
+                        "data-part-id": "{hit.part_id}",
+                        "aria-hidden": "true",
+                        polygon { points: "{points}", class: outline_class }
+                        text {
+                            transform: "translate({center_x},{label_y}) scale(1,-1)",
+                            text_anchor: "middle",
+                            class: label_class,
+                            style: "font-size:{label_font}px",
+                            x: "0",
+                            y: "0",
+                            "{label}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn render_layout_svg(
     input: &LayoutCanvasInputs<'_>,
     focused_keycaps_finding: Option<FocusedFinding>,
@@ -952,6 +1137,7 @@ fn render_layout_svg(
         input.svg,
         camera,
     );
+    let live_hits = layout_live_hit_overlay(input, width);
 
     let world_bounds = camera.bounds;
     let stable_world_width = (world_bounds.1 - world_bounds.0).max(50.0);
@@ -1022,6 +1208,7 @@ fn render_layout_svg(
                 }
                 {place_preview}
                 {markers_draft}
+                {live_hits}
             }
         }
     }
@@ -1846,5 +2033,82 @@ mod stage_tests {
             project_layout_parts(parts.into(), &height, &project, (100.0, 80.0)),
             vec![None, None, None, Some((30.0, 50.0))],
         );
+    }
+
+    fn live_bridge_document() -> ProjectDoc {
+        use crate::workspace::test_support::switch_document;
+        let mut document = switch_document("live-bridge", "Live bridge", &["a", "b"]);
+        // Give the shared definition a real courtyard so footprints exist.
+        document.definitions[0].courtyard = vec![
+            Vec2 { x: -7.0, y: -7.0 },
+            Vec2 { x: 7.0, y: -7.0 },
+            Vec2 { x: 7.0, y: 7.0 },
+            Vec2 { x: -7.0, y: 7.0 },
+        ];
+        document
+    }
+
+    #[test]
+    fn moved_part_courtyards_reports_only_pose_changes_in_world_space() {
+        let accepted = live_bridge_document();
+        let mut preview = accepted.clone();
+        assert!(moved_part_courtyards(&accepted, &preview).is_empty());
+
+        preview.parts[0].pose.at = Vec2 { x: 10.0, y: 20.0 };
+        preview.parts[0].pose.rotation = 90.0;
+        let moved = moved_part_courtyards(&accepted, &preview);
+        assert_eq!(moved.len(), 1);
+        let (part_id, _side, points) = &moved[0];
+        assert_eq!(part_id, "a");
+        // Rotated 90° about the part origin then translated: local (7, -7)
+        // lands at world (10 + 7, 20 + 7) = (17, 27).
+        assert!(
+            points
+                .iter()
+                .any(|point| (point.x - 17.0).abs() < 1e-9 && (point.y - 27.0).abs() < 1e-9),
+            "courtyard must be posed in world space: {points:?}"
+        );
+    }
+
+    #[test]
+    fn layout_live_hits_against_empty_snapshot_is_clear() {
+        let accepted = live_bridge_document();
+        let mut preview = accepted.clone();
+        preview.parts[0].pose.at = Vec2 { x: 10.0, y: 0.0 };
+        let snapshot = boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot::default();
+        assert!(layout_live_hits(&snapshot, &accepted, &preview, 1.6).is_empty());
+    }
+
+    #[test]
+    fn component_z_band_reserves_the_mounted_face() {
+        use boardstudio_model::model::Side;
+        assert_eq!(component_z_band(Side::Front, 1.6), (0.0, 30.0));
+        let (low, high) = component_z_band(Side::Back, 1.6);
+        assert!((high + 1.6).abs() < 1e-9 && low < high);
+    }
+
+    #[test]
+    fn mechanical_pcb_thickness_requires_a_configuration() {
+        use boardstudio_application::{Scope, SessionEpoch};
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "live-bridge".into(),
+            board_id: "board".into(),
+            instance_id: None,
+        };
+        let mut document = live_bridge_document();
+        assert_eq!(mechanical_pcb_thickness(&document, &scope), None);
+        document.mechanical = Some(
+            serde_json::from_value(serde_json::json!({
+                "boardId": "board", "method": "printed", "mount": "gasket",
+                "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
+                "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+                "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
+                "mounts": [], "profiles": []
+            }))
+            .expect("MechanicalConfiguration parses"),
+        );
+        assert_eq!(mechanical_pcb_thickness(&document, &scope), Some(1.6));
     }
 }

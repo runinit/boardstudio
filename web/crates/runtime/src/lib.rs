@@ -37,7 +37,6 @@ mod qualification_assessment_tests;
 #[cfg(test)]
 mod source_pcb_export_tests;
 
-pub mod case_gesture_preview;
 pub mod export_footprints;
 pub mod firmware_request_adapter;
 pub mod pcb_handoff;

@@ -1,5 +1,4 @@
 //! Browser composition runs identified effects; the headless session remains authoritative.
-use crate::case_gesture_preview::{CaseGesturePreviewOwner, CaseGesturePreviewState};
 use crate::case_preview::{
     CasePreviewOwnerIdentity, CasePreviewOwnerLease, NativePreviewSnapshot, NativePreviewState,
 };
@@ -817,26 +816,6 @@ impl Runtime {
             notify(dirty);
         }
     }
-    pub fn cancel_case_gesture_preview(
-        &self,
-        owner: &crate::case_gesture_preview::CaseGesturePreviewOwner,
-    ) {
-        if self.previews.cancel_gesture(owner, &self.workers) {
-            self.notify_dirty(DirtySlices::PREVIEWS);
-        }
-    }
-
-    fn case_gesture_preview_is_current(
-        &self,
-        owner: &crate::case_gesture_preview::CaseGesturePreviewOwner,
-    ) -> bool {
-        self.previews
-            .case_gesture_preview
-            .borrow()
-            .is_current(owner)
-            && self.snapshot_current(owner.snapshot_token, &owner.scope)
-    }
-
     pub fn cancel_native_case_preview(&self) {
         self.previews.cancel_native_case_preview(&self.workers);
     }
