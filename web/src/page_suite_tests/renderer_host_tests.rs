@@ -192,6 +192,8 @@ fn live_frame() -> LivePreviewBuffers {
             1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 5., -3., 0., 1.,
         ],
         board_outline: None,
+        highlights: Vec::new(),
+        proxies: Vec::new(),
     }
 }
 

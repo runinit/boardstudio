@@ -9,9 +9,11 @@ mod live_preview_tests;
 
 use aa::SupersamplePass;
 use ground::GroundStage;
+use render::{build_live_proxies, validate_live_highlights};
 use scene::{
     BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, board_body_mesh, board_selection_color,
-    board_selection_meshes, build_scene, is_keycap_legend_id, is_procedural_legend_id, push_data,
+    board_selection_meshes, body_base_color, build_scene, is_keycap_legend_id,
+    is_procedural_legend_id, push_data, push_mesh, push_transformed_lines,
 };
 
 use crate::{
@@ -156,7 +158,10 @@ struct ContourInput {
 
 /// One live drag frame: a rigid pose per moved render-object id (sixteen
 /// column-major floats each, as a `Float32Array`) and, when the board outline
-/// itself changed, its new contours.
+/// itself changed, its new contours. `highlights` is the frame's full tint
+/// set (absent reads as no tints); `proxies`, when present, replaces the
+/// transient proxy set wholesale — when absent the uploaded set is retained
+/// and posed by `ids` alone, so per-move frames carry no mesh bytes.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct LivePreviewInput {
@@ -164,6 +169,30 @@ struct LivePreviewInput {
     #[serde(deserialize_with = "float_buffer")]
     matrices: Vec<f32>,
     board_outline: Option<TransientBoardOutlineInput>,
+    highlights: Vec<LiveHighlightInput>,
+    proxies: Option<Vec<LiveProxyInput>>,
+}
+
+/// Per-object live tint override; `color` is `[r, g, b, a]` in `0.0..=1.0`,
+/// resolved by the host from theme tokens and crossed as a `Float32Array`.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LiveHighlightInput {
+    id: String,
+    #[serde(deserialize_with = "float_buffer")]
+    color: Vec<f32>,
+}
+
+/// One transient proxy mesh (same typed-buffer shape as a scene body),
+/// posed thereafter through the frame's `ids`/`matrices` like any object.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LiveProxyInput {
+    id: String,
+    color: Option<String>,
+    mesh: MeshInput,
+    #[serde(deserialize_with = "optional_float_buffer")]
+    lines: Option<Vec<f32>>,
 }
 
 /// Contours for a transient board body. Thickness, placement and drills come
@@ -465,6 +494,12 @@ pub struct Renderer {
     /// replace the accepted board body and its print layers (`scene_objects`).
     transient_board: Option<Vec<RenderObject>>,
     transient_board_fingerprint: Option<u64>,
+    /// Transient live-drag proxy meshes, rendered with the scene but never
+    /// picked, focused, or counted in scene bounds.
+    proxies: Vec<RenderObject>,
+    /// Live interference tint overrides by render-object id, applied over
+    /// saved/selection colours at state-application time.
+    live_highlights: std::collections::HashMap<String, Srgba>,
     live_preview_active: bool,
     /// Section clip last applied by `apply_state`, reused for transient objects
     /// so a drag frame never rescans every triangle for the section plane.
@@ -568,6 +603,8 @@ impl Renderer {
             board_base: None,
             transient_board: None,
             transient_board_fingerprint: None,
+            proxies: Vec::new(),
+            live_highlights: std::collections::HashMap::new(),
             live_preview_active: false,
             section_clip: None,
             camera_placed: false,
@@ -608,10 +645,15 @@ impl Renderer {
         Ok(())
     }
 
-    /// Apply one live drag frame without rebuilding meshes: every scene object
-    /// named in `ids` takes its rigid pose, every other object returns to its
-    /// accepted placement, and `boardOutline` (if any) swaps in a transient
-    /// board body. `null` clears the live preview entirely.
+    /// Apply one live drag frame without rebuilding scene meshes: every scene
+    /// or proxy object named in `ids` takes its rigid pose, every other object
+    /// returns to its accepted (or proxy-authored) placement, `boardOutline`
+    /// (if any) swaps in a transient board body, `highlights` replaces the
+    /// tint set, and `proxies` (when present) replaces the transient proxy
+    /// meshes, reusing unchanged GPU uploads by fingerprint. Proxies render
+    /// with the scene but are pick-transparent. The whole frame is validated
+    /// before any state changes, so a bad packet keeps the last good frame.
+    /// `null` clears poses, tints and proxies together.
     ///
     /// This deliberately skips `apply_state` (and its whole-scene section scan):
     /// the section plane stays anchored where the accepted scene put it and
@@ -641,6 +683,11 @@ impl Renderer {
                 "Live preview outline coordinates must be finite",
             ));
         }
+        let highlights = validate_live_highlights(&input.highlights)?;
+        let proxy_objects = match input.proxies {
+            Some(proxies) => Some(build_live_proxies(proxies, &self.state.theme)?),
+            None => None,
+        };
         match input.board_outline {
             Some(outline) => self.set_transient_board(outline)?,
             None => {
@@ -648,7 +695,12 @@ impl Renderer {
                 self.transient_board_fingerprint = None;
             }
         }
+        self.live_highlights = highlights;
+        if let Some(objects) = proxy_objects {
+            self.replace_proxies(objects);
+        }
         self.set_object_poses(|id| poses.get(id).copied());
+        self.refresh_live_tints();
         if !self.live_preview_active {
             self.live_preview_active = true;
             self.update_shadows();
@@ -756,12 +808,22 @@ impl Renderer {
         target.clear(ClearState::color_and_depth(0., 0., 0., 0., 1.));
         self.ground.render(target, camera, self.fov_y_degrees);
         let lights: [&dyn three_d::Light; 4] = [&self.light, &self.fill, &self.rim, &self.ambient];
-        target.render(camera, self.visible_objects().map(|o| &o.object), &lights);
+        // Live proxies draw with the scene (they are excluded from picks,
+        // bounds and focus by living outside `visible_objects`).
+        let proxies = self.proxies.iter().filter(|o| o.visible);
+        target.render(
+            camera,
+            self.visible_objects()
+                .chain(proxies.clone())
+                .map(|o| &o.object),
+            &lights,
+        );
         if self.state.mode != "shaded" || self.state.show_hidden {
             target.render(
                 camera,
                 self.visible_objects()
                     .filter(|o| !is_print_layer(&o.groups))
+                    .chain(proxies.clone())
                     .map(|o| &o.edges),
                 &lights,
             );
@@ -776,7 +838,9 @@ impl Renderer {
         }
         target.render(
             camera,
-            self.visible_objects().filter_map(|o| o.lines.as_ref()),
+            self.visible_objects()
+                .chain(proxies)
+                .filter_map(|o| o.lines.as_ref()),
             &lights,
         );
         if self.state.view == "section" && self.state.show_section_plane {
@@ -1051,6 +1115,8 @@ impl Renderer {
     pub fn dispose(&mut self) {
         self.objects.clear();
         self.handles.clear();
+        self.proxies.clear();
+        self.live_highlights.clear();
         self.transient_board = None;
         self.supersample = None;
         self.light.clear_shadow_map();

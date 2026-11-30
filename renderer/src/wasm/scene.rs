@@ -782,7 +782,7 @@ pub(super) fn push_transformed_lines(
 }
 
 /// Default body color shared by the body-patch and case-body render paths.
-fn body_base_color(theme: &str, id: &str) -> [f32; 4] {
+pub(super) fn body_base_color(theme: &str, id: &str) -> [f32; 4] {
     if id.to_ascii_lowercase().contains("foam") || id.to_ascii_lowercase().contains("gasket") {
         [0.20, 0.18, 0.24, 1.0]
     } else if id.to_ascii_lowercase().contains("plate") {

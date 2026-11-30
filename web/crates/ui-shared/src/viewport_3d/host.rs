@@ -288,7 +288,9 @@ pub fn Viewport3D(
     #[props(default)] morph_tween: Option<super::camera::CameraMorphTween>,
     #[props(default)] on_morph_settled: Option<EventHandler<u64>>,
     #[props(default)] on_first_frame: Option<EventHandler<u64>>,
-    /// Rigid live-drag poses over the accepted scene (Layout sources only).
+    /// Live drag frame over the accepted scene: rigid poses, interference
+    /// highlights and transient proxies (Layout and Case sources only; Layout
+    /// frames carry empty highlights/proxies, byte-compatible with before).
     #[props(default)]
     live_preview: Option<Rc<LivePreviewBuffers>>,
 ) -> Element {
@@ -532,7 +534,9 @@ pub fn Viewport3D(
             morph_tween,
             on_morph_settled,
             on_first_frame,
-            live_preview: live_preview.filter(|_| matches!(source, ViewportSource::Layout(..))),
+            live_preview: live_preview.filter(|_| {
+                matches!(source, ViewportSource::Layout(..) | ViewportSource::Case(_))
+            }),
     } }
 }
 

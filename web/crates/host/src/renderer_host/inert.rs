@@ -148,3 +148,49 @@ impl RendererPageHost {
 
 /// Dispose any parked warm WebGL2 renderer host (no-op natively).
 pub fn clear_warm_pool() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer_host::{
+        HighlightSeverity, LiveHighlight, LivePreviewBuffers, LiveProxy, SceneMeshEntry,
+    };
+    use std::rc::Rc;
+
+    #[test]
+    fn inert_host_rejects_live_frames_with_highlights_and_proxies() {
+        let host = RendererPageHost;
+        let frame = LivePreviewBuffers {
+            ids: vec!["live-proxy:mount:m1".into()],
+            matrices: vec![1.0; 16],
+            board_outline: None,
+            highlights: vec![LiveHighlight {
+                id: "left/sw".into(),
+                severity: HighlightSeverity::Red,
+            }],
+            proxies: vec![LiveProxy {
+                id: "live-proxy:mount:m1".into(),
+                mesh: SceneMeshEntry {
+                    id: "live-proxy:mount:m1".into(),
+                    name: None,
+                    color: None,
+                    explosion_group: None,
+                    positions: Rc::from([0.0_f32; 9].as_slice()),
+                    normals: Rc::from([0.0_f32; 9].as_slice()),
+                    colors: None,
+                    lines: None,
+                },
+            }],
+        };
+        assert_eq!(
+            host.set_live_preview(Some(&frame)),
+            Err("3D renderer is unavailable in this build".into())
+        );
+        assert_eq!(
+            host.set_live_preview(None),
+            Err("3D renderer is unavailable in this build".into())
+        );
+        assert_eq!(host.scene_key(), None);
+        assert_eq!(host.camera_pose(), None);
+    }
+}

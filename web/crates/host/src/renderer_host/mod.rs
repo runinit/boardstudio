@@ -74,13 +74,294 @@ pub struct TransientBoardOutline {
     pub keep_holes: bool,
 }
 
+/// Interference severity a live frame tints a render object with. The web
+/// backend resolves it to the `--destructive` / `--warning` theme tokens at
+/// forward time, so `web/tailwind.css` stays the single colour authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HighlightSeverity {
+    Red,
+    Amber,
+}
+
+/// One render object tinted for live interference feedback. The frame's
+/// highlight list is the full tint set: objects not named render normally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveHighlight {
+    pub id: String,
+    pub severity: HighlightSeverity,
+}
+
+/// One transient proxy mesh standing in for geometry fused into exact CSG
+/// bodies (gasket pads, mount bosses, port openings). `id` is the render
+/// object the frame poses through `ids`/`matrices`; `mesh` carries its
+/// triangle-soup buffers (authored at the gesture-start pose) and should use
+/// the same id. Equality is buffer identity: cloned frames that share the
+/// `Rc` buffers compare equal, rebuilt meshes resend and the renderer
+/// fingerprint-reuses the GPU upload.
+#[derive(Clone)]
+pub struct LiveProxy {
+    pub id: String,
+    pub mesh: SceneMeshEntry,
+}
+
+impl std::fmt::Debug for LiveProxy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LiveProxy")
+            .field("id", &self.id)
+            .field("position_floats", &self.mesh.positions.len())
+            .field("normal_floats", &self.mesh.normals.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for LiveProxy {
+    fn eq(&self, other: &Self) -> bool {
+        fn same_buffer(a: &Option<std::rc::Rc<[f32]>>, b: &Option<std::rc::Rc<[f32]>>) -> bool {
+            match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::rc::Rc::ptr_eq(a, b),
+                _ => false,
+            }
+        }
+        self.id == other.id
+            && self.mesh.id == other.mesh.id
+            && self.mesh.name == other.mesh.name
+            && self.mesh.color == other.mesh.color
+            && self.mesh.explosion_group == other.mesh.explosion_group
+            && std::rc::Rc::ptr_eq(&self.mesh.positions, &other.mesh.positions)
+            && std::rc::Rc::ptr_eq(&self.mesh.normals, &other.mesh.normals)
+            && same_buffer(&self.mesh.colors, &other.mesh.colors)
+            && same_buffer(&self.mesh.lines, &other.mesh.lines)
+    }
+}
+
 /// One live drag frame for the renderer's accepted scene: a rigid pose per
 /// moved render-object id (`matrices` holds sixteen column-major floats per id)
 /// and an optional transient board outline. Objects not named keep their
-/// accepted placement.
+/// accepted placement. `highlights` is the frame's full tint set; `proxies`
+/// is the gesture's full transient-mesh set (including it on every frame is
+/// harmless: the renderer reuses unchanged uploads by fingerprint).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LivePreviewBuffers {
     pub ids: Vec<String>,
     pub matrices: Vec<f32>,
     pub board_outline: Option<TransientBoardOutline>,
+    pub highlights: Vec<LiveHighlight>,
+    pub proxies: Vec<LiveProxy>,
+}
+
+/// Parse a CSS colour token value (`#rgb`, `#rrggbb`, `#rrggbbaa`,
+/// `rgb()`/`rgba()` comma form, or `oklch()`) into linear-agnostic sRGB
+/// `[r, g, b, a]` components in `0.0..=1.0`. This is the host-side half of
+/// theme-token resolution for live highlights: the web backend reads the
+/// `--destructive` / `--warning` custom properties and converts them here,
+/// so no highlight colour is ever hard-coded in Rust.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn parse_css_color(value: &str) -> Option<[f32; 4]> {
+    let value = value.trim();
+    if let Some(hex) = value.strip_prefix('#') {
+        return parse_hex_color(hex);
+    }
+    if let Some(inner) = value
+        .strip_prefix("oklch(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return parse_oklch_color(inner);
+    }
+    if let Some(inner) = ["rgba(", "rgb("]
+        .iter()
+        .find_map(|prefix| value.strip_prefix(prefix))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return parse_rgb_color(inner);
+    }
+    None
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn parse_hex_color(hex: &str) -> Option<[f32; 4]> {
+    let channel = |digits: &str| {
+        u8::from_str_radix(digits, 16)
+            .ok()
+            .map(|v| f32::from(v) / 255.0)
+    };
+    match hex.len() {
+        3 => {
+            let mut rgba = [0.0, 0.0, 0.0, 1.0];
+            for (slot, digit) in rgba[..3].iter_mut().zip(hex.chars()) {
+                *slot = channel(&digit.to_string().repeat(2))?;
+            }
+            Some(rgba)
+        }
+        6 | 8 => Some([
+            channel(&hex[0..2])?,
+            channel(&hex[2..4])?,
+            channel(&hex[4..6])?,
+            if hex.len() == 8 {
+                channel(&hex[6..8])?
+            } else {
+                1.0
+            },
+        ]),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn parse_alpha(token: Option<&str>) -> Option<f32> {
+    match token {
+        None => Some(1.0),
+        Some(token) => {
+            let token = token.trim();
+            if let Some(percent) = token.strip_suffix('%') {
+                percent.parse::<f32>().ok().map(|v| v / 100.0)
+            } else {
+                token.parse::<f32>().ok()
+            }
+        }
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn parse_rgb_color(inner: &str) -> Option<[f32; 4]> {
+    let mut parts = inner.split(',');
+    let channel = |token: &str| -> Option<f32> {
+        let token = token.trim();
+        if let Some(percent) = token.strip_suffix('%') {
+            percent.parse::<f32>().ok().map(|v| v / 100.0)
+        } else {
+            token.parse::<f32>().ok().map(|v| v / 255.0)
+        }
+    };
+    let rgba = [
+        channel(parts.next()?)?,
+        channel(parts.next()?)?,
+        channel(parts.next()?)?,
+        parse_alpha(parts.next())?,
+    ];
+    if parts.next().is_some() || rgba.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some(rgba.map(|v| v.clamp(0.0, 1.0)))
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn parse_oklch_color(inner: &str) -> Option<[f32; 4]> {
+    let (coords, alpha) = match inner.split_once('/') {
+        Some((coords, alpha)) => (coords, Some(alpha)),
+        None => (inner, None),
+    };
+    let mut coords = coords.split_whitespace();
+    let lightness: f64 = coords.next()?.parse().ok()?;
+    let chroma: f64 = coords.next()?.parse().ok()?;
+    let hue: f64 = coords.next()?.parse().ok()?;
+    if coords.next().is_some() || ![lightness, chroma, hue].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let alpha = parse_alpha(alpha)?;
+    let (r, g, b) = oklch_to_srgb(lightness, chroma, hue);
+    Some([r, g, b, alpha.clamp(0.0, 1.0)])
+}
+
+/// OKLCH to gamma-encoded sRGB, mirroring `scripts/check-theme-contrast.py`
+/// so the highlight tint matches the contrast gate's colour math.
+#[cfg(any(target_arch = "wasm32", test))]
+fn oklch_to_srgb(lightness: f64, chroma: f64, hue_deg: f64) -> (f32, f32, f32) {
+    let hue = hue_deg.to_radians();
+    let (a, b) = (chroma * hue.cos(), chroma * hue.sin());
+    let l = (lightness + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m = (lightness - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s = (lightness - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
+    let gamma = |value: f64| {
+        let value = value.clamp(0.0, 1.0);
+        if value <= 0.003_130_8 {
+            (12.92 * value) as f32
+        } else {
+            (1.055 * value.powf(1.0 / 2.4) - 0.055) as f32
+        }
+    };
+    (
+        gamma(4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s),
+        gamma(-1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s),
+        gamma(-0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_color(value: &str, expected: [f32; 4]) {
+        let actual = parse_css_color(value).unwrap_or_else(|| panic!("unparsed: {value}"));
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 0.002, "{value}: {actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn css_colors_parse_theme_token_forms() {
+        assert_color("#a2191f", [162.0 / 255.0, 25.0 / 255.0, 31.0 / 255.0, 1.0]);
+        assert_color("#FFF1D9", [1.0, 241.0 / 255.0, 217.0 / 255.0, 1.0]);
+        assert_color("#f00", [1.0, 0.0, 0.0, 1.0]);
+        assert_color(
+            "  #ff838980 ",
+            [1.0, 131.0 / 255.0, 137.0 / 255.0, 128.0 / 255.0],
+        );
+        assert_color(
+            "rgb(162, 25, 31)",
+            [162.0 / 255.0, 25.0 / 255.0, 31.0 / 255.0, 1.0],
+        );
+        assert_color(
+            "rgba(162, 25, 31, 0.5)",
+            [162.0 / 255.0, 25.0 / 255.0, 31.0 / 255.0, 0.5],
+        );
+        // Reference values from the OKLCH conversion in check-theme-contrast.py.
+        assert_color("oklch(0.577 0.245 27.325)", [0.90646, 0.0, 0.04221, 1.0]);
+        assert_color("oklch(0.65 0.16 55)", [0.84208, 0.43615, 0.01427, 1.0]);
+        assert_color(
+            "oklch(0.704 0.191 22.216 / 50%)",
+            [1.0, 0.39115, 0.40386, 0.5],
+        );
+        assert_color("oklch(1 0 0)", [1.0, 1.0, 1.0, 1.0]);
+        assert_color("oklch(0 0 0)", [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn css_colors_reject_malformed_tokens() {
+        for value in [
+            "",
+            "transparent",
+            "#12",
+            "#gggggg",
+            "oklch(0.5 0.1)",
+            "oklch(nan 0 0)",
+            "rgb(1, 2)",
+            "rgb(1, 2, 3, 4, 5)",
+            "var(--destructive)",
+        ] {
+            assert_eq!(parse_css_color(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn live_proxy_equality_tracks_buffer_identity() {
+        let proxy = |positions: &[f32]| LiveProxy {
+            id: "live-proxy:mount:m1".into(),
+            mesh: SceneMeshEntry {
+                id: "live-proxy:mount:m1".into(),
+                name: None,
+                color: None,
+                explosion_group: None,
+                positions: positions.into(),
+                normals: [0.0, 0.0, 1.0].as_slice().into(),
+                colors: None,
+                lines: None,
+            },
+        };
+        let frame = proxy(&[0.0, 0.0, 0.0]);
+        assert_eq!(frame, frame.clone(), "cloned frames share Rc buffers");
+        assert_ne!(frame, proxy(&[0.0, 0.0, 0.0]), "rebuilt buffers resend");
+        assert_ne!(frame, proxy(&[1.0, 0.0, 0.0]));
+    }
 }

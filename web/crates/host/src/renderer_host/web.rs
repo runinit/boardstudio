@@ -1,7 +1,7 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
 use super::{
-    CanvasAttributes, LivePreviewBuffers, ProjectedPoint, RendererStatus, SceneMeshBuffers,
-    SceneMeshEntry, Status,
+    CanvasAttributes, HighlightSeverity, LivePreviewBuffers, ProjectedPoint, RendererStatus,
+    SceneMeshBuffers, SceneMeshEntry, Status, parse_css_color,
 };
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
@@ -35,6 +35,10 @@ struct Canvas {
     // The first entry is the last accepted scene. Keep the packets for context
     // restoration, replayed in `PACKETS` order so a live preview lands on its scene.
     packets: RefCell<[Option<JsValue>; 4]>,
+    // Last live-preview `proxies` array sent this gesture, re-attached to the
+    // saved replay packet when pose-only wire frames omit it (renderer retains
+    // the upload), so context restoration still replays a self-contained frame.
+    live_proxies: RefCell<Option<JsValue>>,
     // Bumped on every (re-)acquire; only the `RendererPageHost` holding the
     // current lease may drive, park or dispose this canvas.
     lease: Cell<u64>,
@@ -204,6 +208,7 @@ impl RendererPageHost {
                 renderer: RefCell::new(renderer),
                 status: RefCell::new(status),
                 packets: RefCell::new([None, None, None, None]),
+                live_proxies: RefCell::new(None),
                 lease: Cell::new(1),
                 sequence: Cell::new(0),
                 renderer_sequence: Cell::new(0),
@@ -246,6 +251,7 @@ impl RendererPageHost {
             packets[2] = None;
             packets[3] = None;
         }
+        c.live_proxies.borrow_mut().take();
         for name in [
             "data-render-submissions",
             "data-scene-submissions",
@@ -336,6 +342,7 @@ impl RendererPageHost {
             *self.canvas.scene_key.borrow_mut() = scene_key;
             // `accept_scene` returned every object to its accepted placement.
             self.canvas.packets.borrow_mut()[3] = None;
+            self.canvas.live_proxies.borrow_mut().take();
             let count = self.canvas.scene_submissions.get().saturating_add(1);
             self.canvas.scene_submissions.set(count);
             self.canvas
@@ -366,6 +373,7 @@ impl RendererPageHost {
         let Some(preview) = preview else {
             self.call("setLivePreview", &[JsValue::NULL])?;
             self.canvas.packets.borrow_mut()[3] = None;
+            self.canvas.live_proxies.borrow_mut().take();
             return self.canvas.schedule().map_err(js_error);
         };
         let packet = Object::new();
@@ -402,9 +410,61 @@ impl RendererPageHost {
             }))?;
             Reflect::set(&packet, &"boardOutline".into(), &outline).map_err(js_error)?;
         }
-        let packet: JsValue = packet.into();
-        self.call("setLivePreview", std::slice::from_ref(&packet))?;
-        self.canvas.save(3, packet)
+        // Empty highlights/proxies stay off the wire: Layout packets keep their
+        // pre-Wave-H shape, the renderer reads a missing `highlights` as no
+        // tints, and a missing `proxies` as "keep the uploaded set" so pose-only
+        // frames never resend mesh bytes.
+        if !preview.highlights.is_empty() {
+            let (red, amber) = highlight_colors()?;
+            let highlights = Array::new_with_length(preview.highlights.len() as u32);
+            for (index, highlight) in preview.highlights.iter().enumerate() {
+                let entry = Object::new();
+                Reflect::set(&entry, &"id".into(), &JsValue::from_str(&highlight.id))
+                    .map_err(js_error)?;
+                let color = match highlight.severity {
+                    HighlightSeverity::Red => red,
+                    HighlightSeverity::Amber => amber,
+                };
+                Reflect::set(
+                    &entry,
+                    &"color".into(),
+                    &Float32Array::from(color.as_slice()),
+                )
+                .map_err(js_error)?;
+                highlights.set(index as u32, entry.into());
+            }
+            Reflect::set(&packet, &"highlights".into(), &highlights).map_err(js_error)?;
+        }
+        if !preview.proxies.is_empty() {
+            let proxies = Array::new_with_length(preview.proxies.len() as u32);
+            for (index, proxy) in preview.proxies.iter().enumerate() {
+                let entry = mesh_entry_to_js(&proxy.mesh).map_err(js_error)?;
+                Reflect::set(
+                    entry.unchecked_ref::<Object>(),
+                    &"id".into(),
+                    &JsValue::from_str(&proxy.id),
+                )
+                .map_err(js_error)?;
+                proxies.set(index as u32, entry);
+            }
+            *self.canvas.live_proxies.borrow_mut() = Some(proxies.clone().into());
+            Reflect::set(&packet, &"proxies".into(), &proxies).map_err(js_error)?;
+        }
+        let wire: JsValue = packet.clone().into();
+        self.call("setLivePreview", std::slice::from_ref(&wire))?;
+        // Replay after context loss targets a fresh renderer with no retained
+        // upload, so the saved packet re-attaches this gesture's proxies when
+        // the wire frame posed them by id alone.
+        let saved = if preview.proxies.is_empty()
+            && let Some(proxies) = self.canvas.live_proxies.borrow().clone()
+        {
+            let replay = Object::assign(&Object::new(), &packet);
+            Reflect::set(&replay, &"proxies".into(), &proxies).map_err(js_error)?;
+            replay.into()
+        } else {
+            wire
+        };
+        self.canvas.save(3, saved)
     }
 
     pub fn orbit(&self, x: f64, y: f64) -> Result<(), String> {
@@ -955,6 +1015,28 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
     Reflect::get(receiver, &name.into())?
         .dyn_into::<Function>()?
         .apply(receiver, &args.iter().collect::<Array>())
+}
+
+/// Resolve the live-highlight `--destructive` (red) and `--warning` (amber)
+/// theme tokens to RGBA for the current theme, so tint colours always come
+/// from `web/tailwind.css` and never from a literal in Rust.
+fn highlight_colors() -> Result<([f32; 4], [f32; 4]), String> {
+    let window = web_sys::window().ok_or("Live highlight theme is unavailable: no window")?;
+    let element = window
+        .document()
+        .and_then(|document| document.document_element())
+        .ok_or("Live highlight theme is unavailable: no document element")?;
+    let style = window
+        .get_computed_style(&element)
+        .map_err(js_error)?
+        .ok_or("Live highlight theme is unavailable: no computed style")?;
+    let token = |name: &str| -> Result<[f32; 4], String> {
+        let value = style.get_property_value(name).map_err(js_error)?;
+        parse_css_color(&value).ok_or_else(|| {
+            format!("Live highlight theme token {name} has no usable colour (got {value:?})")
+        })
+    };
+    Ok((token("--destructive")?, token("--warning")?))
 }
 
 fn mesh_entry_to_js(entry: &SceneMeshEntry) -> Result<JsValue, JsValue> {

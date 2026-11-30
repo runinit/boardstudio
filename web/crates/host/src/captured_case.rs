@@ -2,6 +2,7 @@
 
 use boardstudio_application::CoreEngine;
 use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
+use boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot;
 use boardstudio_model::model::*;
 use boardstudio_web_worker_host::cad_jobs::CadJobError;
 use boardstudio_web_worker_host::cad_jobs::PreparedCadSnapshot;
@@ -34,10 +35,22 @@ struct ResolvedMechanicalCacheEntry {
     configuration: MechanicalConfiguration,
 }
 
+struct LiveClearanceCacheEntry {
+    doc_weak: Weak<ProjectDoc>,
+    token: SnapshotToken,
+    session_epoch: SessionEpoch,
+    doc_revision: u64,
+    scene_revision: u64,
+    scope: Scope,
+    value: Rc<LiveClearanceSnapshot>,
+}
+
 thread_local! {
     static CAPTURED_CASE_CACHE: RefCell<VecDeque<CapturedCaseCacheEntry>> =
         const { RefCell::new(VecDeque::new()) };
     static RESOLVED_MECHANICAL_CACHE: RefCell<VecDeque<ResolvedMechanicalCacheEntry>> =
+        const { RefCell::new(VecDeque::new()) };
+    static LIVE_CLEARANCE_CACHE: RefCell<VecDeque<LiveClearanceCacheEntry>> =
         const { RefCell::new(VecDeque::new()) };
 }
 
@@ -129,6 +142,76 @@ pub fn resolved_mechanical_cached(
         });
     });
     Ok((assembly, configuration))
+}
+
+/// Build and cache the live interference clearance snapshot for `scope`, sharing
+/// one `build_live_snapshot` computation across every frame of a drag gesture.
+/// Keyed exactly like [`resolved_mechanical_cached`] (`Weak<ProjectDoc>`
+/// identity plus token, session epoch, doc/scene revision and scope, bounded
+/// to four entries), so a stale snapshot is structurally impossible. Callers
+/// capture the returned `Rc` at gesture start; the Move path never resolves.
+pub fn live_clearance_snapshot_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Result<Rc<LiveClearanceSnapshot>, CadJobError> {
+    check_scope_current(
+        snapshot,
+        scope,
+        "case scene scope or accepted revision changed",
+    )?;
+    if let Some(hit) = LIVE_CLEARANCE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| {
+                entry.token == snapshot.token
+                    && entry.session_epoch == snapshot.session_epoch
+                    && entry.doc_revision == snapshot.document.revision
+                    && entry.scene_revision == snapshot.scene.revision
+                    && entry.scope == *scope
+                    && entry
+                        .doc_weak
+                        .upgrade()
+                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
+            })
+            .map(|entry| entry.value.clone())
+    }) {
+        return Ok(hit);
+    }
+    let (assembly, _) = resolved_mechanical_cached(snapshot, scope)?;
+    let captured = captured_case_inputs_cached(snapshot, scope)?;
+    // Same effective-inputs read the compiler resolves against (already
+    // mirrored for the active scope), so live hits cannot drift from commit.
+    let inputs = boardstudio_core_mechanical::mechanical::effective_inputs(
+        &snapshot.document,
+        &snapshot.scene.board_contours,
+        &mechanical_target(scope),
+    )
+    .map_err(CadJobError::Blocked)?;
+    let value = Rc::new(
+        boardstudio_core_mechanical::mechanical::build_live_snapshot(
+            &captured.0,
+            &inputs,
+            &assembly,
+        ),
+    );
+    LIVE_CLEARANCE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|entry| entry.doc_weak.strong_count() > 0);
+        if cache.len() >= 4 {
+            cache.pop_front();
+        }
+        cache.push_back(LiveClearanceCacheEntry {
+            doc_weak: Arc::downgrade(&snapshot.document),
+            token: snapshot.token,
+            session_epoch: snapshot.session_epoch,
+            doc_revision: snapshot.document.revision,
+            scene_revision: snapshot.scene.revision,
+            scope: scope.clone(),
+            value: value.clone(),
+        });
+    });
+    Ok(value)
 }
 
 /// Return cached consumer-owned effective document and scene for the selected physical board
@@ -747,6 +830,90 @@ mod tests {
         };
         assert!(matches!(
             preparation_inputs(&snapshot, &scope),
+            Err(CadJobError::Stale(_))
+        ));
+    }
+
+    #[test]
+    fn live_clearance_snapshot_hits_only_the_exact_accepted_identity() {
+        let mut document = ProjectDoc::empty("doc", "Fixture");
+        document.boards.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "board", "name": "Board", "outlineIds": [], "partIds": ["switch"],
+                "netIds": [], "thickness": 1.6, "traces": [], "vias": []
+            }))
+            .unwrap(),
+        );
+        document.definitions.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "switch-def", "name": "Switch", "kind": "switch", "pads": [],
+                "courtyard": [
+                    {"x": -8., "y": -8.}, {"x": 8., "y": -8.},
+                    {"x": 8., "y": 8.}, {"x": -8., "y": 8.}
+                ],
+            }))
+            .unwrap(),
+        );
+        document.parts.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "switch", "definitionId": "switch-def", "reference": "SW1",
+                "side": "front", "pose": {"at": {"x": 25., "y": 30.}, "rotation": 0.},
+            }))
+            .unwrap(),
+        );
+        let opened = CoreEngine::new()
+            .open(document)
+            .expect("live fixture must open");
+        let snapshot = AcceptedSnapshot {
+            token: SnapshotToken(1),
+            session_epoch: SessionEpoch(1),
+            document: std::sync::Arc::new(opened.document),
+            scene: std::sync::Arc::new(opened.scene),
+        };
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "doc".into(),
+            board_id: "board".into(),
+            instance_id: None,
+        };
+        let first = live_clearance_snapshot_cached(&snapshot, &scope).unwrap();
+        let again = live_clearance_snapshot_cached(&snapshot, &scope).unwrap();
+        assert!(Rc::ptr_eq(&first, &again), "same identity reuses the build");
+
+        let mut other_token = snapshot.clone();
+        other_token.token = SnapshotToken(2);
+        assert!(!Rc::ptr_eq(
+            &first,
+            &live_clearance_snapshot_cached(&other_token, &scope).unwrap()
+        ));
+
+        let mut other_revision = snapshot.clone();
+        std::sync::Arc::make_mut(&mut other_revision.document).revision += 1;
+        std::sync::Arc::make_mut(&mut other_revision.scene).revision += 1;
+        assert!(!Rc::ptr_eq(
+            &first,
+            &live_clearance_snapshot_cached(&other_revision, &scope).unwrap()
+        ));
+
+        let mut other_scope = scope.clone();
+        other_scope.scope_epoch = 1;
+        assert!(!Rc::ptr_eq(
+            &first,
+            &live_clearance_snapshot_cached(&snapshot, &other_scope).unwrap()
+        ));
+
+        let mut other_doc = snapshot.clone();
+        other_doc.document = std::sync::Arc::new((*snapshot.document).clone());
+        assert!(!Rc::ptr_eq(
+            &first,
+            &live_clearance_snapshot_cached(&other_doc, &scope).unwrap()
+        ));
+
+        let mut stale = scope.clone();
+        stale.document_id = "other".into();
+        assert!(matches!(
+            live_clearance_snapshot_cached(&snapshot, &stale),
             Err(CadJobError::Stale(_))
         ));
     }

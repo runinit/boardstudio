@@ -27,6 +27,10 @@ impl Renderer {
         self.board_base = items.board_base;
         self.transient_board = None;
         self.transient_board_fingerprint = None;
+        // Single clear contract: an accepted scene drops live proxies and
+        // tints with the poses (`apply_state` below restores base colours).
+        self.proxies.clear();
+        self.live_highlights.clear();
         self.live_preview_active = false;
         if let Some((center, radius)) = items.bounds {
             self.bounds_center = center;
@@ -56,10 +60,10 @@ impl Renderer {
         visible_scene_objects(&self.objects, self.transient_board.as_deref())
     }
 
-    /// Set each scene object's live pose (`None` returns it to the accepted
-    /// placement) and sync only the transforms of objects whose pose changed.
+    /// Set each scene and proxy object's live pose (`None` returns it to the
+    /// accepted/authored placement) and sync only changed transforms.
     pub(super) fn set_object_poses(&mut self, pose_for: impl Fn(&str) -> Option<Mat4>) {
-        for item in &mut self.objects {
+        for item in self.objects.iter_mut().chain(&mut self.proxies) {
             let next = pose_for(&item.id).unwrap_or_else(Mat4::identity);
             if item.pose != next {
                 item.pose = next;
@@ -69,12 +73,70 @@ impl Renderer {
     }
 
     /// Return every scene object to its accepted placement and drop the
-    /// transient board.
+    /// transient board, live proxies and highlight tints together — the
+    /// single clear path shared by `null`, `setScene` and `resetView`.
     pub(super) fn clear_live_preview(&mut self) {
         self.set_object_poses(|_| None);
         self.transient_board = None;
         self.transient_board_fingerprint = None;
+        self.proxies.clear();
+        self.live_highlights.clear();
+        self.refresh_live_tints();
         self.live_preview_active = false;
+    }
+
+    /// Swap in a validated proxy set, reusing the GPU upload of any proxy
+    /// whose mesh fingerprint is unchanged (so resending the gesture's
+    /// proxies each frame still uploads once).
+    pub(super) fn replace_proxies(&mut self, objects: Vec<SceneObject>) {
+        let mut previous = std::mem::take(&mut self.proxies);
+        self.proxies = objects
+            .into_iter()
+            .map(|object| {
+                let fingerprint = mesh_fingerprint(&object);
+                if let Some(index) = previous
+                    .iter()
+                    .position(|old| old.id == object.id && old.fingerprint == fingerprint)
+                {
+                    previous.swap_remove(index)
+                } else {
+                    let mut uploaded = self.upload(object, fingerprint);
+                    uploaded.groups = vec!["LiveProxies".into()];
+                    uploaded
+                }
+            })
+            .collect();
+        for item in &mut self.proxies {
+            item.visible = object_visible(item, &self.state, &self.focused_ids);
+            let highlight = self.live_highlights.get(&item.id).copied();
+            apply_object_state(
+                item,
+                &self.state,
+                &self.focused_ids,
+                self.section_clip,
+                highlight,
+            );
+        }
+    }
+
+    /// Re-apply colours/clip/transforms under the current tint set without
+    /// rescanning the scene for the section plane (per-frame tint updates).
+    pub(super) fn refresh_live_tints(&mut self) {
+        for item in self
+            .objects
+            .iter_mut()
+            .chain(self.transient_board.iter_mut().flatten())
+            .chain(&mut self.proxies)
+        {
+            let highlight = self.live_highlights.get(&item.id).copied();
+            apply_object_state(
+                item,
+                &self.state,
+                &self.focused_ids,
+                self.section_clip,
+                highlight,
+            );
+        }
     }
 
     /// Re-tessellate the board body and selection stroke for a live outline,
@@ -170,7 +232,14 @@ impl Renderer {
             .collect::<Vec<_>>();
         for item in &mut objects {
             item.visible = object_visible(item, &self.state, &self.focused_ids);
-            apply_object_state(item, &self.state, &self.focused_ids, self.section_clip);
+            let highlight = self.live_highlights.get(&item.id).copied();
+            apply_object_state(
+                item,
+                &self.state,
+                &self.focused_ids,
+                self.section_clip,
+                highlight,
+            );
         }
         self.transient_board = Some(objects);
         self.transient_board_fingerprint = Some(fingerprint);
@@ -218,6 +287,7 @@ impl Renderer {
             .iter_mut()
             .chain(&mut self.handles)
             .chain(self.transient_board.iter_mut().flatten())
+            .chain(&mut self.proxies)
         {
             item.visible = object_visible(item, &self.state, &self.focused_ids);
         }
@@ -237,8 +307,10 @@ impl Renderer {
             .iter_mut()
             .chain(&mut self.handles)
             .chain(self.transient_board.iter_mut().flatten())
+            .chain(&mut self.proxies)
         {
-            apply_object_state(item, &self.state, &self.focused_ids, clip);
+            let highlight = self.live_highlights.get(&item.id).copied();
+            apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
         }
         self.update_shadows();
     }
@@ -531,13 +603,15 @@ fn object_visible(item: &RenderObject, state: &DisplayState, focused_ids: &[Stri
         })
 }
 
-/// Colour, selection, section clip and placement of one object
-/// under the current display state.
+/// Colour, selection, live highlight tint, section clip and placement of one
+/// object under the current display state. A live tint wins over selection,
+/// which wins over the saved colour.
 fn apply_object_state(
     item: &mut RenderObject,
     state: &DisplayState,
     focused_ids: &[String],
     clip: Option<Vec4>,
+    highlight: Option<Srgba>,
 ) {
     let color = state
         .colors
@@ -559,7 +633,11 @@ fn apply_object_state(
         .any(|id| id == &item.id || item.groups.contains(id));
     // Selection tints over (never replaces) the user's saved color so the
     // part stays recognisable; the accent edge below carries the contrast.
-    item.object.material.physical.albedo = if viewer_selected {
+    // A live interference tint replaces the albedo outright so red/amber
+    // reads unambiguously mid-drag (vertex colours still multiply through).
+    item.object.material.physical.albedo = if let Some(tint) = highlight {
+        tint
+    } else if viewer_selected {
         selection_tint(albedo, &state.theme)
     } else {
         albedo
@@ -609,6 +687,93 @@ fn apply_object_state(
 /// Blend `base` toward the 2D workbench blue selection accent (`--primary` /
 /// `--geometry-key`: `#3858D6` light, `#9AADFF` dark) so selected parts read
 /// crisply against both light and dark studio backgrounds.
+/// Validate a live frame's tint set into per-id colours (last entry wins).
+/// Rejects wrong-length or non-finite RGBA so the caller can keep the last
+/// good frame untouched; finite components clamp into `0.0..=1.0`.
+pub(super) fn validate_live_highlights(
+    highlights: &[LiveHighlightInput],
+) -> Result<std::collections::HashMap<String, Srgba>, JsValue> {
+    let mut tints = std::collections::HashMap::with_capacity(highlights.len());
+    for highlight in highlights {
+        if highlight.color.len() != 4 {
+            return Err(JsValue::from_str(
+                "Live highlight color needs 4 RGBA values per id",
+            ));
+        }
+        if highlight.color.iter().any(|value| !value.is_finite()) {
+            return Err(JsValue::from_str("Live highlight colors must be finite"));
+        }
+        let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        tints.insert(
+            highlight.id.clone(),
+            Srgba::new(
+                channel(highlight.color[0]),
+                channel(highlight.color[1]),
+                channel(highlight.color[2]),
+                channel(highlight.color[3]),
+            ),
+        );
+    }
+    Ok(tints)
+}
+
+/// Build (but do not upload) a live frame's replacement proxy meshes,
+/// rejecting empty ids and non-finite or mismatched-length buffers so the
+/// caller can keep the last good frame untouched. Duplicate ids keep the
+/// last mesh. Runs entirely before any renderer state changes.
+pub(super) fn build_live_proxies(
+    proxies: Vec<LiveProxyInput>,
+    theme: &str,
+) -> Result<Vec<SceneObject>, JsValue> {
+    let mut built = BuiltScene {
+        objects: Vec::new(),
+        bounds: None,
+        revision: 0,
+        keep_camera: true,
+        board_base: None,
+    };
+    for proxy in proxies {
+        if proxy.id.is_empty() {
+            return Err(JsValue::from_str("Live proxy id must not be empty"));
+        }
+        let LiveProxyInput {
+            id,
+            color,
+            mesh,
+            lines,
+        } = proxy;
+        if mesh.positions.is_empty() {
+            return Err(JsValue::from_str("Live proxy mesh must not be empty"));
+        }
+        let buffers_finite = mesh.positions.iter().all(|v| v.is_finite())
+            && mesh.normals.iter().all(|v| v.is_finite())
+            && mesh
+                .colors
+                .as_ref()
+                .is_none_or(|colors| colors.iter().all(|v| v.is_finite()));
+        if !buffers_finite {
+            return Err(JsValue::from_str("Live proxy mesh values must be finite"));
+        }
+        if !mesh.normals.is_empty() && mesh.normals.len() != mesh.positions.len() {
+            return Err(JsValue::from_str("Live proxy normals must match positions"));
+        }
+        let color = color
+            .as_deref()
+            .and_then(hex_color)
+            .unwrap_or_else(|| body_base_color(theme, &id));
+        built.objects.retain(|object| object.id != id);
+        push_mesh(&mut built, &id, mesh, Mat4::identity(), color, 0.68, 0.03)?;
+        if let Some(lines) = lines {
+            let object = built
+                .objects
+                .last_mut()
+                .ok_or_else(|| JsValue::from_str("Live proxy mesh was not built"))?;
+            push_transformed_lines(&mut object.lines, lines, Mat4::identity())?;
+        }
+    }
+    Ok(built.objects)
+}
+
 fn selection_tint(base: Srgba, theme: &str) -> Srgba {
     let (accent, weight): ([u8; 3], f32) = if theme == "dark" {
         ([154, 173, 255], 0.36)

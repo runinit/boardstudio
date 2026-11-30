@@ -10,10 +10,10 @@ use super::geometry::{
 };
 use boardstudio_model::model::{
     BoardReference, Contour, PartKind, PcbModel, Pose2, ProjectDoc, ResolvedModule, SceneDelta,
-    Transform,
+    Transform, Vec2,
 };
 use boardstudio_web_host::renderer_host::{
-    LivePreviewBuffers, OutlineContour, TransientBoardOutline,
+    LivePreviewBuffers, OutlineContour, SceneMeshEntry, TransientBoardOutline,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,6 +51,356 @@ pub fn rigid_2d_delta_matrix(
     [
         cos, sin, 0.0, 0.0, -sin, cos, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx as f32, ty as f32, 0.0, 1.0,
     ]
+}
+
+/// Column-major pure XY translation from `from` to `to`, for proxies and
+/// parts that slide without rotating (mounts, standoffs). Non-finite inputs
+/// yield a non-finite matrix, which the renderer rejects atomically.
+#[must_use]
+pub fn live_translation_matrix(from: Vec2, to: Vec2) -> [f32; 16] {
+    [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        (to.x - from.x) as f32,
+        (to.y - from.y) as f32,
+        0.0,
+        1.0,
+    ]
+}
+
+/// Append one posed id to a live frame, keeping `ids` and `matrices` in sync.
+pub fn push_live_pose(buffers: &mut LivePreviewBuffers, id: &str, matrix: [f32; 16]) {
+    buffers.ids.push(id.to_owned());
+    buffers.matrices.extend_from_slice(&matrix);
+}
+
+fn finite_point(point: Vec2) -> bool {
+    point.x.is_finite() && point.y.is_finite()
+}
+
+/// Ordered `(low, high)` Z band with positive thickness, in renderer `f32`.
+fn z_band(z: (f64, f64)) -> Option<(f32, f32)> {
+    let (low, high) = if z.0 <= z.1 { (z.0, z.1) } else { (z.1, z.0) };
+    (low.is_finite() && high.is_finite() && high > low).then_some((low as f32, high as f32))
+}
+
+/// Append one flat-shaded triangle; degenerate (zero-area) triangles are skipped.
+fn push_triangle(
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+) {
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let normal = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+    if !length.is_finite() || length <= 1e-12 {
+        return;
+    }
+    let normal = [normal[0] / length, normal[1] / length, normal[2] / length];
+    for point in [a, b, c] {
+        positions.extend_from_slice(&point);
+        normals.extend_from_slice(&normal);
+    }
+}
+
+fn push_quad(
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+    d: [f32; 3],
+) {
+    push_triangle(positions, normals, a, b, c);
+    push_triangle(positions, normals, a, c, d);
+}
+
+/// Package tessellated proxy geometry, rejecting empty or non-finite output.
+fn proxy_entry(
+    id: &str,
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    lines: Option<Vec<f32>>,
+) -> Option<SceneMeshEntry> {
+    let valid = !positions.is_empty()
+        && positions.len() == normals.len()
+        && positions.len().is_multiple_of(9)
+        && positions.iter().chain(&normals).all(|v| v.is_finite())
+        && lines.as_ref().is_none_or(|lines| {
+            lines.len().is_multiple_of(6) && lines.iter().all(|v| v.is_finite())
+        });
+    valid.then_some(SceneMeshEntry {
+        id: id.to_owned(),
+        name: None,
+        color: None,
+        explosion_group: None,
+        positions: positions.into(),
+        normals: normals.into(),
+        colors: None,
+        lines: lines.map(std::rc::Rc::from),
+    })
+}
+
+/// Oriented box proxy (`length` along `tangent`, `width` along its CCW normal)
+/// centred at `center` over `z` — the gasket-pad stand-in. Geometry is
+/// authored in place at the gesture-start pose; frames pose it thereafter
+/// with [`rigid_2d_delta_matrix`]. `None` for non-finite/degenerate input.
+#[must_use]
+pub fn oriented_box_proxy(
+    id: &str,
+    center: Vec2,
+    tangent: Vec2,
+    length: f64,
+    width: f64,
+    z: (f64, f64),
+) -> Option<SceneMeshEntry> {
+    let (z0, z1) = z_band(z)?;
+    let tangent_len = tangent.x.hypot(tangent.y);
+    if !finite_point(center)
+        || !finite_point(tangent)
+        || !tangent_len.is_finite()
+        || tangent_len <= f64::EPSILON
+        || !length.is_finite()
+        || length <= 0.0
+        || !width.is_finite()
+        || width <= 0.0
+    {
+        return None;
+    }
+    let (tx, ty) = (tangent.x / tangent_len, tangent.y / tangent_len);
+    let (nx, ny) = (-ty, tx);
+    let corner = |along: f64, across: f64, z: f32| {
+        [
+            (center.x + tx * along + nx * across) as f32,
+            (center.y + ty * along + ny * across) as f32,
+            z,
+        ]
+    };
+    let (hl, hw) = (length / 2.0, width / 2.0);
+    let c = [
+        corner(-hl, -hw, z0),
+        corner(hl, -hw, z0),
+        corner(hl, hw, z0),
+        corner(-hl, hw, z0),
+        corner(-hl, -hw, z1),
+        corner(hl, -hw, z1),
+        corner(hl, hw, z1),
+        corner(-hl, hw, z1),
+    ];
+    let (mut positions, mut normals) = (Vec::new(), Vec::new());
+    push_triangle(&mut positions, &mut normals, c[0], c[2], c[1]);
+    push_triangle(&mut positions, &mut normals, c[0], c[3], c[2]);
+    push_triangle(&mut positions, &mut normals, c[4], c[5], c[6]);
+    push_triangle(&mut positions, &mut normals, c[4], c[6], c[7]);
+    push_quad(&mut positions, &mut normals, c[0], c[1], c[5], c[4]);
+    push_quad(&mut positions, &mut normals, c[1], c[2], c[6], c[5]);
+    push_quad(&mut positions, &mut normals, c[2], c[3], c[7], c[6]);
+    push_quad(&mut positions, &mut normals, c[3], c[0], c[4], c[7]);
+    proxy_entry(id, positions, normals, None)
+}
+
+/// Sides of the boss-cylinder proxy, matching the compiler's mount tessellation.
+pub const BOSS_PROXY_SEGMENTS: usize = 32;
+
+/// Boss-cylinder proxy (32-gon) centred at `center` over `z` — the mount /
+/// tray-standoff stand-in. `hole_radius` adds screw-hole ring line loops on
+/// both caps (visual only; the proxy cap stays solid). Authored in place at
+/// the gesture-start pose; pose thereafter with [`live_translation_matrix`].
+#[must_use]
+pub fn boss_cylinder_proxy(
+    id: &str,
+    center: Vec2,
+    radius: f64,
+    z: (f64, f64),
+    hole_radius: Option<f64>,
+) -> Option<SceneMeshEntry> {
+    let (z0, z1) = z_band(z)?;
+    if !finite_point(center) || !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    if let Some(hole) = hole_radius
+        && (!hole.is_finite() || hole <= 0.0 || hole >= radius)
+    {
+        return None;
+    }
+    let ring = |r: f64, z: f32| {
+        (0..BOSS_PROXY_SEGMENTS)
+            .map(|i| {
+                let angle = i as f64 * std::f64::consts::TAU / BOSS_PROXY_SEGMENTS as f64;
+                [
+                    (center.x + r * angle.cos()) as f32,
+                    (center.y + r * angle.sin()) as f32,
+                    z,
+                ]
+            })
+            .collect::<Vec<_>>()
+    };
+    let (bottom, top) = (ring(radius, z0), ring(radius, z1));
+    let (center_bottom, center_top) = (
+        [center.x as f32, center.y as f32, z0],
+        [center.x as f32, center.y as f32, z1],
+    );
+    let (mut positions, mut normals) = (Vec::new(), Vec::new());
+    for i in 0..BOSS_PROXY_SEGMENTS {
+        let j = (i + 1) % BOSS_PROXY_SEGMENTS;
+        push_quad(
+            &mut positions,
+            &mut normals,
+            bottom[i],
+            bottom[j],
+            top[j],
+            top[i],
+        );
+        push_triangle(&mut positions, &mut normals, center_top, top[i], top[j]);
+        push_triangle(
+            &mut positions,
+            &mut normals,
+            center_bottom,
+            bottom[j],
+            bottom[i],
+        );
+    }
+    let lines = hole_radius.map(|hole| {
+        let mut lines = Vec::new();
+        for cap in [ring(hole, z0), ring(hole, z1)] {
+            for i in 0..BOSS_PROXY_SEGMENTS {
+                let j = (i + 1) % BOSS_PROXY_SEGMENTS;
+                lines.extend_from_slice(&cap[i]);
+                lines.extend_from_slice(&cap[j]);
+            }
+        }
+        lines
+    });
+    proxy_entry(id, positions, normals, lines)
+}
+
+fn cross2(a: Vec2, b: Vec2, c: Vec2) -> f64 {
+    (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+}
+
+fn point_in_triangle(point: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let signs = [
+        cross2(a, b, point),
+        cross2(b, c, point),
+        cross2(c, a, point),
+    ];
+    signs.iter().all(|s| *s > 1e-12) || signs.iter().all(|s| *s < -1e-12)
+}
+
+/// Ear-clip triangulation of a CCW simple polygon; falls back to a fan when
+/// clipping stalls (collinear runs), which stays visually correct for the
+/// convex/star-shaped footprints proxies use.
+fn triangulate_polygon(points: &[Vec2]) -> Vec<[usize; 3]> {
+    let fan = |count: usize| (1..count - 1).map(|i| [0, i, i + 1]).collect::<Vec<_>>();
+    if points.len() < 3 {
+        return Vec::new();
+    }
+    if points.len() == 3 {
+        return vec![[0, 1, 2]];
+    }
+    let mut remaining: Vec<usize> = (0..points.len()).collect();
+    let mut triangles = Vec::new();
+    while remaining.len() > 3 {
+        let count = remaining.len();
+        let mut clipped = false;
+        for index in 0..count {
+            let (prev, current, next) = (
+                remaining[(index + count - 1) % count],
+                remaining[index],
+                remaining[(index + 1) % count],
+            );
+            let (a, b, c) = (points[prev], points[current], points[next]);
+            if cross2(a, b, c) <= 1e-9 {
+                continue;
+            }
+            let contains = remaining
+                .iter()
+                .filter(|&&other| other != prev && other != current && other != next)
+                .any(|&other| point_in_triangle(points[other], a, b, c));
+            if !contains {
+                triangles.push([prev, current, next]);
+                remaining.remove(index);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            return fan(points.len());
+        }
+    }
+    triangles.push([remaining[0], remaining[1], remaining[2]]);
+    triangles
+}
+
+/// Polygon-extrude proxy: `points` footprint swept over `z` — the gasket-tab /
+/// port-opening stand-in. Either winding is accepted (normalized to CCW).
+/// Authored in place at the gesture-start pose.
+#[must_use]
+pub fn extruded_polygon_proxy(id: &str, points: &[Vec2], z: (f64, f64)) -> Option<SceneMeshEntry> {
+    let (z0, z1) = z_band(z)?;
+    if points.len() < 3 || !points.iter().all(|p| finite_point(*p)) {
+        return None;
+    }
+    let area = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.x * b.y - b.x * a.y)
+        .sum::<f64>()
+        / 2.0;
+    if !area.is_finite() || area.abs() <= 1e-12 {
+        return None;
+    }
+    let mut outline = points.to_vec();
+    if area < 0.0 {
+        outline.reverse();
+    }
+    let at = |point: Vec2, z: f32| [point.x as f32, point.y as f32, z];
+    let (mut positions, mut normals) = (Vec::new(), Vec::new());
+    for [a, b, c] in triangulate_polygon(&outline) {
+        push_triangle(
+            &mut positions,
+            &mut normals,
+            at(outline[a], z1),
+            at(outline[b], z1),
+            at(outline[c], z1),
+        );
+        push_triangle(
+            &mut positions,
+            &mut normals,
+            at(outline[a], z0),
+            at(outline[c], z0),
+            at(outline[b], z0),
+        );
+    }
+    for index in 0..outline.len() {
+        let (a, b) = (outline[index], outline[(index + 1) % outline.len()]);
+        push_quad(
+            &mut positions,
+            &mut normals,
+            at(a, z0),
+            at(b, z0),
+            at(b, z1),
+            at(a, z1),
+        );
+    }
+    proxy_entry(id, positions, normals, None)
 }
 
 /// The accepted canonical Layout scene a live frame is posed against.
@@ -246,6 +596,8 @@ pub(super) fn build_live_preview_buffers(
         ids,
         matrices,
         board_outline,
+        highlights: Vec::new(),
+        proxies: Vec::new(),
     }))
 }
 
@@ -742,5 +1094,191 @@ mod tests {
         let mut moved_module = current.clone();
         moved_module[0].at.x += 5.;
         assert!(!compatible(&moved, &moved_module));
+    }
+
+    fn proxy_bounds(entry: &SceneMeshEntry) -> ([f32; 3], [f32; 3]) {
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for point in entry.positions.as_chunks::<3>().0 {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(point[axis]);
+                high[axis] = high[axis].max(point[axis]);
+            }
+        }
+        (low, high)
+    }
+
+    fn assert_proxy_well_formed(entry: &SceneMeshEntry, triangles: usize) {
+        assert_eq!(entry.positions.len(), triangles * 9);
+        assert_eq!(entry.positions.len(), entry.normals.len());
+        assert!(
+            entry
+                .positions
+                .iter()
+                .chain(entry.normals.iter())
+                .all(|v: &f32| v.is_finite())
+        );
+        for normal in entry.normals.as_chunks::<3>().0 {
+            let length =
+                (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+            assert!((length - 1.0).abs() < 1e-5, "unit normal: {normal:?}");
+        }
+    }
+
+    #[test]
+    fn oriented_box_proxy_spans_its_footprint_and_z_band() {
+        let entry = oriented_box_proxy(
+            "live-proxy:gasket:g1",
+            Vec2 { x: 10., y: 20. },
+            Vec2 { x: 1., y: 0. },
+            6.,
+            4.,
+            (1., 3.),
+        )
+        .unwrap();
+        assert_eq!(entry.id, "live-proxy:gasket:g1");
+        assert_proxy_well_formed(&entry, 12);
+        let (low, high) = proxy_bounds(&entry);
+        assert_eq!(low, [7., 18., 1.]);
+        assert_eq!(high, [13., 22., 3.]);
+
+        let diagonal = oriented_box_proxy(
+            "p",
+            Vec2 { x: 0., y: 0. },
+            Vec2 { x: 1., y: 1. },
+            6.,
+            2.,
+            (0., 1.),
+        )
+        .unwrap();
+        let farthest = diagonal
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| (p[0] * p[0] + p[1] * p[1]).sqrt())
+            .fold(0.0_f32, f32::max);
+        assert!((farthest - 10.0_f32.sqrt()).abs() < 1e-5);
+
+        let center = Vec2 { x: 0., y: 0. };
+        let east = Vec2 { x: 1., y: 0. };
+        for (tangent, length, width, z) in [
+            (Vec2 { x: 0., y: 0. }, 6., 4., (0., 1.)),
+            (east, 0., 4., (0., 1.)),
+            (east, 6., f64::NAN, (0., 1.)),
+            (east, 6., 4., (2., 2.)),
+            (east, 6., 4., (0., f64::INFINITY)),
+        ] {
+            assert!(oriented_box_proxy("p", center, tangent, length, width, z).is_none());
+        }
+    }
+
+    #[test]
+    fn boss_cylinder_proxy_is_a_32_gon_with_hole_rings() {
+        let entry = boss_cylinder_proxy(
+            "live-proxy:mount:m1",
+            Vec2 { x: 0., y: 0. },
+            2.5,
+            (0., 4.),
+            Some(1.),
+        )
+        .unwrap();
+        assert_proxy_well_formed(&entry, 128);
+        let (low, high) = proxy_bounds(&entry);
+        assert_eq!(low, [-2.5, -2.5, 0.]);
+        assert_eq!(high, [2.5, 2.5, 4.]);
+        let lines = entry.lines.as_deref().unwrap();
+        assert_eq!(lines.len(), 2 * BOSS_PROXY_SEGMENTS * 6);
+        for point in lines.as_chunks::<3>().0 {
+            let radius = (point[0] * point[0] + point[1] * point[1]).sqrt();
+            assert!((radius - 1.0).abs() < 1e-5, "hole ring radius: {point:?}");
+            assert!(point[2] == 0. || point[2] == 4.);
+        }
+
+        let solid = boss_cylinder_proxy("p", Vec2 { x: 5., y: -2. }, 1.5, (-1., 1.), None).unwrap();
+        assert!(solid.lines.is_none());
+        let (low, high) = proxy_bounds(&solid);
+        assert_eq!((low[2], high[2]), (-1., 1.));
+
+        let center = Vec2 { x: 0., y: 0. };
+        for (radius, hole) in [(0., None), (2., Some(2.)), (2., Some(3.)), (2., Some(0.))] {
+            assert!(boss_cylinder_proxy("p", center, radius, (0., 1.), hole).is_none());
+        }
+    }
+
+    #[test]
+    fn extruded_polygon_proxy_triangulates_concave_footprints() {
+        let triangle = [
+            Vec2 { x: 0., y: 0. },
+            Vec2 { x: 4., y: 0. },
+            Vec2 { x: 0., y: 3. },
+        ];
+        let entry = extruded_polygon_proxy("p", &triangle, (-1., 2.)).unwrap();
+        assert_proxy_well_formed(&entry, 8);
+        let (low, high) = proxy_bounds(&entry);
+        assert_eq!(low, [0., 0., -1.]);
+        assert_eq!(high, [4., 3., 2.]);
+
+        let l_shape = [
+            Vec2 { x: 0., y: 0. },
+            Vec2 { x: 4., y: 0. },
+            Vec2 { x: 4., y: 2. },
+            Vec2 { x: 2., y: 2. },
+            Vec2 { x: 2., y: 4. },
+            Vec2 { x: 0., y: 4. },
+        ];
+        let entry = extruded_polygon_proxy("p", &l_shape, (0., 1.)).unwrap();
+        assert_proxy_well_formed(&entry, 20);
+        let clockwise: Vec<_> = l_shape.iter().rev().copied().collect();
+        let reversed = extruded_polygon_proxy("p", &clockwise, (0., 1.)).unwrap();
+        assert_proxy_well_formed(&reversed, 20);
+        assert_eq!(proxy_bounds(&entry), proxy_bounds(&reversed));
+        assert!(
+            entry.normals.as_chunks::<3>().0.iter().any(|n| n[2] > 0.99),
+            "top cap faces +Z"
+        );
+
+        assert!(extruded_polygon_proxy("p", &triangle[..2], (0., 1.)).is_none());
+        let collinear = [
+            Vec2 { x: 0., y: 0. },
+            Vec2 { x: 1., y: 0. },
+            Vec2 { x: 2., y: 0. },
+        ];
+        assert!(extruded_polygon_proxy("p", &collinear, (0., 1.)).is_none());
+        let mut nan = triangle;
+        nan[1].x = f64::NAN;
+        assert!(extruded_polygon_proxy("p", &nan, (0., 1.)).is_none());
+    }
+
+    #[test]
+    fn live_frame_helpers_keep_ids_and_matrices_in_sync() {
+        let mut buffers = LivePreviewBuffers::default();
+        push_live_pose(
+            &mut buffers,
+            "live-proxy:mount:m1",
+            live_translation_matrix(Vec2 { x: 3., y: 4. }, Vec2 { x: 10., y: -2. }),
+        );
+        push_live_pose(
+            &mut buffers,
+            "left/sw",
+            rigid_2d_delta_matrix(pose(0., 0., 0.), pose(1., 1., 0.), None),
+        );
+        assert_eq!(buffers.ids, ["live-proxy:mount:m1", "left/sw"]);
+        assert_eq!(buffers.matrices.len(), 32);
+        let translation = &buffers.matrices[..16];
+        assert_eq!(
+            [
+                translation[0],
+                translation[5],
+                translation[10],
+                translation[15]
+            ],
+            [1.; 4]
+        );
+        assert_eq!(
+            [translation[12], translation[13], translation[14]],
+            [7., -6., 0.]
+        );
+        assert!(buffers.highlights.is_empty() && buffers.proxies.is_empty());
     }
 }
