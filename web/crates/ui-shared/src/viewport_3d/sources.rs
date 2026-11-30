@@ -95,11 +95,15 @@ fn release_warm_3d() {
     boardstudio_web_host::renderer_host::clear_warm_pool();
 }
 
-/// Own warm 3D pool and projection cache release at the app-shell scope boundary
-/// so switching boards/projects or closing a project from any workspace (including
-/// Case and Parts) never leaves multi-MB meshes or a parked WebGL2 context behind.
+/// Own warm 3D pool and projection cache release at the app-shell project boundary
+/// so switching projects or closing a project from any workspace (including
+/// Case and Parts) never leaves multi-MB meshes or parked WebGL2 contexts behind,
+/// while intra-project scope switches (such as Split 42 Layout/Keycaps <-> Case)
+/// keep warm scenes and parked renderers alive for instant tab switching.
 pub fn use_warm_3d_scope_lifetime(scope: Signal<Option<boardstudio_application::Scope>>) {
-    let lifecycle = boardstudio_web_ui_model::try_use_app_store().map(|store| store.lifecycle);
+    let store = boardstudio_web_ui_model::try_use_app_store();
+    let lifecycle = store.map(|store| store.lifecycle);
+    let snapshot_meta = store.map(|store| store.snapshot_meta);
     let release_after_close = move || {
         // Canvas cleanup can park during the same diff that drops the Editor.
         boardstudio_web_host::dom::request_frame(move || {
@@ -119,13 +123,25 @@ pub fn use_warm_3d_scope_lifetime(scope: Signal<Option<boardstudio_application::
         release_warm_3d();
         release_after_close();
     });
-    let previous = use_hook(|| Rc::new(RefCell::new(scope.peek().clone())));
-    use_effect(move || {
+    let current_epoch = move || {
         let closed = lifecycle
             .is_some_and(|state| *state.read() == boardstudio_application::Lifecycle::Closed);
-        let current = if closed { None } else { scope.read().clone() };
+        if closed || scope.read().is_none() {
+            return None;
+        }
+        Some(snapshot_meta.and_then(|meta| (*meta.read()).map(|meta| meta.session_epoch)))
+    };
+    let previous = use_hook(|| {
+        let initial = scope
+            .peek()
+            .is_some()
+            .then(|| snapshot_meta.and_then(|meta| (*meta.peek()).map(|meta| meta.session_epoch)));
+        Rc::new(RefCell::new(initial))
+    });
+    use_effect(move || {
+        let current = current_epoch();
         if *previous.borrow() != current {
-            *previous.borrow_mut() = current.clone();
+            *previous.borrow_mut() = current;
             release_warm_3d();
             if current.is_none() {
                 release_after_close();

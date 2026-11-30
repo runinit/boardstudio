@@ -62,29 +62,57 @@ struct Canvas {
     last_css_size: Cell<(f64, f64)>,
 }
 
+const WARM_POOL_CAPACITY: usize = 3;
+
 thread_local! {
-    static WARM_POOL: RefCell<Option<Rc<Canvas>>> = const { RefCell::new(None) };
+    static WARM_POOL: RefCell<Vec<Rc<Canvas>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Dispose and release any parked warm WebGL2 renderer host.
+/// Dispose and release all parked warm WebGL2 renderer hosts.
 pub fn clear_warm_pool() {
-    if let Some(canvas) = WARM_POOL.with(|slot| slot.borrow_mut().take()) {
+    let parked: Vec<_> = WARM_POOL.with(|pool| pool.borrow_mut().drain(..).collect());
+    for canvas in parked {
         canvas.parked.set(false);
         let _ = dispose_canvas(&canvas);
     }
 }
 
-fn take_warm(constructor: &Function) -> Option<Rc<Canvas>> {
-    let warm = WARM_POOL.with(|slot| slot.borrow_mut().take())?;
-    let reusable = Object::is(warm.constructor.as_ref(), constructor.as_ref())
-        && !warm.disposed.get()
-        && !warm.lost.get();
-    if reusable {
-        Some(warm)
-    } else {
+fn take_warm(constructor: &Function, scene_key: Option<&str>) -> Option<Rc<Canvas>> {
+    loop {
+        let warm = WARM_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            // 1. Exact scene_key hit: instant reuse with zero `setScene` upload.
+            if let Some(key) = scene_key
+                && let Some(pos) = pool
+                    .iter()
+                    .rposition(|canvas| canvas.scene_key.borrow().as_deref() == Some(key))
+            {
+                return Some(pool.remove(pos));
+            }
+            // 2. Otherwise prefer an unkeyed scratch canvas (e.g. Parts/draft) so
+            //    we never clobber a keyed Case/Layout 3D canvas that is still warm.
+            if let Some(pos) = pool
+                .iter()
+                .rposition(|canvas| canvas.scene_key.borrow().is_none())
+            {
+                return Some(pool.remove(pos));
+            }
+            // 3. If the pool still has room, leave keyed canvases warm and let the
+            //    caller allocate a separate slot up to WARM_POOL_CAPACITY.
+            if pool.len() < WARM_POOL_CAPACITY {
+                return None;
+            }
+            // 4. Pool is full of other keyed scenes: evict the oldest (LRU) slot.
+            Some(pool.remove(0))
+        })?;
+        let reusable = Object::is(warm.constructor.as_ref(), constructor.as_ref())
+            && !warm.disposed.get()
+            && !warm.lost.get();
+        if reusable {
+            return Some(warm);
+        }
         warm.parked.set(false);
         let _ = dispose_canvas(&warm);
-        None
     }
 }
 
@@ -165,7 +193,7 @@ impl RendererPageHost {
         let constructor = module.renderer_constructor()?;
         // Wrap the canvas in its leased host before any fallible step so an early
         // `Err` disposes the renderer and its WebGL2 context instead of leaking them.
-        let host = if let Some(canvas) = take_warm(&constructor) {
+        let host = if let Some(canvas) = take_warm(&constructor, scene_key.as_deref()) {
             Self::reacquire(canvas, status)?
         } else {
             let element: HtmlCanvasElement = web_sys::window()
@@ -729,7 +757,13 @@ impl RendererPageHost {
         if let Ok(listener) = c.listen(c.element.as_ref(), "webglcontextlost") {
             c.listeners.borrow_mut().push(listener);
         }
-        let evicted = WARM_POOL.with(|slot| slot.borrow_mut().replace(Rc::clone(c)));
+        let evicted = WARM_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            pool.retain(|existing| !Rc::ptr_eq(existing, c));
+            let evicted = (pool.len() >= WARM_POOL_CAPACITY).then(|| pool.remove(0));
+            pool.push(Rc::clone(c));
+            evicted
+        });
         if let Some(previous) = evicted
             && !Rc::ptr_eq(&previous, c)
         {
@@ -744,14 +778,9 @@ impl RendererPageHost {
             return Ok(());
         }
         if self.canvas.parked.replace(false) {
-            WARM_POOL.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                if slot
-                    .as_ref()
-                    .is_some_and(|warm| Rc::ptr_eq(warm, &self.canvas))
-                {
-                    slot.take();
-                }
+            WARM_POOL.with(|pool| {
+                pool.borrow_mut()
+                    .retain(|warm| !Rc::ptr_eq(warm, &self.canvas));
             });
         }
         dispose_canvas(&self.canvas)

@@ -327,6 +327,7 @@ pub(super) struct LiveClearanceCache {
 
 #[derive(Default)]
 pub(super) struct PreviewState {
+    pub(super) last_session_epoch: Cell<Option<boardstudio_application::SessionEpoch>>,
     pub(super) cad_scene: RefCell<Option<Rc<CadScene>>>,
     pub(super) cached_keycaps_cad_preview: RefCell<Option<Rc<KeycapsCadPreview>>>,
     pub(super) last_pcb_preview: RefCell<Option<([u8; 32], PcbPreview)>>,
@@ -373,42 +374,70 @@ impl PreviewState {
         session: &RefCell<Session>,
     ) -> bool {
         // Closed sessions retain their last accepted document for the library.
-        let closed = session.borrow().read_model().lifecycle == Lifecycle::Closed;
-        let scope_changed = scope_changed || closed;
+        let (closed, epoch) = {
+            let session = session.borrow();
+            let model = session.read_model();
+            (
+                model.lifecycle == Lifecycle::Closed,
+                model.accepted.as_ref().map(|a| a.session_epoch),
+            )
+        };
+        let previous_epoch = self.last_session_epoch.get();
+        let project_changed =
+            closed || (previous_epoch.is_some() && epoch.is_some() && previous_epoch != epoch);
+        self.last_session_epoch
+            .set(if closed { None } else { epoch });
+        let scope_changed = scope_changed || project_changed;
         let mut previews_changed = false;
         if scope_changed || snapshot_changed {
-            let need_pcb_fingerprint = !scope_changed
-                && (self.native_case_preview_fingerprint.get().is_some()
-                    || self.last_pcb_preview.borrow().is_some());
-            let source = if !need_pcb_fingerprint {
-                None
+            let native_has_published = self.native_case_preview.published().is_some();
+            if project_changed {
+                if self.native_case_preview.is_stale(|_| false) {
+                    self.cancel_native_case_preview(workers);
+                    previews_changed = true;
+                }
+                self.last_pcb_preview.borrow_mut().take();
+            } else if scope_changed {
+                // Intra-project scope switch (e.g. Split 42 Layout/Keycaps <-> Case):
+                // cancel any pending prepare for the previous scope, but retain a
+                // completed NativePreviewSnapshot + delivered models so returning to
+                // Case is immediate with zero preview_pcb/STEP rework.
+                if !native_has_published && self.native_case_preview.is_stale(|_| false) {
+                    self.cancel_native_case_preview(workers);
+                    previews_changed = true;
+                }
+                self.last_pcb_preview.borrow_mut().take();
             } else {
-                let session = session.borrow();
-                session
-                    .scope()
-                    .zip(session.read_model().accepted.as_ref())
-                    .and_then(|(scope, accepted)| {
-                        let fingerprint =
-                            crate::case_preview::pcb_preview_fingerprint(accepted, &scope)?;
-                        Some((scope, fingerprint))
-                    })
-            };
-            if self.native_case_preview.is_stale(|owner| {
-                source.as_ref().is_some_and(|(scope, fingerprint)| {
-                    scope == &owner.scope
-                        && Some(*fingerprint) == self.native_case_preview_fingerprint.get()
-                })
-            }) {
-                self.cancel_native_case_preview(workers);
-                previews_changed = true;
-            }
-            self.last_pcb_preview
-                .borrow_mut()
-                .take_if(|(fingerprint, _)| {
-                    source
-                        .as_ref()
-                        .is_none_or(|(_, current)| fingerprint != current)
+                let need_pcb_fingerprint = self.native_case_preview_fingerprint.get().is_some()
+                    || self.last_pcb_preview.borrow().is_some();
+                let accepted = need_pcb_fingerprint.then(|| {
+                    let session = session.borrow();
+                    (session.scope(), session.read_model().accepted.clone())
                 });
+                let current_fp = accepted.as_ref().and_then(|(scope, accepted)| {
+                    let scope = scope.as_ref()?;
+                    let accepted = accepted.as_ref()?;
+                    crate::case_preview::pcb_preview_fingerprint(accepted, scope)
+                });
+                if self.native_case_preview.is_stale(|owner| {
+                    accepted.as_ref().is_some_and(|(_, accepted)| {
+                        accepted.as_ref().is_some_and(|accepted| {
+                            crate::case_preview::pcb_preview_fingerprint(accepted, &owner.scope)
+                                == self.native_case_preview_fingerprint.get()
+                        })
+                    })
+                }) {
+                    self.cancel_native_case_preview(workers);
+                    previews_changed = true;
+                }
+                self.last_pcb_preview
+                    .borrow_mut()
+                    .take_if(|(fingerprint, _)| {
+                        current_fp
+                            .as_ref()
+                            .is_none_or(|current| fingerprint != current)
+                    });
+            }
             if self.layout_preview.is_stale(|owner| {
                 !closed
                     && session
@@ -420,12 +449,17 @@ impl PreviewState {
                 previews_changed = true;
             }
         }
-        if scope_changed {
+        if project_changed {
             workers.cancel_keycaps_preview();
             self.cached_keycaps_cad_preview.borrow_mut().take();
             CadWorkerPool::close_slot(&workers.keycaps_preview_worker);
             previews_changed |= self.cad_scene.borrow_mut().take().is_some();
             workers.close_case_workers();
+        } else if scope_changed {
+            // Cancel only an in-flight keycap preview request; retain the warm
+            // keycap worker, keycap mesh cache, Case exact CadScene, and Case
+            // preview worker pool across intra-project tab/half switches.
+            workers.cancel_keycaps_preview();
         }
         previews_changed
     }

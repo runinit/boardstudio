@@ -293,7 +293,7 @@ fn MechanicalSettingsBody(
             ConstructionSection {
                 config: config.clone(),
                 source: source.clone(),
-                owner: status.identity,
+                owner: status.identity.clone(),
                 pair_ready: state.pair_ready,
                 hole: state.hole,
                 extract_profile: state.extract_profile,
@@ -337,7 +337,7 @@ fn MechanicalSettingsBody(
                 DisclosureCard {
                     title: "Manufacturing overrides".to_owned(),
                     default_open: false,
-                    ManufacturingSection { targets: source.process_targets.clone(), stabilizers: source.stabilizer_fits.clone(), editable, send }
+                    sections::LazyManufacturingSection { owner: status.identity, config: config.clone(), assembly: scene.assembly, editable, send }
                 }
             }
 

@@ -186,11 +186,7 @@ pub(crate) struct Source {
     pub(super) mechanical_state: MechanicalState,
     pub(super) auto_ports: Rc<[AutoPortRow]>,
     pub(super) hole_loaded: bool,
-    pub(super) profiles: Rc<[MechanicalProfileChoice]>,
-    pub(super) profile_targets: Rc<[MechanicalProfileTargetChoice]>,
-    pub(super) process_targets: Rc<[MechanicalProcessTarget]>,
     pub(super) part_mounting: Rc<[part_mounting::PartMountingRow]>,
-    pub(super) stabilizer_fits: Rc<[MechanicalStabilizerFit]>,
     pub(super) pair_counterpart: Option<String>,
 }
 
@@ -259,25 +255,11 @@ fn project_source(
         })
         .flatten();
     Some(Source {
-        profiles: configuration
-            .as_deref()
-            .map_or_else(Vec::new, |config| profile_choices(effective, config))
-            .into(),
-        profile_targets: profile_targets(&resolved, &key.scope.board_id, configuration.as_deref())
-            .into(),
-        process_targets: configuration
-            .as_deref()
-            .map_or_else(Vec::new, |config| process_targets(config, None))
-            .into(),
         part_mounting: configuration
             .as_ref()
             .map_or_else(Vec::new, |config| {
                 part_mounting::part_mounting_rows(effective, &config.board_id)
             })
-            .into(),
-        stabilizer_fits: configuration
-            .as_deref()
-            .map_or_else(Vec::new, |config| stabilizer_fits(&resolved, config))
             .into(),
         pair_counterpart: instance_id.and_then(|id| {
             stored.hardware.as_ref()?.pairs.iter().find_map(|pair| {
@@ -674,17 +656,7 @@ pub fn use_mechanical_settings(
         }
     });
 
-    let active = current.filter(|_| in_case).zip(source).map(|((accepted, scope), mut source)| {
-        // The resolved assembly drives per-part process targets; the projected fallback
-        // stands until the first resolution lands.
-        let derived_targets = source
-            .configuration
-            .as_deref()
-            .zip(current_assembly.as_deref())
-            .map(|(config, assembly)| process_targets(config, Some(assembly)));
-        if let Some(targets) = derived_targets {
-            source.process_targets = targets.into();
-        }
+    let active = current.filter(|_| in_case).zip(source).map(|((accepted, scope), source)| {
         let mismatch = configuration
             .as_ref()
             .filter(|config| config.board_id != scope.board_id)

@@ -206,19 +206,22 @@ struct RendererSceneProjection {
     payload: Rc<ProjectedScenePayload>,
 }
 
+const WARM_PROJECTION_CAPACITY: usize = 2;
+
 thread_local! {
-    /// Single-slot warm scene payload cache paired with the warm WebGL2 host pool.
-    /// Avoids re-serializing `board_packet` JSON and re-building mesh vectors on
-    /// repeat 2D <-> 3D mounts of the same unchanged board scene.
-    static WARM_PROJECTION_CACHE: RefCell<Option<(WarmSceneKey, Rc<ProjectedScenePayload>)>> =
-        const { RefCell::new(None) };
+    /// Bounded 2-slot warm scene payload cache paired with the warm WebGL2 host
+    /// pool. Keeps both Design/Keycaps 3D and Case 3D payloads warm at once so
+    /// repeat 2D <-> 3D and Layout/Keycaps <-> Case switches skip re-serializing
+    /// `board_packet` JSON and re-building mesh vectors.
+    static WARM_PROJECTION_CACHE: RefCell<Vec<(WarmSceneKey, Rc<ProjectedScenePayload>)>> =
+        const { RefCell::new(Vec::new()) };
     static WARM_PROJECTION_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Release any cached warm 3D scene projection payload.
 pub fn clear_warm_projection_cache() {
-    WARM_PROJECTION_CACHE.with(|slot| {
-        slot.borrow_mut().take();
+    WARM_PROJECTION_CACHE.with(|cache| {
+        cache.borrow_mut().clear();
     });
     super::assembly_viewer::warm_canonical().borrow_mut().take();
 }
@@ -232,11 +235,13 @@ fn warm_projection(
     let Some(key) = key else {
         return project(None).map(Rc::new);
     };
-    let hit = WARM_PROJECTION_CACHE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .filter(|(cached, _)| *cached == key)
-            .map(|(_, payload)| payload.clone())
+    let hit = WARM_PROJECTION_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pos = cache.iter().position(|(cached, _)| *cached == key)?;
+        let entry = cache.remove(pos);
+        let payload = entry.1.clone();
+        cache.push(entry);
+        Some(payload)
     });
     if let Some(payload) = hit {
         return Ok(payload);
@@ -246,7 +251,13 @@ fn warm_projection(
         next.get()
     });
     let payload = Rc::new(project(Some(format!("warm:{generation}")))?);
-    WARM_PROJECTION_CACHE.with(|slot| *slot.borrow_mut() = Some((key, payload.clone())));
+    WARM_PROJECTION_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= WARM_PROJECTION_CAPACITY {
+            cache.remove(0);
+        }
+        cache.push((key, payload.clone()));
+    });
     Ok(payload)
 }
 
@@ -1716,10 +1727,13 @@ mod host_tests {
         });
         assert!(key(&case_source, "dark", None).is_none());
 
-        // A changed input replaces the single slot under a new renderer scene key.
+        // Two distinct scenes stay warm simultaneously; a third evicts the LRU slot.
         let light = fetch(key(&base, "light", None));
         assert_ne!(light.warm_scene_key, first.warm_scene_key);
-        assert!(!Rc::ptr_eq(&first, &fetch(key(&base, "dark", None))));
+        assert!(Rc::ptr_eq(&first, &fetch(key(&base, "dark", None))));
+        let third = fetch(key(&base, "high-contrast", None));
+        assert_ne!(third.warm_scene_key, first.warm_scene_key);
+        assert!(!Rc::ptr_eq(&light, &fetch(key(&base, "light", None))));
         let projections = projected.get();
         clear_warm_projection_cache();
         fetch(key(&base, "dark", None));

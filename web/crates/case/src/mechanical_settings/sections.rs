@@ -76,13 +76,13 @@ pub(super) fn ConstructionSection(
                 title: "Linked halves".to_owned(),
                 default_open: false,
                 finding_key: "pair".to_owned(),
-                LinkedHalvesBody { owner, ready: pair_ready, hole, editable, send }
+                LinkedHalvesBody { owner: owner.clone(), ready: pair_ready, hole, editable, send }
             }
             DisclosureCard {
                 title: "Switch fit profiles".to_owned(),
                 default_open: false,
                 finding_key: "profile".to_owned(),
-                ProfileSection { profiles: source.profiles.clone(), targets: source.profile_targets.clone(), extract: extract_profile, plate_thickness: config.plate_thickness, plate_to_pcb: config.plate_to_pcb, editable, send }
+                LazyProfileSection { owner, config: config.clone(), extract: extract_profile, editable, send }
             }
             attachments::AttachmentsSection {
                 attachments: config.attachments.clone(),
@@ -107,6 +107,82 @@ pub(super) fn ConstructionSection(
             }
 
         }
+    }
+}
+
+#[component]
+fn LazyProfileSection(
+    owner: ScopedOwner,
+    config: Rc<MechanicalConfiguration>,
+    extract: Option<MechanicalProfileExtractionPort>,
+    editable: bool,
+    send: Sender,
+) -> Element {
+    let runtime = use_context::<Rc<Runtime>>();
+    let store = use_app_store();
+    let (profiles, targets) = use_memo(use_reactive((&owner, &config), move |(owner, config)| {
+        let Some(accepted) = runtime
+            .with_model(|model| model.accepted.clone())
+            .filter(|accepted| owner.is_current(runtime.scope().as_ref(), Some(accepted), None))
+        else {
+            return (
+                Rc::<[MechanicalProfileChoice]>::from([]),
+                Rc::<[MechanicalProfileTargetChoice]>::from([]),
+            );
+        };
+        let resolved = store.resolved_document_or(&accepted);
+        let profiles = captured_case_inputs_cached(&accepted, &owner.scope)
+            .ok()
+            .map_or_else(Vec::new, |captured| profile_choices(&captured.0, &config));
+        let targets = profile_targets(&resolved, &owner.scope.board_id, Some(&config));
+        (Rc::from(profiles), Rc::from(targets))
+    }))();
+    rsx! {
+        ProfileSection {
+            profiles,
+            targets,
+            extract,
+            plate_thickness: config.plate_thickness,
+            plate_to_pcb: config.plate_to_pcb,
+            editable,
+            send,
+        }
+    }
+}
+
+#[component]
+pub(super) fn LazyManufacturingSection(
+    owner: ScopedOwner,
+    config: Rc<MechanicalConfiguration>,
+    assembly: Option<Rc<MechanicalAssembly>>,
+    editable: bool,
+    send: Sender,
+) -> Element {
+    let runtime = use_context::<Rc<Runtime>>();
+    let store = use_app_store();
+    let (targets, stabilizers) = use_memo(use_reactive(
+        (&owner, &config, &assembly),
+        move |(owner, config, assembly)| {
+            let Some(accepted) =
+                runtime
+                    .with_model(|model| model.accepted.clone())
+                    .filter(|accepted| {
+                        owner.is_current(runtime.scope().as_ref(), Some(accepted), None)
+                    })
+            else {
+                return (
+                    Rc::<[MechanicalProcessTarget]>::from([]),
+                    Rc::<[MechanicalStabilizerFit]>::from([]),
+                );
+            };
+            let resolved = store.resolved_document_or(&accepted);
+            let targets = process_targets(&config, assembly.as_deref());
+            let stabilizers = stabilizer_fits(&resolved, &config);
+            (Rc::from(targets), Rc::from(stabilizers))
+        },
+    ))();
+    rsx! {
+        ManufacturingSection { targets, stabilizers, editable, send }
     }
 }
 
