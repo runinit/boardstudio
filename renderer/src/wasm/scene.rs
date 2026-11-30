@@ -727,7 +727,6 @@ pub(super) fn push_data(
         groups: vec![id.to_owned()],
         explosion_group: None,
         explode: 0.,
-        edges: None,
         lines: Vec::new(),
         positions: data
             .positions

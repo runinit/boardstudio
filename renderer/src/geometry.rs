@@ -490,16 +490,26 @@ fn winding(points: &[[f32; 2]]) -> f32 {
 }
 
 /// Unique boundary and crease edges, independent of flat tessellation diagonals.
+#[cfg(test)]
 pub(crate) fn feature_edges(mesh: &MeshData) -> Vec<[[f32; 3]; 2]> {
-    let key = |p: [f32; 3]| p.map(|v| (v as f64 * 10000.0).round() as i64);
-    let tri_count = mesh.indices.len() / 3;
-    let mut half_edges = Vec::with_capacity(tri_count * 3);
-    for triangle in mesh.indices.as_chunks::<3>().0.iter() {
-        let p = [
+    let triangles = mesh.indices.as_chunks::<3>().0.iter().map(|triangle| {
+        [
             mesh.positions[triangle[0] as usize],
             mesh.positions[triangle[1] as usize],
             mesh.positions[triangle[2] as usize],
-        ];
+        ]
+    });
+    feature_edges_from_triangles(triangles, mesh.indices.len() / 3)
+}
+
+/// Unique boundary and crease edges directly from a triangle stream.
+pub(crate) fn feature_edges_from_triangles(
+    triangles: impl Iterator<Item = [[f32; 3]; 3]>,
+    tri_count_hint: usize,
+) -> Vec<[[f32; 3]; 2]> {
+    let key = |p: [f32; 3]| p.map(|v| (v as f64 * 10000.0).round() as i64);
+    let mut half_edges = Vec::with_capacity(tri_count_hint * 3);
+    for p in triangles {
         let a = three_d::Vec3::from(p[1]) - three_d::Vec3::from(p[0]);
         let b = three_d::Vec3::from(p[2]) - three_d::Vec3::from(p[0]);
         use three_d::InnerSpace;

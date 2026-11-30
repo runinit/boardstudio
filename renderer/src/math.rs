@@ -268,6 +268,61 @@ pub(crate) fn live_pose_matrices(id_count: usize, matrices: &[f32]) -> Result<Ve
         .collect())
 }
 
+/// The eight corners of an axis-aligned bounding box `[min, max]`.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn aabb_corners(min: Vec3, max: Vec3) -> [Vec3; 8] {
+    [
+        Vec3::new(min.x, min.y, min.z),
+        Vec3::new(max.x, min.y, min.z),
+        Vec3::new(min.x, max.y, min.z),
+        Vec3::new(max.x, max.y, min.z),
+        Vec3::new(min.x, min.y, max.z),
+        Vec3::new(max.x, min.y, max.z),
+        Vec3::new(min.x, max.y, max.z),
+        Vec3::new(max.x, max.y, max.z),
+    ]
+}
+
+/// Slab intersection test between ray `origin + t * direction` (`0 <= t <= max_t`)
+/// and axis-aligned bounding box `[min, max]`. Pads each slab slightly so flat
+/// axis-aligned triangles never suffer false-negative culls from float rounding.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn ray_intersects_aabb(
+    origin: Vec3,
+    direction: Vec3,
+    min: Vec3,
+    max: Vec3,
+    max_t: f32,
+) -> bool {
+    const EPS: f32 = 1e-4;
+    let mut t_min = 0.0_f32;
+    let mut t_max = max_t;
+    for (o, d, lo, hi) in [
+        (origin.x, direction.x, min.x - EPS, max.x + EPS),
+        (origin.y, direction.y, min.y - EPS, max.y + EPS),
+        (origin.z, direction.z, min.z - EPS, max.z + EPS),
+    ] {
+        if d.abs() < 1e-12 {
+            if o < lo || o > hi {
+                return false;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t0 = (lo - o) * inv;
+            let mut t1 = (hi - o) * inv;
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            t_min = t_min.max(t0);
+            t_max = t_max.min(t1);
+            if t_min > t_max {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod live_preview_tests {
     use super::*;
@@ -476,5 +531,85 @@ mod projection_tests {
         assert!(top_up[0].abs() < 1e-5);
         assert!((top_up[1] - 1.0).abs() < 1e-5);
         assert!(top_up[2].abs() < 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod aabb_tests {
+    use super::*;
+
+    #[test]
+    fn aabb_corners_enumerate_all_eight_extrema() {
+        let min = Vec3::new(-2.0, 3.0, -5.0);
+        let max = Vec3::new(4.0, 7.0, 1.0);
+        let corners = aabb_corners(min, max);
+        assert_eq!(corners.len(), 8);
+        let mut lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut hi = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for c in corners {
+            lo.x = lo.x.min(c.x);
+            lo.y = lo.y.min(c.y);
+            lo.z = lo.z.min(c.z);
+            hi.x = hi.x.max(c.x);
+            hi.y = hi.y.max(c.y);
+            hi.z = hi.z.max(c.z);
+        }
+        assert_eq!(lo, min);
+        assert_eq!(hi, max);
+    }
+
+    #[test]
+    fn ray_aabb_early_out_handles_hits_misses_flat_boxes_and_max_t() {
+        let min = Vec3::new(-1.0, -2.0, 3.0);
+        let max = Vec3::new(1.0, 2.0, 3.0); // Zero-thickness flat triangle slab at z=3.
+
+        // Straight-down parallel ray hitting flat slab.
+        assert!(ray_intersects_aabb(
+            Vec3::new(0.0, 0.0, 10.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            min,
+            max,
+            f32::INFINITY,
+        ));
+        // Straight-down ray missing in X.
+        assert!(!ray_intersects_aabb(
+            Vec3::new(2.0, 0.0, 10.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            min,
+            max,
+            f32::INFINITY,
+        ));
+        // Closer hit already recorded at max_t = 5.0 (slab is at t = 7.0).
+        assert!(!ray_intersects_aabb(
+            Vec3::new(0.0, 0.0, 10.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            min,
+            max,
+            5.0,
+        ));
+        // Slab behind ray origin.
+        assert!(!ray_intersects_aabb(
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            min,
+            max,
+            f32::INFINITY,
+        ));
+        // Ray starting inside a volumetric box.
+        assert!(ray_intersects_aabb(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+            0.5,
+        ));
+        // Grazing hit on an edge boundary.
+        assert!(ray_intersects_aabb(
+            Vec3::new(1.0, 2.0, 10.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            min,
+            max,
+            f32::INFINITY,
+        ));
     }
 }
