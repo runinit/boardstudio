@@ -7,11 +7,16 @@ pub mod features;
 mod gasket;
 pub mod halves;
 pub mod inputs;
+pub mod live_interference;
 pub mod rules;
 pub use boardstudio_model::mechanical::pair;
 pub use change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 pub use edit::{MechanicalEditDisposition, evaluate_edit};
 pub use inputs::{MechanicalInputs, effective_inputs};
+pub use live_interference::{
+    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
+    MarkerPose, build_live_snapshot, evaluate_drag,
+};
 
 mod compilers;
 pub(crate) use compilers::is_monolithic_tray;
