@@ -23,7 +23,7 @@ impl Runtime {
     }
 
     async fn model_worker(&self, scope: &Scope) -> Result<Rc<CadWorker>, String> {
-        let worker = self.workers.case_worker(scope, false)?;
+        let worker = self.workers.model_worker(scope)?;
         worker.ready().await.map_err(|error| error.to_string())?;
         Ok(worker)
     }

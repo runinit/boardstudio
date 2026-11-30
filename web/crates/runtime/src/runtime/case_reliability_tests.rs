@@ -1,7 +1,10 @@
 use super::*;
 use crate::test_support::{TestDoc, block_on};
 use boardstudio_model::model::Vec2;
-use boardstudio_web_host::cad_jobs::{CadReply, CadReplyOutcome};
+use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadReply, CadReplyOutcome, CadVendorStep};
+use futures_channel::oneshot;
+use std::pin::pin;
+use std::task::{Context, Waker};
 
 fn generated_case_document() -> ProjectDoc {
     TestDoc::new("generated-case")
@@ -32,24 +35,318 @@ fn success_reply(request: &CadRequest, result: Option<CadResult>) -> CadReply {
     }
 }
 
+fn start_job(runtime: &Runtime, scope: &Scope) -> JobId {
+    runtime
+        .session
+        .borrow_mut()
+        .start_generation(runtime.operation(), scope.clone())
+        .effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::RunGeneration { job_id, .. } => Some(job_id),
+            _ => None,
+        })
+        .expect("saved fixture starts generation")
+}
+
+fn preview_reply(request: &CadRequest) -> CadReply {
+    assert_eq!(request.operation, CadOperation::Preview);
+    let bodies = request
+        .prepared
+        .as_ref()
+        .unwrap()
+        .bodies
+        .iter()
+        .map(|body| CadBodyMesh {
+            id: body.body.id.clone(),
+            name: body.body.name.clone(),
+            positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        })
+        .collect();
+    success_reply(
+        request,
+        Some(CadResult {
+            revision: request.identity.revision,
+            bodies,
+            ..CadResult::default()
+        }),
+    )
+}
+
+fn two_piece_document() -> ProjectDoc {
+    use boardstudio_model::model::{EnclosureArchitecture, TwoPieceSpec};
+
+    let mut document = generated_case_document();
+    let mut config =
+        boardstudio_core_mechanical::mechanical::edit::default_configuration(&document, "board")
+            .unwrap();
+    config.architecture = Some(EnclosureArchitecture::TwoPiece {
+        spec: TwoPieceSpec {
+            bezel_top_height: 8.0,
+            bezel_margin: 2.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+        },
+    });
+    document.mechanical = Some(config);
+    document
+}
+
+#[test]
+fn model_operations_share_one_worker_while_case_preview_runs_independently() {
+    for scope_change in [true, false] {
+        let runtime = open(two_piece_document());
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        let revision = snapshot.document.revision;
+        let (release_decode, decode_ready) = oneshot::channel();
+        let decode_ready = RefCell::new(Some(decode_ready));
+        let model_requests = Rc::new(RefCell::new(Vec::new()));
+        let model = Rc::new(CadWorker::mock_async({
+            let model_requests = model_requests.clone();
+            move |request| {
+                model_requests.borrow_mut().push(request.operation);
+                let parked = (request.operation == CadOperation::ReadStep)
+                    .then(|| decode_ready.borrow_mut().take().unwrap());
+                async move {
+                    if let Some(parked) = parked {
+                        parked.await.unwrap();
+                    }
+                    Err("fixture model transport".into())
+                }
+            }
+        }));
+        let previews = (0..3)
+            .map(|_| Rc::new(CadWorker::mock(|request| Ok(preview_reply(request)))))
+            .collect::<Vec<_>>();
+        runtime.workers.inject_model_worker(&scope, model.clone());
+        runtime.workers.inject_case_pool(&scope, previews.clone());
+        let step_bytes = b"model fixture".to_vec();
+        let digest = boardstudio_core_kernel::hash::sha256_hex(&step_bytes);
+        let bytes = VerifiedModelBytes::verify(step_bytes, &digest)
+            .unwrap()
+            .with_packaged_source();
+        let mut decode = pin!(runtime.read_step_model(
+            bytes,
+            CadStepImportOptions::default(),
+            StepReadContext {
+                scope: scope.clone(),
+                token: snapshot.token,
+                revision,
+                is_current: Rc::new(|| true),
+                collision: false,
+            }
+        ));
+        assert!(
+            decode
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        assert_eq!(*model_requests.borrow(), [CadOperation::ReadStep]);
+
+        assert!(runtime.start_generation(scope.clone()));
+        let scene = runtime
+            .cad_scene()
+            .expect("preview completes while STEP is parked");
+        assert!(scene.exact);
+        assert_eq!(*model_requests.borrow(), [CadOperation::ReadStep]);
+        runtime.cancel_native_case_preview();
+        let cancellations = model.cancellations();
+        assert!(matches!(cancellations.as_slice(), [job] if job.starts_with("case-model-step-")));
+        assert!(
+            previews
+                .iter()
+                .all(|worker| worker.cancellations().is_empty())
+        );
+        release_decode.send(()).unwrap();
+        assert_eq!(
+            block_on(decode).err().as_deref(),
+            Some("fixture model transport")
+        );
+
+        let subject = |id: &str| CadCollisionSubject::VendorModel {
+            id: id.into(),
+            reference: id.into(),
+            row_transform_f64: crate::model_delivery::IDENTITY_ROW_TRANSFORM_F64,
+            vendor_step: Some(Rc::new(CadVendorStep {
+                source_sha256: digest.clone(),
+                ..CadVendorStep::default()
+            })),
+        };
+        let collision = block_on(runtime.query_collision_subjects(
+            &subject("left"),
+            &subject("right"),
+            0.2,
+            None,
+            scope.clone(),
+            snapshot.token,
+            revision,
+            Rc::new(|| true),
+        ));
+        assert_eq!(collision.err().as_deref(), Some("fixture model transport"));
+        let analysis =
+            block_on(runtime.analyze_generated_case_body(&scene, "bottom", None, Rc::new(|| true)));
+        assert_eq!(analysis.err().as_deref(), Some("fixture model transport"));
+        assert_eq!(
+            *model_requests.borrow(),
+            [
+                CadOperation::ReadStep,
+                CadOperation::CollisionQuery,
+                CadOperation::AnalyzeGeneratedBody
+            ]
+        );
+        if scope_change {
+            let document = TestDoc::new("new-scope").board("other", &[]).build();
+            runtime.open_project(document).unwrap();
+        } else {
+            runtime.workers.close_all();
+        }
+        assert!(model.is_closed());
+        assert!(previews.iter().all(|worker| worker.is_closed()));
+    }
+}
+
+#[test]
+fn preview_batches_run_together_publish_in_assembly_order_and_broadcast_cancel() {
+    for cancel in [false, true] {
+        let runtime = open(two_piece_document());
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        let job_id = start_job(&runtime, &scope);
+        let mut releases = Vec::new();
+        let mut requests_by_slot = Vec::new();
+        let workers = (0..3)
+            .map(|_| {
+                let (sender, receiver) = oneshot::channel();
+                releases.push(sender);
+                let waiting = RefCell::new(Some(receiver));
+                let request_seen = Rc::new(RefCell::new(None));
+                requests_by_slot.push(request_seen.clone());
+                Rc::new(CadWorker::mock_async(move |request| {
+                    *request_seen.borrow_mut() = Some(request.clone());
+                    let receiver = waiting.borrow_mut().take().unwrap();
+                    let reply = preview_reply(request);
+                    async move {
+                        receiver.await.unwrap();
+                        Ok(reply)
+                    }
+                }))
+            })
+            .collect::<Vec<_>>();
+        runtime.workers.inject_case_pool(&scope, workers.clone());
+        let mut generation = pin!(runtime.generate(job_id, scope, snapshot));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(generation.as_mut().poll(&mut context).is_pending());
+        let job = format!("case-{}", job_id.0);
+        for (slot, (request, expected)) in requests_by_slot
+            .iter()
+            .zip([
+                &["bottom"][..],
+                &["top-case"],
+                &["plate", "plate-foam", "bottom-foam"],
+            ])
+            .enumerate()
+        {
+            let request = request.borrow();
+            let request = request
+                .as_ref()
+                .expect("each batch was dispatched before any reply");
+            assert_eq!(request.job_id, job);
+            assert_eq!(request.request_id, format!("{job}-Preview-w{slot}"));
+            let bodies = &request.prepared.as_ref().unwrap().bodies;
+            let mut ids = bodies
+                .iter()
+                .map(|body| body.body.id.as_str())
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            let mut expected = expected.to_vec();
+            expected.sort_unstable();
+            assert_eq!(ids, expected);
+        }
+        if cancel {
+            runtime.cancel_generation();
+            for worker in &workers {
+                assert_eq!(worker.cancellations(), [job.as_str()]);
+            }
+        }
+        let last = releases.len() - 1;
+        for (index, sender) in releases.into_iter().rev().enumerate() {
+            sender.send(()).unwrap();
+            assert_eq!(
+                generation.as_mut().poll(&mut context).is_ready(),
+                index == last
+            );
+            if index != last {
+                assert!(
+                    runtime.cad_scene().is_none(),
+                    "no partially published scene"
+                );
+            }
+        }
+        if cancel {
+            assert!(runtime.cad_scene().is_none());
+            assert!(matches!(
+                runtime.model().generation,
+                boardstudio_application::GenerationStatus::Cancelled { job_id: id } if id == job_id
+            ));
+        } else {
+            let scene = runtime.cad_scene().expect("all batches completed");
+            assert!(scene.exact);
+            assert!(scene.result.step.is_empty());
+            assert!(scene.result.mesh.is_none());
+            let expected = scene
+                .prepared
+                .bodies
+                .iter()
+                .map(|body| body.body.id.as_str());
+            assert!(
+                scene
+                    .result
+                    .bodies
+                    .iter()
+                    .map(|body| body.id.as_str())
+                    .eq(expected)
+            );
+        }
+    }
+}
+
+#[test]
+fn preview_transport_fault_retires_only_its_worker_and_publishes_no_scene() {
+    let runtime = open(two_piece_document());
+    let scope = runtime.scope().unwrap();
+    let snapshot = runtime.accepted_snapshot().unwrap();
+    let job = start_job(&runtime, &scope);
+    let bottom = Rc::new(CadWorker::mock(|request| Ok(preview_reply(request))));
+    let top = Rc::new(CadWorker::mock(|_| Err("fixture transport fault".into())));
+    let sheets = Rc::new(CadWorker::mock(|request| Ok(preview_reply(request))));
+    runtime
+        .workers
+        .inject_case_pool(&scope, vec![bottom.clone(), top.clone(), sheets.clone()]);
+    block_on(runtime.generate(job, scope.clone(), snapshot));
+    assert!(matches!(
+        runtime.model().generation,
+        boardstudio_application::GenerationStatus::Failed { job_id, .. } if job_id == job
+    ));
+    assert!(runtime.cad_scene().is_none());
+    assert!(top.is_closed());
+    for (index, healthy) in [(0, bottom), (2, sheets)] {
+        let reused = runtime.workers.case_preview_worker(&scope, index).unwrap();
+        assert!(Rc::ptr_eq(&healthy, &reused));
+        assert!(block_on(reused.ready()).is_ok());
+    }
+}
+
 #[test]
 fn stale_generation_keeps_the_worker_but_malformed_success_closes_it() {
     for stale in [true, false] {
         let runtime = open(generated_case_document());
         let scope = runtime.scope().unwrap();
         let snapshot = runtime.accepted_snapshot().unwrap();
-        let step = runtime
-            .session
-            .borrow_mut()
-            .start_generation(OperationId(42), scope.clone());
-        let job_id = step
-            .effects
-            .iter()
-            .find_map(|effect| match effect {
-                Effect::RunGeneration { job_id, .. } => Some(*job_id),
-                _ => None,
-            })
-            .expect("saved fixture starts generation");
+        let job_id = start_job(&runtime, &scope);
         let worker = Rc::new(CadWorker::mock(move |request| {
             assert_eq!(request.operation, CadOperation::Preview);
             let mut reply = success_reply(request, None);
@@ -58,13 +355,13 @@ fn stale_generation_keeps_the_worker_but_malformed_success_closes_it() {
             }
             Ok(reply)
         }));
-        *runtime.workers.cad_worker.borrow_mut() = Some((scope.clone(), worker.clone()));
+        runtime.workers.inject_case_worker(&scope, worker.clone());
 
         let result =
             block_on(runtime.generate_current(job_id, &scope, &snapshot, &Cell::new(false)));
         if stale {
             assert!(matches!(result, Err(CadJobError::Stale(_))), "{result:?}");
-            let reused = runtime.workers.case_worker(&scope, false).unwrap();
+            let reused = runtime.workers.case_preview_worker(&scope, 0).unwrap();
             assert!(Rc::ptr_eq(&worker, &reused));
         } else {
             assert!(matches!(result, Err(CadJobError::Failed(_))), "{result:?}");

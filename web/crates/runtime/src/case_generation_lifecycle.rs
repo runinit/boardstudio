@@ -11,12 +11,13 @@ use boardstudio_core_mechanical::mechanical::{
 };
 use boardstudio_model::model::{ProjectDoc, SceneDelta};
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 const PHYSICAL_FINGERPRINT_CACHE_CAP: usize = 8;
+pub const AUTO_GENERATION_DEBOUNCE_MS: u32 = 175;
 
 struct PhysicalFingerprintCacheEntry {
     doc_weak: Weak<ProjectDoc>,
@@ -105,6 +106,7 @@ pub struct CaseGenerationOwner {
 pub struct AutomaticCaseGeneration {
     enabled: bool,
     attempted: Option<CaseGenerationOwner>,
+    debounce_sequence: Cell<u64>,
 }
 
 /// Fingerprint the committed physical inputs that determine a Case result.
@@ -351,8 +353,33 @@ impl AutomaticCaseGeneration {
     pub fn new() -> Self {
         Self {
             enabled: true,
-            attempted: None,
+            ..Self::default()
         }
+    }
+
+    pub fn debounce_delay_ms(has_prior_scene_for_scope: bool) -> u32 {
+        if has_prior_scene_for_scope {
+            AUTO_GENERATION_DEBOUNCE_MS
+        } else {
+            0
+        }
+    }
+
+    /// Invalidate a pending timer without dirtying subscribers to generation state.
+    pub fn supersede_pending(&self) -> u64 {
+        let sequence = self.debounce_sequence.get().wrapping_add(1);
+        self.debounce_sequence.set(sequence);
+        sequence
+    }
+
+    pub fn is_pending(&self, sequence: u64) -> bool {
+        self.debounce_sequence.get() == sequence
+    }
+
+    pub fn attempted_other_owner(&self, owner: &CaseGenerationOwner) -> bool {
+        self.attempted
+            .as_ref()
+            .is_some_and(|attempted| attempted != owner)
     }
 
     /// Read-only check matching [`Self::observe`], so callers can peek before
@@ -387,8 +414,9 @@ impl AutomaticCaseGeneration {
         true
     }
 
-    /// Suppress automatic restart of a manually cancelled job for this snapshot.
+    /// Let an explicit build or cancellation settle this snapshot's automatic attempt.
     pub fn record_attempt(&mut self, owner: CaseGenerationOwner) {
+        self.supersede_pending();
         self.attempted = Some(owner);
     }
 
@@ -399,6 +427,7 @@ impl AutomaticCaseGeneration {
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
+        self.supersede_pending();
         self.enabled = enabled;
         if !enabled {
             self.attempted = None;
@@ -537,10 +566,7 @@ mod tests {
     fn live_generation_starts_once_for_each_eligible_owner_and_honors_pause() {
         let first = owner(10, 4);
         let second = owner(11, 5);
-        let mut state = AutomaticCaseGeneration {
-            enabled: true,
-            attempted: None,
-        };
+        let mut state = AutomaticCaseGeneration::new();
 
         assert!(state.observe(Some(first.clone()), true, false, false));
         assert!(!state.observe(Some(first.clone()), true, false, false));
@@ -554,11 +580,14 @@ mod tests {
     }
 
     #[test]
+    fn only_edits_with_a_completed_scene_in_scope_wait_for_debounce() {
+        assert_eq!(AutomaticCaseGeneration::debounce_delay_ms(false), 0);
+        assert_eq!(AutomaticCaseGeneration::debounce_delay_ms(true), 175);
+    }
+
+    #[test]
     fn ineligible_busy_or_reusable_contexts_do_not_start_generation() {
-        let mut state = AutomaticCaseGeneration {
-            enabled: true,
-            attempted: None,
-        };
+        let mut state = AutomaticCaseGeneration::new();
         let current = owner(10, 4);
 
         assert!(!state.observe(Some(current.clone()), false, false, false));
@@ -570,10 +599,7 @@ mod tests {
     #[test]
     fn transient_ineligibility_does_not_retry_a_terminal_owner() {
         let current = owner(10, 4);
-        let mut state = AutomaticCaseGeneration {
-            enabled: true,
-            attempted: None,
-        };
+        let mut state = AutomaticCaseGeneration::new();
 
         assert!(state.observe(Some(current.clone()), true, false, false));
         assert!(!state.observe(Some(current.clone()), false, false, false));

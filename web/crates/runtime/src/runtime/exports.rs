@@ -1,6 +1,8 @@
 //! Export entry points, export leases and artifact generation.
 use super::*;
-use boardstudio_web_host::cad_jobs::CadReplyOutcome;
+use boardstudio_model::model::BodyRole;
+use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadReplyOutcome};
+use std::{future::poll_fn, task::Poll};
 
 impl Runtime {
     fn require_accepted_scope(&self, alert: Option<&str>) -> Option<(AcceptedSnapshot, Scope)> {
@@ -263,57 +265,135 @@ impl Runtime {
         guard()?;
         let contours = captured_board_contours(snapshot, scope)?
             .ok_or_else(|| CadJobError::Blocked("Case contours unavailable".into()))?;
-        let worker = self
-            .workers
-            .case_worker(scope, false)
-            .map_err(CadJobError::Failed)?;
-        worker
-            .ready()
-            .await
-            .map_err(|error| CadJobError::Failed(error.to_string()))?;
-        guard()?;
         let physical_fingerprint =
             crate::case_generation_lifecycle::physical_case_fingerprint(snapshot, scope);
-        // Run `CadOperation::Preview`: the worker builds each exact body through
-        // `preview_body` (warming the per-body B-rep + mesh cache), yields
-        // cooperatively between bodies so cancellation lands promptly, and returns
-        // per-body meshes without generating or transferring discarded STEP bytes.
-        // Manufacturing exports run `ExportStep`/`ExportStl` on their own worker.
-        let operation = CadOperation::Preview;
-        let request = prepared_cad_request(
-            format!("{job}-{operation:?}"),
-            job.clone(),
-            &prepared.identity,
-            operation,
-            prepared.prepared.clone(),
-        );
-        let reply = worker.request(request.clone()).await.map_err(|error| {
-            worker.close();
-            CadJobError::Failed(error.to_string())
-        })?;
+        let result = self
+            .generate_preview_batches(scope, &job, &prepared.identity, &prepared.prepared, &guard)
+            .await;
         guard()?;
-        // A correlated provider refusal is safe to report without discarding the worker.
-        // Worker transport failures arrive as request errors; malformed success is fatal too.
-        let provider_refused = reply.outcome == CadReplyOutcome::Failed;
-        let result = validate_reply(&request, reply, &prepared.identity);
-        if !provider_refused && matches!(&result, Err(CadJobError::Failed(_))) {
-            worker.close();
-        }
-        let mut result = result?;
-        result.step = Vec::new();
+        let result = result?;
         *self.previews.cad_scene.borrow_mut() = Some(Rc::new(CadScene {
             scope: scope.clone(),
             token: snapshot.token,
             snapshot: snapshot.clone(),
             result,
-            prepared: prepared.prepared.clone(),
+            prepared: prepared.prepared,
             physical_fingerprint,
-            mechanical: prepared.mechanical_assembly.clone(),
+            mechanical: prepared.mechanical_assembly,
             exact: true,
             contours,
         }));
         self.notify_dirty(DirtySlices::PREVIEWS);
         Ok(())
+    }
+
+    async fn generate_preview_batches(
+        &self,
+        scope: &Scope,
+        job: &str,
+        identity: &CadSnapshotIdentity,
+        prepared: &PreparedCaseAssemblyIR,
+        guard: &impl Fn() -> Result<(), CadJobError>,
+    ) -> Result<CadResult, CadJobError> {
+        if prepared.bodies.is_empty() {
+            return Err(CadJobError::Failed(
+                "Case assembly requires at least one body".into(),
+            ));
+        }
+        let capacity = self.workers.case_preview_capacity(scope);
+        let mut batches = vec![(Vec::new(), Vec::new()); capacity];
+        for (index, body) in prepared.bodies.iter().enumerate() {
+            let (indices, bodies) = &mut batches[body_pool_slot(body, capacity)];
+            indices.push(index);
+            bodies.push(body.clone());
+        }
+
+        let failed = Cell::new(false);
+        let mut tasks = batches
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (_, bodies))| !bodies.is_empty())
+            .map(|(slot, (indices, bodies))| {
+                let failed = &failed;
+                Some(Box::pin(async move {
+                    if failed.get() {
+                        return Err(CadJobError::Cancelled);
+                    }
+                    let worker = self
+                        .workers
+                        .case_preview_worker(scope, slot)
+                        .map_err(CadJobError::Failed)?;
+                    worker.ready().await.map_err(|error| {
+                        worker.close();
+                        CadJobError::Failed(error.to_string())
+                    })?;
+                    guard()?;
+                    if failed.get() {
+                        return Err(CadJobError::Cancelled);
+                    }
+                    let request = prepared_cad_request(
+                        format!("{job}-Preview-w{slot}"),
+                        job.to_owned(),
+                        identity,
+                        CadOperation::Preview,
+                        PreparedCaseAssemblyIR {
+                            revision: prepared.revision,
+                            bodies,
+                        },
+                    );
+                    let reply = worker.request(&request).await.map_err(|error| {
+                        worker.close();
+                        CadJobError::Failed(error.to_string())
+                    })?;
+                    guard()?;
+                    // A correlated provider refusal leaves the worker and its cache usable.
+                    let provider_refused = reply.outcome == CadReplyOutcome::Failed;
+                    let result = validate_reply(&request, reply, identity);
+                    if !provider_refused && matches!(&result, Err(CadJobError::Failed(_))) {
+                        worker.close();
+                    }
+                    Ok(indices.into_iter().zip(result?.bodies))
+                }))
+            })
+            .collect::<Vec<_>>();
+        let mut failure = None;
+        let mut meshes = Vec::<(usize, CadBodyMesh)>::with_capacity(prepared.bodies.len());
+        poll_fn(|context| {
+            for task in &mut tasks {
+                let Some(future) = task.as_mut() else {
+                    continue;
+                };
+                if let Poll::Ready(result) = future.as_mut().poll(context) {
+                    *task = None;
+                    match result {
+                        Ok(batch) => meshes.extend(batch),
+                        Err(error) if !failed.replace(true) => {
+                            failure = Some(error);
+                            // Drain already-dispatched siblings so their request deadlines stay armed.
+                            if guard().is_ok() {
+                                self.workers.cancel_case_job(job);
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            if tasks.iter().any(Option::is_some) {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        meshes.sort_unstable_by_key(|(index, _)| *index);
+        Ok(CadResult {
+            revision: prepared.revision,
+            bodies: meshes.into_iter().map(|(_, mesh)| mesh).collect(),
+            ..CadResult::default()
+        })
     }
     pub(super) fn require_export_current(
         &self,
@@ -327,6 +407,23 @@ impl Runtime {
             Err("Export lease is no longer current.".into())
         }
     }
+}
+
+fn body_pool_slot(body: &PreparedCaseIR, capacity: usize) -> usize {
+    // Keep the same role on the same worker even when other roles disappear on edit.
+    let affinity = match body.body.effective_role() {
+        BodyRole::BottomCase => 0,
+        BodyRole::TopCase | BodyRole::MidLayer => 1,
+        BodyRole::GasketElement => {
+            2 + body
+                .body
+                .id
+                .bytes()
+                .fold(0, |parity, byte| parity ^ (byte & 1)) as usize
+        }
+        _ => 2,
+    };
+    affinity % capacity
 }
 
 pub(super) fn outline_geometry<'a>(
@@ -355,7 +452,7 @@ mod tests {
     use crate::test_support::{block_on, in_process_support::opened_session};
 
     #[test]
-    fn blocked_preparation_preserves_the_shared_worker_slot() {
+    fn blocked_preparation_preserves_the_preview_worker_slot() {
         let runtime = crate::runtime::test_hooks::new_runtime().unwrap();
         let (mut session, snapshot, scope) = opened_session();
         let start = session.start_generation(OperationId(2), scope.clone());
@@ -369,86 +466,14 @@ mod tests {
             .unwrap();
         *runtime.session.borrow_mut() = session;
         let worker = Rc::new(CadWorker::mock(|_| panic!("blocked work must stay local")));
-        *runtime.workers.cad_worker.borrow_mut() = Some((scope.clone(), worker.clone()));
+        runtime.workers.inject_case_worker(&scope, worker.clone());
 
         block_on(runtime.generate(job_id, scope.clone(), snapshot));
         assert!(matches!(
             runtime.model().generation,
             boardstudio_application::GenerationStatus::Blocked { .. }
         ));
-        let reused = runtime.workers.case_worker(&scope, false).unwrap();
+        let reused = runtime.workers.case_preview_worker(&scope, 0).unwrap();
         assert!(Rc::ptr_eq(&worker, &reused));
-    }
-
-    #[test]
-    fn generate_current_requests_preview_meshes_without_step_and_marks_scene_exact() {
-        use crate::test_support::TestDoc;
-        use boardstudio_model::model::Vec2;
-        use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadReply, CadResult};
-
-        let document = TestDoc::new("preview-case")
-            .board("board", &[])
-            .rect_outline(
-                "board",
-                Vec2 { x: 27.0, y: 22.0 },
-                Vec2 { x: 32.0, y: 21.0 },
-            )
-            .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).expect("fixture opens");
-        let scope = runtime.scope().unwrap();
-        let snapshot = runtime.accepted_snapshot().unwrap();
-        let start = runtime
-            .session
-            .borrow_mut()
-            .start_generation(OperationId(7), scope.clone());
-        let job_id = start
-            .effects
-            .iter()
-            .find_map(|effect| match effect {
-                Effect::RunGeneration { job_id, .. } => Some(*job_id),
-                _ => None,
-            })
-            .expect("saved fixture starts generation");
-        let worker = Rc::new(CadWorker::mock(|request| {
-            assert_eq!(request.operation, CadOperation::Preview);
-            let bodies = request
-                .prepared
-                .as_ref()
-                .expect("preview request includes prepared case")
-                .bodies
-                .iter()
-                .map(|body| CadBodyMesh {
-                    id: body.body.id.clone(),
-                    name: body.body.name.clone(),
-                    positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-                    normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
-                })
-                .collect();
-            Ok(CadReply {
-                request_id: request.request_id.clone(),
-                job_id: request.job_id.clone(),
-                identity: request.identity.clone(),
-                operation: request.operation,
-                outcome: CadReplyOutcome::Completed,
-                result: Some(CadResult {
-                    revision: request.identity.revision,
-                    step: Vec::new(),
-                    mesh: None,
-                    bodies,
-                    ..CadResult::default()
-                }),
-                error: None,
-            })
-        }));
-        *runtime.workers.cad_worker.borrow_mut() = Some((scope.clone(), worker));
-
-        block_on(runtime.generate_current(job_id, &scope, &snapshot, &Cell::new(false)))
-            .expect("mesh-only preview generation succeeds");
-        let scene = runtime.cad_scene().expect("cad scene is published");
-        assert!(scene.exact);
-        assert!(scene.result.step.is_empty());
-        assert!(scene.result.mesh.is_none());
-        assert!(!scene.result.bodies.is_empty());
     }
 }
