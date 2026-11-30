@@ -60,6 +60,11 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let host = use_hook(|| Rc::new(RefCell::new(None::<Rc<RendererPageHost>>)));
     let canvas = use_hook(|| Rc::new(RefCell::new(None::<crate::dom::Element>)));
     let pointer = use_hook(|| Rc::new(RefCell::new(None::<PointerOwner>)));
+    let drag_tool = use_signal(crate::viewport_3d::camera::CameraDragTool::default);
+    let space_held = use_hook(|| Rc::new(Cell::new(false)));
+    let suppress_context_menu = use_hook(|| Rc::new(Cell::new(false)));
+    let _space_listeners =
+        use_hook(|| Rc::new(RendererPageHost::space_pan_listeners(space_held.clone())));
     let applied = use_hook(|| Rc::new(RefCell::new(None::<ViewerIdentity>)));
     let last_hovered = use_hook(|| Rc::new(RefCell::new(None::<String>)));
     let submitted = use_hook(|| Rc::new(Cell::new(0)));
@@ -154,6 +159,9 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         host: host.clone(),
         canvas,
         pointer,
+        drag_tool,
+        space_held,
+        suppress_context_menu,
         owner: props.owner.clone(),
         identity: props.projection.identity.clone(),
         source: props.current_source.clone(),
@@ -256,6 +264,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             edit_mode,
             status,
             camera,
+            drag_tool,
             select_layer,
             change_display,
             hide_inline_toolbar: props.hide_inline_toolbar,
@@ -271,6 +280,10 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
                     onlostpointercapture: on_pointer_cancel,
                     onkeydown: interaction.bind_key(ViewportInteraction::key),
                     onwheel: interaction.bind_wheel(ViewportInteraction::wheel),
+                    oncontextmenu: {
+                        let interaction = interaction.clone();
+                        move |event| interaction.context_menu(&event)
+                    },
                 }
         }
     }
