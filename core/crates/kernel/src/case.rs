@@ -933,19 +933,29 @@ fn offset_single(path: &[Vec2], distance: f64, id: &str) -> Result<Vec<Vec<Vec2>
 // Offset only the outer contours on the shared 0.001 mm grid without building
 // a dummy `CaseIR`/`CaseAssemblyIR`/`CaseBody`. Factored from the
 // clearance path in `prepare`: normalize once, run one `outline`, and keep
-// the first ring of every booleaned shape as an outer contour.
-pub fn offset_outer_contours(contours: &[Contour], amount: f64) -> Result<Vec<Contour>, String> {
-    const ID: &str = "offset_outer_contours";
-    if contours.is_empty() {
-        return Err(format!(
-            "Case body '{ID}' requires at least one outer contour"
-        ));
+// the first ring of every booleaned shape as an outer contour. Error text
+// uses the caller-supplied body `id`, matching `prepare` diagnostics.
+pub fn offset_outer_contours(
+    contours: &[Contour],
+    amount: f64,
+    id: &str,
+) -> Result<Vec<Contour>, String> {
+    if !amount.is_finite() || amount < 0.0 {
+        return Err(format!("Case body '{id}' clearance must be non-negative"));
     }
     if amount == 0.0 {
-        return Ok(contours.to_vec());
+        // Mirror `prepare` at zero clearance: clean, validate, and group,
+        // returning the region outers (holes are the caller's passthrough).
+        return Ok(group_contours(clean_unoffset_contours(contours, id)?, id)?
+            .into_iter()
+            .map(|(outer, _)| Contour {
+                points: outer,
+                hole: false,
+            })
+            .collect());
     }
-    let input = normalize_contours(contours, ID)?;
-    let shapes = offset_shapes(&input, amount, ID, "offset")?;
+    let input = normalize_contours(contours, id)?;
+    let shapes = offset_shapes(&input, amount, id, "offset")?;
     Ok(shapes
         .into_iter()
         .filter_map(|shape| {
@@ -957,25 +967,24 @@ pub fn offset_outer_contours(contours: &[Contour], amount: f64) -> Result<Vec<Co
         .collect())
 }
 
-// Group already-booleaned `i_overlay` output into outer/hole regions without
-// redundant `BigRational` re-validation. Holes join the smallest containing
-// outer by exact `polygon_contains`; orphans are dropped like the validating
-// path rejects them, but without allocating an error.
-pub fn group_outer_and_holes(contours: &[Contour]) -> Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> {
-    let (holes, outers): (Vec<_>, Vec<_>) = contours.iter().partition(|contour| contour.hole);
+// Group contours into outer/hole regions without a dummy prepared body.
+// Rings are cleaned exactly like `prepare` at zero clearance (finite check,
+// duplicate/closing points dropped, winding fixed to the hole flag) and an
+// orphan hole errors instead of silently vanishing into solid material.
+// Only the exact `normalize_case_profile_region` re-validation is skipped,
+// so callers must pass already-booleaned, non-self-intersecting outlines.
+pub fn group_outer_and_holes(contours: &[Contour], id: &str) -> Result<Vec<ProfileRegion>, String> {
+    let cleaned = clean_unoffset_contours(contours, id)?;
+    let (holes, outers): (Vec<_>, Vec<_>) = cleaned.into_iter().partition(|(_, hole)| *hole);
     let mut regions: Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> = outers
         .into_iter()
-        .map(|outer| (outer.points.clone(), Vec::new()))
+        .map(|(outer, _)| (outer, Vec::new()))
         .collect();
-    for hole in holes {
+    for (hole, _) in holes {
         let mut best: Option<usize> = None;
         let mut best_area = f64::INFINITY;
         for (index, (outer, _)) in regions.iter().enumerate() {
-            if hole
-                .points
-                .iter()
-                .all(|&point| polygon_contains(outer, point))
-            {
+            if hole.iter().all(|&point| polygon_contains(outer, point)) {
                 let area = area_float(outer);
                 if area < best_area {
                     best_area = area;
@@ -983,11 +992,11 @@ pub fn group_outer_and_holes(contours: &[Contour]) -> Vec<(Vec<Vec2>, Vec<Vec<Ve
                 }
             }
         }
-        if let Some(index) = best {
-            regions[index].1.push(hole.points.clone());
-        }
+        let index =
+            best.ok_or_else(|| format!("Case body '{id}' has a hole outside its exterior"))?;
+        regions[index].1.push(hole);
     }
-    regions
+    Ok(regions)
 }
 
 fn scaled_distance(distance: f64, id: &str, label: &str) -> Result<i64, String> {
@@ -1526,19 +1535,25 @@ mod tests {
     #[test]
     fn outer_offset_matches_prepare_clearance_path_without_dummy_ir() {
         let outer = rectangle(0.0, 0.0, 30.0, 20.0, false);
-        let offset = offset_outer_contours(std::slice::from_ref(&outer), 1.0).unwrap();
+        let offset = offset_outer_contours(std::slice::from_ref(&outer), 1.0, "body").unwrap();
         assert_eq!(offset.len(), 1);
         assert!(!offset[0].hole);
         assert_eq!(offset[0].points.len(), 4);
-        // Zero amount preserves the input contours bit-for-bit.
-        let same = offset_outer_contours(std::slice::from_ref(&outer), 0.0).unwrap();
+        // Zero amount cleans/groups like `prepare`; an already-clean ring
+        // round-trips unchanged, and negative amounts are rejected.
+        let same = offset_outer_contours(std::slice::from_ref(&outer), 0.0, "body").unwrap();
         assert_eq!(same, vec![outer.clone()]);
+        assert!(
+            offset_outer_contours(std::slice::from_ref(&outer), -1.0, "body")
+                .unwrap_err()
+                .contains("clearance must be non-negative")
+        );
         // The direct path agrees with the prepared clearance region outer.
         let mut body = input(CaseKind::Plate, vec![outer]);
         body.body.clearance = 1.0;
         let prepared = prepare(&assembly(body)).unwrap();
         assert_eq!(offset[0].points, prepared.bodies[0].regions[0].outer);
-        assert!(offset_outer_contours(&[], 1.0).is_err());
+        assert!(offset_outer_contours(&[], 1.0, "body").is_err());
     }
 
     #[test]
@@ -1546,24 +1561,30 @@ mod tests {
         let outer = rectangle(0.0, 0.0, 40.0, 40.0, false);
         let hole = rectangle(10.0, 10.0, 20.0, 20.0, true);
         let island = rectangle(15.0, 15.0, 10.0, 10.0, false);
-        let grouped = group_outer_and_holes(&[outer.clone(), hole.clone(), island.clone()]);
+        let grouped =
+            group_outer_and_holes(&[outer.clone(), hole.clone(), island.clone()], "body").unwrap();
         assert_eq!(grouped.len(), 2);
         let big = grouped
             .iter()
             .find(|(o, _)| o.len() == 4 && area(o) > 1000.0)
             .unwrap();
         assert_eq!(big.1.len(), 1);
-        assert_eq!(big.1[0], hole.points);
+        // Cleaning fixes hole winding to clockwise, reversing the CCW input.
+        let mut expected_hole = hole.points.clone();
+        expected_hole.reverse();
+        assert_eq!(big.1[0], expected_hole);
         let small = grouped
             .iter()
             .find(|(o, _)| o.len() == 4 && area(o) < 1000.0)
             .unwrap();
         assert!(small.1.is_empty());
-        // Orphan holes are dropped instead of erroring.
+        // Orphan holes error instead of silently becoming solid material.
         let orphan = rectangle(100.0, 100.0, 5.0, 5.0, true);
-        let grouped = group_outer_and_holes(&[outer, orphan]);
-        assert_eq!(grouped.len(), 1);
-        assert!(grouped[0].1.is_empty());
+        assert!(
+            group_outer_and_holes(&[outer, orphan], "body")
+                .unwrap_err()
+                .contains("hole outside its exterior")
+        );
     }
 
     #[test]

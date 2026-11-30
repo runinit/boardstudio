@@ -5,6 +5,10 @@ use crate::geometry2d::{convex_hull, polygon_path, regular_polygon};
 use boardstudio_contracts::Vec3;
 
 const Z_EPSILON: f64 = 1e-8;
+/// Chord error budget for arc tessellation on both the moving and case
+/// sides; `Travel::body` pads by twice this so inscribed arc polygons on
+/// either side can never make clearance checks optimistic.
+const ARC_CHORD_ERROR: f64 = 0.02;
 
 #[derive(Clone, Copy)]
 struct ZRange {
@@ -88,10 +92,12 @@ impl Travel {
         nominal: ZRange,
         keycap: bool,
     ) -> MovingBody {
-        // The tessellation below runs at 0.02 mm chord error; never pad by
-        // less so the swept footprint conservatively covers the shortfall and
-        // clearance checks can never turn optimistic from coarser arcs.
-        let pad = self.tolerance.max(0.02);
+        // Arc tessellation inscribes polygons inside true curves on both
+        // sides (moving outlines here, case `ring_path` outlines there),
+        // each short by up to `ARC_CHORD_ERROR`. Pad by tolerance plus both
+        // shortfalls so the effective clearance reserve never drops below
+        // `self.tolerance` and checks can never turn optimistic.
+        let pad = self.tolerance + 2.0 * ARC_CHORD_ERROR;
         let footprint = if profile.len() == 1
             && let Some(expanded) = offset_convex_rectangle(&profile[0], pad)
         {
@@ -176,33 +182,49 @@ fn pcb_stock_sections(pcb: &CaseIR) -> Option<Vec<Section>> {
     if outers.is_empty() {
         return None;
     }
-    let owned_by = |hole: &Contour| {
-        outers
+    // `prepare` rejects overlapping rings; under even-odd fill an overlap
+    // would silently turn material back on, so fall back to preparation
+    // (and its diagnostics) whenever outers or holes touch each other.
+    let rings_overlap =
+        |a: &Contour, b: &Contour| crate::geometry2d::overlaps(&a.points, &b.points);
+    if outers
+        .iter()
+        .enumerate()
+        .any(|(i, a)| outers[i + 1..].iter().any(|b| rings_overlap(a, b)))
+        || holes
             .iter()
-            .filter(|outer| {
-                crate::geometry2d::polygon_within_contours(
-                    &hole.points,
-                    std::slice::from_ref(*outer),
-                )
-            })
-            .count()
-    };
-    if holes.iter().any(|hole| owned_by(hole) != 1) {
+            .enumerate()
+            .any(|(i, a)| holes[i + 1..].iter().any(|b| rings_overlap(a, b)))
+    {
         return None;
     }
+    // Resolve each hole's sole owning outer once; anything else (orphan,
+    // shared, or crossing a boundary) falls back to preparation.
+    let mut owners: Vec<usize> = Vec::with_capacity(holes.len());
+    for hole in &holes {
+        let mut owner: Option<usize> = None;
+        for (index, outer) in outers.iter().enumerate() {
+            if crate::geometry2d::polygon_within_contours(
+                &hole.points,
+                std::slice::from_ref(*outer),
+            ) {
+                if owner.is_some() {
+                    return None;
+                }
+                owner = Some(index);
+            }
+        }
+        owners.push(owner?);
+    }
     let mut sections = Vec::with_capacity(outers.len());
-    for outer in &outers {
+    for (index, outer) in outers.iter().enumerate() {
         let stock = std::iter::once(*outer)
             .chain(
                 holes
                     .iter()
-                    .filter(|hole| {
-                        crate::geometry2d::polygon_within_contours(
-                            &hole.points,
-                            std::slice::from_ref(*outer),
-                        )
-                    })
-                    .copied(),
+                    .zip(&owners)
+                    .filter(|(_, owner)| **owner == index)
+                    .map(|(hole, _)| *hole),
             )
             .map(|contour| polygon_path(&contour.points))
             .collect::<Vec<_>>();
@@ -211,9 +233,17 @@ fn pcb_stock_sections(pcb: &CaseIR) -> Option<Vec<Section>> {
     Some(sections)
 }
 
-fn circle(at: Vec2, radius: f64) -> FloatPath {
-    // Mount and seat discs tessellate at 32 segments: the chord error stays
-    // far below tolerance while boolean and bounds work quarter in size.
+fn circle(at: Vec2, radius: f64, material: bool) -> FloatPath {
+    // 32-segment discs: material discs are circumscribed (radius scaled by
+    // 1/cos(pi/32) so polygon edges touch the true circle and material is
+    // never underestimated, independent of radius), while cut-out discs
+    // stay inscribed (hole underestimated = material overestimated). Both
+    // directions keep clearance checks conservative at any radius.
+    let radius = if material {
+        radius / (std::f64::consts::PI / 32.0).cos()
+    } else {
+        radius
+    };
     polygon_path(&regular_polygon(at, radius, radius, 32, true))
 }
 
@@ -260,8 +290,13 @@ fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
                 slab_top
             };
             sections.push(
-                Section::new(z, z + height, vec![circle(mount.at, diameter / 2.0)], Union)
-                    .support(&mount.id),
+                Section::new(
+                    z,
+                    z + height,
+                    vec![circle(mount.at, diameter / 2.0, true)],
+                    Union,
+                )
+                .support(&mount.id),
             );
             low = low.min(z);
             high = high.max(z + height);
@@ -269,7 +304,7 @@ fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
         mount_cuts.push(Section::new(
             low,
             high,
-            vec![circle(mount.at, mount.hole_diameter / 2.0)],
+            vec![circle(mount.at, mount.hole_diameter / 2.0, false)],
             Difference,
         ));
     }
@@ -308,7 +343,7 @@ fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
         sections.push(Section::new(
             z,
             z + height,
-            vec![circle(at, radius)],
+            vec![circle(at, radius, false)],
             Difference,
         ));
     }
@@ -340,9 +375,9 @@ fn ring_path(ring: &ExactRing) -> FloatPath {
                     -(start - finish).rem_euclid(TAU)
                 };
                 let radius = distance(from, center);
-                // Coarse 0.02 mm arcs: `Travel::body` pads every swept
-                // footprint by at least 0.02 mm, covering the chord shortfall.
-                let count = arc_subdivision_count(angle, radius, 0.02, 2);
+                // Coarse arcs: `Travel::body` pads every swept footprint by
+                // tolerance + 2 * ARC_CHORD_ERROR, covering this shortfall.
+                let count = arc_subdivision_count(angle, radius, ARC_CHORD_ERROR, 2);
                 points.extend(
                     sample_arc(center, start, angle, radius, count)
                         .into_iter()
@@ -387,14 +422,14 @@ fn exact_section(op: &BodyOp) -> Option<Section> {
             z_min,
             z_max,
             ..
-        } => (z_min, z_max, vec![circle(*at, *radius)], Union),
+        } => (z_min, z_max, vec![circle(*at, *radius, true)], Union),
         BodyOp::SubtractCylinder {
             at,
             radius,
             z_min,
             z_max,
             ..
-        } => (z_min, z_max, vec![circle(*at, *radius)], Difference),
+        } => (z_min, z_max, vec![circle(*at, *radius, false)], Difference),
         BodyOp::SubtractCone {
             at,
             r_bottom,
@@ -405,7 +440,7 @@ fn exact_section(op: &BodyOp) -> Option<Section> {
         } => (
             z_min,
             z_max,
-            vec![circle(*at, r_bottom.min(*r_top))],
+            vec![circle(*at, r_bottom.min(*r_top), false)],
             Difference,
         ),
         BodyOp::StepRabbet {

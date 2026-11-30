@@ -306,9 +306,10 @@ pub fn bounds_min_distance(a: (Vec2, Vec2), b: (Vec2, Vec2)) -> f64 {
 /// Offset a convex 4-vertex rectangle outward by `amount`.
 ///
 /// Returns `None` for non-rectangles, non-convex quads, non-finite geometry,
-/// or degenerate edges. Preserves the input winding and the exact evaluation
-/// order of the mechanical fast path (`hypot` edge lengths, outward normals
-/// from the signed area, `tolerance * (prev + curr)` per-vertex expansion).
+/// or degenerate edges. The result is always counter-clockwise (clockwise
+/// input is reversed), matching the mechanical fast path it ports, whose
+/// exact evaluation order it preserves (`hypot` edge lengths, outward
+/// normals from the signed area, `tolerance * (prev + curr)` per vertex).
 pub fn offset_convex_rectangle(points: &[Vec2], amount: f64) -> Option<Vec<Vec2>> {
     const Z_EPSILON: f64 = 1e-8;
     if points.len() != 4 || amount < 0.0 || !amount.is_finite() {
@@ -454,8 +455,8 @@ mod tests {
         assert_eq!(expanded.len(), 4);
         assert_eq!(expanded[0], Vec2 { x: -0.5, y: -0.5 });
         assert_eq!(expanded[2], Vec2 { x: 4.5, y: 2.5 });
-        // Winding is preserved: clockwise input stays clockwise (same corner
-        // set, reversed order).
+        // Clockwise input is normalized to counter-clockwise output (same
+        // corner set, reversed order).
         let mut cw = rect.clone();
         cw.reverse();
         let expanded_cw = offset_convex_rectangle(&cw, 0.5).unwrap();

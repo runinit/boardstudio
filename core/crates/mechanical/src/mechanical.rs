@@ -1679,14 +1679,16 @@ pub fn expanded_outline(
         return hit;
     }
 
-    // Direct kernel offset of the outer contours (identical to the old
-    // dummy-body `case::prepare` clearance path, pinned in kernel tests);
-    // holes pass through unoffset, as before.
+    // Direct kernel offset of the outer contours, mirroring the old
+    // dummy-body `case::prepare` clearance path (including its zero-amount
+    // cleaning and `mechanical-frame-outline` diagnostics); holes pass
+    // through unoffset, as before.
     let outers: Vec<Contour> = contours.iter().filter(|c| !c.hole).cloned().collect();
-    let result = crate::case::offset_outer_contours(&outers, amount).map(|mut expanded| {
-        expanded.extend(contours.iter().filter(|c| c.hole).cloned());
-        expanded
-    });
+    let result = crate::case::offset_outer_contours(&outers, amount, "mechanical-frame-outline")
+        .map(|mut expanded| {
+            expanded.extend(contours.iter().filter(|c| c.hole).cloned());
+            expanded
+        });
     let _ = revision;
     EXPANDED_OUTLINE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();

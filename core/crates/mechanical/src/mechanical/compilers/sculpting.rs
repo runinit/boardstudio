@@ -256,10 +256,10 @@ fn stock_extrusions(
     wall_z_min: f64,
     wall_z_max: f64,
 ) -> Result<Vec<BodyOp>, String> {
-    // Shell contours are already-booleaned outlines, so grouping replaces
-    // the dummy-body `prepare` (which only re-validated and re-grouped).
+    // Shell contours are already-booleaned outlines, so cleaned grouping
+    // replaces the dummy-body `prepare` re-validation.
     let mut ops = Vec::new();
-    for (i, (outer, holes)) in crate::case::group_outer_and_holes(&shell.contours)
+    for (i, (outer, holes)) in crate::case::group_outer_and_holes(&shell.contours, &shell.body.id)?
         .into_iter()
         .enumerate()
     {

@@ -796,7 +796,6 @@ fn build_shells(
                     .map_err(geometry_error)?;
                 bottom_ops.extend(
                     profile_extrusions(
-                        &out.bodies[shells],
                         land,
                         &format!("perimeter-land:{}", mount.id),
                         d.floor_z,
@@ -873,7 +872,6 @@ fn add_openings(
 }
 
 fn profile_extrusions(
-    template: &CaseIR,
     contours: Vec<Contour>,
     id: &str,
     z_min: f64,
@@ -882,10 +880,9 @@ fn profile_extrusions(
     if z_max <= z_min {
         return Ok(Vec::new());
     }
-    let _ = template;
-    // Contours here are already-booleaned outlines, so grouping replaces the
-    // dummy-body `case::prepare` (which only re-validated and re-grouped).
-    Ok(crate::case::group_outer_and_holes(&contours)
+    // Contours here are already-booleaned outlines, so cleaned grouping
+    // replaces the dummy-body `case::prepare` re-validation.
+    Ok(crate::case::group_outer_and_holes(&contours, id)?
         .into_iter()
         .enumerate()
         .map(|(i, (outer, holes))| BodyOp::Extrude {
@@ -918,7 +915,6 @@ fn shell_ops(
     let seam = top.body.z.unwrap_or(d.parting_seam_z);
     let lip_height = lip.map_or(0.0, |lip| lip.height);
     let mut bottom_ops = profile_extrusions(
-        bottom,
         outer.to_vec(),
         "bottom-stock",
         d.bottom_z,
@@ -962,21 +958,18 @@ fn shell_ops(
 
     let mut top_ops = if mode == PlateMount::Integrated {
         let mut ops = profile_extrusions(
-            top,
             difference(outer, &cavity)?,
             "lower-bezel",
             seam,
             d.plate_bottom,
         )?;
         ops.extend(profile_extrusions(
-            top,
             difference(outer, cutouts)?,
             "integrated-plate",
             d.plate_bottom,
             d.plate_top,
         )?);
         ops.extend(profile_extrusions(
-            top,
             top.contours.clone(),
             "upper-bezel",
             d.plate_top,
@@ -985,15 +978,9 @@ fn shell_ops(
         ops
     } else {
         let ledge_z = seam + top.body.wall_height.unwrap_or(0.0);
-        let mut ops = profile_extrusions(
-            top,
-            frame_profile(outer, &cavity),
-            "lower-skirt",
-            seam,
-            ledge_z,
-        )?;
+        let mut ops =
+            profile_extrusions(frame_profile(outer, &cavity), "lower-skirt", seam, ledge_z)?;
         ops.extend(profile_extrusions(
-            top,
             top.contours.clone(),
             "top-bezel",
             ledge_z,
