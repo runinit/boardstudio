@@ -60,6 +60,20 @@ Chrome CDP CPU + LoAF + Worker/Renderer profiling on Split 42 (`web/target/site`
 | **N1** | Core `resolve_mechanical` `i_overlay` killer (~1,520–1,870 → ~25–45 calls; `IntPoint<i32>` fast path; Jordan-curve containment; motion/foam/gasket `NonZero` batching; single-pass cached `gasket_board_outline`) | Prep (`geometry.rs`) + N1-A, N1-B, N1-C | Done (`resolve_mechanical` 898→437 ms CDP TimerHandler pre-clipper-routing; full `check.py` + `build-web.py` green; Pass XD fixes `f4f6c889`/`dae8bdf6`; Opus review skipped by user direction 2026-12-01; final CDP at N2 closeout) |
 | **N2** | Renderer (`feature_edges_from_triangles` O(E) FxHash + skip legends/keycap ribbons; `update_shadows` tightened contact bounds + `1024` lazy directional shadow) + Web warm `FastPreview` / 4-slot Keycaps LRU / zero-reflow warm mount / Case reactivity cleanup | N2-A, N2-B, N2-C | Integrated through `3081a5a`. Full gate, Case live-drag and release build passed. Performance acceptance open. Split 42 wall edit timer 436 ms, `patchBodies` 464.6 ms, unedited Case return 11,183.7 ms (one scene upload), warm Keycaps → Case 217.9 ms in bench / 223.1 ms in CDP. Review follow-up through `f5ea8ef`: full gate passed, plus targeted renderer WASM regression in Chrome. Unedited Case return reused its original renderer with zero scene uploads (1,241 ms, previous lease trace 10,857 ms). Wall edit timer 436 ms, assembled patch 463 ms, warm Keycaps → Case benchmark 227 ms. Section-view diagnostic patch 8.4 ms; this control changes visibility and shadow behavior and is excluded from acceptance. See `.evidence/wave-n2-review-profile.log`, `wave-n2-review-bench.log` and `wave-n2-section-control.log` in the same directory. |
 
+### Wall edit on three board geometries
+
+Release Chrome measurements after `82322d5`. Each run visited the same tabs, selected the first common keycap profile, returned to Case, and increased wall thickness from 2 to 2.5 mm. The preview column is the first observed transition from stale to the updated fast preview. Scene model counts refer to delivered models seen by the renderer during the roundtrip.
+
+| Board | Scene models | Renderer patch | Updated preview |
+|---|---:|---:|---:|
+| Macro 12 | 0 | 2.3 ms | 229 ms |
+| Studio 60 | 0 | 2.7 ms | 228 ms |
+| Split 42 | 130 | 9.6 and 9.9 ms | 971 and 1,009 ms |
+
+The matched pre-change Split 42 run took 487.4 ms to patch and 1,242 ms to reach the updated preview. Cached per-mesh shadow coverage meets the 20 ms renderer target in these samples. The post-paint mechanical callback still occupied 436–437 ms on the loaded split board. Its unedited Case return took 780 ms with zero full scene uploads, and warm Keycaps → Case took 211–217 ms. Whole-edit and tab-switch acceptance remain open. Raw traces are in `.evidence/edit-ground-before-preserved.log`, `.evidence/edit-ground-after.log`, and `.evidence/model-loaded-*-repeat.log`. The separate `.evidence/wall-{before,after}-*.log` runs entered Case directly and exercised a different workload.
+
+In a separate direct-entry CDP capture, the accepted mechanical resolver accounted for 331 ms of sampled CPU on Split 42. The frame-contour offset accounted for 212 ms inside that call. The sampled stack ran from `resolve_frame_contours_with_offset` through `case::offset_shapes` into `i_overlay::SplitSolver<i32>::tree_split` and `cross`. The two leaf functions match the packaged WebAssembly bodies byte-for-byte. The same accepted resolver accounted for 3 ms on Macro 12 and 9 ms on Studio 60. For novel wall dimensions, the new offset is real work. Move the exact resolution off the UI thread and associate its result with the accepted revision and physical scope. Measure input-to-updated-frame separately from exact completion. On boards where the resolver is already fast, trace the gap between edit dispatch, model delivery, canvas resize, and the first updated frame. Caller stacks are in `.evidence/edit-polygon-caller-stacks.log`.
+
 ---
 
 ## 4. Wave N1 — Core `resolve_mechanical` `i_overlay` Elimination (`898 ms` → `< 260 ms` WASM32)
