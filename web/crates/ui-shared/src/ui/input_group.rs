@@ -6,7 +6,7 @@
 //! - built-in borders removed, cards style (theme contract section 8); focus rings kept; filled with `bg-field`, no shadow
 //! - every root element carries a `data-slot` (theme contract section 9)
 
-use crate::ui::class_merge::{merge_classes, use_merged_classes};
+use crate::ui::class_merge::merge_classes;
 use dioxus::prelude::*;
 
 use crate::ui::input::InputType;
@@ -172,13 +172,11 @@ pub fn InputGroupInput(
     #[props(optional)] oninput: Option<EventHandler<FormEvent>>,
     #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
-    let merged = use_merged_classes(
-        [
-            "flex-1 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent",
-            "placeholder:text-muted-foreground h-control w-full min-w-0 px-3 py-1 text-base md:text-sm outline-none transition-[color,box-shadow]",
-            "disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
-        ],
-        class,
+    let merged = merge_classes!(
+        "flex-1 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent",
+        "placeholder:text-muted-foreground h-control w-full min-w-0 px-3 py-1 text-base md:text-sm outline-none transition-[color,box-shadow]",
+        "disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
+        class.as_deref().unwrap_or("")
     );
     // Explicit props, including omitted options, own their native attributes and input listener.
     // RSX requires the spread last; namespaced style properties and other events/ARIA pass through.
@@ -217,7 +215,7 @@ pub fn InputGroupInput(
         input {
             "data-slot": "input-group-control",
             r#type: r#type.as_str(),
-            class: merged,
+            class: "{merged}",
             placeholder: placeholder,
             name: name,
             id: id,
