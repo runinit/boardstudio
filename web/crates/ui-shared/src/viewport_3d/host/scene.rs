@@ -224,7 +224,7 @@ fn project_case(
     keycaps_preview: Option<&KeycapsCadPreview>,
     warm_scene_key: Option<String>,
 ) -> Result<ProjectedScenePayload, String> {
-    if keycaps_preview.is_some_and(|keycaps| keycaps.scope != identity.scope) {
+    if keycaps_preview.is_some_and(|keycaps| !keycaps.scope.same_location(&identity.scope)) {
         return Err("Keycap preview does not match the current viewer source".into());
     }
     let captured = case
@@ -313,11 +313,15 @@ fn project_case(
     procedural.is_some().hash(&mut hash);
     // The captured tuple is immutable, so its allocation identity pins the
     // procedural inputs; the memoized serializer skips repeat `to_vec` work.
-    let captured_id = captured
-        .as_ref()
-        .map_or(0, |entries| Rc::as_ptr(entries) as *const () as usize);
     if let Some((document, transforms, board)) = procedural {
-        hash_procedural(captured_id, document, transforms, board, &mut hash)?;
+        hash_procedural(
+            captured.as_ref(),
+            &identity.scope,
+            document,
+            transforms,
+            board,
+            &mut hash,
+        )?;
     }
     let key = hash.finish();
     let slot = WARM_BASE_SCENE.with(|entry| entry.borrow().upgrade());
@@ -507,16 +511,40 @@ fn hash_reference(
 }
 
 // Memoized `hash_procedural` serialization keyed by the captured-case
-// allocation identity plus document revision and board. The captured tuple
-// is immutable, so pointer identity plus revision pins the contents without
-// ABA risk; the revision guards a pathological allocator address reuse.
+// allocation identity PLUS session/document/revision/board. The `Weak`
+// keeps the allocation's address reserved (no ABA: a freed captured tuple's
+// address can never be matched by a later allocation while an entry lives),
+// and the session epoch + document id keep projects that share a board id
+// and revision (e.g. all demos at `demo-board` revision 0) apart.
 // A small `Vec` (linear scan, cleared past 8 entries) keeps the
 // `thread_local!` initializer `const` without a `HashMap`.
-type ProceduralInputsKey = (usize, u64, String);
+type CapturedCaseInputs = (ProjectDoc, std::sync::Arc<boardstudio_model::model::SceneDelta>);
+
+struct ProceduralInputsKey {
+    captured: std::rc::Weak<CapturedCaseInputs>,
+    session_epoch: boardstudio_application::SessionEpoch,
+    document_id: String,
+    revision: u64,
+    board_id: String,
+}
+
+impl PartialEq for ProceduralInputsKey {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Weak::ptr_eq(&self.captured, &other.captured)
+            && self.session_epoch == other.session_epoch
+            && self.document_id == other.document_id
+            && self.revision == other.revision
+            && self.board_id == other.board_id
+    }
+}
 
 thread_local! {
     static PROCEDURAL_INPUTS_CACHE: RefCell<Vec<(ProceduralInputsKey, Vec<u8>)>> =
         const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn clear_procedural_inputs_cache() {
+    PROCEDURAL_INPUTS_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
 fn procedural_cache_get(key: &ProceduralInputsKey) -> Option<Vec<u8>> {
@@ -532,6 +560,8 @@ fn procedural_cache_get(key: &ProceduralInputsKey) -> Option<Vec<u8>> {
 fn procedural_cache_insert(key: ProceduralInputsKey, bytes: Vec<u8>) -> Vec<u8> {
     PROCEDURAL_INPUTS_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
+        // Drop entries whose captured tuple is gone before the size cap.
+        cache.retain(|(entry, _)| entry.captured.strong_count() > 0);
         if cache.len() >= 8 {
             cache.clear();
         }
@@ -541,12 +571,19 @@ fn procedural_cache_insert(key: ProceduralInputsKey, bytes: Vec<u8>) -> Vec<u8> 
 }
 
 fn procedural_hash_inputs(
-    captured_id: usize,
+    captured: Option<&Rc<CapturedCaseInputs>>,
+    scope: &Scope,
     document: &ProjectDoc,
     transforms: &[Transform],
     board: &Board,
 ) -> Result<Vec<u8>, String> {
-    let key = (captured_id, document.revision, board.id.clone());
+    let key = ProceduralInputsKey {
+        captured: captured.map_or_else(std::rc::Weak::new, Rc::downgrade),
+        session_epoch: scope.session_epoch,
+        document_id: document.id.clone(),
+        revision: document.revision,
+        board_id: board.id.clone(),
+    };
     if let Some(hit) = procedural_cache_get(&key) {
         return Ok(hit);
     }
@@ -604,13 +641,14 @@ fn procedural_hash_inputs(
 }
 
 fn hash_procedural(
-    captured_id: usize,
+    captured: Option<&Rc<CapturedCaseInputs>>,
+    scope: &Scope,
     document: &ProjectDoc,
     transforms: &[Transform],
     board: &Board,
     hash: &mut DefaultHasher,
 ) -> Result<(), String> {
-    procedural_hash_inputs(captured_id, document, transforms, board)?.hash(hash);
+    procedural_hash_inputs(captured, scope, document, transforms, board)?.hash(hash);
     hash_reference(enabled_board_reference(document, &board.id), hash);
     Ok(())
 }
@@ -663,6 +701,24 @@ impl<T> PartialEq for SameArc<T> {
     }
 }
 
+/// A `Scope` with the visit epoch removed: warm keys must survive tab
+/// round trips, which bump `scope_epoch` without moving location.
+pub(super) type ScopeLocation = (
+    boardstudio_application::SessionEpoch,
+    String,
+    String,
+    Option<String>,
+);
+
+pub(super) fn scope_location(scope: &Scope) -> ScopeLocation {
+    (
+        scope.session_epoch,
+        scope.document_id.clone(),
+        scope.board_id.clone(),
+        scope.instance_id.clone(),
+    )
+}
+
 /// Every input `project_source` reads for a warm-cacheable source. Two equal
 /// keys project identical payloads, so a cached payload can stand in for a
 /// fresh projection.
@@ -671,8 +727,8 @@ pub(super) struct WarmSceneKey {
     source: WarmSource,
     theme: String,
     board_style: &'static str,
-    /// The generation and scope of the keycap bodies appended.
-    keycaps: Option<(u64, Scope)>,
+    /// The generation and location of the keycap bodies appended.
+    keycaps: Option<(u64, ScopeLocation)>,
 }
 
 /// A delivered model's id, mesh identity (a re-delivered STEP/normals/colors
@@ -700,7 +756,9 @@ pub(super) fn warm_models(model_rows: Option<&ModelDeliveryRows>) -> Vec<WarmMod
 #[derive(Clone, PartialEq)]
 enum WarmSource {
     Case {
-        scene: Option<SameRc<CadScene>>,
+        // Content identity, not the `CadScene` allocation: scope-epoch
+        // rebinds re-wrap the same `prepared` payload in a fresh `Rc`.
+        prepared: Option<SameRc<boardstudio_model::model::PreparedCaseAssemblyIR>>,
         preview: Option<SameRc<NativePreviewSnapshot>>,
         base_owner: WarmBaseOwner,
         models: Vec<WarmModel>,
@@ -710,7 +768,7 @@ enum WarmSource {
         models: Vec<WarmModel>,
     },
     Procedural {
-        scope: Scope,
+        location: ScopeLocation,
         token: SnapshotToken,
         revision: u64,
         // Matches `ProceduralLayoutSnapshot::PartialEq`; its contours and
@@ -742,7 +800,7 @@ pub(super) fn warm_scene_key(
                 return None;
             }
             WarmSource::Procedural {
-                scope: procedural.scope.clone(),
+                location: scope_location(&procedural.scope),
                 token: procedural.snapshot_token,
                 revision: procedural.revision,
                 document: SameArc(std::sync::Arc::downgrade(&procedural.document)),
@@ -753,22 +811,23 @@ pub(super) fn warm_scene_key(
             if case.scene.as_ref().is_some_and(|scene| !scene.is_exact()) {
                 return None;
             }
-            let scene = case
+            let prepared = case
                 .scene
                 .as_ref()
-                .map(|scene| SameRc(Rc::downgrade(scene)));
+                .map(|scene| SameRc(Rc::downgrade(&scene.prepared)));
             let preview = case
                 .preview
                 .as_ref()
                 .filter(|preview| {
-                    preview.owner.scope == *scope && preview.lease.matches(&preview.owner)
+                    preview.owner.scope.same_location(scope)
+                        && preview.lease.matches(&preview.owner)
                 })
                 .map(|preview| SameRc(Rc::downgrade(preview)));
-            if scene.is_none() && preview.is_none() {
+            if prepared.is_none() && preview.is_none() {
                 return None;
             }
             WarmSource::Case {
-                scene,
+                prepared,
                 preview,
                 base_owner: WarmBaseOwner::acquire(),
                 models: warm_models(model_rows),
@@ -777,8 +836,8 @@ pub(super) fn warm_scene_key(
         ViewportSource::Parts(_, _) => return None,
     };
     let keycaps = match keycaps_preview {
-        Some(keycaps) if keycaps.scope != *scope => return None,
-        Some(keycaps) => Some((keycaps.generation, keycaps.scope.clone())),
+        Some(keycaps) if !keycaps.scope.same_location(scope) => return None,
+        Some(keycaps) => Some((keycaps.generation, scope_location(&keycaps.scope))),
         None => None,
     };
     Some(WarmSceneKey {
@@ -1028,6 +1087,46 @@ mod tests {
         })
         .unwrap();
         let warm = warm_projection(key, |_| panic!("exact Case remount reprojected")).unwrap();
+        assert!(Rc::ptr_eq(&first, &warm));
+        crate::viewport_3d::clear_warm_projection_cache();
+    }
+
+    #[test]
+    fn warm_key_survives_scope_epoch_round_trip() {
+        // Tab round trip: the runtime rebinds the retained scene into a
+        // fresh `Rc<CadScene>` at a newer `scope_epoch`, sharing the
+        // `prepared` payload. The warm key must stay equal so the remount
+        // hits the projection cache instead of rebuilding the payload.
+        let (_runtime, identity, draft) = draft_case();
+        let exact = Rc::new(CadScene {
+            fidelity: CaseSceneFidelity::Exact,
+            ..(*draft).clone()
+        });
+        let source = case_source(exact.clone(), None);
+        let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
+        let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None).unwrap();
+        let first = warm_projection(Some(key.clone()), |key| {
+            project_source(&source, &identity, "dark", "pcb", None, None, None, key)
+        })
+        .unwrap();
+
+        let mut returned_scope = identity.scope.clone();
+        returned_scope.scope_epoch += 2;
+        let rebound = Rc::new(CadScene {
+            scope: returned_scope.clone(),
+            ..(*exact).clone()
+        });
+        assert!(Rc::ptr_eq(&rebound.prepared, &exact.prepared));
+        let source = case_source(rebound, None);
+        let viewer = (
+            &returned_scope,
+            identity.snapshot_token,
+            identity.revision,
+        );
+        let key_after = warm_scene_key(&source, viewer, "dark", "pcb", None, None).unwrap();
+        assert_eq!(key, key_after);
+        let warm =
+            warm_projection(Some(key_after), |_| panic!("round trip reprojected")).unwrap();
         assert!(Rc::ptr_eq(&first, &warm));
         crate::viewport_3d::clear_warm_projection_cache();
     }

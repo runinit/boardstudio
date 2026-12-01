@@ -223,6 +223,7 @@ pub fn clear_warm_projection_cache() {
     WARM_PROJECTION_CACHE.with(|cache| {
         cache.borrow_mut().clear();
     });
+    scene::clear_procedural_inputs_cache();
     super::assembly_viewer::warm_canonical().borrow_mut().take();
 }
 
@@ -739,7 +740,11 @@ impl ViewportSource {
                     (None, None) => return None,
                 };
                 let preview = case.preview.as_ref().filter(|preview| {
-                    preview.owner.scope == *identity.0 && preview.lease.matches(&preview.owner)
+                    // Epoch-insensitive: the snapshot keeps its producing
+                    // `scope_epoch` across tab round trips; the lease still
+                    // pins the exact owner.
+                    preview.owner.scope.same_location(identity.0)
+                        && preview.lease.matches(&preview.owner)
                 });
                 Some(SourceView {
                     identity,

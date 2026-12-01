@@ -289,7 +289,7 @@ pub fn native_preview_pick_part_id(
 ) -> Option<String> {
     let owner = &preview.owner;
     if !preview.lease.matches(owner)
-        || owner.scope != *scope
+        || !owner.scope.same_location(scope)
         || preview.accepted_document.id != scope.document_id
     {
         return None;

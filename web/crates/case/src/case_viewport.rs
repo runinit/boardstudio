@@ -696,7 +696,7 @@ fn select_native_preview_model(
         runtime,
         adapter,
         crate::selection::ContextRequest {
-            scope: owner.scope.clone(),
+            scope: identity.scope.clone(),
             context,
             mode: boardstudio_application::SelectionMode::Replace,
         },
