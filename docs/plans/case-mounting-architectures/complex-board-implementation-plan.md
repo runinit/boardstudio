@@ -111,3 +111,7 @@ The [candidate enumeration replay](per-ring-offset-candidate-audit.md) saved 19.
 ## Case wall edit before the settings resolver
 
 Keep the existing 40 ms debounce after readiness. The [scheduling audit](sandwich-finalization-audit.md#overlapping-the-debounce-with-persistence-and-resolution) observed three superseded worker batches when the timer started earlier. The first post-input microtask used 16.2–16.6 ms of CPU and ResizeObserver delivery used 6.1–7.2 ms before the settings timer. Attribute subscribers, repeated projections and resize delivery in these intervals. Trial a reduction in actual UI work while preserving early feedback, eventual rendering, current scope and the existing quiet window.
+
+## Selected PCB edges after a placement edit
+
+The [accepted renderer profile](accepted-pcb-renderer-audit.md) attributed 64.18 ms of the accepted call to selected feature edges. The isolated grouping trial saved 1.19 ms in optimized WASM and leaves ribbon construction, temporary mesh conversion, and upload preparation unmeasured within that total. Attribute these stages on the exact changed substrate and compare one geometry-driven improvement to the full path. Validate ordered stroke geometry, section clipping, selection and fresh pixels on dense and sparse inputs.
