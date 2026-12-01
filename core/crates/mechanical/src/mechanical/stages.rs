@@ -32,7 +32,7 @@ pub(super) fn run_bezel_probe(
     contours: &[Contour],
     frame_contours: Vec<Contour>,
     mut placement: PlacementGeometry,
-    base_board_contours: Option<&Vec<Contour>>,
+    base_board_contours: Option<&[Contour]>,
     base_diagnostics: Vec<Finding>,
 ) -> (Vec<Contour>, PlacementGeometry, f64) {
     let mut frame_contours = frame_contours;
@@ -80,7 +80,7 @@ pub(super) fn run_bezel_probe(
             // A recessed tray keeps its captive PCB-outline plate even when the
             // bezel grows; every other architecture plates the expanded frame.
             let expanded_plate = if let Some(base) = base_board_contours {
-                base.clone()
+                base.to_vec()
             } else if compilers::is_monolithic_tray(resolver.config) {
                 contours.to_vec()
             } else {

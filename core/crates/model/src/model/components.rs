@@ -942,13 +942,40 @@ pub struct OutlineGap {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_ids: Vec<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardOutlineScene {
     pub board_id: String,
     pub source_contours: Vec<Contour>,
     pub bridges: Vec<OutlineBridge>,
     pub gaps: Vec<OutlineGap>,
+    /// In-process Case input from this board's composition. Wire scenes can resolve directly.
+    #[serde(skip)]
+    pub case_outline: Option<CaseOutlineProjection>,
+}
+
+impl PartialEq for BoardOutlineScene {
+    fn eq(&self, other: &Self) -> bool {
+        // Scene equality follows the public projection, including after a wire round trip.
+        self.board_id == other.board_id
+            && self.source_contours == other.source_contours
+            && self.bridges == other.bridges
+            && self.gaps == other.gaps
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum CaseOutlineProjection {
+    /// The fabricated contours already in the scene are also the finished base.
+    Unchanged,
+    PcbFeatures(std::sync::Arc<CasePcbFeatures>),
+    Failed(std::sync::Arc<str>),
+}
+
+#[derive(Debug)]
+pub struct CasePcbFeatures {
+    pub base_contours: Option<Vec<Contour>>,
+    pub mounting_tabs: Vec<ResolvedMountingTab>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

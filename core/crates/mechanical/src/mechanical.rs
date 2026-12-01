@@ -624,7 +624,7 @@ impl<'a> MechanicalResolver<'a> {
 }
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
-    resolve_inner(document, contours, None)
+    resolve_inner(document, contours, None, None)
 }
 
 /// Resolve a host-bound case and retain successful preparation for its compiled case IR.
@@ -632,16 +632,27 @@ pub fn resolve_with_prepared(
     document: &ProjectDoc,
     contours: &[Contour],
 ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+    resolve_with_accepted_outline(document, contours, None)
+}
+
+/// Resolve a host-bound Case from the matching accepted board composition, if available.
+pub fn resolve_with_accepted_outline(
+    document: &ProjectDoc,
+    contours: &[Contour],
+    accepted: Option<&CaseOutlineProjection>,
+) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
     let mut prepared = None;
-    let assembly = resolve_inner(document, contours, Some(&mut prepared));
+    let assembly = resolve_inner(document, contours, accepted, Some(&mut prepared));
     (assembly, prepared)
 }
 
 fn resolve_inner(
     document: &ProjectDoc,
     contours: &[Contour],
+    accepted: Option<&CaseOutlineProjection>,
     preparation: Option<&mut Option<PreparedCaseAssemblyIR>>,
 ) -> MechanicalAssembly {
+    let accepted = accepted.map(|outline| (outline, contours));
     let mut diagnostics = Vec::new();
     let fallback;
     let contours = if let Some(config) = &document.mechanical
@@ -692,7 +703,7 @@ fn resolve_inner(
                 .boards
                 .iter()
                 .find(|board| board.id == resolver.config.board_id)
-                .map(|board| gasket_board_outline(document, resolver.config, board))
+                .map(|board| gasket_board_outline(document, resolver.config, board, accepted))
         })
         .flatten();
     // Preserve diagnostic order (`frame-outline` before `validate_base_inputs`)
@@ -705,36 +716,24 @@ fn resolve_inner(
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
         return resolver.result;
     };
-    let outline = match early_gbo {
-        Some(result) => match result {
-            Ok(outline) => outline,
-            Err(message) => {
-                resolver.issue(
-                    "plate-base-outline",
-                    Severity::Error,
-                    &message,
-                    vec![board.id.clone()],
-                );
-                return resolver.result;
-            }
-        },
-        None => match gasket_board_outline(document, resolver.config, board) {
-            Ok(outline) => outline,
-            Err(message) => {
-                resolver.issue(
-                    "plate-base-outline",
-                    Severity::Error,
-                    &message,
-                    vec![board.id.clone()],
-                );
-                return resolver.result;
-            }
-        },
+    let outline = match early_gbo
+        .unwrap_or_else(|| gasket_board_outline(document, resolver.config, board, accepted))
+    {
+        Ok(outline) => outline,
+        Err(message) => {
+            resolver.issue(
+                "plate-base-outline",
+                Severity::Error,
+                &message,
+                vec![board.id.clone()],
+            );
+            return resolver.result;
+        }
     };
     let (contours, base_board_contours) = outline.as_ref().map_or((contours, None), |outline| {
-        let base = &outline.base_board_contours;
+        let base = outline.base_board_contours.as_ref();
         (
-            outline.board_contours.as_slice(),
+            outline.board_contours.as_ref(),
             (!base.is_empty()).then_some(base),
         )
     });
@@ -752,7 +751,7 @@ fn resolve_inner(
     if let Some(base) = base_board_contours
         && (pcb_carrier_gasket || monolithic_tray)
     {
-        resolver.result.plate_contours = base.clone();
+        resolver.result.plate_contours = base.to_vec();
     }
     let base_diagnostics = resolver.result.diagnostics.clone();
     let placement = resolver.prepare_placement(board, contours, &frame_contours);

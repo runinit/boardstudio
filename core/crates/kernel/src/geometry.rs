@@ -1,7 +1,7 @@
 use crate::model::{
-    Board, BoardContours, BoardOutlineScene, Contour, ExactRing, Finding, FindingMarker, Operation,
-    OutlineFeature, OutlineSettings, Part, Pose2, ProjectDoc, ResolvedMountingTab, RingSegment,
-    Scope, Severity, Side, Vec2,
+    Board, BoardContours, BoardOutlineScene, CaseOutlineProjection, CasePcbFeatures, Contour,
+    ExactRing, Finding, FindingMarker, Operation, OutlineFeature, OutlineSettings, Part, Pose2,
+    ProjectDoc, ResolvedMountingTab, RingSegment, Scope, Severity, Side, Vec2,
 };
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::ShapeType;
@@ -14,7 +14,7 @@ use i_overlay::mesh::float::{
     outline::offset::OutlineOffset,
     style::{LineJoin, OutlineStyle},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use boardstudio_contracts::normalize_case_profile_region;
 #[path = "outline.rs"]
@@ -560,6 +560,7 @@ fn feature_geometry_with_reuse(
 pub struct OutlineCache {
     layouts: Vec<crate::model::Layout>,
     paths: BTreeMap<String, (OutlineFeature, FeatureGeometry)>,
+    shadowed: BTreeSet<String>,
 }
 
 /// A linked refinement whose current projection does not resolve.
@@ -902,7 +903,9 @@ fn project_outlines(
                 }
                 feature_geometry_with_reuse(doc, &feature, reuse.as_mut())
             });
-        cache.paths.insert(feature.id().into(), (feature, paths));
+        if let Some((shadowed, _)) = cache.paths.insert(feature.id().into(), (feature, paths)) {
+            cache.shadowed.insert(shadowed.id().into());
+        }
     }
     // Independent board composition takes the first feature for a duplicate ID.
     let pcb_features = automatic::has_pcb_features(doc);
@@ -912,10 +915,11 @@ fn project_outlines(
         } else {
             compose(doc.outline.iter(), &cache, None)
         };
-        let project = (cache, result.contours.clone(), result.findings.clone());
+        let contours = result.contours.clone();
+        let findings = result.findings.clone();
         let mut geometry = BoardSceneGeometry::default();
-        geometry.push_board(doc, board, result, None);
-        return (project, Some(geometry));
+        geometry.push_board(doc, &cache, board, result, None);
+        return ((cache, contours, findings), Some(geometry));
     }
     let (contours, mut findings) = if doc
         .boards
@@ -1249,7 +1253,54 @@ fn take_board_outline_scene(
         source_contours: std::mem::take(&mut result.source),
         bridges,
         gaps: std::mem::take(&mut result.gaps),
+        case_outline: None,
     }
+}
+
+fn take_case_outline(
+    doc: &ProjectDoc,
+    cache: &OutlineCache,
+    board: &Board,
+    result: &mut ComposedOutline,
+) -> Option<CaseOutlineProjection> {
+    // Case drops second-board pair records after materializing them. Keep those
+    // scopes on the direct path until their projected outline inputs are proven equal.
+    if doc.mirrored_pairs.iter().any(|pair| {
+        matches!(
+            pair.destination,
+            boardstudio_model::mirrored_half::MirrorDestination::SecondBoard(_)
+        )
+    }) || crate::outline_versions::active_snapshot(doc, &board.id).is_some()
+    {
+        return None;
+    }
+    // A generated board reads its ordered IDs from the document. A project-wide
+    // cache entry can instead come from a different board's active snapshot.
+    if board.outline_ids.iter().enumerate().any(|(index, id)| {
+        cache.shadowed.contains(id)
+            || board.outline_ids[..index].contains(id)
+            || !cache.paths.get(id).is_some_and(|(cached, _)| {
+                doc.outline.iter().find(|feature| feature.id() == id) == Some(cached)
+            })
+    }) {
+        return None;
+    }
+    Some(
+        if let Some(finding) = result
+            .findings
+            .iter()
+            .find(|finding| finding.severity == Severity::Error)
+        {
+            CaseOutlineProjection::Failed(finding.message.as_str().into())
+        } else if result.base_contours.is_some() || !result.mounting_tabs.is_empty() {
+            CaseOutlineProjection::PcbFeatures(std::sync::Arc::new(CasePcbFeatures {
+                base_contours: result.base_contours.take(),
+                mounting_tabs: std::mem::take(&mut result.mounting_tabs),
+            }))
+        } else {
+            CaseOutlineProjection::Unchanged
+        },
+    )
 }
 
 #[derive(Clone, Default)]
@@ -1264,12 +1315,16 @@ impl BoardSceneGeometry {
     fn push_board(
         &mut self,
         doc: &ProjectDoc,
+        cache: &OutlineCache,
         board: &Board,
         mut result: ComposedOutline,
         problem: Option<LinkedProblem>,
     ) {
-        self.outlines
-            .push(take_board_outline_scene(doc, board, &mut result));
+        let mut outline = take_board_outline_scene(doc, board, &mut result);
+        if problem.is_none() {
+            outline.case_outline = take_case_outline(doc, cache, board, &mut result);
+        }
+        self.outlines.push(outline);
         self.contours.push(finish_board_contours(
             board,
             result,
@@ -1285,7 +1340,7 @@ pub fn board_scene_geometry(doc: &ProjectDoc, cache: &OutlineCache) -> BoardScen
     let mut scene = BoardSceneGeometry::default();
     for board in &doc.boards {
         let (result, problem) = board_composition(doc, cache, board);
-        scene.push_board(doc, board, result, problem);
+        scene.push_board(doc, cache, board, result, problem);
     }
     scene
 }
@@ -1618,6 +1673,30 @@ mod tests {
             serde_json::to_value(&full.base_board_contours).unwrap()
         );
         assert!(resolve_board_outline_direct(&doc, "missing").is_err());
+    }
+
+    #[test]
+    fn generated_case_outline_omits_a_feature_shadowed_by_another_board() {
+        let mut doc = fixture(1);
+        doc.boards = serde_json::from_value(serde_json::json!([
+            {"id":"generated","name":"Generated","outlineIds":["edge-0"],"partIds":["key-0"],"netIds":[],"thickness":1.6},
+            {"id":"fixed","name":"Fixed","outlineIds":[],"partIds":[],"netIds":[],"thickness":1.6}
+        ])).unwrap();
+        doc.board_outlines = serde_json::from_value(serde_json::json!([
+            {"boardId":"fixed","activeVersionId":"fixed-version","versions":[
+                {"id":"fixed-version","name":"Fixed","source":{"revision":0},"geometry":{
+                    "features":[{"id":"edge-0","kind":"rect","center":{"x":50,"y":50},
+                        "size":{"x":10,"y":10},"radius":0,"operation":"add"}],
+                    "settings":{},"expectedRegions":1
+                }}
+            ]}
+        ]))
+        .unwrap();
+        let (cache, _, _) = outlines(&doc, None, &[]);
+        let projected = board_scene_geometry(&doc, &cache);
+        let direct = resolve_board_outline_direct(&doc, "generated").unwrap();
+        assert_ne!(projected.contours[0].contours, direct.board_contours);
+        assert!(projected.outlines[0].case_outline.is_none());
     }
 
     #[test]

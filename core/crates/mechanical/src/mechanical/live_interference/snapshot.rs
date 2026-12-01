@@ -32,7 +32,7 @@ pub(super) fn build_live_snapshot_impl(
     // keepouts, base rings, and the frame all see the compiler's contours.
     let effective;
     let contours: &[Contour] = match board {
-        Some(board) => match mechanical::gasket_board_outline(document, &config, board) {
+        Some(board) => match mechanical::gasket_board_outline(document, &config, board, None) {
             Ok(Some(outline)) => {
                 effective = outline.board_contours;
                 &effective

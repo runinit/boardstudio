@@ -164,14 +164,33 @@ pub fn resolved_mechanical_cached(
             "The effective mechanical document resolved another physical instance.".into(),
         ));
     }
-    let contours = effective_scene
+    let mut board_contours = effective_scene
         .board_contours
         .iter()
-        .find(|entry| entry.board_id == scope.board_id)
-        .map(|entry| entry.contours.as_slice())
-        .unwrap_or_default();
-    let (mut assembly, prepared) =
-        CoreEngine::resolve_mechanical_with_prepared(effective_document, contours);
+        .filter(|entry| entry.board_id == scope.board_id);
+    let contours = board_contours.next().map(|entry| entry.contours.as_slice());
+    // A flip or a fallback perimeter changes the scene backing the effective input.
+    // Only borrow the composition paired with the unmodified accepted perimeter.
+    let accepted_outline = if Arc::ptr_eq(effective_scene, &snapshot.scene)
+        && contours.is_some()
+        && board_contours.next().is_none()
+    {
+        let mut outlines = effective_scene
+            .board_outline_scenes
+            .iter()
+            .filter(|outline| outline.board_id == scope.board_id);
+        match (outlines.next(), outlines.next()) {
+            (Some(outline), None) => outline.case_outline.as_ref(),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let (mut assembly, prepared) = CoreEngine::resolve_accepted_mechanical_with_prepared(
+        effective_document,
+        contours.unwrap_or_default(),
+        accepted_outline,
+    );
     // Linked features can block a single half even if its stack still resolves.
     if effective_document
         .hardware
@@ -1270,3 +1289,5 @@ mod tests {
 
 #[cfg(test)]
 mod behavior_tests;
+#[cfg(test)]
+mod outline_projection_tests;

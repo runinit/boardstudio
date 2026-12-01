@@ -161,6 +161,19 @@ impl CoreEngine {
         )
     }
 
+    /// Resolve a host-bound assembly against its matching accepted board outline.
+    pub fn resolve_accepted_mechanical_with_prepared(
+        document: &ProjectDoc,
+        contours: &[Contour],
+        accepted: Option<&CaseOutlineProjection>,
+    ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+        mechanical::resolve_with_accepted_outline(
+            mirrored_half::project_document(document).geometry(),
+            contours,
+            accepted,
+        )
+    }
+
     pub fn prepare_case(ir: &CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
         case::prepare(ir)
     }
