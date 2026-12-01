@@ -166,3 +166,24 @@ Close the first-load edge trial as research. Each loaded board presented earlier
    The integrated replay closes this investigation. Keep the 0.00025 mm chord and the patched solver. Coarser chords changed slot eligibility and manufacturing output. The published solver preserved the tested outputs but added 115 ms to the median changed Split 42 resolution in optimized WASM. Ortho96, Bridge40 and the dense no-tab import bypass feature composition. [Tessellation and solver replay](dense-gasket-frame-offset-audit.md#pcb-feature-density-on-the-integrated-base)
 2. Move accepted mechanical resolution to a worker. Carry project session, revision and physical scope through admission and publication. Exercise superseding edits, Undo, scope and project switches, and blocked generation. Measure input responsiveness, first current PCB presentation and first current Case presentation separately against the synchronous path.
 3. Revisit ownership and remove complexity after measuring those changes. Test a single settled-input guard against full scene and fabrication validation, including clearance-only edits that change export eligibility. Audit resolver callers and cache lifetimes before consolidating them. Reassess the cutter-prefix and first-preview preparation paths with end-to-end measurements. Preserve replay evidence when retiring harnesses or worktrees. [Fabrication validation controls](fabrication-validation-performance-audit.md)
+
+## Accepted mechanical worker in the packaged release
+
+Integrated at `f7a7779bc`. Case and Export readiness share the existing Core resolver on a module worker. The lane keeps at most one active and one pending request. A newer pending request replaces the earlier one. The page checks session, accepted identity and physical scope before publishing. Closing or replacing a project terminates its worker. Explicit exports, proposal review, gesture clearance and PCB mount synchronization still have synchronous paths.
+
+Compared the preserved synchronous release at `84c7ad517` with the integrated build on Chrome/Radeon 780M. The intermediate commits changed documentation only. Both arms used the same fixtures and edits. Two independent sessions per arm ran in opposite order. Ortho96 and Bridge40 had generated keycaps and no separately delivered STEP meshes. Their four wall and four access-opening edits per session give eight pairs per setting. Split 42 used the demo wall and clearance probes with two pairs per setting. The endpoint matches a current-revision CAD reply, renderer patch, draw and compositor feedback.
+
+| Edit | Paired edits | Median edit to fresh presentation, synchronous → worker | Median paired change |
+|---|---:|---:|---:|
+| Ortho96 wall | 8 | 198.5 → 197.1 ms | −5.1 ms |
+| Ortho96 opening | 8 | 173.2 → 178.1 ms | +3.2 ms |
+| Bridge40 wall | 8 | 146.0 → 149.2 ms | +0.1 ms |
+| Bridge40 opening | 8 | 147.2 → 150.7 ms | +1.9 ms |
+| Split 42 wall | 2 | 333.8 → 329.3 ms | −4.5 ms |
+| Split 42 clearance | 2 | 420.8 → 416.8 ms | −4.0 ms |
+
+On Split 42, main-thread CPU from edit to first CAD request fell from 212 to 94 ms on wall edits and 248 to 118 ms on clearance edits. The 124–146 ms synchronous timer tasks disappeared. On Ortho96 wall edits the median longest main-thread task starting before CAD submission fell from 40 to 14 ms. The second animation callback arrived 42 ms earlier at the paired median on these edits and 12 ms earlier on Bridge40 wall edits. All 32 non-demo edits still showed the prior geometry at the second callback. Worker-side resolution, the subsequent 40 ms debounce, CAD generation and presentation remain on the path to fresh geometry.
+
+The worker shares the CAD host WASM package, which grew from 788,364 to 4,864,964 bytes uncompressed. First mechanical post-to-reply took 739–749 ms on Ortho96 and 456–457 ms on Bridge40. Warm median intervals were 20.6 and 4.4 ms respectively across both edit types. The first interval includes worker startup and first resolution. These measurements use local serving.
+
+All 36 pairs matched accepted documents. The 32 non-demo pairs matched CAD batch and patched-body metadata and the four Split pairs matched prepared batches and returned mesh digests. Targeted browser smoke exercised stale replies, coalescing, faults, blocked output, Undo/Redo and project replacement at equal revision. Physical A→B→A admission was covered in native tests. Integrated formatting, repo/tooling, full workspace checks (2,221 native tests) and release packaging passed. [Integrated timing and parity results](/home/chris/.local/state/boardstudio-audits/worker-integrated.ASdqBB/results.log)
