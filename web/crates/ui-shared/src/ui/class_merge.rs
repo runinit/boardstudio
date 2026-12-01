@@ -8,6 +8,36 @@
 //! later parts win over earlier ones within the same modifier scope and conflict group,
 //! and surviving tokens keep their last-occurrence order.
 
+use std::{cell::RefCell, rc::Rc};
+
+use dioxus::prelude::use_hook;
+
+#[derive(Default)]
+struct LastClassMerge {
+    fixed: [&'static str; 3],
+    class: String,
+    result: String,
+}
+
+impl LastClassMerge {
+    fn merge(&mut self, fixed: [&'static str; 3], class: String) -> String {
+        if fixed != self.fixed || class != self.class {
+            let [first, second, third] = fixed;
+            self.result = merge_classes(&[first, second, third, &class]);
+            self.fixed = fixed;
+            self.class = class;
+        }
+        self.result.clone()
+    }
+}
+
+/// Keep only the latest merge for this mounted control. The caller's owned class is
+/// moved into the cache on a miss, and the DOM receives its own copy of the result.
+pub(crate) fn use_merged_classes(fixed: [&'static str; 3], class: Option<String>) -> String {
+    let last = use_hook(|| Rc::new(RefCell::new(LastClassMerge::default())));
+    last.borrow_mut().merge(fixed, class.unwrap_or_default())
+}
+
 /// Merge Tailwind class lists, letting later conflicting tokens supersede earlier ones.
 ///
 /// Tokens are split on whitespace across `parts` in order. Each token is divided into
@@ -253,7 +283,154 @@ fn conflict_group(base: &str) -> (&'static str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::merge_classes;
+    use super::{LastClassMerge, merge_classes};
+    use crate::ui::{
+        button::{Button, ButtonSize, ButtonVariant},
+        input_group::InputGroupInput,
+    };
+    use dioxus::{
+        core::{AttributeValue, Mutation},
+        prelude::*,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn cached_merges_match_original_for_repeats_and_changes() {
+        let mut cache = LastClassMerge::default();
+        for (fixed, caller) in [
+            (["", "", ""], ""),
+            (["\t café  px-4\u{2003}", "", ""], ""),
+            (["\t café ", " px-4\u{2003}", ""], ""),
+            (["px-4 hover:bg-accent", "px-2", "[&_svg]:size-4"], "px-0"),
+            (
+                ["px-4 hover:bg-accent", "px-2", "[&_svg]:size-4"],
+                "\u{2003}hover:bg-primary/90 [&_svg]:size-5 dark:hover:bg-accent/50 [&_svg:not([class*='size-'])]:size-4 雪",
+            ),
+            (["px-2", "px-4 hover:bg-accent", "[&_svg]:size-4"], ""),
+            (["px-4 hover:bg-accent", "px-2", "[&_svg]:size-4"], ""),
+            (["", "", ""], "\u{2003}\n "),
+            (["", "", ""], ""),
+        ] {
+            let [first, second, third] = fixed;
+            let expected = merge_classes(&[first, second, third, caller]);
+            for _ in 0..2 {
+                assert_eq!(cache.merge(fixed, caller.to_owned()), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn controls_update_classes_and_restore_them_after_remount() {
+        #[derive(Clone, Copy, Default)]
+        struct Controls {
+            disabled: bool,
+            selected: bool,
+            compact: bool,
+            override_classes: bool,
+        }
+
+        type State = Rc<Cell<Option<Signal<Option<Controls>>>>>;
+
+        fn fixture(state: State) -> Element {
+            let controls = use_signal(|| Some(Controls::default()));
+            state.set(Some(controls));
+            let Some(controls) = controls() else {
+                return rsx! {};
+            };
+            rsx! {
+                Button {
+                    variant: if controls.selected { ButtonVariant::Ghost } else { ButtonVariant::Default },
+                    aria_pressed: controls.selected,
+                    size: if controls.compact { ButtonSize::Icon } else { ButtonSize::Default },
+                    disabled: controls.disabled,
+                    class: controls.override_classes.then(|| "hover:bg-primary/90 px-0\u{2003} café".to_owned()),
+                    "Select"
+                }
+                InputGroupInput {
+                    disabled: controls.disabled,
+                    class: controls.override_classes.then(|| "focus-visible:ring-[3px] px-0 雪".to_owned()),
+                }
+            }
+        }
+
+        fn classes(edits: &[Mutation]) -> Vec<&str> {
+            edits
+                .iter()
+                .filter_map(|edit| match edit {
+                    Mutation::SetAttribute {
+                        name: "class",
+                        value: AttributeValue::Text(class),
+                        ..
+                    } => Some(class.as_str()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let enabled_attributes = |edits: &[Mutation], attribute| {
+            edits
+                .iter()
+                .filter(|edit| {
+                    matches!(edit, Mutation::SetAttribute {
+                name,
+                value: AttributeValue::Bool(true),
+                ..
+            } if *name == attribute)
+                })
+                .count()
+        };
+
+        let state = State::default();
+        let mut dom = VirtualDom::new_with_props(fixture, state.clone());
+        let initial = dom.rebuild_to_vec().edits;
+        let initial = classes(&initial);
+        assert_eq!(initial.len(), 2);
+        assert!(initial[0].contains("bg-primary text-primary-foreground"));
+        assert!(initial[1].contains("disabled:opacity-50"));
+
+        let mut signal = state.get().unwrap();
+        let mut controls = Controls {
+            disabled: true,
+            ..Controls::default()
+        };
+        signal.set(Some(controls));
+        let disabled = dom.render_immediate_to_vec().edits;
+        assert!(classes(&disabled).is_empty());
+        assert_eq!(enabled_attributes(&disabled, "disabled"), 2);
+
+        controls.selected = true;
+        signal.set(Some(controls));
+        let selected = dom.render_immediate_to_vec().edits;
+        assert_eq!(enabled_attributes(&selected, "aria-pressed"), 1);
+        let selected = classes(&selected);
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].contains("hover:bg-accent hover:text-accent-foreground"));
+        assert!(!selected[0].contains("bg-primary"));
+
+        controls.compact = true;
+        signal.set(Some(controls));
+        let compact = dom.render_immediate_to_vec().edits;
+        let compact = classes(&compact);
+        assert_eq!(compact.len(), 1);
+        assert!(compact[0].ends_with("size-control"));
+        assert!(!compact[0].contains("h-control"));
+
+        controls.override_classes = true;
+        signal.set(Some(controls));
+        let overridden = dom.render_immediate_to_vec().edits;
+        let overridden = classes(&overridden);
+        assert_eq!(overridden.len(), 2);
+        assert!(overridden[0].ends_with("hover:bg-primary/90 px-0 café"));
+        assert!(overridden[1].ends_with("focus-visible:ring-[3px] px-0 雪"));
+        assert!(!overridden[1].contains("focus-visible:ring-0"));
+
+        signal.set(None);
+        assert!(dom.render_immediate_to_vec().edits.iter().any(|edit| {
+            matches!(edit, Mutation::Remove { .. } | Mutation::ReplaceWith { .. })
+        }));
+        signal.set(Some(Controls::default()));
+        assert_eq!(classes(&dom.render_immediate_to_vec().edits), initial);
+    }
 
     #[test]
     fn fast_path_returns_single_slice_verbatim() {

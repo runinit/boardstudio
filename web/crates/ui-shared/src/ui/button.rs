@@ -13,7 +13,7 @@
 //!   contract section 8); focus rings kept.
 //! - optional `aria-current` and `aria-pressed` forward caller-owned header/navigation state.
 
-use crate::ui::class_merge::merge_classes;
+use crate::ui::class_merge::use_merged_classes;
 use dioxus::{core::AttributeValue, prelude::*};
 
 #[derive(Default, Clone, PartialEq, Eq)]
@@ -324,11 +324,13 @@ pub fn Button(
     #[props(default)] attributes: Vec<Attribute>,
     children: Element,
 ) -> Element {
-    let merged_class = merge_classes!(
-        "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive w-fit hover:cursor-pointer active:scale-[0.98] active:opacity-100 touch-manipulation [-webkit-tap-highlight-color:transparent] select-none [-webkit-touch-callout:none]",
-        variant.as_str(),
-        size.as_str(),
-        class.as_deref().unwrap_or("")
+    let merged_class = use_merged_classes(
+        [
+            "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive w-fit hover:cursor-pointer active:scale-[0.98] active:opacity-100 touch-manipulation [-webkit-tap-highlight-color:transparent] select-none [-webkit-touch-callout:none]",
+            variant.as_str(),
+            size.as_str(),
+        ],
+        class,
     );
 
     let owners = [
@@ -361,7 +363,7 @@ pub fn Button(
             a {
                 id: id,
                 "data-slot": "button",
-                class: "{merged_class}",
+                class: merged_class,
                 href: url,
                 "aria-label": aria_label.as_deref(),
                 "aria-current": aria_current.as_deref(),
@@ -379,7 +381,7 @@ pub fn Button(
             button {
                 id: id.as_deref(),
                 "data-slot": "button",
-                class: "{merged_class}",
+                class: merged_class,
                 r#type: button_type.as_deref().unwrap_or("button"),
                 disabled,
                 "aria-label": aria_label.as_deref(),
