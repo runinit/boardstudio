@@ -152,3 +152,11 @@ is `c6c991a10d7d02f3daffe08bf7e908f7b22cf8c69ff1d4fdd2c04b7284c9bb86`.
 The browser capture used the blocking FD 9 lock and a shallow per-session
 browser directory. The CPU-only replays used the archived release binary
 and a standalone rustc build.
+
+## Integrated whole-surface clipping
+
+Commit `ef0fe3aa2` uses the current board geometry to certify that an entire print surface satisfies the original triangle containment test. It rejects uncertain boundaries and overlapping hole bounds. A certified surface emits vertices and normals in the original triangle order and earns containment-index promotion credit. On the moved Split 42, it admitted 140 of 1,058 surfaces and 12,070 of 27,234 triangles. All four glyphs with changed clipping matched the original ordered mesh in both runtimes. The isolated WASM clip stage fell from 75.13 to 53.96 ms and used 0.51 MB less peak heap. The dense disconnected control admitted no surfaces and had mixed timings. [Isolated replay and controls](/home/chris/.local/state/boardstudio-audits/pcb-surface-2323ba9.3EZNRI/README.md)
+
+Three paired Radeon 780M release runs at merge `d02d2187e` used the same page WASM and changed the renderer WASM. Each saved the mirrored component move, returned to Case with 130 models, and matched the preceding release's ordered PCB data, poses, inspector state, upload calls and bytes, and fresh framebuffer. The accepted call took 235.82 ms before and 210.40 ms after at the median. Paired savings ranged from 22.07 to 51.98 ms, with a median of 24.55 ms. Median click to current PCB presentation was 743.28 and 680.94 ms. Median click to final presentation was 860.27 and 791.76 ms, with paired savings of 16.38–96.83 ms. These presentation intervals include variable time outside the renderer call. The single Macro 12 pair matched fresh pixels and reduced the accepted call from 4.49 to 4.00 ms, while final presentation took 5.83 ms longer.
+
+Formatting, repo/tooling, the full check (2,215 native tests, lint and browser checks), and release packaging passed. The comparison log is `.evidence/surface-ui-summary.log`. The [paired traces and framebuffers](/home/chris/.local/state/boardstudio-audits/pcb-handoff-conversions) use the prefixes `loaded-surface-` and `macro-surface-`.
