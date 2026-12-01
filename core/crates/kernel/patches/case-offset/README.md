@@ -9,6 +9,26 @@ segments and at least seven eighths of its source edges are no longer than the
 absolute offset. This estimates overlap using the offset relative to the input
 geometry. The i64 path uses the existing call.
 
+## Precision-pass pair pruning
+
+The dense i32 selector chooses `FragPrune`. On the serial fragment path,
+after a pass schedules a precision increase, the splitter records the exact
+endpoints of segments that received no column or border mark. After applying
+the marks and merging, it remaps those endpoints to the new segment indices.
+The next column sweep skips a pair only when both segments match. The column
+layout and fragment boxes depend only on the exact endpoints. Only a proper
+crossing can depend on the snap radius, and it always marks at least one
+segment. All remaining pairs keep their original enumeration and operand order.
+
+The final outline union, i64 offsets, tree fallback, ordinary fragment strategy
+and multithreaded fragment path use their existing enumeration. The Case
+selector is the only production caller that opts into `FragPrune`.
+
+To reproduce the pruning source, extract `core/vendor/i_overlay-9.0.0` from
+`99eea4055`, change into that extracted vendor directory, and run
+`git apply --unidiff-zero /absolute/path/to/precision-pass-pair-pruning.patch`.
+The original selector replay below still reconstructs the earlier isolated trial.
+
 ## Pinned source
 
 Root Cargo resolves the checked-in i_overlay 9.0.0. Its registry archive SHA-256
@@ -17,8 +37,8 @@ and its upstream revision is `26782e3b93f9b7d2516e7653f3d56eebc31af798`.
 The archive omits the license texts. The vendor carries the [MIT](../../../../vendor/i_overlay-9.0.0/LICENSE-MIT)
 and [Apache-2.0](../../../../vendor/i_overlay-9.0.0/LICENSE-APACHE) texts from that revision.
 
-Of 137 archived Rust files, 135 match byte-for-byte. The selector patch and
-modification notices account for the two changed files. The vendor keeps the
+Of 137 archived Rust files, 133 match byte-for-byte. The ring selector and
+precision-pass pruning patches account for the four changed files. The vendor keeps the
 published library target, runtime dependency constraints and feature definitions.
 Upstream test targets, development dependencies, and documentation assets are
 outside the vendored build source. The [security record](../../../../vendor/i_overlay-9.0.0-security.json)

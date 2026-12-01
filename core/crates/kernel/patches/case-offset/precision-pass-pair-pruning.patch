@@ -1,0 +1,299 @@
+diff --git a/src/core/solver.rs b/src/core/solver.rs
+index a2a57888c..810ca4534 100644
+--- a/src/core/solver.rs
++++ b/src/core/solver.rs
+@@ -1 +1,2 @@
+-use crate::core::solver::Strategy::{Auto, Frag, List, Tree};
++// BoardStudio patch: opt in to repeated-pass pruning for dense Case rings.
++use crate::core::solver::Strategy::{Auto, Frag, FragPrune, List, Tree};
+@@ -18,0 +20,2 @@ pub enum Strategy {
++    /// Fragmentation with repeated-pass pair pruning in the serial splitter.
++    FragPrune,
+@@ -175 +178 @@ impl Solver {
+-            Tree | Frag => false,
++            Tree | Frag | FragPrune => false,
+@@ -184 +187 @@ impl Solver {
+-        segments.len() > Self::MIN_FRAGMENT_COUNT || self.strategy == Frag
++        segments.len() > Self::MIN_FRAGMENT_COUNT || matches!(self.strategy, Frag | FragPrune)
+@@ -190 +193 @@ impl Solver {
+-            Tree | Frag => false,
++            Tree | Frag | FragPrune => false,
+diff --git a/src/split/solver_fragment.rs b/src/split/solver_fragment.rs
+index 266afbee7..8ae87b729 100644
+--- a/src/split/solver_fragment.rs
++++ b/src/split/solver_fragment.rs
+@@ -0,0 +1 @@
++// BoardStudio patch: skip pairs of unchanged, previously unmarked Case offset segments.
+@@ -3 +4,2 @@ use crate::core::integer::OverlayInt;
+-use crate::core::solver::Solver;
++use crate::core::solver::{Solver, Strategy};
++use crate::geom::x_segment::XSegment;
+@@ -12,0 +15,48 @@ use alloc::vec::Vec;
++struct UnmarkedSegments<I: OverlayInt> {
++    endpoints: Vec<XSegment<I>>,
++    mask: Vec<bool>,
++    rescan_positions: Vec<usize>,
++}
++
++impl<I: OverlayInt> UnmarkedSegments<I> {
++    fn remember<C: WindingCount, D: OverlayEdgeData<C>>(
++        &mut self,
++        segments: &[Segment<C, I, D>],
++        marks: &[LineMark<I>],
++    ) {
++        self.mask.clear();
++        self.mask.resize(segments.len(), true);
++        let mut unmarked = segments.len();
++        for mark in marks {
++            unmarked -= usize::from(core::mem::replace(&mut self.mask[mark.index], false));
++        }
++        self.endpoints.clear();
++        if unmarked >= 2 {
++            self.endpoints.reserve(unmarked);
++            self.endpoints.extend(
++                segments
++                    .iter()
++                    .zip(&self.mask)
++                    .filter_map(|(segment, &unmarked)| unmarked.then_some(segment.x_segment)),
++            );
++        }
++    }
++
++    fn remap<C: WindingCount, D: OverlayEdgeData<C>>(&mut self, segments: &[Segment<C, I, D>]) {
++        self.mask.clear();
++        if self.endpoints.is_empty() || segments.len() <= 2 {
++            return;
++        }
++        // apply() sorts and merges by both endpoints. Compare exact geometry because
++        // splitting and merging can remove edges and change every subsequent index.
++        let mut previous = self.endpoints.iter().peekable();
++        self.mask.extend(segments.iter().map(|segment| {
++            let edge = &segment.x_segment;
++            while previous.peek().is_some_and(|prior| *prior < edge) {
++                previous.next();
++            }
++            previous.peek().is_some_and(|prior| *prior == edge)
++        }));
++    }
++}
++
+@@ -32,0 +83,7 @@ where
++        let parallel = cfg!(feature = "allow_multithreading") && solver.multithreading.is_some();
++        let mut unmarked =
++            (solver.strategy == Strategy::FragPrune && !parallel).then(|| UnmarkedSegments {
++                endpoints: Vec::new(),
++                mask: Vec::new(),
++                rescan_positions: Vec::new(),
++            });
+@@ -47 +104,6 @@ where
+-            need_to_fix = self.process(snap_radius.radius_squared::<I>(), &mut buffer, solver);
++            need_to_fix = self.process(
++                snap_radius.radius_squared::<I>(),
++                &mut buffer,
++                solver,
++                unmarked.as_mut(),
++            );
+@@ -74,0 +137,5 @@ where
++            // Include border marks. Only a rounded intersection schedules another pass.
++            let mut next_pass = unmarked.as_mut().filter(|_| need_to_fix);
++            if let Some(state) = next_pass.as_deref_mut() {
++                state.remember(segments, &self.marks);
++            }
+@@ -75,0 +143,3 @@ where
++            if let Some(state) = next_pass {
++                state.remap(segments);
++            }
+@@ -88,0 +159 @@ where
++        unmarked: Option<&mut UnmarkedSegments<I>>,
+@@ -97 +168 @@ where
+-        self.serial_split(radius_squared, buffer)
++        self.serial_split(radius_squared, buffer, unmarked)
+@@ -101 +172,6 @@ where
+-    fn serial_split(&mut self, radius_squared: I::WideUInt, buffer: &mut FragmentBuffer<I>) -> bool {
++    fn serial_split(
++        &mut self,
++        radius_squared: I::WideUInt,
++        buffer: &mut FragmentBuffer<I>,
++        mut unmarked: Option<&mut UnmarkedSegments<I>>,
++    ) -> bool {
+@@ -107 +183,6 @@ where
+-            let any_round = Self::bin_split(radius_squared, group, &mut self.marks);
++            let any_round = Self::bin_split(
++                radius_squared,
++                group,
++                &mut self.marks,
++                unmarked.as_deref_mut(),
++            );
+@@ -131 +212 @@ where
+-                let any_round = Self::bin_split(radius_squared, group, &mut marks);
++                let any_round = Self::bin_split(radius_squared, group, &mut marks, None);
+@@ -162,0 +244 @@ where
++        unmarked: Option<&mut UnmarkedSegments<I>>,
+@@ -171,8 +253,40 @@ where
+-
+-        for (i, fi) in fragments.iter().enumerate().take(fragments.len() - 1) {
+-            for fj in fragments.iter().skip(i + 1) {
+-                if fi.rect.max_y < fj.rect.min_y {
+-                    break;
+-                }
+-                if !fi.rect.is_intersect_border_include(&fj.rect) {
+-                    continue;
++        if let Some(state) = unmarked.filter(|state| {
++            !state.mask.is_empty()
++                && fragments
++                    .iter()
++                    .filter(|f| state.mask[f.index])
++                    .nth(1)
++                    .is_some()
++        }) {
++            let mask = &state.mask;
++            let rescan = &mut state.rescan_positions;
++            rescan.clear();
++            rescan.extend(
++                fragments
++                    .iter()
++                    .enumerate()
++                    .filter_map(|(i, fragment)| (!mask[fragment.index]).then_some(i)),
++            );
++            if rescan.is_empty() {
++                return false;
++            }
++            let mut next_rescan = 0;
++            for (i, fragment) in fragments.iter().enumerate().take(fragments.len() - 1) {
++                if mask[fragment.index] {
++                    // The fixed column layout and exact endpoints give the same pair
++                    // eligibility as last pass. Only a proper crossing depends on the
++                    // snap radius, and that always marks at least one of the two edges.
++                    any_round |= Self::scan_following(
++                        fragment,
++                        rescan[next_rescan..].iter().map(|&j| &fragments[j]),
++                        radius_squared,
++                        marks,
++                    );
++                } else {
++                    next_rescan += 1;
++                    any_round |= Self::scan_following(
++                        fragment,
++                        fragments[i + 1..].iter(),
++                        radius_squared,
++                        marks,
++                    );
+@@ -179,0 +294,11 @@ where
++            }
++        } else {
++            for (i, fragment) in fragments.iter().enumerate().take(fragments.len() - 1) {
++                any_round |= Self::scan_following(
++                    fragment,
++                    fragments[i + 1..].iter(),
++                    radius_squared,
++                    marks,
++                );
++            }
++        }
+@@ -181,7 +306,2 @@ where
+-                // MARK: the intersection, ensuring the right order for deterministic results
+-
+-                let is_round = if fi.x_segment < fj.x_segment {
+-                    Self::cross_fragments(fi, fj, radius_squared, marks)
+-                } else {
+-                    Self::cross_fragments(fj, fi, radius_squared, marks)
+-                };
++        any_round
++    }
+@@ -189 +309,17 @@ where
+-                any_round = any_round || is_round
++    #[inline]
++    fn scan_following<'a>(
++        fi: &Fragment<I>,
++        following: impl Iterator<Item = &'a Fragment<I>>,
++        radius_squared: I::WideUInt,
++        marks: &mut Vec<LineMark<I>>,
++    ) -> bool
++    where
++        I: 'a,
++    {
++        let mut any_round = false;
++        for fj in following {
++            if fi.rect.max_y < fj.rect.min_y {
++                break;
++            }
++            if !fi.rect.is_intersect_border_include(&fj.rect) {
++                continue;
+@@ -190,0 +327,6 @@ where
++            // Keep the original operand order for deterministic rounding and tie breaking.
++            any_round |= if fi.x_segment < fj.x_segment {
++                Self::cross_fragments(fi, fj, radius_squared, marks)
++            } else {
++                Self::cross_fragments(fj, fi, radius_squared, marks)
++            };
+@@ -192 +333,0 @@ where
+-
+@@ -252,0 +394 @@ mod tests {
++    use super::UnmarkedSegments;
+@@ -257 +399 @@ mod tests {
+-    use crate::split::grid_layout::GridLayout;
++    use crate::split::grid_layout::{FragmentBuffer, GridLayout};
+@@ -308 +449,0 @@ mod tests {
+-        use crate::split::grid_layout::FragmentBuffer;
+@@ -331 +472,2 @@ mod tests {
+-            &mut marks
++            &mut marks,
++            None,
+@@ -340,0 +483,57 @@ mod tests {
++    #[test]
++    fn pruning_preserves_raw_marks_on_the_next_precision_pass() {
++        let edges = [
++            [0, 0, 100, 1],
++            [0, 1, 100, 0],
++            [0, 1, 100, 1],
++            [0, 1, 100, 3],
++        ]
++        .map(|[ax, ay, bx, by]| Segment::subject(IntPoint::new(ax, ay), IntPoint::new(bx, by)));
++        let scan = |splitter: &mut SplitSolver<i32>,
++                    input: &[Segment<ShapeCountBoolean, i32>],
++                    radius_squared,
++                    state| {
++            let layout = GridLayout::new(edges.iter().map(|s| s.x_segment), edges.len()).unwrap();
++            let mut buffer = FragmentBuffer::new(layout);
++            for (index, segment) in input.iter().enumerate() {
++                buffer.add_segment(index, segment.x_segment);
++            }
++            splitter.marks.clear();
++            splitter.serial_split(radius_squared, &mut buffer, state)
++        };
++        let mut segments = edges.to_vec();
++        let mut splitter = SplitSolver::new();
++        assert!(scan(&mut splitter, &segments, 1, None));
++
++        let mut state = UnmarkedSegments {
++            endpoints: Vec::new(),
++            mask: Vec::new(),
++            rescan_positions: Vec::new(),
++        };
++        state.remember(&segments, &splitter.marks);
++        assert_eq!(state.endpoints, [edges[2].x_segment, edges[3].x_segment]);
++        splitter.apply(&mut segments, &mut Vec::new(), &Solver::FRAG, &mut ());
++        state.remap(&segments);
++
++        let stock_rounded = scan(&mut splitter, &segments, 2, None);
++        let stock_marks = splitter.marks.clone();
++        // Rounding introduces horizontal overlap with the previously unmarked third
++        // edge. Both halves meet it in multiple columns and issue repeated marks.
++        let third = segments
++            .iter()
++            .position(|s| s.x_segment == edges[2].x_segment)
++            .unwrap();
++        assert!(
++            stock_marks
++                .iter()
++                .filter(|mark| mark.index == third && mark.point == IntPoint::new(50, 1))
++                .count()
++                > 1
++        );
++        assert_eq!(
++            scan(&mut splitter, &segments, 2, Some(&mut state)),
++            stock_rounded
++        );
++        assert!(splitter.marks == stock_marks);
++    }
++
