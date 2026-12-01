@@ -12,6 +12,7 @@ use cgmath::{EuclideanSpace, InnerSpace};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap, HashMap},
+    rc::Rc,
 };
 type Result<T> = std::result::Result<T, String>;
 pub(super) struct Band {
@@ -19,8 +20,24 @@ pub(super) struct Band {
     pub high: f64,
     pub initial: bool,
     pub active: Vec<bool>,
-    pub lower: Profile,
-    pub upper: Profile,
+    // Shared across identical consecutive Z-bands so merging bands is O(1) and
+    // `partition_points`/`caps` never clone a profile twice for one span.
+    pub lower: Rc<Profile>,
+    pub upper: Rc<Profile>,
+}
+/// Folds `band` into `bands`, extending the previous band when the new span
+/// evaluates the identical shared profiles under the identical activity mask.
+pub(super) fn push_merged_band(bands: &mut Vec<Band>, band: Band) {
+    if let Some(last) = bands.last_mut()
+        && last.initial == band.initial
+        && last.active == band.active
+        && Rc::ptr_eq(&last.lower, &band.lower)
+        && Rc::ptr_eq(&last.upper, &band.upper)
+    {
+        last.high = band.high;
+        return;
+    }
+    bands.push(band);
 }
 #[derive(Clone)]
 struct Cap {
@@ -175,7 +192,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
     let profiles = caps.iter().map(|cap| (cap.z, &cap.profile)).chain(
         bands
             .iter()
-            .flat_map(|band| [(band.low, &band.lower), (band.high, &band.upper)]),
+            .flat_map(|band| [(band.low, &*band.lower), (band.high, &*band.upper)]),
     );
     for (z, profile) in profiles {
         by_z.entry(canonical_f64_bits(z))
@@ -362,12 +379,12 @@ fn caps(bands: &[Band], features: &[Feature]) -> Result<Vec<Cap>> {
     let mut caps = vec![];
     for i in 0..=bands.len() {
         let below = if i == 0 {
-            vec![]
+            Rc::new(vec![])
         } else {
             bands[i - 1].upper.clone()
         };
         let above = if i == bands.len() {
-            vec![]
+            Rc::new(vec![])
         } else {
             bands[i].lower.clone()
         };
@@ -708,7 +725,7 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
 /// (`Err`) fails closed so the caller still rejects the input. `Ok(false)`
 /// means the bands are provably disconnected.
 pub(super) fn bands_connected_2d(bands: &[Band]) -> Result<bool> {
-    let mut previous: Profile = vec![];
+    let mut previous: Rc<Profile> = Rc::new(vec![]);
     for band in bands {
         if band.lower.len() != band.upper.len() {
             return Err(format!(
@@ -716,9 +733,9 @@ pub(super) fn bands_connected_2d(bands: &[Band]) -> Result<bool> {
                 band.low, band.high
             ));
         }
-        for lower in &band.lower {
+        for lower in band.lower.iter() {
             let mut joined = previous.is_empty();
-            for upper in &previous {
+            for upper in previous.iter() {
                 if let (Some(l_box), Some(u_box)) =
                     (lower.outer().cached_bounds(), upper.outer().cached_bounds())
                     && contours::aabb_disjoint(l_box, u_box)
@@ -887,8 +904,8 @@ mod tests {
             high: 2.,
             initial: true,
             active: vec![true],
-            lower: profile(lower.clone()),
-            upper: profile(upper.clone()),
+            lower: Rc::new(profile(lower.clone())),
+            upper: Rc::new(profile(upper.clone())),
         };
         let feature = Feature {
             id: "cone".into(),

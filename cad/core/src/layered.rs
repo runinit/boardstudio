@@ -18,7 +18,7 @@ use validation::{
     admissible_coordinate, check_coordinates, check_op_span, check_ring_coordinates, check_values,
 };
 use contours::{Profile, Ring, difference, from_rings, polygon, union};
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone)]
 struct Feature {
@@ -607,7 +607,7 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         let mut bands = Vec::with_capacity(heights.len() - 1);
         let mut before = Vec::new();
         let check_before = before_openings != features.len() && !body.allow_multi_shell;
-        let mut profiles = HashMap::<(bool, Vec<bool>), Profile>::new();
+        let mut profiles = HashMap::<(bool, Vec<bool>), Rc<Profile>>::new();
         for window in heights.windows(2) {
             let [low, high] = [window[0], window[1]];
             let has_initial = low >= base && high <= top;
@@ -621,37 +621,46 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 .iter()
                 .zip(active_before)
                 .any(|(f, &active)| active && f.cone.is_some());
-            let base_profile = || if has_initial { initial.clone() } else { vec![] };
-            let mut profile_at = |z, base: Profile, slice, mask: &[bool]| {
+            let base_profile = || Rc::new(if has_initial { initial.clone() } else { vec![] });
+            let mut profile_at = |z, base: Rc<Profile>, slice, mask: &[bool]| -> Result<Rc<Profile>, String> {
                 // Cone containment and radii both depend on this band's endpoints.
                 if has_cone || !mask.iter().any(|&active| active) {
-                    return apply_features(base, low, high, z, slice);
+                    return apply_features((*base).clone(), low, high, z, slice).map(Rc::new);
                 }
                 match profiles.entry((has_initial, mask.to_vec())) {
                     std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        let profile = apply_features(base, low, high, z, slice)?;
-                        Ok(entry.insert(profile).clone())
+                        let profile = apply_features((*base).clone(), low, high, z, slice)?;
+                        Ok(entry.insert(Rc::new(profile)).clone())
                     }
                 }
             };
             let lower_before = profile_at(low, base_profile(), before_features, active_before)?;
             let upper_before = if has_cone {
-                apply_features(base_profile(), low, high, high, before_features)?
+                Rc::new(apply_features(
+                    (*base_profile()).clone(),
+                    low,
+                    high,
+                    high,
+                    before_features,
+                )?)
             } else {
                 lower_before.clone()
             };
             if check_before {
                 let mut active = active.clone();
                 active[before_openings..].fill(false);
-                before.push(topology::Band {
-                    low,
-                    high,
-                    initial: has_initial,
-                    active,
-                    lower: lower_before.clone(),
-                    upper: upper_before.clone(),
-                });
+                topology::push_merged_band(
+                    &mut before,
+                    topology::Band {
+                        low,
+                        high,
+                        initial: has_initial,
+                        active,
+                        lower: lower_before.clone(),
+                        upper: upper_before.clone(),
+                    },
+                );
             }
             let (lower, upper) = if active_openings.iter().any(|&active| active) {
                 if has_cone {
@@ -672,7 +681,13 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 }
                 let lower = profile_at(low, lower_before, openings, &active)?;
                 let upper = if has_cone {
-                    apply_features(upper_before, low, high, high, openings)?
+                    Rc::new(apply_features(
+                        (*upper_before).clone(),
+                        low,
+                        high,
+                        high,
+                        openings,
+                    )?)
                 } else {
                     lower.clone()
                 };
@@ -680,14 +695,17 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             } else {
                 (lower_before, upper_before)
             };
-            bands.push(topology::Band {
-                low,
-                high,
-                initial: has_initial,
-                active,
-                lower,
-                upper,
-            });
+            topology::push_merged_band(
+                &mut bands,
+                topology::Band {
+                    low,
+                    high,
+                    initial: has_initial,
+                    active,
+                    lower,
+                    upper,
+                },
+            );
         }
         if !body.allow_multi_shell
             && !before.is_empty()
@@ -1053,7 +1071,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     }
 
     let mut bands: Vec<topology::Band> = Vec::with_capacity(heights.len().saturating_sub(1));
-    let mut profiles = HashMap::<Vec<bool>, usize>::new();
+    let mut profiles = HashMap::<Vec<bool>, Rc<Profile>>::new();
     for window in heights.windows(2) {
         let [low, high] = [window[0], window[1]];
         let active: Vec<bool> = features
@@ -1065,27 +1083,30 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             .zip(&active)
             .any(|(f, &is_active)| is_active && f.cone.is_some());
         let lower = if has_cone {
-            apply_ops(low, high, low, &prepared_ops, &features, &active)?
-        } else if let Some(&index) = profiles.get(&active) {
-            bands[index].lower.clone()
+            Rc::new(apply_ops(low, high, low, &prepared_ops, &features, &active)?)
+        } else if let Some(cached) = profiles.get(&active) {
+            cached.clone()
         } else {
-            let profile = apply_ops(low, high, low, &prepared_ops, &features, &active)?;
-            profiles.insert(active.clone(), bands.len());
+            let profile = Rc::new(apply_ops(low, high, low, &prepared_ops, &features, &active)?);
+            profiles.insert(active.clone(), profile.clone());
             profile
         };
         let upper = if has_cone {
-            apply_ops(low, high, high, &prepared_ops, &features, &active)?
+            Rc::new(apply_ops(low, high, high, &prepared_ops, &features, &active)?)
         } else {
             lower.clone()
         };
-        bands.push(topology::Band {
-            low,
-            high,
-            initial: false,
-            active,
-            lower,
-            upper,
-        });
+        topology::push_merged_band(
+            &mut bands,
+            topology::Band {
+                low,
+                high,
+                initial: false,
+                active,
+                lower,
+                upper,
+            },
+        );
     }
 
     let mut built = topology::assemble(&bands, &features)?;

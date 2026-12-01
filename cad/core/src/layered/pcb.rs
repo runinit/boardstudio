@@ -193,6 +193,7 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             ));
         }
     }
+    let profile = std::rc::Rc::new(profile);
     let bands = [topology::Band {
         low: span.low,
         high: span.high,
