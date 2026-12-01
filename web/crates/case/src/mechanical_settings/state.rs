@@ -206,7 +206,9 @@ struct SnapshotKey {
 
 impl SnapshotKey {
     fn accepted(&self, runtime: &Runtime) -> Option<AcceptedSnapshot> {
-        let accepted = runtime.model().accepted?;
+        // Read-only projection: clone only the accepted snapshot, not the
+        // whole `ReadModel`.
+        let accepted = runtime.with_model(|model| model.accepted.clone())?;
         (accepted.token == self.token && accepted.document.revision == self.revision)
             .then_some(accepted)
     }
@@ -444,11 +446,11 @@ pub fn use_mechanical_settings(
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
     let case_selection = case_state.selection();
-    // Targeted subscriptions replacing the blanket runtime-version read. Values
-    // below stay live runtime reads.
+    // Subscription-only slices: hold the read guard for the render without
+    // cloning the payloads.
     let _snapshot_meta = (store.snapshot_meta)();
-    let _document = store.document.read().clone();
-    let _scene = store.scene.read().clone();
+    let _document = store.document.read();
+    let _scene = store.scene.read();
     let _scope = (store.scope)();
     let _durability = (store.durability)();
     let _lifecycle = (store.lifecycle)();
@@ -460,7 +462,7 @@ pub fn use_mechanical_settings(
     let in_case = workspace() == Workspace::Case;
     // Outside Case, no CAD preview subscriptions are kept active.
     if in_case {
-        let _cad_scene = store.previews.cad_scene.read().clone();
+        let _cad_scene = store.previews.cad_scene.read();
         let _model_delivery_tick = (store.previews.model_delivery_tick)();
     }
     let request_sequence = case_state.request_sequence();
@@ -486,18 +488,21 @@ pub fn use_mechanical_settings(
     });
     use_effect(move || retry_hole.call(()));
 
-    let model = runtime.model();
-    let current = model
-        .accepted
-        .clone()
-        .zip(runtime.scope())
-        .filter(|(accepted, scope)| {
-            scope.session_epoch == accepted.session_epoch
-                && scope.document_id == accepted.document.id
-                && scope.board_id == model.active_board_id
-                && scope.instance_id == model.active_instance_id
-                && accepted.scene.revision == accepted.document.revision
-        });
+    // Read-only projection: clone only the accepted snapshot plus the active
+    // board/instance ids, not the whole `ReadModel`.
+    let current = runtime.with_model(|model| {
+        model
+            .accepted
+            .clone()
+            .zip(runtime.scope())
+            .filter(|(accepted, scope)| {
+                scope.session_epoch == accepted.session_epoch
+                    && scope.document_id == accepted.document.id
+                    && scope.board_id == model.active_board_id
+                    && scope.instance_id == model.active_instance_id
+                    && accepted.scene.revision == accepted.document.revision
+            })
+    });
     let feedback_scope = current.as_ref().map(|(_, scope)| scope.clone());
     use_effect(use_reactive((&feedback_scope,), move |_| {
         if !feedback.peek().is_empty() {
@@ -547,13 +552,22 @@ pub fn use_mechanical_settings(
         }
     }))();
 
-    let saved = model.lifecycle == Lifecycle::Ready
+    // Read-only lifecycle projection without cloning the whole `ReadModel`.
+    let (lifecycle, durability, quiet_model, instance_current) = runtime.with_model(|model| {
+        (
+            model.lifecycle.clone(),
+            model.durability.clone(),
+            model.display_preview.is_none() && model.gesture.is_none(),
+            instance_selection.is_current(model),
+        )
+    });
+    let saved = lifecycle == Lifecycle::Ready
         && matches!(
-            model.durability,
+            durability,
             Durability::Saved { .. } | Durability::Saving { .. }
         );
-    let admitted = in_case && instance_selection.is_current(&model);
-    let editable = admitted && saved && model.display_preview.is_none() && model.gesture.is_none();
+    let admitted = in_case && instance_current;
+    let editable = admitted && saved && quiet_model;
 
     let scene = runtime.cad_scene();
     let exact_scene = current.as_ref().and_then(|(accepted, scope)| {
@@ -610,13 +624,15 @@ pub fn use_mechanical_settings(
         move |request: MechanicalSettingsRequest| {
             let field = Some(request.field_id.as_str());
             let result = (|| {
-                let model = runtime.model();
-                let accepted = model.accepted.as_ref().ok_or("No accepted keyboard.")?;
+                // Read-only projection: clone only the accepted snapshot,
+                // not the whole `ReadModel`.
+                let accepted = runtime.with_model(|model| model.accepted.clone())
+                    .ok_or("No accepted keyboard.")?;
                 if matches!(
                     request.edit,
                     MechanicalSettingsEdit::Change(MechanicalSettingsPatch::InitializeClosures)
                 ) {
-                    if !request.identity.matches_snapshot(accepted) {
+                    if !request.identity.matches_snapshot(&accepted) {
                         return Err(
                             "The keyboard changed; review the settings and try again.".into()
                         );
@@ -635,7 +651,7 @@ pub fn use_mechanical_settings(
                         .map(|_| ())?;
                     return Ok(());
                 }
-                let resolver = plan_patch(&request, hole.peek().clone(), accepted)?;
+                let resolver = plan_patch(&request, hole.peek().clone(), &accepted)?;
                 let scoped = request.identity.clone();
                 let scope = request.identity.scope.clone();
                 let (live, stale) = if is_reviewed_link(&request.edit) {
@@ -683,14 +699,13 @@ pub fn use_mechanical_settings(
                             .any(|finding| finding.severity == Severity::Error)
                 }))
             && admission_ready
-            && model.lifecycle == Lifecycle::Ready
+            && lifecycle == Lifecycle::Ready
             && matches!(
-                model.durability,
+                durability,
                 Durability::Saved { revision } | Durability::Saving { revision }
                     if revision == accepted.document.revision
             )
-            && model.display_preview.is_none()
-            && model.gesture.is_none()
+            && quiet_model
     });
 
     // Stable across renders so `MechanicalProfileExtractionPort`'s `Rc::ptr_eq`

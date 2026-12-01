@@ -30,6 +30,24 @@ struct CheckState {
     accuracy: Option<f64>,
 }
 
+impl CheckState {
+    fn is_default(&self) -> bool {
+        self.source.is_none()
+            && !self.pending
+            && self.findings.is_empty()
+            && self.clearance_threshold_mm == 0.0
+            && self.message.is_none()
+            && self.errors.is_empty()
+            && self.accuracy.is_none()
+    }
+
+    fn reset_if_dirty(mut state: Signal<CheckState>) {
+        if !state.peek().is_default() {
+            state.set(CheckState::default());
+        }
+    }
+}
+
 #[component]
 pub(crate) fn CaseCollisionChecks(
     scene: Rc<CadScene>,
@@ -42,8 +60,8 @@ pub(crate) fn CaseCollisionChecks(
     // readiness check below stays a live runtime read.
     let _scope = (store.scope)();
     let _snapshot_meta = (store.snapshot_meta)();
-    let _cad_scene = store.previews.cad_scene.read().clone();
-    let _native_preview = store.previews.native_case_preview.read().clone();
+    let _cad_scene = store.previews.cad_scene.read();
+    let _native_preview = store.previews.native_case_preview.read();
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let input = CollisionCheckInput::new(scene, preview, model_rows);
     let mut state = use_signal(CheckState::default);
@@ -58,7 +76,9 @@ pub(crate) fn CaseCollisionChecks(
         move |_| {
             sequence.set(sequence.get().wrapping_add(1));
             runtime.cancel_collision_checks();
-            state.set(CheckState::default());
+            // Guarded: a fresh mount is already default, so skip the write
+            // that would schedule a spurious second render.
+            CheckState::reset_if_dirty(state);
         }
     }));
     use_drop({
@@ -142,7 +162,7 @@ pub(crate) fn CaseCollisionChecks(
             sequence.set(sequence.get().wrapping_add(1));
             runtime.cancel_collision_checks();
             clearance.set(value);
-            state.set(CheckState::default());
+            CheckState::reset_if_dirty(state);
         }
     };
     rsx! {
@@ -166,7 +186,7 @@ pub(crate) fn CaseCollisionChecks(
                     Button { variant: ButtonVariant::Secondary, button_type: "button",
                         class: "max-[760px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch",
                         onclick: move |_| {
-                            sequence.set(sequence.get().wrapping_add(1)); runtime.cancel_collision_checks(); state.set(CheckState::default());
+                            sequence.set(sequence.get().wrapping_add(1)); runtime.cancel_collision_checks(); CheckState::reset_if_dirty(state);
                         }, "Cancel check" }
                 }
                 if !ready { Callout { "Waiting for the current exact assembly and part models." } }

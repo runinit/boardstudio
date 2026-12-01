@@ -110,12 +110,19 @@ pub(crate) fn CaseBuildOutputCard(
 
 /// Shared Case generation/export action state (ADR-0016 export ownership).
 ///
-/// Both [`CaseToolbar`] and [`CasePanel`] read the same context signals through
-/// [`use_case_actions`]. This hook performs no effects: the automatic-generation
+/// Computed once in [`crate::workspace::CaseWorkspace`] (via
+/// [`compute_case_actions`]) and fanned out through [`CaseActionsSlot`]
+/// (`use_reactive_slot_eq`, NOT a static `use_context_provider` snapshot) so
+/// the Live preview switch and `current_scene` swaps keep updating every
+/// consumer. Children consume the slot through [`use_case_actions`] and fall
+/// back to a direct compute when no provider exists (standalone tests).
+/// [`use_case_toolbar_parts`] receives `&CaseActions` directly from the
+/// workspace and never reads the slot (providers must not read their own
+/// slot, or the version bump loops the render). The automatic-generation
 /// effect lives only in `CasePanel`, so surfacing these controls in the
 /// stationary toolbar never double-dispatches generation.
 #[derive(Clone)]
-struct CaseActions {
+pub(crate) struct CaseActions {
     automatic_generation: Signal<AutomaticCaseGeneration>,
     generation_owner: Option<CaseGenerationOwner>,
     generation_ready: bool,
@@ -134,6 +141,33 @@ struct CaseActions {
 }
 
 impl CaseActions {
+    /// Reactive identity: data fields plus O(1) `Rc::ptr_eq` on
+    /// `current_scene` (falls back to token/fidelity/scope when pointers
+    /// differ). Signal handles and stable `use_callback` callbacks are
+    /// intentionally excluded: `generation_enabled` already mirrors the live
+    /// preview toggle and callbacks are recreated identically each render.
+    fn reactive_eq(&self, other: &Self) -> bool {
+        self.generation_owner == other.generation_owner
+            && self.generation_ready == other.generation_ready
+            && self.generation_busy == other.generation_busy
+            && self.saved == other.saved
+            && self.generation_enabled == other.generation_enabled
+            && self.has_reusable_result == other.has_reusable_result
+            && self.mechanical_exports == other.mechanical_exports
+            && self.export_current == other.export_current
+            && self.title == other.title
+            && match (&self.current_scene, &other.current_scene) {
+                (Some(a), Some(b)) => {
+                    Rc::ptr_eq(a, b)
+                        || (a.token == b.token
+                            && a.fidelity == b.fidelity
+                            && a.scope == b.scope
+                            && a.snapshot.document.revision == b.snapshot.document.revision)
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    }
     fn build_badge(&self) -> (String, StatusBadgeTone) {
         let (label, tone) = if self.generation_busy {
             ("Generating…", StatusBadgeTone::Neutral)
@@ -150,7 +184,30 @@ impl CaseActions {
     }
 }
 
-fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActions> {
+impl PartialEq for CaseActions {
+    fn eq(&self, other: &Self) -> bool {
+        self.reactive_eq(other)
+    }
+}
+
+/// Reactive slot fanning the workspace-computed [`CaseActions`] out to
+/// children. Version bumps only when [`CaseActions`] reactively differs, so
+/// Live preview toggles and `current_scene` swaps propagate while identical
+/// parent re-renders stay quiet.
+#[derive(Clone)]
+pub(crate) struct CaseActionsSlot(
+    pub(crate) boardstudio_web_ui_model::state::ReactiveSlot<Option<CaseActions>>,
+);
+
+impl CaseActionsSlot {
+    pub(crate) fn current(&self) -> Option<CaseActions> {
+        self.0.current()
+    }
+}
+
+pub(crate) fn compute_case_actions(
+    generation_ready_override: Option<bool>,
+) -> Option<CaseActions> {
     let runtime = use_context::<Rc<Runtime>>();
     let instance_selection = use_context::<crate::InstanceSelection>();
     let mechanical_settings_slot =
@@ -159,10 +216,11 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     let case_generation = use_context::<crate::CaseGenerationState>();
     let automatic_generation = case_generation.automatic;
 
-    // Targeted subscriptions replacing the blanket runtime-version read.
-    let _document = store.document.read().clone();
-    let _scene = store.scene.read().clone();
-    let _cad_scene_slice = store.previews.cad_scene.read().clone();
+    // Subscription-only slices: hold the read guard for the render without
+    // cloning the payloads.
+    let _document = store.document.read();
+    let _scene = store.scene.read();
+    let _cad_scene_slice = store.previews.cad_scene.read();
     let durability = (store.durability)();
     let generation_status = (store.generation)();
     let current_scope = (store.scope)();
@@ -178,14 +236,24 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     let generation_ready = generation_ready_override.unwrap_or_else(|| {
         mechanical_settings_slot.is_some_and(|slot| slot.current().generation_ready)
     }) && saved;
-    let model = runtime.model();
-    let generation_owner = model.accepted.as_ref().and_then(|snapshot| {
-        current_scope.clone().map(|scope| CaseGenerationOwner {
-            scope,
-            token: snapshot.token,
-            revision: snapshot.document.revision,
-        })
-    });
+    // Read-only model projection without cloning the whole `ReadModel`.
+    let (generation_owner, snapshot, instance_current, quiet_model, generation) =
+        runtime.with_model(|model| {
+            let owner = model.accepted.as_ref().and_then(|snapshot| {
+                current_scope.clone().map(|scope| CaseGenerationOwner {
+                    scope,
+                    token: snapshot.token,
+                    revision: snapshot.document.revision,
+                })
+            });
+            (
+                owner,
+                model.accepted.clone(),
+                instance_selection.is_current(model),
+                model.gesture.is_none() && model.display_preview.is_none(),
+                model.generation.clone(),
+            )
+        });
     let generation_busy = matches!(
         generation_status,
         GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
@@ -256,7 +324,7 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
         }
     });
 
-    let snapshot = model.accepted.as_ref()?;
+    let snapshot = snapshot.as_ref()?;
     let current_scene = runtime.cad_scene();
     let has_reusable_result = generation_owner
         .as_ref()
@@ -268,10 +336,7 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     let mechanical_exports = current_scope
         .as_ref()
         .and_then(|scope| mechanical_export_options_if_cached(snapshot, scope));
-    let export_current = saved
-        && instance_selection.is_current(&model)
-        && model.gesture.is_none()
-        && model.display_preview.is_none();
+    let export_current = saved && instance_current && quiet_model;
     let stale = current_scene
         .as_ref()
         .is_some_and(|scene| scene.token != snapshot.token);
@@ -284,7 +349,7 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     } else {
         CaseGeometryStatus::Missing
     };
-    let title = case_generation_title(&model.generation, geometry);
+    let title = case_generation_title(&generation, geometry);
     Some(CaseActions {
         automatic_generation,
         generation_owner,
@@ -304,11 +369,18 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     })
 }
 
-// NOTE: `CaseActions` must be computed inside each consuming component:
-// a context-provider snapshot is captured once, so consumers would lose
-// their signal subscriptions and stop re-rendering (e.g. the Live preview
-// switch would never reflect toggles). The per-consumer cost is a few
-// signal reads; correctness of reactivity wins over the dedup.
+/// Slot-aware [`CaseActions`] read for Case children (`CaseBuildReadinessCard`,
+/// `CaseBuildOutputCard`, `CasePanel`, `CaseToolbar`). Prefers the
+/// workspace-provided [`CaseActionsSlot`] (reactive through
+/// `use_reactive_slot_eq`, so Live preview toggles propagate) and falls back
+/// to a direct [`compute_case_actions`] when no provider exists (standalone
+/// tests). Hooks stay unconditional: the fallback is always computed, the
+/// slot value wins when present.
+fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActions> {
+    let slot_value = try_use_context::<CaseActionsSlot>().and_then(|slot| slot.current());
+    let fallback = compute_case_actions(generation_ready_override);
+    slot_value.or(fallback)
+}
 
 /// Dedicated leaf component for the Case toolbar's Display shelf.
 ///
@@ -381,16 +453,16 @@ fn CaseDisplayShelf(has_generated_bodies: bool) -> Element {
 }
 
 /// Unified trigger-row + second-row shelf toolbar for the Case workspace
-/// (`Display > | Build > | Camera >`). Shares [`CaseActions`] with [`CasePanel`];
-/// the automatic-generation effect stays solely in `CasePanel`.
-pub fn use_case_toolbar_parts(
+/// (`Display > | Build > | Camera >`). Takes the workspace-computed
+/// [`CaseActions`] by reference (single compute in `CaseWorkspace`); the
+/// automatic-generation effect stays solely in `CasePanel`.
+pub(crate) fn use_case_toolbar_parts(
     visible: bool,
-    generation_ready: bool,
+    actions: Option<&CaseActions>,
 ) -> boardstudio_web_ui_shared::stage_toolbar::StageToolbarParts {
     use boardstudio_web_ui_shared::stage_toolbar::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, use_stage_toolbar_state,
     };
-    let actions = use_case_actions(Some(generation_ready));
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let toolbar_state = use_stage_toolbar_state(visible);
     let Some(actions) = actions else {
@@ -586,15 +658,14 @@ pub fn CasePanel(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
-    // Targeted subscriptions replacing the blanket runtime-version read. Session
-    // slices double as values; preview values below stay live runtime reads
-    // (`cad_scene()` lazily rebinds completed results without a notification).
-    let _document = store.document.read().clone();
-    let _scene = store.scene.read().clone();
-    let _cad_scene_slice = store.previews.cad_scene.read().clone();
+    // Subscription-only slices: hold the read guard for the render without
+    // cloning the payloads.
+    let _document = store.document.read();
+    let _scene = store.scene.read();
+    let _cad_scene_slice = store.previews.cad_scene.read();
     let native_preview_slice = store.previews.native_case_preview.read().clone();
-    // `generation_ready` arrives directly from the workspace's mechanical
-    // settings (never via a second `ReactiveSlot` read here).
+    // Slot-aware: prefers the workspace-provided `CaseActionsSlot`; the
+    // `generation_ready` override only feeds the standalone-test fallback.
     let actions = use_case_actions(generation_ready);
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),
@@ -1114,7 +1185,10 @@ mod tests {
         let transient = use_signal(TransientView::default);
         transient_cell.0.set(Some(transient));
         use_context_provider(|| CaseTransientView(transient));
-        let (toolbar, shelf, _open) = use_case_toolbar_parts(true, true);
+        // Standalone host: no `CaseActionsSlot` provider, so the toolbar
+        // falls back to a direct compute (no actions without a snapshot).
+        let fallback = compute_case_actions(Some(true));
+        let (toolbar, shelf, _open) = use_case_toolbar_parts(true, fallback.as_ref());
         rsx! {
             {toolbar}
             {shelf}

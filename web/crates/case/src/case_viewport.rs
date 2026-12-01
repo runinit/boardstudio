@@ -383,114 +383,162 @@ fn CaseViewportStage(
             retire_drag(&gesture);
         }
     });
-    let current = {
-        let scene = displayed_scene.clone();
-        let preview = preview.clone();
-        let runtime = runtime.clone();
-        Rc::new(move |identity: &ViewerIdentity| match scene.as_ref() {
-            Some(scene) => {
-                let model = runtime.model();
-                let owner: ScopedOwner = ScopedOwner::new(
-                    identity.scope.clone(),
-                    identity.snapshot_token,
-                    identity.revision,
-                );
-                instance_selection.is_current(&model)
-                    && owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
-                    && owner.is_current(runtime.scope().as_ref(), model.accepted.as_ref(), None)
-                    && {
-                        let retained = runtime.cad_scene();
-                        if scene.is_exact() {
-                            retained.is_some_and(|current| Rc::ptr_eq(&current, scene))
-                        } else {
-                            retained.is_none_or(|current| {
-                                !current.is_exact() || current.token != scene.token
-                            })
-                        }
-                    }
-            }
-            None => preview.as_ref().is_some_and(|preview| {
-                identity.scope.same_location(&preview.owner.scope)
-                    && identity.snapshot_token == preview.owner.snapshot_token
-                    && runtime.native_case_preview().is_some_and(|current| {
-                        current.owner == preview.owner && Rc::ptr_eq(&current.lease, &preview.lease)
-                    })
-            }),
-        })
-    };
-    let on_signal = {
-        let runtime = runtime.clone();
-        let displayed_scene = displayed_scene.clone();
-        let exact_scene = exact_scene.clone();
-        let preview = preview.clone();
-        let handles = handles.clone();
-        let settings = mechanical_settings.clone();
-        let current = current.clone();
-        move |event: ScopedViewerSignal| {
-            if !event.is_current() || !current(&event.identity) {
-                return;
-            }
-            if let ViewerSignalKind::Picked(id) = &event.kind
-                && let Some(preview) = preview.as_ref()
-                && select_native_preview_model(
-                    &runtime,
-                    instance_selection,
-                    &selection_adapter,
-                    preview,
-                    &event.identity,
-                    id,
-                )
-            {
-                return;
-            }
-            if let ViewerSignalKind::Failed(message) = event.kind {
-                runtime.report(message);
-                return;
-            }
-            match event.kind {
-                ViewerSignalKind::Picked(id) | ViewerSignalKind::LayerSelected(id) => {
-                    if let Some(scene) = displayed_scene
-                        .as_ref()
-                        .filter(|scene| is_layer(scene, &id))
-                    {
-                        selection.select_layer(scene.scope.clone(), id);
-                    }
-                }
-                ViewerSignalKind::HandleGesture {
-                    phase,
-                    handle_id,
-                    point,
-                } => {
-                    if let Some(scene) = exact_scene.as_ref() {
-                        handle_case_gesture(
-                            scene,
-                            &event.identity,
-                            settings.as_ref(),
-                            &handles,
-                            &gesture,
-                            &mut handle_preview,
-                            &mut live_frame,
-                            &mut live_callout,
-                            &mut gesture_field,
-                            &mut gesture_message,
-                            selection,
-                            &runtime,
-                            live_preview,
-                            phase,
-                            &handle_id,
-                            point,
+    // Live render snapshot for the stable signal callbacks below. Refreshed
+    // every render; `on_signal`/`on_display_change` read it through
+    // `use_callback` so the prop identities never churn while always seeing
+    // the latest scene, settings and preview toggle (zero `Callback::new` in
+    // render bodies).
+    struct SignalLive {
+        runtime: Rc<Runtime>,
+        instance_selection: InstanceSelection,
+        selection_adapter: SelectionAdapter,
+        selection: CaseSelection,
+        displayed_scene: Option<Rc<CadScene>>,
+        exact_scene: Option<Rc<CadScene>>,
+        preview: Option<Rc<NativePreviewSnapshot>>,
+        handles: Vec<ViewerHandle>,
+        settings: Option<MechanicalSettingsState>,
+        live_preview: bool,
+    }
+    impl SignalLive {
+        fn is_current(&self, identity: &ViewerIdentity) -> bool {
+            match self.displayed_scene.as_ref() {
+                Some(scene) => {
+                    // Read-only projection without cloning the whole `ReadModel`.
+                    let current = self.runtime.with_model(|model| {
+                        let owner = ScopedOwner::new(
+                            identity.scope.clone(),
+                            identity.snapshot_token,
+                            identity.revision,
                         );
+                        let accepted_current = owner
+                            .is_current(Some(&scene.scope), Some(&scene.snapshot), None)
+                            && owner.is_current(
+                                self.runtime.scope().as_ref(),
+                                model.accepted.as_ref(),
+                                None,
+                            );
+                        (accepted_current, self.instance_selection.is_current(model))
+                    });
+                    if !(current.0 && current.1) {
+                        return false;
+                    }
+                    let retained = self.runtime.cad_scene();
+                    if scene.is_exact() {
+                        retained.is_some_and(|current| Rc::ptr_eq(&current, scene))
+                    } else {
+                        retained.is_none_or(|current| {
+                            !current.is_exact() || current.token != scene.token
+                        })
                     }
                 }
-                _ => {}
+                None => self.preview.as_ref().is_some_and(|preview| {
+                    identity.scope.same_location(&preview.owner.scope)
+                        && identity.snapshot_token == preview.owner.snapshot_token
+                        && self.runtime.native_case_preview().is_some_and(|current| {
+                            current.owner == preview.owner
+                                && Rc::ptr_eq(&current.lease, &preview.lease)
+                        })
+                }),
             }
         }
+    }
+    let live = use_hook(|| {
+        Rc::new(RefCell::new(SignalLive {
+            runtime: runtime.clone(),
+            instance_selection,
+            selection_adapter: selection_adapter.clone(),
+            selection,
+            displayed_scene: None,
+            exact_scene: None,
+            preview: None,
+            handles: Vec::new(),
+            settings: None,
+            live_preview: false,
+        }))
+    });
+    *live.borrow_mut() = SignalLive {
+        runtime: runtime.clone(),
+        instance_selection,
+        selection_adapter: selection_adapter.clone(),
+        selection,
+        displayed_scene: displayed_scene.clone(),
+        exact_scene: exact_scene.clone(),
+        preview: preview.clone(),
+        handles: handles.clone(),
+        settings: mechanical_settings.clone(),
+        live_preview,
     };
-    let on_display_change = move |event: ScopedDisplayChange| {
-        if event.is_current() && current(&event.identity) {
-            selection.save_display(&event.identity.scope, event.display);
+    let signal_live = live.clone();
+    let on_signal = use_callback(move |event: ScopedViewerSignal| {
+        let live_ref = signal_live.borrow();
+        if !event.is_current() || !live_ref.is_current(&event.identity) {
+            return;
         }
-    };
+        if let ViewerSignalKind::Picked(id) = &event.kind
+            && let Some(preview) = live_ref.preview.as_ref()
+            && select_native_preview_model(
+                &live_ref.runtime,
+                live_ref.instance_selection,
+                &live_ref.selection_adapter,
+                preview,
+                &event.identity,
+                id,
+            )
+        {
+            return;
+        }
+        if let ViewerSignalKind::Failed(message) = event.kind {
+            live_ref.runtime.report(message);
+            return;
+        }
+        match event.kind {
+            ViewerSignalKind::Picked(id) | ViewerSignalKind::LayerSelected(id) => {
+                if let Some(scene) = live_ref
+                    .displayed_scene
+                    .as_ref()
+                    .filter(|scene| is_layer(scene, &id))
+                {
+                    live_ref.selection.select_layer(scene.scope.clone(), id);
+                }
+            }
+            ViewerSignalKind::HandleGesture {
+                phase,
+                handle_id,
+                point,
+            } => {
+                if let Some(scene) = live_ref.exact_scene.as_ref() {
+                    handle_case_gesture(
+                        scene,
+                        &event.identity,
+                        live_ref.settings.as_ref(),
+                        &live_ref.handles,
+                        &gesture,
+                        &mut handle_preview,
+                        &mut live_frame,
+                        &mut live_callout,
+                        &mut gesture_field,
+                        &mut gesture_message,
+                        live_ref.selection,
+                        &live_ref.runtime,
+                        live_ref.live_preview,
+                        phase,
+                        &handle_id,
+                        point,
+                    );
+                }
+            }
+            _ => {}
+        }
+    });
+    let on_display_change = use_callback(move |event: ScopedDisplayChange| {
+        let live_ref = live.borrow();
+        if event.is_current() && live_ref.is_current(&event.identity) {
+            live_ref
+                .selection
+                .save_display(&event.identity.scope, event.display);
+        }
+    });
     // Gesture delivery can change while the accepted scene and viewport props stay identical.
     let _preview_tick = (boardstudio_web_ui_model::use_app_store()
         .previews
@@ -591,8 +639,10 @@ pub(crate) fn CaseViewport(
             .read()
             .clone()
             .filter(|selected| selected.scope == source.scope);
-        crate::case_selection::selected_part_summary(&runtime.model(), selected.as_ref())
-            .map(|summary| summary.title)
+        runtime.with_model(|model| {
+            crate::case_selection::selected_part_summary(model, selected.as_ref())
+                .map(|summary| summary.title)
+        })
     };
     let display = selection.display_value(&source.scope);
     let selected_layer = source.displayed_scene.as_ref().map_or_else(
@@ -676,20 +726,24 @@ fn select_native_preview_model(
     model_reference: &str,
 ) -> bool {
     let owner = &preview.owner;
-    let model = runtime.model();
-    if !instance_selection.is_current(&model)
-        || runtime.native_case_preview().is_none_or(|current| {
-            current.owner != *owner || !Rc::ptr_eq(&current.lease, &preview.lease)
-        })
-    {
-        return false;
-    }
-    let Some(part_id) =
-        crate::case_preview::native_preview_pick_part_id(preview, &identity.scope, model_reference)
-    else {
-        return false;
-    };
-    let Some(context) = crate::objects::context_for_part(&model, &part_id) else {
+    // Read-only projection: instance currency plus the owned part context,
+    // without cloning the whole `ReadModel`.
+    let part_context = runtime.with_model(|model| {
+        if !instance_selection.is_current(model)
+            || runtime.native_case_preview().is_none_or(|current| {
+                current.owner != *owner || !Rc::ptr_eq(&current.lease, &preview.lease)
+            })
+        {
+            return None;
+        }
+        let part_id = crate::case_preview::native_preview_pick_part_id(
+            preview,
+            &identity.scope,
+            model_reference,
+        )?;
+        crate::objects::context_for_part(model, &part_id)
+    });
+    let Some(context) = part_context else {
         return false;
     };
     crate::selection::submit_context(
@@ -774,12 +828,15 @@ fn case_edit_extra(
                 .is_none_or(|status| !status.editable)
                 || unlinked;
             let on_click = move |_| {
-                let current = settings.identity().is_some_and(|identity| {
-                    identity.is_current(
-                        runtime.scope().as_ref(),
-                        runtime.model().accepted.as_ref(),
-                        None,
-                    )
+                // Read-only projection without cloning the whole `ReadModel`.
+                let current = runtime.with_model(|model| {
+                    settings.identity().is_some_and(|identity| {
+                        identity.is_current(
+                            runtime.scope().as_ref(),
+                            model.accepted.as_ref(),
+                            None,
+                        )
+                    })
                 }) && scene.as_ref().is_some_and(|scene| {
                     runtime
                         .cad_scene()

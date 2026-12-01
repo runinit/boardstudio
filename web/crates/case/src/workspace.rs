@@ -205,6 +205,18 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let settings_slot =
         boardstudio_web_ui_model::state::use_reactive_slot_eq(mechanical_settings.clone());
     use_context_provider(|| crate::mechanical_settings::MechanicalSettingsSlot(settings_slot));
+    // Single `CaseActions` compute for this workspace render. The slot fans
+    // it out to `CaseBuildReadinessCard`, `CaseBuildOutputCard` and
+    // `CasePanel` through `use_reactive_slot_eq` (reactive on Live preview
+    // toggles and `current_scene` swaps — never a frozen
+    // `use_context_provider` snapshot). NEVER read `CaseActionsSlot` in this
+    // component (the provider): pass the local `case_actions` value directly.
+    let case_actions = crate::cad_presentation::compute_case_actions(Some(
+        mechanical_settings.generation_ready,
+    ));
+    let actions_slot =
+        boardstudio_web_ui_model::state::use_reactive_slot_eq(case_actions.clone());
+    use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
 
     let selection = case_state.selection();
     let scene = scope
@@ -347,12 +359,13 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     } else {
         rsx! { crate::cad_presentation::CasePanel { generation_ready: Some(mechanical_settings.generation_ready), show_inline_controls: guide.active } }
     };
-    // Generation/export controls share `CasePanel`'s action state (no duplicate
-    // generation effects) and stay hidden while the assembly is still resolving.
+    // Generation/export controls share the workspace-computed `CasePanel` action
+    // state (no duplicate generation effects) and stay hidden while the
+    // assembly is still resolving.
     let (toolbar_view, toolbar_shelf, toolbar_shelf_open) =
         crate::cad_presentation::use_case_toolbar_parts(
             !instance_scope_pending && !guide.active,
-            mechanical_settings.generation_ready,
+            case_actions.as_ref(),
         );
     let has_generated_bodies = scene
         .as_ref()
@@ -370,10 +383,14 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             }
         },
     ));
-    let presented = snapshot
-        .as_ref()
-        .map(|snap| presented_findings(&snap.scene.findings, &snap.document))
-        .unwrap_or_default();
+    // Memoized so unrelated workspace re-renders (camera, transient view)
+    // reuse the finding list while the accepted snapshot is unchanged.
+    let presented = use_memo(use_reactive((&snapshot,), move |(snapshot,)| {
+        snapshot
+            .as_ref()
+            .map(|snap| presented_findings(&snap.scene.findings, &snap.document))
+            .unwrap_or_default()
+    }))();
     // Case is strictly 3D-only: the dock never renders a 2D | 3D switch.
     let status = StatusFooter::from_findings(&presented).summary(100.0, None, None);
 
@@ -421,17 +438,19 @@ pub fn on_show_mechanical_finding_handler(
         let Some(scope) = captured_scope.as_ref() else {
             return;
         };
-        let model = runtime.model();
-        if runtime.scope().as_ref() != Some(scope)
-            || !instance_selection.is_current(&model)
-            || model.accepted.as_ref().is_none_or(|current| {
-                Some(current.token) != captured_token
-                    || Some(current.document.revision) != captured_revision
-            })
-        {
-            return;
-        }
-        let Some(snapshot) = model.accepted.as_ref() else {
+        // Read-only projection: clone only the accepted snapshot, not the
+        // whole `ReadModel`.
+        let Some(snapshot) = runtime.with_model(|model| {
+            if runtime.scope().as_ref() != Some(scope)
+                || !instance_selection.is_current(model)
+            {
+                return None;
+            }
+            model.accepted.as_ref().filter(|current| {
+                Some(current.token) == captured_token
+                    && Some(current.document.revision) == captured_revision
+            }).cloned()
+        }) else {
             return;
         };
         let (token, revision) = (snapshot.token, snapshot.document.revision);
