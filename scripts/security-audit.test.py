@@ -33,9 +33,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         self.assertEqual(audit.registry_lockfile(result, provenance), result)
 
     def test_unknown_patch_version_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "Unexpected vendored cgmath-next version"):
+        with self.assertRaisesRegex(ValueError, "Unexpected vendored cgmath version"):
             audit.registry_lockfile('[[package]]\nname = "cgmath"\nversion = "0.19.0"',
                                     {"version": "0.18.0"})
+
+    def test_i_overlay_vendor_and_audit_source_are_pinned(self):
+        provenance = audit.verify_i_overlay_vendor()
+        source = '[[package]]\nname = "i_overlay"\nversion = "9.0.0"\n'
+        result = audit.registry_lockfile(source, provenance, name="i_overlay")
+        package, = tomllib.loads(result)["package"]
+        self.assertEqual(package["version"], "9.0.0")
+        self.assertEqual(package["checksum"], provenance["archiveSha256"])
+        self.assertEqual(package["source"], "registry+https://github.com/rust-lang/crates.io-index")
 
     def test_standalone_cad_registry_resolution_is_rejected(self):
         def metadata(command, **kwargs):

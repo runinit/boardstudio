@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit every lockfile, including advisories for the cgmath-next fork."""
+"""Audit every lockfile, including advisories for registry packages patched locally."""
 
 import hashlib
 import json
@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "renderer/vendor/cgmath-next-0.18.1"
 PROVENANCE = ROOT / "renderer/vendor/cgmath-next-security.json"
 PROVENANCE_SHA256 = "4118cd11df30c1011214ddcbd57f714ad72858b38f491a717e15f58d32b10ea7"
+I_OVERLAY_VENDOR = ROOT / "core/vendor/i_overlay-9.0.0"
+I_OVERLAY_PROVENANCE = I_OVERLAY_VENDOR.with_name("i_overlay-9.0.0-security.json")
+I_OVERLAY_PROVENANCE_SHA256 = "b5079d551747bd9909caf24fc5cdf0ca686997994c6c2601093471a23cba0278"
 UPSTREAM_PACKAGE = "cgmath-next"
 UPSTREAM_REPO = "https://github.com/kent-tokyo/cgmath-next"
 UPSTREAM_REVISION = "ca1e234d333d184894d1838cd67451a871f33ba1"
@@ -58,6 +61,24 @@ CGMATH_MANIFESTS = (
 )
 
 
+def vendor_hashes(vendor):
+    return {
+        str(file.relative_to(vendor)): hashlib.sha256(file.read_bytes()).hexdigest()
+        for file in vendor.rglob("*")
+        if file.is_file() and file.relative_to(vendor).parts[0] != "target"
+    }
+
+
+def verify_i_overlay_vendor():
+    raw = I_OVERLAY_PROVENANCE.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != I_OVERLAY_PROVENANCE_SHA256:
+        raise ValueError("i_overlay provenance record has changed")
+    provenance = json.loads(raw)
+    if vendor_hashes(I_OVERLAY_VENDOR) != provenance["files"]:
+        raise ValueError("Vendored i_overlay differs from the reviewed source")
+    return provenance
+
+
 def verify_vendor():
     provenance_bytes = PROVENANCE.read_bytes()
     if hashlib.sha256(provenance_bytes).hexdigest() != PROVENANCE_SHA256:
@@ -69,12 +90,7 @@ def verify_vendor():
             or provenance["upstreamArchiveSha256"] != UPSTREAM_ARCHIVE_SHA256
             or provenance["archiveSha256"] != REGISTRY_ARCHIVE_SHA256):
         raise ValueError("Unexpected cgmath-next source revision")
-    actual = {
-        str(file.relative_to(VENDOR)): hashlib.sha256(file.read_bytes()).hexdigest()
-        for file in VENDOR.rglob("*")
-        if file.is_file() and file.relative_to(VENDOR).parts[0] != "target"
-    }
-    if actual != provenance["files"]:
+    if vendor_hashes(VENDOR) != provenance["files"]:
         raise ValueError("Vendored cgmath-next differs from the reviewed source")
     manifest = tomllib.loads((VENDOR / "Cargo.toml").read_text())
     upstream_manifest = tomllib.loads((VENDOR / "Cargo.toml.orig").read_text())
@@ -97,16 +113,16 @@ def verify_vendor():
     return provenance
 
 
-def registry_lockfile(source, provenance):
-    # cargo-audit skips path dependencies. Restore the cgmath identity only in
-    # its audit input so future advisories still apply to this renamed fork.
+def registry_lockfile(source, provenance, *, name="cgmath"):
+    # cargo-audit skips path dependencies. Restore the crates.io identity in
+    # the audit input so future advisories still apply to the patched source.
     blocks = source.split("[[package]]")
     for index, block in enumerate(blocks[1:], 1):
         package = tomllib.loads(block)
-        if package["name"] == "cgmath" and "source" not in package:
+        if package["name"] == name and "source" not in package:
             version = package["version"]
             if version != provenance["version"]:
-                raise ValueError("Unexpected vendored cgmath-next version")
+                raise ValueError(f"Unexpected vendored {name} version")
             blocks[index] = block.replace(
                 f'version = "{version}"',
                 f'version = "{version}"\n'
@@ -119,13 +135,15 @@ def registry_lockfile(source, provenance):
 
 def main():
     provenance = verify_vendor()
+    overlay = verify_i_overlay_vendor()
     failed = False
     for manifest in CGMATH_MANIFESTS:
         lock = Path(manifest).with_name("Cargo.lock")
         print(f"\nAuditing {lock}", flush=True)
         source = (ROOT / lock).read_text()
         with tempfile.NamedTemporaryFile(mode="w", suffix=".lock") as audit_input:
-            audit_input.write(registry_lockfile(source, provenance))
+            source = registry_lockfile(source, provenance)
+            audit_input.write(registry_lockfile(source, overlay, name="i_overlay"))
             audit_input.flush()
             command = ["cargo", "audit", "--file", audit_input.name, "--deny", "unsound"]
             print(f"Verified cgmath-next source; ignoring its renamed upstream advisories {', '.join(PATCHED_ADVISORIES)}.", flush=True)
