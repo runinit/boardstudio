@@ -126,7 +126,7 @@ The [integrated motion cut audit](gasket-motion-cut-audit.md) removed 52 differe
 
 ## Repeated class merging in shared controls
 
-The [UI CPU audit](sandwich-finalization-audit.md#reusing-exact-class-results) measured repeated class merges in the first render after an accepted edit. Advance exact-input reuse to a production trial on the integrated page. Measure cold mount and changing inputs as well as warm repeated renders, retained bytes and fresh presentation. Preserve ordered conflict handling, real canvas resizes and rapid-edit coalescing. The 512-entry JavaScript probe establishes the opportunity; choose the smallest Rust implementation that retains the measured benefit.
+Defer the per-control class cache. On Studio 60 the integrated trial saved 3.64 ms of first-render CPU at the paired median. Each complex board presented the fresh wall edit earlier in only two of four pairs, and cold Case entry took longer in every Split 42 pair. Commit `7a4a95e25` restored the previous merger. [Production control cache evaluation](sandwich-finalization-audit.md#production-control-cache-evaluation)
 
 ## Complex boards beyond the demo set
 
