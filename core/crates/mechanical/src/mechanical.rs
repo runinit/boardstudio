@@ -625,46 +625,39 @@ impl<'a> MechanicalResolver<'a> {
 }
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
-    resolve_inner(document, contours, None, None, None)
+    resolve_inner(document, contours, None).0
 }
 
-/// Resolve a host-bound case and retain successful preparation for its compiled case IR.
-pub fn resolve_with_prepared(
+/// Resolve a projected document with the accepted outline and project-owned proposals.
+pub fn resolve_accepted(
     document: &ProjectDoc,
     contours: &[Contour],
+    outline: Option<&CaseOutlineProjection>,
+    proposals: &mut ClosureProposalCache,
 ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
-    resolve_with_accepted_outline(document, contours, None)
+    resolve_inner(
+        document,
+        contours,
+        Some(AcceptedCase { outline, proposals }),
+    )
 }
 
-/// Resolve a host-bound Case from the matching accepted board composition, if available.
-pub fn resolve_with_accepted_outline(
-    document: &ProjectDoc,
-    contours: &[Contour],
-    accepted: Option<&CaseOutlineProjection>,
-) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
-    resolve_with_closure_proposals(document, contours, accepted, None)
-}
-
-/// Resolve using the host's optional project-scoped closure proposal.
-pub fn resolve_with_closure_proposals(
-    document: &ProjectDoc,
-    contours: &[Contour],
-    accepted: Option<&CaseOutlineProjection>,
-    proposals: Option<&mut ClosureProposalCache>,
-) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
-    let mut prepared = None;
-    let assembly = resolve_inner(document, contours, accepted, Some(&mut prepared), proposals);
-    (assembly, prepared)
+struct AcceptedCase<'a> {
+    outline: Option<&'a CaseOutlineProjection>,
+    proposals: &'a mut ClosureProposalCache,
 }
 
 fn resolve_inner(
     document: &ProjectDoc,
     contours: &[Contour],
-    accepted: Option<&CaseOutlineProjection>,
-    preparation: Option<&mut Option<PreparedCaseAssemblyIR>>,
-    proposals: Option<&mut ClosureProposalCache>,
-) -> MechanicalAssembly {
-    let accepted = accepted.map(|outline| (outline, contours));
+    accepted: Option<AcceptedCase<'_>>,
+) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+    let retain_preparation = accepted.is_some();
+    let accepted_outline = accepted
+        .as_ref()
+        .and_then(|case| case.outline)
+        .map(|outline| (outline, contours));
+    let proposals = accepted.map(|case| case.proposals);
     let mut diagnostics = Vec::new();
     let fallback;
     let contours = if let Some(config) = &document.mechanical
@@ -700,7 +693,7 @@ fn resolve_inner(
     let mut result = empty_assembly(document.revision, contours);
     result.diagnostics = diagnostics;
     let Some(config) = &document.mechanical else {
-        return result;
+        return (result, None);
     };
     let (mut effective_config, incompatible_switches) =
         stages::select_effective_config(document, config);
@@ -715,7 +708,9 @@ fn resolve_inner(
                 .boards
                 .iter()
                 .find(|board| board.id == resolver.config.board_id)
-                .map(|board| gasket_board_outline(document, resolver.config, board, accepted))
+                .map(|board| {
+                    gasket_board_outline(document, resolver.config, board, accepted_outline)
+                })
         })
         .flatten();
     // Preserve diagnostic order (`frame-outline` before `validate_base_inputs`)
@@ -726,10 +721,10 @@ fn resolve_inner(
         _ => resolver.resolve_frame_contours(contours),
     };
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
-        return resolver.result;
+        return (resolver.result, None);
     };
     let outline = match early_gbo
-        .unwrap_or_else(|| gasket_board_outline(document, resolver.config, board, accepted))
+        .unwrap_or_else(|| gasket_board_outline(document, resolver.config, board, accepted_outline))
     {
         Ok(outline) => outline,
         Err(message) => {
@@ -739,7 +734,7 @@ fn resolve_inner(
                 &message,
                 vec![board.id.clone()],
             );
-            return resolver.result;
+            return (resolver.result, None);
         }
     };
     let (contours, base_board_contours) = outline.as_ref().map_or((contours, None), |outline| {
@@ -810,7 +805,7 @@ fn resolve_inner(
         foam_exclusions,
     }) = resolve_battery_space(&mut resolver, contours)
     else {
-        return resolver.result;
+        return (resolver.result, None);
     };
     let occupied_floor_z = component_volumes
         .iter()
@@ -1014,17 +1009,14 @@ fn resolve_inner(
         contours,
         &compiled_joints.pcb_requirements,
         &component_volumes[..part_volume_count],
-        preparation.is_some(),
+        retain_preparation,
     );
     // Publish the compiled plate after the nominal mount checks, which also
     // validate shell closure sites outside the clipped switch plate.
     resolver.finalize_plate(&component_volumes);
     // Plate finalization updates separate contours and findings. The case IR
     // that finalization prepared is the one returned with the assembly.
-    if let Some(preparation) = preparation {
-        *preparation = prepared;
-    }
-    resolver.result
+    (resolver.result, prepared)
 }
 
 /// FNV-1a hash over outline points plus the offset, so cache lookups reject

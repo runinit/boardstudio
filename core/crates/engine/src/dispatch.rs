@@ -150,45 +150,6 @@ impl CoreEngine {
         )
     }
 
-    /// Resolve a host-bound assembly together with its successful CAD preparation.
-    pub fn resolve_mechanical_with_prepared(
-        document: &ProjectDoc,
-        contours: &[Contour],
-    ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
-        mechanical::resolve_with_prepared(
-            mirrored_half::project_document(document).geometry(),
-            contours,
-        )
-    }
-
-    /// Resolve a host-bound assembly against its matching accepted board outline.
-    pub fn resolve_accepted_mechanical_with_prepared(
-        document: &ProjectDoc,
-        contours: &[Contour],
-        accepted: Option<&CaseOutlineProjection>,
-    ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
-        mechanical::resolve_with_accepted_outline(
-            mirrored_half::project_document(document).geometry(),
-            contours,
-            accepted,
-        )
-    }
-
-    /// Resolve an accepted board using the caller's project-scoped proposal cache.
-    pub fn resolve_accepted_mechanical_with_closure_proposals(
-        document: &ProjectDoc,
-        contours: &[Contour],
-        accepted: Option<&CaseOutlineProjection>,
-        proposals: &mut mechanical::ClosureProposalCache,
-    ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
-        mechanical::resolve_with_closure_proposals(
-            mirrored_half::project_document(document).geometry(),
-            contours,
-            accepted,
-            Some(proposals),
-        )
-    }
-
     pub fn prepare_case(ir: &CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
         case::prepare(ir)
     }

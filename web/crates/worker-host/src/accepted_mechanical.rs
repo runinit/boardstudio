@@ -1,9 +1,9 @@
 //! The accepted mechanical resolver shared by the page's explicit APIs and the worker.
 
-use boardstudio_core_engine::CoreEngine;
+use boardstudio_core_engine::{CoreEngine, project_document};
 use boardstudio_core_mechanical::mechanical::{
     ClosureProposalCache, MechanicalInputs, MechanicalTarget, effective_inputs,
-    inputs::effective_document_with_contours,
+    inputs::effective_document_with_contours, resolve_accepted,
 };
 use boardstudio_model::model::*;
 use serde::{Deserialize, Serialize};
@@ -94,13 +94,12 @@ impl MechanicalRequest<'_> {
                 })
                 .map_or(&[], |entry| entry.contours.as_slice())
         });
-        let (mut assembly, prepared) =
-            CoreEngine::resolve_accepted_mechanical_with_closure_proposals(
-                effective,
-                contours,
-                accepted_outline,
-                proposals,
-            );
+        let (mut assembly, prepared) = resolve_accepted(
+            project_document(effective).geometry(),
+            contours,
+            accepted_outline,
+            proposals,
+        );
         let inputs = effective_inputs(&self.document, &self.board_contours, &self.target).ok();
         if effective
             .hardware
