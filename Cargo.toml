@@ -24,6 +24,7 @@ members = [
 # The CAD workspace owns the lockfile and patched cadmpeg dependency graph.
 exclude = [
   "cad",
+  "core/vendor/i_overlay-9.0.0",
   "renderer/vendor/cgmath-next-0.18.1",
   "web/vendor/dioxus-interpreter-js-0.7.10",
 ]
@@ -78,6 +79,7 @@ web-sys = { version = "=0.3.106", features = [
 ] }
 
 [patch.crates-io]
+i_overlay = { path = "core/vendor/i_overlay-9.0.0" }
 cgmath = { path = "renderer/vendor/cgmath-next-0.18.1" }
 dioxus-interpreter-js = { path = "web/vendor/dioxus-interpreter-js-0.7.10" }
 
