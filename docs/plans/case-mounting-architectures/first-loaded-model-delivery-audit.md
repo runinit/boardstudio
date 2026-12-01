@@ -50,3 +50,22 @@ The recovery harness uses `WEBGL_lose_context` and waits for a different rendere
 ## Reproduction
 
 The [external replay instructions](/home/chris/.local/state/boardstudio-audits/first-model-delivery.l3L2gB/README.md) identify the immutable package, scratch glue change, generated fixtures, locked Chrome runs and analysis scripts. Each browser process uses isolated Chrome temp. The external run directories contain the exact runner used for each arm. Verification was bounded to the package replays, trace and framebuffer comparisons and documentation checks.
+
+## Production host packet
+
+Integrated in `84c7ad517`, the host copies each immutable Rust model buffer into one JavaScript typed array per packet. Positions, normals, optional colors and lines can share their respective source allocations. Each placed model still carries its own descriptor and pose. The packet builder holds the Rust sources alive for the entire comparison, drops its lookup table after submission and reconstructs full rows for a new renderer after context loss.
+
+The implementation lane ran 11 focused WASM tests and verified that a moved, tinted model rendered and picked identically through retained and full scene submission. Both recovery arms reported a pending GL error 1282 before the successful draw and readback. [Port controls and replay](/home/chris/.local/state/boardstudio-audits/host-model-sharing.ouW3WV/README.md)
+
+### Integrated release comparison
+
+Compared the preserved `337c94f94` release with a fresh `84c7ad517` build in Chrome on Radeon 780M. Both releases had byte-identical renderer, CAD and CAD worker packages. Each loaded board ran twice per build in fresh sessions with the order reversed for the second pair. The packet measurement counts distinct typed arrays in the first scene carrying all model rows. Renderer-process peak proportional set size (PSS) was sampled every 220 ms during loading. The timing interval begins at renderer entry and ends at compositor feedback for a fully loaded draw.
+
+| Board | Model rows | Unique host arrays, before → after | Median sampled peak PSS, before → after | Median renderer entry to presentation, before → after |
+|---|---:|---:|---:|---:|
+| Ortho96 | 192 | 393.72 → 4.10 MB | 1,421 → 1,039 MiB | 6.27 → 5.74 s |
+| Bridge40 | 82 | 608.32 → 16.03 MB | 1,928 → 1,365 MiB | 8.87 → 9.54 s |
+
+Sharing reduced peak PSS in all four loaded pairs. Ortho96 presented 10 and 1,056 ms earlier, and Bridge40 presented 239 and 1,102 ms later. These samples establish a memory benefit. First-load timing needs more pairs to distinguish a repeatable effect from run variability. GPU upload volume remained 519.37 MB on Ortho96 and 671.46 MB on Bridge40.
+
+All six pairs matched ordered model descriptors, uploaded geometry bytes and call counts, camera, and fresh framebuffer bytes. The one-model control shared zero bytes. A same-filename STEP replacement changed the rendered geometry and produced matching replacement pixels in both releases. The tested picks, styled orbit and recovered framebuffers matched. Both releases reported the pending pre-draw WebGL error 1282 on recovery. The integrated formatting, repo/tooling, full check and release packaging passed. [Paired measurements and raw traces](/home/chris/.local/state/boardstudio-audits/sharing-integrated.O95QFn/summary.log)
