@@ -196,6 +196,26 @@ impl OutlineClipper {
         self.overlay(subject, clip, rule.into(), FillRule::NonZero)
     }
 
+    /// Even-odd union reusing this clipper's buffers (bit-identical to a
+    /// fresh [`overlay`] call on the same inputs; see `overlay`).
+    pub fn union(
+        &mut self,
+        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
+    ) -> Shapes {
+        self.overlay(subject, clip, OverlayRule::Union, FillRule::EvenOdd)
+    }
+
+    /// Even-odd intersection reusing this clipper's buffers (bit-identical
+    /// to a fresh [`overlay`] call on the same inputs; see `overlay`).
+    pub fn intersect(
+        &mut self,
+        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
+    ) -> Shapes {
+        self.overlay(subject, clip, OverlayRule::Intersect, FillRule::EvenOdd)
+    }
+
     /// Even-odd difference from the current board's material contours.
     pub fn difference(
         &mut self,

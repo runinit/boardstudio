@@ -770,7 +770,11 @@ fn flush_union_batch(
         .flatten()
         .collect();
     batch.clear();
-    let next = combine(&*profile, &merged, Union);
+    let next: Vec<FloatPath> = clipper
+        .union(&*profile, &merged)
+        .into_iter()
+        .flatten()
+        .collect();
     *profile = next;
 }
 
@@ -876,7 +880,11 @@ fn section_material<'a>(
                 .flatten()
                 .collect();
         } else {
-            profile = combine(&profile, &section.profile, section.rule);
+            profile = clipper
+                .union(&profile, &section.profile)
+                .into_iter()
+                .flatten()
+                .collect();
         }
     }
     if !union_batch.is_empty() {
@@ -1330,7 +1338,7 @@ fn check_case(
                 let sculpted_owned: Option<Vec<FloatPath>> =
                     has_sculpting.then(|| sculpted_profile(&body.body, overlap, base.to_vec()));
                 let profile: &[FloatPath] = sculpted_owned.as_deref().unwrap_or(base);
-                if combine(profile, &part.footprint, Intersect).is_empty() {
+                if clipper.intersect(profile, &part.footprint).is_empty() {
                     continue;
                 }
                 // Coarsened bodies enclose the exact swept body; re-verify hits
@@ -1338,18 +1346,18 @@ fn check_case(
                 // never raise a false positive.
                 if part.coarsened
                     && let Some(source) = &part.exact_source
-                    && combine(
-                        profile,
-                        &travel
-                            .build_footprint(
-                                source,
-                                travel.tolerance + 2.0 * ARC_CHORD_ERROR,
-                                false,
-                            )
-                            .0,
-                        Intersect,
-                    )
-                    .is_empty()
+                    && clipper
+                        .intersect(
+                            profile,
+                            &travel
+                                .build_footprint(
+                                    source,
+                                    travel.tolerance + 2.0 * ARC_CHORD_ERROR,
+                                    false,
+                                )
+                                .0,
+                        )
+                        .is_empty()
                 {
                     continue;
                 }
