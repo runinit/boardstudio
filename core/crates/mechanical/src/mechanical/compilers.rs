@@ -320,34 +320,57 @@ pub(super) fn alignment_rabbet_op(
     }
 }
 
+/// Geometry for one alignment tongue-and-groove pair: the bottom tongue
+/// stands proud of the parting seam by `tongue_height` with a positive
+/// `tongue_inset`, and the top groove mirrors it with `groove_depth` and a
+/// negative `groove_inset`.
+pub(super) struct AlignmentLipRequest<'a> {
+    pub outer: &'a [Contour],
+    pub rabbet_rings: &'a [Contour],
+    pub seam_z: f64,
+    pub tongue_height: f64,
+    pub groove_depth: f64,
+    pub tongue_inset: f64,
+    pub groove_inset: f64,
+}
+
 /// Shared alignment tongue-and-groove [`BodyOp::StepRabbet`] emission for
-/// two-piece skirts and gasket stepped shells: the bottom tongue stands proud
-/// of the parting seam by `tongue_height` with a positive `tongue_inset`,
-/// and the top groove mirrors it with `groove_depth` and a negative
-/// `groove_inset`. Either sink may be `None` when the caller stages the two
-/// halves at different points (gasket stock vs. groove interior). Op ids
-/// (`alignment-lip:{i}` / `alignment-rabbet:{i}`) match the historical
-/// per-compiler output exactly.
+/// two-piece skirts and gasket stepped shells. Either sink may be `None` when
+/// the caller stages the two halves at different points (gasket stock vs.
+/// groove interior). Op ids (`alignment-lip:{i}` / `alignment-rabbet:{i}`)
+/// match the historical per-compiler output exactly.
 pub(super) fn emit_alignment_lip_ops(
     bottom_ops: Option<&mut Vec<BodyOp>>,
     top_ops: Option<&mut Vec<BodyOp>>,
-    outer: &[Contour],
-    rabbet_rings: &[Contour],
-    seam_z: f64,
-    tongue_height: f64,
-    groove_depth: f64,
-    tongue_inset: f64,
-    groove_inset: f64,
+    request: &AlignmentLipRequest<'_>,
 ) {
     if let Some(bottom_ops) = bottom_ops {
-        bottom_ops.extend(outer.iter().enumerate().map(|(index, ring)| {
-            alignment_lip_op(index, ring, seam_z, tongue_height, tongue_inset)
+        bottom_ops.extend(request.outer.iter().enumerate().map(|(index, ring)| {
+            alignment_lip_op(
+                index,
+                ring,
+                request.seam_z,
+                request.tongue_height,
+                request.tongue_inset,
+            )
         }));
     }
     if let Some(top_ops) = top_ops {
-        top_ops.extend(rabbet_rings.iter().enumerate().map(|(index, ring)| {
-            alignment_rabbet_op(index, ring, seam_z, groove_depth, groove_inset)
-        }));
+        top_ops.extend(
+            request
+                .rabbet_rings
+                .iter()
+                .enumerate()
+                .map(|(index, ring)| {
+                    alignment_rabbet_op(
+                        index,
+                        ring,
+                        request.seam_z,
+                        request.groove_depth,
+                        request.groove_inset,
+                    )
+                }),
+        );
     }
 }
 

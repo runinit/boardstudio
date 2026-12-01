@@ -223,7 +223,7 @@ pub(super) fn seed_closure_and_suspension_mounts(
             let search = placement::MountSearch {
                 material: contours,
                 pcb: None,
-                keepouts: keepouts,
+                keepouts,
                 clearance: effective_config.clearance,
                 rim_margin: effective_config.clearance.max(0.2),
                 upper_clearance: None,

@@ -252,13 +252,15 @@ fn exact_shell_ops_for_lip_step(
     super::emit_alignment_lip_ops(
         Some(&mut bottom_ops),
         None,
-        &outer,
-        &[],
-        parting,
-        step.height,
-        0.0,
-        step.width,
-        0.0,
+        &super::AlignmentLipRequest {
+            outer: &outer,
+            rabbet_rings: &[],
+            seam_z: parting,
+            tongue_height: step.height,
+            groove_depth: 0.0,
+            tongue_inset: step.width,
+            groove_inset: 0.0,
+        },
     );
     // The top bezel keeps its key/window holes; the rabbet groove mirrors the
     // tongue with radial and vertical clearance.

@@ -9,6 +9,7 @@ mod envelope;
 mod motion;
 mod placement;
 mod planning;
+mod styles;
 mod tabs;
 mod validation;
 
