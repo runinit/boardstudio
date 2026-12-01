@@ -5,8 +5,6 @@ const MIN_COVERAGE: f32 = 0.28;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const SHADOW_FALLOFF_CAP: f32 = (1.0 / MIN_COVERAGE - 1.0) / HEIGHT_FALLOFF;
 
-/// Test entry point with owned scratch buffers; production calls
-/// `rasterize_contact_shadow_into` with the `GroundStage` reuse buffers.
 #[cfg(test)]
 pub(crate) fn rasterize_contact_shadow(
     triangles: impl Iterator<Item = [Vec3; 3]>,
@@ -14,110 +12,183 @@ pub(crate) fn rasterize_contact_shadow(
     bounds: [f32; 4],
     size: usize,
 ) -> Vec<u8> {
-    let mut grid = vec![0.0_f32; size * size];
-    let mut scratch = vec![0.0_f32; size * size];
-    rasterize_contact_shadow_into(triangles, min_z, bounds, size, &mut grid, &mut scratch)
+    if size == 0 {
+        return Vec::new();
+    }
+    let mut grid = vec![0.0; size * size];
+    let raster = ShadowRaster::new(min_z, bounds, size);
+    raster.accumulate(&mut grid, triangles);
+    finish_shadow(&mut grid, &mut vec![0.0; size * size], size)
 }
 
-/// Single-channel (`R8`) rasterization; the ground shader already samples `.r`.
-/// `grid`/`scratch` are caller-owned buffers reused across frames so
-/// rasterization allocates only the returned bytes.
-pub(crate) fn rasterize_contact_shadow_into(
-    triangles: impl Iterator<Item = [Vec3; 3]>,
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct ShadowRaster {
     min_z: f32,
     bounds: [f32; 4],
     size: usize,
-    grid: &mut [f32],
-    scratch: &mut [f32],
-) -> Vec<u8> {
-    if size == 0 || grid.len() < size * size || scratch.len() < size * size {
-        return Vec::new();
+}
+
+/// Owned by the uploaded mesh. Replacing its geometry drops this footprint.
+pub(crate) struct ShadowFootprint {
+    raster: ShadowRaster,
+    pixels: Vec<f32>,
+}
+
+fn coverage(avg_z: f32, min_z: f32) -> f32 {
+    let dz = (avg_z - min_z).max(0.0);
+    ((1.0 / (1.0 + dz * HEIGHT_FALLOFF) - MIN_COVERAGE) / (1.0 - MIN_COVERAGE)).clamp(0.0, 1.0)
+}
+
+impl ShadowRaster {
+    pub(crate) fn new(min_z: f32, bounds: [f32; 4], size: usize) -> Self {
+        Self {
+            min_z,
+            bounds,
+            size,
+        }
     }
-    let grid = &mut grid[..size * size];
-    let scratch = &mut scratch[..size * size];
-    grid.fill(0.0);
-    let [min_x, min_y, span_x, span_y] = bounds;
-    let inv_x = (size as f32) / span_x.max(1e-3);
-    let inv_y = (size as f32) / span_y.max(1e-3);
-    // Triangles entirely above the falloff cap fade to zero coverage.
-    let z_cap = min_z + SHADOW_FALLOFF_CAP;
 
-    for [a, b, c] in triangles {
-        if a.z.min(b.z).min(c.z) > z_cap {
-            continue;
+    /// Cache dense, unposed geometry when its projected footprint costs less
+    /// to retain and merge than walking the triangle soup. Scratch rows use
+    /// the original raster coordinates to keep the pixel-center arithmetic exact.
+    pub(crate) fn accumulate_mesh(
+        &self,
+        grid: &mut [f32],
+        scratch: &mut [f32],
+        triangles: &[[Vec3; 3]],
+        bounds: (Vec3, Vec3),
+        cached: &mut Option<ShadowFootprint>,
+    ) {
+        let (low, high) = bounds;
+        let [x, y, w, h] = self.bounds;
+        let range = |low: f32, high: f32, origin: f32, span: f32| {
+            let limit = self.size as f32;
+            let scale = limit / span.max(1e-3);
+            let begin = ((low - origin) * scale - 0.5).ceil().clamp(0., limit) as usize;
+            let end = (((high - origin) * scale - 0.5).floor() + 1.).clamp(0., limit) as usize;
+            begin..end
+        };
+        let cols = range(low.x, high.x, x, w);
+        let rows = range(low.y, high.y, y, h);
+        let area = cols.len() * rows.len();
+        if area == 0 {
+            return;
         }
-        let ax = (a.x - min_x) * inv_x;
-        let ay = (a.y - min_y) * inv_y;
-        let bx = (b.x - min_x) * inv_x;
-        let by = (b.y - min_y) * inv_y;
-        let cx = (c.x - min_x) * inv_x;
-        let cy = (c.y - min_y) * inv_y;
-
-        let tri_min_x = ax.min(bx).min(cx);
-        let tri_max_x = ax.max(bx).max(cx);
-        let tri_min_y = ay.min(by).min(cy);
-        let tri_max_y = ay.max(by).max(cy);
-        if tri_max_x < 0.0
-            || tri_min_x >= size as f32
-            || tri_max_y < 0.0
-            || tri_min_y >= size as f32
-        {
-            continue;
+        if triangles.len() <= area {
+            self.accumulate(grid, triangles.iter().copied());
+            return;
         }
-        let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-        if area.abs() < 1e-4 {
-            continue;
+        let row_range = |row| row * self.size + cols.start..row * self.size + cols.end;
+        if cached.as_ref().is_none_or(|entry| entry.raster != *self) {
+            for row in rows.clone() {
+                scratch[row_range(row)].fill(0.);
+            }
+            self.accumulate(scratch, triangles.iter().copied());
+            let mut pixels = Vec::with_capacity(area);
+            for row in rows.clone() {
+                pixels.extend_from_slice(&scratch[row_range(row)]);
+            }
+            *cached = Some(ShadowFootprint {
+                raster: *self,
+                pixels,
+            });
         }
-        let avg_z = (a.z + b.z + c.z) * (1.0 / 3.0);
-        let dz = (avg_z - min_z).max(0.0);
-        // Remap the falloff so coverage reaches 0 exactly at the cull cap:
-        // clamping to MIN_COVERAGE made triangles pop 0.28 -> 0 at the cap.
-        let weight = ((1.0 / (1.0 + dz * HEIGHT_FALLOFF) - MIN_COVERAGE) / (1.0 - MIN_COVERAGE))
-            .clamp(0.0, 1.0);
-        if weight <= 0.0 {
-            continue;
-        }
-        let sign = if area > 0.0 { 1.0 } else { -1.0 };
-
-        // Exact pixel-center bounds: pixel `px` is covered only when its
-        // center `px + 0.5` lies inside the triangle extent. Pixels outside
-        // fail the edge tests below, so iterating them only burns sub-texel
-        // fill work; the raster output is bit-identical.
-        let x0 = (tri_min_x - 0.5).ceil().max(0.0) as isize;
-        let x1 = (tri_max_x - 0.5).floor().min((size - 1) as f32) as isize;
-        let y0 = (tri_min_y - 0.5).ceil().max(0.0) as isize;
-        let y1 = (tri_max_y - 0.5).floor().min((size - 1) as f32) as isize;
-        if x0 > x1 || y0 > y1 {
-            continue;
-        }
-        let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
-
-        // Edge functions seeded at the left pixel center, then stepped by
-        // dE/dx across the row instead of re-evaluating the full products.
-        let e0_dx = -(by - ay) * sign;
-        let e1_dx = -(cy - by) * sign;
-        let e2_dx = -(ay - cy) * sign;
-        let x_left = x0 as f32 + 0.5;
-        for py in y0..=y1 {
-            let y = py as f32 + 0.5;
-            let row = py * size;
-            let mut e0 = ((bx - ax) * (y - ay) - (by - ay) * (x_left - ax)) * sign;
-            let mut e1 = ((cx - bx) * (y - by) - (cy - by) * (x_left - bx)) * sign;
-            let mut e2 = ((ax - cx) * (y - cy) - (ay - cy) * (x_left - cx)) * sign;
-            for px in x0..=x1 {
-                if e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 {
-                    let cell = &mut grid[row + px];
-                    if weight > *cell {
-                        *cell = weight;
-                    }
+        if let Some(footprint) = cached {
+            for (row, coverage) in rows.zip(footprint.pixels.chunks_exact(cols.len())) {
+                for (dst, &src) in grid[row_range(row)].iter_mut().zip(coverage) {
+                    *dst = dst.max(src);
                 }
-                e0 += e0_dx;
-                e1 += e1_dx;
-                e2 += e2_dx;
             }
         }
     }
 
+    pub(crate) fn accumulate(&self, grid: &mut [f32], triangles: impl Iterator<Item = [Vec3; 3]>) {
+        let Self {
+            min_z,
+            bounds,
+            size,
+        } = *self;
+        let [min_x, min_y, span_x, span_y] = bounds;
+        let inv_x = (size as f32) / span_x.max(1e-3);
+        let inv_y = (size as f32) / span_y.max(1e-3);
+        // Triangles entirely above the falloff cap fade to zero coverage.
+        let z_cap = min_z + SHADOW_FALLOFF_CAP;
+
+        for [a, b, c] in triangles {
+            if a.z.min(b.z).min(c.z) > z_cap {
+                continue;
+            }
+            let ax = (a.x - min_x) * inv_x;
+            let ay = (a.y - min_y) * inv_y;
+            let bx = (b.x - min_x) * inv_x;
+            let by = (b.y - min_y) * inv_y;
+            let cx = (c.x - min_x) * inv_x;
+            let cy = (c.y - min_y) * inv_y;
+
+            let tri_min_x = ax.min(bx).min(cx);
+            let tri_max_x = ax.max(bx).max(cx);
+            let tri_min_y = ay.min(by).min(cy);
+            let tri_max_y = ay.max(by).max(cy);
+            if tri_max_x < 0.0
+                || tri_min_x >= size as f32
+                || tri_max_y < 0.0
+                || tri_min_y >= size as f32
+            {
+                continue;
+            }
+            let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            if area.abs() < 1e-4 {
+                continue;
+            }
+            let avg_z = (a.z + b.z + c.z) * (1.0 / 3.0);
+            let weight = coverage(avg_z, min_z);
+            if weight <= 0.0 {
+                continue;
+            }
+            let sign = if area > 0.0 { 1.0 } else { -1.0 };
+
+            // Exact pixel-center bounds: pixel `px` is covered only when its
+            // center `px + 0.5` lies inside the triangle extent. Pixels outside
+            // fail the edge tests below, so iterating them only burns sub-texel
+            // fill work; the raster output is bit-identical.
+            let x0 = (tri_min_x - 0.5).ceil().max(0.0) as isize;
+            let x1 = (tri_max_x - 0.5).floor().min((size - 1) as f32) as isize;
+            let y0 = (tri_min_y - 0.5).ceil().max(0.0) as isize;
+            let y1 = (tri_max_y - 0.5).floor().min((size - 1) as f32) as isize;
+            if x0 > x1 || y0 > y1 {
+                continue;
+            }
+            let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
+
+            // Edge functions seeded at the left pixel center, then stepped by
+            // dE/dx across the row instead of re-evaluating the full products.
+            let e0_dx = -(by - ay) * sign;
+            let e1_dx = -(cy - by) * sign;
+            let e2_dx = -(ay - cy) * sign;
+            let x_left = x0 as f32 + 0.5;
+            for py in y0..=y1 {
+                let y = py as f32 + 0.5;
+                let row = py * size;
+                let mut e0 = ((bx - ax) * (y - ay) - (by - ay) * (x_left - ax)) * sign;
+                let mut e1 = ((cx - bx) * (y - by) - (cy - by) * (x_left - bx)) * sign;
+                let mut e2 = ((ax - cx) * (y - cy) - (ay - cy) * (x_left - cx)) * sign;
+                for px in x0..=x1 {
+                    if e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 {
+                        let cell = &mut grid[row + px];
+                        if weight > *cell {
+                            *cell = weight;
+                        }
+                    }
+                    e0 += e0_dx;
+                    e1 += e1_dx;
+                    e2 += e2_dx;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn finish_shadow(grid: &mut [f32], scratch: &mut [f32], size: usize) -> Vec<u8> {
     // Three-pass separable box blur approximates a smooth Gaussian contact shadow.
     for radius in [4_isize, 3, 2] {
         blur_horizontal(grid, scratch, size, radius);
@@ -246,6 +317,39 @@ mod tests {
             "expected fine mesh shadow coverage, got {center}"
         );
         assert_eq!(fine_pixels, coarse_pixels);
+    }
+
+    #[test]
+    fn retained_footprints_match_fresh_coverage_across_edits_and_reframing() {
+        // Two disconnected islands leave an opening inside the mesh AABB.
+        let left = [[-6., -3., 1.], [-3., -3., 1.], [-4., 3., 2.]].map(Vec3::from);
+        let right = [[2., -2., 4.], [5., -2., 3.], [3., 2., 4.]].map(Vec3::from);
+        let dense: Vec<_> = [left, right].into_iter().cycle().take(400).collect();
+        let bounds = (Vec3::new(-6., -3., 1.), Vec3::new(5., 3., 4.));
+        let mut cached = None;
+        for (min_z, rect, offset, size) in [
+            (0., [-8., -8., 16., 16.], 0., 16),
+            (0., [-8., -8., 16., 16.], 2., 16),
+            (-2., [-8., -8., 16., 16.], 2., 16),
+            (-2., [-7.25, -6., 19., 13.], 2., 16),
+            (-2., [-3.5, -2.5, 15., 14.], 1., 32),
+            (-2., [-3.5, -2.5, 15., 14.], 1., 16),
+        ] {
+            let edited = left.map(|p| p + Vec3::new(offset, 0., -1.));
+            let raster = ShadowRaster::new(min_z, rect, size);
+            let mut expected = vec![0.; size * size];
+            raster.accumulate(&mut expected, dense.iter().copied().chain([edited]));
+            let mut grid = vec![0.; size * size];
+            let mut scratch = vec![9.; size * size];
+            raster.accumulate(&mut grid, [edited].into_iter());
+            raster.accumulate_mesh(&mut grid, &mut scratch, &dense, bounds, &mut cached);
+            assert!(cached.is_some());
+            assert_eq!(grid, expected);
+            assert_eq!(
+                finish_shadow(&mut grid, &mut scratch, size),
+                finish_shadow(&mut expected, &mut vec![0.; size * size], size)
+            );
+        }
     }
 
     #[test]

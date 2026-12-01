@@ -480,6 +480,7 @@ struct RenderObject {
     triangles: Vec<[Vec3; 3]>,
     /// Lazily built 64-triangle AABB chunks for objects over 500 triangles.
     pick_chunks: std::cell::OnceCell<Vec<PickChunk>>,
+    shadow_footprint: std::cell::RefCell<Option<crate::contact_shadow::ShadowFootprint>>,
     local_aabb: Option<(Vec3, Vec3)>,
     lines: Option<Gm<WorldLines, SectionMaterial>>,
     edges: Option<Gm<Mesh, SectionMaterial>>,

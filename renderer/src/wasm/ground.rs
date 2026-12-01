@@ -1,5 +1,5 @@
 use super::*;
-use crate::contact_shadow::{SHADOW_FALLOFF_CAP, rasterize_contact_shadow_into};
+use crate::contact_shadow::{SHADOW_FALLOFF_CAP, ShadowRaster, finish_shadow};
 use three_d::{Interpolation, Texture2D, Wrapping};
 
 const SHADOW_SIZE: usize = 128;
@@ -253,33 +253,31 @@ impl GroundStage {
         }
         let [x, y, width, height] = self.shadow_rect;
         let cap = pose_min.z + SHADOW_FALLOFF_CAP;
-        let pose_triangles = posed
-            .filter(move |(_, (low, high))| {
-                low.z <= cap
-                    && high.x >= x
-                    && low.x < x + width
-                    && high.y >= y
-                    && low.y < y + height
-            })
-            .flat_map(|(object, _)| {
-                let pose = object.pose;
-                let identity = pose == Mat4::identity();
-                object.triangles.iter().map(move |&triangle| {
-                    if identity {
-                        triangle
-                    } else {
-                        triangle.map(|p| (pose * p.extend(1.0)).truncate())
-                    }
-                })
-            });
-        let pixels = rasterize_contact_shadow_into(
-            pose_triangles,
-            pose_min.z,
-            self.shadow_rect,
-            SHADOW_SIZE,
-            &mut self.shadow_grid,
-            &mut self.shadow_scratch,
-        );
+        self.shadow_grid.fill(0.);
+        let raster = ShadowRaster::new(pose_min.z, self.shadow_rect, SHADOW_SIZE);
+        for (object, (low, high)) in posed.filter(|(_, (low, high))| {
+            low.z <= cap && high.x >= x && low.x < x + width && high.y >= y && low.y < y + height
+        }) {
+            let pose = object.pose;
+            if pose == Mat4::identity() {
+                raster.accumulate_mesh(
+                    &mut self.shadow_grid,
+                    &mut self.shadow_scratch,
+                    &object.triangles,
+                    (low, high),
+                    &mut object.shadow_footprint.borrow_mut(),
+                );
+            } else {
+                raster.accumulate(
+                    &mut self.shadow_grid,
+                    object
+                        .triangles
+                        .iter()
+                        .map(|triangle| triangle.map(|p| (pose * p.extend(1.0)).truncate())),
+                );
+            }
+        }
+        let pixels = finish_shadow(&mut self.shadow_grid, &mut self.shadow_scratch, SHADOW_SIZE);
         self.mesh.material.shadow_map.fill(&pixels);
         #[cfg(test)]
         {

@@ -714,6 +714,7 @@ impl Renderer {
             visible: true,
             triangles,
             pick_chunks: std::cell::OnceCell::new(),
+            shadow_footprint: Default::default(),
             local_aabb,
             lines,
             edges: None,
