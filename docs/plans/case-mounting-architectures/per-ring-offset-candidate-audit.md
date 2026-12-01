@@ -46,3 +46,22 @@ Each runtime matched 31 complete ordered snapshots, including 28 eligible previe
 ## Replay
 
 All nine focused splitter tests passed with the pinned overlay dependencies, including collinear overlap starting in a later column, a rounded crossing outside its reporting column, and the vertical border cases. The replay bundle contains the scratch patch, source generator, build and replay commands, and raw measurements. [External replay bundle](/home/chris/.local/state/boardstudio-audits/per-ring-candidate-1b06407/per-ring-candidate-replay.tar.gz) · [Replay instructions](/home/chris/.local/state/boardstudio-audits/per-ring-candidate-1b06407/method.md) · [Focused tests](/home/chris/.local/state/boardstudio-audits/per-ring-candidate-1b06407/focused-check.log)
+
+## Production integration
+
+Commit `eb263150a` enables the new strategy on the existing dense i32 Case ring selection path. Serial fragmentation can reuse the prior pass's evidence that a pair of segments with identical endpoints received no marks. The border scan, precision progression and ordering of the remaining visits still follow the original splitter. The provenance record and replay patch cover the changed vendor source.
+
+On the production replay, dense WASM wall and clearance resolutions saved 19.83 and 19.21 ms at the paired median across 32 pairs per setting. The edit measurements ran alongside a packaged build and had wide ranges. The 64 isolated offsets improved in every pair. Dense peak WASM allocation rose by approximately 0.83 MB, with matching net live allocation in all 320 heap pairs per runtime. The rotated inward fixture at −1.391 mm took 0.24 ms longer in WASM. Both runtimes reproduced the 31 ordered accepted snapshots, 18 successful KiCad plate exports and 13 matching rejection outcomes. The pinned CAD replay also matched three STEP assemblies, 14 verified STL bodies and 46 ordered preview meshes. [Production replay](/home/chris/.local/state/boardstudio-audits/integrated-pair-pruning.RR49MT/results.md)
+
+The packaged comparison alternated the preceding clipping-integrated release and merge `cb37017ae` for four pairs per setting on Radeon 780M. Each run imported the same Split 42 archive, changed wall thickness from 2.0 to 2.1 mm or clearance from 0.4 to 0.5 mm, persisted revision 1 and traced the first compositor presentation associated with a draw after the accepted body patch.
+
+| Edit and endpoint | Previous median (ms) | Integrated median (ms) | Paired saving, median [range] (ms) |
+| --- | ---: | ---: | ---: |
+| Wall, patch complete | 311.73 | 305.77 | 7.44 [2.92, 12.81] |
+| Wall, fresh presentation | 337.81 | 339.28 | 1.64 [−1.85, 8.40] |
+| Clearance, patch complete | 397.62 | 373.17 | 17.92 [−8.54, 30.72] |
+| Clearance, fresh presentation | 423.60 | 402.89 | 15.00 [−13.32, 27.99] |
+
+Only two wall pairs and three clearance pairs presented earlier. Wall presentation shows no consistent gain. The integrated run still reached its first worker request at median 257.90 ms for wall and 295.84 ms for clearance, with 208.33 and 255.40 ms of main-thread CPU respectively. This comparison measures a saved edit and matched presentation on one GPU. Geometry parity comes from the ordered native and WASM replay.
+
+Formatting, repo/tooling, the full integrated check (2,215 native tests, lint and browser checks), and release packaging passed. See `.evidence/offset-pair-ui-summary.log` and the [paired traces and harness](/home/chris/.local/state/boardstudio-audits/integrated-offset.xjpXKT).
