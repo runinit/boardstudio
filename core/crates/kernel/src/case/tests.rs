@@ -916,3 +916,91 @@ fn i32_offset_fast_path_is_bit_identical_to_i64() {
         .unwrap_err()
     );
 }
+
+#[test]
+fn selected_ring_strategy_preserves_ordered_case_offset() {
+    let outer: Vec<_> = (0..480)
+        .map(|index| {
+            let angle = f64::from(index) * std::f64::consts::TAU / 480.0;
+            let radius = f64::from(20_000 + (index % 3) * 200);
+            let (y, x) = angle.sin_cos();
+            IntPoint::new((radius * x).round() as i32, (radius * y).round() as i32)
+        })
+        .collect();
+    let translate = |x| {
+        outer
+            .iter()
+            .map(|point| IntPoint::new(point.x + x, point.y))
+            .collect::<Vec<_>>()
+    };
+    let hole = outer
+        .iter()
+        .rev()
+        .map(|point| IntPoint::new(point.x / 2, point.y / 2))
+        .collect();
+    let mirrored = outer
+        .iter()
+        .rev()
+        .map(|point| IntPoint::new(-point.x, point.y))
+        .collect();
+    let inputs = [
+        ("dense ring and hole", vec![outer.clone(), hole]),
+        (
+            "nearby solids merge",
+            vec![outer.clone(), translate(42_000)],
+        ),
+        ("overlapping solids", vec![outer.clone(), translate(39_000)]),
+        ("mirrored", vec![mirrored]),
+        ("near range limit", vec![translate(999_975_000)]),
+    ];
+    let mut selected_fragmentation = false;
+    inputs[0]
+        .1
+        .outline_custom_with_ring_strategy(
+            &outline_style(2_900).unwrap(),
+            Default::default(),
+            |index, count| {
+                let strategy = case_ring_strategy(&inputs[0].1[index], 2_900, count);
+                selected_fragmentation |= strategy == Strategy::Frag;
+                strategy
+            },
+        )
+        .unwrap();
+    assert!(
+        selected_fragmentation,
+        "the parity inputs must select fragmentation"
+    );
+    for (label, rings) in inputs {
+        let wide = rings
+            .iter()
+            .map(|ring| {
+                ring.iter()
+                    .map(|p| IntPoint::new(i64::from(p.x), i64::from(p.y)))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        for distance in [0.0, 0.1, 2.9, -0.1, -2.9] {
+            let scaled = scaled_distance(distance, "parity", "offset").unwrap();
+            let style = outline_style(scaled as i32).unwrap();
+            let reference = rings.outline(&style).unwrap();
+            let actual = offset_shapes(&wide, distance, "parity", "offset").unwrap();
+            assert_eq!(
+                actual,
+                reference
+                    .into_iter()
+                    .map(|shape| {
+                        shape
+                            .into_iter()
+                            .map(|ring| {
+                                ring.into_iter()
+                                    .map(|p| IntPoint::new(i64::from(p.x), i64::from(p.y)))
+                                    .collect::<Vec<_>>()
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>(),
+                "{label}, distance {distance}"
+            );
+        }
+    }
+}
