@@ -90,7 +90,7 @@ impl Runtime {
         let batch = self.preview_model_batch(
             &preview.owner.scope,
             preview.owner.snapshot_token,
-            preview.accepted_document.revision,
+            preview.inputs.0.revision,
             preview.lease.clone(),
             source_is_current,
         );
@@ -113,7 +113,7 @@ impl Runtime {
                 &preview.preview.models,
                 preview.board_reference.as_ref(),
                 &preview.path_assets,
-                &preview.accepted_document,
+                &preview.inputs.0,
                 &bundled_ids_by_path,
             )
             .await;
@@ -418,7 +418,7 @@ impl Runtime {
             scope: &capture.owner.scope,
             generation: capture.owner.projection_generation,
             operation,
-            revision: capture.document.revision,
+            revision: capture.inputs.0.revision,
             prefix: "case-preview",
             label: "Case",
             share_pcb_preview: !accepted

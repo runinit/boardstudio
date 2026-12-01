@@ -7,6 +7,7 @@ use crate::viewport_3d::geometry::{
 use boardstudio_model::model::{Board, Contour, PcbModel, ProjectDoc, Transform};
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
+use boardstudio_web_runtime::case_preview::{CapturedCaseInputs, preview_model_part_ids};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -232,70 +233,49 @@ fn project_case(
     if keycaps_preview.is_some_and(|keycaps| !keycaps.scope.same_location(&identity.scope)) {
         return Err("Keycap preview does not match the current viewer source".into());
     }
-    let captured = case
-        .scene
-        .as_ref()
-        .map(|scene| {
+    let scene = case.scene.as_deref();
+    let captured = match (scene, preview) {
+        // A live PCB lease can survive a later revision with identical PCB
+        // inputs. The newer Case capture can then supply updated legends.
+        (Some(scene), preview)
+            if preview.is_none_or(|p| scene.snapshot.document.revision > p.preview.revision) =>
+        {
             boardstudio_web_host::cad_jobs::captured_case_inputs_cached(
                 &scene.snapshot,
                 &scene.scope,
             )
-            .map_err(|error| format!("Case scene projection failed: {error:?}"))
-        })
-        .transpose()?;
-    let (thickness, contours, preview, procedural) =
-        if let Some((scene, captured)) = case.scene.as_ref().zip(captured.as_deref()) {
-            let board = captured
-                .0
-                .boards
-                .iter()
-                .find(|board| board.id == scene.scope.board_id)
-                .ok_or("Case board is unavailable in the selected scene")?;
-            let (thickness, contours) = preview
-                .map_or((board.thickness, &scene.contours[..]), |preview| {
-                    (preview.preview.thickness, preview.contours.as_slice())
-                });
-            (
-                thickness,
-                contours,
-                preview,
-                Some((&captured.0, &captured.1.transforms[..], board)),
-            )
-        } else {
-            let preview = case
-                .preview
-                .as_deref()
-                .ok_or("3D preview source is unavailable.")?;
-            (
-                preview.preview.thickness,
-                preview.contours.as_slice(),
-                Some(preview),
-                None,
-            )
-        };
+            .map_err(|error| format!("Case scene projection failed: {error:?}"))?
+        }
+        (_, Some(preview)) => preview.inputs.clone(),
+        _ => return Err("3D preview source is unavailable.".into()),
+    };
+    let (document, projected_scene) = captured.as_ref();
+    let transforms = &projected_scene.transforms;
+    let board = document
+        .boards
+        .iter()
+        .find(|board| board.id == identity.scope.board_id)
+        .ok_or("Case board is unavailable in the selected scene")?;
+    let (thickness, contours) = if let Some(preview) = preview {
+        (preview.preview.thickness, preview.contours.as_slice())
+    } else {
+        let scene = scene.ok_or("Case scene is unavailable")?;
+        (board.thickness, scene.contours.as_ref())
+    };
     let stack = case
         .scene
         .as_ref()
         .and_then(|scene| scene.mechanical.as_ref())
         .map_or(&[][..], |assembly| assembly.stack.as_slice());
     let proc_top = if stack.is_empty() { thickness } else { 0.0 };
-    let delivered_ids: BTreeSet<&str> = model_rows
+    let model_parts = preview
+        .filter(|_| model_rows.is_some_and(|rows| !rows.delivered.is_empty()))
+        .map(|p| preview_model_part_ids(document, transforms, &board.id, &p.preview));
+    let delivered_parts: BTreeSet<&str> = model_rows
         .into_iter()
         .flat_map(|rows| &rows.delivered)
         .filter(|model| model.matrix.is_none())
-        .map(|model| model.id.as_str())
-        .collect();
-    let delivered_refs: BTreeSet<&str> = preview
-        .into_iter()
-        .flat_map(|p| &p.preview.models)
-        .filter(|model| delivered_ids.contains(model.id.as_str()))
-        .map(|model| model.reference.as_str())
-        .collect();
-    let delivered_parts: BTreeSet<&str> = procedural
-        .into_iter()
-        .flat_map(|(document, _, _)| &document.parts)
-        .filter(|part| delivered_refs.contains(part.reference.as_str()))
-        .map(|part| part.id.as_str())
+        .filter_map(|model| model_parts.as_ref()?.get(&model.id).map(String::as_str))
         .collect();
     let keycap_parts = cad_keycap_parts(keycaps_preview);
 
@@ -315,19 +295,16 @@ fn project_case(
         Option::<[u8; 32]>::None.hash(&mut hash);
         hash_contours(thickness, contours, &mut hash);
     }
-    procedural.is_some().hash(&mut hash);
     // The captured tuple is immutable, so its allocation identity pins the
     // procedural inputs; the memoized serializer skips repeat `to_vec` work.
-    if let Some((document, transforms, board)) = procedural {
-        hash_procedural(
-            captured.as_ref(),
-            &identity.scope,
-            document,
-            transforms,
-            board,
-            &mut hash,
-        )?;
-    }
+    hash_procedural(
+        &captured,
+        &identity.scope,
+        document,
+        transforms,
+        board,
+        &mut hash,
+    )?;
     let key = hash.finish();
     let slot = WARM_BASE_SCENE.with(|entry| entry.borrow().upgrade());
     let cached = slot.as_ref().and_then(|slot| {
@@ -339,21 +316,17 @@ fn project_case(
     let base = if let Some(base) = cached {
         base
     } else {
-        let mut bodies = Vec::new();
+        let mut bodies = procedural_layout_bodies_filtered(
+            document,
+            Some(transforms),
+            false,
+            &board.id,
+            proc_top,
+            theme,
+            &delivered_parts,
+            &keycap_parts,
+        );
         let mut layers = Vec::new();
-        if let Some((document, transforms, board)) = procedural {
-            // Delivered models replace the procedural housing of the mounted part.
-            bodies = procedural_layout_bodies_filtered(
-                document,
-                Some(transforms),
-                false,
-                &board.id,
-                proc_top,
-                theme,
-                &delivered_parts,
-                &keycap_parts,
-            );
-        }
         let models = model_entries(&mut bodies, &mut layers, model_rows, None);
         let keycap_base = bodies.len();
         append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, identity)?;
@@ -533,11 +506,6 @@ fn hash_reference(
 // and revision (e.g. all demos at `demo-board` revision 0) apart.
 // A small `Vec` (linear scan, cleared past 8 entries) keeps the
 // `thread_local!` initializer `const` without a `HashMap`.
-type CapturedCaseInputs = (
-    ProjectDoc,
-    std::sync::Arc<boardstudio_model::model::SceneDelta>,
-);
-
 struct ProceduralInputsKey {
     captured: std::rc::Weak<CapturedCaseInputs>,
     session_epoch: boardstudio_application::SessionEpoch,
@@ -589,14 +557,14 @@ fn procedural_cache_insert(key: ProceduralInputsKey, bytes: Vec<u8>) -> Vec<u8> 
 }
 
 fn procedural_hash_inputs(
-    captured: Option<&Rc<CapturedCaseInputs>>,
+    captured: &Rc<CapturedCaseInputs>,
     scope: &Scope,
     document: &ProjectDoc,
     transforms: &[Transform],
     board: &Board,
 ) -> Result<Vec<u8>, String> {
     let key = ProceduralInputsKey {
-        captured: captured.map_or_else(std::rc::Weak::new, Rc::downgrade),
+        captured: Rc::downgrade(captured),
         session_epoch: scope.session_epoch,
         document_id: document.id.clone(),
         revision: document.revision,
@@ -659,7 +627,7 @@ fn procedural_hash_inputs(
 }
 
 fn hash_procedural(
-    captured: Option<&Rc<CapturedCaseInputs>>,
+    captured: &Rc<CapturedCaseInputs>,
     scope: &Scope,
     document: &ProjectDoc,
     transforms: &[Transform],
@@ -1110,6 +1078,83 @@ mod tests {
     }
 
     #[test]
+    fn accepted_pcb_moves_procedural_parts_while_mechanical_bodies_stay_retained() {
+        use boardstudio_application::Resolution;
+        use boardstudio_model::model::{EditOperation, Position};
+        use boardstudio_web_runtime::test_support::block_on;
+
+        let (runtime, identity, draft) = draft_case();
+        let mut historical = (*draft).clone();
+        historical.fidelity = CaseSceneFidelity::Exact;
+        let historical = Rc::new(historical);
+        let old_source = case_source(historical.clone(), None);
+        let old = project_source(
+            &old_source,
+            &identity,
+            "dark",
+            "pcb",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let accepted = runtime
+            .commit_with("Move switch", |_| {
+                Resolution::submit(
+                    vec!["switch".into()],
+                    EditOperation::MoveParts {
+                        positions: vec![Position {
+                            id: "switch".into(),
+                            at: Vec2 { x: 24., y: 20. },
+                        }],
+                    },
+                )
+            })
+            .unwrap();
+        block_on(runtime.prepare_native_case_preview(
+            identity.scope.clone(),
+            accepted.token,
+            accepted.document.revision,
+        ))
+        .unwrap();
+        let preview = runtime.native_case_preview().unwrap();
+        let source = case_source(historical.clone(), Some(preview.clone()));
+        let next = project_source(
+            &source,
+            &identity,
+            "dark",
+            "pcb",
+            Some(&preview),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let positions = |scene: &ProjectedScenePayload, id| {
+            scene
+                .meshes
+                .bodies
+                .iter()
+                .find(|body| body.id == id)
+                .unwrap()
+                .positions
+                .clone()
+        };
+        assert!(Rc::ptr_eq(
+            &positions(&old, historical.result.bodies[0].id.as_str()),
+            &positions(&next, historical.result.bodies[0].id.as_str())
+        ));
+        let old_part = positions(&old, "switch");
+        let new_part = positions(&next, "switch");
+        assert_eq!(old_part.len(), new_part.len());
+        for (old, new) in old_part.chunks_exact(3).zip(new_part.chunks_exact(3)) {
+            assert_eq!(new, [old[0] + 4., old[1], old[2]]);
+        }
+    }
+
+    #[test]
     fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
         let (runtime, identity, draft) = draft_case();
         let body_id = &draft.result.bodies[0].id;
@@ -1261,7 +1306,7 @@ mod tests {
             content_fingerprint: capture.content_fingerprint,
             lease: capture.lease,
             owner: capture.owner,
-            accepted_document: capture.document,
+            inputs: capture.inputs,
             contours: capture.contours,
             path_assets: capture.path_assets,
             board_reference: None,

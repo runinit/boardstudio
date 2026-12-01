@@ -26,7 +26,7 @@ pub struct NativeCasePreviewKey {
     pub content_fingerprint: [u8; 32],
 }
 
-type CapturedCaseInputs = (ProjectDoc, Arc<boardstudio_model::model::SceneDelta>);
+pub type CapturedCaseInputs = (ProjectDoc, Arc<boardstudio_model::model::SceneDelta>);
 
 thread_local! {
     // Projection identity comes from the host's scope- and snapshot-checked cache.
@@ -163,7 +163,7 @@ pub struct NativePreviewCapture {
     pub content_fingerprint: [u8; 32],
     pub owner: CasePreviewOwnerIdentity,
     pub lease: Rc<CasePreviewOwnerLease>,
-    pub document: ProjectDoc,
+    pub inputs: Rc<CapturedCaseInputs>,
     pub contours: Vec<boardstudio_model::model::Contour>,
     pub path_assets: BTreeMap<String, String>,
     pub request: CasePreviewRequest,
@@ -174,7 +174,7 @@ pub struct NativePreviewSnapshot {
     pub content_fingerprint: [u8; 32],
     pub owner: CasePreviewOwnerIdentity,
     pub lease: Rc<CasePreviewOwnerLease>,
-    pub accepted_document: ProjectDoc,
+    pub inputs: Rc<CapturedCaseInputs>,
     pub contours: Vec<boardstudio_model::model::Contour>,
     pub path_assets: BTreeMap<String, String>,
     pub preview: PcbPreview,
@@ -290,13 +290,13 @@ pub fn native_preview_pick_part_id(
     let owner = &preview.owner;
     if !preview.lease.matches(owner)
         || !owner.scope.same_location(scope)
-        || preview.accepted_document.id != scope.document_id
+        || preview.inputs.0.id != scope.document_id
     {
         return None;
     }
     part_for_native_preview_reference(
-        &preview.accepted_document,
-        &[],
+        &preview.inputs.0,
+        &preview.inputs.1.transforms,
         &owner.scope.board_id,
         &preview.preview,
         model_reference,
@@ -355,7 +355,7 @@ pub fn capture_native_preview(
         content_fingerprint,
         owner,
         lease,
-        document: document.clone(),
+        inputs: captured,
         contours,
         path_assets,
         request,
@@ -366,12 +366,12 @@ pub fn accept_native_preview(
     capture: NativePreviewCapture,
     preview: PcbPreview,
 ) -> Result<NativePreviewSnapshot, String> {
-    if preview.revision != capture.document.revision {
+    if preview.revision != capture.inputs.0.revision {
         return Err("Core returned a Case board preview for another revision".into());
     }
     let board_reference = capture.request.board_reference();
     if let CasePreviewRequest::Authored(request) = &capture.request
-        && (request.expected_revision != capture.document.revision
+        && (request.expected_revision != capture.inputs.0.revision
             || request.snapshot_token != capture.owner.request_token)
     {
         return Err("Case preview request identity does not match its accepted source".into());
@@ -385,7 +385,7 @@ pub fn accept_native_preview(
         content_fingerprint: capture.content_fingerprint,
         owner: capture.owner,
         lease: capture.lease,
-        accepted_document: capture.document,
+        inputs: capture.inputs,
         contours,
         path_assets: capture.path_assets,
         preview,
@@ -674,7 +674,7 @@ mod native_preview_pick_tests {
             content_fingerprint: [0; 32],
             owner,
             lease,
-            accepted_document: document,
+            inputs: Rc::new((document, crate::test_support::empty_scene(0))),
             contours: vec![],
             path_assets: BTreeMap::new(),
             preview: board_preview,
