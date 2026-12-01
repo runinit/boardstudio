@@ -4,8 +4,8 @@ use boardstudio_contracts::{
     BodyOp, CaseFeature, CaseKind, FeatureSemantic, MountKind, PreparedCaseIR, RingSegment, Vec2,
 };
 use cavalier_contours::polyline::PlineSource;
-pub(crate) mod brep;
 pub(super) mod bands;
+pub(crate) mod brep;
 mod brep3d;
 mod contours;
 mod pcb;
@@ -14,11 +14,11 @@ pub(crate) mod tessellation;
 mod topology;
 mod validation;
 use bands::{Z_EPS, snap_heights, snap_spans};
+use contours::{Profile, Ring, difference, from_rings, polygon, union};
+use std::{collections::HashMap, rc::Rc};
 use validation::{
     admissible_coordinate, check_coordinates, check_op_span, check_ring_coordinates, check_values,
 };
-use contours::{Profile, Ring, difference, from_rings, polygon, union};
-use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone)]
 struct Feature {
@@ -622,19 +622,22 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 .zip(active_before)
                 .any(|(f, &active)| active && f.cone.is_some());
             let base_profile = || Rc::new(if has_initial { initial.clone() } else { vec![] });
-            let mut profile_at = |z, base: Rc<Profile>, slice, mask: &[bool]| -> Result<Rc<Profile>, String> {
-                // Cone containment and radii both depend on this band's endpoints.
-                if has_cone || !mask.iter().any(|&active| active) {
-                    return apply_features((*base).clone(), low, high, z, slice).map(Rc::new);
-                }
-                match profiles.entry((has_initial, mask.to_vec())) {
-                    std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        let profile = apply_features((*base).clone(), low, high, z, slice)?;
-                        Ok(entry.insert(Rc::new(profile)).clone())
+            let mut profile_at =
+                |z, base: Rc<Profile>, slice, mask: &[bool]| -> Result<Rc<Profile>, String> {
+                    // Cone containment and radii both depend on this band's endpoints.
+                    if has_cone || !mask.iter().any(|&active| active) {
+                        return apply_features((*base).clone(), low, high, z, slice).map(Rc::new);
                     }
-                }
-            };
+                    match profiles.entry((has_initial, mask.to_vec())) {
+                        std::collections::hash_map::Entry::Occupied(entry) => {
+                            Ok(entry.get().clone())
+                        }
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let profile = apply_features((*base).clone(), low, high, z, slice)?;
+                            Ok(entry.insert(Rc::new(profile)).clone())
+                        }
+                    }
+                };
             let lower_before = profile_at(low, base_profile(), before_features, active_before)?;
             let upper_before = if has_cone {
                 Rc::new(apply_features(
@@ -707,9 +710,7 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 },
             );
         }
-        if !body.allow_multi_shell
-            && !before.is_empty()
-            && !topology::bands_connected_2d(&before)?
+        if !body.allow_multi_shell && !before.is_empty() && !topology::bands_connected_2d(&before)?
         {
             return Err(format!(
                 "Region {region_index}: features leave disconnected material before openings"
@@ -752,7 +753,6 @@ enum PreparedOp {
     },
     SubtractProfile(Profile),
 }
-
 
 fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &[BodyOp]), String> {
     let ops = &input.body.ops;
@@ -1083,16 +1083,37 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             .zip(&active)
             .any(|(f, &is_active)| is_active && f.cone.is_some());
         let lower = if has_cone {
-            Rc::new(apply_ops(low, high, low, &prepared_ops, &features, &active)?)
+            Rc::new(apply_ops(
+                low,
+                high,
+                low,
+                &prepared_ops,
+                &features,
+                &active,
+            )?)
         } else if let Some(cached) = profiles.get(&active) {
             cached.clone()
         } else {
-            let profile = Rc::new(apply_ops(low, high, low, &prepared_ops, &features, &active)?);
+            let profile = Rc::new(apply_ops(
+                low,
+                high,
+                low,
+                &prepared_ops,
+                &features,
+                &active,
+            )?);
             profiles.insert(active.clone(), profile.clone());
             profile
         };
         let upper = if has_cone {
-            Rc::new(apply_ops(low, high, high, &prepared_ops, &features, &active)?)
+            Rc::new(apply_ops(
+                low,
+                high,
+                high,
+                &prepared_ops,
+                &features,
+                &active,
+            )?)
         } else {
             lower.clone()
         };

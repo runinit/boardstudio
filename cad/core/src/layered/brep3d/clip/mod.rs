@@ -13,8 +13,8 @@ use self::cap::build_clip_cap;
 use self::edge::{append_directed, clip_single_edge, edge_sd_cached};
 use self::face::{clip_planar_face, clip_round_face};
 use self::periodic::split_cut_periodic_round_faces;
-use super::B_REP_EPS;
 use super::super::bands::canonical_f64_bits;
+use super::B_REP_EPS;
 use crate::layered::brep::{
     Edge, EdgeCurve, EdgeUse, Face, Point3, Region, Support, Topology, Vector3,
 };
@@ -79,8 +79,6 @@ enum ClippedEdge {
     Kept(usize),
     Split(Vec<EdgeUse>),
 }
-
-/// Returns `(min_sd, max_sd)` of an edge over `[0, 1]`.
 
 pub(super) fn clip_region(
     region: Region,
@@ -183,7 +181,6 @@ pub(super) fn clip_region(
     Region::new(builder.topology, new_faces)
 }
 
-
 fn shell_sd_extrema(
     topology: &Topology,
     faces: &[Face],
@@ -213,7 +210,6 @@ fn shell_sd_extrema(
     }
     (min_sd, max_sd)
 }
-
 
 fn clip_shell(
     orig_topology: &Topology,
@@ -254,8 +250,7 @@ fn clip_shell(
 
     let mut new_faces = Vec::new();
     for face in faces {
-        let (f_min, f_max) =
-            face_sd_extrema(&face, &local_topology, origin, unit_n, &mut sd_cache);
+        let (f_min, f_max) = face_sd_extrema(&face, &local_topology, origin, unit_n, &mut sd_cache);
         if f_min >= -B_REP_EPS {
             // Entire face lies on sd >= 0 (including coplanar faces on sd == 0).
             continue;
@@ -379,7 +374,6 @@ fn clip_shell(
     Ok((builder.topology, new_faces))
 }
 
-
 fn face_sd_extrema(
     face: &Face,
     topology: &Topology,
@@ -405,4 +399,3 @@ fn face_sd_extrema(
     }
     (min_sd, max_sd)
 }
-

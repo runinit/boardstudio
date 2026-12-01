@@ -1,10 +1,8 @@
 //! Clip-plane cap assembly: directed loop chaining and cap faces.
+use super::super::{group_planar_loops, orthonormal_frame};
 use super::edge::{end_tangent, start_tangent};
 use super::{B_REP_EPS, ClipBuilder};
-use super::super::{group_planar_loops, orthonormal_frame};
-use crate::layered::brep::{
-    EdgeCurve, EdgeUse, Face, Point3, Ring, Support, Topology, Vector3,
-};
+use crate::layered::brep::{EdgeCurve, EdgeUse, Face, Point3, Ring, Support, Topology, Vector3};
 use cgmath::InnerSpace;
 use std::collections::BTreeMap;
 

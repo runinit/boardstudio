@@ -1,13 +1,14 @@
 //! Transverse face clipping against the half-space plane.
+use super::super::{eval_edge_use_point, group_planar_loops, plane_basis, wrap_angle};
 use super::cap::chain_directed_loops;
 use super::edge::{append_directed, edge_midpoint_tangent};
 use super::{ClipBuilder, ClippedEdge};
-use super::super::{eval_edge_use_point, group_planar_loops, plane_basis, wrap_angle};
 use crate::layered::brep::{EdgeCurve, EdgeUse, Face, Point3, Topology, Vector3};
 use cgmath::InnerSpace;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn clip_planar_face(
     face: &Face,
     f_origin: Point3,
@@ -481,4 +482,3 @@ fn find_open_endpoints(uses: &[EdgeUse], topology: &Topology) -> (Vec<usize>, Ve
     }
     (exits, entries)
 }
-

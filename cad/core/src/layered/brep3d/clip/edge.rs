@@ -7,6 +7,7 @@ use cgmath::InnerSpace;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
+/// Returns `(min_sd, max_sd)` of an edge over `[0, 1]`.
 fn edge_sd_extrema(
     edge: &Edge,
     topology: &Topology,
@@ -80,7 +81,6 @@ fn update_trig_extrema(
         }
     }
 }
-
 
 /// Cached per-edge `(min_sd, max_sd)` for one clip plane.
 ///
@@ -358,8 +358,6 @@ pub(super) fn append_directed(out: &mut Vec<EdgeUse>, subs: &[EdgeUse], forward:
         out.extend(subs.iter().rev().map(|eu| eu.inverse()));
     }
 }
-
-#[allow(clippy::too_many_arguments)]
 
 /// Analytic unit tangent of a directed `EdgeUse` at directed parameter `u`.
 ///

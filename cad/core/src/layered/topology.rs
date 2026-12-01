@@ -95,7 +95,12 @@ impl Cache {
         };
         let support = circle.map_or([0; 4], |circle| {
             let [x, y] = circle.center;
-            [canonical_f64_bits(x), canonical_f64_bits(y), canonical_f64_bits(circle.radius), canonical_f64_bits(bulge.signum())]
+            [
+                canonical_f64_bits(x),
+                canonical_f64_bits(y),
+                canonical_f64_bits(circle.radius),
+                canonical_f64_bits(bulge.signum()),
+            ]
         });
         let k = (key(first), key(last), support);
         if key(first) == key(last) {
@@ -215,7 +220,11 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             for circle in p.circles {
                 if !existing.circles.contains(&circle) {
                     existing.circles.push(circle);
-                    let ckey = [canonical_f64_bits(circle.0[0]), canonical_f64_bits(circle.0[1]), canonical_f64_bits(circle.1)];
+                    let ckey = [
+                        canonical_f64_bits(circle.0[0]),
+                        canonical_f64_bits(circle.0[1]),
+                        canonical_f64_bits(circle.1),
+                    ];
                     by_circle.entry(ckey).or_default().push(p.xy);
                 }
             }
@@ -223,7 +232,11 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             let idx = points.len();
             dedup_map.insert(xy_key, idx);
             for &circle in &p.circles {
-                let ckey = [canonical_f64_bits(circle.0[0]), canonical_f64_bits(circle.0[1]), canonical_f64_bits(circle.1)];
+                let ckey = [
+                    canonical_f64_bits(circle.0[0]),
+                    canonical_f64_bits(circle.0[1]),
+                    canonical_f64_bits(circle.1),
+                ];
                 by_circle.entry(ckey).or_default().push(p.xy);
             }
             points.push(p);
@@ -329,7 +342,13 @@ fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], feature
             .flat_map(|band| [band.low, band.high])
             .map(|z| canonical_f64_bits(feature.radius_at(z)))
             .collect();
-        let key = |radius| [canonical_f64_bits(center[0]), canonical_f64_bits(center[1]), radius];
+        let key = |radius| {
+            [
+                canonical_f64_bits(center[0]),
+                canonical_f64_bits(center[1]),
+                radius,
+            ]
+        };
         let directions: Vec<_> = radii
             .iter()
             .filter_map(|&radius| index.by_circle.get(&key(radius)))
@@ -464,7 +483,14 @@ fn surface_key(
             v: Vector3::unit_z(),
         };
         Ok((
-            [0, canonical_f64_bits(normal.x), canonical_f64_bits(normal.y), canonical_f64_bits(d), 0, 0],
+            [
+                0,
+                canonical_f64_bits(normal.x),
+                canonical_f64_bits(normal.y),
+                canonical_f64_bits(d),
+                0,
+                0,
+            ],
             support,
             false,
         ))
@@ -527,7 +553,13 @@ fn wall_patches(
                     ));
                 }
                 let lower = partitions(a, b, low.sources()[index].as_ref(), points);
-                let upper = partitions(c, d, high.sources()[index].as_ref(), points);
+                // Non-cone bands share identical lower/upper rings: reuse the lower
+                // partitions instead of re-walking the same segment index twice.
+                let upper = if low.same_path(high) {
+                    lower.clone()
+                } else {
+                    partitions(c, d, high.sources()[index].as_ref(), points)
+                };
                 if lower.len() != upper.len() {
                     return Err(format!(
                         "wall partitions disagree from ({}, {}, {}) to ({}, {}, {})",
@@ -614,6 +646,29 @@ fn wall_patches(
     Ok(groups)
 }
 fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
+    // Single-patch fast path: one quad closes on itself, so skip the
+    // adjacency map, candidate heap, and boundary re-chaining entirely.
+    if let [patch] = patches.as_slice() {
+        let [e0, e1, e2, e3] = patch.wire;
+        let closed = e0.vertices(topology)[1] == e1.vertices(topology)[0]
+            && e1.vertices(topology)[1] == e2.vertices(topology)[0]
+            && e2.vertices(topology)[1] == e3.vertices(topology)[0]
+            && e3.vertices(topology)[1] == e0.vertices(topology)[0];
+        if closed {
+            let mut wires = vec![vec![e0, e1, e2, e3]];
+            if patch.reversed {
+                for ring in &mut wires {
+                    brep::reverse(ring);
+                }
+            }
+            return Ok(vec![Face {
+                rings: wires,
+                support: patch.support,
+                forward: !patch.reversed,
+                strips: vec![patch.strip],
+            }]);
+        }
+    }
     let mut adjacent = HashMap::<usize, Vec<usize>>::new();
     for (index, patch) in patches.iter().enumerate() {
         for edge in patch.wire {
@@ -744,7 +799,7 @@ pub(super) fn bands_connected_2d(bands: &[Band]) -> Result<bool> {
                 }
                 // Strictly interior holes cannot remove the shared outer collar:
                 // overlap that survives every upper hole is a material bridge.
-                let (pos, neg, _) = contours::pair(&lower.outer(), &upper.outer(), BooleanOp::And)?;
+                let (pos, neg, _) = contours::pair(lower.outer(), upper.outer(), BooleanOp::And)?;
                 if pos.is_empty() {
                     continue;
                 }
@@ -956,7 +1011,11 @@ mod tests {
         assert!(shared.circles.contains(&([0., 0.], 2.)));
         assert!(shared.circles.contains(&([1., 0.], 1.)));
         for (center, radius) in [([0., 0.], 2.), ([1., 0.], 1.)] {
-            let key = [canonical_f64_bits(center[0]), canonical_f64_bits(center[1]), canonical_f64_bits(radius)];
+            let key = [
+                canonical_f64_bits(center[0]),
+                canonical_f64_bits(center[1]),
+                canonical_f64_bits(radius),
+            ];
             assert!(
                 index
                     .by_circle

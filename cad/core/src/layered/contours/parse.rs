@@ -2,9 +2,9 @@
 //!
 //! These constructors run before any Boolean evaluation; the planar predicates
 //! in `super` only ever see validated, winding-normalized `Ring`s.
-use super::{CircleSource, Ring, Source, along, ccw, cross, dot, line_ring, sub, validate};
-use super::POSITION_EPS;
 use super::super::{Vec2, admissible_coordinate};
+use super::POSITION_EPS;
+use super::{CircleSource, Ring, Source, along, ccw, cross, dot, line_ring, sub, validate};
 use boardstudio_contracts::{ExactRing, RingSegment};
 use cavalier_contours::polyline::*;
 
@@ -13,7 +13,11 @@ pub(in crate::layered) const EXACT_RING_TOL_MM: f64 = 1e-5;
 /// Converts an authored `ExactRing` into an arc-preserving Cavalier `Ring`,
 /// validating coordinates, closure, and arc equidistance, and normalizing winding
 /// (CCW when `hole == false`, CW when `hole == true`).
-pub(in crate::layered) fn exact_ring_to_ring(exact: &ExactRing, id: &str, hole: bool) -> Result<Ring, String> {
+pub(in crate::layered) fn exact_ring_to_ring(
+    exact: &ExactRing,
+    id: &str,
+    hole: bool,
+) -> Result<Ring, String> {
     if exact.segments.is_empty() {
         return Err(format!("ring '{id}' has no segments"));
     }
@@ -201,7 +205,10 @@ pub(in crate::layered) fn polygon(points: &[Vec2]) -> Result<Ring, String> {
 
 /// Case preparation sends unrounded coordinates for the chord samples of each
 /// fillet. Recover tangent circular runs for the exact layered boundary.
-pub(in crate::layered) fn cavity_polygon(points: &[Vec2], radius: Option<f64>) -> Result<Ring, String> {
+pub(in crate::layered) fn cavity_polygon(
+    points: &[Vec2],
+    radius: Option<f64>,
+) -> Result<Ring, String> {
     let Some(radius) = radius else {
         return polygon(points);
     };

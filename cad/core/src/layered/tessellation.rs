@@ -1,7 +1,7 @@
 //! Tessellate the validated layer boundaries in model coordinates.
 use super::bands::canonical_f64_bits;
-use super::brep3d::wrap_angle;
 use super::brep::{EdgeCurve, EdgeUse, Face, Point3, Strip, Support, Topology, Vector3};
+use super::brep3d::wrap_angle;
 use crate::profile::closed_oriented_shell_triangle_iter;
 use boardstudio_contracts::{ExportMeshOptions, Pose3};
 use cgmath::InnerSpace;
@@ -297,8 +297,6 @@ fn same_section(topology: &Topology, a: EdgeUse, b: EdgeUse) -> bool {
         }
 }
 
-
-
 #[derive(Default)]
 struct EdgeSamples(HashMap<usize, Vec<Point3>>);
 
@@ -422,8 +420,6 @@ impl From<String> for CapError {
         Self::Invalid(error)
     }
 }
-
-
 
 fn unstripped_face(face: &Face, samples: &EdgeSamples) -> std::result::Result<FaceMesh, CapError> {
     match face.support {

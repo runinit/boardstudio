@@ -216,8 +216,6 @@ impl Region {
     }
 }
 
-
-
 /// Computes the exact signed volume of a closed oriented shell using the 3D
 /// divergence theorem over planar and cylindrical/conical face boundary loops.
 pub(crate) fn shell_signed_volume(topology: &Topology, faces: &[Face]) -> Result<f64> {

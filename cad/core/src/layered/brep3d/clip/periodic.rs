@@ -1,6 +1,6 @@
 //! Periodic round-face seam splitting before clip-plane trimming.
-use super::face_sd_extrema;
 use super::super::{B_REP_EPS, eval_edge_point, wrap_angle};
+use super::face_sd_extrema;
 use crate::layered::brep::{
     Edge, EdgeCurve, EdgeUse, Face, Point3, Ring, Support, Topology, Vector3,
 };
@@ -373,4 +373,3 @@ fn split_ring_at_vertices(
         .ok_or("missing split end vertex on periodic ring")?;
     Ok([rotated[..pos_end].to_vec(), rotated[pos_end..].to_vec()])
 }
-

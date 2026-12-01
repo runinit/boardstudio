@@ -1,9 +1,7 @@
 pub(super) mod parse;
-pub(super) use parse::{cavity_polygon, exact_ring_to_ring, polygon};
 use super::{Feature, circle};
-use cavalier_contours::{
-    core::math::Vector2, polyline::*, static_aabb2d_index::StaticAABB2DIndex,
-};
+use cavalier_contours::{core::math::Vector2, polyline::*, static_aabb2d_index::StaticAABB2DIndex};
+pub(super) use parse::{cavity_polygon, exact_ring_to_ring, polygon};
 use std::{cell::OnceCell, rc::Rc};
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CircleSource {
@@ -25,6 +23,7 @@ pub(super) enum Source {
 pub(super) struct Ring {
     inner: Rc<RingInner>,
 }
+#[derive(Clone)]
 pub(super) struct RingInner {
     pline: Polyline<f64>,
     sources: Vec<Option<Source>>,
@@ -76,16 +75,9 @@ impl Ring {
                 && self.inner.sources == other.inner.sources)
     }
     fn inner_mut(&mut self) -> &mut RingInner {
-        if Rc::strong_count(&self.inner) != 1 {
-            let fresh = RingInner {
-                pline: self.inner.pline.clone(),
-                sources: self.inner.sources.clone(),
-                bounds: OnceCell::new(),
-                index: OnceCell::new(),
-            };
-            self.inner = Rc::new(fresh);
-        }
-        let inner = Rc::get_mut(&mut self.inner).expect("unique RingInner after make-mut");
+        // `RingInner: Clone` (including the lazily built segment index), so a
+        // shared backing store is cloned here and the derived caches are reset.
+        let inner = Rc::make_mut(&mut self.inner);
         inner.bounds = OnceCell::new();
         inner.index = OnceCell::new();
         inner
@@ -348,7 +340,8 @@ fn retain_lineage(
                 } else {
                     i
                 };
-                input.sources()[(slice.view_data.start_index + offset) % input.vertex_count()].clone()
+                input.sources()[(slice.view_data.start_index + offset) % input.vertex_count()]
+                    .clone()
             };
             let count = rebuilt.vertex_count();
             rebuilt.add_or_replace_vertex(vertex, POSITION_EPS);
@@ -457,7 +450,6 @@ fn line_ring(points: impl IntoIterator<Item = [f64; 2]>) -> Result<Ring, String>
     Ok(ccw(r))
 }
 
-
 /// Builds a `Profile` from an outer ring and holes already proven simple,
 /// finite, non-overlapping, and strictly contained by `normalize_case_profile_region`.
 pub(super) fn from_normalized_region(
@@ -473,7 +465,9 @@ pub(super) fn from_normalized_region(
     // evaluates in `f64` with a `POSITION_EPS` vertex budget. Re-prove every pair whose
     // AABBs are closer than the disjointness epsilon so sub-epsilon near-touching rings
     // fail closed here instead of slipping into topology/CDT.
-    let outer_box = outer_ring.cached_bounds().ok_or("normalized case outer has no bounds")?;
+    let outer_box = outer_ring
+        .cached_bounds()
+        .ok_or("normalized case outer has no bounds")?;
     let outer_segments: Vec<_> = outer_ring
         .iter_segments()
         .map(|(a, b)| [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
@@ -587,7 +581,6 @@ pub(super) fn pair(
             pos_equal_eps: POSITION_EPS,
             collapsed_area_eps: None,
             pline1_aabb_index: Some(a.aabb_index()),
-            ..Default::default()
         },
     );
     if matches!(r.result_info, BooleanResultInfo::Overlapping) && !proven_coincident(a, b) {
@@ -706,15 +699,16 @@ fn merge_regions(a: &Region, b: &Region) -> Result<Option<Region>, String> {
         BooleanResultInfo::Pline2InsidePline1 | BooleanResultInfo::Overlapping => a.outer.clone(),
         BooleanResultInfo::Pline1InsidePline2 => b.outer.clone(),
         _ => {
-            let [ring] = pos.try_into().map_err(|_| "2D union produced no single exterior")?;
+            let [ring] = pos
+                .try_into()
+                .map_err(|_| "2D union produced no single exterior")?;
             ring
         }
     };
     let mut holes = neg;
     for (region, added) in [(a, b), (b, a)] {
         for hole in &region.holes {
-            if let (Some(h_box), Some(a_box)) =
-                (hole.cached_bounds(), added.outer.cached_bounds())
+            if let (Some(h_box), Some(a_box)) = (hole.cached_bounds(), added.outer.cached_bounds())
                 && aabb_disjoint(h_box, a_box)
             {
                 holes.push(hole.clone());

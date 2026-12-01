@@ -8,7 +8,10 @@ use boardstudio_contracts::{
     RingSegment, Vec2,
 };
 
-pub(super) fn check_values(context: &str, values: impl IntoIterator<Item = f64>) -> Result<(), String> {
+pub(super) fn check_values(
+    context: &str,
+    values: impl IntoIterator<Item = f64>,
+) -> Result<(), String> {
     for value in values {
         if !admissible_coordinate(value) {
             let limit = boardstudio_contracts::MAX_COORDINATE_MM;
