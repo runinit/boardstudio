@@ -57,7 +57,7 @@ Chrome CDP CPU + LoAF + Worker/Renderer profiling on Split 42 (`web/target/site`
 
 | Wave | Scope | Parallel Lanes | Status |
 |---|---|---|---|
-| **N1** | Core `resolve_mechanical` `i_overlay` killer (~1,520–1,870 → ~25–45 calls; `IntPoint<i32>` fast path; Jordan-curve containment; motion/foam/gasket `NonZero` batching; single-pass cached `gasket_board_outline`) | Prep (`geometry.rs`) + N1-A, N1-B, N1-C | Pending |
+| **N1** | Core `resolve_mechanical` `i_overlay` killer (~1,520–1,870 → ~25–45 calls; `IntPoint<i32>` fast path; Jordan-curve containment; motion/foam/gasket `NonZero` batching; single-pass cached `gasket_board_outline`) | Prep (`geometry.rs`) + N1-A, N1-B, N1-C | Done (`resolve_mechanical` 898→437 ms CDP TimerHandler pre-clipper-routing; full `check.py` + `build-web.py` green; Pass XD fixes `f4f6c889`/`dae8bdf6`; Opus review skipped by user direction 2026-12-01; final CDP at N2 closeout) |
 | **N2** | Renderer (`feature_edges_from_triangles` O(E) FxHash + skip legends/keycap ribbons; `update_shadows` tightened contact bounds + `1024` lazy directional shadow) + Web warm `FastPreview` / 4-slot Keycaps LRU / zero-reflow warm mount / Case reactivity cleanup | N2-A, N2-B, N2-C | Pending |
 
 ---
