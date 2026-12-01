@@ -750,7 +750,8 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
             renderer.distance
         )
     );
-    set_state(&mut renderer, "hybrid", "assembled", 1.0, &[]);
+    renderer.state.mode = "hybrid".into();
+    renderer.apply_state();
     assert!(renderer.patch_bodies(get("withLines")).unwrap());
     let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
     assert!(plate.lines.is_some() && plate.edges.is_none());
