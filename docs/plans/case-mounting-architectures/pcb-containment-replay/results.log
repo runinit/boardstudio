@@ -1,0 +1,335 @@
+PCB containment replay | 093ff9fec | Linux x86_64, Ryzen 9 8945HS | rustc 1.98.0 | Node 26.13.1
+Thread CPU on Node is quantized near 1 ms. Use wall time for small WASM fixtures.
+
+=== Capture provenance ===
+2026-12-01T04:09:56-05:00
+rustc 1.98.0 (88d9e12ae 2026-08-18)
+v26.13.1
+Architecture:                            x86_64
+Model name:                              AMD Ryzen 9 8945HS w/ Radeon 780M Graphics
+capture {"demo": "Macro 12", "before": {"at": {"x": -4.762499999999999, "y": 0}, "rotation": 0}, "after": {"at": {"x": -4.010713333333346, "y": 0}, "rotation": 0}, "fingerprints": {"contours": [1, "5e99516b"], "holes": [0, "741638a5"], "surfaces": [12, "dbe8a164"]}, "signedZeros": 0}
+capture {"demo": "Split 42", "before": {"at": {"x": -34.5, "y": 11}, "rotation": 0}, "after": {"at": {"x": -33, "y": 11}, "rotation": 0}, "fingerprints": {"contours": [2, "ff549e7f"], "holes": [258, "31320ee6"], "surfaces": [1058, "dd851c7d"]}, "signedZeros": 0}
+be3d993bd457b502403f7db3662f8d13db2f1c51dbd0140c7a9c8bd5190c276d  split-pcb.json
+ab58cb64613bcabea4c2c6406087257ffee27f99254ea08ae41a9ce48efd088a  macro-pcb.json
+
+=== Eager indexing | 16 edges ===
+Timing in microseconds, medians across alternating pairs
+native dense-islands   baseline n=15 wall(build/clip/total)=23.45/381987.09/382010.54 cpu(build/clip/total)=23.84/380910.09/380933.20 cpu_total_range=379625.79..384483.06
+native dense-islands   indexed  n=15 wall(build/clip/total)=272.03/278343.57/278623.85 cpu(build/clip/total)=272.43/277474.76/277748.56 cpu_total_range=276403.58..278930.70
+  paired_wall_ratio_baseline_over_indexed=1.374
+  paired_cpu_ratio_baseline_over_indexed=1.373
+native medium-concave  baseline n=15 wall(build/clip/total)=1.29/5056.30/5057.61 cpu(build/clip/total)=1.36/5043.50/5044.81 cpu_total_range=5030.98..5104.51
+native medium-concave  indexed  n=15 wall(build/clip/total)=11.27/4498.69/4509.82 cpu(build/clip/total)=11.29/4489.14/4500.70 cpu_total_range=4476.91..4638.71
+  paired_wall_ratio_baseline_over_indexed=1.122
+  paired_cpu_ratio_baseline_over_indexed=1.121
+native notch-boundary  baseline n=15 wall(build/clip/total)=1.14/260.40/261.53 cpu(build/clip/total)=1.18/260.32/261.48 cpu_total_range=258.33..264.52
+native notch-boundary  indexed  n=15 wall(build/clip/total)=10.69/210.34/222.12 cpu(build/clip/total)=10.73/210.27/221.75 cpu_total_range=219.58..227.59
+  paired_wall_ratio_baseline_over_indexed=1.179
+  paired_cpu_ratio_baseline_over_indexed=1.179
+native outside-indexed baseline n=15 wall(build/clip/total)=5.16/36.89/42.04 cpu(build/clip/total)=5.18/36.88/42.07 cpu_total_range=41.92..42.62
+native outside-indexed indexed  n=15 wall(build/clip/total)=329.69/37.00/366.45 cpu(build/clip/total)=328.17/37.07/365.03 cpu_total_range=361.90..370.48
+  paired_wall_ratio_baseline_over_indexed=0.115
+  paired_cpu_ratio_baseline_over_indexed=0.115
+native sparse-indexed  baseline n=15 wall(build/clip/total)=5.12/36.32/41.41 cpu(build/clip/total)=5.15/36.31/41.44 cpu_total_range=28.18..41.70
+native sparse-indexed  indexed  n=15 wall(build/clip/total)=325.43/2.25/327.63 cpu(build/clip/total)=323.38/2.33/325.95 cpu_total_range=323.42..339.86
+  paired_wall_ratio_baseline_over_indexed=0.122
+  paired_cpu_ratio_baseline_over_indexed=0.123
+native sparse-square   baseline n=15 wall(build/clip/total)=0.69/3.48/4.16 cpu(build/clip/total)=0.73/3.40/4.14 cpu_total_range=4.02..4.24
+native sparse-square   indexed  n=15 wall(build/clip/total)=0.69/3.49/4.18 cpu(build/clip/total)=0.73/3.41/4.15 cpu_total_range=4.10..4.31
+  paired_wall_ratio_baseline_over_indexed=0.990
+  paired_cpu_ratio_baseline_over_indexed=0.990
+native split-pcb       baseline n=15 wall(build/clip/total)=134.46/208579.05/208713.51 cpu(build/clip/total)=134.67/208027.93/208165.66 cpu_total_range=206472.24..210423.56
+native split-pcb       indexed  n=15 wall(build/clip/total)=300.50/58402.47/58705.00 cpu(build/clip/total)=300.82/58252.36/58556.79 cpu_total_range=58385.17..61090.17
+  paired_wall_ratio_baseline_over_indexed=3.541
+  paired_cpu_ratio_baseline_over_indexed=3.539
+native macro-pcb       baseline n=15 wall(build/clip/total)=0.77/421.60/422.37 cpu(build/clip/total)=0.81/421.55/422.40 cpu_total_range=420.49..424.27
+native macro-pcb       indexed  n=15 wall(build/clip/total)=2.18/619.63/621.73 cpu(build/clip/total)=2.22/618.27/620.45 cpu_total_range=618.94..623.77
+  paired_wall_ratio_baseline_over_indexed=0.678
+  paired_cpu_ratio_baseline_over_indexed=0.680
+wasm   dense-islands   baseline n=15 wall(build/clip/total)=62.07/416374.69/416426.99 cpu(build/clip/total)=0.00/415172.00/415172.00 cpu_total_range=413014.00..479493.00
+wasm   dense-islands   indexed  n=15 wall(build/clip/total)=525.47/345310.63/345820.37 cpu(build/clip/total)=997.00/344370.00/345218.00 cpu_total_range=343369.00..357059.00
+  paired_wall_ratio_baseline_over_indexed=1.204
+  paired_cpu_ratio_baseline_over_indexed=1.205
+wasm   medium-concave  baseline n=15 wall(build/clip/total)=3.51/5185.81/5189.54 cpu(build/clip/total)=0.00/4995.00/4995.00 cpu_total_range=4981.00..5999.00
+wasm   medium-concave  indexed  n=15 wall(build/clip/total)=24.20/5578.98/5602.74 cpu(build/clip/total)=0.00/4993.00/4993.00 cpu_total_range=4945.00..6969.00
+  paired_wall_ratio_baseline_over_indexed=0.923
+  paired_cpu_ratio_baseline_over_indexed=1.000
+wasm   notch-boundary  baseline n=15 wall(build/clip/total)=2.69/388.10/390.66 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..999.00
+wasm   notch-boundary  indexed  n=15 wall(build/clip/total)=22.59/369.56/392.70 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..999.00
+  paired_wall_ratio_baseline_over_indexed=0.991
+wasm   outside-indexed baseline n=15 wall(build/clip/total)=9.60/64.36/74.10 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..0.00
+wasm   outside-indexed indexed  n=15 wall(build/clip/total)=564.69/64.65/629.94 cpu(build/clip/total)=998.00/0.00/998.00 cpu_total_range=0.00..1045.00
+  paired_wall_ratio_baseline_over_indexed=0.118
+wasm   sparse-indexed  baseline n=15 wall(build/clip/total)=9.64/18.68/28.32 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..0.00
+wasm   sparse-indexed  indexed  n=15 wall(build/clip/total)=552.58/4.05/558.66 cpu(build/clip/total)=996.00/0.00/996.00 cpu_total_range=0.00..1009.00
+  paired_wall_ratio_baseline_over_indexed=0.051
+wasm   sparse-square   baseline n=15 wall(build/clip/total)=1.24/6.06/7.38 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..0.00
+wasm   sparse-square   indexed  n=15 wall(build/clip/total)=1.23/6.16/7.37 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..0.00
+  paired_wall_ratio_baseline_over_indexed=0.997
+wasm   split-pcb       baseline n=15 wall(build/clip/total)=324.48/169249.95/169591.32 cpu(build/clip/total)=0.00/168755.00/169664.00 cpu_total_range=168676.00..170722.00
+wasm   split-pcb       indexed  n=15 wall(build/clip/total)=612.39/79097.14/79710.84 cpu(build/clip/total)=989.00/78879.00/79845.00 cpu_total_range=78871.00..81763.00
+  paired_wall_ratio_baseline_over_indexed=2.125
+  paired_cpu_ratio_baseline_over_indexed=2.126
+wasm   macro-pcb       baseline n=15 wall(build/clip/total)=1.43/401.65/403.06 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..998.00
+wasm   macro-pcb       indexed  n=15 wall(build/clip/total)=4.16/1315.81/1320.45 cpu(build/clip/total)=0.00/999.00/999.00 cpu_total_range=988.00..2007.00
+  paired_wall_ratio_baseline_over_indexed=0.304
+
+native predicate parity passed rings=766 triangles=18384
+native fixture dense-islands outlines=[1024, 736] holes=100 surfaces=1024 input_triangles=12288 source_tess_wall_us=3157.12 source_tess_cpu_us=3152.22
+native parity dense-islands surfaces=1024 output_vertices=32599 output_triangles=12987 board_vertices=17986 board_triangles=12366 retained_index=77648 peak_index_heap=77648
+baseline counts Counts { input_triangles: 12288, without_outline: 0, hole_aabb_tests: 1380146, direct_triangles: 6001, intersections: 3179, differences: 3110, containment_calls: 15465, indexed_calls: 0, ray_queries: 34647, ray_candidates: 30514848, near_queries: 6356, near_candidates: 5536544, cross_queries: 9109, cross_candidates: 24132864, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=28112 build_peak=41056 stage_peak_above_input=1093719
+indexed counts Counts { input_triangles: 12288, without_outline: 0, hole_aabb_tests: 1380146, direct_triangles: 6001, intersections: 3179, differences: 3110, containment_calls: 15465, indexed_calls: 15465, ray_queries: 34647, ray_candidates: 760435, near_queries: 6356, near_candidates: 4130, cross_queries: 9109, cross_candidates: 693678, point_nodes: 1201965, cross_nodes: 623341, fallback: 0 }
+indexed heap clipper_retained=105760 build_peak=118704 stage_peak_above_input=1171367
+native fixture medium-concave outlines=[96] holes=2 surfaces=124 input_triangles=1488 source_tess_wall_us=374.32 source_tess_cpu_us=371.14
+native parity medium-concave surfaces=124 output_vertices=3719 output_triangles=1253 board_vertices=828 board_triangles=556 retained_index=4408 peak_index_heap=4408
+baseline counts Counts { input_triangles: 1488, without_outline: 0, hole_aabb_tests: 2976, direct_triangles: 1178, intersections: 310, differences: 0, containment_calls: 1798, indexed_calls: 0, ray_queries: 4232, ray_candidates: 406272, near_queries: 620, near_candidates: 59520, cross_queries: 1178, cross_candidates: 339264, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=1344 build_peak=1776 stage_peak_above_input=137399
+indexed counts Counts { input_triangles: 1488, without_outline: 0, hole_aabb_tests: 2976, direct_triangles: 1178, intersections: 310, differences: 0, containment_calls: 1798, indexed_calls: 1798, ray_queries: 4232, ray_candidates: 68898, near_queries: 620, near_candidates: 2976, cross_queries: 1178, cross_candidates: 64206, point_nodes: 65684, cross_nodes: 26482, fallback: 0 }
+indexed heap clipper_retained=5752 build_peak=6184 stage_peak_above_input=141807
+native fixture notch-boundary outlines=[107] holes=3 surfaces=8 input_triangles=68 source_tess_wall_us=18.22 source_tess_cpu_us=18.31
+native parity notch-boundary surfaces=8 output_vertices=122 output_triangles=52 board_vertices=820 board_triangles=560 retained_index=4768 peak_index_heap=4768
+baseline counts Counts { input_triangles: 68, without_outline: 0, hole_aabb_tests: 207, direct_triangles: 18, intersections: 49, differences: 3, containment_calls: 109, indexed_calls: 0, ray_queries: 154, ray_candidates: 16478, near_queries: 92, near_candidates: 9577, cross_queries: 21, cross_candidates: 6545, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=1416 build_peak=1792 stage_peak_above_input=14220
+indexed counts Counts { input_triangles: 68, without_outline: 0, hole_aabb_tests: 207, direct_triangles: 18, intersections: 49, differences: 3, containment_calls: 109, indexed_calls: 109, ray_queries: 154, ray_candidates: 3031, near_queries: 92, near_candidates: 238, cross_queries: 21, cross_candidates: 1525, point_nodes: 2972, cross_nodes: 468, fallback: 0 }
+indexed heap clipper_retained=6184 build_peak=6560 stage_peak_above_input=18988
+native fixture outside-indexed outlines=[2048] holes=0 surfaces=90 input_triangles=1080 source_tess_wall_us=267.93 source_tess_cpu_us=266.34
+native parity outside-indexed surfaces=90 output_vertices=0 output_triangles=0 board_vertices=12288 board_triangles=8188 retained_index=86056 peak_index_heap=86056
+baseline counts Counts { input_triangles: 1080, without_outline: 1080, hole_aabb_tests: 0, direct_triangles: 0, intersections: 0, differences: 0, containment_calls: 0, indexed_calls: 0, ray_queries: 0, ray_candidates: 0, near_queries: 0, near_candidates: 0, cross_queries: 0, cross_candidates: 0, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=16544 build_peak=16544 stage_peak_above_input=16544
+indexed counts Counts { input_triangles: 1080, without_outline: 1080, hole_aabb_tests: 0, direct_triangles: 0, intersections: 0, differences: 0, containment_calls: 0, indexed_calls: 0, ray_queries: 0, ray_candidates: 0, near_queries: 0, near_candidates: 0, cross_queries: 0, cross_candidates: 0, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=102600 build_peak=102600 stage_peak_above_input=102600
+native fixture sparse-indexed outlines=[2048] holes=0 surfaces=1 input_triangles=1 source_tess_wall_us=2.91 source_tess_cpu_us=2.98
+native parity sparse-indexed surfaces=1 output_vertices=3 output_triangles=1 board_vertices=12288 board_triangles=8188 retained_index=86056 peak_index_heap=86056
+baseline counts Counts { input_triangles: 1, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 0, differences: 0, containment_calls: 1, indexed_calls: 0, ray_queries: 3, ray_candidates: 6144, near_queries: 0, near_candidates: 0, cross_queries: 1, cross_candidates: 6144, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=16544 build_peak=16544 stage_peak_above_input=16688
+indexed counts Counts { input_triangles: 1, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 0, differences: 0, containment_calls: 1, indexed_calls: 1, ray_queries: 3, ray_candidates: 64, near_queries: 0, near_candidates: 0, cross_queries: 1, cross_candidates: 56, point_nodes: 115, cross_nodes: 79, fallback: 0 }
+indexed heap clipper_retained=102600 build_peak=102600 stage_peak_above_input=102744
+native fixture sparse-square outlines=[4] holes=0 surfaces=2 input_triangles=2 source_tess_wall_us=4.25 source_tess_cpu_us=4.23
+native parity sparse-square surfaces=2 output_vertices=6 output_triangles=2 board_vertices=24 board_triangles=12 retained_index=32 peak_index_heap=32
+baseline counts Counts { input_triangles: 2, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 1, differences: 0, containment_calls: 2, indexed_calls: 0, ray_queries: 6, ray_candidates: 24, near_queries: 1, near_candidates: 4, cross_queries: 1, cross_candidates: 12, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=192 build_peak=192 stage_peak_above_input=9964
+indexed counts Counts { input_triangles: 2, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 1, differences: 0, containment_calls: 2, indexed_calls: 0, ray_queries: 6, ray_candidates: 24, near_queries: 1, near_candidates: 4, cross_queries: 1, cross_candidates: 12, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=224 build_peak=224 stage_peak_above_input=9996
+native fixture split-pcb outlines=[582, 579] holes=258 surfaces=1058 input_triangles=27234 source_tess_wall_us=4344.37 source_tess_cpu_us=4335.80
+native parity split-pcb surfaces=1058 output_vertices=96141 output_triangles=39303 board_vertices=110178 board_triangles=73792 retained_index=59744 peak_index_heap=59744
+baseline counts Counts { input_triangles: 27234, without_outline: 0, hole_aabb_tests: 7352830, direct_triangles: 25360, intersections: 0, differences: 1874, containment_calls: 27234, indexed_calls: 0, ray_queries: 81702, ray_candidates: 47427939, near_queries: 0, near_candidates: 0, cross_queries: 27234, cross_candidates: 47427939, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=160120 build_peak=312760 stage_peak_above_input=3167840
+indexed counts Counts { input_triangles: 27234, without_outline: 0, hole_aabb_tests: 7352830, direct_triangles: 25360, intersections: 0, differences: 1874, containment_calls: 27234, indexed_calls: 27234, ray_queries: 81702, ray_candidates: 1414289, near_queries: 0, near_candidates: 0, cross_queries: 27234, cross_candidates: 1218660, point_nodes: 3587436, cross_nodes: 1339038, fallback: 0 }
+indexed heap clipper_retained=219864 build_peak=372504 stage_peak_above_input=3227584
+native fixture macro-pcb outlines=[28] holes=0 surfaces=12 input_triangles=1174 source_tess_wall_us=58.04 source_tess_cpu_us=61.66
+native parity macro-pcb surfaces=12 output_vertices=3522 output_triangles=1174 board_vertices=168 board_triangles=108 retained_index=1256 peak_index_heap=1256
+baseline counts Counts { input_triangles: 1174, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1174, intersections: 0, differences: 0, containment_calls: 1174, indexed_calls: 0, ray_queries: 3522, ray_candidates: 98616, near_queries: 0, near_candidates: 0, cross_queries: 1174, cross_candidates: 98616, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=384 build_peak=384 stage_peak_above_input=76072
+indexed counts Counts { input_triangles: 1174, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1174, intersections: 0, differences: 0, containment_calls: 1174, indexed_calls: 1174, ray_queries: 3522, ray_candidates: 81900, near_queries: 0, near_candidates: 0, cross_queries: 1174, cross_candidates: 64106, point_nodes: 24654, cross_nodes: 8218, fallback: 0 }
+indexed heap clipper_retained=1640 build_peak=1640 stage_peak_above_input=77328
+wasm predicate parity passed rings=766 triangles=18384
+wasm fixture dense-islands outlines=[1024, 736] holes=100 surfaces=1024 input_triangles=12288 source_tess_wall_us=10858.08 source_tess_cpu_us=10985.00
+wasm parity dense-islands surfaces=1024 output_vertices=32599 output_triangles=12987 board_vertices=17986 board_triangles=12366 retained_index=71064 peak_index_heap=71064
+baseline counts Counts { input_triangles: 12288, without_outline: 0, hole_aabb_tests: 1380146, direct_triangles: 6001, intersections: 3179, differences: 3110, containment_calls: 15465, indexed_calls: 0, ray_queries: 34647, ray_candidates: 30514848, near_queries: 6356, near_candidates: 5536544, cross_queries: 9109, cross_candidates: 24132864, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=26864 build_peak=38272 stage_peak_above_input=1083231
+indexed counts Counts { input_triangles: 12288, without_outline: 0, hole_aabb_tests: 1380146, direct_triangles: 6001, intersections: 3179, differences: 3110, containment_calls: 15465, indexed_calls: 15465, ray_queries: 34647, ray_candidates: 760435, near_queries: 6356, near_candidates: 4130, cross_queries: 9109, cross_candidates: 693678, point_nodes: 1201965, cross_nodes: 623341, fallback: 0 }
+indexed heap clipper_retained=97928 build_peak=109336 stage_peak_above_input=1154295
+wasm fixture medium-concave outlines=[96] holes=2 surfaces=124 input_triangles=1488 source_tess_wall_us=767.91 source_tess_cpu_us=844.00
+wasm parity medium-concave surfaces=124 output_vertices=3719 output_triangles=1253 board_vertices=828 board_triangles=556 retained_index=3988 peak_index_heap=3988
+baseline counts Counts { input_triangles: 1488, without_outline: 0, hole_aabb_tests: 2976, direct_triangles: 1178, intersections: 310, differences: 0, containment_calls: 1798, indexed_calls: 0, ray_queries: 4232, ray_candidates: 406272, near_queries: 620, near_candidates: 59520, cross_queries: 1178, cross_candidates: 339264, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=1272 build_peak=1656 stage_peak_above_input=135783
+indexed counts Counts { input_triangles: 1488, without_outline: 0, hole_aabb_tests: 2976, direct_triangles: 1178, intersections: 310, differences: 0, containment_calls: 1798, indexed_calls: 1798, ray_queries: 4232, ray_candidates: 68898, near_queries: 620, near_candidates: 2976, cross_queries: 1178, cross_candidates: 64206, point_nodes: 65684, cross_nodes: 26482, fallback: 0 }
+indexed heap clipper_retained=5260 build_peak=5644 stage_peak_above_input=139771
+wasm fixture notch-boundary outlines=[107] holes=3 surfaces=8 input_triangles=68 source_tess_wall_us=419.68 source_tess_cpu_us=0.00
+wasm parity notch-boundary surfaces=8 output_vertices=122 output_triangles=52 board_vertices=820 board_triangles=560 retained_index=4344 peak_index_heap=4344
+baseline counts Counts { input_triangles: 68, without_outline: 0, hole_aabb_tests: 207, direct_triangles: 18, intersections: 49, differences: 3, containment_calls: 109, indexed_calls: 0, ray_queries: 154, ray_candidates: 16478, near_queries: 92, near_candidates: 9577, cross_queries: 21, cross_candidates: 6545, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=1332 build_peak=1660 stage_peak_above_input=13976
+indexed counts Counts { input_triangles: 68, without_outline: 0, hole_aabb_tests: 207, direct_triangles: 18, intersections: 49, differences: 3, containment_calls: 109, indexed_calls: 109, ray_queries: 154, ray_candidates: 3031, near_queries: 92, near_candidates: 238, cross_queries: 21, cross_candidates: 1525, point_nodes: 2972, cross_nodes: 468, fallback: 0 }
+indexed heap clipper_retained=5676 build_peak=6004 stage_peak_above_input=18320
+wasm fixture outside-indexed outlines=[2048] holes=0 surfaces=90 input_triangles=1080 source_tess_wall_us=531.40 source_tess_cpu_us=997.00
+wasm parity outside-indexed surfaces=90 output_vertices=0 output_triangles=0 board_vertices=12288 board_triangles=8188 retained_index=79884 peak_index_heap=79884
+baseline counts Counts { input_triangles: 1080, without_outline: 1080, hole_aabb_tests: 0, direct_triangles: 0, intersections: 0, differences: 0, containment_calls: 0, indexed_calls: 0, ray_queries: 0, ray_candidates: 0, near_queries: 0, near_candidates: 0, cross_queries: 0, cross_candidates: 0, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=16496 build_peak=16496 stage_peak_above_input=16496
+indexed counts Counts { input_triangles: 1080, without_outline: 1080, hole_aabb_tests: 0, direct_triangles: 0, intersections: 0, differences: 0, containment_calls: 0, indexed_calls: 0, ray_queries: 0, ray_candidates: 0, near_queries: 0, near_candidates: 0, cross_queries: 0, cross_candidates: 0, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=96380 build_peak=96380 stage_peak_above_input=96380
+wasm fixture sparse-indexed outlines=[2048] holes=0 surfaces=1 input_triangles=1 source_tess_wall_us=12.28 source_tess_cpu_us=0.00
+wasm parity sparse-indexed surfaces=1 output_vertices=3 output_triangles=1 board_vertices=12288 board_triangles=8188 retained_index=79884 peak_index_heap=79884
+baseline counts Counts { input_triangles: 1, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 0, differences: 0, containment_calls: 1, indexed_calls: 0, ray_queries: 3, ray_candidates: 6144, near_queries: 0, near_candidates: 0, cross_queries: 1, cross_candidates: 6144, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=16496 build_peak=16496 stage_peak_above_input=16624
+indexed counts Counts { input_triangles: 1, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 0, differences: 0, containment_calls: 1, indexed_calls: 1, ray_queries: 3, ray_candidates: 64, near_queries: 0, near_candidates: 0, cross_queries: 1, cross_candidates: 56, point_nodes: 115, cross_nodes: 79, fallback: 0 }
+indexed heap clipper_retained=96380 build_peak=96380 stage_peak_above_input=96508
+wasm fixture sparse-square outlines=[4] holes=0 surfaces=2 input_triangles=2 source_tess_wall_us=16.25 source_tess_cpu_us=0.00
+wasm parity sparse-square surfaces=2 output_vertices=6 output_triangles=2 board_vertices=24 board_triangles=12 retained_index=16 peak_index_heap=16
+baseline counts Counts { input_triangles: 2, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 1, differences: 0, containment_calls: 2, indexed_calls: 0, ray_queries: 6, ray_candidates: 24, near_queries: 1, near_candidates: 4, cross_queries: 1, cross_candidates: 12, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=144 build_peak=144 stage_peak_above_input=9772
+indexed counts Counts { input_triangles: 2, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 1, differences: 0, containment_calls: 2, indexed_calls: 0, ray_queries: 6, ray_candidates: 24, near_queries: 1, near_candidates: 4, cross_queries: 1, cross_candidates: 12, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=160 build_peak=160 stage_peak_above_input=9788
+wasm fixture split-pcb outlines=[582, 579] holes=258 surfaces=1058 input_triangles=27234 source_tess_wall_us=8315.53 source_tess_cpu_us=7967.00
+wasm parity split-pcb surfaces=1058 output_vertices=96141 output_triangles=39303 board_vertices=110178 board_triangles=73792 retained_index=52528 peak_index_heap=52528
+baseline counts Counts { input_triangles: 27234, without_outline: 0, hole_aabb_tests: 7352830, direct_triangles: 25360, intersections: 0, differences: 1874, containment_calls: 27234, indexed_calls: 0, ray_queries: 81702, ray_candidates: 47427939, near_queries: 0, near_candidates: 0, cross_queries: 27234, cross_candidates: 47427939, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=156976 build_peak=303472 stage_peak_above_input=3164680
+indexed counts Counts { input_triangles: 27234, without_outline: 0, hole_aabb_tests: 7352830, direct_triangles: 25360, intersections: 0, differences: 1874, containment_calls: 27234, indexed_calls: 27234, ray_queries: 81702, ray_candidates: 1414289, near_queries: 0, near_candidates: 0, cross_queries: 27234, cross_candidates: 1218660, point_nodes: 3587436, cross_nodes: 1339038, fallback: 0 }
+indexed heap clipper_retained=209504 build_peak=356000 stage_peak_above_input=3217208
+wasm fixture macro-pcb outlines=[28] holes=0 surfaces=12 input_triangles=1174 source_tess_wall_us=151.38 source_tess_cpu_us=0.00
+wasm parity macro-pcb surfaces=12 output_vertices=3522 output_triangles=1174 board_vertices=168 board_triangles=108 retained_index=1132 peak_index_heap=1132
+baseline counts Counts { input_triangles: 1174, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1174, intersections: 0, differences: 0, containment_calls: 1174, indexed_calls: 0, ray_queries: 3522, ray_candidates: 98616, near_queries: 0, near_candidates: 0, cross_queries: 1174, cross_candidates: 98616, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=336 build_peak=336 stage_peak_above_input=76008
+indexed counts Counts { input_triangles: 1174, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1174, intersections: 0, differences: 0, containment_calls: 1174, indexed_calls: 1174, ray_queries: 3522, ray_candidates: 81900, near_queries: 0, near_candidates: 0, cross_queries: 1174, cross_candidates: 64106, point_nodes: 24654, cross_nodes: 8218, fallback: 0 }
+indexed heap clipper_retained=1468 build_peak=1468 stage_peak_above_input=77140
+
+=== Deferred indexing | 128 edges, first 32 queries linear ===
+Timing in microseconds, medians across alternating pairs
+native dense-islands   baseline n=15 wall(build/clip/total)=23.86/382582.77/382605.69 cpu(build/clip/total)=24.09/381882.26/381907.54 cpu_total_range=380799.99..384437.68
+native dense-islands   indexed  n=15 wall(build/clip/total)=24.18/280682.88/280706.03 cpu(build/clip/total)=24.49/280113.92/280138.73 cpu_total_range=279006.80..283979.09
+  paired_wall_ratio_baseline_over_indexed=1.363
+  paired_cpu_ratio_baseline_over_indexed=1.363
+native medium-concave  baseline n=15 wall(build/clip/total)=1.30/5077.69/5079.06 cpu(build/clip/total)=1.34/5064.21/5065.55 cpu_total_range=5055.11..5084.73
+native medium-concave  indexed  n=15 wall(build/clip/total)=1.23/5996.36/5997.59 cpu(build/clip/total)=1.29/5979.00/5980.26 cpu_total_range=5952.25..6031.31
+  paired_wall_ratio_baseline_over_indexed=0.848
+  paired_cpu_ratio_baseline_over_indexed=0.848
+native notch-boundary  baseline n=15 wall(build/clip/total)=1.15/263.27/264.43 cpu(build/clip/total)=1.18/262.39/263.56 cpu_total_range=261.90..268.17
+native notch-boundary  indexed  n=15 wall(build/clip/total)=1.16/281.19/282.38 cpu(build/clip/total)=1.19/280.82/282.03 cpu_total_range=279.41..286.44
+  paired_wall_ratio_baseline_over_indexed=0.936
+  paired_cpu_ratio_baseline_over_indexed=0.936
+native outside-indexed baseline n=15 wall(build/clip/total)=5.17/36.95/42.17 cpu(build/clip/total)=5.20/36.98/42.18 cpu_total_range=41.88..43.44
+native outside-indexed indexed  n=15 wall(build/clip/total)=5.12/36.82/41.91 cpu(build/clip/total)=5.16/36.82/41.95 cpu_total_range=41.68..42.16
+  paired_wall_ratio_baseline_over_indexed=1.005
+  paired_cpu_ratio_baseline_over_indexed=1.005
+native sparse-indexed  baseline n=15 wall(build/clip/total)=5.12/23.46/28.56 cpu(build/clip/total)=5.15/23.46/28.61 cpu_total_range=28.53..40.50
+native sparse-indexed  indexed  n=15 wall(build/clip/total)=5.13/40.92/46.06 cpu(build/clip/total)=5.17/40.93/46.12 cpu_total_range=45.69..46.20
+  paired_wall_ratio_baseline_over_indexed=0.620
+  paired_cpu_ratio_baseline_over_indexed=0.621
+native sparse-square   baseline n=15 wall(build/clip/total)=0.69/3.56/4.25 cpu(build/clip/total)=0.73/3.49/4.22 cpu_total_range=4.07..4.30
+native sparse-square   indexed  n=15 wall(build/clip/total)=0.68/3.52/4.20 cpu(build/clip/total)=0.72/3.45/4.18 cpu_total_range=4.13..4.34
+  paired_wall_ratio_baseline_over_indexed=0.995
+  paired_cpu_ratio_baseline_over_indexed=0.998
+native split-pcb       baseline n=15 wall(build/clip/total)=138.67/206075.33/206220.24 cpu(build/clip/total)=137.31/205688.54/205833.84 cpu_total_range=205234.70..209328.50
+native split-pcb       indexed  n=15 wall(build/clip/total)=138.97/59077.09/59209.71 cpu(build/clip/total)=138.28/58894.94/59031.87 cpu_total_range=58563.80..61393.71
+  paired_wall_ratio_baseline_over_indexed=3.482
+  paired_cpu_ratio_baseline_over_indexed=3.483
+native macro-pcb       baseline n=15 wall(build/clip/total)=0.73/423.44/424.18 cpu(build/clip/total)=0.79/423.38/424.44 cpu_total_range=423.34..426.80
+native macro-pcb       indexed  n=15 wall(build/clip/total)=0.75/703.02/703.78 cpu(build/clip/total)=0.81/701.57/702.38 cpu_total_range=700.87..703.86
+  paired_wall_ratio_baseline_over_indexed=0.603
+  paired_cpu_ratio_baseline_over_indexed=0.604
+wasm   dense-islands   baseline n=15 wall(build/clip/total)=60.31/409330.99/409388.40 cpu(build/clip/total)=0.00/408326.00/409205.00 cpu_total_range=407154.00..413121.00
+wasm   dense-islands   indexed  n=15 wall(build/clip/total)=60.70/339649.72/339710.42 cpu(build/clip/total)=0.00/339251.00/339251.00 cpu_total_range=337302.00..342335.00
+  paired_wall_ratio_baseline_over_indexed=1.205
+  paired_cpu_ratio_baseline_over_indexed=1.204
+wasm   medium-concave  baseline n=15 wall(build/clip/total)=3.10/5105.51/5108.50 cpu(build/clip/total)=0.00/4992.00/4992.00 cpu_total_range=4966.00..5992.00
+wasm   medium-concave  indexed  n=15 wall(build/clip/total)=3.16/5773.84/5777.95 cpu(build/clip/total)=0.00/5990.00/5990.00 cpu_total_range=4991.00..6968.00
+  paired_wall_ratio_baseline_over_indexed=0.884
+  paired_cpu_ratio_baseline_over_indexed=0.833
+wasm   notch-boundary  baseline n=15 wall(build/clip/total)=2.71/370.85/373.89 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..999.00
+wasm   notch-boundary  indexed  n=15 wall(build/clip/total)=2.75/381.14/384.03 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..999.00
+  paired_wall_ratio_baseline_over_indexed=0.970
+wasm   outside-indexed baseline n=15 wall(build/clip/total)=9.44/64.75/74.69 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..1008.00
+wasm   outside-indexed indexed  n=15 wall(build/clip/total)=9.48/64.15/73.58 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..1007.00
+  paired_wall_ratio_baseline_over_indexed=1.006
+wasm   sparse-indexed  baseline n=15 wall(build/clip/total)=9.53/18.70/28.27 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..0.00
+wasm   sparse-indexed  indexed  n=15 wall(build/clip/total)=9.58/31.76/41.37 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..998.00
+  paired_wall_ratio_baseline_over_indexed=0.682
+wasm   sparse-square   baseline n=15 wall(build/clip/total)=1.23/5.69/6.93 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..354.00
+wasm   sparse-square   indexed  n=15 wall(build/clip/total)=1.21/5.84/7.08 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..0.00
+  paired_wall_ratio_baseline_over_indexed=0.991
+wasm   split-pcb       baseline n=15 wall(build/clip/total)=314.61/168796.23/169110.84 cpu(build/clip/total)=0.00/168725.00/168725.00 cpu_total_range=167727.00..172626.00
+wasm   split-pcb       indexed  n=15 wall(build/clip/total)=319.78/79088.80/79407.08 cpu(build/clip/total)=0.00/78864.00/79815.00 cpu_total_range=78733.00..80771.00
+  paired_wall_ratio_baseline_over_indexed=2.130
+  paired_cpu_ratio_baseline_over_indexed=2.136
+wasm   macro-pcb       baseline n=15 wall(build/clip/total)=1.33/399.88/401.19 cpu(build/clip/total)=0.00/0.00/0.00 cpu_total_range=0.00..1009.00
+wasm   macro-pcb       indexed  n=15 wall(build/clip/total)=1.38/602.20/603.60 cpu(build/clip/total)=0.00/998.00/998.00 cpu_total_range=0.00..1008.00
+  paired_wall_ratio_baseline_over_indexed=0.665
+
+native predicate parity passed rings=766 triangles=18384
+native fixture dense-islands outlines=[1024, 736] holes=100 surfaces=1024 input_triangles=12288 source_tess_wall_us=3193.48 source_tess_cpu_us=3187.72
+native parity dense-islands surfaces=1024 output_vertices=32599 output_triangles=12987 board_vertices=17986 board_triangles=12366 retained_index=77664 peak_index_heap=77664
+baseline counts Counts { input_triangles: 12288, without_outline: 0, hole_aabb_tests: 1380146, direct_triangles: 6001, intersections: 3179, differences: 3110, containment_calls: 15465, indexed_calls: 0, ray_queries: 34647, ray_candidates: 30514848, near_queries: 6356, near_candidates: 5536544, cross_queries: 9109, cross_candidates: 24132864, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=28112 build_peak=41056 stage_peak_above_input=1093719
+indexed counts Counts { input_triangles: 12288, without_outline: 0, hole_aabb_tests: 1380146, direct_triangles: 6001, intersections: 3179, differences: 3110, containment_calls: 15465, indexed_calls: 15401, ray_queries: 34647, ray_candidates: 815445, near_queries: 6356, near_candidates: 60450, cross_queries: 9109, cross_candidates: 693678, point_nodes: 1199453, cross_nodes: 623341, fallback: 0 }
+indexed heap clipper_retained=29056 build_peak=42000 stage_peak_above_input=1171383
+native fixture medium-concave outlines=[96] holes=2 surfaces=124 input_triangles=1488 source_tess_wall_us=374.48 source_tess_cpu_us=374.59
+native parity medium-concave surfaces=124 output_vertices=3719 output_triangles=1253 board_vertices=828 board_triangles=556 retained_index=48 peak_index_heap=48
+baseline counts Counts { input_triangles: 1488, without_outline: 0, hole_aabb_tests: 2976, direct_triangles: 1178, intersections: 310, differences: 0, containment_calls: 1798, indexed_calls: 0, ray_queries: 4232, ray_candidates: 406272, near_queries: 620, near_candidates: 59520, cross_queries: 1178, cross_candidates: 339264, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=1344 build_peak=1776 stage_peak_above_input=137399
+indexed counts Counts { input_triangles: 1488, without_outline: 0, hole_aabb_tests: 2976, direct_triangles: 1178, intersections: 310, differences: 0, containment_calls: 1798, indexed_calls: 0, ray_queries: 4232, ray_candidates: 406272, near_queries: 620, near_candidates: 59520, cross_queries: 1178, cross_candidates: 339264, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=1392 build_peak=1824 stage_peak_above_input=137447
+native fixture notch-boundary outlines=[107] holes=3 surfaces=8 input_triangles=68 source_tess_wall_us=22.99 source_tess_cpu_us=23.51
+native parity notch-boundary surfaces=8 output_vertices=122 output_triangles=52 board_vertices=820 board_triangles=560 retained_index=56 peak_index_heap=56
+baseline counts Counts { input_triangles: 68, without_outline: 0, hole_aabb_tests: 207, direct_triangles: 18, intersections: 49, differences: 3, containment_calls: 109, indexed_calls: 0, ray_queries: 154, ray_candidates: 16478, near_queries: 92, near_candidates: 9577, cross_queries: 21, cross_candidates: 6545, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=1416 build_peak=1792 stage_peak_above_input=14220
+indexed counts Counts { input_triangles: 68, without_outline: 0, hole_aabb_tests: 207, direct_triangles: 18, intersections: 49, differences: 3, containment_calls: 109, indexed_calls: 0, ray_queries: 154, ray_candidates: 16478, near_queries: 92, near_candidates: 9577, cross_queries: 21, cross_candidates: 6545, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=1472 build_peak=1848 stage_peak_above_input=14276
+native fixture outside-indexed outlines=[2048] holes=0 surfaces=90 input_triangles=1080 source_tess_wall_us=261.97 source_tess_cpu_us=262.33
+native parity outside-indexed surfaces=90 output_vertices=0 output_triangles=0 board_vertices=12288 board_triangles=8188 retained_index=88 peak_index_heap=88
+baseline counts Counts { input_triangles: 1080, without_outline: 1080, hole_aabb_tests: 0, direct_triangles: 0, intersections: 0, differences: 0, containment_calls: 0, indexed_calls: 0, ray_queries: 0, ray_candidates: 0, near_queries: 0, near_candidates: 0, cross_queries: 0, cross_candidates: 0, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=16544 build_peak=16544 stage_peak_above_input=16544
+indexed counts Counts { input_triangles: 1080, without_outline: 1080, hole_aabb_tests: 0, direct_triangles: 0, intersections: 0, differences: 0, containment_calls: 0, indexed_calls: 0, ray_queries: 0, ray_candidates: 0, near_queries: 0, near_candidates: 0, cross_queries: 0, cross_candidates: 0, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=16632 build_peak=16632 stage_peak_above_input=16632
+native fixture sparse-indexed outlines=[2048] holes=0 surfaces=1 input_triangles=1 source_tess_wall_us=2.99 source_tess_cpu_us=3.01
+native parity sparse-indexed surfaces=1 output_vertices=3 output_triangles=1 board_vertices=12288 board_triangles=8188 retained_index=88 peak_index_heap=88
+baseline counts Counts { input_triangles: 1, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 0, differences: 0, containment_calls: 1, indexed_calls: 0, ray_queries: 3, ray_candidates: 6144, near_queries: 0, near_candidates: 0, cross_queries: 1, cross_candidates: 6144, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=16544 build_peak=16544 stage_peak_above_input=16688
+indexed counts Counts { input_triangles: 1, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 0, differences: 0, containment_calls: 1, indexed_calls: 0, ray_queries: 3, ray_candidates: 6144, near_queries: 0, near_candidates: 0, cross_queries: 1, cross_candidates: 6144, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=16632 build_peak=16632 stage_peak_above_input=16776
+native fixture sparse-square outlines=[4] holes=0 surfaces=2 input_triangles=2 source_tess_wall_us=4.30 source_tess_cpu_us=4.31
+native parity sparse-square surfaces=2 output_vertices=6 output_triangles=2 board_vertices=24 board_triangles=12 retained_index=32 peak_index_heap=32
+baseline counts Counts { input_triangles: 2, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 1, differences: 0, containment_calls: 2, indexed_calls: 0, ray_queries: 6, ray_candidates: 24, near_queries: 1, near_candidates: 4, cross_queries: 1, cross_candidates: 12, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=192 build_peak=192 stage_peak_above_input=9964
+indexed counts Counts { input_triangles: 2, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 1, differences: 0, containment_calls: 2, indexed_calls: 0, ray_queries: 6, ray_candidates: 24, near_queries: 1, near_candidates: 4, cross_queries: 1, cross_candidates: 12, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=224 build_peak=224 stage_peak_above_input=9996
+native fixture split-pcb outlines=[582, 579] holes=258 surfaces=1058 input_triangles=27234 source_tess_wall_us=4346.33 source_tess_cpu_us=4338.81
+native parity split-pcb surfaces=1058 output_vertices=96141 output_triangles=39303 board_vertices=110178 board_triangles=73792 retained_index=59760 peak_index_heap=59760
+baseline counts Counts { input_triangles: 27234, without_outline: 0, hole_aabb_tests: 7352830, direct_triangles: 25360, intersections: 0, differences: 1874, containment_calls: 27234, indexed_calls: 0, ray_queries: 81702, ray_candidates: 47427939, near_queries: 0, near_candidates: 0, cross_queries: 27234, cross_candidates: 47427939, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=160120 build_peak=312760 stage_peak_above_input=3167840
+indexed counts Counts { input_triangles: 27234, without_outline: 0, hole_aabb_tests: 7352830, direct_triangles: 25360, intersections: 0, differences: 1874, containment_calls: 27234, indexed_calls: 27170, ray_queries: 81702, ray_candidates: 1522865, near_queries: 0, near_candidates: 0, cross_queries: 27234, cross_candidates: 1327524, point_nodes: 3579564, cross_nodes: 1335710, fallback: 0 }
+indexed heap clipper_retained=162328 build_peak=314968 stage_peak_above_input=3227600
+native fixture macro-pcb outlines=[28] holes=0 surfaces=12 input_triangles=1174 source_tess_wall_us=62.59 source_tess_cpu_us=62.75
+native parity macro-pcb surfaces=12 output_vertices=3522 output_triangles=1174 board_vertices=168 board_triangles=108 retained_index=32 peak_index_heap=32
+baseline counts Counts { input_triangles: 1174, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1174, intersections: 0, differences: 0, containment_calls: 1174, indexed_calls: 0, ray_queries: 3522, ray_candidates: 98616, near_queries: 0, near_candidates: 0, cross_queries: 1174, cross_candidates: 98616, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=384 build_peak=384 stage_peak_above_input=76072
+indexed counts Counts { input_triangles: 1174, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1174, intersections: 0, differences: 0, containment_calls: 1174, indexed_calls: 0, ray_queries: 3522, ray_candidates: 98616, near_queries: 0, near_candidates: 0, cross_queries: 1174, cross_candidates: 98616, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=416 build_peak=416 stage_peak_above_input=76104
+wasm predicate parity passed rings=766 triangles=18384
+wasm fixture dense-islands outlines=[1024, 736] holes=100 surfaces=1024 input_triangles=12288 source_tess_wall_us=10636.01 source_tess_cpu_us=10970.00
+wasm parity dense-islands surfaces=1024 output_vertices=32599 output_triangles=12987 board_vertices=17986 board_triangles=12366 retained_index=71072 peak_index_heap=71072
+baseline counts Counts { input_triangles: 12288, without_outline: 0, hole_aabb_tests: 1380146, direct_triangles: 6001, intersections: 3179, differences: 3110, containment_calls: 15465, indexed_calls: 0, ray_queries: 34647, ray_candidates: 30514848, near_queries: 6356, near_candidates: 5536544, cross_queries: 9109, cross_candidates: 24132864, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=26864 build_peak=38272 stage_peak_above_input=1083231
+indexed counts Counts { input_triangles: 12288, without_outline: 0, hole_aabb_tests: 1380146, direct_triangles: 6001, intersections: 3179, differences: 3110, containment_calls: 15465, indexed_calls: 15401, ray_queries: 34647, ray_candidates: 815445, near_queries: 6356, near_candidates: 60450, cross_queries: 9109, cross_candidates: 693678, point_nodes: 1199453, cross_nodes: 623341, fallback: 0 }
+indexed heap clipper_retained=27336 build_peak=38744 stage_peak_above_input=1154303
+wasm fixture medium-concave outlines=[96] holes=2 surfaces=124 input_triangles=1488 source_tess_wall_us=751.11 source_tess_cpu_us=997.00
+wasm parity medium-concave surfaces=124 output_vertices=3719 output_triangles=1253 board_vertices=828 board_triangles=556 retained_index=24 peak_index_heap=24
+baseline counts Counts { input_triangles: 1488, without_outline: 0, hole_aabb_tests: 2976, direct_triangles: 1178, intersections: 310, differences: 0, containment_calls: 1798, indexed_calls: 0, ray_queries: 4232, ray_candidates: 406272, near_queries: 620, near_candidates: 59520, cross_queries: 1178, cross_candidates: 339264, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=1272 build_peak=1656 stage_peak_above_input=135783
+indexed counts Counts { input_triangles: 1488, without_outline: 0, hole_aabb_tests: 2976, direct_triangles: 1178, intersections: 310, differences: 0, containment_calls: 1798, indexed_calls: 0, ray_queries: 4232, ray_candidates: 406272, near_queries: 620, near_candidates: 59520, cross_queries: 1178, cross_candidates: 339264, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=1296 build_peak=1680 stage_peak_above_input=135807
+wasm fixture notch-boundary outlines=[107] holes=3 surfaces=8 input_triangles=68 source_tess_wall_us=492.89 source_tess_cpu_us=571.00
+wasm parity notch-boundary surfaces=8 output_vertices=122 output_triangles=52 board_vertices=820 board_triangles=560 retained_index=28 peak_index_heap=28
+baseline counts Counts { input_triangles: 68, without_outline: 0, hole_aabb_tests: 207, direct_triangles: 18, intersections: 49, differences: 3, containment_calls: 109, indexed_calls: 0, ray_queries: 154, ray_candidates: 16478, near_queries: 92, near_candidates: 9577, cross_queries: 21, cross_candidates: 6545, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=1332 build_peak=1660 stage_peak_above_input=13976
+indexed counts Counts { input_triangles: 68, without_outline: 0, hole_aabb_tests: 207, direct_triangles: 18, intersections: 49, differences: 3, containment_calls: 109, indexed_calls: 0, ray_queries: 154, ray_candidates: 16478, near_queries: 92, near_candidates: 9577, cross_queries: 21, cross_candidates: 6545, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=1360 build_peak=1688 stage_peak_above_input=14004
+wasm fixture outside-indexed outlines=[2048] holes=0 surfaces=90 input_triangles=1080 source_tess_wall_us=517.13 source_tess_cpu_us=0.00
+wasm parity outside-indexed surfaces=90 output_vertices=0 output_triangles=0 board_vertices=12288 board_triangles=8188 retained_index=44 peak_index_heap=44
+baseline counts Counts { input_triangles: 1080, without_outline: 1080, hole_aabb_tests: 0, direct_triangles: 0, intersections: 0, differences: 0, containment_calls: 0, indexed_calls: 0, ray_queries: 0, ray_candidates: 0, near_queries: 0, near_candidates: 0, cross_queries: 0, cross_candidates: 0, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=16496 build_peak=16496 stage_peak_above_input=16496
+indexed counts Counts { input_triangles: 1080, without_outline: 1080, hole_aabb_tests: 0, direct_triangles: 0, intersections: 0, differences: 0, containment_calls: 0, indexed_calls: 0, ray_queries: 0, ray_candidates: 0, near_queries: 0, near_candidates: 0, cross_queries: 0, cross_candidates: 0, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=16540 build_peak=16540 stage_peak_above_input=16540
+wasm fixture sparse-indexed outlines=[2048] holes=0 surfaces=1 input_triangles=1 source_tess_wall_us=10.71 source_tess_cpu_us=0.00
+wasm parity sparse-indexed surfaces=1 output_vertices=3 output_triangles=1 board_vertices=12288 board_triangles=8188 retained_index=44 peak_index_heap=44
+baseline counts Counts { input_triangles: 1, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 0, differences: 0, containment_calls: 1, indexed_calls: 0, ray_queries: 3, ray_candidates: 6144, near_queries: 0, near_candidates: 0, cross_queries: 1, cross_candidates: 6144, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=16496 build_peak=16496 stage_peak_above_input=16624
+indexed counts Counts { input_triangles: 1, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 0, differences: 0, containment_calls: 1, indexed_calls: 0, ray_queries: 3, ray_candidates: 6144, near_queries: 0, near_candidates: 0, cross_queries: 1, cross_candidates: 6144, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=16540 build_peak=16540 stage_peak_above_input=16668
+wasm fixture sparse-square outlines=[4] holes=0 surfaces=2 input_triangles=2 source_tess_wall_us=13.49 source_tess_cpu_us=0.00
+wasm parity sparse-square surfaces=2 output_vertices=6 output_triangles=2 board_vertices=24 board_triangles=12 retained_index=16 peak_index_heap=16
+baseline counts Counts { input_triangles: 2, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 1, differences: 0, containment_calls: 2, indexed_calls: 0, ray_queries: 6, ray_candidates: 24, near_queries: 1, near_candidates: 4, cross_queries: 1, cross_candidates: 12, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=144 build_peak=144 stage_peak_above_input=9772
+indexed counts Counts { input_triangles: 2, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1, intersections: 1, differences: 0, containment_calls: 2, indexed_calls: 0, ray_queries: 6, ray_candidates: 24, near_queries: 1, near_candidates: 4, cross_queries: 1, cross_candidates: 12, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=160 build_peak=160 stage_peak_above_input=9788
+wasm fixture split-pcb outlines=[582, 579] holes=258 surfaces=1058 input_triangles=27234 source_tess_wall_us=8281.65 source_tess_cpu_us=7988.00
+wasm parity split-pcb surfaces=1058 output_vertices=96141 output_triangles=39303 board_vertices=110178 board_triangles=73792 retained_index=52536 peak_index_heap=52536
+baseline counts Counts { input_triangles: 27234, without_outline: 0, hole_aabb_tests: 7352830, direct_triangles: 25360, intersections: 0, differences: 1874, containment_calls: 27234, indexed_calls: 0, ray_queries: 81702, ray_candidates: 47427939, near_queries: 0, near_candidates: 0, cross_queries: 27234, cross_candidates: 47427939, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=156976 build_peak=303472 stage_peak_above_input=3164680
+indexed counts Counts { input_triangles: 27234, without_outline: 0, hole_aabb_tests: 7352830, direct_triangles: 25360, intersections: 0, differences: 1874, containment_calls: 27234, indexed_calls: 27170, ray_queries: 81702, ray_candidates: 1522865, near_queries: 0, near_candidates: 0, cross_queries: 27234, cross_candidates: 1327524, point_nodes: 3579564, cross_nodes: 1335710, fallback: 0 }
+indexed heap clipper_retained=158080 build_peak=304576 stage_peak_above_input=3217216
+wasm fixture macro-pcb outlines=[28] holes=0 surfaces=12 input_triangles=1174 source_tess_wall_us=147.24 source_tess_cpu_us=0.00
+wasm parity macro-pcb surfaces=12 output_vertices=3522 output_triangles=1174 board_vertices=168 board_triangles=108 retained_index=16 peak_index_heap=16
+baseline counts Counts { input_triangles: 1174, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1174, intersections: 0, differences: 0, containment_calls: 1174, indexed_calls: 0, ray_queries: 3522, ray_candidates: 98616, near_queries: 0, near_candidates: 0, cross_queries: 1174, cross_candidates: 98616, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+baseline heap clipper_retained=336 build_peak=336 stage_peak_above_input=76008
+indexed counts Counts { input_triangles: 1174, without_outline: 0, hole_aabb_tests: 0, direct_triangles: 1174, intersections: 0, differences: 0, containment_calls: 1174, indexed_calls: 0, ray_queries: 3522, ray_candidates: 98616, near_queries: 0, near_candidates: 0, cross_queries: 1174, cross_candidates: 98616, point_nodes: 0, cross_nodes: 0, fallback: 0 }
+indexed heap clipper_retained=352 build_peak=352 stage_peak_above_input=76024
