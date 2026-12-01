@@ -5,10 +5,11 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
 }
 
 use boardstudio_application::{Scope, SessionEpoch};
+use boardstudio_core::model::{PcbModel, PcbPreview, Pose2, Side, Vec2, Vec3};
 use boardstudio_web_host::dom::Element;
 use boardstudio_web_host::renderer_host::{
-    CanvasAttributes, CaseCanvasScene, LivePreviewBuffers, RendererModule, RendererPageHost,
-    clear_warm_pool,
+    CanvasAttributes, CaseCanvasScene, CaseSceneBase, LivePreviewBuffers, RendererModule,
+    RendererPageHost, SceneMeshBuffers, SceneMeshEntry, clear_warm_pool,
 };
 use gloo_timers::future::TimeoutFuture;
 use js_sys::{Array, Float32Array, Function, Object, Reflect};
@@ -40,11 +41,17 @@ impl Fixture {
             const methods = ['setScene', 'setState', 'setHandles', 'resize', 'fit',
                 'render', 'dispose', 'free', 'orbit', 'zoom', 'view', 'pick',
                 'pointOnPlane', 'focusObjects', 'resetView', 'resetTransientView', 'setLivePreview', 'cameraPose'];
-            const control = { result: true, next: 0, fail: '' };
+            const control = { result: true, retained: undefined, next: 0, fail: '' };
             return {
                 control,
                 Renderer: function () {
                     const id = ++control.next;
+                    if (control.retained !== undefined) {
+                        this.setSceneWithRetainedModels = (...args) => {
+                            log.push([id, 'setSceneWithRetainedModels', ...args]);
+                            return control.retained;
+                        };
+                    }
                     for (const name of methods) {
                         this[name] = (...args) => {
                             log.push([id, name, ...args]);
@@ -188,6 +195,159 @@ fn mounted(fail: &str) -> (Fixture, RendererPageHost) {
     let fixture = Fixture::new(fail);
     let host = fixture.mount().unwrap();
     (fixture, host)
+}
+
+#[wasm_bindgen_test]
+fn model_buffers_share_only_within_each_complete_packet() {
+    let fixture = Fixture::new("");
+    let control = Reflect::get(&fixture.module, &"control".into()).unwrap();
+    Reflect::set(&control, &"retained".into(), &JsValue::FALSE).unwrap();
+    let host = fixture.mount().unwrap();
+    let first = SceneMeshEntry {
+        id: "front".into(),
+        name: Some("same.step".into()),
+        color: Some("#ff0000".into()),
+        explosion_group: None,
+        positions: Rc::from([-0.0, 2.0, 3.0]),
+        normals: Rc::from([0.0, 0.0, 1.0]),
+        colors: None,
+        lines: Some(Rc::from([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
+    };
+    let mut back = first.clone();
+    back.id = "back".into();
+    back.color = Some("#0000ff".into());
+    let mut replacement = back.clone();
+    replacement.positions = Rc::from([4.0, 2.0, 3.0]);
+    let preview = PcbPreview {
+        revision: 0,
+        thickness: 1.6,
+        contours: Vec::new(),
+        surfaces: Vec::new(),
+        holes: Vec::new(),
+        models: [("front", Side::Front, 1.0), ("back", Side::Back, 5.0)]
+            .map(|(id, side, x)| PcbModel {
+                id: id.into(),
+                reference: id.into(),
+                path: "same.step".into(),
+                pose: Pose2 {
+                    at: Vec2 { x, y: 0.0 },
+                    rotation: 45.0,
+                },
+                side,
+                offset: Vec3::default(),
+                rotation: Vec3::default(),
+                scale: Vec3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            })
+            .into(),
+        diagnostics: Vec::new(),
+    };
+    let mut source = SceneMeshBuffers {
+        models: vec![first, back],
+        base_scene: Some(Rc::new(CaseSceneBase::new(preview, Vec::new(), None))),
+        ..Default::default()
+    };
+    let model_rows = |scene: JsValue| {
+        Reflect::get(&scene, &"models".into())
+            .unwrap()
+            .unchecked_into::<Array>()
+    };
+    let rows =
+        |instance, packet: usize| model_rows(fixture.calls(instance, "setScene")[packet].get(2));
+    let field =
+        |rows: &Array, index, key: &str| Reflect::get(&rows.get(index), &key.into()).unwrap();
+    let buffer = |rows: &Array, index, key: &str| {
+        Reflect::get(&field(rows, index, "mesh"), &key.into()).unwrap()
+    };
+    let submit = |source: &SceneMeshBuffers, sequence| {
+        host.submit_scene_with_meshes_keyed(
+            serde_json::json!({
+                "kind": "assembly", "view": "assembled", "keepCamera": true,
+                "hidden": [], "mechanicalStack": []
+            }),
+            Some(source),
+            sequence,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    assert!(submit(&source, 2));
+    let initial = rows(1, 1);
+    assert!(!Object::is(&initial.get(0), &initial.get(1)));
+    assert_eq!(
+        field(&initial, 1, "id").as_string().as_deref(),
+        Some("back")
+    );
+    assert_eq!(
+        field(&initial, 1, "color").as_string().as_deref(),
+        Some("#0000ff")
+    );
+    for key in ["positions", "normals"] {
+        assert!(Object::is(
+            &buffer(&initial, 0, key),
+            &buffer(&initial, 1, key)
+        ));
+    }
+    assert!(Object::is(
+        &field(&initial, 0, "lines"),
+        &field(&initial, 1, "lines")
+    ));
+    let positions = buffer(&initial, 0, "positions").unchecked_into::<Float32Array>();
+    assert_eq!(positions.get_index(0).to_bits(), (-0.0_f32).to_bits());
+
+    source.models[1] = replacement;
+    assert!(submit(&source, 3));
+    let retained = fixture.calls(1, "setSceneWithRetainedModels");
+    assert_eq!(retained.len(), 1);
+    let attempt = model_rows(retained[0].get(2));
+    assert_eq!(field(&attempt, 0, "retain").as_bool(), Some(true));
+    assert!(field(&attempt, 0, "mesh").is_undefined());
+    let updated = rows(1, 2);
+    assert!(!Object::is(&buffer(&updated, 0, "positions"), &positions));
+    assert!(!Object::is(
+        &buffer(&updated, 0, "positions"),
+        &buffer(&updated, 1, "positions")
+    ));
+    let updated_back = buffer(&updated, 1, "positions").unchecked_into::<Float32Array>();
+    assert_eq!(updated_back.get_index(0), 4.0);
+    assert!(!Object::is(
+        &buffer(&attempt, 1, "positions"),
+        &updated_back
+    ));
+    assert!(Object::is(
+        &buffer(&updated, 0, "normals"),
+        &buffer(&updated, 1, "normals")
+    ));
+
+    Reflect::set(&control, &"retained".into(), &JsValue::TRUE).unwrap();
+    source.models[1].positions = Rc::from([8.0, 2.0, 3.0]);
+    assert!(submit(&source, 4));
+    assert_eq!(fixture.calls(1, "setScene").len(), 3);
+    let accepted = fixture.calls(1, "setSceneWithRetainedModels");
+    let accepted = model_rows(accepted[1].get(2));
+    assert_eq!(field(&accepted, 0, "retain").as_bool(), Some(true));
+
+    Reflect::set(&control, &"retained".into(), &JsValue::FALSE).unwrap();
+    Reflect::set(&control, &"result".into(), &JsValue::FALSE).unwrap();
+    source.models.truncate(1);
+    assert!(!submit(&source, 5));
+    assert_eq!(rows(1, 3).length(), 1);
+    Reflect::set(&control, &"result".into(), &JsValue::TRUE).unwrap();
+    fixture.event("webglcontextlost");
+    fixture.event("webglcontextrestored");
+    let replay = rows(2, 0);
+    assert_eq!(replay.length(), 2);
+    assert!(Object::is(
+        &buffer(&replay, 0, "normals"),
+        &buffer(&replay, 1, "normals")
+    ));
+    let replay_back = buffer(&replay, 1, "positions").unchecked_into::<Float32Array>();
+    assert!(!Object::is(&replay_back, &updated_back));
+    assert_eq!(replay_back.get_index(0), 8.0);
 }
 
 fn live_frame() -> LivePreviewBuffers {
