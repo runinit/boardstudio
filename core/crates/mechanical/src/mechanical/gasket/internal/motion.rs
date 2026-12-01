@@ -775,10 +775,9 @@ fn flush_union_batch(
 }
 
 /// Subtract one consecutive run of AABB-overlapping single-ring `Difference`
-/// cutters: union the cutters once under `NonZero` (pure-CCW, exact), then a
-/// single even-odd difference. Sequential differences equal
-/// difference-of-union, so batching only removes repeated overlays, never
-/// changes the result.
+/// cutters sequentially through the shared clipper. (Difference-of-union is
+/// geometrically equal, but a pre-union pass re-quantizes vertices and flips
+/// grazing clearances; see the note in the body.)
 fn flush_cut_batch(
     clipper: &mut crate::geometry::OutlineClipper,
     profile: &mut Vec<FloatPath>,
@@ -791,18 +790,21 @@ fn flush_cut_batch(
         batch.clear();
         return;
     }
-    let cutters: Vec<FloatPath> = clipper
-        .overlay_non_zero(&*batch, &Vec::<FloatPath>::new(), Union)
-        .into_iter()
-        .flatten()
-        .collect();
-    batch.clear();
-    let next = clipper
-        .difference(&*profile, &cutters)
-        .into_iter()
-        .flatten()
-        .collect();
-    *profile = next;
+    // Apply the cutters sequentially, NOT as one pre-unioned NonZero batch:
+    // the extra union pass re-quantizes cutter vertices onto its own adapter
+    // grid, which flips grazing/tangent clearances (designed foam-to-wall
+    // contact at exactly the tolerance pad) into sliver intersections and
+    // false `mechanical:gasket-motion` collisions. Sequential differences
+    // through the shared clipper keep bit-parity with the original fold.
+    let cutters: Vec<FloatPath> = std::mem::take(batch);
+    for cutter in &cutters {
+        let next = clipper
+            .difference(&*profile, std::slice::from_ref(cutter))
+            .into_iter()
+            .flatten()
+            .collect();
+        *profile = next;
+    }
 }
 
 fn section_material<'a>(
