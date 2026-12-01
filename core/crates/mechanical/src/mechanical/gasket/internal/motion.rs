@@ -742,7 +742,7 @@ fn bands(
     (1..levels.len())
         .filter_map(|index| {
             let band = ZRange::new(levels[index - 1], levels[index]);
-            let material = section_material(sections.iter(), band, clipper, None);
+            let material = section_material(sections.iter(), band, clipper);
             (!material.is_empty()).then_some((band, material))
         })
         .collect()
@@ -778,88 +778,6 @@ fn flush_union_batch(
     *profile = next;
 }
 
-/// Checkpoints from the previous eligible cut batch in one stationary body.
-#[derive(Default)]
-struct CutPrefix {
-    subject: Vec<FloatPath>,
-    cutters: Vec<FloatPath>,
-    checkpoints: Vec<(usize, Vec<FloatPath>)>,
-    checkpoint_bytes: usize,
-}
-
-fn path_bytes(paths: &[FloatPath]) -> usize {
-    std::mem::size_of_val(paths)
-        + paths
-            .iter()
-            .map(|ring| std::mem::size_of_val(ring.as_slice()))
-            .sum::<usize>()
-}
-
-fn same_ring_bits(left: &[[f64; 2]], right: &[[f64; 2]]) -> bool {
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .all(|(a, b)| a[0].to_bits() == b[0].to_bits() && a[1].to_bits() == b[1].to_bits())
-}
-
-impl CutPrefix {
-    // Copying checkpoints pays off on dense subjects with several cutters.
-    const MAX_OPERAND_BYTES: usize = 32 * 1024;
-    const MAX_CHECKPOINT_BYTES: usize = 128 * 1024;
-    const STRIDE: usize = 4;
-
-    fn eligible(subject: &[FloatPath], cutters: &[FloatPath]) -> bool {
-        cutters.len() >= Self::STRIDE
-            && (3 * 1024..=Self::MAX_OPERAND_BYTES).contains(&path_bytes(subject))
-            && path_bytes(cutters) <= Self::MAX_OPERAND_BYTES
-    }
-
-    fn resume(&mut self, subject: &mut Vec<FloatPath>, cutters: &[FloatPath]) -> usize {
-        // Every difference recomputes its float adapter from its two inputs.
-        // Keep ring boundaries, vertex order and coordinate bits in the match.
-        let prefix = if subject.len() == self.subject.len()
-            && subject
-                .iter()
-                .zip(&self.subject)
-                .all(|(a, b)| same_ring_bits(a, b))
-        {
-            self.cutters
-                .iter()
-                .zip(cutters)
-                .take_while(|(a, b)| same_ring_bits(a, b))
-                .count()
-        } else {
-            self.subject = subject.clone();
-            0
-        };
-        while let Some((end, paths)) = self.checkpoints.last()
-            && *end > prefix
-        {
-            self.checkpoint_bytes -= path_bytes(paths);
-            self.checkpoints.pop();
-        }
-        if let Some((end, paths)) = self.checkpoints.last() {
-            subject.clone_from(paths);
-            *end
-        } else {
-            0
-        }
-    }
-
-    fn checkpoint(&mut self, end: usize, total: usize, profile: &[FloatPath]) {
-        if self.checkpoints.len() < 8 && (end.is_multiple_of(Self::STRIDE) || end == total) {
-            let bytes = path_bytes(profile);
-            if bytes <= Self::MAX_OPERAND_BYTES
-                && self.checkpoint_bytes + bytes <= Self::MAX_CHECKPOINT_BYTES
-            {
-                self.checkpoints.push((end, profile.to_vec()));
-                self.checkpoint_bytes += bytes;
-            }
-        }
-    }
-}
-
 /// Subtract one consecutive run of AABB-overlapping single-ring `Difference`
 /// cutters sequentially through the shared clipper. (Difference-of-union is
 /// geometrically equal, but a pre-union pass re-quantizes vertices and flips
@@ -868,7 +786,6 @@ fn flush_cut_batch(
     clipper: &mut crate::geometry::OutlineClipper,
     profile: &mut Vec<FloatPath>,
     batch: &mut Vec<FloatPath>,
-    prefix: Option<&mut CutPrefix>,
 ) {
     if batch.is_empty() {
         return;
@@ -883,24 +800,13 @@ fn flush_cut_batch(
     // contact at exactly the tolerance pad) into sliver intersections and
     // false `mechanical:gasket-motion` collisions. Sequential differences
     // through the shared clipper keep bit-parity with the original fold.
-    let cutters = std::mem::take(batch);
-    let mut prefix = prefix.filter(|_| CutPrefix::eligible(profile, &cutters));
-    let start = prefix
-        .as_mut()
-        .map_or(0, |prefix| prefix.resume(profile, &cutters));
-    for (index, cutter) in cutters.iter().enumerate().skip(start) {
+    for cutter in batch.drain(..) {
         let next = clipper
-            .difference(&*profile, std::slice::from_ref(cutter))
+            .difference(&*profile, std::slice::from_ref(&cutter))
             .into_iter()
             .flatten()
             .collect();
         *profile = next;
-        if let Some(prefix) = prefix.as_mut() {
-            prefix.checkpoint(index + 1, cutters.len(), profile);
-        }
-    }
-    if let Some(prefix) = prefix {
-        prefix.cutters = cutters;
     }
 }
 
@@ -908,7 +814,6 @@ fn section_material<'a>(
     sections: impl Iterator<Item = &'a Section>,
     band: ZRange,
     clipper: &mut crate::geometry::OutlineClipper,
-    mut prefix: Option<&mut CutPrefix>,
 ) -> Vec<FloatPath> {
     let overlapping: Vec<&Section> = sections
         .filter(|section| section.z.overlap(band).has_depth())
@@ -931,7 +836,7 @@ fn section_material<'a>(
     for section in overlapping {
         if section.rule == BooleanOverlayRule::Union && section.profile.len() == 1 {
             if !cut_batch.is_empty() {
-                flush_cut_batch(clipper, &mut profile, &mut cut_batch, prefix.as_deref_mut());
+                flush_cut_batch(clipper, &mut profile, &mut cut_batch);
             }
             union_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
             continue;
@@ -962,7 +867,7 @@ fn section_material<'a>(
             flush_union_batch(clipper, &mut profile, &mut union_batch);
         }
         if !cut_batch.is_empty() {
-            flush_cut_batch(clipper, &mut profile, &mut cut_batch, prefix.as_deref_mut());
+            flush_cut_batch(clipper, &mut profile, &mut cut_batch);
         }
         if profile.is_empty() && section.rule == BooleanOverlayRule::Difference {
             continue;
@@ -985,7 +890,7 @@ fn section_material<'a>(
         flush_union_batch(clipper, &mut profile, &mut union_batch);
     }
     if !cut_batch.is_empty() {
-        flush_cut_batch(clipper, &mut profile, &mut cut_batch, prefix);
+        flush_cut_batch(clipper, &mut profile, &mut cut_batch);
     }
     profile
 }
@@ -1304,7 +1209,6 @@ fn check_case(
             continue;
         }
         let sections = sections(body);
-        let mut cut_prefix = CutPrefix::default();
         let has_sculpting = body.body.pose.is_identity()
             && body.body.ops.iter().any(|op| match *op {
                 BodyOp::ClipPlane { .. } => true,
@@ -1359,8 +1263,7 @@ fn check_case(
             {
                 continue;
             }
-            let material =
-                section_material(sections.iter(), band, &mut clipper, Some(&mut cut_prefix));
+            let material = section_material(sections.iter(), band, &mut clipper);
             if material.is_empty() {
                 continue;
             }
@@ -1428,7 +1331,6 @@ fn check_case(
                         sections.iter().filter(|s| !permitted_stop(s, part)),
                         band,
                         &mut clipper,
-                        Some(&mut cut_prefix),
                     )
                 });
                 let base: &[FloatPath] = section_owned.as_deref().unwrap_or(&world_profile);
@@ -1654,68 +1556,6 @@ pub(super) fn clear_foam(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cut_prefix_preserves_ordered_profile_bits_when_cutters_diverge() {
-        let rectangle = |x, y, width, height| {
-            vec![
-                [x, y],
-                [x + width, y],
-                [x + width, y + height],
-                [x, y + height],
-            ]
-        };
-        let mut outer = vec![[-256., -64.], [256., -64.], [256., 64.]];
-        for x in (-126..128).rev() {
-            outer.push([f64::from(2 * x + 1), 64.]);
-            outer.push([f64::from(2 * x), 63.]);
-        }
-        outer.push([-256., 64.]);
-        let stock = vec![
-            rectangle(280., -10., 20., 20.),
-            outer,
-            rectangle(128., 0., 10., 10.),
-        ];
-        let cuts: Vec<_> = (0..12)
-            .map(|i| rectangle(-60. + f64::from(i) * 5., -15., 18., 20.))
-            .collect();
-        let bits = |paths: &[FloatPath]| {
-            paths
-                .iter()
-                .map(|ring| ring.iter().map(|p| p.map(f64::to_bits)).collect::<Vec<_>>())
-                .collect::<Vec<_>>()
-        };
-        let mut clipper = crate::geometry::OutlineClipper::default();
-        let mut prefix = CutPrefix::default();
-        let mut first = stock.clone();
-        flush_cut_batch(
-            &mut clipper,
-            &mut first,
-            &mut cuts[..8].to_vec(),
-            Some(&mut prefix),
-        );
-        let mut changed = cuts.clone();
-        changed[4][0][1] -= 0.125;
-        let mut reordered = changed.clone();
-        reordered.swap(0, 1);
-        for (mut batch, reuses_prefix) in [(changed, true), (reordered, false)] {
-            let mut resumed = stock.clone();
-            let start = prefix.resume(&mut resumed, &batch);
-            assert_eq!(start > 0, reuses_prefix);
-            let mut expected = stock.clone();
-            flush_cut_batch(&mut clipper, &mut expected, &mut batch.clone(), None);
-            let mut actual = stock.clone();
-            flush_cut_batch(&mut clipper, &mut actual, &mut batch, Some(&mut prefix));
-            assert_eq!(bits(&actual), bits(&expected));
-        }
-
-        let mut signed_zero = stock.clone();
-        signed_zero[2][0][1] = -0.0;
-        assert_eq!(signed_zero, stock);
-        let last_cutters = prefix.cutters.clone();
-        assert_eq!(prefix.resume(&mut signed_zero, &last_cutters), 0);
-        assert_eq!(signed_zero[2][0][1].to_bits(), (-0.0_f64).to_bits());
-    }
 
     fn rectangle_build() -> (ProjectDoc, Vec<Contour>) {
         let input: serde_json::Value = serde_json::from_str(include_str!(
