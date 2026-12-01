@@ -122,8 +122,11 @@ pub(crate) fn current_cad_scene(
             physical_case_fingerprint(accepted, current_scope),
         );
     if token_rebind || scene.scope != *current_scope {
-        // Take the cached scene first so `Rc::make_mut` on its payloads is
-        // in-place when nothing else holds them.
+        // Take the cached scene first so the slot never holds a stale-scope
+        // scene. Note `old` stays alive through the clone below, so the
+        // token-rebind `Rc::make_mut` calls on `prepared`/`mechanical`
+        // COPY (fresh allocations) — warm-cache keys keyed on payload
+        // identity rely on the token in the key, not on this copying.
         let old = cached.take()?;
         let mut rebound = (*old).clone();
         rebound.scope = current_scope.clone();

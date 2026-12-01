@@ -228,16 +228,14 @@ pub(super) fn push_prism_cut(
     id_hint: &str,
     ring: ExactRing,
     opening: CaseOpening,
+    // Ops-path `SubtractPrism` semantic and legacy-path `feature_semantics`
+    // tag are separate: module access openings tag only the ops path.
+    // Callers validate opening geometry upstream (ports via
+    // `straddled_bodies`, attachments via spec checks); no guard here.
     semantic: Option<FeatureSemantic>,
+    legacy_semantic: Option<FeatureSemantic>,
     dedup: LegacyCutDedup<'_>,
 ) {
-    if opening.points.len() < 3
-        || !opening.z.is_finite()
-        || !opening.height.is_finite()
-        || opening.height <= 0.0
-    {
-        return;
-    }
     if !body.ops.is_empty() {
         let id = format!("{id_hint}:{}", body.ops.len());
         body.ops.push(BodyOp::SubtractPrism {
@@ -250,7 +248,7 @@ pub(super) fn push_prism_cut(
         return;
     }
     let tag = |body: &mut CaseBody, position: usize| {
-        if let Some(semantic) = semantic {
+        if let Some(semantic) = legacy_semantic {
             body.feature_semantics
                 .insert(format!("opening:{position}"), semantic);
         }

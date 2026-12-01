@@ -613,6 +613,7 @@ impl<'a> MechanicalResolver<'a> {
                     &format!("module-opening:{idx}"),
                     ExactRing::from_polygon(&opening.geometry.points),
                     opening.geometry.clone(),
+                    Some(FeatureSemantic::PortCutout),
                     None,
                     compilers::LegacyCutDedup::SkipIfPresent,
                 );

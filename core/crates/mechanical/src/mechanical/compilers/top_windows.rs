@@ -190,6 +190,7 @@ impl Cutter<'_> {
                         height: layer_hi - layer_lo,
                     },
                     Some(semantic),
+                    Some(semantic),
                     LegacyCutDedup::Append,
                 );
             }
@@ -280,6 +281,7 @@ impl Cutter<'_> {
                     height: roof_lo - shell_lo,
                 },
                 Some(semantic),
+                Some(semantic),
                 LegacyCutDedup::Append,
             );
         }
@@ -292,6 +294,7 @@ impl Cutter<'_> {
                 z: roof_lo,
                 height: roof_hi - roof_lo,
             },
+            Some(semantic),
             Some(semantic),
             LegacyCutDedup::Append,
         );
@@ -306,6 +309,7 @@ impl Cutter<'_> {
                         z: roof_lo,
                         height: pocket_top - roof_lo,
                     },
+                    Some(semantic),
                     Some(semantic),
                     LegacyCutDedup::Append,
                 );
@@ -334,6 +338,7 @@ impl Cutter<'_> {
                     z,
                     height: thickness,
                 },
+                Some(FeatureSemantic::AccessHole),
                 Some(FeatureSemantic::AccessHole),
                 LegacyCutDedup::Append,
             );

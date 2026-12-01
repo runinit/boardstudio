@@ -713,6 +713,7 @@ fn split_port_across_bodies_with_radius(
             rounded_opening_ring(&opening.points, corner_radius),
             opening,
             Some(FeatureSemantic::PortCutout),
+            Some(FeatureSemantic::PortCutout),
             LegacyCutDedup::ReplaceOriginal(port),
         );
     }
@@ -892,6 +893,7 @@ pub(super) fn apply_extra_ports(
             "port",
             rounded_opening_ring(&opening.points, port.corner_radius),
             opening,
+            Some(FeatureSemantic::PortCutout),
             Some(FeatureSemantic::PortCutout),
             LegacyCutDedup::SkipIfPresent,
         );

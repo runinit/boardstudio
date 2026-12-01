@@ -772,18 +772,20 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
     }
     Ok(faces)
 }
-/// 2D band connectivity proof: consecutive bands share material overlap.
-///
-/// This replaces the sacrificial pre-opening `assemble` (full 3D topology
-/// construction just to count shells) in the disconnected-material check:
-/// 2D overlap of every lower profile with the previous upper profile proves
-/// the same connectivity that `assemble` would confirm, while any ambiguity
-/// (`Err`) fails closed so the caller still rejects the input. `Ok(false)`
-/// means the bands are provably disconnected.
 /// Material-overlap test between two profile regions at a shared z face:
 /// outer∩outer with BOTH regions' holes removed (a pillar landing inside
 /// the other region's hole is not a bridge, whichever side carries it).
 fn regions_share_material(a: &contours::Region, b: &contours::Region) -> Result<bool> {
+    // Identical outers overlap fully minus holes; short-circuit so a
+    // `pair(And)` on coincident-but-resplit outlines cannot fail closed
+    // where the old assemble succeeded.
+    if a.outer().same_path(b.outer()) {
+        let mut shared = contours::from_rings(vec![(a.outer().clone(), true)])?;
+        for hole in a.holes().iter().chain(b.holes()) {
+            shared = contours::difference(&shared, hole)?;
+        }
+        return Ok(!shared.is_empty());
+    }
     if let (Some(a_box), Some(b_box)) = (a.outer().cached_bounds(), b.outer().cached_bounds())
         && contours::aabb_disjoint(a_box, b_box)
     {
@@ -835,7 +837,9 @@ pub(super) fn bands_connected_2d(bands: &[Band]) -> Result<bool> {
         total += band.lower.len();
     }
     if total == 0 {
-        return Ok(true);
+        // Zero columns is zero shells, not one: the sacrificial assemble
+        // rejected this; keep rejecting so a fully-cut region fails loudly.
+        return Ok(false);
     }
     let mut parent: Vec<usize> = (0..total).collect();
     let union = |parent: &mut Vec<usize>, a: usize, b: usize| {

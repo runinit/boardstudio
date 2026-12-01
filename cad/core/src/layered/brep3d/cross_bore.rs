@@ -481,17 +481,20 @@ fn circle_arc_dist_2d(
     {
         return None;
     }
-    let handed = (ex[0] * ey[1] - ex[1] * ey[0]).signum();
     let c = project_2d(center, origin, u_hat, v_hat);
     let angle_in_basis = |p: [f64; 2]| {
         let wx = p[0] - c[0];
         let wy = p[1] - c[1];
         (wx * ey[0] + wy * ey[1]).atan2(wx * ex[0] + wy * ex[1])
     };
-    let [v0, v1] = eu.vertices(topology).map(|vi| topology.vertices[vi]);
-    let start = if eu.forward { v0 } else { v1 };
+    // The geometric arc always starts at the edge's stored first vertex and
+    // sweeps `sweep` in the circle basis (`eval_edge_point`); the use
+    // direction must not change a distance. `angle_in_basis`/`point_at`
+    // already absorb the face frame (including mirrored frames), so the
+    // basis-angle sweep is exactly `sweep` — no handedness factor.
+    let start = topology.vertices[topology.edges[eu.index].vertices[0]];
     let phi0 = angle_in_basis(project_2d(start, origin, u_hat, v_hat));
-    let directed_sweep = handed * if eu.forward { sweep } else { -sweep };
+    let directed_sweep = sweep;
     let wx = q[0] - c[0];
     let wy = q[1] - c[1];
     if wx == 0. && wy == 0. {
@@ -499,19 +502,24 @@ fn circle_arc_dist_2d(
         return Some(radius);
     }
     let theta = angle_in_basis(q);
-    let closest = if directed_sweep >= 0. {
-        phi0 + (theta - phi0)
-            .rem_euclid(std::f64::consts::TAU)
-            .min(directed_sweep)
-    } else {
-        phi0 - (phi0 - theta)
-            .rem_euclid(std::f64::consts::TAU)
-            .min(-directed_sweep)
+    let point_at = |angle: f64| {
+        let (sin, cos) = angle.sin_cos();
+        [
+            c[0] + radius * (cos * ex[0] + sin * ey[0]),
+            c[1] + radius * (cos * ex[1] + sin * ey[1]),
+        ]
     };
-    let (sin, cos) = closest.sin_cos();
-    let px = c[0] + radius * (cos * ex[0] + sin * ey[0]);
-    let py = c[1] + radius * (cos * ex[1] + sin * ey[1]);
-    Some((q[0] - px).hypot(q[1] - py))
+    let dist = |p: [f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+    // Angular position of `q` measured along the sweep direction. Inside
+    // the span the radial projection is closest; outside it, whichever
+    // endpoint is nearer (a plain clamp picks the far endpoint for
+    // queries behind the start).
+    let dir = directed_sweep.signum();
+    let rel = ((theta - phi0) * dir).rem_euclid(std::f64::consts::TAU);
+    if rel <= directed_sweep.abs() {
+        return Some(dist(point_at(phi0 + dir * rel)));
+    }
+    Some(dist(point_at(phi0)).min(dist(point_at(phi0 + directed_sweep))))
 }
 
 fn sampled_arc_dist_2d(
@@ -739,4 +747,79 @@ fn segment_segment_dist(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> f64 {
     let tc = if t_n.abs() < 1e-12 { 0.0 } else { t_n / t_d };
     let dp = w + u * sc - v * tc;
     dp.magnitude()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Quarter arc in the z=0 plane: center origin, radius 10, from (10,0)
+    /// sweeping +90 degrees to (0,10).
+    fn quarter_arc() -> (Topology, EdgeCurve) {
+        let curve = EdgeCurve::Circle {
+            center: Point3::new(0., 0., 0.),
+            normal: Vector3::new(0., 0., 1.),
+            ref_x: Vector3::new(1., 0., 0.),
+            radius: 10.,
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        let topology = Topology {
+            vertices: vec![Point3::new(10., 0., 0.), Point3::new(0., 10., 0.)],
+            edges: vec![Edge {
+                vertices: [0, 1],
+                curve,
+            }],
+        };
+        (topology, curve)
+    }
+
+    #[test]
+    fn closed_form_arc_distance_matches_sampled_for_both_use_directions() {
+        let (topology, curve) = quarter_arc();
+        let EdgeCurve::Circle {
+            center,
+            normal,
+            ref_x,
+            radius,
+            sweep,
+        } = curve
+        else {
+            unreachable!()
+        };
+        let origin = Point3::new(0., 0., 0.);
+        // Direct frame and a mirrored face frame (handedness -1).
+        let frames = [
+            (Vector3::new(1., 0., 0.), Vector3::new(0., 1., 0.)),
+            (Vector3::new(1., 0., 0.), Vector3::new(0., -1., 0.)),
+        ];
+        let queries = [
+            [0., 0.],          // center: distance is the radius
+            [3.5355, 3.5355],  // inside sweep at r=5: distance 5
+            [7.0711, 7.0711],  // on the arc: distance 0
+            [-10., 0.],        // past the end point
+            [7.0711, -7.0711], // before the start point
+            [0., -12.],        // opposite side
+        ];
+        for (u_hat, v_hat) in frames {
+            for forward in [true, false] {
+                let eu = EdgeUse { index: 0, forward };
+                for [qx, qy] in queries {
+                    // Mirror the query with the frame so both frames ask
+                    // about the same 3D point.
+                    let q = [qx, qy * v_hat.y];
+                    let closed = circle_arc_dist_2d(
+                        q, eu, &topology, center, normal, ref_x, radius, sweep, origin, u_hat,
+                        v_hat,
+                    )
+                    .expect("planar circle arc");
+                    let sampled = sampled_arc_dist_2d(q, eu, &topology, origin, u_hat, v_hat);
+                    assert!(
+                        (closed - sampled).abs() < 0.05,
+                        "forward={forward} q={q:?}: closed={closed} sampled={sampled}"
+                    );
+                    assert!(closed <= sampled + 1e-9, "closed-form over-estimates");
+                }
+            }
+        }
+    }
 }

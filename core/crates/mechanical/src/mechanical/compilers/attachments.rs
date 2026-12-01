@@ -245,6 +245,7 @@ fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame:
                     height: pocket_depth,
                 },
                 Some(FeatureSemantic::WeightPocket),
+                Some(FeatureSemantic::WeightPocket),
                 LegacyCutDedup::Append,
             );
         }
@@ -407,6 +408,7 @@ fn compile_flat_badge(
                 z,
                 height: spec.thickness,
             },
+            Some(FeatureSemantic::ReliefSlot),
             Some(FeatureSemantic::ReliefSlot),
             LegacyCutDedup::Append,
         );

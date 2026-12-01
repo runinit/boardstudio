@@ -778,6 +778,10 @@ enum WarmSource {
         // buffers the payload is built from (a regenerated result must
         // miss even when it shares the recipe).
         prepared: Option<SameRc<boardstudio_model::model::PreparedCaseAssemblyIR>>,
+        // The scene's snapshot token: payload identities survive a
+        // scope-epoch rebind (same token, warm hit) but a token rebind
+        // must miss even if a future rebind keeps payloads in place.
+        token: Option<SnapshotToken>,
         bodies: Vec<WarmBodyMesh>,
         preview: Option<SameRc<NativePreviewSnapshot>>,
         base_owner: WarmBaseOwner,
@@ -862,6 +866,7 @@ pub(super) fn warm_scene_key(
             }
             WarmSource::Case {
                 prepared,
+                token: case.scene.as_ref().map(|scene| scene.token),
                 bodies,
                 preview,
                 base_owner: WarmBaseOwner::acquire(),
