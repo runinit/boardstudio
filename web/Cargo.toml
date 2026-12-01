@@ -16,7 +16,7 @@ required-features = ["page"]
 
 [features]
 default = ["page"]
-page = ["boardstudio-web-host/page", "dep:boardstudio-web-runtime", "dep:boardstudio-web-ui-model", "dep:boardstudio-web-ui-shared", "dep:boardstudio-web-layout", "dep:boardstudio-web-pcb", "dep:boardstudio-web-parts", "dep:boardstudio-web-case", "dep:boardstudio-web-workspaces", "dep:boardstudio-web-catalogue", "dep:boardstudio-application", "dep:boardstudio_core", "dep:dioxus", "dep:dioxus-web", "dep:gloo-timers", "dep:serde_json"]
+page = ["boardstudio-web-host/page", "dep:boardstudio-web-runtime", "dep:boardstudio-web-ui-model", "dep:boardstudio-web-ui-shared", "dep:boardstudio-web-layout", "dep:boardstudio-web-pcb", "dep:boardstudio-web-parts", "dep:boardstudio-web-case", "dep:boardstudio-web-workspaces", "dep:boardstudio-web-catalogue", "dep:boardstudio-application", "dep:boardstudio_core", "dep:dioxus", "dep:dioxus-web", "dep:gloo-timers", "dep:serde_json", "dep:tracing-subscriber", "dep:tracing-wasm"]
 cad-worker = ["boardstudio-web-worker-host/cad", "dep:serde_json"]
 service-worker = ["dep:boardstudio-web-worker-host"]
 
@@ -75,9 +75,11 @@ num-traits = { version = "=0.2.19", features = ["i128", "libm"] }
 once_cell = { version = "=1.21.4", features = ["portable-atomic"] }
 serde = { version = "=1.0.229", features = ["alloc"] }
 slab = "=0.4.12"
-dioxus = { version = "=0.7.10", default-features = false, features = ["minimal", "web", "mounted"], optional = true }
+dioxus = { version = "=0.7.10", default-features = false, features = ["minimal", "web", "mounted", "logger"], optional = true }
 dioxus-web = { version = "=0.7.10", default-features = false, features = ["mounted"], optional = true }
 gloo-timers = { version = "=0.3.0", features = ["futures"], optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"], optional = true }
+tracing-wasm = { version = "0.2", optional = true }
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
 js-sys = "=0.3.106"

@@ -362,6 +362,8 @@ dependencies = [
  "serde_json",
  "slab",
  "syn 2.0.119",
+ "tracing-subscriber",
+ "tracing-wasm",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

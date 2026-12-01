@@ -72,3 +72,35 @@ python3 "$scratch/frame.py" "$scratch"/reproduce-swift-*.trace.json
 Each arm starts a fresh Chrome session and uses a per-session temporary directory. The graphics intervention used `--native --trials immediate edit`, changing SwiftShader to ANGLE OpenGL with `--enable-gpu`. CDP SystemInfo confirmed the AMD Radeon 780M with Mesa radeonsi. The archived outputs include Chrome GPU and compositor trace data, scene identities and LoAF observations. The original harness and coordinator logs were read from their existing paths. No app code or packaged assets were modified or rebuilt.
 
 The traces are individual trials and define the observed spans without estimating a distribution or identifying a specific SwiftShader fence. Fresh Split 42 presentation on SwiftShader is unresolved in the captured windows. The hardware result is from the headless backend on this machine. Desktop display presentation and the exact attribution inside the main-thread application callbacks remain open.
+
+## Repeated Radeon returns and release tracing
+
+The follow-up rebuilt the release page at `4d783d071` with the same audited providers in both packages. CDP confirmed ANGLE OpenGL on the AMD Radeon 780M. Each timed trial returned from Layout 3D after at least 500 ms of stable counters. Six stock loaded returns had a median callback CPU of 272 ms, draw of 318 ms and matched presentation of 352 ms. The stock package emitted about 9,180 signal creation and 990 memo recompute measures per loaded return.
+
+The matched comparison used a single optimized page with named timing probes at the router, Layout providers, Case workspace, viewport and host caches. A scratch-only startup switch selected the stock or filtered Rust tracing subscriber. The renderer probe instrumented its generated module on the local server, with the same probe in both arms. The workspace, document and renderer inputs were identical. The release filter stopped creating spans for `dioxus_signals::signal` and `dioxus_signals::memo`. It retained Dioxus's INFO console and timing events and the other spans. Diagnostic builds continue to initialize Dioxus's default logger.
+
+| Split 42 return | Trials | Callback CPU, median (range) | Click to draw, median (range) | Click to matched presentation, median (range) |
+| --- | ---: | ---: | ---: | ---: |
+| 130 models, stock logger | 5 | 283 (266–311) ms | 324 (313–365) ms | 354 (343–407) ms |
+| 130 models, filtered logger | 5 | 100 (98–118) ms | 119 (115–142) ms | 159 (141–228) ms |
+| Zero models, stock logger | 4 | 175 (136–189) ms | 209 (165–216) ms | 231 (177–238) ms |
+| Zero models, filtered logger | 4 | 66 (47–67) ms | 80 (62–81) ms | 98 (72–99) ms |
+
+The filtered traces recorded zero signal and memo measures. In both arms each loaded return ran the router and Layout providers once, the Case workspace three times and the 3D viewport once. It had eight Case input cache hits, one warm scene projection hit and zero measured mechanical resolutions or projection rebuilds. Case workspace rendering occupied 4.2–6.0 ms with the stock logger and 1.4–1.8 ms with the filter, inclusive of nested work. The loaded draw retained the 1127 × 492 canvas, renderer, 130 accepted models, scene fingerprint `d91a4ffa` and model fingerprint `1cc1c378`, with zero full scene submissions and body patches. The seven camera values and selected assembly row matched, and the first and last screenshot pairs were pixel-identical. The matched GPU swap spans were 8–15 ms and 7–14 ms respectively. The remaining 100 ms median application callback includes work outside the named probes.
+
+The zero-model control used the same board without an assigned keycap profile. Its 1127 × 445 Case canvas kept descriptor `e162b5d0` and zero accepted meshes. The camera and canvas pixels matched in both captured pairs. The first filtered screenshot also caught a transient “Saved locally” toast outside the viewport. Both arms kept the PCB row selected on a separate return after selecting it through the Case parts panel.
+
+Four more loaded returns per arm with CDP tracing off moved median click-to-draw from 189 ms (184–221 ms) to 121 ms (116–138 ms). Both arms completed the PCB selection drill and matched the warm camera and screenshots. These runs used the renderer and host probes with normal User Timing recording in the stock arm. The traced samples provide the callback CPU and presentation measurements.
+
+WASM page checks passed under `wasm-check` and `release`. The resolved Cargo package feature sets matched before and after for the page, both workers and renderer. The production change uses the same tracing packages already selected by Dioxus. The startup switch and named host spans are confined to the scratch release.
+
+The same scratch directory holds the stock and instrumented packages, browser logs, CDP traces, screenshots, summary JSON and verification results. `return-matched-summary.json`, `return-plain-summary.json` and `return-verify.log` summarize the controls. From the worktree, repeat the matched test under the shared build lock with fresh log prefixes.
+
+```bash
+exec 9>"$HOME/.cache/tmp/boardstudio-build.lock" && flock 9
+export BOARDSTUDIO_BUILD_LOCK_FD=9 TMPDIR="$HOME/.cache/tmp"
+scratch=/home/chris/.cache/tmp/case-present.qbr3xq
+python3 "$scratch/return-run.py" "$scratch/current-instrumented" loaded trace reproduce-return-stock --native --repeat 5 --default-logger
+python3 "$scratch/return-run.py" "$scratch/current-instrumented" loaded trace reproduce-return-filtered --native --repeat 5
+python3 "$scratch/return-summary.py" "$scratch"/reproduce-return-{stock,filtered}.json
+```
