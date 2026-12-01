@@ -35,3 +35,6 @@ pub mod project_listing;
 
 #[cfg(feature = "page")]
 pub mod renderer_host;
+
+#[cfg(feature = "page")]
+pub use boardstudio_web_worker_host::accepted_mechanical;

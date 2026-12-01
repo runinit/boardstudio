@@ -95,6 +95,53 @@ fn two_piece_document() -> ProjectDoc {
 }
 
 #[test]
+fn accepted_mechanical_delivery_rejects_an_old_scope_visit_and_equal_revision_replacement() {
+    let mut document = two_piece_document();
+    document.hardware = Some(serde_json::from_value(serde_json::json!({
+        "instances": [
+            { "id": "left", "name": "Left", "boardId": "board", "half": "left", "role": "central", "flipped": false },
+            { "id": "right", "name": "Right", "boardId": "board", "half": "right", "role": "central", "flipped": true }
+        ]
+    })).unwrap());
+    let runtime = open(document.clone());
+    runtime
+        .navigate("board".into(), Some("left".into()))
+        .unwrap();
+    let accepted = runtime.accepted_snapshot().unwrap();
+    let scope = runtime.scope().unwrap();
+    let check =
+        |snapshot, source| runtime.ensure_accepted_mechanical_source_current(snapshot, source);
+    assert!(check(&accepted, &scope).is_ok());
+
+    runtime
+        .navigate("board".into(), Some("right".into()))
+        .unwrap();
+    assert!(check(&accepted, &scope).is_err());
+    runtime
+        .navigate("board".into(), Some("left".into()))
+        .unwrap();
+    let revisited = runtime.scope().unwrap();
+    assert!(revisited.same_location(&scope));
+    assert!(check(&accepted, &scope).is_err());
+    assert!(check(&accepted, &revisited).is_ok());
+
+    let mut wrong_scene = accepted.clone();
+    wrong_scene.scene = std::sync::Arc::new((*accepted.scene).clone());
+    assert!(check(&wrong_scene, &revisited).is_err());
+
+    runtime.open_project(document).unwrap();
+    runtime
+        .navigate("board".into(), Some("left".into()))
+        .unwrap();
+    let replacement = runtime.accepted_snapshot().unwrap();
+    let replacement_scope = runtime.scope().unwrap();
+    assert_eq!(accepted.document.revision, replacement.document.revision);
+    assert_eq!(revisited.document_id, replacement_scope.document_id);
+    assert!(check(&accepted, &revisited).is_err());
+    assert!(check(&replacement, &replacement_scope).is_ok());
+}
+
+#[test]
 fn model_operations_share_one_worker_while_case_preview_runs_independently() {
     for scope_change in [true, false] {
         let runtime = open(two_piece_document());

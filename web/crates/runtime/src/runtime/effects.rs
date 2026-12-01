@@ -234,6 +234,15 @@ impl Runtime {
             if scope_changed || snapshot_changed {
                 self.cancel_collision_checks();
             }
+            #[cfg(target_arch = "wasm32")]
+            self.mechanical_worker
+                .retire_other_project(self.with_model(|model| {
+                    model
+                        .accepted
+                        .as_ref()
+                        .filter(|_| model.lifecycle != Lifecycle::Closed)
+                        .map(|accepted| accepted.session_epoch)
+                }));
             if self.previews.on_session_refresh(
                 scope_changed,
                 snapshot_changed,

@@ -23,7 +23,7 @@ pub use pair_findings::pair_findings;
 use pair_findings::{destination_contours, scoped_pair_findings};
 
 /// The resolved mechanical configuration a target actually uses.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MechanicalInputs {
     pub board_id: String,
     pub configuration: MechanicalConfiguration,

@@ -341,6 +341,12 @@ fn project_source(
     })
 }
 
+struct AcceptedResolution {
+    settled: bool,
+    current: Option<Rc<MechanicalAssembly>>,
+    previous: Option<Rc<MechanicalAssembly>>,
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 thread_local! {
     pub(super) static SETTINGS_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -351,7 +357,7 @@ fn use_accepted_resolution(
     key: &Option<SnapshotKey>,
     runtime: &Rc<Runtime>,
     _workspace: Signal<Workspace>,
-) -> (bool, Option<Rc<MechanicalAssembly>>) {
+) -> AcceptedResolution {
     let runtime = runtime.clone();
     let resolution = use_memo(use_reactive((key,), move |(key,)| {
         let key = key?;
@@ -363,7 +369,11 @@ fn use_accepted_resolution(
             .ok()
             .map(|(assembly, _)| assembly)
     }))();
-    (true, resolution)
+    AcceptedResolution {
+        settled: true,
+        current: resolution,
+        previous: None,
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -371,7 +381,7 @@ fn use_accepted_resolution(
     key: &Option<SnapshotKey>,
     runtime: &Rc<Runtime>,
     workspace: Signal<Workspace>,
-) -> (bool, Option<Rc<MechanicalAssembly>>) {
+) -> AcceptedResolution {
     let mut deferred = use_signal(|| None::<(SnapshotKey, Option<Rc<MechanicalAssembly>>)>);
     let previous = use_hook(|| {
         Rc::new(std::cell::RefCell::new(
@@ -407,13 +417,25 @@ fn use_accepted_resolution(
                 return;
             };
             let assembly = runtime
-                .resolve_accepted_mechanical_settings(accepted, key.scope.clone())
-                .ok()
-                .map(|(assembly, _)| assembly);
-            deferred.set(Some((key, assembly)));
+                .request_accepted_mechanical_settings(accepted, key.scope.clone())
+                .await
+                .ok();
+            if *workspace.peek() == Workspace::Case
+                && runtime.scope().as_ref() == Some(&key.scope)
+                && key.accepted(&runtime).is_some()
+            {
+                deferred.set(Some((key, assembly)));
+            }
         })));
     }));
-    let Some(key) = key else { return (false, None) };
+    let Some(key) = key else {
+        *previous.borrow_mut() = None;
+        return AcceptedResolution {
+            settled: false,
+            current: None,
+            previous: None,
+        };
+    };
     // A completed miss also unblocks legacy admission, which can have no assembly.
     let settled = warm.map(Some).or_else(|| {
         deferred
@@ -422,18 +444,22 @@ fn use_accepted_resolution(
             .filter(|(resolved, _)| resolved == key)
             .map(|(_, assembly)| assembly.clone())
     });
-    if let Some(assembly) = settled {
-        *previous.borrow_mut() = assembly
-            .clone()
-            .map(|assembly| (key.scope.clone(), assembly));
-        return (true, assembly);
+    let current = settled.clone().flatten();
+    if let Some(assembly) = &current {
+        *previous.borrow_mut() = Some((key.scope.clone(), assembly.clone()));
     }
-    let previous = previous
-        .borrow()
+    let mut previous = previous.borrow_mut();
+    if previous
         .as_ref()
-        .filter(|(scope, _)| *scope == key.scope)
-        .map(|(_, assembly)| assembly.clone());
-    (false, previous)
+        .is_some_and(|(scope, _)| !scope.same_location(&key.scope))
+    {
+        previous.take();
+    }
+    AcceptedResolution {
+        settled: settled.is_some(),
+        current,
+        previous: previous.as_ref().map(|(_, assembly)| assembly.clone()),
+    }
 }
 
 /// Project mechanical settings state for the Case workspace and Setup Guide.
@@ -516,7 +542,11 @@ pub fn use_mechanical_settings(
             token: accepted.token,
             revision: accepted.document.revision,
         });
-    let (resolution_settled, resolution) = use_accepted_resolution(&key, &runtime, workspace);
+    let AcceptedResolution {
+        settled: resolution_settled,
+        current: resolution,
+        previous: previous_resolution,
+    } = use_accepted_resolution(&key, &runtime, workspace);
     let mut source = use_memo(use_reactive((&key,), {
         let runtime = runtime.clone();
         move |(key,)| project_source(&runtime, store, &key?)
@@ -586,7 +616,8 @@ pub fn use_mechanical_settings(
     let previous_geometry = current
         .as_ref()
         .zip(display_scene.as_ref())
-        .is_some_and(|((accepted, _), scene)| scene.token != accepted.token);
+        .is_some_and(|((accepted, _), scene)| scene.token != accepted.token)
+        || (resolution.is_none() && previous_resolution.is_some());
     let current_assembly = resolution.clone().or_else(|| {
         exact_scene
             .as_ref()
@@ -594,7 +625,8 @@ pub fn use_mechanical_settings(
     });
     let display_assembly = display_scene
         .as_ref()
-        .and_then(|scene| scene.mechanical.clone());
+        .and_then(|scene| scene.mechanical.clone())
+        .or(previous_resolution);
     let internal_gasket = configuration
         .as_ref()
         .is_some_and(|config| config.internal_gasket.is_some());

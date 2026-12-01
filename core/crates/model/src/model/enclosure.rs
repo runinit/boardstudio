@@ -122,7 +122,7 @@ pub struct FlexSlotSpec {
 }
 
 /// A placed PCB gasket tab in board coordinates.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedMountingTab {
     pub part_id: String,
     pub tab_id: String,

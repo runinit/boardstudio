@@ -214,9 +214,13 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
     #[cfg(test)]
     PHYSICAL_FINGERPRINT_COMPUTE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
 
-    let computed = boardstudio_web_host::cad_jobs::effective_inputs_cached(snapshot, scope)
-        .ok()
-        .and_then(|inputs| case_fingerprint_for_inputs(snapshot, scope, &inputs));
+    // A render can ask for a rebind before the accepted worker resolves. Keep the
+    // prior scene and retry after delivery instead of synchronously resolving linked supports.
+    #[cfg(target_arch = "wasm32")]
+    let inputs = boardstudio_web_host::cad_jobs::try_effective_inputs_cached(snapshot, scope)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let inputs = boardstudio_web_host::cad_jobs::effective_inputs_cached(snapshot, scope).ok()?;
+    let computed = case_fingerprint_for_inputs(snapshot, scope, &inputs);
 
     PHYSICAL_FINGERPRINT_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();

@@ -235,6 +235,21 @@ def _stage_provider_entries(assets: Path, provider_root: Path, *, include_site_a
         + f'start_cad_worker(new URL("../cad/boardstudio_cad_wasm.js", import.meta.url).href{loader_argument});\n'
     )
 
+    (assets / "cad-worker/mechanical.js").write_text(
+        'import init, { resolve_accepted_mechanical_frame } from "./m1_cad_worker.js";\n'
+        'const ready = init().then(() => ({ ok: true }), error => ({ error }));\n'
+        'self.onmessage = async ({ data }) => {\n'
+        '    try {\n'
+        '        const startup = await ready;\n'
+        '        if (!startup.ok) throw startup.error;\n'
+        '        const reply = resolve_accepted_mechanical_frame(new Uint8Array(data));\n'
+        '        self.postMessage(reply.buffer, [reply.buffer]);\n'
+        '    } catch (error) {\n'
+        '        self.postMessage(String(error));\n'
+        '    }\n'
+        '};\n'
+    )
+
 
 def validate_offline_manifest(manifest: dict) -> None:
     version, shell, prefixes = (manifest[key] for key in ("version", "shellAssets", "runtimeCachePrefixes"))

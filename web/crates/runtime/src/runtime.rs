@@ -342,6 +342,8 @@ pub struct Runtime {
     embed_used_models: Cell<bool>,
     storage: state::StorageState,
     workers: state::CadWorkerPool,
+    #[cfg(target_arch = "wasm32")]
+    mechanical_worker: sources::MechanicalWorkerLane,
     previews: state::PreviewState,
     collision: state::CollisionState,
     #[cfg(any(test, feature = "test-support"))]
@@ -639,6 +641,8 @@ impl Runtime {
             embed_used_models: Cell::new(true),
             storage,
             workers: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            mechanical_worker: Default::default(),
             previews: Default::default(),
             collision: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
