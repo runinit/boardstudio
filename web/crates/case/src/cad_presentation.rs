@@ -201,11 +201,10 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
     let case_generation = use_context::<crate::CaseGenerationState>();
     let automatic_generation = case_generation.automatic;
 
-    // Subscription-only slices: hold the read guard for the render without
-    // cloning the payloads.
-    let _document = store.document.read();
-    let _scene = store.scene.read();
-    let _cad_scene_slice = store.previews.cad_scene.read();
+    // Subscribe without cloning the slices or holding a borrow across hooks.
+    drop(store.document.read());
+    drop(store.scene.read());
+    drop(store.previews.cad_scene.read());
     let durability = (store.durability)();
     let generation_status = (store.generation)();
     let current_scope = (store.scope)();
@@ -627,11 +626,10 @@ pub fn CaseToolbar() -> Element {
 pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
-    // Subscription-only slices: hold the read guard for the render without
-    // cloning the payloads.
-    let _document = store.document.read();
-    let _scene = store.scene.read();
-    let _cad_scene_slice = store.previews.cad_scene.read();
+    // Subscribe without cloning the slices or holding a borrow across hooks.
+    drop(store.document.read());
+    drop(store.scene.read());
+    drop(store.previews.cad_scene.read());
     let native_preview_slice = store.previews.native_case_preview.read().clone();
     let actions = use_case_actions();
     crate::case_preview_lifecycle::use_native_case_preview(
@@ -734,7 +732,7 @@ fn CasePanelBody(
     let store = use_app_store();
     // The store signal invalidates this render. The runtime read can also rebind
     // a completed scene to the current snapshot without publishing a new slice.
-    let _cad_scene = store.previews.cad_scene.read();
+    drop(store.previews.cad_scene.read());
     let preview = store.previews.native_case_preview.read().clone();
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let current_scene = runtime.cad_scene();

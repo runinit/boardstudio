@@ -446,11 +446,10 @@ pub fn use_mechanical_settings(
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
     let case_selection = case_state.selection();
-    // Subscription-only slices: hold the read guard for the render without
-    // cloning the payloads.
+    // Subscribe without cloning the slices or holding a borrow across hooks.
     let _snapshot_meta = (store.snapshot_meta)();
-    let _document = store.document.read();
-    let _scene = store.scene.read();
+    drop(store.document.read());
+    drop(store.scene.read());
     let _scope = (store.scope)();
     let _durability = (store.durability)();
     let _lifecycle = (store.lifecycle)();
@@ -462,7 +461,7 @@ pub fn use_mechanical_settings(
     let in_case = workspace() == Workspace::Case;
     // Outside Case, no CAD preview subscriptions are kept active.
     if in_case {
-        let _cad_scene = store.previews.cad_scene.read();
+        drop(store.previews.cad_scene.read());
         let _model_delivery_tick = (store.previews.model_delivery_tick)();
     }
     let request_sequence = case_state.request_sequence();

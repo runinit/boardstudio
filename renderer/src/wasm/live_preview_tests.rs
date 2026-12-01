@@ -679,6 +679,9 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
                     positions: new Float32Array([-60,0,2, -56,0,2, -60,4,2]),
                 }}],
             },
+            withLines: {revision: 12, upsertBodies: [{id:'plate', mesh,
+                lines:new Float32Array([0,0,2, 4,0,2])}]},
+            withoutLines: {revision: 13, upsertBodies: [{id:'plate', mesh}]},
             stale: {revision: 9, removeIds: ['plate']},
             invalid: {
                 revision: 11, removeIds: ['old'],
@@ -747,5 +750,12 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
             renderer.distance
         )
     );
+    set_state(&mut renderer, "hybrid", "assembled", 1.0, &[]);
+    assert!(renderer.patch_bodies(get("withLines")).unwrap());
+    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert!(plate.lines.is_some() && plate.edges.is_none());
+    assert!(renderer.patch_bodies(get("withoutLines")).unwrap());
+    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert!(plate.lines.is_none() && plate.edges.is_some());
     renderer.dispose();
 }

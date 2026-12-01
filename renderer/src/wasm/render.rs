@@ -44,11 +44,14 @@ impl Renderer {
                     let mut uploaded = self.upload(item, fingerprint);
                     // Appearance-only resubmissions (fresh mesh, same geometry)
                     // keep the already-extracted edges instead of rebuilding them.
-                    if let Some(bucket) = previous_by_id.get_mut(uploaded.id.as_str()) {
+                    if uploaded.edges_pending
+                        && let Some(bucket) = previous_by_id.get_mut(uploaded.id.as_str())
+                    {
                         let hit = bucket.iter().rposition(|&index| {
-                            previous[index]
-                                .as_ref()
-                                .is_some_and(|old| old.fingerprint.geometry == fingerprint.geometry)
+                            previous[index].as_ref().is_some_and(|old| {
+                                old.edges.is_some()
+                                    && old.fingerprint.geometry == fingerprint.geometry
+                            })
                         });
                         if let Some(position) = hit {
                             let index = bucket.swap_remove(position);
@@ -130,15 +133,14 @@ impl Renderer {
                 // Same geometry, changed appearance: the fresh mesh upload
                 // still carries the right colours, but the extracted edges
                 // move over instead of rebuilding on the next hybrid frame.
-                let preserved = {
-                    let old = &mut self.objects[index];
-                    (old.groups == item.groups && old.fingerprint.geometry == fingerprint.geometry)
-                        .then(|| (old.edges.take(), old.edges_pending))
-                };
                 let mut uploaded = self.upload(item, fingerprint);
-                if let Some((edges, pending)) = preserved {
-                    uploaded.edges = edges;
-                    uploaded.edges_pending = pending;
+                let old = &mut self.objects[index];
+                if uploaded.edges_pending
+                    && old.edges.is_some()
+                    && old.fingerprint.geometry == fingerprint.geometry
+                {
+                    uploaded.edges = old.edges.take();
+                    uploaded.edges_pending = false;
                 }
                 self.objects[index] = uploaded;
             } else {
@@ -728,10 +730,11 @@ pub(super) fn shows_all_edges(state: &DisplayState) -> bool {
     matches!(state.mode.as_str(), "hybrid" | "wireframe") || state.show_hidden
 }
 
-fn needs_edges(item: &RenderObject, state: &DisplayState, is_scene_object: bool) -> bool {
-    if !item.visible || !item.edges_pending {
-        return false;
-    }
+pub(super) fn displays_edges(
+    item: &RenderObject,
+    state: &DisplayState,
+    is_scene_object: bool,
+) -> bool {
     // Wireframe always shows edges; an explicitly selected body shows its own.
     if state.mode == "wireframe" {
         return true;
@@ -741,7 +744,9 @@ fn needs_edges(item: &RenderObject, state: &DisplayState, is_scene_object: bool)
     }
     // Curved sculpted keycap bodies have no meaningful crease edges: skip
     // their extraction in hybrid mode (42 Cherry keycaps dominate edge time).
-    if state.mode == "hybrid" && super::scene::is_keycap_body_id(&item.id) {
+    if state.mode == "hybrid"
+        && (super::scene::is_keycap_body_id(&item.id) || item.groups.iter().any(|g| g == "Keycaps"))
+    {
         return false;
     }
     shows_all_edges(state)
@@ -753,7 +758,7 @@ fn ensure_edges(
     state: &DisplayState,
     is_scene_object: bool,
 ) {
-    if !needs_edges(item, state, is_scene_object) {
+    if !item.visible || !item.edges_pending || !displays_edges(item, state, is_scene_object) {
         return;
     }
     item.edges_pending = false;

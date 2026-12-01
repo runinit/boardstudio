@@ -984,7 +984,12 @@ impl Renderer {
                 camera,
                 self.visible_objects()
                     .filter(|o| !is_print_layer(&o.groups))
-                    .chain(proxies.clone())
+                    .filter(|o| render::displays_edges(o, &self.state, true))
+                    .chain(
+                        proxies
+                            .clone()
+                            .filter(|o| render::displays_edges(o, &self.state, false)),
+                    )
                     .filter_map(|o| o.edges.as_ref()),
                 &lights,
             );

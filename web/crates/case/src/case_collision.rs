@@ -60,8 +60,8 @@ pub(crate) fn CaseCollisionChecks(
     // readiness check below stays a live runtime read.
     let _scope = (store.scope)();
     let _snapshot_meta = (store.snapshot_meta)();
-    let _cad_scene = store.previews.cad_scene.read();
-    let _native_preview = store.previews.native_case_preview.read();
+    drop(store.previews.cad_scene.read());
+    drop(store.previews.native_case_preview.read());
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let input = CollisionCheckInput::new(scene, preview, model_rows);
     let mut state = use_signal(CheckState::default);
