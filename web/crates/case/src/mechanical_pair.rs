@@ -636,25 +636,30 @@ fn cached_member_inputs(
     scope: &Scope,
     id: &str,
 ) -> Option<Rc<MechanicalInputs>> {
-    if scope.instance_id.as_deref() == Some(id) {
-        return effective_inputs_cached(snapshot, scope).ok();
-    }
-    let instance = snapshot
-        .document
-        .hardware
-        .as_ref()?
+    let hardware = snapshot.document.hardware.as_ref()?;
+    let instance = hardware
         .instances
         .iter()
         .find(|instance| instance.id == id)?;
-    effective_inputs_cached(
-        snapshot,
-        &Scope {
-            board_id: instance.board_id.clone(),
-            instance_id: Some(id.into()),
-            ..scope.clone()
-        },
-    )
-    .ok()
+    let member_scope = Scope {
+        board_id: instance.board_id.clone(),
+        instance_id: Some(id.into()),
+        ..scope.clone()
+    };
+    #[cfg(target_arch = "wasm32")]
+    if hardware
+        .pairs
+        .iter()
+        .any(|pair| pair.members.iter().any(|member| member == id))
+    {
+        // A paired input read can resolve the author's full assembly. The accepted
+        // worker supplies both members' inputs when it settles the selected half.
+        return boardstudio_web_host::cad_jobs::try_effective_inputs_cached(
+            snapshot,
+            &member_scope,
+        );
+    }
+    effective_inputs_cached(snapshot, &member_scope).ok()
 }
 
 fn describe_value(kind: MechanicalFeatureKind, value: &MechanicalFeatureValue) -> String {

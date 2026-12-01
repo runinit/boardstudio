@@ -118,7 +118,23 @@ fn compare(
     let carried = read(&snapshot);
     assert_eq!(carried, read(&direct));
     let captured = captured_case_inputs_cached(&snapshot, &scope).unwrap();
-    let frame = wire(&mechanical_request(&snapshot, &scope, &captured).unwrap());
+    let request = mechanical_request(&snapshot, &scope, &captured).unwrap();
+    if instance_id.is_none()
+        && let Some(outline) = snapshot
+            .scene
+            .board_outline_scenes
+            .iter()
+            .find(|entry| entry.board_id == scope.board_id)
+            .and_then(|entry| entry.case_outline.as_ref())
+    {
+        assert_eq!(
+            wire(&request.outline),
+            wire(&Some(
+                boardstudio_web_worker_host::accepted_mechanical::MechanicalOutline::from(outline)
+            ))
+        );
+    }
+    let frame = wire(&request);
     let request: MechanicalRequest<'_> = serde_json::from_slice(&frame).unwrap();
     let resolved = request
         .resolve_frame(&mut ClosureProposalCache::default())
@@ -127,6 +143,13 @@ fn compare(
     assert_eq!(wire(&resolved.assembly), carried.0);
     clear_captured_case_caches();
     assert!(prepare_captured_case_cached(&snapshot, &scope).is_err());
+    let mut stale: MechanicalResolution = serde_json::from_slice(&wire(&resolved)).unwrap();
+    stale.assembly.revision += 1;
+    assert!(matches!(
+        publish_mechanical_resolution(&snapshot, &scope, stale),
+        Err(CadJobError::Stale(_))
+    ));
+    assert!(try_resolved_mechanical_cached(&snapshot, &scope).is_none());
     publish_mechanical_resolution(&snapshot, &scope, resolved).unwrap();
     let preview = prepare_captured_case_cached(&snapshot, &scope).map(|capture| {
         wire(&(

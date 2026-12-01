@@ -324,6 +324,24 @@ impl Runtime {
             .ok_or_else(|| "The accepted preview source changed.".into())
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn ensure_accepted_mechanical_source_current(
+        &self,
+        accepted: &AcceptedSnapshot,
+        scope: &Scope,
+    ) -> Result<(), String> {
+        self.ensure_keycaps_source_current(accepted, scope)?;
+        self.with_model(|model| {
+            model.accepted.as_ref().is_some_and(|live| {
+                live.document.revision == accepted.document.revision
+                    && std::sync::Arc::ptr_eq(&live.document, &accepted.document)
+                    && std::sync::Arc::ptr_eq(&live.scene, &accepted.scene)
+            })
+        })
+        .then_some(())
+        .ok_or_else(|| "The accepted mechanical source changed.".into())
+    }
+
     /// Reuse completed meshes when the live input resolves to the same specs.
     /// A bounded 4-slot MRU keeps `generation` stable across intra-project
     /// `Case ↔ Keycaps` switches instead of thrashing one slot.
@@ -638,3 +656,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+mod accepted_mechanical;
+
+#[cfg(target_arch = "wasm32")]
+pub(super) use accepted_mechanical::MechanicalWorkerLane;

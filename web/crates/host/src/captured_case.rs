@@ -20,6 +20,7 @@ use std::sync::{Arc, Weak};
 
 struct CacheIdentity {
     doc_weak: Weak<ProjectDoc>,
+    scene_weak: Weak<SceneDelta>,
     token: SnapshotToken,
     session_epoch: SessionEpoch,
     doc_revision: u64,
@@ -31,6 +32,7 @@ impl CacheIdentity {
     fn new(snapshot: &AcceptedSnapshot, scope: &Scope) -> Self {
         Self {
             doc_weak: Arc::downgrade(&snapshot.document),
+            scene_weak: Arc::downgrade(&snapshot.scene),
             token: snapshot.token,
             session_epoch: snapshot.session_epoch,
             doc_revision: snapshot.document.revision,
@@ -52,10 +54,11 @@ impl CacheIdentity {
                 .doc_weak
                 .upgrade()
                 .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
+            && self.scene_weak.upgrade().is_some_and(|scene| Arc::ptr_eq(&scene, &snapshot.scene))
     }
 
     fn is_alive(&self) -> bool {
-        self.doc_weak.strong_count() > 0
+        self.doc_weak.strong_count() > 0 && self.scene_weak.strong_count() > 0
     }
 }
 

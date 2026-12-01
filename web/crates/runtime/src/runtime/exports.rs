@@ -266,6 +266,10 @@ impl Runtime {
         crate::platform::yield_for_paint().await;
         guard()?;
         let job = format!("case-{}", job_id.0);
+        #[cfg(target_arch = "wasm32")]
+        let prepared =
+            boardstudio_web_host::cad_jobs::prepare_captured_case_cached(snapshot, scope)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let prepared = prepare_captured_case(snapshot, scope, false)?;
         guard()?;
         let contours = captured_board_contours(snapshot, scope)?
