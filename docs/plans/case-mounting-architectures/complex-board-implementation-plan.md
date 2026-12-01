@@ -121,3 +121,7 @@ The [selected-edge audit](selected-pcb-edge-preparation-audit.md) measured featu
 ## Ordered gasket motion cuts
 
 With the dense offset strategy integrated, recheck the next measured gasket cost. The [mechanical edit audit](remaining-mechanical-edit-audit.md) counted 196 ordered polygon differences across eleven batches and about 18–19 ms of WASM on dense edits. Measure identical subject/cutter prefixes, irrelevant cutters and repeated material evaluations across adjacent height bands. Compare one exact improvement with full ordered differences, including disconnected islands, holes, clearance boundaries, collision findings and blocked output.
+
+## Repeated class merging in shared controls
+
+The [UI CPU audit](sandwich-finalization-audit.md#reusing-exact-class-results) measured repeated class merges in the first render after an accepted edit. Advance exact-input reuse to a production trial on the integrated page. Measure cold mount and changing inputs as well as warm repeated renders, retained bytes and fresh presentation. Preserve ordered conflict handling, real canvas resizes and rapid-edit coalescing. The 512-entry JavaScript probe establishes the opportunity; choose the smallest Rust implementation that retains the measured benefit.
