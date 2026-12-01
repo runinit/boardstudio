@@ -547,7 +547,7 @@ impl VerifiedModelBytes {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ModelFormat {
     Stl,
     Wrl,
@@ -728,6 +728,27 @@ impl ModelDeliveryRows {
         self.pending.extend(other.pending);
         self.failures.extend(other.failures);
     }
+
+    fn push_model(
+        &mut self,
+        id: &str,
+        reference: &str,
+        matrix: Option<[f64; 16]>,
+        result: Option<ModelResult>,
+    ) {
+        match result {
+            Some(Ok(mesh)) => self.delivered.push(DeliveredModel {
+                id: id.to_owned(),
+                mesh,
+                matrix,
+            }),
+            Some(Err(reason)) => self.failures.push(ModelFailure {
+                reference: reference.to_owned(),
+                reason,
+            }),
+            None => self.pending.push(id.to_owned()),
+        }
+    }
 }
 
 impl PartialEq for ModelDeliveryRows {
@@ -780,13 +801,30 @@ pub fn select_model_asset_id(
 type ModelResult = Result<Rc<ValidatedMesh>, String>;
 type DeliveryTask<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum MeshKey {
+    Preview(String, ModelFormat, bool),
+    Evidence(String),
+}
+
+impl MeshKey {
+    fn for_asset(asset: &ResolvedModelAsset) -> Result<Self, String> {
+        let format = ModelFormat::from_filename(&asset.filename)?;
+        // Packaged STEP can use baked geometry from the worker. A document
+        // asset with the same bytes uses the regular STEP reader.
+        let baked = format == ModelFormat::Step
+            && matches!(asset.source, ModelAssetSource::Packaged { .. });
+        Ok(Self::Preview(asset.sha256.clone(), format, baked))
+    }
+}
+
 #[derive(Default)]
 pub struct ModelDeliveryAdapter {
-    meshes: RefCell<VecDeque<(String, Rc<ValidatedMesh>)>>,
+    meshes: RefCell<VecDeque<(MeshKey, Rc<ValidatedMesh>)>>,
 }
 
 impl ModelDeliveryAdapter {
-    fn cached(&self, key: &str) -> Option<Rc<ValidatedMesh>> {
+    fn cached(&self, key: &MeshKey) -> Option<Rc<ValidatedMesh>> {
         let mut meshes = self.meshes.borrow_mut();
         let index = meshes.iter().position(|(id, _)| id == key)?;
         let entry = meshes.remove(index)?;
@@ -795,13 +833,34 @@ impl ModelDeliveryAdapter {
         Some(mesh)
     }
 
-    fn cache(&self, key: String, mesh: Rc<ValidatedMesh>) {
+    fn cache(&self, key: MeshKey, mesh: Rc<ValidatedMesh>) {
         let mut meshes = self.meshes.borrow_mut();
         meshes.retain(|(id, _)| id != &key);
         if meshes.len() == MESH_CACHE_CAPACITY {
             meshes.pop_front();
         }
         meshes.push_back((key, mesh));
+    }
+
+    pub(crate) fn clear(&self) {
+        self.meshes.borrow_mut().clear();
+    }
+
+    pub(crate) fn cached_board_models(
+        &self,
+        models: &[PcbModel],
+        selections: &BTreeMap<String, AssetSelection>,
+    ) -> ModelDeliveryRows {
+        let mut rows = ModelDeliveryRows::default();
+        for model in models {
+            let result = selected_asset(selections.get(&model.id)).and_then(MeshKey::for_asset);
+            let result = match result {
+                Ok(key) => self.cached(&key).map(Ok),
+                Err(reason) => Some(Err(reason)),
+            };
+            rows.push_model(&model.id, &model.reference, None, result);
+        }
+        rows
     }
 
     pub async fn refresh_step_evidence(
@@ -816,7 +875,7 @@ impl ModelDeliveryAdapter {
             return Err("evidence preparation became stale".into());
         }
         // A new collision batch may need a fresh worker proof for the same source.
-        let key = format!("evidence/{batch}/{}", derived_step_cache_key(sha, options)?);
+        let key = MeshKey::Evidence(format!("{batch}/{}", derived_step_cache_key(sha, options)?));
         if let Some(mesh) = self.cached(&key) {
             return Ok(mesh);
         }
@@ -894,17 +953,18 @@ impl ModelDeliveryAdapter {
         let mut assets = BTreeMap::new();
         let models = models
             .map(|(id, reference, matrix)| {
-                let asset = selected_asset(selections.get(id));
-                if let Ok(asset) = asset {
-                    assets.entry(asset.sha256.as_str()).or_insert(asset);
-                }
-                (id, reference, matrix, asset)
+                let key = selected_asset(selections.get(id)).and_then(|asset| {
+                    let key = MeshKey::for_asset(asset)?;
+                    assets.entry(key.clone()).or_insert(asset);
+                    Ok(key)
+                });
+                (id, reference, matrix, key)
             })
             .collect::<Vec<_>>();
 
-        let results = RefCell::new(BTreeMap::<&str, ModelResult>::new());
+        let results = RefCell::new(BTreeMap::new());
         let mut tasks: Vec<DeliveryTask<'_>> = Vec::new();
-        for (sha, asset) in assets {
+        for (key, asset) in assets {
             let results = &results;
             let current = is_current.clone();
             tasks.push(Box::pin(async move {
@@ -912,18 +972,18 @@ impl ModelDeliveryAdapter {
                     if !current() {
                         return Err("Model request became stale before loading".into());
                     }
-                    let format = ModelFormat::from_filename(&asset.filename)?;
-                    if let Some(mesh) = self.cached(sha) {
+                    if let Some(mesh) = self.cached(&key) {
                         return Ok(mesh);
                     }
+                    let format = ModelFormat::from_filename(&asset.filename)?;
                     let mesh = Rc::new(
                         load_and_decode(ports, asset, format, owner.clone(), current).await?,
                     );
-                    self.cache(sha.to_owned(), mesh.clone());
+                    self.cache(key.clone(), mesh.clone());
                     Ok(mesh)
                 }
                 .await;
-                results.borrow_mut().insert(sha, result);
+                results.borrow_mut().insert(key, result);
             }));
         }
         join_all(tasks).await;
@@ -933,23 +993,9 @@ impl ModelDeliveryAdapter {
 
         let results = results.into_inner();
         let mut rows = ModelDeliveryRows::default();
-        for (id, reference, matrix, asset) in models {
-            let result = asset.as_ref().map_err(String::as_str).and_then(|asset| {
-                results[asset.sha256.as_str()]
-                    .as_ref()
-                    .map_err(String::as_str)
-            });
-            match result {
-                Ok(mesh) => rows.delivered.push(DeliveredModel {
-                    id: id.to_owned(),
-                    mesh: mesh.clone(),
-                    matrix,
-                }),
-                Err(reason) => rows.failures.push(ModelFailure {
-                    reference: reference.to_owned(),
-                    reason: reason.to_owned(),
-                }),
-            }
+        for (id, reference, matrix, key) in models {
+            let result = key.and_then(|key| results[&key].clone());
+            rows.push_model(id, reference, matrix, Some(result));
         }
         Some(rows)
     }

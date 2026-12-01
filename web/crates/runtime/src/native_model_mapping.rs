@@ -31,13 +31,13 @@ pub(crate) async fn resolve_native_model_paths<
         if state
             .published
             .as_ref()
-            .is_some_and(|(published, _)| published == owner)
+            .is_some_and(|(published, rows)| published == owner && rows.pending.is_empty())
             || state.pending.as_ref() == Some(owner)
             || state.failed.as_ref() == Some(owner)
         {
             return Ok(None);
         }
-        state.published = None;
+        state.published.take_if(|(published, _)| published != owner);
         state.failed = None;
         state.pending = Some(owner.clone());
     }

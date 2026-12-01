@@ -14,6 +14,8 @@ mod backend;
 #[cfg(any(target_arch = "wasm32", test))]
 mod body_patch;
 
+use boardstudio_application::Scope;
+
 pub use backend::*;
 
 /// Backend-selected warm-pool capacity: Layout 3D, Keycaps 3D and Case 3D
@@ -72,6 +74,13 @@ pub struct ProjectedPoint {
 pub struct CanvasAttributes<'a> {
     pub accessible_name: &'a str,
     pub case_viewer: bool,
+}
+
+#[derive(Clone, Copy)]
+/// A Case projection may lack the newly accepted PCB while its preview is prepared.
+pub struct CaseCanvasScene<'a> {
+    pub scope: &'a Scope,
+    pub pcb_ready: bool,
 }
 
 /// Typed mesh payload transferred to the 3D renderer as `Float32Array` buffers instead of

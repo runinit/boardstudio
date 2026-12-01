@@ -15,7 +15,7 @@ use super::camera::ProjectionInputs;
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{Scope, SnapshotToken};
 pub use boardstudio_web_host::renderer_host::ProjectedPoint;
-use boardstudio_web_host::renderer_host::{LivePreviewBuffers, RendererPageHost};
+use boardstudio_web_host::renderer_host::{CaseCanvasScene, LivePreviewBuffers, RendererPageHost};
 use boardstudio_web_runtime::case_preview::NativePreviewSnapshot;
 use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
@@ -204,6 +204,17 @@ struct ProjectedScenePayload {
 struct RendererSceneProjection {
     identity: ViewerIdentity,
     payload: Rc<ProjectedScenePayload>,
+    case_pcb_ready: Option<bool>,
+}
+
+impl RendererSceneProjection {
+    fn case_scene(&self) -> Option<CaseCanvasScene<'_>> {
+        self.payload.warm_scene_key.as_ref()?;
+        self.case_pcb_ready.map(|pcb_ready| CaseCanvasScene {
+            scope: &self.identity.scope,
+            pcb_ready,
+        })
+    }
 }
 
 const WARM_PROJECTION_CAPACITY: usize = 3;
@@ -390,7 +401,11 @@ pub fn Viewport3D(
                     warm_scene_key,
                 )
             })?;
-            Ok(RendererSceneProjection { identity, payload })
+            Ok(RendererSceneProjection {
+                identity,
+                payload,
+                case_pcb_ready: case.map(|_| matching_preview.is_some()),
+            })
         });
         let projection = match projected {
             Ok(projection) => Rc::new(projection),
@@ -1308,7 +1323,11 @@ mod host_tests {
         })
         .unwrap();
         assert_eq!(payload.input["selectedLayer"], "");
-        let projection = Rc::new(RendererSceneProjection { identity, payload });
+        let projection = Rc::new(RendererSceneProjection {
+            identity,
+            payload,
+            case_pcb_ready: None,
+        });
         let cache = ProjectionCache {
             _source: source.clone(),
             _preview: None,
