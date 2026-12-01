@@ -7,11 +7,13 @@ use lyon_tessellation::{
 };
 
 mod containment;
-use containment::EdgeIndex;
+use containment::{EdgeIndex, Side};
 
 const MIN_INDEXED_EDGES: usize = 256;
 const MIN_CLIPPED_TRIANGLES: usize = 2_048;
 const CONTAINMENT_TOLERANCE: f32 = 0.00001;
+const MIN_SURFACE_TRIANGLES: usize = 12;
+const MIN_SURFACE_TRIANGLES_WITH_INDEX: usize = 16;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MeshData {
@@ -118,6 +120,16 @@ struct IndexPromotion {
     indexes: OnceCell<Option<Box<[Option<EdgeIndex>]>>>,
 }
 
+impl IndexPromotion {
+    fn record(&self, triangles: usize) {
+        let previous = self.clipped_triangles.get();
+        if previous < MIN_CLIPPED_TRIANGLES {
+            self.clipped_triangles
+                .set((previous + triangles).min(MIN_CLIPPED_TRIANGLES));
+        }
+    }
+}
+
 impl SurfaceClipper {
     pub(crate) fn new(contours: &[BoardContour<'_>], holes: &[Vec<[f32; 2]>]) -> Self {
         let ring = |points: &[[f32; 2]]| ClipRing {
@@ -151,6 +163,19 @@ impl SurfaceClipper {
 
     pub(crate) fn clip(&self, mesh: &mut MeshData) -> Result<(), String> {
         let promotion = self.promotion.as_ref();
+        // Require more triangles to amortize a scan of an index-eligible outline.
+        let min_surface_triangles = if promotion.is_some() {
+            MIN_SURFACE_TRIANGLES_WITH_INDEX
+        } else {
+            MIN_SURFACE_TRIANGLES
+        };
+        if mesh.indices.len() >= 3 * min_surface_triangles && self.try_expand_surface(mesh) {
+            // Preserve promotion credit and defer building the index until a surface needs it.
+            if let Some(promotion) = promotion {
+                promotion.record(mesh.indices.len() / 3);
+            }
+            return Ok(());
+        }
         if let Some(promotion) = promotion
             && promotion.clipped_triangles.get() >= MIN_CLIPPED_TRIANGLES
             && let Some(indexes) = promotion.indexes.get_or_init(|| self.index_outlines())
@@ -176,15 +201,64 @@ impl SurfaceClipper {
         // Use productive clipping as a workload estimate at surface boundaries.
         // An exterior-only surface earns no credit, and subdivision cannot count
         // its output as more work than the entire source surface.
-        if let Some(promotion) = promotion
-            && promotion.clipped_triangles.get() < MIN_CLIPPED_TRIANGLES
-        {
-            let triangles = input_indices.min(mesh.indices.len()) / 3;
-            promotion
-                .clipped_triangles
-                .set((promotion.clipped_triangles.get() + triangles).min(MIN_CLIPPED_TRIANGLES));
+        if let Some(promotion) = promotion {
+            promotion.record(input_indices.min(mesh.indices.len()) / 3);
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn try_expand_surface(&self, mesh: &mut MeshData) -> bool {
+        let count = mesh.indices.len() / 3 * 3;
+        if self.outlines.is_empty() || mesh.positions.is_empty() || count > u32::MAX as usize {
+            return false;
+        }
+        let mut bbox = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for &[x, y, _] in &mesh.positions {
+            if !x.is_finite() || !y.is_finite() {
+                return false;
+            }
+            bbox = [
+                bbox[0].min(x),
+                bbox[1].min(y),
+                bbox[2].max(x),
+                bbox[3].max(y),
+            ];
+        }
+        let Some(outline) = self
+            .outlines
+            .iter()
+            .find(|r| strictly_contains(r.bounds, bbox))
+        else {
+            return false;
+        };
+        if outline.points.len() < 3
+            || self.holes.iter().any(|r| overlap(bbox, r.bounds))
+            || !outline_contains_surface(bbox, &outline.points, mesh)
+        {
+            return false;
+        }
+
+        // Match the direct-triangle branches in clip_with, including duplicated
+        // vertices, source normals, sequential indices, and the absence of colors.
+        let mut result = MeshData {
+            positions: Vec::with_capacity(count),
+            normals: Vec::with_capacity(count),
+            indices: Vec::with_capacity(count),
+            colors: None,
+        };
+        for &index in &mesh.indices[..count] {
+            result.positions.push(mesh.positions[index as usize]);
+            result.normals.push(mesh.normals[index as usize]);
+            result.indices.push(result.indices.len() as u32);
+        }
+        *mesh = result;
+        true
     }
 
     fn index_outlines(&self) -> Option<Box<[Option<EdgeIndex>]>> {
@@ -328,7 +402,12 @@ fn polygon_contains(point: [f32; 2], polygon: &[[f32; 2]]) -> bool {
 
 #[inline(always)]
 fn edge_crosses_ray(a: [f32; 2], b: [f32; 2], [x, y]: [f32; 2]) -> bool {
-    (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
+    (a[1] > y) != (b[1] > y) && x < edge_ray_x(a, b, y)
+}
+
+#[inline(always)]
+fn edge_ray_x(a: [f32; 2], b: [f32; 2], y: f32) -> f32 {
+    (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
 }
 
 #[inline(always)]
@@ -365,6 +444,68 @@ fn strictly_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
 fn edge_end(ring: &[[f32; 2]], start: usize) -> [f32; 2] {
     let next = start + 1;
     ring[if next == ring.len() { 0 } else { next }]
+}
+
+fn outline_contains_surface(bbox: [f32; 4], outline: &[[f32; 2]], mesh: &MeshData) -> bool {
+    let [left, bottom, right, top] = bbox;
+    let mut inside = false;
+    for (i, &a) in outline.iter().enumerate() {
+        let b = edge_end(outline, i);
+        let side = Side::new(a, b);
+        if !side.is_finite() {
+            return false;
+        }
+        if side.may_straddle(bbox) {
+            // Disjoint AABBs alone cannot rule out rounded proper crossings.
+            // Use the stock test where its orientation bound is inconclusive.
+            let edge_bounds = bounds(&[a, b]);
+            if overlap(bbox, edge_bounds)
+                || mesh.indices.as_chunks::<3>().0.iter().any(|triangle| {
+                    let [p, q, r] = triangle.map(|i| {
+                        let [x, y, _] = mesh.positions[i as usize];
+                        [x, y]
+                    });
+                    segments_cross(a, b, p, q)
+                        || segments_cross(a, b, q, r)
+                        || segments_cross(a, b, r, p)
+                })
+            {
+                return false;
+            }
+        }
+
+        let low = a[1].min(b[1]);
+        let high = a[1].max(b[1]);
+        if low > top || high < bottom {
+            continue;
+        }
+        if low == high {
+            if a[0].min(b[0]) <= right && a[0].max(b[0]) >= left {
+                return false;
+            }
+            continue;
+        }
+        // The stock rounded ray intersection is monotone over the active Y
+        // interval. Keep it to one side across the full interval. At vertex
+        // heights, incident right-hand edges toggle in pairs, including across
+        // horizontal runs. Check rounded endpoint classification to prove this.
+        let lo_x = edge_ray_x(a, b, bottom.max(low));
+        let hi_x = edge_ray_x(a, b, top.min(high));
+        let to_right = if lo_x > right && hi_x > right {
+            true
+        } else if lo_x < left && hi_x < left {
+            false
+        } else {
+            return false;
+        };
+        for [x, y] in [a, b] {
+            if bottom <= y && y <= top && !(if to_right { x > right } else { x < left }) {
+                return false;
+            }
+        }
+        inside ^= to_right && low <= bottom && bottom < high;
+    }
+    inside
 }
 
 fn triangle_fully_inside(polygon: &[[f32; 2]; 3], outline: &[[f32; 2]]) -> bool {
@@ -1016,6 +1157,96 @@ mod tests {
     }
 
     #[test]
+    fn whole_surface_clipping_matches_ordered_triangle_clipping() {
+        let square = [[-12., -12.], [12., -12.], [12., 12.], [-12., 12.]];
+        let island = [[23., 23.], [29., 23.], [29., 29.], [23., 29.]];
+        let cutout = vec![[1., 1.], [2., 1.], [2., 2.], [1., 2.]];
+        let a = [2.1858141, 2.4246151];
+        let b = [3.8611388, 4.244195];
+        let c = [5.2427573, 5.744779];
+        let d = [6.5744257, 7.191112];
+        let roundoff = [square[0], square[1], square[2], square[3], a, b];
+        let notch = [
+            [0., 0.],
+            [4., 0.],
+            [4., 4.],
+            [3., 4.],
+            [3., 1.],
+            [1., 1.],
+            [1., 4.],
+            [0., 4.],
+        ];
+        // The stock f32 predicate can report a crossing between disjoint AABBs.
+        assert!(b[0] < c[0] && segments_cross(a, b, c, d));
+
+        let interior = [[-0.0, 2.], [0.5, 2.], [0.5, 3.], [0., 3.]];
+        let bits = |values: &[[f32; 3]]| {
+            values
+                .iter()
+                .map(|v| v.map(f32::to_bits))
+                .collect::<Vec<_>>()
+        };
+        let square: &[[f32; 2]] = &square;
+        let cases = [
+            (interior, &[square][..], std::slice::from_ref(&cutout), true),
+            (interior, &[], std::slice::from_ref(&cutout), false),
+            (interior, &[&island, square], &[], true),
+            (
+                [[-12., 2.], [-11., 2.], [-11., 3.], [-12., 3.]],
+                &[square],
+                &[],
+                false,
+            ),
+            (
+                [[2., 2.], [3., 1.], [3., 2.], [2., 1.]],
+                &[square],
+                std::slice::from_ref(&cutout),
+                false,
+            ),
+            (
+                [[0.5, 3.], [3.5, 3.], [2., 0.5], [2., 0.7]],
+                &[&notch],
+                &[],
+                false,
+            ),
+            ([c, d, [5.3, 5.8], [6.1, 6.]], &[&roundoff], &[], false),
+        ];
+        for (xy, outlines, holes, admits) in cases {
+            let contours: Vec<_> = outlines
+                .iter()
+                .map(|&points| BoardContour {
+                    points,
+                    hole: false,
+                })
+                .collect();
+            let clipper = SurfaceClipper::new(&contours, holes);
+            let mut indices = [0, 1, 2, 3, 2, 0, 1, 1, 1].repeat(6);
+            indices.extend([2, 3]);
+            let mut trial = MeshData {
+                positions: xy.map(|[x, y]| [x, y, -0.0]).to_vec(),
+                normals: vec![[0., 0., -1.], [0., -0.0, 1.], [1., 1., 0.], [-0.0, 1., -1.]],
+                indices,
+                colors: Some(vec![[0.25, 0.5, 1.0]; 4]),
+            };
+            let mut stock = trial.clone();
+            assert_eq!(clipper.try_expand_surface(&mut trial.clone()), admits);
+            clipper
+                .clip_with(
+                    &mut stock,
+                    clipper.outlines.iter(),
+                    |ring| ring,
+                    |ring, polygon| triangle_fully_inside(polygon, &ring.points),
+                )
+                .unwrap();
+            clipper.clip(&mut trial).unwrap();
+            assert_eq!(trial.indices, stock.indices);
+            assert_eq!(bits(&trial.positions), bits(&stock.positions));
+            assert_eq!(bits(&trial.normals), bits(&stock.normals));
+            assert_eq!(trial.colors, stock.colors);
+        }
+    }
+
+    #[test]
     fn surface_clipping_promotes_only_after_productive_work() {
         let ring: Vec<_> = (0..MIN_INDEXED_EDGES)
             .map(|i| {
@@ -1048,6 +1279,10 @@ mod tests {
         assert!(promotion.indexes.get().is_none());
         let mut linear = print(0.0, 1);
         clipper.clip(&mut linear).unwrap();
+        assert!(promotion.indexes.get().is_none());
+
+        let mut whole_surface = print(0.0, MIN_SURFACE_TRIANGLES_WITH_INDEX);
+        clipper.clip(&mut whole_surface).unwrap();
         assert!(promotion.indexes.get().is_none());
 
         let mut indexed = print(0.0, 1);
