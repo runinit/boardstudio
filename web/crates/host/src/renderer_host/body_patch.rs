@@ -23,12 +23,7 @@ impl<'a> BodyPatch<'a> {
         let old_base = old.base_scene.as_ref()?;
         let base = next.base_scene.as_ref()?;
         if !authored_scene_matches(old_input, input)
-            || !base
-                .as_object()?
-                .keys()
-                .all(|key| matches!(key.as_str(), "board" | "reference" | "moduleBodies"))
-            || !base["board"].is_object()
-            || !(Rc::ptr_eq(old_base, base) || old_base == base)
+            || !(Rc::ptr_eq(old_base, base) || old_base.same_board(base))
             || old.models.len() != next.models.len()
             || !old
                 .models
@@ -143,6 +138,8 @@ fn same_mesh(a: &SceneMeshEntry, b: &SceneMeshEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_host::CaseSceneBase;
+    use boardstudio_model::model::{BoardReference, PcbPreview};
     use serde_json::json;
 
     fn mesh(id: &str) -> SceneMeshEntry {
@@ -164,18 +161,31 @@ mod tests {
             "view": "assembled", "keepCamera": true, "hidden": [], "selectedLayer": "",
             "mechanicalStack": [{"id": "pcb", "z": 0.0}, {"id": "top", "z": 2.0}],
         });
+        let mut pcb: PcbPreview = serde_json::from_value(json!({
+            "revision": 1, "thickness": 1.6, "diagnostics": [],
+            "contours": [{"hole": false, "points": [{"x": 0.0, "y": 1.0}, {"x": 1.0, "y": 0.0}]}],
+            "holes": [[{"x": 0.5, "y": 0.5}, {"x": 0.6, "y": 0.5}]],
+            "surfaces": [
+                {"layer": "F.SilkS", "text": "1", "points": [], "width": 0.0, "filled": false, "rotation": 0.0, "textSize": 1.0},
+                {"layer": "F.Cu", "text": "", "points": [], "width": 0.2, "filled": false, "rotation": 0.0, "textSize": 0.0}
+            ],
+            "models": [{
+                "id": "switch:0", "reference": "SW1", "path": "models/old.step",
+                "pose": {"at": {"x": 1.0, "y": 0.0}, "rotation": 0.0}, "side": "front",
+                "offset": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "rotation": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "scale": {"x": 1.0, "y": 1.0, "z": 1.0}
+            }]
+        })).unwrap();
+        let reference: BoardReference = serde_json::from_value(json!({
+            "id": "import", "boardId": "board", "assetId": "pcb",
+            "enabled": true, "modelAssets": {}, "elevation": 1.0,
+            "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}
+        }))
+        .unwrap();
+        let contours = std::mem::take(&mut pcb.contours);
         let meshes = SceneMeshBuffers {
-            base_scene: Some(Rc::new(json!({
-                "board": {
-                    "thickness": 1.6,
-                    "contours": [{"hole": false, "points": [{"x": 0.0, "y": 1.0}, {"x": 1.0, "y": 0.0}]}],
-                    "holes": [[{"x": 0.5, "y": 0.5}, {"x": 0.6, "y": 0.5}]],
-                    "surfaces": [{"layer": "F.SilkS", "text": "1"}, {"layer": "F.Cu", "width": 0.2}],
-                    "models": [{"id": "switch:0", "path": "models/old.step", "pose": {"at": {"x": 1.0, "y": 0.0}}}],
-                },
-                "reference": {"elevation": 1.0},
-                "moduleBodies": [],
-            }))),
+            base_scene: Some(Rc::new(CaseSceneBase::new(pcb, contours, Some(reference)))),
             bodies: vec![mesh("remove"), mesh("top"), mesh("stable"), mesh("lines")],
             body_hashes: vec![Some(1); 4],
             models: vec![mesh("switch:0")],
@@ -208,27 +218,27 @@ mod tests {
     #[test]
     fn changed_canonical_pcb_asset_or_appearance_requires_a_complete_scene() {
         let (input, old) = scene();
-        let changed_base = |next: &mut SceneMeshBuffers, path: &[&str], replacement: Value| {
-            let base = Rc::make_mut(next.base_scene.as_mut().unwrap());
-            *base.pointer_mut(&format!("/{}", path.join("/"))).unwrap() = replacement;
-        };
-        for (path, replacement) in [
-            (&["board", "thickness"][..], json!(2.0)),
-            (&["board", "contours", "0", "points", "0", "x"], json!(0.1)),
-            (&["board", "holes", "0", "0", "x"], json!(0.7)),
+        for (field, change) in [
             (
-                &["board", "surfaces"],
-                json!([{"layer": "F.Cu", "width": 0.2}, {"layer": "F.SilkS", "text": "1"}]),
+                "thickness",
+                (|base: &mut CaseSceneBase| base.preview.thickness = 2.0) as fn(&mut CaseSceneBase),
             ),
-            (&["board", "models", "0", "path"], json!("models/new.step")),
-            (&["board", "models", "0", "pose", "at", "x"], json!(2.0)),
-            (&["reference", "elevation"], json!(1.5)),
+            ("contours", |base| base.contours[0].points[0].x = 0.1),
+            ("holes", |base| base.preview.holes[0][0].x = 0.7),
+            ("surfaces", |base| base.preview.surfaces.swap(0, 1)),
+            ("model asset", |base| {
+                base.preview.models[0].path = "models/new.step".into()
+            }),
+            ("model pose", |base| base.preview.models[0].pose.at.x = 2.0),
+            ("reference", |base| {
+                base.reference.as_mut().unwrap().elevation = 1.5
+            }),
         ] {
-            let mut next = old.clone();
-            changed_base(&mut next, path, replacement);
+            let (_, mut next) = scene();
+            change(Rc::get_mut(next.base_scene.as_mut().unwrap()).unwrap());
             assert!(
                 BodyPatch::plan(&input, &old, &input, &next).is_none(),
-                "{path:?}"
+                "{field}"
             );
         }
         for change in [

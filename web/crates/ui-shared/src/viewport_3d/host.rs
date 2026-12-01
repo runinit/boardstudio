@@ -776,7 +776,7 @@ impl ViewportSource {
                     cad,
                     preview,
                     model_rows: preview.and(model_rows),
-                    models: preview.map_or(&[], |preview| preview.preview.models.as_slice()),
+                    models: preview.map_or(&[], |preview| preview.pcb.preview().models.as_slice()),
                 })
             }
             Self::Layout(preview, retained_for) => {

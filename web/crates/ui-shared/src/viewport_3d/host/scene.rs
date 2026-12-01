@@ -5,7 +5,7 @@ use crate::viewport_3d::geometry::{
     transformed_module_points,
 };
 use boardstudio_model::model::{Board, Contour, PcbModel, ProjectDoc, Transform};
-use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
+use boardstudio_web_host::renderer_host::{CaseSceneBase, SceneMeshBuffers, SceneMeshEntry};
 use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
 use boardstudio_web_runtime::case_preview::{CapturedCaseInputs, preview_model_part_ids};
 use serde_json::{Value, json};
@@ -179,7 +179,6 @@ pub(super) fn project_source(
 
 struct WarmBaseScene {
     key: u64,
-    packet: Rc<Value>,
     bodies: Vec<SceneMeshEntry>,
     models: Vec<SceneMeshEntry>,
     layers: Vec<(String, String)>,
@@ -238,7 +237,8 @@ fn project_case(
         // A live PCB lease can survive a later revision with identical PCB
         // inputs. The newer Case capture can then supply updated legends.
         (Some(scene), preview)
-            if preview.is_none_or(|p| scene.snapshot.document.revision > p.preview.revision) =>
+            if preview
+                .is_none_or(|p| scene.snapshot.document.revision > p.pcb.preview().revision) =>
         {
             boardstudio_web_host::cad_jobs::captured_case_inputs_cached(
                 &scene.snapshot,
@@ -257,7 +257,7 @@ fn project_case(
         .find(|board| board.id == identity.scope.board_id)
         .ok_or("Case board is unavailable in the selected scene")?;
     let (thickness, contours) = if let Some(preview) = preview {
-        (preview.preview.thickness, preview.contours.as_slice())
+        (preview.pcb.preview().thickness, preview.pcb.contours())
     } else {
         let scene = scene.ok_or("Case scene is unavailable")?;
         (board.thickness, scene.contours.as_ref())
@@ -270,7 +270,7 @@ fn project_case(
     let proc_top = if stack.is_empty() { thickness } else { 0.0 };
     let model_parts = preview
         .filter(|_| model_rows.is_some_and(|rows| !rows.delivered.is_empty()))
-        .map(|p| preview_model_part_ids(document, transforms, &board.id, &p.preview));
+        .map(|p| preview_model_part_ids(document, transforms, &board.id, p.pcb.preview()));
     let delivered_parts: BTreeSet<&str> = model_rows
         .into_iter()
         .flat_map(|rows| &rows.delivered)
@@ -290,7 +290,7 @@ fn project_case(
     hash_models(model_rows, &mut hash);
     if let Some(preview) = preview {
         Some(preview.content_fingerprint).hash(&mut hash);
-        hash_reference(preview.board_reference.as_ref(), &mut hash);
+        hash_reference(preview.pcb.reference(), &mut hash);
     } else {
         Option::<[u8; 32]>::None.hash(&mut hash);
         hash_contours(thickness, contours, &mut hash);
@@ -338,16 +338,8 @@ fn project_case(
         {
             *slot = Some(body_geometry_hash(&entry.positions, &entry.normals));
         }
-        let pcb = preview.map(|preview| &preview.preview);
-        let reference = preview.and_then(|preview| preview.board_reference.as_ref());
-        let packet = Rc::new(json!({
-            "board": board_packet(0, thickness, contours, pcb, pcb.map_or(&[][..], |pcb| &pcb.models)),
-            "reference": reference.map(reference_packet),
-            "moduleBodies": [],
-        }));
         let base = Rc::new(WarmBaseScene {
             key,
-            packet,
             bodies,
             models,
             layers,
@@ -430,7 +422,10 @@ fn project_case(
         meshes: SceneMeshBuffers {
             bodies,
             models: base.models.clone(),
-            base_scene: Some(base.packet.clone()),
+            base_scene: Some(preview.map_or_else(
+                || Rc::new(CaseSceneBase::outline(thickness, contours.to_vec())),
+                |preview| preview.pcb.clone(),
+            )),
             body_hashes,
         },
         layers,
@@ -1309,26 +1304,28 @@ mod tests {
             lease: capture.lease,
             owner: capture.owner,
             inputs: capture.inputs,
-            contours: capture.contours,
             path_assets: capture.path_assets,
-            board_reference: None,
-            preview: PcbPreview {
-                revision: identity.revision,
-                thickness: 1.6,
-                contours: exact.contours.to_vec(),
-                surfaces: vec![PcbSurface {
-                    layer: "F.SilkS".into(),
-                    points: vec![Vec2 { x: 1., y: 2. }, Vec2 { x: 3., y: 4. }],
-                    width: 0.2,
-                    filled: false,
-                    text: String::new(),
-                    rotation: 0.,
-                    text_size: 0.,
-                }],
-                holes: Vec::new(),
-                models: Vec::new(),
-                diagnostics: Vec::new(),
-            },
+            pcb: Rc::new(CaseSceneBase::new(
+                PcbPreview {
+                    revision: identity.revision,
+                    thickness: 1.6,
+                    contours: exact.contours.to_vec(),
+                    surfaces: vec![PcbSurface {
+                        layer: "F.SilkS".into(),
+                        points: vec![Vec2 { x: 1., y: 2. }, Vec2 { x: 3., y: 4. }],
+                        width: 0.2,
+                        filled: false,
+                        text: String::new(),
+                        rotation: 0.,
+                        text_size: 0.,
+                    }],
+                    holes: Vec::new(),
+                    models: Vec::new(),
+                    diagnostics: Vec::new(),
+                },
+                capture.contours,
+                None,
+            )),
         });
         let source = case_source(Rc::new(exact), Some(preview.clone()));
         let edited_source = case_source(Rc::new(edited), Some(preview.clone()));
@@ -1375,24 +1372,27 @@ mod tests {
             packet,
             second.meshes.base_scene.as_ref().unwrap()
         ));
-        assert_eq!(
-            first.meshes.base_scene.as_ref().unwrap()["board"]["surfaces"][0]["layer"],
-            "F.SilkS"
-        );
+        assert_eq!(packet.preview().surfaces[0].layer, "F.SilkS");
         assert!(Rc::ptr_eq(
             &first.meshes.bodies[2].positions,
             &second.meshes.bodies[2].positions
         ));
 
         let light = project(&source, "light", &preview, &rows);
-        assert!(!Rc::ptr_eq(
+        assert!(Rc::ptr_eq(
             packet,
             light.meshes.base_scene.as_ref().unwrap()
         ));
 
         let mut new_preview = (*preview).clone();
         new_preview.content_fingerprint[0] ^= 1;
-        new_preview.preview.surfaces[0].width += 0.1;
+        let mut changed_pcb = preview.pcb.preview().clone();
+        changed_pcb.surfaces[0].width += 0.1;
+        new_preview.pcb = Rc::new(CaseSceneBase::new(
+            changed_pcb,
+            preview.pcb.contours().to_vec(),
+            None,
+        ));
         let new_preview = Rc::new(new_preview);
         let new_preview_source = if let ViewportSource::Case(case) = &source {
             case_source(
@@ -1404,14 +1404,21 @@ mod tests {
         };
         let changed_preview = project(&new_preview_source, "dark", &new_preview, &rows);
         assert_eq!(
-            changed_preview.meshes.base_scene.as_ref().unwrap()["board"]["surfaces"][0]["width"],
+            changed_preview
+                .meshes
+                .base_scene
+                .as_ref()
+                .unwrap()
+                .preview()
+                .surfaces[0]
+                .width,
             0.2 + 0.1
         );
 
         let mut new_rows = rows.clone();
         new_rows.delivered[0].mesh = Rc::new((*rows.delivered[0].mesh).clone());
         let changed_model = project(&source, "dark", &preview, &new_rows);
-        assert!(!Rc::ptr_eq(
+        assert!(Rc::ptr_eq(
             packet,
             changed_model.meshes.base_scene.as_ref().unwrap()
         ));

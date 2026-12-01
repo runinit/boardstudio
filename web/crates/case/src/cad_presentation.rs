@@ -893,10 +893,10 @@ fn CasePanelBody(
             }
             if let Some(preview) = accepted_preview.as_ref()
                 && let Some(rows) = model_rows
-                && (rows.delivered.len() != preview.preview.models.len() || !rows.failures.is_empty())
+                && (rows.delivered.len() != preview.pcb.preview().models.len() || !rows.failures.is_empty())
             {
                 Collapsible { class: "absolute top-[46px] right-3 z-[6] max-w-[min(420px,calc(100%-24px))] border border-border bg-card px-[9px] py-1.5 max-[760px]:top-14 max-[760px]:right-2 max-[760px]:max-w-[calc(100%-16px)]", default_open: false,
-                    CollapsibleTrigger { class: "text-xs text-muted-foreground", aria_label: "Board models: {rows.delivered.len()} of {preview.preview.models.len()} decoded", "Board models: {rows.delivered.len()} of {preview.preview.models.len()} decoded" }
+                    CollapsibleTrigger { class: "text-xs text-muted-foreground", aria_label: "Board models: {rows.delivered.len()} of {preview.pcb.preview().models.len()} decoded", "Board models: {rows.delivered.len()} of {preview.pcb.preview().models.len()} decoded" }
                     CollapsibleContent { class: "data-[open=false]:hidden",
                         for failure in rows.failures.iter() {
                             Alert { variant: AlertVariant::Destructive, AlertDescription { "{failure.reference}: {failure.reason}" } }
@@ -1127,7 +1127,7 @@ mod tests {
             physical_fingerprint: None,
             mechanical: None,
             fidelity: CaseSceneFidelity::Exact,
-            contours: preview.contours.clone().into(),
+            contours: preview.pcb.contours().to_vec().into(),
         });
         runtime.set_cad_scene_test(Some(scene.clone()));
         slices.cad_scene.set(Some(PtrRc(scene)));

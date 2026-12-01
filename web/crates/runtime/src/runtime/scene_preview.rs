@@ -77,12 +77,12 @@ impl Runtime {
     // Rebind verified geometry to the new preview before the PCB becomes
     // visible. A row's transform still comes from this preview's PCB packet.
     fn bind_cached_case_models(&self, preview: &NativePreviewSnapshot) {
-        let models = &preview.preview.models;
+        let models = &preview.pcb.preview().models;
         let paths = unique_model_paths(models);
         let ids = boardstudio_core_kernel::generators::model_asset_ids_for_paths(&paths);
         let selections = board_model_selections(
             models,
-            preview.board_reference.as_ref(),
+            preview.pcb.reference(),
             &preview.path_assets,
             &preview.inputs.0,
             &paths.into_iter().zip(ids).collect(),
@@ -118,7 +118,7 @@ impl Runtime {
         let Some(bundled_ids_by_path) = resolve_native_model_paths(
             &self.previews.native_model_delivery,
             &preview.owner,
-            unique_model_paths(&preview.preview.models),
+            unique_model_paths(&preview.pcb.preview().models),
             || self.native_preview_snapshot_is_current(&preview),
             || self.notify_dirty(DirtySlices::PREVIEWS),
             |paths| async move {
@@ -131,8 +131,8 @@ impl Runtime {
         };
         let results = batch
             .deliver_board_models(
-                &preview.preview.models,
-                preview.board_reference.as_ref(),
+                &preview.pcb.preview().models,
+                preview.pcb.reference(),
                 &preview.path_assets,
                 &preview.inputs.0,
                 &bundled_ids_by_path,
@@ -683,7 +683,7 @@ mod tests {
             .unwrap();
         assert_eq!(cache.borrow().as_ref().unwrap().0, layout_key);
         let initial = runtime.native_case_preview().unwrap();
-        assert_eq!(initial.preview, layout_pcb);
+        assert_eq!(initial.pcb.preview(), &layout_pcb);
         let key = runtime.native_case_preview_key().unwrap();
         runtime.set_native_model_delivery_test(&initial, Default::default());
 
@@ -762,7 +762,12 @@ mod tests {
         ))
         .unwrap();
         assert_ne!(
-            runtime.native_case_preview().unwrap().preview.contours,
+            runtime
+                .native_case_preview()
+                .unwrap()
+                .pcb
+                .preview()
+                .contours,
             layout_pcb.contours
         );
         assert_eq!(cache.borrow().as_ref().unwrap().0, canonical);

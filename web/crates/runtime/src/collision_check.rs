@@ -53,7 +53,7 @@ impl CollisionCheckInput {
             && (self
                 .preview
                 .as_ref()
-                .is_none_or(|preview| preview.preview.models.is_empty())
+                .is_none_or(|preview| preview.pcb.preview().models.is_empty())
                 || self
                     .rows
                     .as_ref()
@@ -124,15 +124,20 @@ async fn run_checks(
     let mut errors = Vec::new();
     if let (Some(preview), Some(rows)) = (&input.preview, &input.rows) {
         for model in &rows.delivered {
-            let placement = preview.preview.models.iter().find(|row| row.id == model.id);
+            let placement = preview
+                .pcb
+                .preview()
+                .models
+                .iter()
+                .find(|row| row.id == model.id);
             let transform = model.matrix.map(Ok).unwrap_or_else(|| {
                 placement
                     .ok_or_else(|| "model placement is missing".to_owned())
                     .and_then(|row| {
                         physical_pcb_model_row_transform_f64(
                             row,
-                            preview.preview.thickness,
-                            preview.board_reference.as_ref(),
+                            preview.pcb.preview().thickness,
+                            preview.pcb.reference(),
                             scene
                                 .mechanical
                                 .as_ref()
