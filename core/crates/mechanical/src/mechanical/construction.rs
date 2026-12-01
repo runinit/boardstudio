@@ -12,10 +12,11 @@ pub(super) fn finalize_assembly(
     contours: &[Contour],
     compiled_pcb_requirements: &[super::joints::CompiledPcbRequirement],
     component_volumes: &[(String, CaseOpening)],
-) {
+    retain_prepared: bool,
+) -> Option<PreparedCaseAssemblyIR> {
     let (document, config) = (resolver.document, resolver.config);
     // Stage 4: Single preparation, DFM screening, module case findings, and mechanical checks.
-    match crate::case::prepare(&resolver.result.case) {
+    let prepared = match crate::case::prepare(&resolver.result.case) {
         Ok(prepared) => {
             resolver.validate_gasket_motion(component_volumes, &prepared);
             let result = &mut resolver.result;
@@ -31,6 +32,7 @@ pub(super) fn finalize_assembly(
             result.generation_blocked |= !findings.is_empty();
             result.diagnostics.extend(findings);
             result.finding_markers.extend(markers);
+            retain_prepared.then_some(prepared)
         }
         Err(message) => {
             let result = &mut resolver.result;
@@ -42,8 +44,9 @@ pub(super) fn finalize_assembly(
                 message,
                 target_ids: vec![],
             });
+            None
         }
-    }
+    };
     let result = &mut resolver.result;
     result.diagnostics.extend(crate::mechanical_checks::check(
         config,
@@ -73,6 +76,7 @@ pub(super) fn finalize_assembly(
         config,
         compiled_pcb_requirements,
     );
+    prepared.filter(|_| !result.generation_blocked)
 }
 
 fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) -> PartDescriptor {

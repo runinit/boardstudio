@@ -87,7 +87,14 @@ struct ResolvedMechanicalCacheEntry {
     identity: CacheIdentity,
     assembly: Rc<MechanicalAssembly>,
     configuration: MechanicalConfiguration,
-    prepared: Option<Result<Rc<PreparedCaseAssemblyIR>, String>>,
+    preparation: CasePreparation,
+}
+
+enum CasePreparation {
+    // Finalization may supply CAD early. Subset exports see a cache miss
+    // until a full request has passed the host's admission checks.
+    AwaitingFullRequest(Option<Rc<PreparedCaseAssemblyIR>>),
+    Requested(Result<Rc<PreparedCaseAssemblyIR>, String>),
 }
 
 thread_local! {
@@ -127,7 +134,7 @@ pub fn try_resolved_mechanical_cached(
 }
 
 /// Resolve and cache the accepted snapshot's mechanical assembly for `scope`, sharing one
-/// `CoreEngine::resolve_mechanical` computation across the Case inspector, CAD generation,
+/// mechanical resolution across the Case inspector, CAD generation,
 /// and repeated workspace visits.
 pub fn resolved_mechanical_cached(
     snapshot: &AcceptedSnapshot,
@@ -163,7 +170,8 @@ pub fn resolved_mechanical_cached(
         .find(|entry| entry.board_id == scope.board_id)
         .map(|entry| entry.contours.as_slice())
         .unwrap_or_default();
-    let mut assembly = CoreEngine::resolve_mechanical(effective_document, contours);
+    let (mut assembly, prepared) =
+        CoreEngine::resolve_mechanical_with_prepared(effective_document, contours);
     // Linked features can block a single half even if its stack still resolves.
     if effective_document
         .hardware
@@ -180,6 +188,10 @@ pub fn resolved_mechanical_cached(
                 .cloned(),
         );
     }
+    // Linked-case checks above can block an otherwise successful preparation.
+    let carried = prepared
+        .filter(|_| !assembly.generation_blocked)
+        .map(Rc::new);
     let assembly = Rc::new(assembly);
     RESOLVED_MECHANICAL_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -191,7 +203,7 @@ pub fn resolved_mechanical_cached(
             identity: CacheIdentity::new(snapshot, scope),
             assembly: assembly.clone(),
             configuration: configuration.clone(),
-            prepared: None,
+            preparation: CasePreparation::AwaitingFullRequest(carried),
         });
     });
     Ok((assembly, configuration))
@@ -399,26 +411,26 @@ fn prepared_case_cached(
     scope: &Scope,
     assembly: &MechanicalAssembly,
 ) -> Result<Rc<PreparedCaseAssemblyIR>, CadJobError> {
-    if let Some(cached) = RESOLVED_MECHANICAL_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .iter()
-            .find(|entry| entry.identity.matches(snapshot, scope))
-            .and_then(|entry| entry.prepared.clone())
-    }) {
-        return cached.map_err(CadJobError::Blocked);
-    }
-    let computed = CoreEngine::prepare_case(&assembly.case).map(Rc::new);
-    RESOLVED_MECHANICAL_CACHE.with(|cache| {
-        if let Some(entry) = cache
-            .borrow_mut()
-            .iter_mut()
-            .find(|entry| entry.identity.matches(snapshot, scope))
-        {
-            entry.prepared = Some(computed.clone());
-        }
-    });
-    computed.map_err(CadJobError::Blocked)
+    let prepare = || CoreEngine::prepare_case(&assembly.case).map(Rc::new);
+    RESOLVED_MECHANICAL_CACHE
+        .with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let Some(entry) = cache.iter_mut().find(|entry| {
+                entry.identity.matches(snapshot, scope)
+                    && std::ptr::eq(entry.assembly.as_ref(), assembly)
+            }) else {
+                return prepare();
+            };
+            match &mut entry.preparation {
+                CasePreparation::Requested(prepared) => prepared.clone(),
+                CasePreparation::AwaitingFullRequest(carried) => {
+                    let prepared = carried.take().map_or_else(prepare, Ok);
+                    entry.preparation = CasePreparation::Requested(prepared.clone());
+                    prepared
+                }
+            }
+        })
+        .map_err(CadJobError::Blocked)
 }
 
 /// Reuse the cached full-assembly prepared CAD for single-process JLC exports,
@@ -436,8 +448,10 @@ pub fn prepared_case_bodies_cached(
             .borrow()
             .iter()
             .find(|entry| entry.identity.matches(snapshot, scope))
-            .and_then(|entry| entry.prepared.clone())
-            .and_then(|result| result.ok())
+            .and_then(|entry| match &entry.preparation {
+                CasePreparation::Requested(Ok(prepared)) => Some(prepared.clone()),
+                _ => None,
+            })
     })?;
     let mut prepared = (*cached).clone();
     prepared
@@ -1090,17 +1104,69 @@ mod tests {
     fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
         let (snapshot, scope) = cache_fixture();
         let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
+        let carried = carried_preparation(&snapshot, &scope).upgrade().unwrap();
+        let keep = BTreeSet::from(["plate"]);
+        assert!(prepared_case_bodies_cached(&snapshot, &scope, &keep).is_none());
+
+        // The same revision and snapshot key cannot admit a different assembly.
+        let mut foreign = (*assembly).clone();
+        foreign.case.bodies[0].body.id = "foreign-body".into();
+        let uncached = prepared_case_cached(&snapshot, &scope, &foreign).unwrap();
+        assert_eq!(uncached.bodies[0].body.id, "foreign-body");
+        assert!(prepared_case_bodies_cached(&snapshot, &scope, &keep).is_none());
+
+        let mut stale = snapshot.clone();
+        Arc::make_mut(&mut stale.scene).revision += 1;
+        assert!(matches!(
+            prepare_captured_case(&stale, &scope, false),
+            Err(CadJobError::Stale(_))
+        ));
+
+        let capture = prepare_captured_case(&snapshot, &scope, false).unwrap();
         let first = prepared_case_cached(&snapshot, &scope, &assembly).unwrap();
-        let again = prepared_case_cached(&snapshot, &scope, &assembly).unwrap();
-        assert!(
-            Rc::ptr_eq(&first, &again),
-            "same accepted identity must reuse cached PreparedCaseAssemblyIR"
+        assert!(Rc::ptr_eq(&first, &carried));
+        assert_eq!(
+            prepared_case_cached(&snapshot, &scope, &foreign)
+                .unwrap()
+                .bodies[0]
+                .body
+                .id,
+            "foreign-body"
+        );
+        let reference = CoreEngine::prepare_case(&assembly.case).unwrap();
+        assert_eq!(wire(&capture.prepared), wire(&reference));
+        let (effective, scene) = captured_case_inputs(&snapshot, &scope).unwrap();
+        let before = CoreEngine::resolve_mechanical(&effective, &scene.board_contours[0].contours);
+        assert_eq!(wire(&capture.mechanical_assembly.unwrap()), wire(&before));
+
+        let mut subset = assembly.case.clone();
+        subset
+            .bodies
+            .retain(|entry| keep.contains(entry.body.id.as_str()));
+        assert_eq!(
+            wire(&prepared_case_bodies_cached(&snapshot, &scope, &keep).unwrap()),
+            wire(&CoreEngine::prepare_case(&subset).unwrap()),
         );
 
         let with_pcb = prepare_captured_case(&snapshot, &scope, true).unwrap();
-        let without_pcb = prepare_captured_case(&snapshot, &scope, false).unwrap();
         assert_eq!(with_pcb.prepared.bodies.len(), first.bodies.len() + 1);
-        assert_eq!(without_pcb.prepared.bodies.len(), first.bodies.len());
+        assert_eq!(
+            with_pcb.prepared.bodies.last().unwrap().body.id,
+            "pcb-reference"
+        );
+        assert_eq!(
+            wire(&with_pcb.prepared.bodies[..first.bodies.len()]),
+            wire(&first.bodies)
+        );
+        let reference_only = CoreEngine::prepare_case(&CaseAssemblyIR {
+            revision: snapshot.document.revision,
+            bodies: vec![assembly.pcb_reference.clone().unwrap()],
+        })
+        .unwrap();
+        assert_eq!(
+            wire(&with_pcb.prepared.bodies[first.bodies.len()..]),
+            wire(&reference_only.bodies)
+        );
         assert!(Rc::ptr_eq(
             &first,
             &prepared_case_cached(&snapshot, &scope, &assembly).unwrap()
@@ -1108,6 +1174,11 @@ mod tests {
 
         let mut other_token = snapshot.clone();
         other_token.token = SnapshotToken(2);
+        assert!(prepared_case_bodies_cached(&other_token, &scope, &keep).is_none());
+        assert!(!Rc::ptr_eq(
+            &first,
+            &prepared_case_cached(&other_token, &scope, &assembly).unwrap()
+        ));
         let (other_assembly, _) = resolved_mechanical_cached(&other_token, &scope).unwrap();
         assert!(!Rc::ptr_eq(
             &first,
@@ -1121,6 +1192,79 @@ mod tests {
             &first,
             &prepared_case_cached(&other_doc, &scope, &doc_assembly).unwrap()
         ));
+    }
+
+    #[test]
+    fn carried_preparation_follows_physical_scope_and_cache_eviction() {
+        let (mut snapshot, board_scope) = cache_fixture();
+        Arc::make_mut(&mut snapshot.document).hardware = Some(serde_json::from_value(serde_json::json!({
+            "instances": [{"id":"right", "name":"Right", "boardId":"board", "half":"right", "role":"central", "flipped":true}]
+        })).unwrap());
+        let instance_scope = Scope {
+            instance_id: Some("right".into()),
+            scope_epoch: 1,
+            ..board_scope.clone()
+        };
+        let (board, _) = resolved_mechanical_cached(&snapshot, &board_scope).unwrap();
+        let board_carried = carried_preparation(&snapshot, &board_scope);
+        let (instance, _) = resolved_mechanical_cached(&snapshot, &instance_scope).unwrap();
+        let instance_carried = carried_preparation(&snapshot, &instance_scope);
+        assert!(!Rc::ptr_eq(&board, &instance));
+        assert!(!std::rc::Weak::ptr_eq(&board_carried, &instance_carried));
+        let flipped = prepare_captured_case(&snapshot, &instance_scope, false).unwrap();
+        assert_eq!(flipped.identity.instance_id.as_deref(), Some("right"));
+        assert_eq!(
+            wire(&flipped.prepared),
+            wire(&CoreEngine::prepare_case(&instance.case).unwrap())
+        );
+        assert_ne!(
+            wire(&flipped.prepared),
+            wire(&CoreEngine::prepare_case(&board.case).unwrap())
+        );
+
+        let return_scope = Scope {
+            scope_epoch: 2,
+            ..board_scope.clone()
+        };
+        let board_again = carried_preparation(&snapshot, &return_scope);
+        assert!(std::rc::Weak::ptr_eq(&board_carried, &board_again));
+        assert!(
+            prepared_case_bodies_cached(&snapshot, &return_scope, &BTreeSet::from(["plate"]))
+                .is_none()
+        );
+
+        // Keep the accepted document and both assemblies alive. The oldest
+        // cached preparation must still be released when the entry is evicted.
+        for token in 2..=4 {
+            let mut another = snapshot.clone();
+            another.token = SnapshotToken(token);
+            resolved_mechanical_cached(&another, &board_scope).unwrap();
+        }
+        assert!(board_carried.upgrade().is_none());
+        assert!(instance_carried.upgrade().is_some());
+        clear_captured_case_caches();
+        assert!(instance_carried.upgrade().is_none());
+    }
+
+    fn carried_preparation(
+        snapshot: &AcceptedSnapshot,
+        scope: &Scope,
+    ) -> std::rc::Weak<PreparedCaseAssemblyIR> {
+        RESOLVED_MECHANICAL_CACHE.with(|cache| {
+            let cache = cache.borrow();
+            let entry = cache
+                .iter()
+                .find(|entry| entry.identity.matches(snapshot, scope))
+                .unwrap();
+            let CasePreparation::AwaitingFullRequest(Some(carried)) = &entry.preparation else {
+                panic!("expected unclaimed preparation");
+            };
+            Rc::downgrade(carried)
+        })
+    }
+
+    fn wire(value: &(impl serde::Serialize + ?Sized)) -> Vec<u8> {
+        serde_json::to_vec(value).unwrap()
     }
 }
 
