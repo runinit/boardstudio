@@ -174,6 +174,21 @@ impl CoreEngine {
         )
     }
 
+    /// Resolve an accepted board using the caller's project-scoped proposal cache.
+    pub fn resolve_accepted_mechanical_with_closure_proposals(
+        document: &ProjectDoc,
+        contours: &[Contour],
+        accepted: Option<&CaseOutlineProjection>,
+        proposals: &mut mechanical::ClosureProposalCache,
+    ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+        mechanical::resolve_with_closure_proposals(
+            mirrored_half::project_document(document).geometry(),
+            contours,
+            accepted,
+            Some(proposals),
+        )
+    }
+
     pub fn prepare_case(ir: &CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
         case::prepare(ir)
     }

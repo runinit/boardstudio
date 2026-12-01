@@ -29,6 +29,7 @@ mod keepouts;
 mod outline_prep;
 mod part_geometry;
 mod placement;
+pub use placement::ClosureProposalCache;
 mod ports;
 pub use ports::{auto_port_candidates, part_mounting_candidates};
 mod profiles;
@@ -624,7 +625,7 @@ impl<'a> MechanicalResolver<'a> {
 }
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
-    resolve_inner(document, contours, None, None)
+    resolve_inner(document, contours, None, None, None)
 }
 
 /// Resolve a host-bound case and retain successful preparation for its compiled case IR.
@@ -641,8 +642,18 @@ pub fn resolve_with_accepted_outline(
     contours: &[Contour],
     accepted: Option<&CaseOutlineProjection>,
 ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+    resolve_with_closure_proposals(document, contours, accepted, None)
+}
+
+/// Resolve using the host's optional project-scoped closure proposal.
+pub fn resolve_with_closure_proposals(
+    document: &ProjectDoc,
+    contours: &[Contour],
+    accepted: Option<&CaseOutlineProjection>,
+    proposals: Option<&mut ClosureProposalCache>,
+) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
     let mut prepared = None;
-    let assembly = resolve_inner(document, contours, accepted, Some(&mut prepared));
+    let assembly = resolve_inner(document, contours, accepted, Some(&mut prepared), proposals);
     (assembly, prepared)
 }
 
@@ -651,6 +662,7 @@ fn resolve_inner(
     contours: &[Contour],
     accepted: Option<&CaseOutlineProjection>,
     preparation: Option<&mut Option<PreparedCaseAssemblyIR>>,
+    proposals: Option<&mut ClosureProposalCache>,
 ) -> MechanicalAssembly {
     let accepted = accepted.map(|outline| (outline, contours));
     let mut diagnostics = Vec::new();
@@ -833,6 +845,7 @@ fn resolve_inner(
         &mut keepouts,
         contours,
         &datums,
+        proposals,
     );
     let precision_plate_mount = seed_flags.precision_plate_mount;
     let gasket = seed_flags.gasket;

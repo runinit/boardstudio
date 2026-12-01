@@ -155,6 +155,7 @@ pub(super) fn seed_closure_and_suspension_mounts(
     keepouts: &mut KeepoutMap,
     contours: &[Contour],
     datums: &datums::EnclosureDatums,
+    proposals: Option<&mut placement::ClosureProposalCache>,
 ) -> ClosureSeedFlags {
     let gasket = compilers::is_gasket_architecture(effective_config);
     let sheet = construction::uses_sheet_bottom(effective_config);
@@ -164,12 +165,13 @@ pub(super) fn seed_closure_and_suspension_mounts(
         Some(EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. })
     );
     if !gasket && !monolithic_tray && !precision_plate_mount {
-        result.suggested_mounts = placement::closures(
+        result.suggested_mounts = placement::closures_with_cache(
             effective_config,
             contours,
             &result.plate_contours,
             keepouts,
             effective_config.plate_to_pcb - datums.floor_z,
+            proposals,
         );
         if effective_config.closure_mounts.is_none() && !sheet {
             let switches = keepouts
