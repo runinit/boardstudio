@@ -3,10 +3,9 @@
 use super::gasket::ring_edges;
 use super::keepouts::{KeepoutKind, KeepoutMap, edge_distance};
 use super::part_geometry::battery_keepout;
-use crate::geometry2d::{
-    contour_bounds, distance, inside_outline, points_bounds, polygon_within_contours,
-};
+use crate::geometry2d::{contour_bounds, distance, points_bounds, polygon_within_contours};
 use crate::model::*;
+use boardstudio_contracts::polygon_contains;
 
 pub(super) const AUTO_SUSPENSION_PREFIX: &str = "auto-suspension-";
 pub(super) const MOUNT_PROPOSAL_PREFIX: &str = "mount-proposal-";
@@ -141,6 +140,35 @@ struct Candidate {
     margin: f64,
 }
 
+struct SearchRing<'a> {
+    bounds: (Vec2, Vec2),
+    contour: &'a Contour,
+}
+
+impl<'a> SearchRing<'a> {
+    fn collect(contours: &'a [Contour]) -> Vec<Self> {
+        contours
+            .iter()
+            .map(|contour| Self {
+                bounds: points_bounds(&contour.points),
+                contour,
+            })
+            .collect()
+    }
+
+    fn contains(rings: &[Self], at: Vec2) -> bool {
+        let contains = |ring: &Self| {
+            let (lo, hi) = ring.bounds;
+            // Outside this half-open Y interval, no edge can cross the ray.
+            at.y >= lo.y && at.y < hi.y && polygon_contains(&ring.contour.points, at)
+        };
+        rings
+            .iter()
+            .any(|ring| !ring.contour.hole && contains(ring))
+            && !rings.iter().any(|ring| ring.contour.hole && contains(ring))
+    }
+}
+
 pub(in crate::mechanical) struct MountSearch<'a> {
     pub(super) material: &'a [Contour],
     pub(super) pcb: Option<&'a [Contour]>,
@@ -245,20 +273,12 @@ impl MountSearch<'_> {
         };
         // Hoist per-ring bounds so the scan below prunes rings by AABB before
         // paying for segment-accurate edge distances.
-        type RingCache<'a> = ((Vec2, Vec2), &'a [Vec2]);
-        let material: Vec<RingCache<'_>> = self
-            .material
-            .iter()
-            .map(|ring| (points_bounds(&ring.points), &ring.points[..]))
-            .collect();
-        let pcb_rings: Option<Vec<RingCache<'_>>> = self.pcb.map(|pcb| {
-            pcb.iter()
-                .map(|ring| (points_bounds(&ring.points), &ring.points[..]))
-                .collect()
-        });
-        let edge_min = |cached: &[RingCache<'_>], at: Vec2| {
+        let material = SearchRing::collect(self.material);
+        let pcb_rings = self.pcb.map(SearchRing::collect);
+        let edge_min = |cached: &[SearchRing<'_>], at: Vec2| {
             let mut best = f64::INFINITY;
-            for ((lo, hi), points) in cached {
+            for ring in cached {
+                let (lo, hi) = ring.bounds;
                 let dx = if at.x < lo.x {
                     lo.x - at.x
                 } else if at.x > hi.x {
@@ -276,7 +296,7 @@ impl MountSearch<'_> {
                 if dx * dx + dy * dy > best * best {
                     continue;
                 }
-                let distance = edge_distance(points, at);
+                let distance = edge_distance(&ring.contour.points, at);
                 if distance < best {
                     best = distance;
                 }
@@ -286,7 +306,7 @@ impl MountSearch<'_> {
         let candidates: Vec<_> = grid(self.material, radius + setback)
             .chain(self.interstice_seeds())
             .filter_map(|at| {
-                if !inside_outline(at, self.material) {
+                if !SearchRing::contains(&material, at) {
                     return None;
                 }
                 // Keepout rejection first: its per-entry AABB prefilter is
@@ -317,23 +337,22 @@ impl MountSearch<'_> {
                 if margin + 1e-7 < setback {
                     return None;
                 }
-                let pcb_edge = pcb_rings.as_ref().map(|rings| edge_min(rings, at));
-                let rim = self.pcb.is_some_and(|pcb| {
-                    margin >= self.rim_margin
-                        && !inside_outline(at, pcb)
-                        && pcb_edge.is_some_and(|edge| edge >= radius + setback)
-                });
-                // When a closure clearance hole (radius + clearance) overlaps the PCB,
-                // leave at least 0.8 mm of solid FR-4 edge web outside the hole.
-                const MIN_PCB_EDGE_WEB: f64 = 0.8;
-                if let Some(pcb) = self.pcb
-                    && !rim
-                    && (!inside_outline(at, pcb)
-                        || pcb_edge
-                            .is_some_and(|edge| edge + 1e-7 < radius + setback + MIN_PCB_EDGE_WEB))
-                {
-                    return None;
-                }
+                let rim = if let Some(rings) = &pcb_rings {
+                    let pcb_edge = edge_min(rings, at);
+                    let pcb_inside = SearchRing::contains(rings, at);
+                    let rim =
+                        margin >= self.rim_margin && !pcb_inside && pcb_edge >= radius + setback;
+                    // Leave at least 0.8 mm of solid FR-4 edge web outside the closure hole.
+                    const MIN_PCB_EDGE_WEB: f64 = 0.8;
+                    if !rim
+                        && (!pcb_inside || pcb_edge + 1e-7 < radius + setback + MIN_PCB_EDGE_WEB)
+                    {
+                        return None;
+                    }
+                    rim
+                } else {
+                    false
+                };
                 let clean_upper = match upper_clearance {
                     Some(_) => {
                         let screw_head = (hole_diameter * 0.5 + 0.9 + setback).max(radius);
@@ -507,4 +526,38 @@ pub(super) fn closures(
         mount.height = Some(height);
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry2d::inside_outline;
+    use crate::test_support::rectangle;
+
+    #[test]
+    fn mount_search_preserves_outline_membership_at_ring_bounds() {
+        let mut hole = rectangle(2., 3., 6., 8.);
+        hole.hole = true;
+        let mut touching_hole = rectangle(6., 5., 9., 8.);
+        touching_hole.hole = true;
+        let contours = [
+            rectangle(0., 0., 12., 12.),
+            rectangle(20., 2., 32., 10.),
+            hole,
+            touching_hole,
+        ];
+        let rings = SearchRing::collect(&contours);
+        for x in [-1., 0., 2., 4., 6., 9., 12., 16., 20., 24., 32.] {
+            for bound in [0_f64, 2., 3., 5., 8., 10., 12.] {
+                for y in [bound.next_down(), bound, bound.next_up()] {
+                    let at = Vec2 { x, y };
+                    assert_eq!(
+                        SearchRing::contains(&rings, at),
+                        inside_outline(at, &contours),
+                        "{at:?}",
+                    );
+                }
+            }
+        }
+    }
 }
