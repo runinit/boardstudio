@@ -1,6 +1,7 @@
 //! Direct preview of planar bands and trailing half-space cuts.
 use super::{
     BodyOp, CaseKind, Feature, MeshBuffers, PreparedCaseIR, Z_EPS,
+    bands::canonical_f64_bits,
     brep3d::orthonormal_frame,
     case_context, check_coordinates, check_op_span, contours, is_pure_flat_sheet,
     layered_and_3d_ops, preview_flat_sheet_mesh, region_features, region_inputs, snap_heights,
@@ -968,7 +969,7 @@ fn surface_components(triangles: &[Triangle], require_single: bool) -> bool {
     let mut components = Components::default();
     let mut edges: HashMap<([u64; 3], [u64; 3]), EdgeUse> =
         HashMap::with_capacity((triangles.len() * 3) / 2);
-    let vertex_key = |p: Point3| [p.x, p.y, p.z].map(|v| if v == 0. { 0 } else { v.to_bits() });
+    let vertex_key = |p: Point3| [p.x, p.y, p.z].map(canonical_f64_bits);
     for triangle in triangles {
         let id = components.add();
         let keys = triangle.map(vertex_key);

@@ -1,4 +1,6 @@
 //! Tessellate the validated layer boundaries in model coordinates.
+use super::bands::canonical_f64_bits;
+use super::brep3d::wrap_angle;
 use super::brep::{EdgeCurve, EdgeUse, Face, Point3, Strip, Support, Topology, Vector3};
 use crate::profile::closed_oriented_shell_triangle_iter;
 use boardstudio_contracts::{ExportMeshOptions, Pose3};
@@ -7,7 +9,6 @@ use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
-    f64::consts::{PI, TAU},
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -71,7 +72,7 @@ pub(crate) fn tessellate(
         .filter(|face| face.strips.is_empty())
         .filter_map(|face| match face.support {
             Support::Plane { origin, u, v } if u.z == 0. && v.z == 0. => {
-                Some(coordinate_key(origin.z))
+                Some(canonical_f64_bits(origin.z))
             }
             _ => None,
         })
@@ -231,13 +232,13 @@ fn render_strips<'a>(
         }
         let same = |low, high| same_section(topology, low, high) && height(low) < height(high);
         let above = strips.iter().position(|next| {
-            !cap_levels.contains(&coordinate_key(height(current.upper)))
+            !cap_levels.contains(&canonical_f64_bits(height(current.upper)))
                 && next.lower == current.upper
                 && same(current.lower, current.upper)
                 && same(current.upper, next.upper)
         });
         let below = strips.iter().position(|next| {
-            !cap_levels.contains(&coordinate_key(height(current.lower)))
+            !cap_levels.contains(&canonical_f64_bits(height(current.lower)))
                 && next.upper == current.lower
                 && same(next.lower, current.lower)
                 && same(current.lower, current.upper)
@@ -296,9 +297,7 @@ fn same_section(topology: &Topology, a: EdgeUse, b: EdgeUse) -> bool {
         }
 }
 
-fn coordinate_key(value: f64) -> u64 {
-    if value == 0. { 0 } else { value.to_bits() }
-}
+
 
 #[derive(Default)]
 struct EdgeSamples(HashMap<usize, Vec<Point3>>);
@@ -424,10 +423,7 @@ impl From<String> for CapError {
     }
 }
 
-fn wrap_angle(angle: f64) -> f64 {
-    let wrapped = angle.rem_euclid(TAU);
-    if wrapped > PI { wrapped - TAU } else { wrapped }
-}
+
 
 fn unstripped_face(face: &Face, samples: &EdgeSamples) -> std::result::Result<FaceMesh, CapError> {
     match face.support {
@@ -709,7 +705,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let uncapped = HashSet::new();
-        let capped = HashSet::from([coordinate_key(high)]);
+        let capped = HashSet::from([canonical_f64_bits(high)]);
         // The thin interval can merge in either direction. The shared cap at
         // its upper edge requires it to merge into the strip below.
         assert_eq!(
@@ -721,7 +717,7 @@ mod tests {
             [[0, 2], [2, 3]]
         );
 
-        let both_capped = HashSet::from([coordinate_key(low), coordinate_key(high)]);
+        let both_capped = HashSet::from([canonical_f64_bits(low), canonical_f64_bits(high)]);
         assert_eq!(
             ranges(&render_strips(&topology, &face, &both_capped)),
             [[0, 1], [1, 2], [2, 3]]

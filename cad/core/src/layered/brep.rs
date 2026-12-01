@@ -1,7 +1,7 @@
 //! Exact boundary of generated layer solids. Edge indices belong to one region.
 
+use super::brep3d::{curved_segment_area2, wrap_angle};
 use cgmath::InnerSpace;
-use std::f64::consts::{PI, TAU};
 
 pub(crate) type Point3 = cgmath::Point3<f64>;
 pub(crate) type Vector3 = cgmath::Vector3<f64>;
@@ -216,10 +216,7 @@ impl Region {
     }
 }
 
-fn wrap_angle(angle: f64) -> f64 {
-    let wrapped = angle.rem_euclid(TAU);
-    if wrapped > PI { wrapped - TAU } else { wrapped }
-}
+
 
 /// Computes the exact signed volume of a closed oriented shell using the 3D
 /// divergence theorem over planar and cylindrical/conical face boundary loops.
@@ -259,7 +256,7 @@ pub(crate) fn shell_signed_volume(topology: &Topology, faces: &[Face]) -> Result
                             } => {
                                 let s = if edge.forward { sweep } else { -sweep };
                                 let sign = if normal.dot(n_sup) >= 0. { 1. } else { -1. };
-                                sign * radius * radius * (s - s.sin())
+                                sign * curved_segment_area2(radius * radius, s)
                             }
                             EdgeCurve::Ellipse {
                                 normal,
@@ -270,7 +267,7 @@ pub(crate) fn shell_signed_volume(topology: &Topology, faces: &[Face]) -> Result
                             } => {
                                 let s = if edge.forward { sweep } else { -sweep };
                                 let sign = if normal.dot(n_sup) >= 0. { 1. } else { -1. };
-                                sign * major_radius * minor_radius * (s - s.sin())
+                                sign * curved_segment_area2(major_radius * minor_radius, s)
                             }
                         };
                         area2 += (a - reference).cross(b - reference).dot(n_sup) + segment;

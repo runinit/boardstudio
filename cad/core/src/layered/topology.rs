@@ -1,3 +1,4 @@
+use super::bands::canonical_f64_bits;
 use super::brep::{Point3, Vector3};
 use super::{
     Feature,
@@ -42,11 +43,12 @@ struct Cache {
 type EdgeKey = ([u64; 3], [u64; 3], [u64; 4]);
 type SurfaceKey = [u64; 6];
 
-fn bits(x: f64) -> u64 {
-    if x == 0. { 0 } else { x.to_bits() }
-}
 fn key(p: Point3) -> [u64; 3] {
-    [bits(p.x), bits(p.y), bits(p.z)]
+    [
+        canonical_f64_bits(p.x),
+        canonical_f64_bits(p.y),
+        canonical_f64_bits(p.z),
+    ]
 }
 impl Cache {
     fn vertex(&mut self, point: Point3) -> usize {
@@ -76,7 +78,7 @@ impl Cache {
         };
         let support = circle.map_or([0; 4], |circle| {
             let [x, y] = circle.center;
-            [bits(x), bits(y), bits(circle.radius), bits(bulge.signum())]
+            [canonical_f64_bits(x), canonical_f64_bits(y), canonical_f64_bits(circle.radius), canonical_f64_bits(bulge.signum())]
         });
         let k = (key(first), key(last), support);
         if key(first) == key(last) {
@@ -176,7 +178,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             .flat_map(|band| [(band.low, &band.lower), (band.high, &band.upper)]),
     );
     for (z, profile) in profiles {
-        by_z.entry(bits(z))
+        by_z.entry(canonical_f64_bits(z))
             .or_default()
             .extend(rings(profile).iter().flat_map(ring_points));
     }
@@ -185,7 +187,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
     let mut points: Vec<PartitionPoint> = Vec::new();
     let mut by_circle: HashMap<[u64; 3], Vec<[f64; 2]>> = HashMap::new();
     for p in by_z.into_values().flatten() {
-        let xy_key = [bits(p.xy[0]), bits(p.xy[1])];
+        let xy_key = [canonical_f64_bits(p.xy[0]), canonical_f64_bits(p.xy[1])];
         if let Some(&idx) = dedup_map.get(&xy_key) {
             let existing = &mut points[idx];
             for line in p.lines {
@@ -196,7 +198,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             for circle in p.circles {
                 if !existing.circles.contains(&circle) {
                     existing.circles.push(circle);
-                    let ckey = [bits(circle.0[0]), bits(circle.0[1]), bits(circle.1)];
+                    let ckey = [canonical_f64_bits(circle.0[0]), canonical_f64_bits(circle.0[1]), canonical_f64_bits(circle.1)];
                     by_circle.entry(ckey).or_default().push(p.xy);
                 }
             }
@@ -204,7 +206,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             let idx = points.len();
             dedup_map.insert(xy_key, idx);
             for &circle in &p.circles {
-                let ckey = [bits(circle.0[0]), bits(circle.0[1]), bits(circle.1)];
+                let ckey = [canonical_f64_bits(circle.0[0]), canonical_f64_bits(circle.0[1]), canonical_f64_bits(circle.1)];
                 by_circle.entry(ckey).or_default().push(p.xy);
             }
             points.push(p);
@@ -266,9 +268,9 @@ fn partitions(
         let sign = a.bulge.signum();
         let span = arc_distance(circle.center, first, last, sign);
         let ckey = [
-            bits(circle.center[0]),
-            bits(circle.center[1]),
-            bits(circle.radius),
+            canonical_f64_bits(circle.center[0]),
+            canonical_f64_bits(circle.center[1]),
+            canonical_f64_bits(circle.radius),
         ];
         if let Some(candidates) = index.by_circle.get(&ckey) {
             for &xy in candidates {
@@ -308,9 +310,9 @@ fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], feature
             .iter()
             .filter(|band| band.active[feature_index])
             .flat_map(|band| [band.low, band.high])
-            .map(|z| bits(feature.radius_at(z)))
+            .map(|z| canonical_f64_bits(feature.radius_at(z)))
             .collect();
-        let key = |radius| [bits(center[0]), bits(center[1]), radius];
+        let key = |radius| [canonical_f64_bits(center[0]), canonical_f64_bits(center[1]), radius];
         let directions: Vec<_> = radii
             .iter()
             .filter_map(|&radius| index.by_circle.get(&key(radius)))
@@ -445,7 +447,7 @@ fn surface_key(
             v: Vector3::unit_z(),
         };
         Ok((
-            [0, bits(normal.x), bits(normal.y), bits(d), 0, 0],
+            [0, canonical_f64_bits(normal.x), canonical_f64_bits(normal.y), canonical_f64_bits(d), 0, 0],
             support,
             false,
         ))
@@ -464,10 +466,10 @@ fn surface_key(
         Ok((
             [
                 1,
-                bits(x),
-                bits(y),
-                bits(intercept),
-                bits(slope),
+                canonical_f64_bits(x),
+                canonical_f64_bits(y),
+                canonical_f64_bits(intercept),
+                canonical_f64_bits(slope),
                 positive as u64,
             ],
             support,
@@ -847,7 +849,7 @@ mod tests {
         let existing = [0., 4.];
         index
             .by_circle
-            .get_mut(&[0, 0, bits(4.)])
+            .get_mut(&[0, 0, canonical_f64_bits(4.)])
             .unwrap()
             .push(existing);
         propagate_cone_partitions(&mut index, &[band], &[feature]);
@@ -883,7 +885,7 @@ mod tests {
         assert!(shared.circles.contains(&([0., 0.], 2.)));
         assert!(shared.circles.contains(&([1., 0.], 1.)));
         for (center, radius) in [([0., 0.], 2.), ([1., 0.], 1.)] {
-            let key = [bits(center[0]), bits(center[1]), bits(radius)];
+            let key = [canonical_f64_bits(center[0]), canonical_f64_bits(center[1]), canonical_f64_bits(radius)];
             assert!(
                 index
                     .by_circle

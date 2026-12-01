@@ -122,7 +122,14 @@ pub(super) fn eval_edge_use_point(edge_use: EdgeUse, topology: &Topology, u: f64
     eval_edge_point(edge, topology, if edge_use.forward { u } else { 1.0 - u })
 }
 
-/// Computes `2 * signed_area` of a closed planar `ring` with respect to `n_hat`.
+/// Curved-edge contribution `r_a * r_b * (s - sin s)` to `2 * signed_area`.
+///
+/// Shared by `ring_signed_area2_plane` and `brep::shell_signed_volume` so the
+/// exact circle/ellipse segment term cannot drift between the two call sites.
+/// The caller applies the directed sweep `s` and the support-orientation sign.
+pub(super) fn curved_segment_area2(radius_product: f64, sweep: f64) -> f64 {
+    radius_product * (sweep - sweep.sin())
+}
 pub(super) fn ring_signed_area2_plane(
     ring: &Ring,
     topology: &Topology,
@@ -143,7 +150,7 @@ pub(super) fn ring_signed_area2_plane(
             } => {
                 let s = if edge_use.forward { sweep } else { -sweep };
                 let sign = if normal.dot(n_hat) >= 0. { 1. } else { -1. };
-                sign * radius * radius * (s - s.sin())
+                sign * curved_segment_area2(radius * radius, s)
             }
             EdgeCurve::Ellipse {
                 normal,
@@ -154,7 +161,7 @@ pub(super) fn ring_signed_area2_plane(
             } => {
                 let s = if edge_use.forward { sweep } else { -sweep };
                 let sign = if normal.dot(n_hat) >= 0. { 1. } else { -1. };
-                sign * major_radius * minor_radius * (s - s.sin())
+                sign * curved_segment_area2(major_radius * minor_radius, s)
             }
         };
         area2 += (a - r0).cross(b - r0).dot(n_hat) + seg;
