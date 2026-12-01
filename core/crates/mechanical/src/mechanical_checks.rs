@@ -6,7 +6,9 @@ use crate::model::{
 use boardstudio_contracts::polygon_contains;
 
 use crate::case::offset_opening;
-use crate::geometry2d::{distance, point_segment_distance, ring_distance};
+use crate::geometry2d::{
+    cross, distance, iter_bounds, point_segment_distance, ring_distance, segments_cross,
+};
 use crate::mechanical::dfm::{self, JLC_VERSION, LEGACY_VERSION};
 
 const EPSILON: f64 = 1e-7;
@@ -233,13 +235,13 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             );
         }
     }
+    let bounds: Vec<_> = contours.iter().map(|c| contact_bounds(&c.points)).collect();
     for (index, a) in contours.iter().enumerate() {
         for (other, b) in contours.iter().enumerate().skip(index + 1) {
             if !a.hole && !b.hole {
                 continue;
             }
-            let distance = ring_distance(&a.points, &b.points);
-            if distance <= EPSILON {
+            if rings_touch(&a.points, bounds[index], &b.points, bounds[other]) {
                 add(
                     format!("intersection:{index}:{other}"),
                     Severity::Error,
@@ -251,6 +253,74 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
         }
     }
     findings
+}
+
+fn contact_bounds(points: &[Vec2]) -> Option<(Vec2, Vec2)> {
+    // With coordinates bounded by 2^16, each subtraction in the endpoint
+    // projection has error below 2^-34 mm. Larger and nonfinite inputs use
+    // the original distance loop.
+    const MAX_COORDINATE: f64 = 65_536.0;
+    let mut bounded = !points.is_empty();
+    let bounds = iter_bounds(points.iter().copied().inspect(|point| {
+        bounded &= point.x.abs() <= MAX_COORDINATE && point.y.abs() <= MAX_COORDINATE;
+    }));
+    bounded.then_some(bounds)
+}
+
+fn rings_touch(
+    a: &[Vec2],
+    a_bounds: Option<(Vec2, Vec2)>,
+    b: &[Vec2],
+    b_bounds: Option<(Vec2, Vec2)>,
+) -> bool {
+    if let (Some((a_min, a_max)), Some((b_min, b_max))) = (a_bounds, b_bounds) {
+        // The extra EPSILON covers rounding of the gap and of p - a - t * (b - a).
+        // With t clamped to [0, 1], rounding of t * (b - a) cannot extend the edge.
+        let separation = 2.0 * EPSILON;
+        let separated = a_min.x - b_max.x > separation
+            || b_min.x - a_max.x > separation
+            || a_min.y - b_max.y > separation
+            || b_min.y - a_max.y > separation;
+        if separated {
+            let crossing = if a.len() <= b.len() {
+                possible_crossing(a, b, b_min, b_max)
+            } else {
+                possible_crossing(b, a, a_min, a_max)
+            };
+            if !crossing {
+                return false;
+            }
+        }
+    }
+    ring_distance(a, b) <= EPSILON
+}
+
+fn possible_crossing(a: &[Vec2], b: &[Vec2], b_min: Vec2, b_max: Vec2) -> bool {
+    ring_edges(a).any(|(a0, a1)| {
+        // The rounded cross product is monotone along each axis. Opposite box
+        // corners bound the signs it can produce, even for nearly collinear
+        // edges where the stock crossing test can report contact outside the box.
+        let (lo_x, hi_x) = if a1.y > a0.y {
+            (b_max.x, b_min.x)
+        } else {
+            (b_min.x, b_max.x)
+        };
+        let (lo_y, hi_y) = if a1.x < a0.x {
+            (b_max.y, b_min.y)
+        } else {
+            (b_min.y, b_max.y)
+        };
+        cross(a0, a1, Vec2 { x: lo_x, y: lo_y }) < 0.0
+            && cross(a0, a1, Vec2 { x: hi_x, y: hi_y }) > 0.0
+            && ring_edges(b).any(|(b0, b1)| segments_cross(a0, a1, b0, b1))
+    })
+}
+
+fn ring_edges(points: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> {
+    points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
 }
 
 fn expected_layer_thickness(config: &MechanicalConfiguration, part_id: &str) -> Option<f64> {
@@ -371,6 +441,63 @@ mod tests {
             (ring_distance(&square(0.0, 0.0, 2.0), &square(2.4, 0.0, 2.0)) - 0.4).abs() < EPSILON
         );
     }
+
+    #[test]
+    fn plate_ring_contact_preserves_the_inclusive_distance_threshold() {
+        let edge = [Vec2 { x: 0.0, y: -1.0 }, Vec2 { x: 0.0, y: 1.0 }];
+        for (gap, expected) in [
+            (0.0, true),
+            (EPSILON.next_down(), true),
+            (EPSILON, true),
+            (EPSILON.next_up(), false),
+            (2.0 * EPSILON, false),
+            (1.0, false),
+        ] {
+            let point = [Vec2 { x: gap, y: 0.0 }];
+            assert_eq!(
+                rings_touch(&edge, contact_bounds(&edge), &point, contact_bounds(&point)),
+                expected,
+                "gap {gap}"
+            );
+        }
+        assert!(!rings_touch(&edge, contact_bounds(&edge), &[], None));
+    }
+
+    #[test]
+    fn plate_ring_contact_preserves_rounded_crossing_and_projection() {
+        let p = |x, y| Vec2 { x, y };
+        let left = [
+            p(1.2711039286655674, 0.22214088399654153),
+            p(0.7737668942551971, -0.17750428926849937),
+        ];
+        let right = [
+            p(3.337092524848235, 1.8823075584206654),
+            p(4.103681026361742, 2.4983151615414947),
+        ];
+        // Rounding gives the nearly collinear edges opposite signs in both
+        // crossing tests even though their x intervals are disjoint.
+        assert!(left[0].x < right[0].x && left[1].x < right[0].x);
+        let prefixed_left = [p(2.9, 2.0), left[0], left[1]];
+        let prefixed_right = [p(3.0, 2.0), right[0], right[1]];
+        let long = [p(1e16, 0.0), p(0.0, 0.0)];
+        let point = [p(-1.0, 0.0)];
+        let nonfinite = [p(f64::NAN, 0.0), point[0]];
+        for (a, b, expected) in [
+            (left.as_slice(), right.as_slice(), true),
+            // The running gap skips the same rounded crossing in this order.
+            (prefixed_left.as_slice(), prefixed_right.as_slice(), false),
+            // Endpoint projection rounds away the 1 mm gap at this scale.
+            (long.as_slice(), point.as_slice(), true),
+            (nonfinite.as_slice(), point.as_slice(), true),
+        ] {
+            assert_eq!(ring_distance(a, b) <= EPSILON, expected);
+            assert_eq!(
+                rings_touch(a, contact_bounds(a), b, contact_bounds(b)),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn sharp_rectangles_are_distinct_from_tessellated_round_openings() {
         assert!(sharp_corner(&square(0.0, 0.0, 2.0)));
