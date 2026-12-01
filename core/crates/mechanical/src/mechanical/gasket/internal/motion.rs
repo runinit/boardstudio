@@ -359,39 +359,12 @@ fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
 }
 
 fn ring_path(ring: &ExactRing) -> FloatPath {
-    use boardstudio_core_kicad_source::sexpr::{arc_subdivision_count, sample_arc};
-    use std::f64::consts::TAU;
-    let mut from = ring.start;
-    let mut points = vec![from];
-    for segment in &ring.segments {
-        let end = match *segment {
-            RingSegment::Line { end } => end,
-            RingSegment::Arc { end, center, ccw } => {
-                let start = (from.y - center.y).atan2(from.x - center.x);
-                let finish = (end.y - center.y).atan2(end.x - center.x);
-                let angle = if ccw {
-                    (finish - start).rem_euclid(TAU)
-                } else {
-                    -(start - finish).rem_euclid(TAU)
-                };
-                let radius = distance(from, center);
-                // Coarse arcs: `Travel::body` pads every swept footprint by
-                // tolerance + 2 * ARC_CHORD_ERROR, covering this shortfall.
-                let count = arc_subdivision_count(angle, radius, ARC_CHORD_ERROR, 2);
-                points.extend(
-                    sample_arc(center, start, angle, radius, count)
-                        .into_iter()
-                        .skip(1)
-                        .take(count - 1),
-                );
-                end
-            }
-        };
-        points.push(end);
-        from = end;
-    }
-    points.pop(); // ExactRing includes its start as the final endpoint.
-    polygon_path(&points)
+    // Coarse arcs: `Travel::body` pads every swept footprint by
+    // tolerance + 2 * ARC_CHORD_ERROR, covering this shortfall.
+    polygon_path(&crate::geometry::tessellate_exact_ring(
+        ring,
+        ARC_CHORD_ERROR,
+    ))
 }
 
 fn exact_section(op: &BodyOp) -> Option<Section> {

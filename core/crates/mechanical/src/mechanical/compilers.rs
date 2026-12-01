@@ -10,6 +10,7 @@ use crate::model::*;
 use std::collections::BTreeMap;
 
 pub(super) mod attachments;
+mod exact_lowering;
 mod gasket;
 mod mounts;
 mod rigid;
@@ -63,9 +64,7 @@ pub(super) trait ArchitectureCompiler {
 pub(super) fn select_compiler(config: &MechanicalConfiguration) -> Box<dyn ArchitectureCompiler> {
     match &config.architecture {
         Some(EnclosureArchitecture::Tray) => Box::new(tray::TrayCompiler),
-        Some(EnclosureArchitecture::Rigid { .. }) => Box::new(rigid::RigidCompiler {
-            pending_architecture: None,
-        }),
+        Some(EnclosureArchitecture::Rigid { .. }) => Box::new(rigid::RigidCompiler {}),
         Some(EnclosureArchitecture::Gasket {
             style,
             carrier,
@@ -102,9 +101,7 @@ pub(super) fn select_compiler(config: &MechanicalConfiguration) -> Box<dyn Archi
         }
         None => match config.mount {
             MechanicalMount::Tray => Box::new(tray::TrayCompiler),
-            MechanicalMount::Rigid => Box::new(rigid::RigidCompiler {
-                pending_architecture: None,
-            }),
+            MechanicalMount::Rigid => Box::new(rigid::RigidCompiler {}),
             MechanicalMount::Gasket => Box::new(gasket::GasketCompiler {
                 style: GasketStyle::PoronStrip,
                 carrier: GasketCarrier::Plate,
@@ -202,6 +199,156 @@ pub(super) fn push_issue(
         message: message.into(),
         target_ids: targets,
     });
+}
+
+/// Legacy-opening policy for [`push_prism_cut`] when the target body carries
+/// no exact-shell ops yet.
+pub(super) enum LegacyCutDedup<'a> {
+    /// Append the opening unconditionally (top-window cuts, attachment pockets).
+    Append,
+    /// Skip the append when an equal opening is already present
+    /// (seam-straddled ports, module access openings).
+    SkipIfPresent,
+    /// Replace an existing opening equal to the pre-fit original, else append
+    /// (fitted ports keep a single entry per wall).
+    ReplaceOriginal(&'a CaseOpening),
+}
+
+/// Record one prism cut on a body: a [`BodyOp::SubtractPrism`] op when the
+/// body already carries ops, else a legacy [`CaseOpening`] tagged in
+/// `feature_semantics`. Op ids suffix the running op count (`{hint}:{n}`) so
+/// repeated cuts stay unique within the body. Shared by top-window cuts,
+/// attachment pockets, port cuts, and module access openings. A `None`
+/// semantic leaves legacy openings untagged (module access openings carry no
+/// `feature_semantics` entry).
+pub(super) fn push_prism_cut(
+    body: &mut CaseBody,
+    id_hint: &str,
+    ring: ExactRing,
+    opening: CaseOpening,
+    semantic: Option<FeatureSemantic>,
+    dedup: LegacyCutDedup<'_>,
+) {
+    if opening.points.len() < 3
+        || !opening.z.is_finite()
+        || !opening.height.is_finite()
+        || opening.height <= 0.0
+    {
+        return;
+    }
+    if !body.ops.is_empty() {
+        let id = format!("{id_hint}:{}", body.ops.len());
+        body.ops.push(BodyOp::SubtractPrism {
+            id,
+            ring,
+            z_min: opening.z,
+            z_max: opening.z + opening.height,
+            semantic,
+        });
+        return;
+    }
+    let tag = |body: &mut CaseBody, position: usize| {
+        if let Some(semantic) = semantic {
+            body.feature_semantics
+                .insert(format!("opening:{position}"), semantic);
+        }
+    };
+    let openings = body.openings.get_or_insert_with(Vec::new);
+    match dedup {
+        LegacyCutDedup::Append => {
+            let position = openings.len();
+            openings.push(opening);
+            tag(body, position);
+        }
+        LegacyCutDedup::SkipIfPresent => {
+            if !openings.contains(&opening) {
+                let position = openings.len();
+                openings.push(opening);
+                tag(body, position);
+            }
+        }
+        LegacyCutDedup::ReplaceOriginal(original) => {
+            if let Some(position) = openings.iter().position(|existing| existing == original) {
+                openings[position] = opening;
+                tag(body, position);
+            } else {
+                let position = openings.len();
+                openings.push(opening);
+                tag(body, position);
+            }
+        }
+    }
+}
+
+/// Single alignment-tongue [`BodyOp::StepRabbet`] for ring `index`.
+/// Shared by [`emit_alignment_lip_ops`] and bespoke staging loops.
+pub(super) fn alignment_lip_op(
+    index: usize,
+    ring: &Contour,
+    seam_z: f64,
+    tongue_height: f64,
+    tongue_inset: f64,
+) -> BodyOp {
+    BodyOp::StepRabbet {
+        id: format!("alignment-lip:{index}"),
+        ring: ExactRing::from_polygon(&ring.points),
+        z_min: seam_z,
+        z_max: seam_z + tongue_height,
+        inset: tongue_inset,
+        semantic: Some(FeatureSemantic::AlignmentLip),
+    }
+}
+
+/// Single alignment-groove [`BodyOp::StepRabbet`] for ring `index`.
+/// Shared by [`emit_alignment_lip_ops`] and the gasket groove loop, which
+/// interleaves interior restoration per ring (order-sensitive) and cannot
+/// take the batched half.
+pub(super) fn alignment_rabbet_op(
+    index: usize,
+    ring: &Contour,
+    seam_z: f64,
+    groove_depth: f64,
+    groove_inset: f64,
+) -> BodyOp {
+    BodyOp::StepRabbet {
+        id: format!("alignment-rabbet:{index}"),
+        ring: ExactRing::from_polygon(&ring.points),
+        z_min: seam_z,
+        z_max: seam_z + groove_depth,
+        inset: -groove_inset,
+        semantic: Some(FeatureSemantic::AlignmentLip),
+    }
+}
+
+/// Shared alignment tongue-and-groove [`BodyOp::StepRabbet`] emission for
+/// two-piece skirts and gasket stepped shells: the bottom tongue stands proud
+/// of the parting seam by `tongue_height` with a positive `tongue_inset`,
+/// and the top groove mirrors it with `groove_depth` and a negative
+/// `groove_inset`. Either sink may be `None` when the caller stages the two
+/// halves at different points (gasket stock vs. groove interior). Op ids
+/// (`alignment-lip:{i}` / `alignment-rabbet:{i}`) match the historical
+/// per-compiler output exactly.
+pub(super) fn emit_alignment_lip_ops(
+    bottom_ops: Option<&mut Vec<BodyOp>>,
+    top_ops: Option<&mut Vec<BodyOp>>,
+    outer: &[Contour],
+    rabbet_rings: &[Contour],
+    seam_z: f64,
+    tongue_height: f64,
+    groove_depth: f64,
+    tongue_inset: f64,
+    groove_inset: f64,
+) {
+    if let Some(bottom_ops) = bottom_ops {
+        bottom_ops.extend(outer.iter().enumerate().map(|(index, ring)| {
+            alignment_lip_op(index, ring, seam_z, tongue_height, tongue_inset)
+        }));
+    }
+    if let Some(top_ops) = top_ops {
+        top_ops.extend(rabbet_rings.iter().enumerate().map(|(index, ring)| {
+            alignment_rabbet_op(index, ring, seam_z, groove_depth, groove_inset)
+        }));
+    }
 }
 
 pub(super) fn cnc_body_contours(

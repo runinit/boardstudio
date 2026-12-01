@@ -16,7 +16,8 @@ use crate::mechanical::{
     placement, plate_case_ir, ports, stack,
 };
 use crate::model::*;
-use std::collections::BTreeMap;
+
+pub(super) use super::exact_lowering::lower_legacy_features_to_ops;
 
 pub(super) struct TwoPieceCompiler {
     pub(super) spec: TwoPieceSpec,
@@ -1003,26 +1004,17 @@ fn shell_ops(
         } else {
             expanded_outline(outer, 2.0 * lip.radial_clearance, ctx.document.revision)?
         };
-        for (i, ring) in outer.iter().enumerate() {
-            bottom_ops.push(BodyOp::StepRabbet {
-                id: format!("alignment-lip:{i}"),
-                ring: ExactRing::from_polygon(&ring.points),
-                z_min: seam,
-                z_max: seam + lip.height,
-                inset: lip.width,
-                semantic: Some(FeatureSemantic::AlignmentLip),
-            });
-        }
-        for (i, ring) in rabbet_rings.iter().enumerate() {
-            top_ops.push(BodyOp::StepRabbet {
-                id: format!("alignment-rabbet:{i}"),
-                ring: ExactRing::from_polygon(&ring.points),
-                z_min: seam,
-                z_max: seam + depth,
-                inset: -inset,
-                semantic: Some(FeatureSemantic::AlignmentLip),
-            });
-        }
+        super::emit_alignment_lip_ops(
+            Some(&mut bottom_ops),
+            Some(&mut top_ops),
+            outer,
+            &rabbet_rings,
+            seam,
+            lip.height,
+            depth,
+            lip.width,
+            inset,
+        );
     }
     if mode == PlateMount::Integrated && seam < d.plate_bottom {
         for (index, keepout) in ctx.keepouts.entries().iter().enumerate() {
@@ -1057,121 +1049,6 @@ fn shell_ops(
     Ok((bottom_ops, top_ops))
 }
 
-/// Lower legacy [`CaseFeature`]s to exact-shell [`BodyOp`]s.
-///
-/// Shared by [`lower_pending_exact_shells`] and `sculpting::ensure_ops_shell` so
-/// `SupportPrism`, `RoundSeat`, and `ConicalSeat` lower identically everywhere.
-/// Returns an explicit error naming the first feature that cannot lower instead
-/// of silently dropping it. Equal-diameter conical seats lower to cylinders.
-pub(super) fn lower_legacy_features_to_ops(
-    features: &[CaseFeature],
-    semantics: &mut BTreeMap<String, FeatureSemantic>,
-    ops: &mut Vec<BodyOp>,
-) -> Result<(), String> {
-    for feature in features {
-        match feature {
-            CaseFeature::RoundSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-            } => {
-                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
-                    return Err(format!(
-                        "Feature '{id}' (round-seat) has an invalid Z span ({z} + {height})."
-                    ));
-                }
-                if !diameter.is_finite() || *diameter <= 0.0 {
-                    return Err(format!(
-                        "Feature '{id}' (round-seat) has an invalid diameter ({diameter})."
-                    ));
-                }
-                ops.push(BodyOp::SubtractCylinder {
-                    semantic: semantics.remove(id),
-                    id: format!("{id}:{}", ops.len()),
-                    at: *at,
-                    radius: diameter / 2.0,
-                    z_min: *z,
-                    z_max: z + height,
-                });
-            }
-            CaseFeature::ConicalSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-                end_diameter,
-            } => {
-                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
-                    return Err(format!(
-                        "Feature '{id}' (conical-seat) has an invalid Z span ({z} + {height})."
-                    ));
-                }
-                if !diameter.is_finite()
-                    || !end_diameter.is_finite()
-                    || *diameter <= 0.0
-                    || *end_diameter <= 0.0
-                {
-                    return Err(format!(
-                        "Feature '{id}' (conical-seat) has invalid diameters \
-                         ({diameter} -> {end_diameter})."
-                    ));
-                }
-                // `diameter` is the bore at `z`, `end_diameter` at `z + height`.
-                let semantic = semantics.remove(id);
-                let op_id = format!("{id}:{}", ops.len());
-                if diameter == end_diameter {
-                    ops.push(BodyOp::SubtractCylinder {
-                        id: op_id,
-                        at: *at,
-                        radius: diameter / 2.0,
-                        z_min: *z,
-                        z_max: z + height,
-                        semantic,
-                    });
-                } else {
-                    ops.push(BodyOp::SubtractCone {
-                        id: op_id,
-                        at: *at,
-                        r_bottom: diameter / 2.0,
-                        r_top: end_diameter / 2.0,
-                        z_min: *z,
-                        z_max: z + height,
-                        semantic,
-                    });
-                }
-            }
-            CaseFeature::SupportPrism {
-                id,
-                points,
-                z,
-                height,
-            } => {
-                if points.len() < 3 {
-                    return Err(format!(
-                        "Feature '{id}' (support-prism) needs at least 3 ring points."
-                    ));
-                }
-                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
-                    return Err(format!(
-                        "Feature '{id}' (support-prism) has an invalid Z span ({z} + {height})."
-                    ));
-                }
-                ops.push(BodyOp::UnionPrism {
-                    semantic: semantics.remove(id),
-                    id: format!("{id}:{}", ops.len()),
-                    ring: ExactRing::from_polygon(points),
-                    z_min: *z,
-                    z_max: z + height,
-                    allow_exterior: false,
-                });
-            }
-        }
-    }
-    Ok(())
-}
 
 /// Lower deferred exact `BodyOp` shells at the end of Stage 3, after attachments,
 /// compiled joints, seam-split ports/inserts, and module openings have all settled
@@ -1308,6 +1185,7 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
     use crate::test_support::{configuration, definition, part_at, rectangle, switch_document};
 

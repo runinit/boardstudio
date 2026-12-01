@@ -26,11 +26,14 @@ pub(crate) mod dfm;
 mod foam;
 mod joints;
 mod keepouts;
+mod outline_prep;
 mod part_geometry;
 mod placement;
 mod ports;
 pub use ports::{auto_port_candidates, part_mounting_candidates};
+mod profiles;
 mod stack;
+mod stages;
 
 use foam::{
     FoamClearanceCache, add_foam_clearance, fallback_foam_geometry, subtract_foam_exclusions,
@@ -46,324 +49,19 @@ pub(super) use crate::geometry2d::{
     FloatPath, FloatShapes, convex_hull as convex_envelope, same_ring,
 };
 
-fn switch_mounting_datum(family: MechanicalSwitchFamily) -> f64 {
-    match family {
-        MechanicalSwitchFamily::ChocV1 => 3.5,
-        MechanicalSwitchFamily::GateronLowProfile => 4.0,
-        MechanicalSwitchFamily::Mx | MechanicalSwitchFamily::ChocV2 => 5.0,
-    }
-}
+pub use profiles::{
+    DEFAULT_BOTTOM_FOAM_THICKNESS, default_gasket_layout, default_internal_gasket,
+    default_layer_process, default_material, default_plate_foam_thickness, default_plate_thickness,
+    generator_switch_family, mounting_datum,
+};
+pub(crate) use profiles::{plate_case_ir, propose_mounts};
+use profiles::{
+    effective_family, empty_assembly, inferred_switch_family, is_legacy_mx_stabilizer,
+    is_switch_position, material_is_valid, normalize_process_profile, normalized_processes,
+    supports_both_choc_versions, switch_mounting_datum, transform_part_points,
+};
+use outline_prep::{PlacementGeometry, gasket_board_outline, preview_automatic_battery};
 
-fn inferred_switch_family(
-    part: &Part,
-    definition: &PartDefinition,
-) -> Option<MechanicalSwitchFamily> {
-    generator_switch_family(definition, part.generator_parameters.as_ref())
-}
-
-/// The switch family a definition's generator implies; a part's own generator parameters
-/// replace the definition's for the same key. A definition seen without a part passes `None`.
-pub fn generator_switch_family(
-    definition: &PartDefinition,
-    part_parameters: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
-) -> Option<MechanicalSwitchFamily> {
-    let source = definition
-        .generator
-        .as_ref()
-        .map(|generator| generator.source.to_ascii_lowercase())
-        .unwrap_or_default();
-    match source.as_str() {
-        "ceoloide/switch_mx" => Some(MechanicalSwitchFamily::Mx),
-        "ceoloide/switch_gateron_ks27_ks33" => Some(MechanicalSwitchFamily::GateronLowProfile),
-        source if source.ends_with("/switch_choc_v1_v2") => {
-            let (v1, v2) = choc_support(definition, part_parameters);
-            match (v1, v2) {
-                (true, _) => Some(MechanicalSwitchFamily::ChocV1),
-                (false, true) => Some(MechanicalSwitchFamily::ChocV2),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-fn choc_support(
-    definition: &PartDefinition,
-    part_parameters: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
-) -> (bool, bool) {
-    (
-        definition.generator_flag(part_parameters, "choc_v1_support", true),
-        definition.generator_flag(part_parameters, "choc_v2_support", true),
-    )
-}
-
-fn supports_both_choc_versions(part: &Part, definition: &PartDefinition) -> bool {
-    definition.generator.as_ref().is_some_and(|generator| {
-        generator
-            .source
-            .to_ascii_lowercase()
-            .ends_with("/switch_choc_v1_v2")
-            && choc_support(definition, part.generator_parameters.as_ref()) == (true, true)
-    })
-}
-
-/// The family on the profile assigned to the part's definition.
-fn assigned_family(
-    config: &MechanicalConfiguration,
-    part: &Part,
-) -> Option<MechanicalSwitchFamily> {
-    config
-        .profiles
-        .iter()
-        .find(|profile| profile.definition_id == part.definition_id)
-        .and_then(|profile| profile.switch_family)
-}
-
-/// The assigned family, else the one the definition's generator implies.
-fn effective_family(
-    config: &MechanicalConfiguration,
-    part: &Part,
-    definition: &PartDefinition,
-) -> Option<MechanicalSwitchFamily> {
-    assigned_family(config, part).or_else(|| inferred_switch_family(part, definition))
-}
-
-/// Earlier saved catalogue profiles stored the MX mounting datum as a gap. Recognize only the
-/// exact reviewed sources and original value; custom profiles and user-specified engagement
-/// distances retain their meaning.
-fn is_legacy_mx_stabilizer(profile: &MechanicalPartProfile) -> bool {
-    profile.plate_to_pcb == 5.0
-        && profile.source_geometry.as_ref().is_some_and(|source| {
-            source.text == include_str!("../../../tests/fixtures/mechanical/STAB_MX_2u.kicad_mod")
-                || source.text
-                    == include_str!("../../../tests/fixtures/mechanical/STAB_MX_6.25u.kicad_mod")
-        })
-}
-
-fn is_switch_position(part: &Part, definition: &PartDefinition) -> bool {
-    rules::is_switch_definition(definition, part.generator_parameters.as_ref())
-}
-
-pub fn default_material(part_id: &str, method: &PlateMethod) -> &'static str {
-    if part_id.ends_with("foam") {
-        return "EVA";
-    }
-    match method {
-        PlateMethod::Printed => "PLA",
-        PlateMethod::Cnc => "Aluminium",
-        PlateMethod::CutSheet => "Acrylic",
-        PlateMethod::PcbFr4 => "FR-4",
-    }
-}
-
-pub fn default_layer_process(
-    part_id: &str,
-    method: PlateMethod,
-    thickness: f64,
-) -> MechanicalPartProcess {
-    let method = if part_id.ends_with("foam") {
-        PlateMethod::CutSheet
-    } else {
-        method
-    };
-    MechanicalPartProcess {
-        part_id: part_id.into(),
-        material: default_material(part_id, &method).into(),
-        method,
-        thickness,
-        profile: None,
-        constraints_version: dfm::LEGACY_VERSION.into(),
-    }
-}
-
-/// The plate-to-PCB mounting datum baseline for a switch family.
-pub fn mounting_datum(family: MechanicalSwitchFamily) -> f64 {
-    switch_mounting_datum(family)
-}
-
-/// The default plate thickness for a switch family.
-pub fn default_plate_thickness(family: MechanicalSwitchFamily) -> f64 {
-    match family {
-        MechanicalSwitchFamily::ChocV1 => 1.3,
-        MechanicalSwitchFamily::GateronLowProfile => 1.2,
-        MechanicalSwitchFamily::Mx | MechanicalSwitchFamily::ChocV2 => 1.5,
-    }
-}
-
-/// The default plate-foam thickness for a plate-to-PCB gap.
-pub fn default_plate_foam_thickness(gap: f64) -> f64 {
-    (((gap - 0.2).min(3.0) + 0.000001) * 10.0).floor().max(0.0) / 10.0
-}
-
-/// The default PCB-to-case bottom-foam thickness for new configurations.
-/// Acoustic foam layers are optional but on by default; `0.0` omits the layer.
-pub const DEFAULT_BOTTOM_FOAM_THICKNESS: f64 = 1.5;
-
-/// The default gasket layout used when gasket mounting is first selected.
-pub fn default_gasket_layout() -> MechanicalGasketLayout {
-    MechanicalGasketLayout {
-        auto_size: Some(true),
-        adhesive_thickness: None,
-        minimum_foam_thickness: None,
-        preset_id: None,
-        material: None,
-        length: 80.0,
-        width: 3.0,
-        thickness: 2.0,
-        compression: 0.15,
-        supports: Vec::new(),
-    }
-}
-
-/// The default internal gasket (internal closure) configuration.
-pub fn default_internal_gasket() -> InternalGasketConfiguration {
-    InternalGasketConfiguration {
-        version: GasketConstructionVersion::InternalV1,
-        minimum_wall: 2.0,
-        support_clearance: None,
-        tolerance: 0.05,
-        support_count: 4,
-        auto_count: Some(true),
-        hardware: InternalClosureHardware {
-            id: "custom-m2".into(),
-            thread: "M2 × 0.4".into(),
-            screw_lengths: vec![8.0, 10.0, 12.0, 14.0, 15.0, 16.0],
-            thread_diameter: 2.0,
-            pitch: 0.4,
-            drive: ScrewDrive::Hex,
-            installation: InsertInstallation::HeatSet,
-            length_datum: ScrewLengthDatum::UnderHead,
-            head_profile: ScrewHeadProfile::Flat,
-            fixed_length: None,
-            head_diameter: 4.0,
-            head_height: 1.0,
-            hole_diameter: 2.2,
-            insert_diameter: 3.2,
-            insert_length: 3.0,
-            seat_diameter: 2.8,
-            seat_depth: 3.5,
-            engagement: 2.5,
-            thread_start: 0.2,
-            tip_allowance: 0.1,
-            bottoming_clearance: 0.5,
-            roof: 1.5,
-            surround: 1.5,
-            seat_lead_depth: 0.25,
-            seat_lead_diameter: 3.0,
-            bearing_thickness: 1.5,
-        },
-    }
-}
-
-fn material_is_valid(part_id: &str, method: &PlateMethod, material: &str) -> bool {
-    if part_id.ends_with("foam") || *method == PlateMethod::CutSheet {
-        return material == default_material(part_id, method);
-    }
-    ManufacturingProcessProfile::from_material(method, material).is_some()
-}
-
-fn normalize_process_profile(process: &mut MechanicalPartProcess) {
-    if process.profile.is_some() || process.constraints_version == dfm::JLC_VERSION {
-        process.profile =
-            ManufacturingProcessProfile::from_material(&process.method, &process.material);
-        if process.constraints_version.is_empty()
-            || process.constraints_version == dfm::LEGACY_VERSION
-            || process.constraints_version == dfm::JLC_VERSION
-        {
-            process.constraints_version = if process.profile.is_some() {
-                dfm::JLC_VERSION
-            } else {
-                dfm::LEGACY_VERSION
-            }
-            .into();
-        }
-    } else if process.constraints_version.trim().is_empty() {
-        process.constraints_version = dfm::LEGACY_VERSION.into();
-    }
-}
-
-fn normalized_processes(config: &MechanicalConfiguration) -> Vec<MechanicalPartProcess> {
-    let mut processes = config.part_processes.clone().unwrap_or_default();
-    for (part_id, thickness) in [
-        ("plate", config.plate_thickness),
-        ("plate-foam", config.plate_foam_thickness),
-        ("bottom-foam", config.bottom_foam_thickness),
-        ("bottom", config.bottom_thickness),
-    ] {
-        if !processes.iter().any(|process| process.part_id == part_id) {
-            processes.push(default_layer_process(
-                part_id,
-                config.method.clone(),
-                thickness,
-            ));
-        }
-    }
-    for process in &mut processes {
-        if process.part_id.ends_with("foam") {
-            process.method = PlateMethod::CutSheet;
-        } else if process.part_id == "plate" {
-            process.method = config.method.clone();
-        }
-        if !material_is_valid(&process.part_id, &process.method, &process.material) {
-            process.material = default_material(&process.part_id, &process.method).into();
-        }
-        normalize_process_profile(process);
-        let stack_thickness = match process.part_id.as_str() {
-            "plate" => Some(config.plate_thickness),
-            "plate-foam" => Some(config.plate_foam_thickness),
-            "bottom-foam" => Some(config.bottom_foam_thickness),
-            "bottom" => Some(config.bottom_thickness),
-            _ => None,
-        };
-        if let Some(thickness) = stack_thickness {
-            process.thickness = thickness;
-        } else if process.thickness < 0.0 {
-            process.thickness = 1.0;
-        }
-    }
-    processes
-}
-
-fn transform_part_points(part: &Part, points: &[Vec2]) -> Vec<Vec2> {
-    points
-        .iter()
-        .map(|point| crate::geometry::part_to_world(*point, &part.pose, part.side.clone()))
-        .collect()
-}
-
-pub(crate) fn plate_case_ir(
-    revision: u64,
-    id: impl Into<String>,
-    name: impl Into<String>,
-    board_id: impl Into<String>,
-    z: Option<f64>,
-    thickness: f64,
-    contours: Vec<Contour>,
-) -> CaseIR {
-    CaseIR {
-        revision,
-        contours,
-        body: CaseBody {
-            features: None,
-            openings: None,
-            id: id.into(),
-            name: name.into(),
-            board_id: board_id.into(),
-            kind: CaseKind::Plate,
-            thickness,
-            clearance: 0.0,
-            material_id: None,
-            z,
-            wall_height: None,
-            wall_thickness: None,
-            mounts: None,
-            cavity_corner_radius: None,
-            pcb_source: None,
-            gasket: None,
-            ..CaseBody::default()
-        },
-    }
-}
 
 pub(super) struct MechanicalResolver<'a> {
     pub(super) document: &'a ProjectDoc,
@@ -911,198 +609,21 @@ impl<'a> MechanicalResolver<'a> {
                 continue;
             }
             for (idx, opening) in modules.iter().flat_map(|m| &m.openings).enumerate() {
-                if !body.body.ops.is_empty() {
-                    let op_id = format!("module-opening:{idx}:{}", body.body.ops.len());
-                    body.body.ops.push(BodyOp::SubtractPrism {
-                        id: op_id,
-                        ring: ExactRing::from_polygon(&opening.geometry.points),
-                        z_min: opening.geometry.z,
-                        z_max: opening.geometry.z + opening.geometry.height,
-                        semantic: Some(FeatureSemantic::PortCutout),
-                    });
-                } else {
-                    let list = body.body.openings.get_or_insert_with(Vec::new);
-                    if !list.contains(&opening.geometry) {
-                        list.push(opening.geometry.clone());
-                    }
-                }
+                compilers::push_prism_cut(
+                    &mut body.body,
+                    &format!("module-opening:{idx}"),
+                    ExactRing::from_polygon(&opening.geometry.points),
+                    opening.geometry.clone(),
+                    None,
+                    compilers::LegacyCutDedup::SkipIfPresent,
+                );
             }
         }
         self.result.modules = modules;
     }
 }
 
-pub(crate) fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
-    placement::MountSearch {
-        material: contours,
-        pcb: None,
-        keepouts: &KeepoutMap::from_configuration(config),
-        clearance: config.clearance,
-        rim_margin: config.clearance.max(0.2),
-        upper_clearance: None,
-    }
-    .mounts(
-        3.,
-        3.,
-        placement::target_count(contours),
-        placement::MOUNT_PROPOSAL_PREFIX,
-    )
-}
 
-fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
-    MechanicalAssembly {
-        finding_markers: vec![],
-        modules: vec![],
-        generated_materials: vec![],
-        gasket_supports: vec![],
-        gasket_tracks: vec![],
-        generated_hardware: vec![],
-        pcb_reference: None,
-        suggested_mounts: vec![],
-        suggested_suspension_mounts: vec![],
-        nominal_plate_contours: vec![],
-        revision,
-        plate_contours: contours.to_vec(),
-        case: CaseAssemblyIR {
-            revision,
-            bodies: vec![],
-        },
-        stack: vec![],
-        part_descriptors: vec![],
-        dfm_quick_fixes: vec![],
-        pcb_mount_requirements: vec![],
-        diagnostics: vec![],
-        generation_blocked: false,
-    }
-}
-
-struct PlacementGeometry {
-    keepouts: KeepoutMap,
-    part_geometry: PartGeometry,
-    part_volume_count: usize,
-    modules: ModuleResolution,
-    auto_openings: Vec<ports::AutoPort>,
-    floor_z: f64,
-}
-
-/// Read-time settings use the same fixed interfaces as construction. This stops
-/// after ports and battery placement, before resolving any pair-linked gaskets.
-fn preview_automatic_battery(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
-    contours: &[Contour],
-) -> Option<MechanicalBattery> {
-    if contours.is_empty() {
-        return None;
-    }
-    let stage = resolve_profiles(document, config);
-    let (config, incompatible_switches) = stage.as_ref().map_or((config, Vec::new()), |stage| {
-        (&stage.config, stage.incompatible_switches.clone())
-    });
-    let mut resolver = MechanicalResolver {
-        document,
-        config,
-        result: empty_assembly(document.revision, contours),
-    };
-    let frame = resolver.resolve_frame_contours(contours);
-    let board = resolver.validate_base_inputs(contours, incompatible_switches)?;
-    let geometry = resolver.prepare_placement(board, contours, &frame);
-    placement::battery(config, contours, &geometry.keepouts)
-}
-
-fn gasket_board_outline(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
-    board: &Board,
-) -> Result<Option<crate::geometry::ResolvedBoardOutline>, String> {
-    let tabbed = document.definitions.iter().any(|definition| {
-        (!definition.mounting_tabs.is_empty()
-            || definition
-                .generator
-                .as_ref()
-                .is_some_and(|g| g.source == "boardstudio/gasket_tab"))
-            && document.parts.iter().any(|part| {
-                part.definition_id == definition.id
-                    && board.part_ids.contains(&part.id)
-                    && !part.is_visual_only()
-            })
-    });
-    let pcb_features = tabbed
-        || document
-            .flex_slots
-            .get(&board.id)
-            .is_some_and(|slots| !slots.is_empty());
-    let pcb_carrier = matches!(
-        config.architecture,
-        Some(EnclosureArchitecture::Gasket {
-            carrier: GasketCarrier::Pcb,
-            ..
-        })
-    );
-    if !pcb_features && !pcb_carrier {
-        return Ok(None);
-    }
-
-    let flipped = document.physical_instance_id.as_ref().is_some_and(|id| {
-        document
-            .hardware
-            .iter()
-            .flat_map(|hardware| &hardware.instances)
-            .any(|instance| &instance.id == id && instance.flipped)
-    });
-    // The outline sources remain canonical in effective documents while the
-    // physical half's parts have already been reflected.
-    let canonical;
-    let source = if flipped {
-        canonical = {
-            let mut copy = document.clone();
-            inputs::mirror_document_parts(&mut copy, document, &board.id);
-            copy
-        };
-        &canonical
-    } else {
-        document
-    };
-    let (cache, _, _) = crate::geometry::outlines(source, None, &[]);
-    let mut outline = match crate::geometry::resolve_board_outline(source, &cache, &board.id) {
-        Ok(outline) if !outline.board_contours.is_empty() => outline,
-        Ok(_) | Err(_) if !pcb_features => return Ok(None),
-        Ok(_) => return Err("PCB tabs and flex slots need a resolved base board outline.".into()),
-        Err(message) => return Err(message),
-    };
-    let authored_tabs =
-        boardstudio_core_kernel::outline_versions::active_version(source, &board.id)
-            .is_some_and(|version| version.ownership.is_fixed())
-            && outline.resolved_mounting_tabs.iter().any(|tab| {
-                tab.contact_pads.iter().any(|pad| {
-                    crate::geometry2d::polygon_within_contours(
-                        &pad.points,
-                        &outline.base_board_contours,
-                    )
-                })
-            });
-    if flipped {
-        outline.board_contours = inputs::mirror_contours(outline.board_contours);
-        outline.base_board_contours = inputs::mirror_contours(outline.base_board_contours);
-    }
-    if authored_tabs || (pcb_features && outline.base_board_contours == outline.board_contours) {
-        // Fixed fabrication geometry can already contain the ears and slots.
-        // Use a part envelope that excludes PCB tab providers in that case.
-        outline.base_board_contours = inputs::fallback_case_contours(document, &board.id);
-        if outline.base_board_contours.is_empty()
-            && !matches!(
-                config.architecture,
-                Some(EnclosureArchitecture::Gasket {
-                    plate_mode: PlateMode::Plateless,
-                    ..
-                })
-            )
-        {
-            return Err("The switch plate needs a base board outline or part envelope independent of PCB tabs and flex slots.".into());
-        }
-    }
-    Ok(Some(outline))
-}
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
     let mut diagnostics = Vec::new();
@@ -1142,10 +663,8 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     let Some(config) = &document.mechanical else {
         return result;
     };
-    let profile_stage = resolve_profiles(document, config);
-    let (mut effective_config, incompatible_switches) = profile_stage
-        .map(|stage| (stage.config, stage.incompatible_switches))
-        .unwrap_or_else(|| (config.clone(), Vec::new()));
+    let (mut effective_config, incompatible_switches) =
+        stages::select_effective_config(document, config);
     let mut resolver = MechanicalResolver {
         document,
         config: &effective_config,
@@ -1206,8 +725,6 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     if outline.is_some() {
         frame_contours = resolver.resolve_frame_contours(contours);
     }
-    let gasket = compilers::is_gasket_architecture(resolver.config);
-    let sheet = construction::uses_sheet_bottom(resolver.config);
     let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
     let pcb_carrier_gasket = matches!(
         resolver.config.architecture,
@@ -1222,82 +739,16 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         resolver.result.plate_contours = base.clone();
     }
     let base_diagnostics = resolver.result.diagnostics.clone();
-    let mut placement = resolver.prepare_placement(board, contours, &frame_contours);
-    let precision_plate_mount = matches!(
-        resolver.config.architecture,
-        Some(EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. })
+    let placement = resolver.prepare_placement(board, contours, &frame_contours);
+    let (frame_contours, placement, floor_z) = stages::run_bezel_probe(
+        &mut resolver,
+        board,
+        contours,
+        frame_contours,
+        placement,
+        base_board_contours,
+        base_diagnostics,
     );
-    let mut floor_z = placement.floor_z;
-    // Note: keep auto bezel expansion before finalizing battery/closures if closure bezel needs space.
-    if !gasket
-        && !sheet
-        && !monolithic_tray
-        && !precision_plate_mount
-        && resolver.config.closure_mounts.is_none()
-    {
-        let switches = placement
-            .keepouts
-            .entries()
-            .iter()
-            .filter(|entry| entry.kind == KeepoutKind::SwitchHousing)
-            .count();
-        let initial = placement::closures(
-            resolver.config,
-            contours,
-            &resolver.result.plate_contours,
-            &placement.keepouts,
-            resolver.config.plate_to_pcb - floor_z,
-        );
-        if switches >= 1
-            && initial.len() < placement::target_count(contours)
-            && frame_dimensions_are_valid(resolver.config)
-        {
-            // Expand only the case bezel outward so closure bosses can sit outside a snug PCB
-            // without slicing into PCB corners.
-            let closure_boss_r = 2.7 / 2.0 + placement::radial_wall(resolver.config);
-            let extra = 2.0 * closure_boss_r + resolver.config.clearance.max(0.2) + 0.6;
-            // The speculative probe below resets the plate outline; keep the
-            // resolved plate (with switch cutouts) so a rejected expansion
-            // leaves no side effects.
-            let pre_probe_plate = resolver.result.plate_contours.clone();
-            let expanded_frame = resolver.resolve_frame_contours_with_offset(contours, extra);
-            // A recessed tray keeps its captive PCB-outline plate even when the
-            // bezel grows; every other architecture plates the expanded frame.
-            let expanded_plate = if let Some(base) = base_board_contours {
-                base.clone()
-            } else if compilers::is_monolithic_tray(resolver.config) {
-                contours.to_vec()
-            } else {
-                expanded_frame.clone()
-            };
-            let mut expanded_resolver = MechanicalResolver {
-                document,
-                config: resolver.config,
-                result: MechanicalAssembly {
-                    diagnostics: base_diagnostics,
-                    plate_contours: expanded_plate,
-                    ..empty_assembly(document.revision, contours)
-                },
-            };
-            let expanded_placement =
-                expanded_resolver.prepare_placement(board, contours, &expanded_frame);
-            let expanded_closures = placement::closures(
-                expanded_resolver.config,
-                contours,
-                &expanded_resolver.result.plate_contours,
-                &expanded_placement.keepouts,
-                expanded_resolver.config.plate_to_pcb - expanded_placement.floor_z,
-            );
-            if expanded_closures.len() > initial.len() {
-                frame_contours = expanded_frame;
-                placement = expanded_placement;
-                floor_z = placement.floor_z;
-                resolver.result = expanded_resolver.result;
-            } else {
-                resolver.result.plate_contours = pre_probe_plate;
-            }
-        }
-    }
     let PlacementGeometry {
         mut keepouts,
         part_geometry:
@@ -1315,16 +766,13 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     } = placement;
 
     let mut result = resolver.result;
-    if effective_config.battery.is_none() && inputs::wants_wireless_battery(document) {
-        effective_config.battery = placement::battery(&effective_config, contours, &keepouts);
-        if let Some(battery) = &effective_config.battery {
-            keepouts.add_battery(battery, effective_config.clearance);
-        } else {
-            result
-                .diagnostics
-                .push(inputs::battery_omitted_finding(&effective_config.board_id));
-        }
-    }
+    stages::apply_automatic_battery(
+        document,
+        &mut effective_config,
+        contours,
+        &mut keepouts,
+        &mut result.diagnostics,
+    );
     let mut resolver = MechanicalResolver {
         document,
         config: &effective_config,
@@ -1362,95 +810,18 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             vec![],
         );
     }
-    let gasket = compilers::is_gasket_architecture(resolver.config);
-    let sheet = construction::uses_sheet_bottom(resolver.config);
-    let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
-    let precision_plate_mount = matches!(
-        resolver.config.architecture,
-        Some(EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. })
-    );
-    if !gasket && !monolithic_tray && !precision_plate_mount {
-        resolver.result.suggested_mounts = placement::closures(
-            resolver.config,
-            contours,
-            &resolver.result.plate_contours,
-            &keepouts,
-            resolver.config.plate_to_pcb - datums.floor_z,
-        );
-        if resolver.config.closure_mounts.is_none() && !sheet {
-            let switches = keepouts
-                .entries()
-                .iter()
-                .filter(|entry| entry.kind == KeepoutKind::SwitchHousing)
-                .count();
-            if switches > 1 && resolver.result.suggested_mounts.len() < 4 {
-                resolver.issue(
-                    "closure-count",
-                    Severity::Warning,
-                    "Fewer than four clear closure locations fit on this board.",
-                    vec![],
-                );
-            }
-        }
-    }
     let mut result = resolver.result;
-    if effective_config.closure_mounts.is_none()
-        && !gasket
-        && !sheet
-        && !monolithic_tray
-        && !precision_plate_mount
-    {
-        for mount in &result.suggested_mounts {
-            keepouts.add_mount(mount);
-        }
-        effective_config.closure_mounts = Some(result.suggested_mounts.clone());
-    }
-    if document.mechanical_auto
-        && matches!(
-            effective_config.mount,
-            MechanicalMount::Tray | MechanicalMount::Rigid
-        )
-        && !sheet
-        && !effective_config.integrated_plate_frame
-        && !precision_plate_mount
-        && effective_config.mounts.is_empty()
-        && keepouts
-            .entries()
-            .iter()
-            .any(|entry| entry.kind == KeepoutKind::SwitchHousing)
-    {
-        if effective_config.mount == MechanicalMount::Tray {
-            effective_config.mounts =
-                placement::tray_suspension_mounts(&effective_config, contours, &keepouts);
-        } else {
-            let hole = 2.2;
-            let search = placement::MountSearch {
-                material: contours,
-                pcb: None,
-                keepouts: &keepouts,
-                clearance: effective_config.clearance,
-                rim_margin: effective_config.clearance.max(0.2),
-                upper_clearance: None,
-            };
-            effective_config.mounts = search.mounts(
-                hole,
-                hole / 2.0 + placement::radial_wall(&effective_config),
-                placement::target_count(contours).min(4),
-                placement::AUTO_SUSPENSION_PREFIX,
-            );
-        }
-        for mount in &mut effective_config.mounts {
-            mount.kind = MountKind::Boss;
-            mount.height = Some(if effective_config.mount == MechanicalMount::Tray {
-                datums.pcb_bottom - datums.floor_z
-            } else {
-                effective_config.plate_to_pcb - datums.floor_z
-            });
-        }
-        result
-            .suggested_suspension_mounts
-            .clone_from(&effective_config.mounts);
-    }
+    let seed_flags = stages::seed_closure_and_suspension_mounts(
+        document,
+        &mut effective_config,
+        &mut result,
+        &mut keepouts,
+        contours,
+        &datums,
+    );
+    let precision_plate_mount = seed_flags.precision_plate_mount;
+    let gasket = seed_flags.gasket;
+    let sheet = seed_flags.sheet;
     if !precision_plate_mount
         && let Some(finding) = clearance::unsaved_pcb_holes(document, &effective_config, contours)
     {

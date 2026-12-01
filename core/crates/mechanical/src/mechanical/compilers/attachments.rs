@@ -5,10 +5,13 @@
 //! in `out.bodies`, so attachments resolve pockets, joints, and port corridors
 //! against the real enclosure. Daughterboard USB-C corridors feed Stage 3 via
 //! `out.extra_ports`; port-insert shells stay empty until Stage 3 settles them.
+use super::super::datums::body_z_span;
 use super::super::joints::{JointKind, JointSpec};
 use super::super::plate_case_ir;
 use super::super::ports::{AutoPort, daughterboard_port_interface};
-use super::{CompileContext, CompiledEnclosure, push_issue};
+use super::{
+    CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut,
+};
 use crate::geometry2d::{add, contour_bounds, distance, inside_outline, scale, sub};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
@@ -126,18 +129,6 @@ fn body_index_by_role(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {
         .position(|body| body.body.effective_role() == role)
 }
 
-/// World Z span of a body: walls extend a non-Plate body above its skin.
-fn body_span(body: &CaseIR) -> Option<(f64, f64)> {
-    let z = body.body.z?;
-    let wall = if body.body.kind == CaseKind::Plate {
-        0.0
-    } else {
-        body.body.wall_height.unwrap_or(0.0)
-    };
-    let top = z + body.body.thickness + wall;
-    (top > z).then_some((z, top))
-}
-
 /// Start-edge anchors of a 4-point port corridor, mirroring Stage 3's
 /// `straddled_bodies` derivation: the corridor must start inside one wall ring
 /// for the split to reach that body.
@@ -166,39 +157,6 @@ fn is_walled_enclosure_body(body: &CaseIR) -> bool {
         body.body.effective_role(),
         BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
     )
-}
-
-/// Cut a pocket opening into `bodies[index]` tagged with `semantic`.
-///
-/// Bodies carrying `BodyOp` ops receive an equivalent `BodyOp::SubtractPrism`
-/// so attachment pockets compose seamlessly with `TwoPiece` lips and
-/// `IntegratedPlate` shells without violating the kernel's no-mixed-ops rule.
-fn push_pocket(
-    out: &mut CompiledEnclosure,
-    index: usize,
-    points: Vec<Vec2>,
-    z: f64,
-    height: f64,
-    semantic: FeatureSemantic,
-) -> bool {
-    let body = &mut out.bodies[index].body;
-    if !body.ops.is_empty() {
-        let op_id = format!("attachment-pocket:{}", body.ops.len());
-        body.ops.push(BodyOp::SubtractPrism {
-            id: op_id,
-            ring: ExactRing::from_polygon(&points),
-            z_min: z,
-            z_max: z + height,
-            semantic: Some(semantic),
-        });
-        return true;
-    }
-    let openings = body.openings.get_or_insert_with(Vec::new);
-    let at = openings.len();
-    openings.push(CaseOpening { points, z, height });
-    body.feature_semantics
-        .insert(format!("opening:{at}"), semantic);
-    true
 }
 
 fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame: &FrameGeometry) {
@@ -279,13 +237,17 @@ fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame:
                     vec![body_id.clone()],
                 );
             }
-            push_pocket(
-                out,
-                bottom,
-                points,
-                z,
-                pocket_depth,
-                FeatureSemantic::WeightPocket,
+            push_prism_cut(
+                &mut out.bodies[bottom].body,
+                "attachment-pocket",
+                ExactRing::from_polygon(&points),
+                CaseOpening {
+                    points,
+                    z,
+                    height: pocket_depth,
+                },
+                Some(FeatureSemantic::WeightPocket),
+                LegacyCutDedup::Append,
             );
         }
         let receiver = bottom
@@ -400,9 +362,9 @@ fn compile_flat_badge(
     // badge on a single-shell case) the badge sits proud of the enclosure
     // top instead of hiding inside the plate.
     let host = body_index_by_role(&out.bodies, host_role)
-        .filter(|index| body_span(&out.bodies[*index]).is_some());
+        .filter(|index| body_z_span(&out.bodies[*index]).is_some());
     let z = match host
-        .and_then(|index| body_span(&out.bodies[index]).map(|(lo, top)| (index, lo, top)))
+        .and_then(|index| body_z_span(&out.bodies[index]).map(|(lo, top)| (index, lo, top)))
     {
         Some((_, lo, _)) if spec.side == AttachmentSide::Bottom => lo,
         Some((_, _, top)) => top - spec.thickness,
@@ -438,13 +400,17 @@ fn compile_flat_badge(
     if let Some(host) = host {
         // `FeatureSemantic` has no badge-pocket variant (contracts are owned by
         // another lane), so the recess reuses the generic milled-relief tag.
-        push_pocket(
-            out,
-            host,
-            points,
-            z,
-            spec.thickness,
-            FeatureSemantic::ReliefSlot,
+        push_prism_cut(
+            &mut out.bodies[host].body,
+            "attachment-pocket",
+            ExactRing::from_polygon(&points),
+            CaseOpening {
+                points,
+                z,
+                height: spec.thickness,
+            },
+            Some(FeatureSemantic::ReliefSlot),
+            LegacyCutDedup::Append,
         );
     }
 }
@@ -883,7 +849,7 @@ fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
                 .iter()
                 .filter(|body| {
                     is_walled_enclosure_body(body)
-                        && body_span(body).is_some_and(|(lo, hi)| top > lo && opening.z < hi)
+                        && body_z_span(body).is_some_and(|(lo, hi)| top > lo && opening.z < hi)
                         && body.contours.iter().any(|ring| {
                             !ring.hole
                                 && anchors

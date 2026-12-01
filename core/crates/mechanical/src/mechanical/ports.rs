@@ -6,6 +6,8 @@
 //! metadata keep the legacy source table below. Openings that straddle the
 //! parting seam of a multi-body enclosure split across the straddled bodies.
 
+use super::compilers::{LegacyCutDedup, push_prism_cut};
+use super::datums::{body_z_span, enclosure_wall_top};
 use super::keepouts::{Band, KeepoutKind, KeepoutMap, component_band};
 use crate::geometry2d::{add, distance, points_bounds, scale, sub};
 use crate::mechanical_checks::minimum_web;
@@ -84,50 +86,6 @@ impl PortVerticalSweep {
 
     pub(super) fn is_active(self) -> bool {
         self.down > 0.0 || self.up > 0.0 || self.tolerance > 0.0
-    }
-}
-
-/// Upper Z bound of the final combined enclosure perimeter wall so valid
-/// upper-shell or recessed-rim ports are never rejected against plate height.
-fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
-    let plate_top = config.plate_to_pcb + config.plate_thickness;
-    match &config.architecture {
-        Some(
-            EnclosureArchitecture::TwoPiece { spec }
-            | EnclosureArchitecture::TopMount { two_piece: spec }
-            | EnclosureArchitecture::BottomMount { two_piece: spec }
-            | EnclosureArchitecture::IntegratedPlate { two_piece: spec },
-        ) => spec.bezel_top_height.max(plate_top),
-        Some(EnclosureArchitecture::Gasket {
-            two_piece: Some(spec),
-            ..
-        }) => spec.bezel_top_height.max(plate_top),
-        Some(EnclosureArchitecture::Gasket { .. }) => (plate_top + 3.5).max(8.0),
-        Some(EnclosureArchitecture::Sandwich { layers }) => {
-            if let Some(anchor) = layers
-                .iter()
-                .position(|layer| layer.kind == StackLayerKind::SwitchPlate)
-            {
-                let above: f64 = layers[anchor..].iter().map(|layer| layer.thickness).sum();
-                config.plate_to_pcb + above
-            } else {
-                plate_top
-            }
-        }
-        Some(EnclosureArchitecture::Tray) | None
-            if super::compilers::is_monolithic_tray(config) =>
-        {
-            match config.tray_profile.unwrap_or_default() {
-                TrayProfile::Recessed => config
-                    .tray_rim_height
-                    .unwrap_or(super::compilers::TRAY_RECESSED_RIM_TOP_MM),
-                TrayProfile::LowProfile => config
-                    .tray_rim_height
-                    .unwrap_or((plate_top - 0.5).max(config.plate_to_pcb)),
-            }
-        }
-        None if config.mount == MechanicalMount::Gasket => (plate_top + 3.5).max(8.0),
-        _ => config.plate_to_pcb,
     }
 }
 
@@ -572,20 +530,6 @@ pub(super) fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInte
     }
 }
 
-/// Vertical span a body occupies: `[z, z + thickness + wall_height]` for walled
-/// bodies (matching CAD `layered.rs` and `part_descriptor_for_body`), or
-/// `[z, z + thickness]` for planar plates.
-pub(super) fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
-    let z = body.body.z?;
-    let wall_height = if body.body.kind == CaseKind::Plate {
-        0.0
-    } else {
-        body.body.wall_height.unwrap_or(0.0)
-    };
-    let top = z + body.body.thickness + wall_height;
-    (top > z).then_some((z, top))
-}
-
 /// Extends a 4-point port opening polygon so its outer edge crosses `contours`
 /// within `max_reach`. Returns `false` if the polygon is malformed or the wall
 /// is unreachable within `max_reach`.
@@ -764,29 +708,14 @@ fn split_port_across_bodies_with_radius(
         if let Some(insert) = insert.filter(|insert| valid_insert(insert)) {
             widen_to_pocket(&mut opening, insert);
         }
-        let body = &mut bodies[index].body;
-        if !body.ops.is_empty() {
-            let op_id = format!("port:{}", body.ops.len());
-            body.ops.push(BodyOp::SubtractPrism {
-                id: op_id,
-                ring: rounded_opening_ring(&opening.points, corner_radius),
-                z_min: opening.z,
-                z_max: opening.z + opening.height,
-                semantic: Some(FeatureSemantic::PortCutout),
-            });
-        } else {
-            let openings = body.openings.get_or_insert_with(Vec::new);
-            if let Some(position) = openings.iter().position(|existing| existing == port) {
-                openings[position] = opening;
-                body.feature_semantics
-                    .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
-            } else {
-                let position = openings.len();
-                openings.push(opening);
-                body.feature_semantics
-                    .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
-            }
-        }
+        push_prism_cut(
+            &mut bodies[index].body,
+            "port",
+            rounded_opening_ring(&opening.points, corner_radius),
+            opening,
+            Some(FeatureSemantic::PortCutout),
+            LegacyCutDedup::ReplaceOriginal(port),
+        );
     }
     if let Some(insert) = insert {
         let insert_ref = fitted_reference.as_ref().unwrap_or(port);
@@ -959,25 +888,14 @@ pub(super) fn apply_extra_ports(
             height: overlap_hi - overlap_lo,
         };
         fit_port_to_contours(&mut opening.points, &bodies[index].contours, port.max_reach);
-        let body = &mut bodies[index].body;
-        if !body.ops.is_empty() {
-            let op_id = format!("port:{}", body.ops.len());
-            body.ops.push(BodyOp::SubtractPrism {
-                id: op_id,
-                ring: rounded_opening_ring(&opening.points, port.corner_radius),
-                z_min: opening.z,
-                z_max: opening.z + opening.height,
-                semantic: Some(FeatureSemantic::PortCutout),
-            });
-        } else {
-            let openings = body.openings.get_or_insert_with(Vec::new);
-            if !openings.contains(&opening) {
-                let pos = openings.len();
-                openings.push(opening);
-                body.feature_semantics
-                    .insert(format!("opening:{pos}"), FeatureSemantic::PortCutout);
-            }
-        }
+        push_prism_cut(
+            &mut bodies[index].body,
+            "port",
+            rounded_opening_ring(&opening.points, port.corner_radius),
+            opening,
+            Some(FeatureSemantic::PortCutout),
+            LegacyCutDedup::SkipIfPresent,
+        );
     }
 }
 

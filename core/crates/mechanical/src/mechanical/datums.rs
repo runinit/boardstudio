@@ -65,6 +65,101 @@ pub(super) fn effective_gasket_travel(config: &MechanicalConfiguration) -> (f64,
     (travel, travel, tolerance)
 }
 
+/// Vertical span a body occupies: `[z, z + thickness + wall_height]` for walled
+/// bodies (matching CAD `layered.rs` and `part_descriptor_for_body`), or
+/// `[z, z + thickness]` for planar plates.
+pub(super) fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
+    let z = body.body.z?;
+    let wall_height = if body.body.kind == CaseKind::Plate {
+        0.0
+    } else {
+        body.body.wall_height.unwrap_or(0.0)
+    };
+    let top = z + body.body.thickness + wall_height;
+    (top > z).then_some((z, top))
+}
+
+/// Returns `(slab_z_min, slab_z_max, wall_z_min, wall_z_max)` for a legacy shell.
+/// Matches `cad/core/src/layered.rs`: `Tray` puts the floor slab below its walls,
+/// `Lid` puts its walls below the roof slab, and `Plate` has only the slab.
+pub(super) fn shell_stock_bands(body: &CaseBody) -> Option<(f64, f64, f64, f64)> {
+    let thickness = body.thickness;
+    let base = body.z.unwrap_or(0.0);
+    if !thickness.is_finite() || thickness <= 0.0 || !base.is_finite() {
+        return None;
+    }
+    let raw_wall = match body.kind {
+        CaseKind::Plate => 0.0,
+        _ => body.wall_height.unwrap_or(0.0),
+    };
+    let wall_height = if raw_wall.is_finite() && raw_wall > 0.0 {
+        raw_wall
+    } else {
+        0.0
+    };
+    Some(match body.kind {
+        CaseKind::Lid => {
+            let wall_top = base + wall_height;
+            (wall_top, wall_top + thickness, base, wall_top)
+        }
+        CaseKind::Tray | CaseKind::Plate => {
+            let floor_top = base + thickness;
+            (base, floor_top, floor_top, floor_top + wall_height)
+        }
+    })
+}
+
+/// Upper Z bound of the final combined enclosure perimeter wall so valid
+/// upper-shell or recessed-rim ports are never rejected against plate height.
+///
+/// This is a config-only validation bound (no solved datums needed), kept
+/// alongside [`EnclosureDatums::enclosure_top_for_config`] so both top
+/// computations share one home: that method returns the datum-derived stack
+/// top, while this function returns the conservative wall top used by port
+/// validation. The two agree on two-piece bezels and monolithic trays and
+/// intentionally differ elsewhere (gasket/sandwich fallbacks).
+pub(super) fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
+    let plate_top = config.plate_to_pcb + config.plate_thickness;
+    match &config.architecture {
+        Some(
+            EnclosureArchitecture::TwoPiece { spec }
+            | EnclosureArchitecture::TopMount { two_piece: spec }
+            | EnclosureArchitecture::BottomMount { two_piece: spec }
+            | EnclosureArchitecture::IntegratedPlate { two_piece: spec },
+        ) => spec.bezel_top_height.max(plate_top),
+        Some(EnclosureArchitecture::Gasket {
+            two_piece: Some(spec),
+            ..
+        }) => spec.bezel_top_height.max(plate_top),
+        Some(EnclosureArchitecture::Gasket { .. }) => (plate_top + 3.5).max(8.0),
+        Some(EnclosureArchitecture::Sandwich { layers }) => {
+            if let Some(anchor) = layers
+                .iter()
+                .position(|layer| layer.kind == StackLayerKind::SwitchPlate)
+            {
+                let above: f64 = layers[anchor..].iter().map(|layer| layer.thickness).sum();
+                config.plate_to_pcb + above
+            } else {
+                plate_top
+            }
+        }
+        Some(EnclosureArchitecture::Tray) | None
+            if super::compilers::is_monolithic_tray(config) =>
+        {
+            match config.tray_profile.unwrap_or_default() {
+                TrayProfile::Recessed => config
+                    .tray_rim_height
+                    .unwrap_or(super::compilers::TRAY_RECESSED_RIM_TOP_MM),
+                TrayProfile::LowProfile => config
+                    .tray_rim_height
+                    .unwrap_or((plate_top - 0.5).max(config.plate_to_pcb)),
+            }
+        }
+        None if config.mount == MechanicalMount::Gasket => (plate_top + 3.5).max(8.0),
+        _ => config.plate_to_pcb,
+    }
+}
+
 /// Shared gasket cavity floor and bottom-shell base Z solver used by both
 /// `EnclosureDatums` and `gasket::internal::envelope`.
 pub(super) fn gasket_floor_and_bottom(

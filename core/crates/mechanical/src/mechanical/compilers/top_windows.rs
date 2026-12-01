@@ -15,10 +15,11 @@
 //! [`BodyOp::SubtractPrism`] ops (a body must never combine both forms).
 
 use super::super::clearance::resolve_top_interfaces;
+use super::super::datums::body_z_span;
 use super::super::gasket::case_finding;
 use super::super::keepouts::edge_distance;
-use super::super::ports::body_z_span;
 use super::super::transform_part_points;
+use super::{LegacyCutDedup, push_prism_cut};
 use crate::model::*;
 
 /// Minimum plate clearance ring around a top-interface body (mm).
@@ -179,13 +180,17 @@ impl Cutter<'_> {
                 continue;
             }
             for ring in &rings {
-                push_cut(
+                push_prism_cut(
                     &mut body_ir.body,
-                    ring.clone(),
-                    layer_lo,
-                    layer_hi - layer_lo,
-                    semantic,
                     &cut_id(part, iface, "plate"),
+                    ExactRing::from_polygon(ring),
+                    CaseOpening {
+                        points: ring.clone(),
+                        z: layer_lo,
+                        height: layer_hi - layer_lo,
+                    },
+                    Some(semantic),
+                    LegacyCutDedup::Append,
                 );
             }
         }
@@ -265,32 +270,44 @@ impl Cutter<'_> {
             return;
         };
         for ring in body_clearance {
-            push_cut(
+            push_prism_cut(
                 &mut body_ir.body,
-                ring,
-                shell_lo,
-                roof_lo - shell_lo,
-                semantic,
                 &cut_id(part, iface, "cavity"),
+                ExactRing::from_polygon(&ring),
+                CaseOpening {
+                    points: ring,
+                    z: shell_lo,
+                    height: roof_lo - shell_lo,
+                },
+                Some(semantic),
+                LegacyCutDedup::Append,
             );
         }
-        push_cut(
+        push_prism_cut(
             &mut body_ir.body,
-            aperture_world.to_vec(),
-            roof_lo,
-            roof_hi - roof_lo,
-            semantic,
             &cut_id(part, iface, "window"),
+            ExactRing::from_polygon(&aperture_world),
+            CaseOpening {
+                points: aperture_world.to_vec(),
+                z: roof_lo,
+                height: roof_hi - roof_lo,
+            },
+            Some(semantic),
+            LegacyCutDedup::Append,
         );
         if let Some((_, pocket_top)) = pocket {
             for ring in wide {
-                push_cut(
+                push_prism_cut(
                     &mut body_ir.body,
-                    ring,
-                    roof_lo,
-                    pocket_top - roof_lo,
-                    semantic,
                     &cut_id(part, iface, "recess"),
+                    ExactRing::from_polygon(&ring),
+                    CaseOpening {
+                        points: ring,
+                        z: roof_lo,
+                        height: pocket_top - roof_lo,
+                    },
+                    Some(semantic),
+                    LegacyCutDedup::Append,
                 );
             }
         }
@@ -308,13 +325,17 @@ impl Cutter<'_> {
             if !z.is_finite() || !thickness.is_finite() || thickness <= 0.0 {
                 continue;
             }
-            push_cut(
+            push_prism_cut(
                 &mut body_ir.body,
-                points.clone(),
-                z,
-                thickness,
-                FeatureSemantic::AccessHole,
                 &cut_id(part, iface, "pinhole"),
+                ExactRing::from_polygon(&points),
+                CaseOpening {
+                    points: points.clone(),
+                    z,
+                    height: thickness,
+                },
+                Some(FeatureSemantic::AccessHole),
+                LegacyCutDedup::Append,
             );
         }
     }
@@ -554,39 +575,6 @@ fn as_ccw(mut points: Vec<Vec2>) -> Vec<Vec2> {
         points.reverse();
     }
     points
-}
-
-/// Record one prism cut on a body: a [`BodyOp::SubtractPrism`] op when the
-/// body already carries ops, else a legacy opening tagged in
-/// `feature_semantics`. Op ids suffix the running op count so repeated cuts
-/// stay unique within the body.
-fn push_cut(
-    body: &mut CaseBody,
-    points: Vec<Vec2>,
-    z: f64,
-    height: f64,
-    semantic: FeatureSemantic,
-    id_hint: &str,
-) {
-    if points.len() < 3 || !z.is_finite() || !height.is_finite() || height <= 0.0 {
-        return;
-    }
-    if !body.ops.is_empty() {
-        let id = format!("{id_hint}:{}", body.ops.len());
-        body.ops.push(BodyOp::SubtractPrism {
-            id,
-            ring: ExactRing::from_polygon(&points),
-            z_min: z,
-            z_max: z + height,
-            semantic: Some(semantic),
-        });
-    } else {
-        let openings = body.openings.get_or_insert_with(Vec::new);
-        let position = openings.len();
-        openings.push(CaseOpening { points, z, height });
-        body.feature_semantics
-            .insert(format!("opening:{position}"), semantic);
-    }
 }
 
 #[cfg(test)]
