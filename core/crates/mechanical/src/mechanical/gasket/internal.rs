@@ -234,11 +234,16 @@ pub(super) fn generate(
     let cavity = expanded_outline(&planning_rings, env.cavity_offset, document.revision)?;
     // The bezel window follows the base outline (PCB tabs and their pads stay
     // buried under the bezel, never inside the key window); rails, cavity, and
-    // pockets plan against the tabbed planning rings above.
-    let mut top_opening = union(
-        &expanded_outline(&rings, env.front, document.revision)?,
-        &caps,
-    );
+    // pockets plan against the tabbed planning rings above. Caps already
+    // strictly inside the expanded outline add nothing to the union, so skip
+    // them before paying for `i_overlay` (~40 of 42 keycaps on dense boards).
+    let expanded_front = expanded_outline(&rings, env.front, document.revision)?;
+    let live_caps: Vec<Vec<Vec2>> = caps
+        .iter()
+        .filter(|cap| !contained(cap, &expanded_front))
+        .cloned()
+        .collect();
+    let mut top_opening = union(&expanded_front, &live_caps);
     // An authored blocker narrows the bezel window to gapped keycap slots and
     // keeps blocked regions (and unoccupied slots) solid.
     if let Some(blocker) = spec

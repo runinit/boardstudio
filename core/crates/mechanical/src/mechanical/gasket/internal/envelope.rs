@@ -311,7 +311,64 @@ pub(super) fn tag_last_gasket_body(result: &mut MechanicalAssembly, group: Explo
 
 /// Inset a plate's outer rings, keeping cutouts that stay strictly inside.
 /// Returns `None` when any outer vanishes or any cutout breaks out.
+///
+/// Results are memoized in a 16-entry thread-local cache keyed by the exact
+/// input bytes (FNV-1a fingerprint plus full-key equality), so repeated
+/// `wall_thickness` sweeps over an unchanged plate pay no `i_overlay` cost.
+type InsetPlateCacheValue = Option<Vec<Contour>>;
+type InsetPlateCacheEntries = std::collections::VecDeque<(u64, Vec<u8>, InsetPlateCacheValue)>;
 pub(super) fn inset_plate_contours(plate: &[Contour], inset: f64) -> Option<Vec<Contour>> {
+    fn fingerprint(plate: &[Contour], inset: f64) -> (u64, Vec<u8>) {
+        let mut hash = 0xcbf29ce484222325u64;
+        let mut key = Vec::new();
+        let mut mix = |bytes: &[u8]| {
+            key.extend_from_slice(bytes);
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        };
+        mix(&inset.to_bits().to_le_bytes());
+        mix(&(plate.len() as u64).to_le_bytes());
+        for ring in plate {
+            mix(&[u8::from(ring.hole)]);
+            mix(&(ring.points.len() as u64).to_le_bytes());
+            for point in &ring.points {
+                mix(&point.x.to_bits().to_le_bytes());
+                mix(&point.y.to_bits().to_le_bytes());
+            }
+        }
+        (hash, key)
+    }
+    thread_local! {
+        static ENTRIES: std::cell::RefCell<InsetPlateCacheEntries> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let (hash, key) = fingerprint(plate, inset);
+    if let Some(hit) = ENTRIES.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        let position = entries
+            .iter()
+            .position(|(cached_hash, cached_key, _)| *cached_hash == hash && cached_key == &key)?;
+        let entry = entries.remove(position)?;
+        let value = entry.2.clone();
+        entries.push_back(entry);
+        Some(value)
+    }) {
+        return hit;
+    }
+    let computed = compute_inset_plate_contours(plate, inset);
+    ENTRIES.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        if entries.len() >= 16 {
+            entries.pop_front();
+        }
+        entries.push_back((hash, key, computed.clone()));
+    });
+    computed
+}
+
+fn compute_inset_plate_contours(plate: &[Contour], inset: f64) -> InsetPlateCacheValue {
     let mut inset_outer = Vec::new();
     for ring in plate.iter().filter(|ring| !ring.hole) {
         let shrunk = crate::case::offset_polygon(&ring.points, -inset, "plate-bezel-clearance")

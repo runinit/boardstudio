@@ -43,6 +43,75 @@ pub(super) fn expanded_clearance(
         .ok_or_else(|| "Foam clearance collapsed while applying its margin".into())
 }
 
+/// FNV-1a over the exact contour bytes. The cache stores the full key
+/// bytes alongside the hash and only hits on exact byte equality, so two
+/// different inputs can never alias to a stale result.
+fn foam_contour_fingerprint(base: &[Contour], exclusions: &[Contour]) -> (u64, Vec<u8>) {
+    fn mix(hash: &mut u64, bytes: &[u8], key: &mut Vec<u8>) {
+        key.extend_from_slice(bytes);
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    fn push_contours(hash: &mut u64, key: &mut Vec<u8>, contours: &[Contour]) {
+        mix(hash, &(contours.len() as u64).to_le_bytes(), key);
+        for contour in contours {
+            mix(hash, &[u8::from(contour.hole)], key);
+            mix(hash, &(contour.points.len() as u64).to_le_bytes(), key);
+            for point in &contour.points {
+                mix(hash, &point.x.to_bits().to_le_bytes(), key);
+                mix(hash, &point.y.to_bits().to_le_bytes(), key);
+            }
+        }
+    }
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut key = Vec::new();
+    push_contours(&mut hash, &mut key, base);
+    push_contours(&mut hash, &mut key, exclusions);
+    (hash, key)
+}
+
+type FoamSubtractionCacheValue = Result<Vec<Contour>, String>;
+
+fn foam_subtraction_cache_lookup(
+    fingerprint: u64,
+    key: &[u8],
+) -> Option<FoamSubtractionCacheValue> {
+    thread_local! {
+        static ENTRIES: std::cell::RefCell<
+            std::collections::VecDeque<(u64, Vec<u8>, FoamSubtractionCacheValue)>,
+        > = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    ENTRIES.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        let position = entries
+            .iter()
+            .position(|(cached_fingerprint, cached_key, _)| {
+                *cached_fingerprint == fingerprint && cached_key == key
+            })?;
+        let entry = entries.remove(position)?;
+        let value = entry.2.clone();
+        entries.push_back(entry);
+        Some(value)
+    })
+}
+
+fn foam_subtraction_cache_store(fingerprint: u64, key: Vec<u8>, value: &FoamSubtractionCacheValue) {
+    thread_local! {
+        static ENTRIES: std::cell::RefCell<
+            std::collections::VecDeque<(u64, Vec<u8>, FoamSubtractionCacheValue)>,
+        > = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    ENTRIES.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        if entries.len() >= 8 {
+            entries.pop_front();
+        }
+        entries.push_back((fingerprint, key, value.clone()));
+    })
+}
+
 type FoamClearanceKey = (u64, Vec<[u64; 2]>);
 type FoamClearanceEntry = Result<Vec<Vec2>, String>;
 
@@ -101,103 +170,11 @@ pub(super) fn subtract_foam_exclusions(
             .map(|point| [point.x, point.y])
             .collect())
     };
-    let path_bounds = |poly: &FloatPath| -> [f64; 4] {
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for &[x, y] in poly {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-        }
-        [min_x, min_y, max_x, max_y]
-    };
-    // `geometry::overlay` uses `FillRule::EvenOdd`, where every single-path shape is solid
-    // and each binary `Union` of two internally non-overlapping shape sets stays exact.
-    // Partition polygons into AABB-overlapping connected components via X sweep-and-prune
-    // (O(N log N)), skipping `i_overlay` completely for disjoint singletons and merging
-    // multi-polygon components via balanced binary reduction (O(M log M)) instead of an
-    // O(N^2) sequential fold over all accumulated shapes.
-    let union_all = |polys: Vec<FloatPath>| -> FloatShapes {
-        let count = polys.len();
-        if count <= 1 {
-            return polys.into_iter().map(|poly| vec![poly]).collect();
-        }
-        let bounds: Vec<[f64; 4]> = polys.iter().map(path_bounds).collect();
-        let mut order: Vec<usize> = (0..count).collect();
-        order.sort_by(|&a, &b| bounds[a][0].total_cmp(&bounds[b][0]));
-
-        let mut parent: Vec<usize> = (0..count).collect();
-        let find = |parent: &mut [usize], mut x: usize| -> usize {
-            while parent[x] != x {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            x
-        };
-        for pos in 0..count {
-            let i = order[pos];
-            let bi = bounds[i];
-            for &j in &order[(pos + 1)..] {
-                let bj = bounds[j];
-                if bj[0] > bi[2] {
-                    break;
-                }
-                if !(bi[3] < bj[1] || bj[3] < bi[1]) {
-                    let ri = find(&mut parent, i);
-                    let rj = find(&mut parent, j);
-                    if ri != rj {
-                        parent[rj] = ri;
-                    }
-                }
-            }
-        }
-
-        let mut components: Vec<Vec<FloatPath>> = vec![Vec::new(); count];
-        for (index, poly) in polys.into_iter().enumerate() {
-            let root = find(&mut parent, index);
-            components[root].push(poly);
-        }
-
-        let mut shapes: FloatShapes = Vec::with_capacity(count);
-        for component in components {
-            match component.len() {
-                0 => {}
-                1 => {
-                    if let Some(poly) = component.into_iter().next() {
-                        shapes.push(vec![poly]);
-                    }
-                }
-                _ => {
-                    let mut work: Vec<FloatShapes> =
-                        component.into_iter().map(|poly| vec![vec![poly]]).collect();
-                    while work.len() > 1 {
-                        let mut next = Vec::with_capacity(work.len().div_ceil(2));
-                        let mut iter = work.into_iter();
-                        while let Some(left) = iter.next() {
-                            if let Some(right) = iter.next() {
-                                next.push(geometry::overlay(
-                                    &left,
-                                    &right,
-                                    BooleanOverlayRule::Union,
-                                ));
-                            } else {
-                                next.push(left);
-                            }
-                        }
-                        work = next;
-                    }
-                    if let Some(merged) = work.pop() {
-                        shapes.extend(merged);
-                    }
-                }
-            }
-        }
-        shapes
-    };
-
+    // Every solid and cut below is a simple ring: oriented counter-clockwise,
+    // each shape contributes winding in `{0, 1}`, so one `NonZero` difference
+    // subtracts the union of all cuts exactly (duplicates and nested cuts
+    // stay subtracted instead of XORing into islands). NEVER batch
+    // overlapping polygons here under `FillRule::EvenOdd`.
     let mut solid_polys = Vec::new();
     for contour in base {
         if !contour.hole {
@@ -214,13 +191,29 @@ pub(super) fn subtract_foam_exclusions(
     if cut_polys.is_empty() {
         return Ok(base.to_vec());
     }
-    let solids = union_all(solid_polys);
-    let cuts = union_all(cut_polys);
-    let output = geometry::overlay(&solids, &cuts, BooleanOverlayRule::Difference);
-    if output.is_empty() {
-        return Err("Foam clearances remove the complete sheet".into());
+    let (fingerprint, cache_key) = foam_contour_fingerprint(base, exclusions);
+    if let Some(cached) = foam_subtraction_cache_lookup(fingerprint, &cache_key) {
+        return cached;
     }
-    Ok(output
+    // Base holes and exclusion cuts are all subtracted as clip shapes, so
+    // orient every ring counter-clockwise: CCW clip winding ({1}) removes
+    // each covered region exactly once under `FillRule::NonZero`.
+    let solids: FloatShapes = solid_polys
+        .into_iter()
+        .map(|poly| vec![geometry::ensure_ccw(&poly)])
+        .collect();
+    let cuts: FloatShapes = cut_polys
+        .into_iter()
+        .map(|poly| vec![geometry::ensure_ccw(&poly)])
+        .collect();
+    let output = geometry::overlay_non_zero(&solids, &cuts, BooleanOverlayRule::Difference);
+    if output.is_empty() {
+        let result: FoamSubtractionCacheValue =
+            Err("Foam clearances remove the complete sheet".into());
+        foam_subtraction_cache_store(fingerprint, cache_key, &result);
+        return result;
+    }
+    let result: FoamSubtractionCacheValue = Ok(output
         .into_iter()
         .flat_map(|shape| {
             shape
@@ -237,7 +230,9 @@ pub(super) fn subtract_foam_exclusions(
                         .collect(),
                 })
         })
-        .collect())
+        .collect());
+    foam_subtraction_cache_store(fingerprint, cache_key, &result);
+    result
 }
 
 #[cfg(test)]
