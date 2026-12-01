@@ -57,6 +57,10 @@ impl RendererPageHost {
         Ok(())
     }
 
+    pub fn reused_initial_scene(&self) -> bool {
+        false
+    }
+
     pub fn scene_key(&self) -> Option<String> {
         None
     }

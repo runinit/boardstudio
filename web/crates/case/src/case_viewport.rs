@@ -122,7 +122,7 @@ fn use_case_keycaps(
         let runtime = runtime.clone();
         move |(_, scope)| {
             let accepted = runtime.with_model(|model| model.accepted.clone())?;
-            crate::runtime::keycaps_input_fingerprint(&accepted, &scope)
+            runtime.cached_keycaps_input_fingerprint(&accepted, &scope)
         }
     }))();
     let current = runtime

@@ -854,6 +854,23 @@ impl Renderer {
         self.apply_state();
     }
 
+    /// Start a new lease with the same display configuration. Handles,
+    /// focus and drag overlays belong to the previous mount.
+    #[wasm_bindgen(js_name = resetTransientView)]
+    pub fn reset_transient_view(&mut self) {
+        let refresh = !self.focused_ids.is_empty() || self.live_preview_active;
+        self.focused_ids.clear();
+        self.handles.clear();
+        if self.live_preview_active {
+            self.clear_live_preview();
+        }
+        self.fov_y_degrees = FOV_Y_DEGREES;
+        self.camera_placed = false;
+        if refresh {
+            self.apply_state();
+        }
+    }
+
     fn projected_bounds(&self, predicate: impl Fn(&RenderObject) -> bool) -> (Vec3, Vec3) {
         bounds_of(
             self.visible_objects()

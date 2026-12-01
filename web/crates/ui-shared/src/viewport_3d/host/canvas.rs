@@ -484,8 +484,7 @@ fn use_renderer_mount(
                     // preserved), so it reports ready without a revision bump;
                     // the scene/display effect below bumps exactly once when it
                     // actually uploads something new.
-                    let warm_reuse = projection.payload.warm_scene_key.is_some()
-                        && host.scene_key() == projection.payload.warm_scene_key;
+                    let warm_reuse = host.reused_initial_scene();
                     *interaction.host.borrow_mut() = Some(Rc::new(host));
                     submitted.set(identity.renderer_sequence);
                     *interaction.applied.borrow_mut() = Some(identity);

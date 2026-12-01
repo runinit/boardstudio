@@ -37,7 +37,7 @@ impl Fixture {
             "
             const methods = ['setScene', 'setState', 'setHandles', 'resize', 'fit',
                 'render', 'dispose', 'free', 'orbit', 'zoom', 'view', 'pick',
-                'pointOnPlane', 'focusObjects', 'resetView', 'setLivePreview'];
+                'pointOnPlane', 'focusObjects', 'resetView', 'resetTransientView', 'setLivePreview'];
             const control = { result: true, next: 0, fail: '' };
             return {
                 control,
@@ -170,6 +170,7 @@ fn acquire(
         1,
         Some(scene_key.to_owned()),
         pose,
+        Some(serde_json::json!({"mode": "solid"})),
         Rc::new(|_| {}),
     )
     .unwrap()
@@ -470,6 +471,10 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
     assert!(canvas_a.get_attribute("data-render-submissions").is_some());
 
     // The live packet belongs to this lease, even when the next lease reuses the scene.
+    assert!(!host_a.reused_initial_scene());
+    host_a
+        .set_display_state(serde_json::json!({"mode": "solid"}))
+        .unwrap();
     host_a.set_live_preview(Some(&live_frame())).unwrap();
     assert_eq!(
         canvas_a.get_attribute("data-scene-submissions").as_deref(),
@@ -491,7 +496,10 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
     settle().await;
     assert_eq!(fixture.calls(2, "setScene").len(), 0);
     assert_eq!(fixture.calls(1, "setScene").len(), 1);
-    assert_eq!(fixture.calls(1, "resetView").len(), 1);
+    assert!(fixture.calls(1, "resetView").is_empty());
+    assert_eq!(fixture.calls(1, "resetTransientView").len(), 1);
+    assert!(host_b.reused_initial_scene());
+    assert!(host_b.display_matches(&serde_json::json!({"mode": "solid"})));
     assert_eq!(host_b.scene_key().as_deref(), Some("layout:board-1"));
     assert!(canvas_b.get_attribute("data-scene-submissions").is_none());
     for name in ["webglcontextlost", "webglcontextrestored"] {

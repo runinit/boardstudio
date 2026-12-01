@@ -321,7 +321,10 @@ impl RendererPageHost {
         ] {
             c.element.remove_attribute(name).map_err(js_error)?;
         }
-        if !keep_state {
+        if keep_state {
+            c.call("resetTransientView", &[]).map_err(js_error)?;
+        } else {
+            c.last_display_state.borrow_mut().take();
             c.call("resetView", &[]).map_err(js_error)?;
         }
         Ok(host)
@@ -367,6 +370,11 @@ impl RendererPageHost {
             return Ok(());
         }
         apply_canvas_attrs(&self.canvas.element, attrs).map_err(js_error)
+    }
+
+    /// At mount, a keyed scene with zero submissions was retained from the pool.
+    pub fn reused_initial_scene(&self) -> bool {
+        self.canvas.scene_submissions.get() == 0 && self.scene_key().is_some()
     }
 
     /// The uploaded scene identity, when this host still holds the canvas lease.
