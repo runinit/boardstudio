@@ -36,7 +36,7 @@ pub(super) struct BoardBaseContext {
     pub(super) board_style: String,
 }
 
-fn is_keycap_body_id(id: &str) -> bool {
+pub(super) fn is_keycap_body_id(id: &str) -> bool {
     id.starts_with("keycap:") || id.starts_with("keycap-prism:")
 }
 

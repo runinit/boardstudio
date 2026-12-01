@@ -46,9 +46,9 @@ impl Renderer {
                     // keep the already-extracted edges instead of rebuilding them.
                     if let Some(bucket) = previous_by_id.get_mut(uploaded.id.as_str()) {
                         let hit = bucket.iter().rposition(|&index| {
-                            previous[index].as_ref().is_some_and(|old| {
-                                old.fingerprint.geometry == fingerprint.geometry
-                            })
+                            previous[index]
+                                .as_ref()
+                                .is_some_and(|old| old.fingerprint.geometry == fingerprint.geometry)
                         });
                         if let Some(position) = hit {
                             let index = bucket.swap_remove(position);
@@ -132,8 +132,7 @@ impl Renderer {
                 // move over instead of rebuilding on the next hybrid frame.
                 let preserved = {
                     let old = &mut self.objects[index];
-                    (old.groups == item.groups
-                        && old.fingerprint.geometry == fingerprint.geometry)
+                    (old.groups == item.groups && old.fingerprint.geometry == fingerprint.geometry)
                         .then(|| (old.edges.take(), old.edges_pending))
                 };
                 let mut uploaded = self.upload(item, fingerprint);
@@ -639,9 +638,8 @@ impl Renderer {
         // CAD `lines` already outline the object in every mode, and the
         // Copper/Mask/Silkscreen and procedural keycap ink have no feature outlines.
         // Eligible meshes defer edge extraction until a mode that displays edges.
-        let skip_feature_edges = !item.lines.is_empty()
-            || is_print_layer(&item.groups)
-            || is_keycap_legend_id(&item.id);
+        let skip_feature_edges =
+            !item.lines.is_empty() || is_print_layer(&item.groups) || is_keycap_legend_id(&item.id);
         let edges_pending = !skip_feature_edges && !triangles.is_empty();
         let lines = if item.lines.is_empty() {
             None
@@ -730,12 +728,6 @@ pub(super) fn shows_all_edges(state: &DisplayState) -> bool {
     matches!(state.mode.as_str(), "hybrid" | "wireframe") || state.show_hidden
 }
 
-/// Mirrors `scene::is_keycap_body_id` locally (`scene.rs` sits outside this
-/// lane's owned files, so its private predicate cannot be imported here).
-fn is_keycap_body_id(id: &str) -> bool {
-    id.starts_with("keycap:") || id.starts_with("keycap-prism:")
-}
-
 fn needs_edges(item: &RenderObject, state: &DisplayState, is_scene_object: bool) -> bool {
     if !item.visible || !item.edges_pending {
         return false;
@@ -749,7 +741,7 @@ fn needs_edges(item: &RenderObject, state: &DisplayState, is_scene_object: bool)
     }
     // Curved sculpted keycap bodies have no meaningful crease edges: skip
     // their extraction in hybrid mode (42 Cherry keycaps dominate edge time).
-    if state.mode == "hybrid" && is_keycap_body_id(&item.id) {
+    if state.mode == "hybrid" && super::scene::is_keycap_body_id(&item.id) {
         return false;
     }
     shows_all_edges(state)

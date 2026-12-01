@@ -607,7 +607,13 @@ pub(crate) fn feature_edges_from_triangles(
     triangles: impl Iterator<Item = [[f32; 3]; 3]>,
     tri_count_hint: usize,
 ) -> Vec<[[f32; 3]; 2]> {
-    let key = |p: [f32; 3]| [quantize_coord(p[0]), quantize_coord(p[1]), quantize_coord(p[2])];
+    let key = |p: [f32; 3]| {
+        [
+            quantize_coord(p[0]),
+            quantize_coord(p[1]),
+            quantize_coord(p[2]),
+        ]
+    };
     let mut edges: std::collections::HashMap<([i32; 3], [i32; 3]), EdgeEntry, FxBuildHasher> =
         std::collections::HashMap::with_capacity_and_hasher(tri_count_hint * 3 / 2, FxBuildHasher);
     for p in triangles {
@@ -630,8 +636,7 @@ pub(crate) fn feature_edges_from_triangles(
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
                     let entry = slot.get_mut();
                     let first = entry.first_normal;
-                    let dot =
-                        first[0] * normal[0] + first[1] * normal[1] + first[2] * normal[2];
+                    let dot = first[0] * normal[0] + first[1] * normal[1] + first[2] * normal[2];
                     entry.crease |= dot < 0.866;
                     entry.count += 1;
                 }
