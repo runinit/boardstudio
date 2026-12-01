@@ -6,7 +6,35 @@ mod page_suite_tests;
 
 fn main() {
     #[cfg(all(target_arch = "wasm32", feature = "page"))]
-    dioxus::launch(app);
+    {
+        #[cfg(not(debug_assertions))]
+        init_release_tracing();
+        dioxus::launch(app);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "page", not(debug_assertions)))]
+fn init_release_tracing() {
+    use dioxus::logger::tracing::{Level, subscriber};
+    use tracing_subscriber::{Registry, filter::filter_fn, layer::SubscriberExt};
+    use tracing_wasm::{WASMLayer, WASMLayerConfigBuilder};
+
+    // Keep Dioxus's release console logging and skip the hot signal/memo spans.
+    // Dioxus keeps its default logger in diagnostic builds.
+    let config = WASMLayerConfigBuilder::new()
+        .set_max_level(Level::INFO)
+        .build();
+    let filter = filter_fn(|metadata| {
+        !(metadata.is_span()
+            && matches!(
+                metadata.target(),
+                "dioxus_signals::signal" | "dioxus_signals::memo"
+            ))
+    });
+    let logger = Registry::default()
+        .with(WASMLayer::new(config))
+        .with(filter);
+    let _ = subscriber::set_global_default(logger);
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "page"))]
