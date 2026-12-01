@@ -158,6 +158,8 @@ Integrated contact-shadow coverage at `337c94f94`. All eight loaded wall edit pa
 
 Integrated immutable host model buffers at `84c7ad517`. The first loaded host packets avoided 390 MB on Ortho96 and 592 MB on Bridge40. Sampled peak renderer PSS fell in all four loaded pairs. First fully loaded presentation timings moved in opposite directions across the two boards. [Integrated release comparison](first-loaded-model-delivery-audit.md#integrated-release-comparison)
 
+Close the first-load edge trial as research. Each loaded board presented earlier in one pair and later in the other. Ordered endpoints and ribbon buffers matched across 741 placements. Changing placement transforms changed edge counts, so precomputing one final edge list per source would change visible geometry. [First-loaded feature edges](first-loaded-feature-edges-audit.md)
+
 ## Priorities after first-load verification
 
 1. Measure how many vertices each stage needs. The PCB feature path tessellates arcs at 0.00025 mm chord error and the KiCad edge writer fits arcs at 0.001 mm. Trace which contour reaches interactive geometry, fabrication validation and manufacturing output. On Split 42, Ortho96 and Bridge40, compare vertex counts and time in composition, erosion and accepted resolution. Include dense imported splines and compare against the published offset solver before deciding whether the vendor patch can go. A coarser contour changes coordinates. Check whether a cheaper representation can accelerate queries while preserving the published geometry, topology, findings, and export. For the provisional gasket offset, preserve the exact connector reach and the fallback bottom on blocked edits. [Offset consumers and blocked control](dense-gasket-frame-offset-audit.md)
