@@ -1626,6 +1626,11 @@ button.objects-tree-item {
   min-width: 0;
 }
 
+.od-catalog-group .objects-tree-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 28px;
+}
+
 .od-catalog-group .od-section-title {
   margin-bottom: 2px;
   padding-inline: 4px;

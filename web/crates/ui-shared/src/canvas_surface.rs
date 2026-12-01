@@ -147,7 +147,9 @@ pub fn use_svg_surface(
     focus_on_mount: bool,
 ) -> (SvgSurface, EventHandler<MountedEvent>) {
     let svg: SvgRef = use_hook(|| Rc::new(RefCell::new(None::<SvgElement>)));
-    let surface_size = use_signal(|| (1.0_f64, 1.0_f64));
+    let fallback_size = use_signal(|| (1.0_f64, 1.0_f64));
+    let surface_size =
+        try_use_context::<CanvasNavigationState>().map_or(fallback_size, |nav| nav.surface_size());
     let geometry_observer: GeometryObserverSlot = use_hook(|| Rc::new(RefCell::new(None)));
     let shared_svg = try_use_context::<ActiveSvgSurface>().map(|slot| slot.0);
 
@@ -172,11 +174,14 @@ pub fn use_svg_surface(
         let svg = svg.clone();
         let observer = geometry_observer.clone();
         move |event: MountedEvent| {
+            // Defer initial size measurement to `ResizeObserver` below (reads
+            // `entry.contentRect` after browser layout with zero forced reflow).
             let mut inner = CanvasNavigationState::mount_handler(
                 surface_size,
                 runtime.clone(),
                 svg.clone(),
                 focus_on_mount,
+                false,
             );
             inner(event);
             if let Some(surface) = svg.borrow().as_ref() {
@@ -567,21 +572,15 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         .or(visible_positions)
         .unwrap_or((-50.0, 50.0, -50.0, 50.0));
     let bounds = if active_workspace == Workspace::Layout {
-        let surface = svg_surface
-            .svg
-            .borrow()
-            .as_ref()
-            .and_then(|surface| dom::client_rect(&dom::Element::from(surface.clone())))
-            .map(|(_, _, width, height)| (width, height))
-            .unwrap_or((1.0, 1.0));
+        let surface = (svg_surface.surface_size)();
         finding_navigation::aspect_bounds(raw_bounds, surface)
     } else {
         let (min_x, max_x, min_y, max_y) = raw_bounds;
         (min_x - 20.0, max_x + 20.0, min_y - 20.0, max_y + 20.0)
     };
     let (min_x, max_x, min_y, max_y) = bounds;
-    let keymap_surface = (svg_surface.surface_size)();
     let keymap_scale_ratio = if active_workspace == Workspace::Keymap && !assembly_3d() {
+        let keymap_surface = (svg_surface.surface_size)();
         displayed_layout_bounds
             .map(|reference| {
                 let reference = finding_navigation::aspect_bounds(reference, keymap_surface);
@@ -838,8 +837,7 @@ fn ReactiveSvgViewport(
                         d: "M {small_step} 0 H 0 V {small_step}",
                         fill: "none",
                         stroke: "var(--grid-small)",
-                        stroke_width: "1",
-                        vector_effect: "non-scaling-stroke",
+                        stroke_width: "0.18",
                     }
                 }
                 pattern {
@@ -852,8 +850,7 @@ fn ReactiveSvgViewport(
                         d: "M {large_step} 0 H 0 V {large_step}",
                         fill: "none",
                         stroke: "var(--grid-large)",
-                        stroke_width: "1.2",
-                        vector_effect: "non-scaling-stroke",
+                        stroke_width: "0.24",
                     }
                 }
             }

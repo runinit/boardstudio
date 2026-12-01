@@ -9,11 +9,13 @@ import importlib
 import json
 import os
 from pathlib import Path
+import time
 
 import browser_tools
 
 SITE = Path(__file__).resolve().parents[1] / "web/target/site"
 TABS = ("Layout", "PCB", "Keymap", "Keycaps", "Case", "Parts")
+DEMOS = ("Split 42", "Studio 60", "Macro 12")
 CANVAS = 'canvas[data-renderer-state="active"][data-render-submissions]'
 DESIGN_CANVAS = f'#stage-3d {CANVAS}'
 CASE_CANVAS = f'{CANVAS}[data-case-viewer-canvas]'
@@ -44,7 +46,16 @@ function poll() {
     const result = targetState ? (target?.matches(ready) ? target : null) : pick(ready);
     const count = Number(result?.dataset.sceneSubmissions || 0);
     if (result) {
-        requestAnimationFrame(() => done({ms: performance.now() - start, sceneSubmissions: count}));
+        const raf1Ms = performance.now() - start;
+        requestAnimationFrame(() => {
+            const totalMs = performance.now() - start;
+            done({
+                ms: totalMs,
+                raf1Ms,
+                afterMatchMs: totalMs - raf1Ms,
+                sceneSubmissions: count,
+            });
+        });
     } else if (performance.now() - start > 45000) {
         done({error: 'Timed out waiting for ' + ready});
     } else {
@@ -136,7 +147,7 @@ def pan(browser):
             "targetBefore": result["before"], "targetAfter": result["after"]}
 
 
-def run(browser, url):
+def run(browser, url, *, demo_name="Split 42", settle_ms=0, include_open=False):
     browser.get(url + "/boardstudio/")
     demo = 'button[aria-controls="library-demo-tray"]'
     measure(browser, None, demo)
@@ -147,22 +158,27 @@ def run(browser, url):
     split = '.library-demo-card:has(h3)'
     name = browser.execute_sync("""
         const card = [...document.querySelectorAll(arguments[0])]
-            .find(el => el.querySelector('h3').textContent.trim() === 'Split 42');
+            .find(el => el.querySelector('h3').textContent.trim() === arguments[1]);
         if (!card) return null;
-        card.setAttribute('data-bench-demo', 'split42');
+        card.setAttribute('data-bench-demo', 'target');
         return card.querySelector('h3').textContent.trim();
-    """, split)
-    if name != "Split 42":
-        raise RuntimeError("Split 42 demo card is missing")
-    measure(browser, '[data-bench-demo="split42"] button', active("Layout"))
+    """, split, demo_name)
+    if name != demo_name:
+        raise RuntimeError(f"{demo_name} demo card is missing")
+    opened = measure(browser, '[data-bench-demo="target"] button', active("Layout"))
 
     results = []
 
     def record(phase, action, result):
         results.append({"phase": phase, "action": action, **result})
 
+    if include_open:
+        record("open", f"Library → {demo_name}", opened)
+
     for cycle in ("cold tabs", "warm tabs"):
         for previous, following in zip(TABS, (*TABS[1:], TABS[0])):
+            if settle_ms > 0:
+                time.sleep(settle_ms / 1000.0)
             record(cycle, f"{previous} → {following}", measure(browser, tab(following), active(following)))
 
     # The demo leaves profiles unassigned. Select a real mesh workload for the
@@ -208,14 +224,38 @@ def run(browser, url):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, default=SITE, help="packaged site directory")
+    parser.add_argument("--demo", action="append", help="demo keyboard name to benchmark (repeatable; default: Split 42)")
+    parser.add_argument("--all-demos", action="store_true", help="benchmark Split 42, Studio 60, and Macro 12")
+    parser.add_argument("--settle-ms", type=int, default=0, help="milliseconds to settle between tab clicks (default: 0)")
+    parser.add_argument("--disable-gpu-rasterization", action="store_true", help="launch Chrome with --disable-gpu-rasterization (CPU 2D Skia)")
+    parser.add_argument("--include-open", action="store_true", help="include initial demo open latency row")
     args = parser.parse_args()
     site = args.site.resolve()
     if not (site / "site-subpath/boardstudio/index.html").is_file():
         parser.error(f"packaged site missing under {site}; run python3 scripts/check.py build first")
+    demos = list(DEMOS) if args.all_demos else (args.demo or ["Split 42"])
+    chrome_args = ("--disable-gpu-rasterization",) if args.disable_gpu_rasterization else ()
     handler = importlib.import_module("serve-web").handler_for(site)
+
+    def run_all():
+        all_results = []
+        for demo_name in demos:
+            rows = benchmark(
+                handler,
+                demo_name=demo_name,
+                settle_ms=args.settle_ms,
+                chrome_args=chrome_args,
+                include_open=args.include_open,
+            )
+            if len(demos) > 1:
+                for row in rows:
+                    row["demo"] = demo_name
+            all_results.extend(rows)
+        return all_results
+
     # Holding the lock in this process also bounds the server and driver lifetime.
     if "BOARDSTUDIO_BUILD_LOCK_FD" in os.environ:
-        results = benchmark(handler)
+        results = run_all()
     else:
         shallow = Path.home() / ".cache/tmp"
         shallow.mkdir(parents=True, exist_ok=True)
@@ -223,17 +263,27 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
             os.environ["BOARDSTUDIO_BUILD_LOCK_FD"] = str(lock.fileno())
             os.environ["TMPDIR"] = str(shallow)
-            results = benchmark(handler)
+            results = run_all()
     print(json.dumps(results, ensure_ascii=False))
-    print("\n| Phase | Action | ms | Scene submissions |")
-    print("| --- | --- | ---: | ---: |")
+    if len(demos) > 1:
+        print("\n| Demo | Phase | Action | ms | raf1 | afterMatch | Scene submissions |")
+        print("| --- | --- | --- | ---: | ---: | ---: | ---: |")
+    else:
+        print("\n| Phase | Action | ms | raf1 | afterMatch | Scene submissions |")
+        print("| --- | --- | ---: | ---: | ---: | ---: |")
     for row in results:
-        print(f'| {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {row["sceneSubmissions"] or "—"} |')
+        raf1 = f'{row["raf1Ms"]:.2f}' if "raf1Ms" in row else "—"
+        after = f'{row["afterMatchMs"]:.2f}' if "afterMatchMs" in row else "—"
+        subs = row["sceneSubmissions"] or "—"
+        if len(demos) > 1:
+            print(f'| {row["demo"]} | {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {raf1} | {after} | {subs} |')
+        else:
+            print(f'| {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {raf1} | {after} | {subs} |')
 
 
-def benchmark(handler):
-    with browser_tools.serve(handler) as url, browser_tools.WebDriverSession(timeout=600) as browser:
-        results = run(browser, url)
+def benchmark(handler, *, demo_name="Split 42", settle_ms=0, chrome_args=(), include_open=False):
+    with browser_tools.serve(handler) as url, browser_tools.WebDriverSession(timeout=600, chrome_args=chrome_args) as browser:
+        results = run(browser, url, demo_name=demo_name, settle_ms=settle_ms, include_open=include_open)
         browser.check_page_errors()
         return results
 

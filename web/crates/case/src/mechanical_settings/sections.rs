@@ -45,6 +45,7 @@ pub(super) fn ConstructionSection(
     source: Source,
     owner: ScopedOwner,
     resolution_settled: bool,
+    show_secondary: bool,
     hole: Option<Rc<PartDefinition>>,
     extract_profile: Option<MechanicalProfileExtractionPort>,
     banner: Element,
@@ -70,7 +71,7 @@ pub(super) fn ConstructionSection(
                 ToggleField { label: "Integrate plate frame into case", checked: config.integrated_plate_frame,
                     disabled_reason: (config.mount == MechanicalMount::Gasket).then(|| "Not available for a gasket mount.".to_owned()),
                     on_commit: move |v| send.send(MechanicalSettingsPatch::SetIntegratedPlateFrame(v)) }
-                architecture::ArchitectureSection { architecture: config.architecture.clone(), tray_profile: config.tray_profile, tray_rim_height: config.tray_rim_height, send }
+                architecture::ArchitectureSection { architecture: config.architecture.clone(), tray_profile: config.tray_profile, tray_rim_height: config.tray_rim_height, send, hydrated: show_secondary }
             }
             DisclosureCard {
                 title: "Linked halves".to_owned(),
@@ -84,25 +85,27 @@ pub(super) fn ConstructionSection(
                 finding_key: "profile".to_owned(),
                 LazyProfileSection { owner, config: config.clone(), extract: extract_profile, editable, send }
             }
-            attachments::AttachmentsSection {
-                attachments: config.attachments.clone(),
-                port_options: attachment_port_options(
-                    &source.auto_ports,
-                    config.attachments.daughterboard.as_ref().map(|spec| spec.id.as_str()),
-                ),
-                editable,
-                send,
-            }
-            exterior_profile::ExteriorProfileSection {
-                profile: config.exterior_profile.clone(),
-                editable,
-                send,
-            }
-            if !source.part_mounting.is_empty() {
-                part_mounting::PartMountingSection {
-                    rows: source.part_mounting.clone(),
+            if show_secondary {
+                attachments::AttachmentsSection {
+                    attachments: config.attachments.clone(),
+                    port_options: attachment_port_options(
+                        &source.auto_ports,
+                        config.attachments.daughterboard.as_ref().map(|spec| spec.id.as_str()),
+                    ),
                     editable,
                     send,
+                }
+                exterior_profile::ExteriorProfileSection {
+                    profile: config.exterior_profile.clone(),
+                    editable,
+                    send,
+                }
+                if !source.part_mounting.is_empty() {
+                    part_mounting::PartMountingSection {
+                        rows: source.part_mounting.clone(),
+                        editable,
+                        send,
+                    }
                 }
             }
 

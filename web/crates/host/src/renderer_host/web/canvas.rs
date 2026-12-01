@@ -27,8 +27,12 @@ impl Canvas {
                 .is_some_and(|scope| scope.same_location(scene.scope))
     }
 
+    pub(super) fn has_ready_case_scene(&self, scene: CaseCanvasScene<'_>) -> bool {
+        self.case_pcb_ready.get() && self.has_case_scene(scene)
+    }
+
     pub(super) fn defer_case_scene(&self, scene: Option<CaseCanvasScene<'_>>) -> bool {
-        scene.is_some_and(|scene| !scene.pcb_ready && self.has_case_scene(scene))
+        scene.is_some_and(|scene| !scene.pcb_ready && self.has_ready_case_scene(scene))
     }
 
     pub(super) fn camera_pose(&self) -> Option<[f32; 7]> {
@@ -201,8 +205,12 @@ impl Canvas {
         let pixel_changed = (canvas.width(), canvas.height()) != (width, height);
         let css_changed = self.last_css_size.get() != css_size;
         if pixel_changed {
-            canvas.set_width(width);
-            canvas.set_height(height);
+            if canvas.width() != width {
+                canvas.set_width(width);
+            }
+            if canvas.height() != height {
+                canvas.set_height(height);
+            }
             self.call("resize", &[width.into(), height.into()])?;
             if self.submissions.get() > 0 {
                 // Resizing a WebGL2 canvas synchronously clears its drawing buffer;

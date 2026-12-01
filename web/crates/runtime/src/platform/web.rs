@@ -154,6 +154,10 @@ pub async fn sleep(ms: u32) {
 
 /// Yield past the next browser paint frame before starting heavy synchronous work
 /// (such as Case preview/CAD preparation) so newly mounted workspace chrome paints immediately.
+///
+/// Awaits two animation frames before yielding to a macrotask: the first `rAF`
+/// runs *before* the current frame paints, so a single `rAF` + `setTimeout(0)`
+/// can still fire inside the frame-1 paint window and block `raf2`.
 pub async fn yield_for_paint() {
     struct RafGuard {
         handle: Option<i32>,
@@ -168,7 +172,7 @@ pub async fn yield_for_paint() {
             }
         }
     }
-    if let Some(window) = web_sys::window() {
+    async fn next_frame(window: &web_sys::Window) {
         let (tx, rx) = futures_channel::oneshot::channel::<()>();
         let tx = RefCell::new(Some(tx));
         let callback = Closure::<dyn FnMut(f64)>::new(move |_ts: f64| {
@@ -184,6 +188,10 @@ pub async fn yield_for_paint() {
             let _ = rx.await;
             guard.handle = None;
         }
+    }
+    if let Some(window) = web_sys::window() {
+        next_frame(&window).await;
+        next_frame(&window).await;
     }
     gloo_timers::future::TimeoutFuture::new(0).await;
 }

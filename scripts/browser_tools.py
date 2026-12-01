@@ -176,11 +176,12 @@ def _exit_on_sigterm(signum, _frame):
 class WebDriverSession:
     """Own a ChromeDriver process group, a throwaway profile, and one W3C session."""
 
-    def __init__(self, *, chrome=None, driver=None, timeout=180, window_size=(1513, 1043)):
+    def __init__(self, *, chrome=None, driver=None, timeout=180, window_size=(1513, 1043), chrome_args=()):
         self.chrome = str(chrome or locate_chrome())
         self.driver_binary = str(driver or locate_chromedriver())
         self.timeout = timeout
         self.window_size = window_size
+        self.chrome_args = tuple(chrome_args)
         self.driver = None
         self.session_id = None
         self.previous_sigterm = None
@@ -224,7 +225,8 @@ class WebDriverSession:
                     "binary": self.chrome,
                     "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
                              "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
-                             f"--window-size={width},{height}", f"--user-data-dir={profile}"],
+                             f"--window-size={width},{height}", f"--user-data-dir={profile}",
+                             *self.chrome_args],
                 },
             }}}, until=startup)
             self.session_id = session["sessionId"]

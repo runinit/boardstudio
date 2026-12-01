@@ -641,11 +641,14 @@ pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
         move |(snapshot,)| {
             // Only a new accepted preview snapshot starts delivery; unrelated
             // runtime changes must not re-enter the completed batch.
+            // Yield past first paint in a component-scoped task before detaching
+            // delivery so rapid tab switches past Case never launch `.step` fetches.
             if let Some(preview) = snapshot {
                 let runtime = runtime.clone();
-                // Delivery belongs to the retained preview lease and can finish
-                // while another workspace is mounted.
-                platform::spawn_detached(async move {
+                spawn(async move {
+                    platform::yield_for_paint().await;
+                    #[cfg(target_arch = "wasm32")]
+                    platform::sleep(120).await;
                     if let Err(error) = runtime.deliver_native_case_models(preview.0.clone()).await
                     {
                         runtime.report(format!("Case model delivery failed: {error}"));
@@ -812,16 +815,20 @@ fn CasePanelBody(
                     return;
                 }
                 let delay_ms = AutomaticCaseGeneration::debounce_delay_ms(has_prior_scene);
-                if delay_ms == 0 {
-                    start_automatic_generation(&runtime, automatic_generation, owner, sequence);
-                } else {
-                    let runtime = runtime.clone();
-                    // This Dioxus task is cancelled on panel unmount.
-                    spawn(async move {
+                let runtime = runtime.clone();
+                // Yield past first paint (plus any debounce) in a component-scoped
+                // task cancelled on unmount so rapid tab switches past Case never
+                // saturate `cad-worker`.
+                spawn(async move {
+                    if delay_ms == 0 {
+                        platform::yield_for_paint().await;
+                        #[cfg(target_arch = "wasm32")]
+                        platform::sleep(120).await;
+                    } else {
                         platform::sleep(delay_ms).await;
-                        start_automatic_generation(&runtime, automatic_generation, owner, sequence);
-                    });
-                }
+                    }
+                    start_automatic_generation(&runtime, automatic_generation, owner, sequence);
+                });
             }
         },
     ));

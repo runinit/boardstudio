@@ -377,8 +377,7 @@ fn LayoutSvgViewport(
                         d: "M {small_step} 0 H 0 V {small_step}",
                         fill: "none",
                         stroke: "var(--grid-small)",
-                        stroke_width: "1",
-                        vector_effect: "non-scaling-stroke",
+                        stroke_width: "0.18",
                     }
                 }
                 pattern {
@@ -391,8 +390,7 @@ fn LayoutSvgViewport(
                         d: "M {large_step} 0 H 0 V {large_step}",
                         fill: "none",
                         stroke: "var(--grid-large)",
-                        stroke_width: "1.2",
-                        vector_effect: "non-scaling-stroke",
+                        stroke_width: "0.24",
                     }
                 }
             }
@@ -420,8 +418,8 @@ fn render_scene_boards(
         if !(layer_visibility.hidden)().contains("Board") {
             for contour in scene.board_contours.iter().filter(|b| b.board_id == model.active_board_id).flat_map(|b| &b.contours) {
                 polygon {
-                    points: polygon_points(&contour.points),
-                    class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                    points: boardstudio_web_ui_shared::svg_points::polygon_points_display(&contour.points),
+                    class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
                 }
             }
         }

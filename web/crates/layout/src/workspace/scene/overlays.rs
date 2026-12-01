@@ -272,7 +272,7 @@ pub(super) fn placement_preview(
                                         rect { class: "fill-geometry-part stroke-none", x: "{-pad.size.x / 2.0}", y: "{-pad.size.y / 2.0}", width: "{pad.size.x}", height: "{pad.size.y}" }
                                     }
                                     if let Some(drill) = pad.drill {
-                                        circle { class: "fill-canvas stroke-geometry-outline stroke-[0.1]", r: "{drill / 2.0}" }
+                                        circle { class: "fill-canvas stroke-none", r: "{drill / 2.0}" }
                                     }
                                 }
                             }

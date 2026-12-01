@@ -4,9 +4,9 @@ use boardstudio_model::model::{Net, ProjectDoc, SceneDelta, Side, Vec2};
 use boardstudio_web_ui_model::PtrArc;
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::footprint_graphics::{
-    PadRenderStyle, pad_transform, points_rect, render_footprint_graphics, render_pad_contents,
+    points_rect, render_batched_pads_svg, render_footprint_graphics,
 };
-use boardstudio_web_ui_shared::svg_points::polygon_points;
+use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_display};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use std::{
@@ -131,6 +131,7 @@ fn PcbFootprintDefsAndOutline(
     board_id: String,
     footprints: Rc<PcbFootprints>,
     hidden_layers: BTreeSet<String>,
+    show_footprints: bool,
 ) -> Element {
     let contours = scene
         .board_contours
@@ -140,40 +141,31 @@ fn PcbFootprintDefsAndOutline(
         .or_else(|| (document.boards.len() == 1).then_some(scene.contours.as_slice()))
         .unwrap_or_default();
     rsx! {
-        defs {
-            for (index, &(definition_index, part_index)) in footprints.templates.iter().enumerate() {
-                {
-                    let definition = &document.definitions[definition_index];
-                    let part = &document.parts[part_index];
-                    rsx! {
-                        g { key: "pcb-fp-{index}", id: "pcb-fp-{index}",
-                            if definition.generator.is_some() {
-                                {render_footprint_graphics(
-                                    definition,
-                                    &part.generator_parameters,
-                                    Some(&hidden_layers),
-                                    Some(&part.side),
-                                )}
-                            }
-                            for pad in &definition.pads {
-                                {
-                                    let transform = pad_transform(pad);
-                                    rsx! {
-                                        g {
-                                            key: "pad-{index}-{pad.id}",
-                                            transform: "{transform}",
-                                            {render_pad_contents(pad, PadRenderStyle {
-                                                show_copper: super::pcb_layers::pad_is_visible(pad, &part.side, &hidden_layers),
-                                                show_drill: !hidden_layers.contains("Holes"),
-                                                show_number: false,
-                                                copper_layer: Some("Pads"), drill_layer: Some("Holes"),
-                                                rect_class: Some("fill-geometry-part stroke-none"),
-                                                drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
-                                                require_positive_drill: false,
-                                            })}
-                                        }
-                                    }
+        if show_footprints {
+            defs {
+                for (index, &(definition_index, part_index)) in footprints.templates.iter().enumerate() {
+                    {
+                        let definition = &document.definitions[definition_index];
+                        let part = &document.parts[part_index];
+                        rsx! {
+                            g { key: "pcb-fp-{index}", id: "pcb-fp-{index}",
+                                if definition.generator.is_some() {
+                                    {render_footprint_graphics(
+                                        definition,
+                                        &part.generator_parameters,
+                                        Some(&hidden_layers),
+                                        Some(&part.side),
+                                    )}
                                 }
+                                {render_batched_pads_svg(
+                                    &definition.pads,
+                                    |pad| super::pcb_layers::pad_is_visible(pad, &part.side, &hidden_layers),
+                                    !hidden_layers.contains("Holes"),
+                                    Some("Pads"),
+                                    Some("Holes"),
+                                    "fill-geometry-part stroke-none",
+                                    "fill-canvas stroke-none",
+                                )}
                             }
                         }
                     }
@@ -185,8 +177,8 @@ fn PcbFootprintDefsAndOutline(
                 polygon {
                     key: "outline-{index}",
                     "data-layer": "Edge.Cuts",
-                    points: polygon_points(&contour.points),
-                    class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                    points: polygon_points_display(&contour.points),
+                    class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
                 }
             }
         }
@@ -207,6 +199,22 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
         on_module_select,
     } = props;
     let hidden_layers = (use_context::<super::LayerVisibility>().hidden)();
+    // Paint board outline, courtyards, references and traces on frame 1; hydrate
+    // dense `<defs>`/`<use>` footprint silkscreen and pads right after paint so
+    // switching into or past PCB never blocks first paint on footprint raster.
+    let mut show_footprints = use_signal(|| !cfg!(target_arch = "wasm32"));
+    use_effect(move || {
+        if *show_footprints.peek() {
+            return;
+        }
+        spawn(async move {
+            boardstudio_web_runtime::platform::yield_for_paint().await;
+            #[cfg(target_arch = "wasm32")]
+            boardstudio_web_runtime::platform::sleep(25).await;
+            show_footprints.set(true);
+        });
+    });
+    let show_footprints = show_footprints();
 
     let footprints = use_memo(use_reactive(
         (
@@ -313,6 +321,7 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
                 board_id: scope.board_id.clone(),
                 footprints: footprints.clone(),
                 hidden_layers: hidden_layers.clone(),
+                show_footprints,
             }
             for (part, definition, template_id) in board_parts() {
                 {
@@ -411,7 +420,7 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
                             if !courtyard.is_empty() && !hidden_layers.contains("Courtyards") {
                                 polygon { points: "{courtyard}", "data-layer": "Courtyards", class: if selected { "fill-selected stroke-primary stroke-[0.8] cursor-grab" } else { "fill-geometry-body stroke-geometry-part stroke-[0.4] cursor-grab" } }
                             }
-                            if let Some(idx) = template_id {
+                            if show_footprints && let Some(idx) = template_id {
                                 r#use { href: "#pcb-fp-{idx}" }
                             }
                             if !hidden_layers.contains("References") {

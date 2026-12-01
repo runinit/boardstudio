@@ -117,9 +117,9 @@ impl RendererPageHost {
         };
         if accepted {
             *c.scene_key.borrow_mut() = scene_key;
-            *c.case_scope.borrow_mut() = case_scene
-                .filter(|case| case.pcb_ready)
-                .map(|case| case.scope.clone());
+            *c.case_scope.borrow_mut() = case_scene.map(|case| case.scope.clone());
+            c.case_pcb_ready
+                .set(case_scene.is_some_and(|case| case.pcb_ready));
             c.scene_base_valid.set(true);
             *c.saved_scene_source.borrow_mut() =
                 meshes.map(|meshes| (input, meshes.clone(), renderer_sequence));

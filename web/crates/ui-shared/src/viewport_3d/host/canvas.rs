@@ -376,6 +376,8 @@ fn use_renderer_mount(
             return;
         };
         *interaction.canvas.borrow_mut() = Some(element.clone());
+        let has_morph = live.borrow().4.0.is_some();
+        let owner = interaction.owner.clone();
         let interaction = interaction.clone();
         let live = live.clone();
         let submitted = submitted.clone();
@@ -512,11 +514,23 @@ fn use_renderer_mount(
                 }
             }
         };
-        if let Some(module) = cached_renderer_module() {
+        if has_morph && let Some(module) = cached_renderer_module() {
             finish_mount(Ok(module));
         } else {
             spawn(async move {
-                finish_mount(renderer_module().await);
+                if !has_morph {
+                    boardstudio_web_runtime::platform::yield_for_paint().await;
+                    #[cfg(target_arch = "wasm32")]
+                    boardstudio_web_runtime::platform::sleep(25).await;
+                    if !owner.active.get() {
+                        return;
+                    }
+                }
+                let loaded = match cached_renderer_module() {
+                    Some(module) => Ok(module),
+                    None => renderer_module().await,
+                };
+                finish_mount(loaded);
             });
         }
     }

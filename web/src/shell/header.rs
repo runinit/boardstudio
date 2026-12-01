@@ -89,14 +89,12 @@ pub(super) fn WorkspaceTabs() -> Element {
                     aria_label: "Open {name} workspace",
                     aria_current: (workspace() == name).then_some("page".to_string()),
                     onclick: move |_| {
+                        if let Some(element) = boardstudio_web_ui_shared::dom::get_element_by_id(
+                            &format!("m1-workspace-{name}"),
+                        ) {
+                            boardstudio_web_ui_shared::dom::focus_prevent_scroll(&element);
+                        }
                         workspace.set(name);
-                        boardstudio_web_ui_shared::dom::request_frame(move || {
-                            if let Some(element) = boardstudio_web_ui_shared::dom::get_element_by_id(
-                                &format!("m1-workspace-{name}"),
-                            ) {
-                                boardstudio_web_ui_shared::dom::focus(&element);
-                            }
-                        });
                     }, "{name}"
                 }
             }

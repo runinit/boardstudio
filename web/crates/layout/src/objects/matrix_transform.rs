@@ -69,7 +69,8 @@ pub fn use_workspace_matrix_transform(
     splay_affect: Signal<MatrixSplayAffect>,
 ) -> MatrixTransformController {
     let catalogue = use_signal(Vec::<PartDefinition>::new);
-    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+    let store = boardstudio_web_ui_model::try_use_app_store();
+    if let Some(store) = store {
         let _ = store.document.read();
     }
     let rev = runtime
@@ -77,18 +78,55 @@ pub fn use_workspace_matrix_transform(
         .accepted
         .as_ref()
         .map(|s| reversible_layout(&s.document));
-    use_effect(use_reactive((&rev,), move |(rev,)| {
-        let Some(rev) = rev else { return };
-        let mut catalogue = catalogue;
-        spawn(async move {
-            if let Ok(defs) = load_all_catalogue_definitions(rev).await {
-                let _ = catalogue.try_write().map(|mut slot| *slot = defs);
+    let selected_context = selected.read().clone();
+    let has_matrix_selection = matches!(
+        selected_context.as_ref().map(|ctx| &ctx.context),
+        Some(
+            TreeContext::Matrix { .. }
+                | TreeContext::Row { .. }
+                | TreeContext::Column { .. }
+                | TreeContext::Key { .. }
+        )
+    );
+    let in_layout = store
+        .is_none_or(|store| (store.workspace)() == boardstudio_web_ui_model::Workspace::Layout);
+    let cached_ready =
+        rev.is_some_and(|r| boardstudio_web_catalogue::catalogue::cached_bundled(r).is_some());
+    let loaded_rev = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<bool>)));
+    let pending_task =
+        use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
+    use_effect(use_reactive(
+        (&rev, &has_matrix_selection, &in_layout, &cached_ready),
+        move |(rev, has_matrix_selection, in_layout, cached_ready)| {
+            if let Some(task) = pending_task.take() {
+                task.cancel();
             }
-        });
-    }));
+            let Some(rev) = rev else { return };
+            if loaded_rev.get() == Some(rev) && !catalogue.peek().is_empty() {
+                return;
+            }
+            if !cached_ready && !has_matrix_selection && !in_layout {
+                return;
+            }
+            let mut catalogue = catalogue;
+            let loaded_rev = loaded_rev.clone();
+            let defer = !cached_ready && !has_matrix_selection;
+            pending_task.set(Some(spawn(async move {
+                if defer {
+                    boardstudio_web_runtime::platform::yield_for_paint().await;
+                    #[cfg(target_arch = "wasm32")]
+                    boardstudio_web_runtime::platform::sleep(250).await;
+                }
+                if let Ok(defs) = load_all_catalogue_definitions(rev).await {
+                    loaded_rev.set(Some(rev));
+                    let _ = catalogue.try_write().map(|mut slot| *slot = defs);
+                }
+            })));
+        },
+    ));
     MatrixTransformController {
         runtime: LayoutTransformRuntime(runtime),
-        selected: selected.read().clone(),
+        selected: selected_context,
         splay_affect,
         aggregate_pick_draft: use_signal(|| None),
         catalogue,

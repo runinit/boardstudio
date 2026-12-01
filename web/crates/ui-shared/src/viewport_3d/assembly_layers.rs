@@ -69,32 +69,34 @@ pub fn CaseAssemblyLayers(
                 class: "mb-2 grid max-h-[min(55vh,440px)] gap-2.5 overflow-auto rounded-[10px] border border-border-strong bg-card p-3 shadow-[0_10px_30px_#0005] [&[hidden]]:hidden max-[640px]:max-h-[52vh] [[id=m1-objects-panel]_&]:absolute [[id=m1-objects-panel]_&]:bottom-full [[id=m1-objects-panel]_&]:left-0 [[id=m1-objects-panel]_&]:z-30 [[id=m1-objects-panel]_&]:m-0 [[id=m1-objects-panel]_&]:box-border [[id=m1-objects-panel]_&]:w-full [[id=m1-objects-panel]_&]:max-h-[min(65vh,520px)] [[id=m1-objects-panel]_&]:rounded-b-none [[id=m1-objects-panel]_&]:rounded-t-xl",
                 hidden: !open(),
                 inert: (!open()).then_some(""),
-                if !assembly.is_empty() {
-                    div { class: "grid gap-1", role: "group", "aria-label": "Assembly",
-                        div { class: "px-1 pt-0.5 pb-[5px] text-[0.78rem] font-bold tracking-[0.04em] text-muted-foreground uppercase", "Assembly" }
-                        for layer in assembly {
-                            {
-                                let toggle = toggle.clone();
-                                let selectable_layers = selectable_layers.clone();
-                                let on_select_layer = on_select_layer;
-                                let selected_layer = selected_layer.clone();
-                                rsx! { CaseLayerButton {
-                                    layer,
-                                    selectable_layers,
-                                    selected_layer,
-                                    on_select_layer,
-                                    display: display.clone(),
-                                    on_toggle: toggle,
-                                } }
+                if open() {
+                    if !assembly.is_empty() {
+                        div { class: "grid gap-1", role: "group", "aria-label": "Assembly",
+                            div { class: "px-1 pt-0.5 pb-[5px] text-[0.78rem] font-bold tracking-[0.04em] text-muted-foreground uppercase", "Assembly" }
+                            for layer in assembly {
+                                {
+                                    let toggle = toggle.clone();
+                                    let selectable_layers = selectable_layers.clone();
+                                    let on_select_layer = on_select_layer;
+                                    let selected_layer = selected_layer.clone();
+                                    rsx! { CaseLayerButton {
+                                        layer,
+                                        selectable_layers,
+                                        selected_layer,
+                                        on_select_layer,
+                                        display: display.clone(),
+                                        on_toggle: toggle,
+                                    } }
+                                }
                             }
                         }
                     }
-                }
-                if !components.is_empty() {
-                    div { class: "grid gap-1", role: "group", "aria-label": "Components",
-                        div { class: "px-1 pt-0.5 pb-[5px] text-[0.78rem] font-bold tracking-[0.04em] text-muted-foreground uppercase", "Components" }
-                        for layer in components {
-                            { let toggle = toggle.clone(); rsx! { ComponentLayerButton { layer, display: display.clone(), on_toggle: toggle } } }
+                    if !components.is_empty() {
+                        div { class: "grid gap-1", role: "group", "aria-label": "Components",
+                            div { class: "px-1 pt-0.5 pb-[5px] text-[0.78rem] font-bold tracking-[0.04em] text-muted-foreground uppercase", "Components" }
+                            for layer in components {
+                                { let toggle = toggle.clone(); rsx! { ComponentLayerButton { layer, display: display.clone(), on_toggle: toggle } } }
+                            }
                         }
                     }
                 }

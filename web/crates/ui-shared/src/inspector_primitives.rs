@@ -300,15 +300,15 @@ pub fn DisclosureCard(
             };
             let target = details.clone();
             let mut is_open = is_open;
-            // Native summary activation and finding navigation both set the
-            // same details element. Read its state once per native toggle.
+            // Native summary activation and finding navigation both toggle the
+            // same details element. Read its state when `toggle` fires (`open`
+            // already starts synchronized with `is_open()` on mount).
             let mut sync_open = move || {
                 let open = dom::has_attribute(&details, "open");
                 if *is_open.peek() != open {
                     is_open.set(open);
                 }
             };
-            sync_open();
             *listener.borrow_mut() = crate::DomEventListener::listen(
                 target.as_web_sys().as_ref(),
                 "toggle",

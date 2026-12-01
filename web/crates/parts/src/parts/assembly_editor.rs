@@ -237,8 +237,7 @@ fn assembly_matrix_resolver(
 pub fn SavedAssembliesEditor(
     snapshot: AcceptedSnapshot,
     scope: Option<Scope>,
-    definitions: Vec<PartDefinition>,
-    preset_definitions: Vec<PartDefinition>,
+    catalogue_entries: Option<Rc<Vec<boardstudio_web_catalogue::catalogue::CatalogEntry>>>,
     selected_context: Signal<Option<super::super::objects::ScopedTreeContext>>,
     on_place: EventHandler<super::super::objects::MatrixPlacementSource>,
     on_board_placed: EventHandler<()>,
@@ -250,7 +249,38 @@ pub fn SavedAssembliesEditor(
     }
     let assembly_selection = use_context::<super::PartsAssemblySelection>().0;
     let assembly_orientation = use_context::<super::PartsAssemblyOrientation>().0;
-    let has_preset_definitions = !preset_definitions.is_empty();
+    let has_preset_definitions = catalogue_entries
+        .as_ref()
+        .is_some_and(|entries| !entries.is_empty());
+    let collect_definitions = {
+        let document = snapshot.document.clone();
+        let catalogue_entries = catalogue_entries.clone();
+        move || -> Vec<PartDefinition> {
+            document
+                .definitions
+                .iter()
+                .cloned()
+                .chain(
+                    catalogue_entries
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|entries| entries.iter())
+                        .map(|entry| (*entry.definition).clone()),
+                )
+                .collect()
+        }
+    };
+    let collect_preset_definitions = {
+        let catalogue_entries = catalogue_entries.clone();
+        move || -> Vec<PartDefinition> {
+            catalogue_entries
+                .as_ref()
+                .into_iter()
+                .flat_map(|entries| entries.iter())
+                .map(|entry| (*entry.definition).clone())
+                .collect()
+        }
+    };
     let mut editing = use_signal(|| None::<AssemblyDraft>);
     let mut editor_generation = use_signal(|| 0_u64);
     let preparing_apply = use_signal(|| false);
@@ -349,6 +379,7 @@ pub fn SavedAssembliesEditor(
                     return;
                 }
             };
+            let preset_definitions = collect_preset_definitions();
             let recipe = match customization_recipe(
                 preset,
                 &preset_definitions,
@@ -404,7 +435,7 @@ pub fn SavedAssembliesEditor(
         let scope = scope.clone();
         let snapshot = snapshot.clone();
         let selected_context = selected_context;
-        let definitions = definitions.clone();
+        let collect_definitions = collect_definitions.clone();
         let feedback = feedback;
         move |assembly| {
             begin_apply_assembly_to_matrix(
@@ -413,7 +444,7 @@ pub fn SavedAssembliesEditor(
                 scope.clone(),
                 snapshot.clone(),
                 selected_context,
-                definitions.clone(),
+                collect_definitions(),
                 assembly,
                 preparing_apply,
                 editor_generation,
@@ -426,7 +457,7 @@ pub fn SavedAssembliesEditor(
         let runtime = runtime.clone();
         let scope = scope.clone();
         let snapshot = snapshot.clone();
-        let definitions = definitions.clone();
+        let collect_definitions = collect_definitions.clone();
         let preparing = preparing_place;
         let feedback = feedback;
         move |(draft, origin_x, origin_y): (AssemblyDraft, f64, f64)| {
@@ -435,7 +466,7 @@ pub fn SavedAssembliesEditor(
                 workspace,
                 scope.clone(),
                 snapshot.clone(),
-                definitions.clone(),
+                collect_definitions(),
                 draft,
                 origin_x,
                 origin_y,
@@ -452,7 +483,7 @@ pub fn SavedAssembliesEditor(
     let save = {
         let runtime = runtime.clone();
         let scope = scope.clone();
-        let definitions = definitions.clone();
+        let collect_definitions = collect_definitions.clone();
         move |_| {
             if workspace() != Workspace::Parts {
                 return;
@@ -484,7 +515,7 @@ pub fn SavedAssembliesEditor(
                 .collect();
             match runtime.commit(
                 "parts-assembly-editor",
-                assembly_save_resolver(draft.clone(), definitions.clone()),
+                assembly_save_resolver(draft.clone(), collect_definitions()),
             ) {
                 Ok(accepted) => {
                     let id = &draft.value.id;
@@ -582,7 +613,7 @@ pub fn SavedAssembliesEditor(
                     key: "{draft_key}",
                     snapshot: snapshot.clone(),
                     draft,
-                    definitions: definitions.clone(),
+                    definitions: collect_definitions(),
                     place_pending: preparing_place(),
                     matrix_pending: preparing_apply(),
                     selected_context,

@@ -406,7 +406,17 @@ pub fn observe_size(
     let measured = element.0.clone();
     let callback = wasm_bindgen::closure::Closure::<
         dyn FnMut(js_sys::Array, web_sys::ResizeObserver),
-    >::new(move |_, _| {
+    >::new(move |entries: js_sys::Array, _| {
+        let len = entries.length();
+        if len > 0
+            && let Ok(entry) = entries
+                .get(len - 1)
+                .dyn_into::<web_sys::ResizeObserverEntry>()
+        {
+            let rect = entry.content_rect();
+            on_size(rect.width(), rect.height());
+            return;
+        }
         let rect = measured.get_bounding_client_rect();
         on_size(rect.width(), rect.height());
     });

@@ -571,8 +571,7 @@ pub fn PartsInspectorPanel(
                 assembly_editor::SavedAssembliesEditor {
                     snapshot: snapshot.clone(),
                     scope: scope.clone(),
-                    definitions: snapshot.document.definitions.iter().cloned().chain(catalogue.entries.as_ref().into_iter().flat_map(|entries| entries.iter()).map(|entry| (*entry.definition).clone())).collect(),
-                    preset_definitions: catalogue.entries.as_ref().into_iter().flat_map(|entries| entries.iter()).map(|entry| (*entry.definition).clone()).collect(),
+                    catalogue_entries: catalogue.entries.clone(),
                     selected_context,
                     on_place: on_place_assembly,
                     on_board_placed,
@@ -763,10 +762,17 @@ pub fn PartsPreviewWorkspace(
 fn use_catalogue(snapshot: &AcceptedSnapshot, scope: &Option<Scope>) -> CatalogueView {
     let document = snapshot.document.clone();
     let reversible_layout = reversible_layout(&document);
+    let cached_bundled = catalogue::cached_bundled(reversible_layout);
     let catalogue = use_resource(use_reactive((scope, &reversible_layout), {
         move |(scope, reversible_layout)| {
             let scope = scope.clone();
             async move {
+                if let Some(entries) = catalogue::cached_bundled(reversible_layout) {
+                    return Ok((scope, reversible_layout, entries));
+                }
+                boardstudio_web_runtime::platform::yield_for_paint().await;
+                #[cfg(target_arch = "wasm32")]
+                boardstudio_web_runtime::platform::sleep(25).await;
                 let loaded = catalogue::load_bundled(reversible_layout).await;
                 match loaded {
                     Ok(entries) => Ok((scope, reversible_layout, entries)),
@@ -775,19 +781,22 @@ fn use_catalogue(snapshot: &AcceptedSnapshot, scope: &Option<Scope>) -> Catalogu
             }
         }
     }));
-    let catalogue_state = catalogue.read().clone();
-    let (source_entries, error) = match catalogue_state {
-        Some(Ok((loaded_scope, loaded_reversible, entries)))
-            if loaded_scope == *scope && loaded_reversible == reversible_layout =>
-        {
-            (Some(entries), None)
+    let (source_entries, error) = if let Some(entries) = cached_bundled {
+        (Some(entries), None)
+    } else {
+        match catalogue.read().clone() {
+            Some(Ok((loaded_scope, loaded_reversible, entries)))
+                if loaded_scope == *scope && loaded_reversible == reversible_layout =>
+            {
+                (Some(entries), None)
+            }
+            Some(Err((loaded_scope, loaded_reversible, error)))
+                if loaded_scope == *scope && loaded_reversible == reversible_layout =>
+            {
+                (None, Some(error))
+            }
+            _ => (None, None),
         }
-        Some(Err((loaded_scope, loaded_reversible, error)))
-            if loaded_scope == *scope && loaded_reversible == reversible_layout =>
-        {
-            (None, Some(error))
-        }
-        _ => (None, None),
     };
     let bundle_identity = source_entries
         .as_ref()

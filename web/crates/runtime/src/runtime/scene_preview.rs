@@ -105,6 +105,22 @@ impl Runtime {
         if !self.native_preview_snapshot_is_current(&preview) {
             return Ok(());
         }
+        struct PendingOwnerGuard<'a> {
+            state: &'a std::cell::RefCell<crate::native_model_mapping::NativeModelDeliveryState>,
+            owner: &'a crate::case_preview::CasePreviewOwnerIdentity,
+        }
+        impl Drop for PendingOwnerGuard<'_> {
+            fn drop(&mut self) {
+                let mut state = self.state.borrow_mut();
+                if state.pending.as_ref() == Some(self.owner) {
+                    state.pending = None;
+                }
+            }
+        }
+        let _pending_guard = PendingOwnerGuard {
+            state: &self.previews.native_model_delivery,
+            owner: &preview.owner,
+        };
         let guarded = preview.clone();
         let source_is_current =
             self.weak_guard(move |runtime| runtime.native_preview_snapshot_is_current(&guarded));

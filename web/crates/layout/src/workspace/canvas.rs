@@ -526,7 +526,7 @@ pub fn LayoutCanvasScene(props: LayoutCanvasProps) -> Element {
                                                 copper_layer: None,
                                                 drill_layer: None,
                                                 rect_class: Some("fill-geometry-part stroke-none"),
-                                                drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
+                                                drill_class: "fill-canvas stroke-none",
                                                 require_positive_drill: false,
                                             },
                                         )}
@@ -704,9 +704,9 @@ fn PartContents(
     let overlay_class = if selected {
         "pointer-events-none [&_rect]:fill-selected [&_rect]:stroke-primary [&_rect]:[stroke-width:0.22] [&_rect]:[fill-opacity:0.75]"
     } else if hovered && dimmed {
-        "pointer-events-none [&_rect]:fill-muted-foreground [&_rect]:stroke-muted-foreground [&_rect]:[stroke-width:1.5px] [&_rect]:[vector-effect:non-scaling-stroke]"
+        "pointer-events-none [&_rect]:fill-muted-foreground [&_rect]:stroke-muted-foreground [&_rect]:[stroke-width:0.42]"
     } else if hovered {
-        "pointer-events-none [&_rect]:fill-selected/60 [&_rect]:stroke-primary [&_rect]:[stroke-width:1.5px] [&_rect]:[vector-effect:non-scaling-stroke]"
+        "pointer-events-none [&_rect]:fill-selected/60 [&_rect]:stroke-primary [&_rect]:[stroke-width:0.42]"
     } else {
         "pointer-events-none [&_rect]:fill-geometry-body [&_rect]:stroke-geometry-outline [&_rect]:[stroke-width:0.22] [&_rect]:[fill-opacity:0.75]"
     };

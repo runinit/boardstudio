@@ -49,14 +49,14 @@ pub fn use_catalogue(
         };
         (request, error)
     }));
+    let Some(id) = request.0.clone() else {
+        return ModuleCatalogueView::default();
+    };
     let error = load
         .read()
         .as_ref()
         .filter(|(owner, _)| owner == &request)
         .and_then(|(_, error)| error.clone());
-    let Some(id) = request.0 else {
-        return ModuleCatalogueView::default();
-    };
     let index = BUNDLED_INDEX.with(|cache| cache.get().cloned());
     let bundled = cached_module(&id);
     catalogue_view(

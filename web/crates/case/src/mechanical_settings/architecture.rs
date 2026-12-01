@@ -323,6 +323,7 @@ pub(crate) fn ArchitectureSection(
     tray_profile: Option<TrayProfile>,
     tray_rim_height: Option<f64>,
     send: Sender,
+    #[props(default = true)] hydrated: bool,
 ) -> Element {
     rsx! {
         div { class: "flex flex-wrap gap-1.5", role: "group", "aria-label": "Quick presets",
@@ -353,14 +354,15 @@ pub(crate) fn ArchitectureSection(
                 }
             },
         }
-        if architecture_kind(architecture.as_ref()) == ArchitectureKind::Tray {
-            TraySection { tray_profile, tray_rim_height, send }
-        }
-        if let Some(arch) = architecture.clone() {
-            if matches!(arch, EnclosureArchitecture::Gasket { .. }) {
-                GasketSection { architecture: arch, send }
+        if hydrated {
+            if architecture_kind(architecture.as_ref()) == ArchitectureKind::Tray {
+                TraySection { tray_profile, tray_rim_height, send }
             }
-        }
+            if let Some(arch) = architecture.clone() {
+                if matches!(arch, EnclosureArchitecture::Gasket { .. }) {
+                    GasketSection { architecture: arch, send }
+                }
+            }
         if two_piece_of(architecture.as_ref()).is_some() {
             NumericField {
                 label: "Bezel top height",
@@ -598,6 +600,7 @@ pub(crate) fn ArchitectureSection(
                     "Add layer"
                 }
             }
+        }
         }
     }
 }

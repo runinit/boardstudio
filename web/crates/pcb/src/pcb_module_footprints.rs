@@ -83,7 +83,7 @@ pub fn ModuleSourceFootprints(props: ModuleSourceFootprintsProps) -> Element {
                 for (index, outline) in module.board.iter().enumerate() {
                     polygon {
                         key: "outline-{index}",
-                        class: "fill-none stroke-primary stroke-[0.22] [stroke-dasharray:0.8_0.45] [vector-effect:non-scaling-stroke]",
+                        class: "fill-none stroke-primary stroke-[0.22]",
                         points: polygon_points(&outline.points),
                     }
                 }
@@ -91,14 +91,14 @@ pub fn ModuleSourceFootprints(props: ModuleSourceFootprintsProps) -> Element {
             if !hidden.contains("module-clearances") {
                 for volume in module.volumes.iter().chain(&module.openings) {
                     polygon {
-                        key: "clearance-{volume.id}", class: "fill-[#db9d49]/[0.045] stroke-warning-dark stroke-[0.18] [stroke-dasharray:0.6_0.55] [vector-effect:non-scaling-stroke]",
+                        key: "clearance-{volume.id}", class: "fill-[#db9d49]/[0.045] stroke-warning-dark stroke-[0.18]",
                         points: polygon_points(&volume.geometry.points), "data-qualified": "{volume.qualified}",
                     }
                 }
             }
             if !hidden.contains("module-holes") {
                 for mount in &module.mounts {
-                    g { key: "hole-{mount.source_id}", class: "[&_circle]:fill-canvas [&_circle]:stroke-primary [&_circle]:stroke-[0.22] [&_circle]:[vector-effect:non-scaling-stroke] [&_path]:fill-none [&_path]:stroke-primary [&_path]:stroke-[0.14] [&_path]:[vector-effect:non-scaling-stroke]",
+                    g { key: "hole-{mount.source_id}", class: "[&_circle]:fill-canvas [&_circle]:stroke-primary [&_circle]:stroke-[0.22] [&_path]:fill-none [&_path]:stroke-primary [&_path]:stroke-[0.14]",
                         title { "Module mounting hole {mount.source_id} · source drill {mount.diameter} mm" }
                         circle { cx: "{mount.at.x}", cy: "{mount.at.y}", r: "{mount.diameter / 2.0}" }
                         path { d: "M{mount.at.x - mount.diameter / 2.0} {mount.at.y}h{mount.diameter}M{mount.at.x} {mount.at.y - mount.diameter / 2.0}v{mount.diameter}" }
@@ -107,7 +107,7 @@ pub fn ModuleSourceFootprints(props: ModuleSourceFootprintsProps) -> Element {
             }
             if !hidden.contains("module-standoffs") {
                 for (index, support) in module.mount_supports.iter().enumerate() {
-                    g { key: "support-{support.mount_id}-{index}", class: "[&_circle]:fill-[#69b5a8]/[0.14] [&_circle]:stroke-primary [&_circle]:stroke-[0.22] [&_circle]:[vector-effect:non-scaling-stroke]",
+                    g { key: "support-{support.mount_id}-{index}", class: "[&_circle]:fill-[#69b5a8]/[0.14] [&_circle]:stroke-primary [&_circle]:stroke-[0.22]",
                         title { "Designer-selected support at {support.mount_id} · outer diameter {support.outer_diameter} mm · hole {support.hole_diameter} mm · Z {support.z} mm · height {support.height} mm" }
                         circle { cx: "{support.at.x}", cy: "{support.at.y}", r: "{support.outer_diameter / 2.0}" }
                         circle { class: "!fill-canvas", cx: "{support.at.x}", cy: "{support.at.y}", r: "{support.hole_diameter / 2.0}" }
@@ -129,7 +129,7 @@ pub fn ModuleSourceFootprints(props: ModuleSourceFootprintsProps) -> Element {
                                 transform: "translate({pose.at.x} {pose.at.y}) rotate({pose.rotation}) {side_transform}",
                                 "data-source-part": "{footprint.source_part_id}",
                                 polygon {
-                                    class: if host_hidden.contains("Courtyards") { "fill-transparent stroke-none stroke-[0.13] [stroke-dasharray:0.3_0.2] [vector-effect:non-scaling-stroke]" } else { "fill-transparent stroke-geometry-outline stroke-[0.13] [stroke-dasharray:0.3_0.2] [vector-effect:non-scaling-stroke]" },
+                                    class: if host_hidden.contains("Courtyards") { "fill-transparent stroke-none" } else { "fill-transparent stroke-geometry-outline stroke-[0.15]" },
                                     points: polygon_points(&footprint.courtyard),
                                 }
                                 for (index, surface) in footprint.surfaces.iter().enumerate() {
@@ -154,7 +154,7 @@ pub fn ModuleSourceFootprints(props: ModuleSourceFootprintsProps) -> Element {
                                             if visible {
                                                 if !surface.text.is_empty() {
                                                     text {
-                                                        key: "surface-{index}", class: "fill-geometry-label stroke-none [vector-effect:non-scaling-stroke] pointer-events-none",
+                                                        key: "surface-{index}", class: "fill-geometry-label stroke-none pointer-events-none",
                                                         "data-source-layer": "{surface.layer}",
                                                         x: "{origin.x}", y: "{origin.y}", font_size: "{size}",
                                                         transform: "rotate({surface.rotation} {origin.x} {origin.y}) scale(1,-1)",
@@ -162,12 +162,12 @@ pub fn ModuleSourceFootprints(props: ModuleSourceFootprintsProps) -> Element {
                                                     }
                                                 } else if surface.filled {
                                                     polygon {
-                                                        key: "surface-{index}", class: "fill-[#becbd0]/[0.08] {stroke} stroke-[0.15] [vector-effect:non-scaling-stroke] pointer-events-none",
+                                                        key: "surface-{index}", class: "fill-[#becbd0]/[0.08] {stroke} stroke-[0.15] pointer-events-none",
                                                         "data-source-layer": "{surface.layer}", points: polygon_points(&surface.points),
                                                     }
                                                 } else {
                                                     path {
-                                                        key: "surface-{index}", class: "fill-none {stroke} stroke-[0.15] [vector-effect:non-scaling-stroke] pointer-events-none",
+                                                        key: "surface-{index}", class: "fill-none {stroke} stroke-[0.15] pointer-events-none",
                                                         "data-source-layer": "{surface.layer}", d: path(&surface.points), stroke_width: "{width}",
                                                     }
                                                 }
@@ -186,14 +186,14 @@ pub fn ModuleSourceFootprints(props: ModuleSourceFootprintsProps) -> Element {
                                         };
                                         let transform = pad_transform(&rendered_pad);
                                         rsx! {
-                                            g { key: "{pad.id}", class: "[&_rect]:fill-geometry-part [&_rect]:[fill-opacity:0.6] [&_rect]:stroke-card [&_rect]:stroke-[0.08] [&_rect]:[vector-effect:non-scaling-stroke]", "data-pad-number": "{pad.number}",
+                                            g { key: "{pad.id}", class: "[&_rect]:fill-geometry-part [&_rect]:[fill-opacity:0.6] [&_rect]:stroke-card [&_rect]:stroke-[0.08]", "data-pad-number": "{pad.number}",
                                                 transform: "{transform}",
                                                 {render_pad_contents(&rendered_pad, PadRenderStyle {
                                                     show_copper: copper_visible,
                                                     show_drill: !host_hidden.contains("Holes"),
                                                     show_number: false,
                                                     copper_layer: None, drill_layer: None, rect_class: None,
-                                                    drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1] [vector-effect:non-scaling-stroke]",
+                                                    drill_class: "fill-canvas stroke-none",
                                                     require_positive_drill: false,
                                                 })}
                                             }

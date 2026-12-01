@@ -115,27 +115,35 @@ fn use_case_keycaps(
     runtime: Rc<Runtime>,
     scope: &Scope,
     exact: Option<Rc<CadScene>>,
+    enabled: bool,
 ) -> (Option<Rc<crate::runtime::KeycapsCadPreview>>, Element) {
     let store = use_app_store();
     let snapshot_meta = (store.snapshot_meta)();
-    let fingerprint = use_memo(use_reactive((&snapshot_meta, scope), {
+    let fingerprint = use_memo(use_reactive((&snapshot_meta, scope, &enabled), {
         let runtime = runtime.clone();
-        move |(_, scope)| {
+        move |(_, scope, enabled)| {
+            if !enabled {
+                return None;
+            }
             let accepted = runtime.with_model(|model| model.accepted.clone())?;
             runtime.cached_keycaps_input_fingerprint(&accepted, &scope)
         }
     }))();
-    let current = runtime
-        .with_model(|model| model.accepted.clone())
-        .filter(|accepted| {
-            snapshot_meta.is_some_and(|meta| {
-                ScopedOwner::new(scope.clone(), meta.token, meta.revision).is_current(
-                    runtime.scope().as_ref(),
-                    Some(accepted),
-                    None,
-                )
-            })
-        });
+    let current = enabled
+        .then(|| {
+            runtime
+                .with_model(|model| model.accepted.clone())
+                .filter(|accepted| {
+                    snapshot_meta.is_some_and(|meta| {
+                        ScopedOwner::new(scope.clone(), meta.token, meta.revision).is_current(
+                            runtime.scope().as_ref(),
+                            Some(accepted),
+                            None,
+                        )
+                    })
+                })
+        })
+        .flatten();
     let source = fingerprint
         .zip(current.as_ref())
         .map(|(content_fingerprint, _)| CaseKeycapsSource {
@@ -629,8 +637,13 @@ pub(crate) fn CaseViewport(
         .displayed_scene
         .clone()
         .filter(|scene| scene.is_exact());
-    let (keycaps_preview, keycaps_feedback) =
-        use_case_keycaps(runtime.clone(), &source.scope, keycaps_scene);
+    let keycaps_enabled = source.displayed_scene.is_some() || source.preview.is_some();
+    let (keycaps_preview, keycaps_feedback) = use_case_keycaps(
+        runtime.clone(),
+        &source.scope,
+        keycaps_scene,
+        keycaps_enabled,
+    );
     let selection_adapter = use_context::<SelectionAdapter>();
     let selection = use_context::<CaseSelection>();
     let selected_reference = {

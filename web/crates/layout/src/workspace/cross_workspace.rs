@@ -159,7 +159,7 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
                     disabled: wiring_pending || !has_controller,
                     onclick: move |_| wiring.on_resolve.call(()),
                     svg {
-                        class: "size-3.5 shrink-0 fill-none stroke-current stroke-[1.6] [stroke-linecap:round] [stroke-linejoin:round]",
+                        class: "size-3.5 shrink-0 fill-none stroke-current stroke-[1.6]",
                         view_box: "0 0 24 24",
                         "aria-hidden": "true",
                         path { d: "M3 12a9 9 0 0 1 15-6.7L21 8" }

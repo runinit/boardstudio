@@ -416,26 +416,139 @@ pub async fn generator_drawings(
     generator_drawings_sync(&source_definition, &parameters, include_keycap)
 }
 
+fn append_stroke_quad(d: &mut String, a: &Point, b: &Point, half_width: f64) {
+    use std::fmt::Write as _;
+
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let len = dx.hypot(dy);
+    if len <= 1e-6 {
+        return;
+    }
+    let nx = -dy / len * half_width;
+    let ny = dx / len * half_width;
+    let _ = write!(
+        d,
+        "M{:.4} {:.4}L{:.4} {:.4}L{:.4} {:.4}L{:.4} {:.4}Z",
+        a.0 + nx,
+        a.1 + ny,
+        b.0 + nx,
+        b.1 + ny,
+        b.0 - nx,
+        b.1 - ny,
+        a.0 - nx,
+        a.1 - ny,
+    );
+}
+
+fn append_polyline_quads(d: &mut String, pts: &[Point], closed: bool, half_width: f64) {
+    for pair in pts.windows(2) {
+        append_stroke_quad(d, &pair[0], &pair[1], half_width);
+    }
+    if closed && pts.len() >= 2 {
+        append_stroke_quad(d, &pts[pts.len() - 1], &pts[0], half_width);
+    }
+}
+
 pub fn render_footprint_graphics(
     definition: &PartDefinition,
     parameters: &Option<BTreeMap<String, serde_json::Value>>,
     hidden_layers: Option<&BTreeSet<String>>,
     part_side: Option<&Side>,
 ) -> Element {
+    use std::fmt::Write as _;
+
+    const OUTLINE_HALF_WIDTH: f64 = 0.075;
+    const POLY_HALF_WIDTH: f64 = 0.06;
+
     let result = generator_drawings_sync(definition, parameters, Some(false));
     match result {
-        Ok(Some(items)) => rsx! {
-            g { "data-status": "ready", "aria-hidden": "true",
-                for (index, graphic) in items.iter().enumerate() {
-                    if !hidden_layers
-                        .zip(part_side)
-                        .is_some_and(|(h, s)| h.contains(&resolve_board_layer(&graphic.layer, s)))
-                    {
-                        {render_graphic_element(graphic, index)}
+        Ok(Some(items)) => {
+            // Convert stroked vector primitives (`Line`/`Arc`/`Rect`/`Circle`/`Polygon`) into
+            // filled quad paths so `<defs>` + `<use>` instances reuse the single filled-path
+            // Skia shader instead of compiling hairline stroke and `<text>` SDF shaders.
+            let mut outlines: BTreeMap<&str, String> = BTreeMap::new();
+            let mut zones: BTreeMap<&str, String> = BTreeMap::new();
+            for graphic in items.iter() {
+                if hidden_layers
+                    .zip(part_side)
+                    .is_some_and(|(h, s)| h.contains(&resolve_board_layer(&graphic.layer, s)))
+                {
+                    continue;
+                }
+                match &graphic.shape {
+                    Shape::Line(a, b) => {
+                        let d = outlines.entry(graphic.layer.as_str()).or_default();
+                        append_stroke_quad(d, a, b, OUTLINE_HALF_WIDTH);
+                    }
+                    Shape::Arc(a, m, b) => {
+                        let ctrl =
+                            Point(2.0 * m.0 - (a.0 + b.0) / 2.0, 2.0 * m.1 - (a.1 + b.1) / 2.0);
+                        let pts: [Point; 9] = std::array::from_fn(|i| {
+                            let t = i as f64 / 8.0;
+                            let u = 1.0 - t;
+                            Point(
+                                u * u * a.0 + 2.0 * u * t * ctrl.0 + t * t * b.0,
+                                u * u * a.1 + 2.0 * u * t * ctrl.1 + t * t * b.1,
+                            )
+                        });
+                        let d = outlines.entry(graphic.layer.as_str()).or_default();
+                        append_polyline_quads(d, &pts, false, OUTLINE_HALF_WIDTH);
+                    }
+                    Shape::Rect(a, b) => {
+                        let pts = [
+                            Point(a.0, a.1),
+                            Point(b.0, a.1),
+                            Point(b.0, b.1),
+                            Point(a.0, b.1),
+                        ];
+                        let d = outlines.entry(graphic.layer.as_str()).or_default();
+                        append_polyline_quads(d, &pts, true, OUTLINE_HALF_WIDTH);
+                    }
+                    Shape::Circle(c, r) => {
+                        let pts: [Point; 16] = std::array::from_fn(|i| {
+                            let angle = (i as f64) * std::f64::consts::TAU / 16.0;
+                            Point(c.0 + r * angle.cos(), c.1 + r * angle.sin())
+                        });
+                        let d = outlines.entry(graphic.layer.as_str()).or_default();
+                        append_polyline_quads(d, &pts, true, OUTLINE_HALF_WIDTH);
+                    }
+                    Shape::Polygon(pts, keepout) => {
+                        if !*keepout && let Some((first, rest)) = pts.split_first() {
+                            let zd = zones.entry(graphic.layer.as_str()).or_default();
+                            let _ = write!(zd, "M{:.4} {:.4}", first.0, first.1);
+                            for p in rest {
+                                let _ = write!(zd, "L{:.4} {:.4}", p.0, p.1);
+                            }
+                            zd.push('Z');
+                        }
+                        let d = outlines.entry(graphic.layer.as_str()).or_default();
+                        append_polyline_quads(d, pts, true, POLY_HALF_WIDTH);
+                    }
+                    Shape::Text(..) => {}
+                }
+            }
+            rsx! {
+                g { "data-status": "ready", "aria-hidden": "true",
+                    for (layer, d) in zones {
+                        path {
+                            key: "zone-{layer}",
+                            class: "fill-geometry-zone stroke-none pointer-events-none",
+                            "data-layer": "{layer}",
+                            d: "{d}",
+                        }
+                    }
+                    for (layer, d) in outlines {
+                        path {
+                            key: "batch-{layer}",
+                            class: "fill-geometry-graphic stroke-none pointer-events-none",
+                            "data-layer": "{layer}",
+                            d: "{d}",
+                        }
                     }
                 }
             }
-        },
+        }
         Ok(None) => rsx! { g { "data-status": "ready", "aria-hidden": "true" } },
         Err(error) => rsx! {
             g { class: "fill-destructive [font:1.5px_var(--theme-font-sans)] pointer-events-none", "data-status": "error",
@@ -465,19 +578,19 @@ pub fn render_graphic_element(graphic: &Graphic, key_index: usize) -> Element {
     let layer = graphic.layer.as_str();
     match &graphic.shape {
         Shape::Line(a, b) => {
-            rsx! { line { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": "{layer}", x1: a.0, y1: a.1, x2: b.0, y2: b.1 } }
+            rsx! { line { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] pointer-events-none", "data-layer": "{layer}", x1: a.0, y1: a.1, x2: b.0, y2: b.1 } }
         }
         Shape::Arc(a, m, b) => {
-            rsx! { path { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": "{layer}", d: format!("M {} {} Q {} {} {} {}", a.0, a.1, 2.0 * m.0 - (a.0 + b.0) / 2.0, 2.0 * m.1 - (a.1 + b.1) / 2.0, b.0, b.1) } }
+            rsx! { path { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] pointer-events-none", "data-layer": "{layer}", d: format!("M {} {} Q {} {} {} {}", a.0, a.1, 2.0 * m.0 - (a.0 + b.0) / 2.0, 2.0 * m.1 - (a.1 + b.1) / 2.0, b.0, b.1) } }
         }
         Shape::Rect(a, b) => {
-            rsx! { rect { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": "{layer}", x: a.0.min(b.0), y: a.1.min(b.1), width: (b.0 - a.0).abs(), height: (b.1 - a.1).abs() } }
+            rsx! { rect { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] pointer-events-none", "data-layer": "{layer}", x: a.0.min(b.0), y: a.1.min(b.1), width: (b.0 - a.0).abs(), height: (b.1 - a.1).abs() } }
         }
         Shape::Circle(c, r) => {
-            rsx! { circle { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": "{layer}", cx: c.0, cy: c.1, r: *r } }
+            rsx! { circle { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] pointer-events-none", "data-layer": "{layer}", cx: c.0, cy: c.1, r: *r } }
         }
         Shape::Polygon(pts, keepout) => {
-            rsx! { polygon { key: "{key_index}", class: if *keepout { "fill-none stroke-geometry-graphic [stroke-width:0.12] [stroke-dasharray:0.5_0.5] pointer-events-none" } else { "fill-geometry-zone stroke-geometry-graphic [stroke-width:0.12] pointer-events-none" }, "data-layer": "{layer}", points: pts.iter().map(|p| format!("{},{}", p.0, p.1)).collect::<Vec<_>>().join(" ") } }
+            rsx! { polygon { key: "{key_index}", class: if *keepout { "fill-none stroke-geometry-graphic/70 [stroke-width:0.12] pointer-events-none" } else { "fill-geometry-zone stroke-geometry-graphic [stroke-width:0.12] pointer-events-none" }, "data-layer": "{layer}", points: pts.iter().map(|p| format!("{},{}", p.0, p.1)).collect::<Vec<_>>().join(" ") } }
         }
         Shape::Text(at, text) => {
             rsx! { text { key: "{key_index}", class: "fill-geometry-label [font:0.8px_var(--theme-font-mono)] pointer-events-none", "data-layer": "{layer}", transform: "scale(1,-1)", x: at.0, y: -at.1, "{text}" } }
@@ -556,6 +669,130 @@ pub fn render_pad_svg(pad: &Pad, style: PadRenderStyle<'_>) -> Element {
     rsx! {
         g { transform: "{transform}",
             {render_pad_contents(pad, style)}
+        }
+    }
+}
+
+fn append_rect_pad_subpath(out: &mut String, pad: &Pad) {
+    use std::fmt::Write;
+    let (w, h) = (pad.size.x, pad.size.y);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let (hw, hh) = (w * 0.5, h * 0.5);
+    let (cx, cy) = (pad.at.x, pad.at.y);
+    let rad = pad.rotation.unwrap_or(0.0).to_radians();
+    let (cos, sin) = (rad.cos(), rad.sin());
+    let pt = |lx: f64, ly: f64| (cx + lx * cos - ly * sin, cy + lx * sin + ly * cos);
+    let p0 = pt(-hw, -hh);
+    let p1 = pt(hw, -hh);
+    let p2 = pt(hw, hh);
+    let p3 = pt(-hw, hh);
+    let _ = write!(
+        out,
+        "M{} {}L{} {}L{} {}L{} {}Z",
+        p0.0, p0.1, p1.0, p1.1, p2.0, p2.1, p3.0, p3.1
+    );
+}
+
+/// Render all copper pads and drill holes for a footprint template using
+/// Skia-fast primitives: straight rectangular pads are batched into a single
+/// `<path>`, while circular/rounded pads and drill holes stay native `<circle>`
+/// or `<rect>` elements without per-pad `<g>` wrappers when unrotated.
+pub fn render_batched_pads_svg(
+    pads: &[Pad],
+    show_copper: impl Fn(&Pad) -> bool,
+    show_drill: bool,
+    copper_layer: Option<&'static str>,
+    drill_layer: Option<&'static str>,
+    copper_class: &'static str,
+    drill_class: &'static str,
+) -> Element {
+    let mut rect_copper_d = String::new();
+    let mut circle_pads: Vec<(f64, f64, f64)> = Vec::new();
+    let mut rounded_pads: Vec<(usize, &Pad, f64)> = Vec::new();
+    let mut drills: Vec<(f64, f64, f64)> = Vec::new();
+    for (index, pad) in pads.iter().enumerate() {
+        if show_copper(pad) && pad.size.x > 0.0 && pad.size.y > 0.0 {
+            let rx = pad_corner_radius(pad);
+            if rx <= 1e-6 {
+                append_rect_pad_subpath(&mut rect_copper_d, pad);
+            } else if (pad.size.x - pad.size.y).abs() <= 1e-6
+                && (rx - pad.size.x * 0.5).abs() <= 1e-4
+            {
+                circle_pads.push((pad.at.x, pad.at.y, pad.size.x * 0.5));
+            } else {
+                rounded_pads.push((index, pad, rx));
+            }
+        }
+        if show_drill
+            && let Some(drill) = pad.drill
+            && drill > 0.0
+        {
+            drills.push((pad.at.x, pad.at.y, drill * 0.5));
+        }
+    }
+    rsx! {
+        if !rect_copper_d.is_empty() {
+            path {
+                "data-layer": copper_layer,
+                class: "{copper_class}",
+                d: "{rect_copper_d}",
+            }
+        }
+        for (i, (cx, cy, r)) in circle_pads.into_iter().enumerate() {
+            circle {
+                key: "cpad-{i}",
+                "data-layer": copper_layer,
+                class: "{copper_class}",
+                cx: "{cx}",
+                cy: "{cy}",
+                r: "{r}",
+            }
+        }
+        for (index, pad, rx) in rounded_pads {
+            {
+                let rot = pad.rotation.unwrap_or(0.0);
+                if rot.abs() <= 1e-6 {
+                    rsx! {
+                        rect {
+                            key: "rpad-{index}",
+                            "data-layer": copper_layer,
+                            class: "{copper_class}",
+                            x: "{pad.at.x - pad.size.x * 0.5}",
+                            y: "{pad.at.y - pad.size.y * 0.5}",
+                            width: "{pad.size.x}",
+                            height: "{pad.size.y}",
+                            rx: "{rx}",
+                        }
+                    }
+                } else {
+                    let transform = pad_transform(pad);
+                    rsx! {
+                        rect {
+                            key: "rpad-{index}",
+                            transform: "{transform}",
+                            "data-layer": copper_layer,
+                            class: "{copper_class}",
+                            x: "{-pad.size.x * 0.5}",
+                            y: "{-pad.size.y * 0.5}",
+                            width: "{pad.size.x}",
+                            height: "{pad.size.y}",
+                            rx: "{rx}",
+                        }
+                    }
+                }
+            }
+        }
+        for (i, (cx, cy, r)) in drills.into_iter().enumerate() {
+            circle {
+                key: "drill-{i}",
+                "data-layer": drill_layer,
+                class: "{drill_class}",
+                cx: "{cx}",
+                cy: "{cy}",
+                r: "{r}",
+            }
         }
     }
 }
@@ -660,6 +897,15 @@ mod tests {
         );
         assert!(matches!(res[3].shape, Shape::Arc(_, _, _)));
         assert!(matches!(res[4].shape, Shape::Polygon(ref pts, true) if pts.len() == 3));
+    }
+
+    #[test]
+    fn rect_pad_subpath_transforms_rotated_rect_pads() {
+        let pad = sample_pad(PadShape::Rect, Vec2 { x: 4.0, y: 2.0 }, None);
+        let mut out = String::new();
+        append_rect_pad_subpath(&mut out, &pad);
+        assert_eq!(out.matches('Z').count(), 1);
+        assert_eq!(out.matches('L').count(), 3);
     }
 }
 

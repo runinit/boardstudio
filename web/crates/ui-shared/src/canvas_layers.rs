@@ -153,14 +153,16 @@ pub fn LayerPanel(
             open: Some(open()), on_open_change: move |next| open.set(next),
             attributes: vec![dioxus::events::onkeydown(onkeydown)],
             CollapsibleTrigger { id: trigger_id, aria_label: trigger_label.clone(), class: "flex w-full min-h-[34px] items-center justify-start gap-2 rounded-none border-0 bg-transparent px-3.5 py-1.5 text-left text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground hover:bg-muted hover:text-foreground [@media(pointer:coarse)]:min-h-control-touch",
-                svg { class: "size-3.5 shrink-0 fill-none stroke-current stroke-[1.6] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
+                svg { class: "size-3.5 shrink-0 fill-none stroke-current stroke-[1.6]", view_box: "0 0 20 20", "aria-hidden": "true",
                     path { d: "M2 10q8-10 16 0-8 10-16 0Z" }
-                    circle { cx: "10", cy: "10", r: "2.5" }
+                    path { d: "M10 7.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5" }
                 }
                 span { class: "flex-1", "{trigger_label}" }
             }
             CollapsibleContent { id: list_id, class: "min-h-0 overflow-y-auto border-t border-border p-1 max-[760px]:max-h-[min(360px,50dvh)]", hidden: !open(), inert: (!open()).then_some(""),
-                {children}
+                if open() {
+                    {children}
+                }
             }
         }
     }

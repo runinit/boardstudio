@@ -311,8 +311,8 @@ pub(crate) fn DesignBoardOutline(contours: Rc<[Contour]>) -> Element {
             for (i, c) in contours.iter().enumerate() {
                 polygon {
                     key: "outline-{i}",
-                    points: boardstudio_web_ui_shared::svg_points::polygon_points(&c.points),
-                    class: if c.hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                    points: boardstudio_web_ui_shared::svg_points::polygon_points_display(&c.points),
+                    class: if c.hole { "fill-canvas stroke-destructive stroke-[0.3]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
                 }
             }
         }

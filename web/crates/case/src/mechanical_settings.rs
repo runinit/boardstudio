@@ -269,6 +269,17 @@ fn MechanicalSettingsBody(
         };
     }
 
+    let mut hydrated = use_signal(|| !cfg!(target_arch = "wasm32"));
+    use_effect(move || {
+        if *hydrated.peek() {
+            return;
+        }
+        spawn(async move {
+            boardstudio_web_runtime::platform::yield_for_paint().await;
+            hydrated.set(true);
+        });
+    });
+    let show_secondary = hydrated() || state.resolution_settled;
     let counterpart = source.pair_counterpart.clone();
     let unsaved_pcb_holes = scene.findings.iter().any(|finding| {
         finding
@@ -295,59 +306,62 @@ fn MechanicalSettingsBody(
                 source: source.clone(),
                 owner: status.identity.clone(),
                 resolution_settled: state.resolution_settled,
+                show_secondary,
                 hole: state.hole,
                 extract_profile: state.extract_profile,
                 banner,
                 editable,
                 send,
             }
-            DimensionsSection { config: config.clone(), editable, send }
-            section { class: "od-panel-section", "aria-label": "Resolved stack height",
-                SectionHeading {
-                    title: "Resolved stack height".to_owned(),
-                    badge: format!("{} layers", scene.layers.len()),
-                }
-                ResolvedStack { layers: scene.layers.clone(), selected: selected_layer, on_select_layer: state.on_select_layer }
-                DisclosureCard {
-                    title: "Stackup diagram".to_owned(),
-                    default_open: false,
-                    StackupPreview { configuration: config.clone(), assembly: scene.assembly.clone() }
+            if show_secondary {
+                DimensionsSection { config: config.clone(), editable, send }
+                section { class: "od-panel-section", "aria-label": "Resolved stack height",
+                    SectionHeading {
+                        title: "Resolved stack height".to_owned(),
+                        badge: format!("{} layers", scene.layers.len()),
+                    }
+                    ResolvedStack { layers: scene.layers.clone(), selected: selected_layer, on_select_layer: state.on_select_layer }
+                    DisclosureCard {
+                        title: "Stackup diagram".to_owned(),
+                        default_open: false,
+                        StackupPreview { configuration: config.clone(), assembly: scene.assembly.clone() }
+                    }
+
                 }
 
-            }
-
-            OpeningsHardwareSection {
-                config: config.clone(),
-                auto_ports: source.auto_ports,
-                mechanical_state: source.mechanical_state,
-                hole_loaded: source.hole_loaded,
-                closure_init_available,
-                suggested: scene.suggested_mounts,
-                suggested_suspension_mounts: scene.suggested_suspension_mounts,
-                gasket_supports: scene.gasket_supports,
-                fit_parts: scene.fit_parts,
-                fit_parts_resolved: scene.fit_parts_resolved,
-                hardware_mounts: scene.hardware_mounts,
-                on_select_layer: state.on_select_layer,
-                wireless_battery,
-                editable,
-                send,
-            }
-            section { class: "od-panel-section", "aria-label": "Manufacturing overrides",
-                DisclosureCard {
-                    title: "Manufacturing overrides".to_owned(),
-                    default_open: false,
-                    sections::LazyManufacturingSection { owner: status.identity, config: config.clone(), assembly: scene.assembly, editable, send }
+                OpeningsHardwareSection {
+                    config: config.clone(),
+                    auto_ports: source.auto_ports,
+                    mechanical_state: source.mechanical_state,
+                    hole_loaded: source.hole_loaded,
+                    closure_init_available,
+                    suggested: scene.suggested_mounts,
+                    suggested_suspension_mounts: scene.suggested_suspension_mounts,
+                    gasket_supports: scene.gasket_supports,
+                    fit_parts: scene.fit_parts,
+                    fit_parts_resolved: scene.fit_parts_resolved,
+                    hardware_mounts: scene.hardware_mounts,
+                    on_select_layer: state.on_select_layer,
+                    wireless_battery,
+                    editable,
+                    send,
                 }
-            }
+                section { class: "od-panel-section", "aria-label": "Manufacturing overrides",
+                    DisclosureCard {
+                        title: "Manufacturing overrides".to_owned(),
+                        default_open: false,
+                        sections::LazyManufacturingSection { owner: status.identity, config: config.clone(), assembly: scene.assembly, editable, send }
+                    }
+                }
 
-            section { class: "od-panel-section", "aria-label": "Configuration management",
-                SectionHeading { title: "Configuration management".to_owned() }
-                Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Disable),
-                    if counterpart.is_some() { "Unlink and disable this half" } else { "Disable mechanical stack" } }
-                if let Some(counterpart) = counterpart {
-                    p { class: "od-hint", "This half is linked with {counterpart}. Disabling removes that link and disables only this half's mechanical stack; the other half keeps its geometry and settings." }
-                    PairMemberRemoval { counterpart, editable, send }
+                section { class: "od-panel-section", "aria-label": "Configuration management",
+                    SectionHeading { title: "Configuration management".to_owned() }
+                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Disable),
+                        if counterpart.is_some() { "Unlink and disable this half" } else { "Disable mechanical stack" } }
+                    if let Some(counterpart) = counterpart {
+                        p { class: "od-hint", "This half is linked with {counterpart}. Disabling removes that link and disables only this half's mechanical stack; the other half keeps its geometry and settings." }
+                        PairMemberRemoval { counterpart, editable, send }
+                    }
                 }
             }
         }

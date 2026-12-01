@@ -88,9 +88,16 @@ pub fn use_keycaps_cad_preview(
 }
 
 /// Prewarm the packaged renderer JS/WASM module in the background while in 2D
-/// so entering 3D avoids cold module fetch/compilation latency.
+/// so entering 3D avoids cold module fetch/compilation latency, deferred past
+/// first paint and a brief settle delay so rapid tab switches cancel cleanly.
 pub fn prewarm_renderer_module() {
+    if boardstudio_web_host::renderer_host::cached_renderer_module().is_some() {
+        return;
+    }
     spawn(async {
+        boardstudio_web_runtime::platform::yield_for_paint().await;
+        #[cfg(target_arch = "wasm32")]
+        boardstudio_web_runtime::platform::sleep(250).await;
         let _ = boardstudio_web_host::renderer_host::renderer_module().await;
     });
 }

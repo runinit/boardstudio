@@ -72,8 +72,12 @@ struct Canvas {
     renderer_sequence: Cell<u64>,
     // Identity of the last accepted scene uploaded to this `Renderer`.
     scene_key: RefCell<Option<String>>,
-    // Physical owner of the accepted, complete Case PCB currently on this canvas.
+    // Physical owner of the Case scene currently on this canvas, plus whether
+    // its PCB was complete when uploaded (so draft/incomplete Case mounts still
+    // reuse the parked WebGL2 context + compiled shaders on the next mount
+    // without falsely deferring PCB updates or locking an incomplete camera).
     case_scope: RefCell<Option<Scope>>,
+    case_pcb_ready: Cell<bool>,
     disposed: Cell<bool>,
     parked: Cell<bool>,
     lost: Cell<bool>,
@@ -235,11 +239,12 @@ impl RendererPageHost {
         let mut retained_camera = None;
         let host = if let Some(canvas) = take_warm(&constructor, scene_key.as_deref(), case_scene) {
             let reuse_scene = scene_key.is_some() && *canvas.scene_key.borrow() == scene_key;
-            let same_case = case_scene.is_some_and(|scene| canvas.has_case_scene(scene));
-            if same_case {
+            let same_ready_case =
+                case_scene.is_some_and(|scene| canvas.has_ready_case_scene(scene));
+            if same_ready_case {
                 retained_camera = canvas.camera_command();
             }
-            let keep_state = same_case
+            let keep_state = same_ready_case
                 || reuse_scene
                     && initial_display_state.as_ref().is_some_and(|state| {
                         canvas.last_display_state.borrow().as_ref() == Some(state)
@@ -296,6 +301,7 @@ impl RendererPageHost {
                 renderer_sequence: Cell::new(0),
                 scene_key: RefCell::new(None),
                 case_scope: RefCell::new(None),
+                case_pcb_ready: Cell::new(false),
                 disposed: Cell::new(false),
                 parked: Cell::new(false),
                 lost: Cell::new(false),
@@ -503,6 +509,7 @@ fn dispose_canvas(c: &Canvas) -> Result<(), String> {
     c.dpr.borrow_mut().take();
     c.scene_key.borrow_mut().take();
     c.case_scope.borrow_mut().take();
+    c.case_pcb_ready.set(false);
     c.last_display_state.borrow_mut().take();
     c.scene_base_valid.set(false);
     c.saved_scene_source.borrow_mut().take();

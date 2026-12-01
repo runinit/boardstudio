@@ -63,7 +63,7 @@ fn KeymapKeyTile(
     let font_size = (4.4_f64).min(14.0 / (visible_binding.chars().count().max(1) as f64) * 1.3);
     rsx! {
         g {
-            class: if selected { "cursor-pointer outline-none [&>rect]:fill-selected [&>rect]:stroke-primary [&>rect]:stroke-[1] [&_text]:pointer-events-none" } else { "cursor-pointer outline-none hover:[&>rect]:stroke-primary focus-visible:[&>rect]:fill-selected focus-visible:[&>rect]:stroke-primary focus-visible:[&>rect]:stroke-[1] [&_text]:pointer-events-none" },
+            class: if selected { "cursor-pointer outline-none [&>rect]:fill-selected [&>rect]:stroke-primary [&>rect]:stroke-[0.8] [&_text]:pointer-events-none" } else { "cursor-pointer outline-none hover:[&>rect]:stroke-primary focus-visible:[&>rect]:fill-selected focus-visible:[&>rect]:stroke-primary focus-visible:[&>rect]:stroke-[0.8] [&_text]:pointer-events-none" },
             transform: "translate({pose.at.x} {pose.at.y}) rotate({pose.rotation})",
             role: "button",
             tabindex: "0",
@@ -81,7 +81,7 @@ fn KeymapKeyTile(
                 }
             },
             rect {
-                class: "fill-keycap-face stroke-keycap-rule stroke-[0.55] [vector-effect:non-scaling-stroke]",
+                class: "fill-keycap-face stroke-keycap-rule stroke-[0.25]",
                 x: "{-size.x / 2.0}",
                 y: "{-size.y / 2.0}",
                 width: "{size.x}",

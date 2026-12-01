@@ -144,13 +144,13 @@ pub fn RelationMatrixKey(
     } else if selected {
         "fill-selected stroke-primary stroke-[0.42]"
     } else if hovered && dimmed {
-        "fill-muted-foreground stroke-muted-foreground stroke-[1.5px] [vector-effect:non-scaling-stroke]"
+        "fill-muted-foreground stroke-muted-foreground stroke-[0.42]"
     } else if hovered {
-        "fill-selected/60 stroke-primary stroke-[1.5px] [vector-effect:non-scaling-stroke]"
+        "fill-selected/60 stroke-primary stroke-[0.42]"
     } else if anchor_target || highlighted {
         "fill-geometry-fill-muted/55 stroke-geometry-part stroke-[0.42] [stroke-dasharray:1.2_0.8]"
     } else if dimmed {
-        "fill-none stroke-border-strong stroke-[0.3] [stroke-dasharray:1.2_0.8]"
+        "fill-none stroke-border-strong/55 stroke-[0.3]"
     } else {
         "fill-geometry-fill-muted/55 stroke-geometry-outline stroke-[0.28]"
     };
@@ -198,13 +198,13 @@ pub fn RelationPartOutline(
     } else if selected {
         "fill-selected stroke-primary stroke-[0.8]"
     } else if hovered && dimmed {
-        "fill-muted-foreground stroke-muted-foreground stroke-[1.5px] [vector-effect:non-scaling-stroke]"
+        "fill-muted-foreground stroke-muted-foreground stroke-[0.8]"
     } else if hovered {
-        "fill-selected/60 stroke-primary stroke-[1.5px] [vector-effect:non-scaling-stroke]"
+        "fill-selected/60 stroke-primary stroke-[0.8]"
     } else if anchor_target || highlighted {
         "fill-geometry-body stroke-geometry-part stroke-[0.8] [stroke-dasharray:1.2_0.8]"
     } else if dimmed {
-        "fill-none stroke-border-strong stroke-[0.4] [stroke-dasharray:1.2_0.8]"
+        "fill-none stroke-border-strong/55 stroke-[0.4]"
     } else {
         "fill-geometry-body stroke-geometry-part stroke-[0.4]"
     };

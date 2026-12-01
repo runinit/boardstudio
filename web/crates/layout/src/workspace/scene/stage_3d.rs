@@ -489,7 +489,8 @@ fn use_stage_dock_clearance(stage_mode: u8) -> Signal<f64> {
                 }
             }
         });
-        measure();
+        // Rely on `ResizeObserver`'s immediate post-layout delivery instead of a
+        // synchronous `measure()` inside `use_effect` (avoids forced reflow on mount).
         *observer.borrow_mut() = [stage, dock]
             .iter()
             .filter_map(|element| {

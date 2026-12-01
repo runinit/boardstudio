@@ -220,6 +220,26 @@ fn parsed_imported_definitions(
     Ok((source_hash, definitions))
 }
 
+/// Return the already-parsed bundled catalogue synchronously when warm.
+/// Avoids an extra `None -> Some` async resource render cycle on warm tab re-entry.
+pub fn cached_bundled(reversible: bool) -> Option<Rc<Vec<CatalogEntry>>> {
+    let source_hash = IMPORTED_PARSED.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .map(|cached| cached.source_hash.clone())
+    })?;
+    BUNDLED_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|cached| {
+                cached.reversible == reversible && cached.imported_source_hash == source_hash
+            })
+            .map(|cached| cached.entries.clone())
+    })
+}
+
 pub async fn load_bundled(reversible: bool) -> Result<Rc<Vec<CatalogEntry>>, String> {
     let imported_source = imported_parts_json().await?;
     let (imported_source_hash, imported_raw) = parsed_imported_definitions(&imported_source)?;

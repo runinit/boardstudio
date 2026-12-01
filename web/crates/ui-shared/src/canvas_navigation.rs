@@ -34,6 +34,7 @@ impl CanvasNavigationState {
         runtime: Rc<boardstudio_web_runtime::runtime::Runtime>,
         svg: Rc<RefCell<Option<SvgElement>>>,
         focus_placement: bool,
+        measure_now: bool,
     ) -> impl FnMut(MountedEvent) {
         let mut surface_size = surface_size;
         move |event: MountedEvent| {
@@ -43,8 +44,11 @@ impl CanvasNavigationState {
                 if focus_placement {
                     dom::focus_prevent_scroll(&handle);
                 }
-                if let Some((_, _, width, height)) = dom::client_rect(&handle) {
-                    surface_size.set((width, height));
+                if measure_now && let Some((_, _, width, height)) = dom::client_rect(&handle) {
+                    let next = (width, height);
+                    if *surface_size.peek() != next {
+                        surface_size.set(next);
+                    }
                 }
                 *svg.borrow_mut() = Some(element);
             }

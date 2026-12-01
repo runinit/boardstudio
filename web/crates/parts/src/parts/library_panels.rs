@@ -54,33 +54,28 @@ fn entry_footer_subtitle(entry: &CatalogEntry) -> String {
     }
 }
 
-fn category_glyph(kind: CatalogCategory) -> Element {
+fn category_glyph_suffix(kind: CatalogCategory) -> &'static str {
     match kind {
-        CatalogCategory::Assemblies => rsx! {
-            svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                polygon { points: "12 2 2 7 12 12 22 7 12 2" }
-                polyline { points: "2 17 12 22 22 17" }
-                polyline { points: "2 12 12 17 22 12" }
-            }
-        },
-        CatalogCategory::Switches => rsx! {
-            svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                rect { x: "3", y: "5", width: "18", height: "14", rx: "2" }
-                path { d: "M7 9h10M7 13h4M15 13h2" }
-            }
-        },
-        CatalogCategory::Controllers => rsx! {
-            svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                rect { x: "7", y: "7", width: "10", height: "10", rx: "1.5" }
-                path { d: "M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" }
-            }
-        },
-        CatalogCategory::Hardware | CatalogCategory::All => rsx! {
-            svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                circle { cx: "12", cy: "12", r: "8" }
-                circle { cx: "12", cy: "12", r: "2.5" }
-            }
-        },
+        CatalogCategory::Assemblies => "asm",
+        CatalogCategory::Switches => "sw",
+        CatalogCategory::Controllers => "mcu",
+        CatalogCategory::Hardware | CatalogCategory::All => "hw",
+    }
+}
+
+fn category_glyph(sprite_prefix: &str, kind: CatalogCategory) -> Element {
+    let suffix = category_glyph_suffix(kind);
+    rsx! {
+        svg {
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.7",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            r#use { href: "#{sprite_prefix}-{suffix}" }
+        }
     }
 }
 
@@ -89,6 +84,7 @@ fn CatalogRowItem(
     id: Rc<str>,
     label: Rc<str>,
     spec: Rc<str>,
+    sprite_prefix: Rc<str>,
     category: CatalogCategory,
     selected: bool,
     on_select: EventHandler<Rc<str>>,
@@ -99,7 +95,7 @@ fn CatalogRowItem(
             class: if selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
             aria_pressed: selected,
             onclick: move |_| on_select.call(id.clone()),
-            span { class: "objects-tree-glyph", {category_glyph(category)} }
+            span { class: "objects-tree-glyph", {category_glyph(&sprite_prefix, category)} }
             span { class: "objects-tree-label", "{label}" }
             span { class: "objects-tree-meta", "{spec}" }
         }
@@ -183,9 +179,12 @@ pub fn PartsLibraryPanel(
             Some((by_id, default_id, assemblies, groups))
         },
     ));
+    let scope_id = dioxus::core::current_scope_id().0;
+    let sprite_prefix: Rc<str> = use_hook(|| Rc::<str>::from(format!("parts-cat-{scope_id}")));
+    #[cfg(target_arch = "wasm32")]
+    let mut show_all_rows = use_signal(|| false);
     #[cfg(target_arch = "wasm32")]
     let row_limit = {
-        let mut show_all_rows = use_signal(|| false);
         let unfiltered = active_category == CatalogCategory::All && search.is_empty();
         let catalog_available = use_memo(move || catalog_rows.read().is_some());
         use_effect(use_reactive((&unfiltered,), move |(unfiltered,)| {
@@ -193,12 +192,13 @@ pub fn PartsLibraryPanel(
                 // Dioxus cancels this task when the catalog panel unmounts.
                 spawn(async move {
                     boardstudio_web_runtime::platform::yield_for_paint().await;
+                    boardstudio_web_runtime::platform::sleep(30).await;
                     show_all_rows.set(true);
                 });
             }
         }));
         if unfiltered && !show_all_rows() {
-            24
+            16
         } else {
             usize::MAX
         }
@@ -230,7 +230,22 @@ pub fn PartsLibraryPanel(
         let no_matches =
             visible_assemblies.is_empty() && groups.iter().all(|(_, _, rows)| rows.is_empty());
 
-        let mut remaining_rows = row_limit.saturating_sub(visible_assemblies.len());
+        let selected_within_limit = selected_id.is_none_or(|id| {
+            let mut rem = row_limit.saturating_sub(visible_assemblies.len());
+            groups.iter().any(|(_, _, rows)| {
+                let take = rows.len().min(rem);
+                rem -= take;
+                rows[..take]
+                    .iter()
+                    .any(|(row_id, _, _)| row_id.as_ref() == id.as_str())
+            })
+        });
+        let effective_limit = if selected_within_limit {
+            row_limit
+        } else {
+            usize::MAX
+        };
+        let mut remaining_rows = effective_limit.saturating_sub(visible_assemblies.len());
         let list = rsx! {
             div { class: "od-catalog-list",
                 if !visible_assemblies.is_empty() {
@@ -255,7 +270,7 @@ pub fn PartsLibraryPanel(
                                             generation.with_mut(|value| *value = value.wrapping_add(1));
                                             preview_activation.with_mut(|value| *value = value.wrapping_add(1));
                                         },
-                                        span { class: "objects-tree-glyph", {category_glyph(CatalogCategory::Assemblies)} }
+                                        span { class: "objects-tree-glyph", {category_glyph(&sprite_prefix, CatalogCategory::Assemblies)} }
                                         span { class: "objects-tree-label", "{preset.name}" }
                                         span { class: "objects-tree-meta", "{preset.spec_label()}" }
                                     }
@@ -278,6 +293,7 @@ pub fn PartsLibraryPanel(
                                         id: id.clone(),
                                         label: name.clone(),
                                         spec: spec.clone(),
+                                        sprite_prefix: sprite_prefix.clone(),
                                         category: *group_category,
                                         selected: active_assembly.is_none() && selected_id.map(String::as_str) == Some(id.as_ref()),
                                         on_select: on_select_entry,
@@ -401,6 +417,22 @@ pub fn PartsLibraryPanel(
 
     rsx! {
         section { class: "od-catalog-pane", "aria-label": "Parts catalog",
+            svg { class: "pointer-events-none absolute size-0 overflow-hidden", width: "0", height: "0", "aria-hidden": "true",
+                defs {
+                    symbol { id: "{sprite_prefix}-asm", view_box: "0 0 24 24",
+                        path { d: "M12 2 2 7l10 5 10-5-10-5ZM2 17l10 5 10-5M2 12l10 5 10-5" }
+                    }
+                    symbol { id: "{sprite_prefix}-sw", view_box: "0 0 24 24",
+                        path { d: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 9h10M7 13h4M15 13h2" }
+                    }
+                    symbol { id: "{sprite_prefix}-mcu", view_box: "0 0 24 24",
+                        path { d: "M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7ZM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" }
+                    }
+                    symbol { id: "{sprite_prefix}-hw", view_box: "0 0 24 24",
+                        path { d: "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16ZM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Z" }
+                    }
+                }
+            }
             crate::parts_view_generation::PartsViewGenerationOwner {
                 workspace,
                 view_generation,
@@ -409,12 +441,11 @@ pub fn PartsLibraryPanel(
             InputGroup { class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
                 span { class: "pointer-events-none flex items-center pl-2.5 text-muted-foreground", "aria-hidden": "true",
                     svg { class: "size-3.5 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round",
-                        circle { cx: "11", cy: "11", r: "7" }
-                        path { d: "m20 20-3.5-3.5" }
+                        path { d: "M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14Zm9 16-3.5-3.5" }
                     }
                 }
                 InputGroupInput {
-                    id: format!("parts-library-search-{}", dioxus::core::current_scope_id().0),
+                    id: format!("parts-library-search-{scope_id}"),
                     class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
                     r#type: InputType::Search,
                     aria_label: "Search footprints",
