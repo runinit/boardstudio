@@ -740,7 +740,7 @@ impl ViewportSource {
                         (
                             &preview.owner.scope,
                             preview.owner.snapshot_token,
-                            preview.accepted_document.revision,
+                            preview.inputs.0.revision,
                         ),
                         Rc::as_ptr(preview) as usize,
                         None,

@@ -1,0 +1,275 @@
+use super::{SceneMeshBuffers, SceneMeshEntry};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+pub(super) struct BodyPatch<'a> {
+    pub upserts: Vec<(&'a SceneMeshEntry, Option<u64>)>,
+    pub removals: Vec<&'a str>,
+}
+
+impl<'a> BodyPatch<'a> {
+    /// Check the accepted renderer's static inputs before creating JS objects
+    /// or copying any typed buffers. The projection's cache key also covers
+    /// procedural bodies, which are part of the delta, not the static base.
+    pub fn plan(
+        old_input: &Value,
+        old: &'a SceneMeshBuffers,
+        input: &Value,
+        next: &'a SceneMeshBuffers,
+    ) -> Option<Self> {
+        let old_base = old.base_scene.as_ref()?;
+        let base = next.base_scene.as_ref()?;
+        if !authored_scene_matches(old_input, input)
+            || !base
+                .as_object()?
+                .keys()
+                .all(|key| matches!(key.as_str(), "board" | "reference" | "moduleBodies"))
+            || !base["board"].is_object()
+            || !(Rc::ptr_eq(old_base, base) || old_base == base)
+            || old.models.len() != next.models.len()
+            || !old
+                .models
+                .iter()
+                .zip(&next.models)
+                .all(|(a, b)| same_mesh(a, b))
+        {
+            return None;
+        }
+
+        let old_indices: HashMap<_, _> = old
+            .bodies
+            .iter()
+            .enumerate()
+            .map(|(index, body)| (body.id.as_str(), index))
+            .collect();
+        if old_indices.len() != old.bodies.len() {
+            return None;
+        }
+        let mut seen = HashSet::with_capacity(next.bodies.len());
+        let mut next_index = 0;
+        let mut upserts = Vec::new();
+        for (index, body) in next.bodies.iter().enumerate() {
+            if !seen.insert(body.id.as_str()) {
+                return None;
+            }
+            let hash = next.body_hashes.get(index).copied().flatten();
+            if let Some(&old_index) = old_indices.get(body.id.as_str()) {
+                // patchBodies replaces objects in place and appends new ones.
+                // Preserve full-scene draw/pick order, including equal depths.
+                if old_index < next_index {
+                    return None;
+                }
+                next_index = old_index + 1;
+                let old_hash = old.body_hashes.get(old_index).copied().flatten();
+                if hash.zip(old_hash).is_none_or(|(a, b)| a == b)
+                    && same_mesh(&old.bodies[old_index], body)
+                {
+                    continue;
+                }
+            } else {
+                next_index = old.bodies.len();
+            }
+            upserts.push((body, hash));
+        }
+        let removals = old
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str())
+            .filter(|id| !seen.contains(id))
+            .collect();
+        Some(Self { upserts, removals })
+    }
+}
+
+fn authored_scene_matches(old: &Value, next: &Value) -> bool {
+    // Runtime display and selection use setState. These authored fields
+    // instead change the objects built by setScene. Stack updates are safe
+    // within the same PCB frame (stack presence controls its base transform).
+    const FIELDS: &[&str] = &[
+        "kind",
+        "theme",
+        "boardStyle",
+        "view",
+        "keepCamera",
+        "selectedLayer",
+        "hidden",
+    ];
+    next["kind"] == "assembly"
+        && next["view"] == "assembled"
+        && next["keepCamera"] == true
+        && next["hidden"].as_array().is_some_and(Vec::is_empty)
+        && old["mechanicalStack"].as_array().is_some_and(Vec::is_empty)
+            == next["mechanicalStack"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        && [old, next].into_iter().all(|input| {
+            input["mechanicalStack"].is_array()
+                && input.as_object().is_some_and(|fields| {
+                    fields.keys().all(|key| {
+                        FIELDS.contains(&key.as_str())
+                            || matches!(key.as_str(), "revision" | "mechanicalStack")
+                    })
+                })
+        })
+        && FIELDS.iter().all(|key| old.get(*key) == next.get(*key))
+}
+
+fn same_buffer(a: &Rc<[f32]>, b: &Rc<[f32]>) -> bool {
+    Rc::ptr_eq(a, b)
+        || (a.len() == b.len()
+            && a.iter()
+                .zip(b.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits()))
+}
+
+fn same_mesh(a: &SceneMeshEntry, b: &SceneMeshEntry) -> bool {
+    let optional_match = |a: &Option<Rc<[f32]>>, b: &Option<Rc<[f32]>>| match (a, b) {
+        (Some(a), Some(b)) => same_buffer(a, b),
+        _ => a.is_none() && b.is_none(),
+    };
+    a.id == b.id
+        && a.name == b.name
+        && a.color == b.color
+        && a.explosion_group == b.explosion_group
+        && same_buffer(&a.positions, &b.positions)
+        && same_buffer(&a.normals, &b.normals)
+        && optional_match(&a.colors, &b.colors)
+        && optional_match(&a.lines, &b.lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn mesh(id: &str) -> SceneMeshEntry {
+        SceneMeshEntry {
+            id: id.into(),
+            name: None,
+            color: None,
+            explosion_group: None,
+            positions: Rc::from([1., 2., 3.]),
+            normals: Rc::from([0., 0., 1.]),
+            colors: Some(Rc::from([0., 1., 0.])),
+            lines: Some(Rc::from([1., 1., 1., 2., 2., 2.])),
+        }
+    }
+
+    fn scene() -> (Value, SceneMeshBuffers) {
+        let input = json!({
+            "kind": "assembly", "theme": "light", "boardStyle": "pcb",
+            "view": "assembled", "keepCamera": true, "hidden": [], "selectedLayer": "",
+            "mechanicalStack": [{"id": "pcb", "z": 0.0}, {"id": "top", "z": 2.0}],
+        });
+        let meshes = SceneMeshBuffers {
+            base_scene: Some(Rc::new(json!({
+                "board": {
+                    "thickness": 1.6,
+                    "contours": [{"hole": false, "points": [{"x": 0.0, "y": 1.0}, {"x": 1.0, "y": 0.0}]}],
+                    "holes": [[{"x": 0.5, "y": 0.5}, {"x": 0.6, "y": 0.5}]],
+                    "surfaces": [{"layer": "F.SilkS", "text": "1"}, {"layer": "F.Cu", "width": 0.2}],
+                    "models": [{"id": "switch:0", "path": "models/old.step", "pose": {"at": {"x": 1.0, "y": 0.0}}}],
+                },
+                "reference": {"elevation": 1.0},
+                "moduleBodies": [],
+            }))),
+            bodies: vec![mesh("remove"), mesh("top"), mesh("stable"), mesh("lines")],
+            body_hashes: vec![Some(1); 4],
+            models: vec![mesh("switch:0")],
+        };
+        (input, meshes)
+    }
+
+    #[test]
+    fn matching_ordered_pcb_and_loaded_model_admit_body_and_stack_changes() {
+        let (input, old) = scene();
+        let (mut next_input, mut next) = scene();
+        next_input["mechanicalStack"][1]["z"] = json!(3.0);
+        next.bodies.remove(0);
+        next.bodies[0].colors = Some(Rc::from([1., 0., 0.]));
+        next.bodies[2].lines = None;
+        next.bodies.push(mesh("add"));
+
+        let patch = BodyPatch::plan(&input, &old, &next_input, &next).unwrap();
+        assert_eq!(patch.removals, ["remove"]);
+        assert_eq!(
+            patch
+                .upserts
+                .iter()
+                .map(|(body, _)| body.id.as_str())
+                .collect::<Vec<_>>(),
+            ["top", "lines", "add"]
+        );
+    }
+
+    #[test]
+    fn changed_canonical_pcb_asset_or_appearance_requires_a_complete_scene() {
+        let (input, old) = scene();
+        let changed_base = |next: &mut SceneMeshBuffers, path: &[&str], replacement: Value| {
+            let base = Rc::make_mut(next.base_scene.as_mut().unwrap());
+            *base.pointer_mut(&format!("/{}", path.join("/"))).unwrap() = replacement;
+        };
+        for (path, replacement) in [
+            (&["board", "thickness"][..], json!(2.0)),
+            (&["board", "contours", "0", "points", "0", "x"], json!(0.1)),
+            (&["board", "holes", "0", "0", "x"], json!(0.7)),
+            (
+                &["board", "surfaces"],
+                json!([{"layer": "F.Cu", "width": 0.2}, {"layer": "F.SilkS", "text": "1"}]),
+            ),
+            (&["board", "models", "0", "path"], json!("models/new.step")),
+            (&["board", "models", "0", "pose", "at", "x"], json!(2.0)),
+            (&["reference", "elevation"], json!(1.5)),
+        ] {
+            let mut next = old.clone();
+            changed_base(&mut next, path, replacement);
+            assert!(
+                BodyPatch::plan(&input, &old, &input, &next).is_none(),
+                "{path:?}"
+            );
+        }
+        for change in [
+            |mesh: &mut SceneMeshEntry| mesh.positions = Rc::from([1., 2., 4.]),
+            |mesh: &mut SceneMeshEntry| mesh.normals = Rc::from([1., 0., 0.]),
+            |mesh: &mut SceneMeshEntry| mesh.colors = Some(Rc::from([0., 0., 1.])),
+            |mesh: &mut SceneMeshEntry| mesh.lines = None,
+        ] {
+            let mut next = old.clone();
+            change(&mut next.models[0]);
+            assert!(BodyPatch::plan(&input, &old, &input, &next).is_none());
+        }
+        let mut next = old.clone();
+        next.models.clear();
+        assert!(BodyPatch::plan(&input, &old, &input, &next).is_none());
+    }
+
+    #[test]
+    fn patch_defers_when_authored_state_or_draw_order_requires_rebuilding() {
+        let (input, old) = scene();
+        for (field, replacement) in [
+            ("theme", json!("dark")),
+            ("boardStyle", json!("layout")),
+            ("mechanicalStack", json!([])),
+            ("view", json!("exploded")),
+            ("keepCamera", json!(false)),
+            ("selectedLayer", json!("switch")),
+            ("hidden", json!(["Models"])),
+        ] {
+            let mut next_input = input.clone();
+            next_input[field] = replacement;
+            assert!(
+                BodyPatch::plan(&input, &old, &next_input, &old).is_none(),
+                "{field}"
+            );
+        }
+        let mut next = old.clone();
+        next.bodies.swap(0, 1);
+        assert!(BodyPatch::plan(&input, &old, &input, &next).is_none());
+        let mut next = old.clone();
+        next.bodies.insert(1, mesh("in-between"));
+        assert!(BodyPatch::plan(&input, &old, &input, &next).is_none());
+    }
+}
