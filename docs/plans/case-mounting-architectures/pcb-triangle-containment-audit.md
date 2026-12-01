@@ -156,3 +156,18 @@ Formatting, all 57 renderer native tests, native and WASM renderer Clippy with w
 | Raw evidence archive | `b408d6ad66af48f874aa187370e22481a520ed1fbf7765c4262518d85503af23` |
 
 The archive at `/home/chris/.local/state/boardstudio-audits/pcb-containment-production.EkkzEb/raw-evidence.tar.gz` contains the replay adapter, inputs, timing and allocator logs, package hashes, renderer build and check logs, and the browser harness. It retains the edit and return traces, persisted edits, framebuffers and PNGs for all twelve browser sessions. The included `run_committed_checks.sh` and `run_browser.sh` record the build and browser invocations. They use the same blocking FD 9 build lock as the original replay. The browser runner uses the existing immutable site at `/home/chris/.local/state/boardstudio-audits/component-placement-revision-parity/release`.
+
+### Integrated with retained placed models
+
+One paired Radeon 780M replay compared the packaged renderer before and after merge `2b568a074`, with 130 models loaded, the PCB selected, and the same camera and component move. Both arms retained 128 model rows, uploaded the two moved MCU placements with the current PCB, and applied the same final Case body patch. The release packages differed in renderer WASM and the service worker cache identifier.
+
+| Loaded placement | Linear | Indexed |
+|---|---:|---:|
+| Accepted PCB renderer call | 434.74 ms | 226.92 ms |
+| First historical frame presented | 135.68 ms | 133.37 ms |
+| Final body patch | 21.58 ms | 21.59 ms |
+| Click to updated compositor presentation | 1,062.73 ms | 835.58 ms |
+
+The accepted call copied 10,297,008 host bytes and uploaded 19,599,588 WebGL bytes in both arms. Board and model packet summaries, final body records, persisted move, selection, camera, all 2,217,936 fresh RGBA bytes and the screenshot pixels matched. In the earlier zero-model runs, the differing 36 × 40 region in two compositor crops covers the bottom-right camera controls. The precise cause of their appearance difference remains open.
+
+Formatting, repo/tooling, full checks with 2,211 native tests plus browser checks and lint, and release packaging passed. The integrated comparison is in `.evidence/clipping-integrated-comparison.log` and the raw run directory in `.evidence/clipping-integrated-dir.log`.
