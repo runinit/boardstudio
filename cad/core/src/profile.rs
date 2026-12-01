@@ -313,7 +313,7 @@ pub(crate) fn closed_oriented_shell_triangle_iter(
             return None;
         }
         // Exact coordinate identity, with signed zero canonicalized; never weld a gap.
-        Some([p.x, p.y, p.z].map(|v| if v == 0.0 { 0 } else { v.to_bits() }))
+        Some([p.x, p.y, p.z].map(crate::canonical_f64_bits))
     };
     crate::mesh::closed_oriented_edges_iter(triangles, triangle_hint, point)
 }

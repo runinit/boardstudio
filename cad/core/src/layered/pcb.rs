@@ -117,7 +117,6 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         body.thickness,
         true,
     )?;
-    let frame = contours::frame(rings.iter().map(|(ring, _)| ring))?;
     let mut cut_ids = BTreeSet::new();
     let mut cuts = Vec::new();
     for mount in body.mounts.as_deref().unwrap_or_default() {
@@ -202,7 +201,7 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         lower: profile.clone(),
         upper: profile,
     }];
-    topology::assemble(&bands, &[], &frame)
+    topology::assemble(&bands, &[])
         .map(ExactModel::from_region)
         .map_err(|error| {
             format!(
@@ -371,7 +370,7 @@ fn contour_ring(contour: &CasePcbSourceContour) -> Result<contours::Ring, String
                     return Err(fail(primitive, "arc span is not representable"));
                 }
                 let source = contours::Source::Circle(contours::CircleSource {
-                    id: source_id(primitive),
+                    id: source_id(primitive).into(),
                     center: xy(&support.center),
                     radius: support.radius_mm,
                 });
@@ -490,7 +489,7 @@ fn slot_ring(slot: &boardstudio_contracts::CasePcbSlot) -> Result<contours::Ring
         } else {
             let end = usize::from(index == 1);
             contours::Source::Circle(contours::CircleSource {
-                id: format!("{}:end{end}", slot.id),
+                id: format!("{}:end{end}", slot.id).into(),
                 center: ends[end],
                 radius,
             })

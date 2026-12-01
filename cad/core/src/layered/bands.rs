@@ -5,6 +5,8 @@
 //! pipelines cannot drift apart.
 use super::Feature;
 
+pub(super) use crate::canonical_f64_bits;
+
 pub(super) const Z_EPS: f64 = 1e-7;
 
 pub(super) fn snap_spans(spans: &mut [[f64; 2]], preserve_first: bool) -> Vec<f64> {
@@ -57,17 +59,4 @@ pub(super) fn snap_heights(body: [f64; 2], features: &mut [Feature]) -> (Vec<f64
         feature.high = high;
     }
     (heights, spans[0])
-}
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod pcb_tests;
-
-/// Canonical exact-equality bit key for an `f64` coordinate (`-0.0` maps to `+0.0`).
-///
-/// All layered vertex/edge deduplication maps must use this helper instead of a
-/// local `to_bits` closure so `-0.0` and `+0.0` always share one entry.
-pub(super) fn canonical_f64_bits(value: f64) -> u64 {
-    if value == 0. { 0 } else { value.to_bits() }
 }

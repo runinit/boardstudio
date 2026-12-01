@@ -13,7 +13,7 @@ pub(super) mod preview;
 pub(crate) mod tessellation;
 mod topology;
 mod validation;
-use bands::{Z_EPS, canonical_f64_bits, snap_heights, snap_spans};
+use bands::{Z_EPS, snap_heights, snap_spans};
 use validation::{
     admissible_coordinate, check_coordinates, check_op_span, check_ring_coordinates, check_values,
 };
@@ -52,12 +52,11 @@ fn circle(center: [f64; 2], radius: f64, id: &str) -> Ring {
     let mut ring = Ring::new_closed();
     ring.add(center[0] + radius, center[1], 1.0);
     ring.add(center[0] - radius, center[1], 1.0);
-    ring.sources
-        .fill(Some(contours::Source::Circle(contours::CircleSource {
-            id: id.to_owned(),
-            center,
-            radius,
-        })));
+    ring.fill_sources(Some(contours::Source::Circle(contours::CircleSource {
+        id: id.into(),
+        center,
+        radius,
+    })));
     ring
 }
 fn feature(id: String, ring: Ring, low: f64, height: f64, add: bool) -> Result<Feature, String> {
@@ -580,12 +579,6 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         let (mut features, before_openings) =
             region_features(input, &prepared, region_index, false)?;
         let (heights, [base, top]) = snap_heights([base, base + total], &mut features);
-        let frame = contours::frame(
-            initial
-                .iter()
-                .flat_map(|r| std::iter::once(r.outer()).chain(r.holes().iter()))
-                .chain(features.iter().map(|f| &f.ring)),
-        )?;
         let apply_features = |mut p: Profile,
                               low: f64,
                               high: f64,
@@ -601,9 +594,9 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                         .map_err(|e| format!("Conical seat '{}': {e}", f.id))?;
                 }
                 p = if let Some(cutter) = &f.cutter {
-                    contours::subtract_profile(&p, cutter, &frame)
+                    contours::subtract_profile(&p, cutter)
                 } else if f.add {
-                    union(&p, &f.at(z), &frame)
+                    union(&p, &f.at(z))
                 } else {
                     difference(&p, &f.at(z))
                 }
@@ -698,13 +691,13 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         }
         if !body.allow_multi_shell
             && !before.is_empty()
-            && topology::assemble(&before, &features, &frame)?.shells.len() != 1
+            && !topology::bands_connected_2d(&before)?
         {
             return Err(format!(
                 "Region {region_index}: features leave disconnected material before openings"
             ));
         }
-        let built = topology::assemble(&bands, &features, &frame).map_err(|error| {
+        let built = topology::assemble(&bands, &features).map_err(|error| {
             let ids = features
                 .iter()
                 .map(|feature| feature.id.as_str())
@@ -800,7 +793,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let mut features = Vec::with_capacity(layered_ops.len());
     let mut prepared_ops = Vec::with_capacity(layered_ops.len());
     let mut spans = Vec::with_capacity(layered_ops.len());
-    let mut frame_rings = Vec::new();
     let mut extrude_outer_rings = Vec::new();
     let mut constrained_unions = Vec::new();
 
@@ -816,13 +808,11 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             } => {
                 check_op_span(id, *z_min, *z_max)?;
                 let outer_ring = contours::exact_ring_to_ring(outer, id, false)?;
-                frame_rings.push(outer_ring.clone());
                 extrude_outer_rings.push(outer_ring.clone());
                 let mut rings = Vec::with_capacity(1 + holes.len());
                 rings.push((outer_ring.clone(), true));
                 for (h_idx, hole) in holes.iter().enumerate() {
                     let h = contours::exact_ring_to_ring(hole, &format!("{id}:hole{h_idx}"), true)?;
-                    frame_rings.push(h.clone());
                     rings.push((h, false));
                 }
                 let profile = from_rings(rings).map_err(|e| format!("Extrude '{id}': {e}"))?;
@@ -848,7 +838,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             } => {
                 check_op_span(id, *z_min, *z_max)?;
                 let ring = contours::exact_ring_to_ring(ring, id, false)?;
-                frame_rings.push(ring.clone());
                 if !allow_exterior {
                     constrained_unions.push((id.clone(), ring.clone()));
                 }
@@ -873,7 +862,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             } => {
                 check_op_span(id, *z_min, *z_max)?;
                 let ring = contours::exact_ring_to_ring(ring, id, false)?;
-                frame_rings.push(ring.clone());
                 features.push(Feature {
                     id: id.clone(),
                     ring: ring.clone(),
@@ -900,7 +888,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 }
                 let ring = circle([at.x, at.y], *radius, id);
                 contours::validate(&ring).map_err(|e| format!("UnionCylinder '{id}': {e}"))?;
-                frame_rings.push(ring.clone());
                 features.push(Feature {
                     id: id.clone(),
                     ring: ring.clone(),
@@ -927,7 +914,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 }
                 let ring = circle([at.x, at.y], *radius, id);
                 contours::validate(&ring).map_err(|e| format!("SubtractCylinder '{id}': {e}"))?;
-                frame_rings.push(ring.clone());
                 features.push(Feature {
                     id: id.clone(),
                     ring: ring.clone(),
@@ -964,7 +950,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 let min_ring = circle([at.x, at.y], r_bottom.min(*r_top), id);
                 contours::validate(&max_ring).map_err(|e| format!("SubtractCone '{id}': {e}"))?;
                 contours::validate(&min_ring).map_err(|e| format!("SubtractCone '{id}': {e}"))?;
-                frame_rings.push(max_ring.clone());
                 features.push(Feature {
                     id: id.clone(),
                     ring: max_ring,
@@ -998,10 +983,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                         "StepRabbet '{id}' inset {inset} collapses the contour"
                     ));
                 }
-                frame_rings.push(ring.clone());
-                for region in &inner {
-                    frame_rings.push(region.outer().clone());
-                }
                 features.push(Feature {
                     id: id.clone(),
                     ring: ring.clone(),
@@ -1034,7 +1015,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         feature.low = low;
         feature.high = high;
     }
-    let frame = contours::frame(frame_rings.iter())?;
 
     // Constrained unions (`allow_exterior == false`) must stay inside the 2D footprint
     // formed by the union of all `Extrude` outers in this body.
@@ -1047,11 +1027,11 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         }
         let mut extrude_outers = Vec::new();
         for outer in &extrude_outer_rings {
-            extrude_outers = union(&extrude_outers, outer, &frame)?;
+            extrude_outers = union(&extrude_outers, outer)?;
         }
         for (id, ring) in constrained_unions {
             let prism = from_rings(vec![(ring, true)])?;
-            if !contours::subtract_profile(&prism, &extrude_outers, &frame)?.is_empty() {
+            if !contours::subtract_profile(&prism, &extrude_outers)?.is_empty() {
                 return Err(format!(
                     "UnionPrism '{id}' extends outside body exterior with allow_exterior=false"
                 ));
@@ -1063,7 +1043,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         if let PreparedOp::PendingRabbet { ring, inner, inset } = op {
             let cutter = if *inset > 0.0 {
                 let base = from_rings(vec![(ring.clone(), true)])?;
-                contours::subtract_profile(&base, inner, &frame)?
+                contours::subtract_profile(&base, inner)?
             } else {
                 inner.clone()
             };
@@ -1085,16 +1065,16 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             .zip(&active)
             .any(|(f, &is_active)| is_active && f.cone.is_some());
         let lower = if has_cone {
-            apply_ops(low, high, low, &prepared_ops, &features, &active, &frame)?
+            apply_ops(low, high, low, &prepared_ops, &features, &active)?
         } else if let Some(&index) = profiles.get(&active) {
             bands[index].lower.clone()
         } else {
-            let profile = apply_ops(low, high, low, &prepared_ops, &features, &active, &frame)?;
+            let profile = apply_ops(low, high, low, &prepared_ops, &features, &active)?;
             profiles.insert(active.clone(), bands.len());
             profile
         };
         let upper = if has_cone {
-            apply_ops(low, high, high, &prepared_ops, &features, &active, &frame)?
+            apply_ops(low, high, high, &prepared_ops, &features, &active)?
         } else {
             lower.clone()
         };
@@ -1108,7 +1088,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         });
     }
 
-    let mut built = topology::assemble(&bands, &features, &frame)?;
+    let mut built = topology::assemble(&bands, &features)?;
     if built.shells.is_empty() {
         return Err("Layered case has no material".into());
     }
@@ -1140,7 +1120,6 @@ fn apply_ops(
     ops: &[PreparedOp],
     features: &[Feature],
     active: &[bool],
-    frame: &Ring,
 ) -> Result<Profile, String> {
     let mut p = Vec::new();
     for ((op, f), &is_active) in ops.iter().zip(features).zip(active) {
@@ -1148,15 +1127,15 @@ fn apply_ops(
             continue;
         }
         p = match op {
-            PreparedOp::UnionProfile(profile) => contours::union_profile(&p, profile, frame),
-            PreparedOp::UnionRing(ring) => union(&p, ring, frame),
+            PreparedOp::UnionProfile(profile) => contours::union_profile(&p, profile),
+            PreparedOp::UnionRing(ring) => union(&p, ring),
             PreparedOp::SubtractRing(ring) => difference(&p, ring),
             PreparedOp::SubtractCone => {
                 contours::check_contained_cone(&p, f, low, high)
                     .map_err(|e| format!("SubtractCone '{}': {e}", f.id))?;
                 difference(&p, &f.at(z))
             }
-            PreparedOp::SubtractProfile(cutter) => contours::subtract_profile(&p, cutter, frame),
+            PreparedOp::SubtractProfile(cutter) => contours::subtract_profile(&p, cutter),
             PreparedOp::PendingRabbet { .. } => {
                 return Err(format!("StepRabbet '{}' was not finalized", f.id));
             }
@@ -1165,3 +1144,8 @@ fn apply_ops(
     }
     Ok(p)
 }
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod pcb_tests;

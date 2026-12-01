@@ -145,7 +145,7 @@ fn ring_points(ring: &Ring) -> Vec<PartitionPoint> {
             let previous = (index + ring.vertex_count() - 1) % ring.vertex_count();
             let lines = [index, previous]
                 .into_iter()
-                .filter_map(|i| match &ring.sources[i] {
+                .filter_map(|i| match &ring.sources()[i] {
                     Some(contours::Source::Line(a, b)) => Some((*a, *b)),
                     _ => None,
                 })
@@ -155,7 +155,7 @@ fn ring_points(ring: &Ring) -> Vec<PartitionPoint> {
                 lines,
                 circles: [index, previous]
                     .into_iter()
-                    .filter_map(|i| match &ring.sources[i] {
+                    .filter_map(|i| match &ring.sources()[i] {
                         Some(contours::Source::Circle(circle)) => {
                             Some((circle.center, circle.radius))
                         }
@@ -346,19 +346,19 @@ fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], feature
 fn ring_wire(cache: &mut Cache, ring: &Ring, z: f64, points: &PartitionIndex) -> Result<EdgeRing> {
     let mut edges = vec![];
     for (index, (a, b)) in ring.iter_segments().enumerate() {
-        let ts = partitions(a, b, ring.sources[index].as_ref(), points);
+        let ts = partitions(a, b, ring.sources()[index].as_ref(), points);
         for pair in ts.windows(2) {
             edges.push(cache.edge(
                 Point3::new(pair[0].1[0], pair[0].1[1], z),
                 Point3::new(pair[1].1[0], pair[1].1[1], z),
                 a.bulge,
-                ring.sources[index].as_ref(),
+                ring.sources()[index].as_ref(),
             )?);
         }
     }
     Ok(edges)
 }
-fn caps(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Vec<Cap>> {
+fn caps(bands: &[Band], features: &[Feature]) -> Result<Vec<Cap>> {
     let mut caps = vec![];
     for i in 0..=bands.len() {
         let below = if i == 0 {
@@ -403,7 +403,7 @@ fn caps(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Vec<Cap>> 
         if shrinks {
             caps.push(Cap {
                 z,
-                profile: contours::subtract_profile(&below, &above, frame)
+                profile: contours::subtract_profile(&below, &above)
                     .map_err(|e| format!("upper cap at z={z}: {e}"))?,
                 up: true,
             });
@@ -411,7 +411,7 @@ fn caps(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Vec<Cap>> 
         if grows {
             caps.push(Cap {
                 z,
-                profile: contours::subtract_profile(&above, &below, frame)
+                profile: contours::subtract_profile(&above, &below)
                     .map_err(|e| format!("lower cap at z={z}: {e}"))?,
                 up: false,
             });
@@ -509,8 +509,8 @@ fn wall_patches(
                         band.low, band.high
                     ));
                 }
-                let lower = partitions(a, b, low.sources[index].as_ref(), points);
-                let upper = partitions(c, d, high.sources[index].as_ref(), points);
+                let lower = partitions(a, b, low.sources()[index].as_ref(), points);
+                let upper = partitions(c, d, high.sources()[index].as_ref(), points);
                 if lower.len() != upper.len() {
                     return Err(format!(
                         "wall partitions disagree from ({}, {}, {}) to ({}, {}, {})",
@@ -525,15 +525,15 @@ fn wall_patches(
                     let r = point(upper[0].1, band.high);
                     let s = point(upper[1].1, band.high);
                     let bulge = a.bulge;
-                    let lower = cache.edge(p, q, bulge, low.sources[index].as_ref())?;
+                    let lower = cache.edge(p, q, bulge, low.sources()[index].as_ref())?;
                     let right = cache.edge(q, s, 0., None)?;
-                    let upper = cache.edge(r, s, bulge, high.sources[index].as_ref())?;
+                    let upper = cache.edge(r, s, bulge, high.sources()[index].as_ref())?;
                     let left = cache.edge(p, r, 0., None)?;
                     let wire = [lower, right, upper.inverse(), left.inverse()];
                     let authored = if bulge == 0. {
                         None
                     } else {
-                        let source = low.sources[index]
+                        let source = low.sources()[index]
                             .as_ref()
                             .and_then(|source| {
                                 if let contours::Source::Circle(circle) = source {
@@ -543,7 +543,7 @@ fn wall_patches(
                                 }
                             })
                             .ok_or("circular wall has no structural authored source")?;
-                        let top = high.sources[index]
+                        let top = high.sources()[index]
                             .as_ref()
                             .and_then(|source| {
                                 if let contours::Source::Circle(circle) = source {
@@ -572,10 +572,10 @@ fn wall_patches(
                         Some((source.center, source.radius, top.radius))
                     };
                     let authored_line = if bulge == 0. {
-                        if low.sources[index] != high.sources[index] {
+                        if low.sources()[index] != high.sources()[index] {
                             return Err("planar wall changed authored source".into());
                         }
-                        match low.sources[index] {
+                        match low.sources()[index] {
                             Some(contours::Source::Line(a, b)) => Some((a, b)),
                             _ => None,
                         }
@@ -699,8 +699,62 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
     }
     Ok(faces)
 }
-pub(super) fn assemble(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Region> {
-    let caps = caps(bands, features, frame)?;
+/// 2D band connectivity proof: consecutive bands share material overlap.
+///
+/// This replaces the sacrificial pre-opening `assemble` (full 3D topology
+/// construction just to count shells) in the disconnected-material check:
+/// 2D overlap of every lower profile with the previous upper profile proves
+/// the same connectivity that `assemble` would confirm, while any ambiguity
+/// (`Err`) fails closed so the caller still rejects the input. `Ok(false)`
+/// means the bands are provably disconnected.
+pub(super) fn bands_connected_2d(bands: &[Band]) -> Result<bool> {
+    let mut previous: Profile = vec![];
+    for band in bands {
+        if band.lower.len() != band.upper.len() {
+            return Err(format!(
+                "2D connectivity: profile count changes in z={}..{}",
+                band.low, band.high
+            ));
+        }
+        for lower in &band.lower {
+            let mut joined = previous.is_empty();
+            for upper in &previous {
+                if let (Some(l_box), Some(u_box)) =
+                    (lower.outer().cached_bounds(), upper.outer().cached_bounds())
+                    && contours::aabb_disjoint(l_box, u_box)
+                {
+                    continue;
+                }
+                // Strictly interior holes cannot remove the shared outer collar:
+                // overlap that survives every upper hole is a material bridge.
+                let (pos, neg, _) = contours::pair(&lower.outer(), &upper.outer(), BooleanOp::And)?;
+                if pos.is_empty() {
+                    continue;
+                }
+                let mut shared = contours::from_rings(
+                    pos.into_iter()
+                        .map(|ring| (ring, true))
+                        .chain(neg.into_iter().map(|ring| (ring, false)))
+                        .collect(),
+                )?;
+                for hole in upper.holes() {
+                    shared = contours::difference(&shared, hole)?;
+                }
+                if !shared.is_empty() {
+                    joined = true;
+                    break;
+                }
+            }
+            if !joined {
+                return Ok(false);
+            }
+        }
+        previous = band.upper.clone();
+    }
+    Ok(true)
+}
+pub(super) fn assemble(bands: &[Band], features: &[Feature]) -> Result<Region> {
+    let caps = caps(bands, features)?;
     let mut points = partition_points(&caps, bands);
     propagate_cone_partitions(&mut points, bands, features);
     let mut cache = Cache::default();
@@ -855,7 +909,7 @@ mod tests {
         propagate_cone_partitions(&mut index, &[band], &[feature]);
         for (ring, expected) in [(lower, existing), (upper, [0., 2.])] {
             let (a, b) = ring.iter_segments().next().unwrap();
-            let partition = partitions(a, b, ring.sources[0].as_ref(), &index);
+            let partition = partitions(a, b, ring.sources()[0].as_ref(), &index);
             assert_eq!(partition.len(), 3);
             assert_eq!(partition[1], (0.5, expected));
         }

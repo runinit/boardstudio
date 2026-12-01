@@ -644,7 +644,7 @@ fn region_from_feature(feature: Feature) -> Option<FeatureOp> {
             radii: [r0, r1],
         })
     } else {
-        let ring = PreviewRing::new(feature.ring.pline)?;
+        let ring = PreviewRing::new(feature.ring.pline().clone())?;
         if feature.add {
             Operation::Add(vec![PreviewRegion::filled(ring)])
         } else {
@@ -685,7 +685,7 @@ fn preview_regions(input: &PreparedCaseIR) -> Option<Vec<Triangle>> {
                 };
                 let mut cutter = vec![PreviewRegion::filled(outer.clone())];
                 for hole in &gasket.holes {
-                    let ring = PreviewRing::new(contours::polygon(hole).ok()?.pline)?;
+                    let ring = PreviewRing::new(contours::polygon(hole).ok()?.pline().clone())?;
                     cutter = difference_preview(&cutter, &ring)?;
                 }
                 feature.operation = Operation::Cut(cutter);
@@ -710,7 +710,7 @@ fn preview_regions(input: &PreparedCaseIR) -> Option<Vec<Triangle>> {
 }
 
 fn op_ring(exact: &boardstudio_contracts::ExactRing, id: &str, hole: bool) -> Option<PreviewRing> {
-    PreviewRing::new(contours::exact_ring_to_ring(exact, id, hole).ok()?.pline)
+    PreviewRing::new(contours::exact_ring_to_ring(exact, id, hole).ok()?.pline().clone())
 }
 
 fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> {

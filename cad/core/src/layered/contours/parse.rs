@@ -93,7 +93,7 @@ pub(in crate::layered) fn exact_ring_to_ring(exact: &ExactRing, id: &str, hole: 
                     let bulge = if ccw { 1.0 } else { -1.0 };
                     let opp = [2.0 * center[0] - cur[0], 2.0 * center[1] - cur[1]];
                     let source = Source::Circle(CircleSource {
-                        id: source_id,
+                        id: source_id.into(),
                         center,
                         radius: r0,
                     });
@@ -146,7 +146,7 @@ pub(in crate::layered) fn exact_ring_to_ring(exact: &ExactRing, id: &str, hole: 
                     ([seg_c.x, seg_c.y], seg_r)
                 };
                 let source = Source::Circle(CircleSource {
-                    id: source_id,
+                    id: source_id.into(),
                     center: circle_center,
                     radius: circle_radius,
                 });
@@ -282,7 +282,7 @@ fn fillet_at(
             return Some((
                 length,
                 CircleSource {
-                    id: format!("cavity-fillet-{start}"),
+                    id: format!("cavity-fillet-{start}").into(),
                     center,
                     radius,
                 },

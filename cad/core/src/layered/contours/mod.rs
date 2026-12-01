@@ -1,10 +1,13 @@
 pub(super) mod parse;
 pub(super) use parse::{cavity_polygon, exact_ring_to_ring, polygon};
-use super::{Feature, Vec2, circle};
-use cavalier_contours::{core::math::Vector2, polyline::*};
+use super::{Feature, circle};
+use cavalier_contours::{
+    core::math::Vector2, polyline::*, static_aabb2d_index::StaticAABB2DIndex,
+};
+use std::{cell::OnceCell, rc::Rc};
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CircleSource {
-    pub(super) id: String,
+    pub(super) id: Rc<str>,
     pub(super) center: [f64; 2],
     pub(super) radius: f64,
 }
@@ -14,38 +17,115 @@ pub(super) enum Source {
     Circle(CircleSource),
 }
 // Native Cavalier geometry plus segment lineage; no second curve representation.
+//
+// The polyline, lineage, cached bounds, and segment index share one `Rc` so
+// cloning a `Ring` (profiles clone rings freely) never copies vertices, and
+// every mutation goes through `inner_mut`, which drops the derived caches.
 #[derive(Clone)]
 pub(super) struct Ring {
-    pub(super) pline: Polyline<f64>,
-    pub(super) sources: Vec<Option<Source>>,
+    inner: Rc<RingInner>,
+}
+pub(super) struct RingInner {
+    pline: Polyline<f64>,
+    sources: Vec<Option<Source>>,
+    bounds: OnceCell<Option<[f64; 4]>>,
+    index: OnceCell<StaticAABB2DIndex<f64>>,
 }
 impl std::ops::Deref for Ring {
     type Target = Polyline<f64>;
     fn deref(&self) -> &Self::Target {
-        &self.pline
+        &self.inner.pline
     }
 }
 impl Ring {
-    pub(super) fn new_closed() -> Self {
+    pub(super) fn pline(&self) -> &Polyline<f64> {
+        &self.inner.pline
+    }
+    pub(super) fn sources(&self) -> &[Option<Source>] {
+        &self.inner.sources
+    }
+    fn from_parts(pline: Polyline<f64>, sources: Vec<Option<Source>>) -> Self {
         Self {
-            pline: Polyline::new_closed(),
-            sources: vec![],
+            inner: Rc::new(RingInner {
+                pline,
+                sources,
+                bounds: OnceCell::new(),
+                index: OnceCell::new(),
+            }),
         }
     }
+    /// Cached [`Polyline::extents`]: computed once per mutation generation.
+    pub(super) fn cached_bounds(&self) -> Option<[f64; 4]> {
+        *self.inner.bounds.get_or_init(|| {
+            self.inner
+                .pline
+                .extents()
+                .map(|b| [b.min_x, b.min_y, b.max_x, b.max_y])
+        })
+    }
+    /// Cached segment index passed as `pline1_aabb_index` to every Boolean.
+    pub(super) fn aabb_index(&self) -> &StaticAABB2DIndex<f64> {
+        self.inner
+            .index
+            .get_or_init(|| self.inner.pline.create_approx_aabb_index())
+    }
+    /// Structural equality: shared backing or identical vertices and lineage.
+    pub(super) fn same_path(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+            || (self.inner.pline.vertex_data == other.inner.pline.vertex_data
+                && self.inner.sources == other.inner.sources)
+    }
+    fn inner_mut(&mut self) -> &mut RingInner {
+        if Rc::strong_count(&self.inner) != 1 {
+            let fresh = RingInner {
+                pline: self.inner.pline.clone(),
+                sources: self.inner.sources.clone(),
+                bounds: OnceCell::new(),
+                index: OnceCell::new(),
+            };
+            self.inner = Rc::new(fresh);
+        }
+        let inner = Rc::get_mut(&mut self.inner).expect("unique RingInner after make-mut");
+        inner.bounds = OnceCell::new();
+        inner.index = OnceCell::new();
+        inner
+    }
+    fn set_sources(&mut self, sources: Vec<Option<Source>>) {
+        self.inner_mut().sources = sources;
+    }
+    pub(super) fn fill_sources(&mut self, source: Option<Source>) {
+        let inner = self.inner_mut();
+        let count = inner.pline.vertex_count();
+        inner.sources = vec![source; count];
+    }
+    fn remove_vertex(&mut self, index: usize) {
+        let inner = self.inner_mut();
+        inner.pline.remove(index);
+        inner.sources.remove(index);
+    }
+    fn set_vertex(&mut self, index: usize, vertex: PlineVertex<f64>) {
+        self.inner_mut().pline.set_vertex(index, vertex);
+    }
+    pub(super) fn new_closed() -> Self {
+        Self::from_parts(Polyline::new_closed(), vec![])
+    }
     pub(super) fn add(&mut self, x: f64, y: f64, bulge: f64) {
-        self.pline.add(x, y, bulge);
-        self.sources.push(None);
+        let inner = self.inner_mut();
+        inner.pline.add(x, y, bulge);
+        inner.sources.push(None);
     }
     pub(super) fn add_sourced(&mut self, vertex: PlineVertex<f64>, source: Source) {
-        self.pline.add_vertex(vertex);
-        self.sources.push(Some(source));
+        let inner = self.inner_mut();
+        inner.pline.add_vertex(vertex);
+        inner.sources.push(Some(source));
     }
 
     pub(super) fn invert_direction_mut(&mut self) {
-        self.pline.invert_direction_mut();
-        self.sources.reverse();
-        if !self.sources.is_empty() {
-            self.sources.rotate_left(1);
+        let inner = self.inner_mut();
+        inner.pline.invert_direction_mut();
+        inner.sources.reverse();
+        if !inner.sources.is_empty() {
+            inner.sources.rotate_left(1);
         }
     }
 }
@@ -53,11 +133,7 @@ pub(super) const POSITION_EPS: f64 = 1e-10;
 /// AABB separation that proves Cavalier disjointness despite `f64` rounding and the
 /// `POSITION_EPS` vertex budget. Pairs closer than this fall through to exact checks.
 pub(super) const AABB_DISJOINT_EPS: f64 = POSITION_EPS * 100.0;
-fn ring_bounds(r: &Ring) -> Option<[f64; 4]> {
-    let b = r.extents()?;
-    Some([b.min_x, b.min_y, b.max_x, b.max_y])
-}
-fn aabb_disjoint(a: [f64; 4], b: [f64; 4]) -> bool {
+pub(super) fn aabb_disjoint(a: [f64; 4], b: [f64; 4]) -> bool {
     a[2] + AABB_DISJOINT_EPS < b[0]
         || b[2] + AABB_DISJOINT_EPS < a[0]
         || a[3] + AABB_DISJOINT_EPS < b[1]
@@ -200,7 +276,7 @@ fn canonical_junctions(ring: &mut Ring) -> Result<(), String> {
         let previous = (i + ring.vertex_count() - 1) % ring.vertex_count();
         let vertex = ring.at(i);
         let old = [vertex.x, vertex.y];
-        let point = match (&ring.sources[previous], &ring.sources[i]) {
+        let point = match (&ring.sources()[previous], &ring.sources()[i]) {
             (Some(Source::Line(a, b)), Some(Source::Line(c, d))) => {
                 line_intersection(ordered_line(*a, *b), ordered_line(*c, *d))
             }
@@ -226,8 +302,8 @@ fn canonical_junctions(ring: &mut Ring) -> Result<(), String> {
             };
             let moved = sub(point, old);
             if (moved[0].abs() > POSITION_EPS || moved[1].abs() > POSITION_EPS)
-                && on_source(&ring.sources[previous])
-                && on_source(&ring.sources[i])
+                && on_source(&ring.sources()[previous])
+                && on_source(&ring.sources()[i])
             {
                 continue;
             }
@@ -239,8 +315,7 @@ fn canonical_junctions(ring: &mut Ring) -> Result<(), String> {
                     "authored junction at {old:?} solved to {point:?}, beyond the 2D source residual budget"
                 ));
             }
-            ring.pline
-                .set_vertex(i, PlineVertex::new(point[0], point[1], vertex.bulge));
+            ring.set_vertex(i, PlineVertex::new(point[0], point[1], vertex.bulge));
         }
     }
     Ok(())
@@ -253,7 +328,7 @@ fn retain_lineage(
     if output.subslices.is_empty() {
         // Non-intersected Boolean results are unchanged whole input polylines.
         for input in [a, b] {
-            if same_vertices(&output.pline, &input.pline) {
+            if same_vertices(&output.pline, input.pline()) {
                 return Ok(input.clone());
             }
         }
@@ -263,7 +338,7 @@ fn retain_lineage(
     let mut sources = vec![];
     for slice in output.subslices {
         let input = if slice.source_is_pline1 { a } else { b };
-        let view = slice.view(&input.pline);
+        let view = slice.view(input.pline());
         for (i, vertex) in view.iter_vertexes().enumerate() {
             let source = if i + 1 == view.vertex_count() {
                 None
@@ -273,7 +348,7 @@ fn retain_lineage(
                 } else {
                     i
                 };
-                input.sources[(slice.view_data.start_index + offset) % input.vertex_count()].clone()
+                input.sources()[(slice.view_data.start_index + offset) % input.vertex_count()].clone()
             };
             let count = rebuilt.vertex_count();
             rebuilt.add_or_replace_vertex(vertex, POSITION_EPS);
@@ -292,10 +367,7 @@ fn retain_lineage(
     if !same_vertices(&rebuilt, &output.pline) {
         return Err("2D Boolean slice lineage does not reproduce returned contour".into());
     }
-    let mut ring = Ring {
-        pline: output.pline,
-        sources,
-    };
+    let mut ring = Ring::from_parts(output.pline, sources);
     canonical_junctions(&mut ring)?;
     collapse_micro_segments(&mut ring);
     Ok(ring)
@@ -307,8 +379,7 @@ fn collapse_micro_segments(ring: &mut Ring) {
         .enumerate()
         .find(|(_, (a, b))| (a.x - b.x).hypot(a.y - b.y) <= POSITION_EPS)
     {
-        ring.pline.remove(index);
-        ring.sources.remove(index);
+        ring.remove_vertex(index);
     }
 }
 #[derive(Clone)]
@@ -333,10 +404,10 @@ impl Region {
 }
 pub(super) type Profile = Vec<Region>;
 pub(super) fn validate(r: &Ring) -> Result<(), String> {
-    if r.sources.len() != r.vertex_count() {
+    if r.sources().len() != r.vertex_count() {
         return Err("contour is missing structural segment sources".into());
     }
-    for (vertex, source) in r.iter_vertexes().zip(&r.sources) {
+    for (vertex, source) in r.iter_vertexes().zip(r.sources()) {
         match (vertex.bulge == 0., source) {
             (true, Some(Source::Line(_, _))) => (),
             (false, Some(Source::Circle(circle)))
@@ -363,7 +434,7 @@ pub(super) fn validate(r: &Ring) -> Result<(), String> {
     {
         return Err(format!(
             "invalid or self-touching line/arc contour at {:?}",
-            ring_bounds(r)
+            r.cached_bounds()
         ));
     }
     Ok(())
@@ -377,10 +448,11 @@ fn line_ring(points: impl IntoIterator<Item = [f64; 2]>) -> Result<Ring, String>
     if r.vertex_count() < 3 {
         return Err("invalid or self-touching line/arc contour".into());
     }
-    r.sources = r
-        .iter_segments()
-        .map(|(a, b)| Some(Source::Line([a.x, a.y], [b.x, b.y])))
-        .collect();
+    r.set_sources(
+        r.iter_segments()
+            .map(|(a, b)| Some(Source::Line([a.x, a.y], [b.x, b.y])))
+            .collect(),
+    );
     validate(&r)?;
     Ok(ccw(r))
 }
@@ -401,14 +473,14 @@ pub(super) fn from_normalized_region(
     // evaluates in `f64` with a `POSITION_EPS` vertex budget. Re-prove every pair whose
     // AABBs are closer than the disjointness epsilon so sub-epsilon near-touching rings
     // fail closed here instead of slipping into topology/CDT.
-    let outer_box = ring_bounds(&outer_ring).ok_or("normalized case outer has no bounds")?;
+    let outer_box = outer_ring.cached_bounds().ok_or("normalized case outer has no bounds")?;
     let outer_segments: Vec<_> = outer_ring
         .iter_segments()
         .map(|(a, b)| [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
         .collect();
     let hole_boxes: Vec<[f64; 4]> = hole_rings
         .iter()
-        .map(ring_bounds)
+        .map(|ring| ring.cached_bounds())
         .collect::<Option<_>>()
         .ok_or("normalized case hole has no bounds")?;
     for (hole, hole_box) in hole_rings.iter().zip(&hole_boxes) {
@@ -448,15 +520,15 @@ fn ccw(mut r: Ring) -> Ring {
 }
 fn proven_coincident(a: &Ring, b: &Ring) -> bool {
     let circle = |ring: &Ring| -> Option<([f64; 2], f64)> {
-        let Some(Some(Source::Circle(first))) = ring.sources.first() else {
+        let Some(Some(Source::Circle(first))) = ring.sources().first() else {
             return None;
         };
-        ring.sources.iter().all(|source| matches!(source,Some(Source::Circle(next)) if first.center==next.center && first.radius==next.radius)).then_some((first.center,first.radius))
+        ring.sources().iter().all(|source| matches!(source,Some(Source::Circle(next)) if first.center==next.center && first.radius==next.radius)).then_some((first.center,first.radius))
     };
     if let (Some(a), Some(b)) = (circle(a), circle(b)) {
         return a == b;
     }
-    if ring_bounds(a) != ring_bounds(b) {
+    if a.cached_bounds() != b.cached_bounds() {
         return false;
     }
     let corners = |ring: &Ring| {
@@ -489,12 +561,12 @@ fn proven_coincident(a: &Ring, b: &Ring) -> bool {
         })
 }
 
-fn pair(
+pub(super) fn pair(
     a: &Ring,
     b: &Ring,
     op: BooleanOp,
 ) -> Result<(Vec<Ring>, Vec<Ring>, BooleanResultInfo), String> {
-    if let (Some(ea), Some(eb)) = (ring_bounds(a), ring_bounds(b))
+    if let (Some(ea), Some(eb)) = (a.cached_bounds(), b.cached_bounds())
         && aabb_disjoint(ea, eb)
     {
         return match op {
@@ -508,12 +580,13 @@ fn pair(
         };
     }
     // No collapsed-area filter; the private XY position equality budget is 1e-10 mm.
-    let r: BooleanResult<Polyline<f64>> = a.pline.boolean_opt(
-        &b.pline,
+    let r: BooleanResult<Polyline<f64>> = a.pline().boolean_opt(
+        b.pline(),
         op,
         &PlineBooleanOptions {
             pos_equal_eps: POSITION_EPS,
             collapsed_area_eps: None,
+            pline1_aabb_index: Some(a.aabb_index()),
             ..Default::default()
         },
     );
@@ -602,65 +675,112 @@ pub(super) fn from_rings(rings: Vec<(Ring, bool)>) -> Result<Profile, String> {
     }
     Ok(p)
 }
-pub(super) fn frame<'a>(rings: impl Iterator<Item = &'a Ring>) -> Result<Ring, String> {
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    for r in rings {
-        let b = r.extents().ok_or("empty bounds")?;
-        lo[0] = lo[0].min(b.min_x);
-        lo[1] = lo[1].min(b.min_y);
-        hi[0] = hi[0].max(b.max_x);
-        hi[1] = hi[1].max(b.max_y);
+
+/// Direct union of two material regions with hole lineage.
+///
+/// This replaces the old complement-based `union`: instead of building a
+/// synthetic `frame` ring and running every operand through two `from_rings`
+/// passes, overlapping exteriors merge pairwise, voids survive only where
+/// neither material fills them, and disjoint or island-nested exteriors stay
+/// separate regions. `Ok(None)` means the regions stay separate; `Err` fails
+/// closed on ambiguous void topology.
+fn merge_regions(a: &Region, b: &Region) -> Result<Option<Region>, String> {
+    if let (Some(a_box), Some(b_box)) = (a.outer.cached_bounds(), b.outer.cached_bounds())
+        && aabb_disjoint(a_box, b_box)
+    {
+        return Ok(None);
     }
-    let m = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.);
-    polygon(&[
-        Vec2 {
-            x: lo[0] - m,
-            y: lo[1] - m,
-        },
-        Vec2 {
-            x: hi[0] + m,
-            y: lo[1] - m,
-        },
-        Vec2 {
-            x: hi[0] + m,
-            y: hi[1] + m,
-        },
-        Vec2 {
-            x: lo[0] - m,
-            y: hi[1] + m,
-        },
-    ])
+    // A material island fully inside the other side's void is not a merge.
+    for (region, added) in [(a, b), (b, a)] {
+        for hole in &region.holes {
+            if contained(hole, &added.outer)? {
+                return Ok(None);
+            }
+        }
+    }
+    let (pos, neg, info) = pair(&a.outer, &b.outer, BooleanOp::Or)?;
+    if matches!(info, BooleanResultInfo::Disjoint) {
+        return Ok(None);
+    }
+    let outer = match info {
+        BooleanResultInfo::Pline2InsidePline1 | BooleanResultInfo::Overlapping => a.outer.clone(),
+        BooleanResultInfo::Pline1InsidePline2 => b.outer.clone(),
+        _ => {
+            let [ring] = pos.try_into().map_err(|_| "2D union produced no single exterior")?;
+            ring
+        }
+    };
+    let mut holes = neg;
+    for (region, added) in [(a, b), (b, a)] {
+        for hole in &region.holes {
+            if let (Some(h_box), Some(a_box)) =
+                (hole.cached_bounds(), added.outer.cached_bounds())
+                && aabb_disjoint(h_box, a_box)
+            {
+                holes.push(hole.clone());
+                continue;
+            }
+            let (kept, filled, _) = pair(hole, &added.outer, BooleanOp::Not)?;
+            if !filled.is_empty() {
+                return Err("unsupported void union in 2D merge".into());
+            }
+            holes.extend(kept);
+        }
+    }
+    for a_hole in &a.holes {
+        for b_hole in &b.holes {
+            if let (Some(x), Some(y)) = (a_hole.cached_bounds(), b_hole.cached_bounds())
+                && aabb_disjoint(x, y)
+            {
+                continue;
+            }
+            let (overlap, _, _) = pair(a_hole, b_hole, BooleanOp::And)?;
+            holes.extend(overlap);
+        }
+    }
+    // A clipped void can share edges with the intersection of two voids.
+    // Consolidate only when both inputs had holes.
+    if !a.holes.is_empty() && !b.holes.is_empty() {
+        let mut voids = vec![];
+        for hole in holes {
+            union_region_into(
+                &mut voids,
+                Region {
+                    outer: hole,
+                    holes: vec![],
+                },
+            )?;
+        }
+        if voids.iter().any(|region| !region.holes.is_empty()) {
+            return Err("unsupported void union in 2D merge".into());
+        }
+        holes = voids.into_iter().map(|region| region.outer).collect();
+    }
+    Ok(Some(Region { outer, holes }))
 }
-fn complement(p: &Profile, frame: &Ring) -> Result<Profile, String> {
-    if p.is_empty() {
-        return Ok(vec![Region {
-            outer: frame.clone(),
-            holes: vec![],
-        }]);
-    }
-    let mut rings = Vec::with_capacity(p.len() + 1);
-    let mut has_frame = false;
-    for r in p {
-        if proven_coincident(frame, &r.outer) {
-            has_frame = true;
-        } else {
-            rings.push((r.outer.clone(), false));
-        }
-        for h in &r.holes {
-            rings.push((h.clone(), true));
+/// Folds one region into a disjoint profile, merging every exterior it touches.
+/// The grown region restarts the scan because it may now reach an earlier island.
+fn union_region_into(out: &mut Profile, mut added: Region) -> Result<(), String> {
+    validate(&added.outer).map_err(|error| format!("2D union exterior: {error}"))?;
+    let mut i = 0;
+    while i < out.len() {
+        match merge_regions(&out[i], &added)? {
+            Some(merged) => {
+                added = merged;
+                out.remove(i);
+                i = 0;
+            }
+            None => i += 1,
         }
     }
-    if !has_frame {
-        rings.push((frame.clone(), true));
-    }
-    from_rings(rings)
+    out.push(added);
+    Ok(())
 }
 pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> {
-    let cutter_extents = ring_bounds(cutter);
+    let cutter_extents = cutter.cached_bounds();
     let mut result = Vec::with_capacity(p.len());
     'regions: for r in p {
-        if let (Some(outer_ext), Some(cut_ext)) = (ring_bounds(&r.outer), cutter_extents)
+        if let (Some(outer_ext), Some(cut_ext)) = (r.outer.cached_bounds(), cutter_extents)
             && aabb_disjoint(outer_ext, cut_ext)
         {
             result.push(r.clone());
@@ -671,7 +791,7 @@ pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> 
         let mut remaining_holes: Vec<(Ring, Option<[f64; 4]>)> = r
             .holes
             .iter()
-            .map(|h| (h.clone(), ring_bounds(h)))
+            .map(|h| (h.clone(), h.cached_bounds()))
             .collect();
         let mut pending = ccw(cutter.clone());
         let mut pending_extents = cutter_extents;
@@ -695,7 +815,7 @@ pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> 
                     )?;
                     // This union contains only old voids and possibly the cutter.
                     // Keep its inner rings as material, then apply the complete cutter.
-                    let remaining = subtract_profile(&vec![r.clone()], &void, &r.outer)?;
+                    let remaining = subtract_profile(&vec![r.clone()], &void)?;
                     result.extend(difference(&remaining, cutter)?);
                     continue 'regions;
                 }
@@ -707,7 +827,7 @@ pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> 
                     return Err("unsupported touching void union".into());
                 }
                 pending = pos.into_iter().next().ok_or("empty positive void union")?;
-                pending_extents = ring_bounds(&pending);
+                pending_extents = pending.cached_bounds();
                 remaining_holes.remove(i);
                 grew = true;
                 break;
@@ -761,23 +881,23 @@ pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> 
     }
     Ok(result)
 }
-pub(super) fn union(p: &Profile, add: &Ring, frame: &Ring) -> Result<Profile, String> {
-    if p.is_empty() {
-        return Ok(vec![Region {
+pub(super) fn union(p: &Profile, add: &Ring) -> Result<Profile, String> {
+    let mut out = p.clone();
+    union_region_into(
+        &mut out,
+        Region {
             outer: ccw(add.clone()),
             holes: vec![],
-        }]);
-    }
-    complement(&difference(&complement(p, frame)?, add)?, frame)
+        },
+    )?;
+    Ok(out)
 }
-pub(super) fn union_profile(a: &Profile, b: &Profile, frame: &Ring) -> Result<Profile, String> {
-    if a.is_empty() {
-        return Ok(b.clone());
+pub(super) fn union_profile(a: &Profile, b: &Profile) -> Result<Profile, String> {
+    let mut out = a.clone();
+    for region in b {
+        union_region_into(&mut out, region.clone())?;
     }
-    if b.is_empty() {
-        return Ok(a.clone());
-    }
-    complement(&subtract_profile(&complement(a, frame)?, b, frame)?, frame)
+    Ok(out)
 }
 /// Offsets an arc-preserving `Ring` by a signed distance in millimeters
 /// (negative = inward shrink, positive = outward expansion) using Cavalier `parallel_offset_opt`,
@@ -798,16 +918,14 @@ pub(super) fn offset_ring(ring: &Ring, signed_distance: f64, id: &str) -> Result
         coincident_segment_behavior: CoincidentSegmentBehavior::Discard,
         ..Default::default()
     };
-    let offset_plines = input.pline.parallel_offset_opt(-signed_distance, &opts);
+    let offset_plines = input.pline().parallel_offset_opt(-signed_distance, &opts);
     let mut rings = Vec::with_capacity(offset_plines.len());
     for (loop_idx, pline) in offset_plines.into_iter().enumerate() {
         if pline.vertex_count() < 2 {
             continue;
         }
-        let mut out = Ring {
-            sources: vec![None; pline.vertex_count()],
-            pline,
-        };
+        let count = pline.vertex_count();
+        let mut out = Ring::from_parts(pline, vec![None; count]);
         collapse_micro_segments(&mut out);
         if out.vertex_count() < 2 || out.area().abs() <= 1e-12 {
             continue;
@@ -839,16 +957,16 @@ pub(super) fn offset_ring(ring: &Ring, signed_distance: f64, id: &str) -> Result
                     ));
                 }
                 sources.push(Some(Source::Circle(CircleSource {
-                    id: format!("{id}:offset:{loop_idx}:{seg_idx}"),
+                    id: format!("{id}:offset:{loop_idx}:{seg_idx}").into(),
                     center: [center.x, center.y],
                     radius,
                 })));
             }
         }
         for (seg_idx, vertex) in clamped_bulges {
-            out.pline.set_vertex(seg_idx, vertex);
+            out.set_vertex(seg_idx, vertex);
         }
-        out.sources = sources;
+        out.set_sources(sources);
         let positive = out.area() > 0.0;
         rings.push((out, positive));
     }
@@ -876,7 +994,36 @@ fn intersection(a: &Profile, b: &Profile) -> Result<Profile, String> {
     }
     Ok(result)
 }
-pub(super) fn subtract_profile(a: &Profile, b: &Profile, _frame: &Ring) -> Result<Profile, String> {
+pub(super) fn subtract_profile(a: &Profile, b: &Profile) -> Result<Profile, String> {
+    // Single-region cutter fast path: one `Not` difference per material region,
+    // with only the region's own holes re-applied. This skips the general
+    // hole-island fallback loop below (no O(H^2) hole re-subtraction) while
+    // the AABB check inside `difference` still skips disjoint regions.
+    if b.len() == 1 && b[0].holes.is_empty() {
+        let cutter = &b[0].outer;
+        let mut result = Vec::with_capacity(a.len());
+        for ar in a {
+            if let (Some(outer_ext), Some(cut_ext)) =
+                (ar.outer.cached_bounds(), cutter.cached_bounds())
+                && aabb_disjoint(outer_ext, cut_ext)
+            {
+                result.push(ar.clone());
+                continue;
+            }
+            let (pos, neg, _) = pair(&ar.outer, cutter, BooleanOp::Not)?;
+            let mut remaining = from_rings(
+                pos.into_iter()
+                    .map(|r| (r, true))
+                    .chain(neg.into_iter().map(|r| (r, false)))
+                    .collect(),
+            )?;
+            for h in &ar.holes {
+                remaining = difference(&remaining, h)?;
+            }
+            result.extend(remaining);
+        }
+        return Ok(result);
+    }
     let mut result = a.clone();
     for r in b {
         let previous = result;
@@ -965,7 +1112,7 @@ pub(super) fn check_contained_cone(
             }
             // A coaxial authored bore at the cone's minimum radius is contained exactly,
             // including equality; do not infer that equality from a tolerant Boolean result.
-            let coaxial_bore = h.sources.iter().all(|source| source.as_ref().is_some_and(|source| matches!(source,Source::Circle(source) if source.center == center && source.radius <= r0.min(r1))));
+            let coaxial_bore = h.sources().iter().all(|source| source.as_ref().is_some_and(|source| matches!(source,Source::Circle(source) if source.center == center && source.radius <= r0.min(r1))));
             if !coaxial_bore {
                 let (_, _, contained) = pair(&min, h, BooleanOp::And)?;
                 if !matches!(contained, BooleanResultInfo::Pline2InsidePline1) {
@@ -986,6 +1133,7 @@ pub(super) fn check_contained_cone(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Vec2;
     use super::*;
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Ring {
@@ -1020,7 +1168,7 @@ mod tests {
         let ring = line_ring([[0., 0.], [5e-11, 0.], [2., 0.], [2., 2.], [0., 2.]]).unwrap();
         assert_eq!(ring.vertex_count(), 4);
         assert!((ring.area() - 4.).abs() < POSITION_EPS);
-        assert_eq!(ring.sources.len(), ring.vertex_count());
+        assert_eq!(ring.sources().len(), ring.vertex_count());
     }
 
     #[test]
@@ -1109,10 +1257,9 @@ mod tests {
     }
 
     #[test]
-    fn difference_union_complement_agree_on_nested_and_disjoint() {
+    fn direct_union_agrees_with_difference_on_nested_and_disjoint() {
         let outer = rect(0., 0., 10., 10.);
         let far = rect(20., 20., 22., 22.);
-        let frame_ring = frame([&outer, &far].into_iter()).unwrap();
         let base = from_rings(vec![(outer.clone(), true)]).unwrap();
 
         // Disjoint cutter leaves the profile unchanged.
@@ -1128,21 +1275,31 @@ mod tests {
         assert_eq!(holed[0].holes().len(), 1);
         assert!((holed[0].outer().area() - 100.).abs() < 1e-9);
 
-        // Union onto empty and disjoint union add regions.
-        let single = union(&vec![], &outer, &frame_ring).unwrap();
+        // Direct union onto empty and disjoint union add regions.
+        let single = union(&vec![], &outer).unwrap();
         assert_eq!(single.len(), 1);
-        let two = union(&base, &far, &frame_ring).unwrap();
+        let two = union(&base, &far).unwrap();
         assert_eq!(two.len(), 2);
         let area: f64 = two.iter().map(|r| r.outer().area()).sum();
         assert!((area - 104.).abs() < 1e-9);
 
-        // Double complement restores the profile; complement of the frame is empty.
-        let inverted = complement(&base, &frame_ring).unwrap();
-        let restored = complement(&inverted, &frame_ring).unwrap();
-        assert_eq!(restored.len(), 1);
-        assert!((restored[0].outer().area() - 100.).abs() < 1e-6);
-        let framed = from_rings(vec![(frame_ring.clone(), true)]).unwrap();
-        assert!(complement(&framed, &frame_ring).unwrap().is_empty());
+        // Overlapping union merges exteriors without a frame ring.
+        let bridge = rect(8., 4., 22., 21.);
+        let merged = union(&two, &bridge).unwrap();
+        assert_eq!(merged.len(), 1);
+        let area: f64 = merged
+            .iter()
+            .map(|r| r.outer().area() - r.holes().iter().map(|h| h.area()).sum::<f64>())
+            .sum();
+        assert!((area - 328.).abs() < 1e-9);
+
+        // Direct union_profile folds whole profiles without a frame ring.
+        let halves = union_profile(&single, &two).unwrap();
+        assert_eq!(halves.len(), 2);
+        let holed = union(&holed, &inner).unwrap();
+        assert_eq!(holed.len(), 1);
+        assert!(holed[0].holes().is_empty());
+        assert!((holed[0].outer().area() - 100.).abs() < 1e-9);
     }
 
     #[test]
