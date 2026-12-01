@@ -411,13 +411,13 @@ fn CaseViewportStage(
                             identity.snapshot_token,
                             identity.revision,
                         );
-                        let accepted_current = owner
-                            .is_current(Some(&scene.scope), Some(&scene.snapshot), None)
-                            && owner.is_current(
-                                self.runtime.scope().as_ref(),
-                                model.accepted.as_ref(),
-                                None,
-                            );
+                        let accepted_current =
+                            owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
+                                && owner.is_current(
+                                    self.runtime.scope().as_ref(),
+                                    model.accepted.as_ref(),
+                                    None,
+                                );
                         (accepted_current, self.instance_selection.is_current(model))
                     });
                     if !(current.0 && current.1) {
@@ -831,11 +831,7 @@ fn case_edit_extra(
                 // Read-only projection without cloning the whole `ReadModel`.
                 let current = runtime.with_model(|model| {
                     settings.identity().is_some_and(|identity| {
-                        identity.is_current(
-                            runtime.scope().as_ref(),
-                            model.accepted.as_ref(),
-                            None,
-                        )
+                        identity.is_current(runtime.scope().as_ref(), model.accepted.as_ref(), None)
                     })
                 }) && scene.as_ref().is_some_and(|scene| {
                     runtime

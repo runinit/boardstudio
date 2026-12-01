@@ -64,7 +64,6 @@ pub(super) struct ObjectsInput<'a> {
     pub(super) on_select: EventHandler<TreeSelectRequest>,
     pub(super) on_display: EventHandler<DisplayRequest>,
     pub(super) on_open_settings: EventHandler<()>,
-    pub(super) generation_ready: bool,
 }
 
 #[derive(Clone)]
@@ -324,7 +323,6 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
             }
 
             crate::cad_presentation::CaseBuildOutputCard {
-                generation_ready: input.generation_ready,
                 on_open_settings,
             }
         }

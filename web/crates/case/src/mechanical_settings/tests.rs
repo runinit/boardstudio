@@ -616,11 +616,14 @@ mod render_tests {
         let basics_only = try_use_context::<bool>().unwrap_or(true);
         use_context_provider(|| store.instance_selection);
         boardstudio_web_ui_model::state::use_test_case_generation_state();
+        let actions = crate::cad_presentation::compute_case_actions(ready.get().unwrap());
+        let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
+        use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
         rsx! {
             MechanicalSettings { basics_only }
             if !basics_only {
-                crate::cad_presentation::CaseBuildReadinessCard { generation_ready: ready.get().unwrap() }
-                crate::cad_presentation::CasePanel { generation_ready: ready.get(), show_inline_controls: true }
+                crate::cad_presentation::CaseBuildReadinessCard {}
+                crate::cad_presentation::CasePanel { show_inline_controls: true }
             }
         }
     }

@@ -37,8 +37,8 @@ use crate::case_generation_lifecycle::{
 
 /// Compact `Case > Settings` build readiness summary card backed by the shared Case actions.
 #[component]
-pub(crate) fn CaseBuildReadinessCard(generation_ready: bool) -> Element {
-    let Some(actions) = use_case_actions(Some(generation_ready)) else {
+pub(crate) fn CaseBuildReadinessCard() -> Element {
+    let Some(actions) = use_case_actions() else {
         return rsx! {};
     };
     let (badge, badge_tone) = actions.build_badge();
@@ -79,11 +79,8 @@ pub(crate) fn CaseBuildReadinessCard(generation_ready: bool) -> Element {
 }
 
 #[component]
-pub(crate) fn CaseBuildOutputCard(
-    generation_ready: bool,
-    on_open_settings: EventHandler<()>,
-) -> Element {
-    let Some(actions) = use_case_actions(Some(generation_ready)) else {
+pub(crate) fn CaseBuildOutputCard(on_open_settings: EventHandler<()>) -> Element {
+    let Some(actions) = use_case_actions() else {
         return rsx! {};
     };
     let (badge, badge_tone) = actions.build_badge();
@@ -114,8 +111,7 @@ pub(crate) fn CaseBuildOutputCard(
 /// [`compute_case_actions`]) and fanned out through [`CaseActionsSlot`]
 /// (`use_reactive_slot_eq`, NOT a static `use_context_provider` snapshot) so
 /// the Live preview switch and `current_scene` swaps keep updating every
-/// consumer. Children consume the slot through [`use_case_actions`] and fall
-/// back to a direct compute when no provider exists (standalone tests).
+/// consumer. Children consume the slot through [`use_case_actions`].
 /// [`use_case_toolbar_parts`] receives `&CaseActions` directly from the
 /// workspace and never reads the slot (providers must not read their own
 /// slot, or the version bump loops the render). The automatic-generation
@@ -142,8 +138,7 @@ pub(crate) struct CaseActions {
 
 impl CaseActions {
     /// Reactive identity: data fields plus O(1) `Rc::ptr_eq` on
-    /// `current_scene` (falls back to token/fidelity/scope when pointers
-    /// differ). Signal handles and stable `use_callback` callbacks are
+    /// `current_scene`. Signal handles and stable `use_callback` callbacks are
     /// intentionally excluded: `generation_enabled` already mirrors the live
     /// preview toggle and callbacks are recreated identically each render.
     fn reactive_eq(&self, other: &Self) -> bool {
@@ -157,13 +152,7 @@ impl CaseActions {
             && self.export_current == other.export_current
             && self.title == other.title
             && match (&self.current_scene, &other.current_scene) {
-                (Some(a), Some(b)) => {
-                    Rc::ptr_eq(a, b)
-                        || (a.token == b.token
-                            && a.fidelity == b.fidelity
-                            && a.scope == b.scope
-                            && a.snapshot.document.revision == b.snapshot.document.revision)
-                }
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
                 (None, None) => true,
                 _ => false,
             }
@@ -205,13 +194,9 @@ impl CaseActionsSlot {
     }
 }
 
-pub(crate) fn compute_case_actions(
-    generation_ready_override: Option<bool>,
-) -> Option<CaseActions> {
+pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions> {
     let runtime = use_context::<Rc<Runtime>>();
     let instance_selection = use_context::<crate::InstanceSelection>();
-    let mechanical_settings_slot =
-        try_use_context::<crate::mechanical_settings::MechanicalSettingsSlot>();
     let store = use_app_store();
     let case_generation = use_context::<crate::CaseGenerationState>();
     let automatic_generation = case_generation.automatic;
@@ -231,14 +216,10 @@ pub(crate) fn compute_case_actions(
                 revision: meta.revision,
             }
     });
-    // Only read the reactive slot when no direct override was supplied — reading
-    // a ReactiveSlot inside the component that owns it creates a render loop.
-    let generation_ready = generation_ready_override.unwrap_or_else(|| {
-        mechanical_settings_slot.is_some_and(|slot| slot.current().generation_ready)
-    }) && saved;
+    let generation_ready = generation_ready && saved;
     // Read-only model projection without cloning the whole `ReadModel`.
-    let (generation_owner, snapshot, instance_current, quiet_model, generation) =
-        runtime.with_model(|model| {
+    let (generation_owner, snapshot, instance_current, quiet_model, generation) = runtime
+        .with_model(|model| {
             let owner = model.accepted.as_ref().and_then(|snapshot| {
                 current_scope.clone().map(|scope| CaseGenerationOwner {
                     scope,
@@ -369,17 +350,8 @@ pub(crate) fn compute_case_actions(
     })
 }
 
-/// Slot-aware [`CaseActions`] read for Case children (`CaseBuildReadinessCard`,
-/// `CaseBuildOutputCard`, `CasePanel`, `CaseToolbar`). Prefers the
-/// workspace-provided [`CaseActionsSlot`] (reactive through
-/// `use_reactive_slot_eq`, so Live preview toggles propagate) and falls back
-/// to a direct [`compute_case_actions`] when no provider exists (standalone
-/// tests). Hooks stay unconditional: the fallback is always computed, the
-/// slot value wins when present.
-fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActions> {
-    let slot_value = try_use_context::<CaseActionsSlot>().and_then(|slot| slot.current());
-    let fallback = compute_case_actions(generation_ready_override);
-    slot_value.or(fallback)
+fn use_case_actions() -> Option<CaseActions> {
+    use_context::<CaseActionsSlot>().current()
 }
 
 /// Dedicated leaf component for the Case toolbar's Display shelf.
@@ -607,7 +579,7 @@ fn MechanicalExportButtons(
 /// Inline build strip shown only when the Setup Guide covers the main stage toolbar.
 #[component]
 pub fn CaseToolbar() -> Element {
-    let Some(actions) = use_case_actions(None) else {
+    let Some(actions) = use_case_actions() else {
         return rsx! {};
     };
     let live_preview_id = format!("case-live-preview-{}", dioxus::core::current_scope_id().0);
@@ -652,10 +624,7 @@ pub fn CaseToolbar() -> Element {
 }
 
 #[component]
-pub fn CasePanel(
-    #[props(default)] generation_ready: Option<bool>,
-    #[props(default)] show_inline_controls: bool,
-) -> Element {
+pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
     // Subscription-only slices: hold the read guard for the render without
@@ -664,9 +633,7 @@ pub fn CasePanel(
     let _scene = store.scene.read();
     let _cad_scene_slice = store.previews.cad_scene.read();
     let native_preview_slice = store.previews.native_case_preview.read().clone();
-    // Slot-aware: prefers the workspace-provided `CaseActionsSlot`; the
-    // `generation_ready` override only feeds the standalone-test fallback.
-    let actions = use_case_actions(generation_ready);
+    let actions = use_case_actions();
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),
         runtime.native_case_preview_key(),
@@ -1187,7 +1154,7 @@ mod tests {
         use_context_provider(|| CaseTransientView(transient));
         // Standalone host: no `CaseActionsSlot` provider, so the toolbar
         // falls back to a direct compute (no actions without a snapshot).
-        let fallback = compute_case_actions(Some(true));
+        let fallback = compute_case_actions(true);
         let (toolbar, shelf, _open) = use_case_toolbar_parts(true, fallback.as_ref());
         rsx! {
             {toolbar}
@@ -1361,7 +1328,7 @@ mod tests {
         let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
         use_context_provider(|| store.instance_selection);
         use_test_case_generation_state();
-        let case = use_case_actions(Some(true)).unwrap();
+        let case = compute_case_actions(true).unwrap();
         actions
             .0
             .set(Some((case.automatic_generation, case.on_generate)));

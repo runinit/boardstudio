@@ -211,11 +211,9 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     // toggles and `current_scene` swaps — never a frozen
     // `use_context_provider` snapshot). NEVER read `CaseActionsSlot` in this
     // component (the provider): pass the local `case_actions` value directly.
-    let case_actions = crate::cad_presentation::compute_case_actions(Some(
-        mechanical_settings.generation_ready,
-    ));
-    let actions_slot =
-        boardstudio_web_ui_model::state::use_reactive_slot_eq(case_actions.clone());
+    let case_actions =
+        crate::cad_presentation::compute_case_actions(mechanical_settings.generation_ready);
+    let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(case_actions.clone());
     use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
 
     let selection = case_state.selection();
@@ -278,7 +276,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         on_select: actions.select_tree,
         on_display,
         on_open_settings,
-        generation_ready: mechanical_settings.generation_ready,
     });
     let generated = mechanical_settings.is_generated();
     let active_display_layer = scope.as_ref().and_then(|scope| {
@@ -322,9 +319,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                 p { class: "od-hint", "aria-label": "Current selection", "{summary.breadcrumb}" }
             }
             if !instance_scope_pending {
-                crate::cad_presentation::CaseBuildReadinessCard {
-                    generation_ready: mechanical_settings.generation_ready,
-                }
+                crate::cad_presentation::CaseBuildReadinessCard {}
                 if physical_proj.case_instance.is_some() || physical_proj.feedback.is_some() {
                     section { class: "od-panel-section", "aria-label": "Physical assembly",
                         if let Some(inst) = physical_proj.case_instance.clone() {
@@ -357,7 +352,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let canvas_view = if instance_scope_pending {
         rsx! { p { role: "status", "Selecting physical assembly…" } }
     } else {
-        rsx! { crate::cad_presentation::CasePanel { generation_ready: Some(mechanical_settings.generation_ready), show_inline_controls: guide.active } }
+        rsx! { crate::cad_presentation::CasePanel { show_inline_controls: guide.active } }
     };
     // Generation/export controls share the workspace-computed `CasePanel` action
     // state (no duplicate generation effects) and stay hidden while the
@@ -441,15 +436,17 @@ pub fn on_show_mechanical_finding_handler(
         // Read-only projection: clone only the accepted snapshot, not the
         // whole `ReadModel`.
         let Some(snapshot) = runtime.with_model(|model| {
-            if runtime.scope().as_ref() != Some(scope)
-                || !instance_selection.is_current(model)
-            {
+            if runtime.scope().as_ref() != Some(scope) || !instance_selection.is_current(model) {
                 return None;
             }
-            model.accepted.as_ref().filter(|current| {
-                Some(current.token) == captured_token
-                    && Some(current.document.revision) == captured_revision
-            }).cloned()
+            model
+                .accepted
+                .as_ref()
+                .filter(|current| {
+                    Some(current.token) == captured_token
+                        && Some(current.document.revision) == captured_revision
+                })
+                .cloned()
         }) else {
             return;
         };

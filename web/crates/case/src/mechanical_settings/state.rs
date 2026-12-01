@@ -626,7 +626,8 @@ pub fn use_mechanical_settings(
             let result = (|| {
                 // Read-only projection: clone only the accepted snapshot,
                 // not the whole `ReadModel`.
-                let accepted = runtime.with_model(|model| model.accepted.clone())
+                let accepted = runtime
+                    .with_model(|model| model.accepted.clone())
                     .ok_or("No accepted keyboard.")?;
                 if matches!(
                     request.edit,
