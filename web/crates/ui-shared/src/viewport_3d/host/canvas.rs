@@ -188,6 +188,15 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         &interaction,
         &props.projection,
         props.canvas_context,
+        // Snapshot of the incoming display state for the warm-reuse check:
+        // identical tuples to the scene/display effect below keep one owner.
+        (
+            props.overlay.display.clone(),
+            props.overlay.selected_layer.clone(),
+            props.selected_ids.clone(),
+            props.theme.clone(),
+            transient(),
+        ),
         mounted,
         submitted.clone(),
         (props.morph_tween, morph),
@@ -326,6 +335,7 @@ fn use_renderer_mount(
     interaction: &Rc<ViewportInteraction>,
     projection: &Rc<RendererSceneProjection>,
     canvas_context: ViewerCanvasContext,
+    display_inputs: (CaseDisplay, String, Vec<String>, String, TransientView),
     mut mounted: Signal<bool>,
     submitted: Rc<Cell<u64>>,
     morph: (
@@ -341,6 +351,7 @@ fn use_renderer_mount(
             projection.clone(),
             interaction.source.clone(),
             canvas_context,
+            display_inputs.clone(),
             morph,
         )
     };
@@ -373,7 +384,7 @@ fn use_renderer_mount(
             if !interaction.owner.active.get() {
                 return;
             }
-            let (projection, _, live_context, (tween, _)) = live.borrow().clone();
+            let (projection, _, live_context, display_inputs, (tween, _)) = live.borrow().clone();
             if runtime.scope().as_ref() != Some(&projection.identity.scope) {
                 return;
             }
@@ -391,7 +402,7 @@ fn use_renderer_mount(
                     let Some(owner) = owner.upgrade().filter(|owner| owner.active.get()) else {
                         return;
                     };
-                    let (projection, source, _, (tween, morph)) = live.borrow().clone();
+                    let (projection, source, _, _, (tween, morph)) = live.borrow().clone();
                     match event {
                         RendererStatus::ContextRestored => {
                             mounted.set(true);
@@ -445,6 +456,14 @@ fn use_renderer_mount(
                     tween.from.unwrap_or(tween.to),
                 )
             });
+            let initial_display_state = display_state(
+                &display_inputs.0,
+                &display_inputs.1,
+                &display_inputs.2,
+                &display_inputs.3,
+                display_inputs.4,
+            )
+            .ok();
             match loaded.and_then(|module| {
                 RendererPageHost::acquire_pooled_with_meshes(
                     &module,
@@ -455,21 +474,29 @@ fn use_renderer_mount(
                     identity.renderer_sequence,
                     projection.payload.warm_scene_key.clone(),
                     initial_pose_cmd.as_deref(),
+                    initial_display_state,
                     report,
                 )
             }) {
                 Ok(host) => {
+                    // A warm scene reuse changes nothing the bridge
+                    // subscribers can see (camera, scene and display state are
+                    // preserved), so it reports ready without a revision bump;
+                    // the scene/display effect below bumps exactly once when it
+                    // actually uploads something new.
+                    let warm_reuse = projection.payload.warm_scene_key.is_some()
+                        && host.scene_key() == projection.payload.warm_scene_key;
                     *interaction.host.borrow_mut() = Some(Rc::new(host));
                     submitted.set(identity.renderer_sequence);
                     *interaction.applied.borrow_mut() = Some(identity);
                     mounted.set(true);
                     status.set("3D preview ready.".into());
-                    if let Some(bridge) = &interaction.bridge {
+                    if !warm_reuse && let Some(bridge) = &interaction.bridge {
                         bridge.bump_camera_revision();
                     }
                 }
                 Err(error) => {
-                    let (_, _, _, (tween, morph)) = live.borrow().clone();
+                    let (_, _, _, _, (tween, morph)) = live.borrow().clone();
                     if let Some(tween) = tween {
                         morph.release(tween.id);
                     }
@@ -608,13 +635,21 @@ fn use_renderer_updates(
                             display_state(&display, &layer, &selected_ids, &theme, transient)?;
                         let previous = applied_display.borrow().clone();
                         if previous.as_ref() != Some(&state) {
-                            host.set_display_state(state.clone())?;
-                            *applied_display.borrow_mut() = Some(state.clone());
-                            // A selection highlight changes no geometry or camera pose.
-                            if !only_selection_changed(previous.as_ref(), &state)
-                                && let Some(bridge) = &interaction.bridge
-                            {
-                                bridge.bump_camera_revision();
+                            if host.display_matches(&state) {
+                                // Warm reuse preserved the exact renderer state:
+                                // seed the tracking without a `setState` upload
+                                // (and without a camera revision bump) so the
+                                // first effect run after mount is a no-op.
+                                *applied_display.borrow_mut() = Some(state.clone());
+                            } else {
+                                host.set_display_state(state.clone())?;
+                                *applied_display.borrow_mut() = Some(state.clone());
+                                // A selection highlight changes no geometry or camera pose.
+                                if !only_selection_changed(previous.as_ref(), &state)
+                                    && let Some(bridge) = &interaction.bridge
+                                {
+                                    bridge.bump_camera_revision();
+                                }
                             }
                         }
                         *applied_display_inputs.borrow_mut() = Some(display_inputs);

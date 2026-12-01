@@ -43,6 +43,7 @@ impl RendererPageHost {
         _sequence: u64,
         _scene_key: Option<String>,
         _initial_pose: Option<&str>,
+        _initial_display_state: Option<serde_json::Value>,
         _status: Status,
     ) -> Result<Self, String> {
         Err("3D renderer is unavailable in this build".into())
@@ -68,6 +69,10 @@ impl RendererPageHost {
         _scene_key: Option<String>,
     ) -> Result<bool, String> {
         Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn display_matches(&self, _state: &serde_json::Value) -> bool {
+        false
     }
 
     pub fn set_display_state(&self, _state: serde_json::Value) -> Result<(), String> {

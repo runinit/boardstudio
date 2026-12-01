@@ -73,6 +73,10 @@ struct Canvas {
     listeners: RefCell<Vec<Listener>>,
     dpr: RefCell<Option<Listener>>,
     last_css_size: Cell<(f64, f64)>,
+    /// Last display state accepted by the pooled renderer. A warm reattach
+    /// whose incoming display state matches skips `resetView`'s state wipe
+    /// and the redundant `setState`, so warm mounts cost zero state uploads.
+    last_display_state: RefCell<Option<Value>>,
 }
 
 thread_local! {
@@ -199,13 +203,21 @@ impl RendererPageHost {
         sequence: u64,
         scene_key: Option<String>,
         initial_pose: Option<&str>,
+        initial_display_state: Option<Value>,
         status: Status,
     ) -> Result<Self, String> {
         let constructor = module.renderer_constructor()?;
         // Wrap the canvas in its leased host before any fallible step so an early
         // `Err` disposes the renderer and its WebGL2 context instead of leaking them.
         let host = if let Some(canvas) = take_warm(&constructor, scene_key.as_deref()) {
-            Self::reacquire(canvas, status)?
+            let reuse_scene = scene_key.is_some() && *canvas.scene_key.borrow() == scene_key;
+            // Only a warm scene reuse with an identical display state keeps
+            // the renderer's state: any mismatch falls back to `resetView`.
+            let keep_state = reuse_scene
+                && initial_display_state.as_ref().is_some_and(|state| {
+                    canvas.last_display_state.borrow().as_ref() == Some(state)
+                });
+            Self::reacquire(canvas, status, keep_state)?
         } else {
             let element: HtmlCanvasElement = web_sys::window()
                 .and_then(|window| window.document())
@@ -267,22 +279,26 @@ impl RendererPageHost {
                 listeners: RefCell::new(Vec::new()),
                 dpr: RefCell::new(None),
                 last_css_size: Cell::new((0.0, 0.0)),
+                last_display_state: RefCell::new(None),
             }),
             lease: 1,
         })
     }
 
     /// Take a new lease on a parked warm canvas and forget the previous view's
-    /// per-mount state: its display state, focus, handles and camera placement
-    /// (in the renderer and in the replay packets) and its debug counters. The
-    /// uploaded scene and its replay source stay for warm reuse.
-    fn reacquire(canvas: Rc<Canvas>, status: Status) -> Result<Self, String> {
+    /// per-mount state: its focus, handles and camera placement (in the
+    /// renderer and in the replay packets) and its debug counters. The
+    /// uploaded scene and its replay source stay for warm reuse. When
+    /// `keep_state` holds (a warm scene reuse with an identical display
+    /// state), the renderer's display state and its replay packet are kept
+    /// and `resetView`'s state wipe is skipped. The parked canvas keeps its
+    /// measured CSS size so a same-size reattach resizes nothing.
+    fn reacquire(canvas: Rc<Canvas>, status: Status, keep_state: bool) -> Result<Self, String> {
         let lease = canvas.lease.get().wrapping_add(1);
         canvas.lease.set(lease);
         canvas.parked.set(false);
         canvas.listeners.borrow_mut().clear();
         canvas.sequence.set(0);
-        canvas.last_css_size.set((0.0, 0.0));
         canvas.submissions.set(0);
         canvas.scene_submissions.set(0);
         canvas.body_patches.set(0);
@@ -291,7 +307,9 @@ impl RendererPageHost {
         let c = &host.canvas;
         {
             let mut packets = c.packets.borrow_mut();
-            packets[1] = None;
+            if !keep_state {
+                packets[1] = None;
+            }
             packets[2] = None;
             packets[3] = None;
         }
@@ -303,7 +321,9 @@ impl RendererPageHost {
         ] {
             c.element.remove_attribute(name).map_err(js_error)?;
         }
-        c.call("resetView", &[]).map_err(js_error)?;
+        if !keep_state {
+            c.call("resetView", &[]).map_err(js_error)?;
+        }
         Ok(host)
     }
 
@@ -323,7 +343,14 @@ impl RendererPageHost {
         } else if !self.submit_scene_with_meshes_keyed(input, meshes, sequence, scene_key)? {
             return Err("The renderer rejected its initial scene".into());
         }
-        self.canvas.resize().map_err(js_error)?;
+        // Zero-reflow warm mount: a reused scene keeps its valid backing
+        // buffer, so skip the synchronous `resize()` here. The installed
+        // `ResizeObserver` (and its pre-draw follow-up) still corrects any
+        // size drift without forcing layout inside the Dioxus mount.
+        let backing_warm = self.canvas.element.width() > 1 && self.canvas.element.height() > 1;
+        if !(reuse_scene && backing_warm) {
+            self.canvas.resize().map_err(js_error)?;
+        }
         if let Some(pose) = initial_pose {
             self.view(pose)?;
         } else {
@@ -454,10 +481,18 @@ impl RendererPageHost {
         Ok(accepted)
     }
 
+    /// Whether the pooled renderer already holds `state` as its display
+    /// state, so a warm mount can seed its tracking without a `setState`
+    /// round-trip.
+    pub fn display_matches(&self, state: &serde_json::Value) -> bool {
+        self.current() && self.canvas.last_display_state.borrow().as_ref() == Some(state)
+    }
+
     pub fn set_display_state(&self, state: serde_json::Value) -> Result<(), String> {
-        let state = json_to_js(&state)?;
-        self.call("setState", std::slice::from_ref(&state))?;
-        self.canvas.save(1, state)
+        let js_state = json_to_js(&state)?;
+        self.call("setState", std::slice::from_ref(&js_state))?;
+        *self.canvas.last_display_state.borrow_mut() = Some(state);
+        self.canvas.save(1, js_state)
     }
 
     pub fn set_handles(&self, handles: serde_json::Value) -> Result<(), String> {
@@ -909,6 +944,7 @@ fn dispose_canvas(c: &Canvas) -> Result<(), String> {
     c.listeners.borrow_mut().clear();
     c.dpr.borrow_mut().take();
     c.scene_key.borrow_mut().take();
+    c.last_display_state.borrow_mut().take();
     c.uploaded_base_key.set(None);
     c.saved_scene_source.borrow_mut().take();
     c.packets.replace([None, None, None, None]);
@@ -1105,10 +1141,13 @@ impl Canvas {
         }
         let canvas = &self.element;
         let dpr = self.window.device_pixel_ratio().max(1.0);
-        let scale = |length: i32| (f64::from(length) * dpr).round().max(1.0) as u32;
-        let (width, height) = (scale(canvas.client_width()), scale(canvas.client_height()));
+        // Single forced-layout read: the client rect feeds both the backing
+        // buffer size and the CSS size, instead of probing `client_width` /
+        // `client_height` (a second synchronous layout) plus the rect.
         let rect = canvas.get_bounding_client_rect();
         let css_size = (rect.width(), rect.height());
+        let backing = |length: f64| (length * dpr).round().max(1.0) as u32;
+        let (width, height) = (backing(rect.width()), backing(rect.height()));
         let pixel_changed = (canvas.width(), canvas.height()) != (width, height);
         let css_changed = self.last_css_size.get() != css_size;
         if pixel_changed {

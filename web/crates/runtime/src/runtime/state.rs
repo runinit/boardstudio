@@ -316,6 +316,38 @@ impl Drop for KeycapsPreviewJob<'_> {
     }
 }
 
+/// Bounded MRU of completed keycap CAD previews, matched by scope location
+/// and specs. Retaining up to four previews keeps `generation` stable across
+/// intra-project `Case ↔ Keycaps` switches instead of thrashing one slot.
+pub(super) const KEYCAPS_CAD_PREVIEW_CAPACITY: usize = 4;
+/// Content-fingerprint memo capacity; cleared on `project_changed`.
+pub(super) const KEYCAPS_FINGERPRINT_CAPACITY: usize = 8;
+/// Keycap fit memo capacity; cleared on `project_changed`.
+pub(super) const KEYCAPS_RESOLUTION_CAPACITY: usize = 8;
+
+/// Memoized `keycaps_input_fingerprint` result. The `Weak` pins the accepted
+/// document allocation against ABA while an entry lives; the token and scope
+/// location keep revisions apart.
+pub(super) struct KeycapsFingerprintEntry {
+    pub(super) document: std::sync::Weak<ProjectDoc>,
+    pub(super) token: SnapshotToken,
+    pub(super) scope: Scope,
+    pub(super) fingerprint: Option<[u8; 32]>,
+}
+
+/// Memoized `CoreEngine::resolve_keycaps` result. The `Weak` pins the
+/// prepared Case assembly allocation against ABA while an entry lives; the
+/// document identity, token, revision and location keep projects apart.
+pub(super) struct KeycapsResolutionEntry {
+    pub(super) document: std::sync::Weak<ProjectDoc>,
+    pub(super) prepared: Option<Weak<PreparedCaseAssemblyIR>>,
+    pub(super) token: SnapshotToken,
+    pub(super) revision: u64,
+    pub(super) scope: Scope,
+    pub(super) physical_case: bool,
+    pub(super) resolution: boardstudio_model::model::KeycapResolution,
+}
+
 pub(super) struct CachedCaseBodyMesh {
     pub(super) scope: Scope,
     pub(super) fingerprint: [u8; 32],
@@ -328,7 +360,9 @@ pub(super) struct PreviewState {
     pub(super) last_session_epoch: Cell<Option<boardstudio_application::SessionEpoch>>,
     pub(super) cad_scene: RefCell<Option<Rc<CadScene>>>,
     pub(super) case_body_mesh_cache: RefCell<VecDeque<CachedCaseBodyMesh>>,
-    pub(super) cached_keycaps_cad_preview: RefCell<Option<Rc<KeycapsCadPreview>>>,
+    pub(super) cached_keycaps_cad_preview: RefCell<Vec<Rc<KeycapsCadPreview>>>,
+    pub(super) keycaps_fingerprint_cache: RefCell<Vec<KeycapsFingerprintEntry>>,
+    pub(super) keycaps_resolution_cache: RefCell<Vec<KeycapsResolutionEntry>>,
     pub(super) last_pcb_preview: RefCell<Option<([u8; 32], PcbPreview)>>,
     pub(super) native_case_preview: NativePreviewState,
     // Content identity of the pending, published or failed generation in the slot.
@@ -450,7 +484,9 @@ impl PreviewState {
         }
         if project_changed {
             workers.cancel_keycaps_preview();
-            self.cached_keycaps_cad_preview.borrow_mut().take();
+            self.cached_keycaps_cad_preview.borrow_mut().clear();
+            self.keycaps_fingerprint_cache.borrow_mut().clear();
+            self.keycaps_resolution_cache.borrow_mut().clear();
             CadWorkerPool::close_slot(&workers.keycaps_preview_worker);
             previews_changed |= self.cad_scene.borrow_mut().take().is_some();
             self.case_body_mesh_cache.borrow_mut().clear();
