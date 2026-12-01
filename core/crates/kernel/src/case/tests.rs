@@ -784,3 +784,135 @@ fn prepares_self_contained_ops_body_with_empty_contours_and_validates_pose_and_o
     }];
     assert!(prepare(&assembly(ops_body(open_ring, Pose3::IDENTITY))).is_err());
 }
+
+/// Concave tab with arc-approximated rounded corners and a re-entrant notch.
+fn rounded_tab() -> Vec<Vec2> {
+    let mut points = vec![
+        Vec2 { x: 0.0, y: 0.0 },
+        Vec2 { x: 30.0, y: 0.0 },
+        Vec2 { x: 30.0, y: 8.0 },
+        Vec2 { x: 18.0, y: 8.0 },
+        Vec2 { x: 15.0, y: 5.0 },
+        Vec2 { x: 12.0, y: 8.0 },
+        Vec2 { x: 0.0, y: 8.0 },
+    ];
+    // Arc-approximated top-left corner (radius 2, 9 segments).
+    let mut arc: Vec<Vec2> = (0..=8)
+        .map(|i| {
+            let a = std::f64::consts::PI / 2.0 + i as f64 * (std::f64::consts::PI / 2.0) / 8.0;
+            Vec2 {
+                x: 2.0 + 2.0 * a.cos(),
+                y: 8.0 + 2.0 * a.sin(),
+            }
+        })
+        .collect();
+    arc.pop();
+    points.splice(6..6, arc);
+    points
+}
+
+fn assert_offset_parity(polygon: &[Vec2], distance: f64, label: &str) {
+    let input = vec![to_int_path(polygon)];
+    let scaled = scaled_distance(distance, "parity", "parity").unwrap();
+    let expected = offset_shapes_i64(&input, scaled, "parity", "parity").unwrap();
+    assert!(
+        use_i32_offset(&input, distance),
+        "{label}: expected the i32 fast path"
+    );
+    let fast = offset_shapes_i32(&input, scaled, "parity", "parity").unwrap();
+    assert_eq!(fast, expected, "{label}: i32 output differs from i64");
+    let dispatched = offset_shapes(&input, distance, "parity", "parity").unwrap();
+    assert_eq!(dispatched, expected, "{label}: dispatch differs from i64");
+}
+
+#[test]
+fn i32_offset_fast_path_is_bit_identical_to_i64() {
+    let tab = rounded_tab();
+    // Concave rounded tabs, outward and inward.
+    assert_offset_parity(&tab, 1.0, "concave tab outward");
+    assert_offset_parity(&tab, -0.5, "concave tab inward");
+    // Sharp miter: acute spike exercises the bounded miter policy.
+    assert_offset_parity(
+        &[
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 0.5, y: 10.0 },
+            Vec2 { x: 1.0, y: 0.0 },
+        ],
+        0.5,
+        "sharp miter spike",
+    );
+    // Zero offset takes the fast path with unchanged output.
+    assert_offset_parity(&tab, 0.0, "zero offset");
+    // Large but in-bound coordinates (9e8 scaled) take the fast path exactly.
+    assert_offset_parity(
+        &[
+            Vec2 {
+                x: 900_000.0,
+                y: 0.0,
+            },
+            Vec2 {
+                x: 900_010.0,
+                y: 0.0,
+            },
+            Vec2 {
+                x: 900_010.0,
+                y: 10.0,
+            },
+            Vec2 {
+                x: 900_000.0,
+                y: 10.0,
+            },
+        ],
+        1.0,
+        "large coordinates in bound",
+    );
+    // Huge distances exceed the i32 headroom and stay on i64.
+    let near = vec![to_int_path(&[
+        Vec2 { x: 0.0, y: 0.0 },
+        Vec2 { x: 10.0, y: 0.0 },
+        Vec2 { x: 10.0, y: 10.0 },
+        Vec2 { x: 0.0, y: 10.0 },
+    ])];
+    assert!(
+        !use_i32_offset(&near, 900_000.0),
+        "huge distance falls back"
+    );
+    let scaled = scaled_distance(900_000.0, "parity", "parity").unwrap();
+    let expected = offset_shapes_i64(&near, scaled, "parity", "parity").unwrap();
+    assert_eq!(
+        offset_shapes(&near, 900_000.0, "parity", "parity").unwrap(),
+        expected,
+        "huge distance dispatch matches i64"
+    );
+    assert!((area(&from_path(&expected[0][0])) - 1_800_010.0 * 1_800_010.0).abs() < 1.0);
+    // Coordinates past the i32 bound fall back to i64: same path, same error.
+    let far = vec![to_int_path(&[
+        Vec2 {
+            x: 2_100_000.0,
+            y: 0.0,
+        },
+        Vec2 {
+            x: 2_100_010.0,
+            y: 0.0,
+        },
+        Vec2 {
+            x: 2_100_010.0,
+            y: 10.0,
+        },
+        Vec2 {
+            x: 2_100_000.0,
+            y: 10.0,
+        },
+    ])];
+    assert!(!use_i32_offset(&far, 1.0), "far coordinates fall back");
+    assert_eq!(
+        offset_shapes(&far, 1.0, "parity", "parity").unwrap_err(),
+        offset_shapes_i64(
+            &far,
+            scaled_distance(1.0, "parity", "parity").unwrap(),
+            "parity",
+            "parity"
+        )
+        .unwrap_err()
+    );
+}

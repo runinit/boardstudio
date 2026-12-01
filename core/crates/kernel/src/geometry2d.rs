@@ -7,8 +7,14 @@
 
 use crate::geometry::{self, BooleanOverlayRule};
 use crate::model::{Contour, Vec2};
-use boardstudio_contracts::polygon_contains;
+use boardstudio_contracts::{polygon_contains, polygon_signed_area};
 use std::f64::consts::TAU;
+
+/// Tolerance (mm) for the exact Jordan-curve fast paths in [`overlaps`] and
+/// [`polygon_within_contours`]: geometry separated by more than this cannot
+/// touch, so containment answers are exact and only nearer geometry falls back
+/// to `i_overlay`. Far below the 1 µm integer grid used by case preparation.
+const CONTAINMENT_EPS: f64 = 1e-6;
 
 pub type FloatPath = Vec<[f64; 2]>;
 pub type FloatShapes = Vec<Vec<FloatPath>>;
@@ -111,12 +117,78 @@ pub fn overlaps(a: &[Vec2], b: &[Vec2]) -> bool {
     if amin.x >= bmax.x || amax.x <= bmin.x || amin.y >= bmax.y || amax.y <= bmin.y {
         return false;
     }
+    if let Some(fast) = overlaps_fast(a, b, (amin, amax), (bmin, bmax)) {
+        return fast;
+    }
     !geometry::overlay(
         &polygon_path(a),
         &polygon_path(b),
         BooleanOverlayRule::Intersect,
     )
     .is_empty()
+}
+
+/// Edge-filter fast path for [`overlaps`]: when the smaller polygon has at most
+/// 8 vertices (every rect-vs-700-vert-ring check in planning/keepouts), only
+/// the larger polygon's edges whose AABB overlaps the smaller AABB (+eps) can
+/// interact. A proper segment crossing proves overlap; with zero crossings and
+/// no edge pair within `CONTAINMENT_EPS`, containment of either first vertex
+/// decides by the Jordan Curve Theorem. Returns `None` when boundary-touching
+/// geometry (or degenerate/small input) requires the `i_overlay` fallback.
+fn overlaps_fast(
+    a: &[Vec2],
+    b: &[Vec2],
+    a_bounds: (Vec2, Vec2),
+    b_bounds: (Vec2, Vec2),
+) -> Option<bool> {
+    if a.len() < 3 || b.len() < 3 || a.len().min(b.len()) > 8 {
+        return None;
+    }
+    if polygon_signed_area(a) == 0.0 || polygon_signed_area(b) == 0.0 {
+        return None;
+    }
+    if !a
+        .iter()
+        .chain(b.iter())
+        .all(|p| p.x.is_finite() && p.y.is_finite())
+    {
+        return None;
+    }
+    let ((smin, smax), small, large) = if a.len() <= b.len() {
+        (a_bounds, a, b)
+    } else {
+        (b_bounds, b, a)
+    };
+    let mut near = false;
+    for (index, &l0) in large.iter().enumerate() {
+        let l1 = large[(index + 1) % large.len()];
+        let (emin, emax) = (
+            Vec2 {
+                x: l0.x.min(l1.x),
+                y: l0.y.min(l1.y),
+            },
+            Vec2 {
+                x: l0.x.max(l1.x),
+                y: l0.y.max(l1.y),
+            },
+        );
+        if !aabbs_overlap(emin, emax, smin, smax, CONTAINMENT_EPS) {
+            continue;
+        }
+        for (j, &s0) in small.iter().enumerate() {
+            let s1 = small[(j + 1) % small.len()];
+            if segments_cross(l0, l1, s0, s1) {
+                return Some(true);
+            }
+            if segments_distance(l0, l1, s0, s1) <= CONTAINMENT_EPS {
+                near = true;
+            }
+        }
+    }
+    if near {
+        return None;
+    }
+    Some(polygon_contains(large, small[0]) || polygon_contains(small, large[0]))
 }
 
 /// Rebuilds overlay output shapes as contours, marking every ring after the
@@ -142,14 +214,215 @@ pub fn intersect_contours(a: &[Contour], b: &[Contour]) -> Vec<Contour> {
 }
 
 /// Checks the full occupied area against the material, including concavities and holes.
+///
+/// Exact Jordan-curve fast paths avoid `i_overlay` whenever the geometry is
+/// decisive: a single AABB-enclosing outer with all vertices strictly inside
+/// (> 1e-6 from its edges), no edge crossings or near-touches, and no
+/// AABB-overlapping hole already decides containment. Doubtful configurations
+/// (boundary touches within 1e-6, several enclosing outers, seam-straddling
+/// polygons, degenerate or zero-area input) fall back to the overlay code
+/// path, so the result always matches a direct `i_overlay` call.
 pub fn polygon_within_contours(points: &[Vec2], contours: &[Contour]) -> bool {
-    is_finite_polygon(points)
-        && geometry::overlay(
-            &polygon_path(points),
-            &paths(contours),
-            BooleanOverlayRule::Difference,
-        )
-        .is_empty()
+    if !is_finite_polygon(points) {
+        return false;
+    }
+    if polygon_signed_area(points) == 0.0 {
+        return polygon_within_contours_overlay(points, contours);
+    }
+    let (pmin, pmax) = points_bounds(points);
+    let mut outers: Vec<(&[Vec2], Vec2, Vec2)> = Vec::new();
+    let mut holes: Vec<(&[Vec2], Vec2, Vec2)> = Vec::new();
+    for contour in contours {
+        if contour.points.len() < 3 {
+            return polygon_within_contours_overlay(points, contours);
+        }
+        let (cmin, cmax) = points_bounds(&contour.points);
+        if contour.hole {
+            holes.push((contour.points.as_slice(), cmin, cmax));
+        } else {
+            outers.push((contour.points.as_slice(), cmin, cmax));
+        }
+    }
+    if outers.is_empty() {
+        return polygon_within_contours_overlay(points, contours);
+    }
+    let enclosing: Vec<usize> = outers
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, omin, omax))| aabb_encloses(*omin, *omax, pmin, pmax))
+        .map(|(index, _)| index)
+        .collect();
+    if enclosing.len() != 1 {
+        if enclosing.is_empty()
+            && outers
+                .iter()
+                .all(|(_, omin, omax)| !aabbs_overlap(*omin, *omax, pmin, pmax, CONTAINMENT_EPS))
+        {
+            // No material within reach of nonzero-area points: the difference
+            // keeps the full area without consulting `i_overlay`.
+            return false;
+        }
+        // Seam-straddling or multi-outer polygons: overlay only the rings
+        // whose AABB can interact (removed rings are strictly disjoint from
+        // `points`, so the pruned result is exact).
+        return polygon_within_contours_pruned(points, &outers, &holes, pmin, pmax);
+    }
+    let selected = enclosing[0];
+    let (outer, _, _) = outers[selected];
+    for &vertex in points {
+        if point_ring_distance(vertex, outer) <= CONTAINMENT_EPS {
+            return polygon_within_contours_pruned(points, &outers, &holes, pmin, pmax);
+        }
+        if !polygon_contains(outer, vertex) {
+            // Strictly outside the enclosing outer. A second outer can only
+            // rescue containment by reaching this vertex; without AABB reach
+            // the nearby area is outside all material.
+            let rescued = outers.iter().enumerate().any(|(index, (_, omin, omax))| {
+                index != selected && point_near_aabb(vertex, *omin, *omax, CONTAINMENT_EPS)
+            });
+            if rescued {
+                return polygon_within_contours_pruned(points, &outers, &holes, pmin, pmax);
+            }
+            return false;
+        }
+    }
+    for (index, &o0) in outer.iter().enumerate() {
+        let o1 = outer[(index + 1) % outer.len()];
+        let (emin, emax) = (
+            Vec2 {
+                x: o0.x.min(o1.x),
+                y: o0.y.min(o1.y),
+            },
+            Vec2 {
+                x: o0.x.max(o1.x),
+                y: o0.y.max(o1.y),
+            },
+        );
+        if !aabbs_overlap(emin, emax, pmin, pmax, CONTAINMENT_EPS) {
+            continue;
+        }
+        for (j, &s0) in points.iter().enumerate() {
+            let s1 = points[(j + 1) % points.len()];
+            if segments_cross(o0, o1, s0, s1) {
+                // An exited lobe is only covered when another outer reaches
+                // this edge; otherwise the lobe area decides `false`.
+                let (gmin, gmax) = (
+                    Vec2 {
+                        x: s0.x.min(s1.x),
+                        y: s0.y.min(s1.y),
+                    },
+                    Vec2 {
+                        x: s0.x.max(s1.x),
+                        y: s0.y.max(s1.y),
+                    },
+                );
+                let rescued = outers.iter().enumerate().any(|(oi, (_, omin, omax))| {
+                    oi != selected && aabbs_overlap(*omin, *omax, gmin, gmax, CONTAINMENT_EPS)
+                });
+                if rescued {
+                    return polygon_within_contours_pruned(points, &outers, &holes, pmin, pmax);
+                }
+                return false;
+            }
+            if segments_distance(o0, o1, s0, s1) <= CONTAINMENT_EPS {
+                return polygon_within_contours_pruned(points, &outers, &holes, pmin, pmax);
+            }
+        }
+    }
+    for (hole, hmin, hmax) in &holes {
+        if !aabbs_overlap(*hmin, *hmax, pmin, pmax, CONTAINMENT_EPS) {
+            continue;
+        }
+        // `overlaps` is exact (own fast path + overlay fallback): any shared
+        // area with a hole leaves the difference non-empty.
+        if overlaps(points, hole) {
+            return false;
+        }
+    }
+    // All vertices strictly inside one outer, no boundary interaction, no
+    // hole overlap: contained by the Jordan Curve Theorem. Other outers only
+    // add material, so they cannot change this answer.
+    true
+}
+
+/// Direct `i_overlay` containment, byte-for-byte the previous implementation.
+/// Used whenever the fast path cannot decide exactly.
+fn polygon_within_contours_overlay(points: &[Vec2], contours: &[Contour]) -> bool {
+    geometry::overlay(
+        &polygon_path(points),
+        &paths(contours),
+        BooleanOverlayRule::Difference,
+    )
+    .is_empty()
+}
+
+/// Exact pruned fallback: only rings whose AABB overlaps the query AABB
+/// (+eps) can interact, so overlaying the pruned clip matches the full clip.
+fn polygon_within_contours_pruned(
+    points: &[Vec2],
+    outers: &[(&[Vec2], Vec2, Vec2)],
+    holes: &[(&[Vec2], Vec2, Vec2)],
+    pmin: Vec2,
+    pmax: Vec2,
+) -> bool {
+    let mut clip: Vec<FloatPath> = Vec::new();
+    for (ring, rmin, rmax) in outers.iter().chain(holes.iter()) {
+        if aabbs_overlap(*rmin, *rmax, pmin, pmax, CONTAINMENT_EPS) {
+            clip.push(ring.iter().map(|p| [p.x, p.y]).collect());
+        }
+    }
+    if clip.is_empty() {
+        return false;
+    }
+    geometry::overlay(&polygon_path(points), &clip, BooleanOverlayRule::Difference).is_empty()
+}
+
+/// Whether `outer`'s AABB encloses `inner`'s AABB, lenient by
+/// `CONTAINMENT_EPS` so boundary-touching queries fall through to the strict
+/// checks (and from there to the overlay fallback) instead of answering early.
+fn aabb_encloses(outer_min: Vec2, outer_max: Vec2, inner_min: Vec2, inner_max: Vec2) -> bool {
+    outer_min.x <= inner_min.x + CONTAINMENT_EPS
+        && inner_max.x - CONTAINMENT_EPS <= outer_max.x
+        && outer_min.y <= inner_min.y + CONTAINMENT_EPS
+        && inner_max.y - CONTAINMENT_EPS <= outer_max.y
+}
+
+/// Whether two AABBs overlap when both are grown by `eps`.
+fn aabbs_overlap(a_min: Vec2, a_max: Vec2, b_min: Vec2, b_max: Vec2, eps: f64) -> bool {
+    a_min.x <= b_max.x + eps
+        && b_min.x <= a_max.x + eps
+        && a_min.y <= b_max.y + eps
+        && b_min.y <= a_max.y + eps
+}
+
+/// Whether `point` lies within `eps` of an AABB.
+fn point_near_aabb(point: Vec2, a_min: Vec2, a_max: Vec2, eps: f64) -> bool {
+    a_min.x - eps <= point.x
+        && point.x <= a_max.x + eps
+        && a_min.y - eps <= point.y
+        && point.y <= a_max.y + eps
+}
+
+/// Minimum distance from `point` to any edge of `ring` (`INFINITY` when empty).
+fn point_ring_distance(point: Vec2, ring: &[Vec2]) -> f64 {
+    let mut best = f64::INFINITY;
+    for (index, &a) in ring.iter().enumerate() {
+        let b = ring[(index + 1) % ring.len()];
+        best = best.min(point_segment_distance(point, a, b));
+    }
+    best
+}
+
+/// Minimum distance between segments `a`-`b` and `c`-`d` (zero on crossing).
+fn segments_distance(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f64 {
+    if segments_cross(a, b, c, d) {
+        0.0
+    } else {
+        point_segment_distance(a, c, d)
+            .min(point_segment_distance(b, c, d))
+            .min(point_segment_distance(c, a, b))
+            .min(point_segment_distance(d, a, b))
+    }
 }
 
 pub fn subtract_polygon(contours: &[Contour], cutter: &[Vec2]) -> Vec<Contour> {
@@ -483,6 +756,247 @@ mod tests {
             Vec2 { x: 0.0, y: 2.0 },
         ];
         assert!(offset_convex_rectangle(&skewed, 0.5).is_none());
+    }
+
+    #[test]
+    fn overlaps_fast_path_matches_overlay_on_adversarial_pairs() {
+        fn reference(a: &[Vec2], b: &[Vec2]) -> bool {
+            !geometry::overlay(
+                &polygon_path(a),
+                &polygon_path(b),
+                BooleanOverlayRule::Intersect,
+            )
+            .is_empty()
+        }
+        fn v(points: &[[f64; 2]]) -> Vec<Vec2> {
+            points.iter().map(|&[x, y]| Vec2 { x, y }).collect()
+        }
+        // Concave U-shape opening upward (notch x∈[2,4], y∈[2,5]).
+        let u_shape = v(&[
+            [0., 0.],
+            [6., 0.],
+            [6., 5.],
+            [4., 5.],
+            [4., 2.],
+            [2., 2.],
+            [2., 5.],
+            [0., 5.],
+        ]);
+        let rect =
+            |x0: f64, y0: f64, x1: f64, y1: f64| v(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+        // Dense 700-vert ring approximating a circle of radius 10.
+        let dense: Vec<Vec2> = (0..700)
+            .map(|i| {
+                let a = i as f64 * TAU / 700.0;
+                Vec2 {
+                    x: 50.0 + 10.0 * a.cos(),
+                    y: 50.0 + 10.0 * a.sin(),
+                }
+            })
+            .collect();
+        let cases: Vec<(Vec<Vec2>, Vec<Vec2>, &str)> = vec![
+            // Rect fully inside the notch: disjoint despite AABB overlap.
+            (rect(2.5, 2.5, 3.5, 4.0), u_shape.clone(), "notch disjoint"),
+            // Rect overlapping one leg of the U.
+            (rect(3.0, 1.0, 5.0, 3.0), u_shape.clone(), "leg overlap"),
+            // Nesting either way.
+            (rect(0.5, 0.5, 1.5, 1.5), u_shape.clone(), "small inside U"),
+            (u_shape.clone(), rect(-1., -1., 7., 6.), "U inside rect"),
+            // Far disjoint.
+            (rect(20., 20., 21., 21.), u_shape.clone(), "far disjoint"),
+            // Grazing edges: 1e-5 apart (fast false) vs 1e-7 (fallback).
+            (rect(6.0 + 1e-5, 0., 7., 1.), u_shape.clone(), "graze 1e-5"),
+            (rect(6.0 + 1e-7, 0., 7., 1.), u_shape.clone(), "graze 1e-7"),
+            (rect(6.0 - 1e-5, 0., 7., 1.), u_shape.clone(), "touch 1e-5"),
+            (rect(6.0 - 1e-7, 0., 7., 1.), u_shape.clone(), "touch 1e-7"),
+            // Vertex exactly on an edge, and edge-on-edge collinear touch.
+            (
+                v(&[[6., 2.], [8., 2.], [8., 4.]]),
+                u_shape.clone(),
+                "vertex on edge",
+            ),
+            (
+                rect(6., 1., 8., 3.),
+                u_shape.clone(),
+                "collinear edge touch",
+            ),
+            // Dense ring vs small rect: inside, outside, crossing.
+            (rect(49., 49., 51., 51.), dense.clone(), "rect inside dense"),
+            (
+                rect(70., 70., 71., 71.),
+                dense.clone(),
+                "rect outside dense",
+            ),
+            (
+                rect(58., 49., 62., 51.),
+                dense.clone(),
+                "rect crosses dense",
+            ),
+            // Degenerate inputs fall back to the overlay path.
+            (v(&[[0., 0.], [1., 1.]]), u_shape.clone(), "segment vs U"),
+            (
+                v(&[[3., 3.], [3., 3.], [3., 3.]]),
+                u_shape.clone(),
+                "point triple vs U",
+            ),
+            // Thin sliver vs rect.
+            (
+                v(&[[10., 10.], [20., 10.000_000_1], [20., 10.000_000_2]]),
+                rect(0., 0., 30., 30.),
+                "thin sliver inside",
+            ),
+        ];
+        for (a, b, label) in &cases {
+            assert_eq!(overlaps(a, b), reference(a, b), "{label} (a,b)");
+            assert_eq!(overlaps(b, a), reference(b, a), "{label} (b,a)");
+        }
+    }
+
+    #[test]
+    fn within_contours_fast_path_matches_overlay_on_adversarial_contours() {
+        fn reference(points: &[Vec2], contours: &[Contour]) -> bool {
+            // Mirrors the public contract: non-finite polygons never reach the overlay.
+            is_finite_polygon(points)
+                && geometry::overlay(
+                    &polygon_path(points),
+                    &paths(contours),
+                    BooleanOverlayRule::Difference,
+                )
+                .is_empty()
+        }
+        fn ring(points: &[[f64; 2]], hole: bool) -> Contour {
+            Contour {
+                points: points.iter().map(|&[x, y]| Vec2 { x, y }).collect(),
+                hole,
+            }
+        }
+        fn poly(points: &[[f64; 2]]) -> Vec<Vec2> {
+            points.iter().map(|&[x, y]| Vec2 { x, y }).collect()
+        }
+        let outer = ring(&[[0., 0.], [10., 0.], [10., 10.], [0., 10.]], false);
+        let hole = ring(&[[4., 4.], [6., 4.], [6., 6.], [4., 6.]], true);
+        // Concave U outer opening upward.
+        let u_outer = ring(
+            &[
+                [0., 0.],
+                [6., 0.],
+                [6., 5.],
+                [4., 5.],
+                [4., 2.],
+                [2., 2.],
+                [2., 5.],
+                [0., 5.],
+            ],
+            false,
+        );
+        let half_a = ring(&[[0., 0.], [10., 0.], [10., 10.], [0., 10.]], false);
+        let half_b = ring(&[[9., 0.], [20., 0.], [20., 10.], [9., 10.]], false);
+        let island = ring(&[[30., 30.], [34., 30.], [34., 34.], [30., 34.]], false);
+        let rect =
+            |x0: f64, y0: f64, x1: f64, y1: f64| poly(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+        let donut = vec![outer.clone(), hole.clone()];
+        let cases: Vec<(Vec<Vec2>, Vec<Contour>, &str)> = vec![
+            // Basic inside / outside / straddling.
+            (rect(1., 1., 2., 2.), vec![outer.clone()], "inside"),
+            (rect(20., 20., 21., 21.), vec![outer.clone()], "far outside"),
+            (
+                rect(9., 9., 11., 11.),
+                vec![outer.clone()],
+                "straddles edge",
+            ),
+            // Grazing the boundary from inside and outside.
+            (
+                rect(1., 1., 10. - 1e-5, 2.),
+                vec![outer.clone()],
+                "graze inside 1e-5",
+            ),
+            (
+                rect(1., 1., 10. - 1e-7, 2.),
+                vec![outer.clone()],
+                "graze inside 1e-7",
+            ),
+            (
+                rect(1., 1., 10. + 1e-5, 2.),
+                vec![outer.clone()],
+                "graze outside 1e-5",
+            ),
+            (
+                rect(1., 1., 10. + 1e-7, 2.),
+                vec![outer.clone()],
+                "graze outside 1e-7",
+            ),
+            // Vertex exactly on the boundary.
+            (
+                poly(&[[10., 5.], [12., 5.], [12., 7.]]),
+                vec![outer.clone()],
+                "vertex on edge",
+            ),
+            // Donut: material, hole interior, spanning the hole, ring around it.
+            (rect(1., 1., 3., 3.), donut.clone(), "donut material"),
+            (rect(4.5, 4.5, 5.5, 5.5), donut.clone(), "inside hole"),
+            (rect(3., 3., 7., 7.), donut.clone(), "spans hole"),
+            (rect(1., 1., 9., 9.), donut.clone(), "covers hole"),
+            (
+                rect(4. + 1e-7, 4., 5., 5.),
+                donut.clone(),
+                "hole graze 1e-7",
+            ),
+            // Concave U: leg, notch (outside), straddling the notch wall.
+            (rect(0.5, 0.5, 1.5, 4.5), vec![u_outer.clone()], "U leg"),
+            (rect(2.5, 2.5, 3.5, 4.5), vec![u_outer.clone()], "U notch"),
+            (
+                rect(3.5, 1., 4.5, 3.),
+                vec![u_outer.clone()],
+                "U wall straddle",
+            ),
+            // Multi-half: inside one disjoint outer, and seam-straddling two
+            // overlapping outers (must match the overlay fallback).
+            (
+                rect(1., 1., 2., 2.),
+                vec![half_a.clone(), island.clone()],
+                "multi disjoint inside",
+            ),
+            (
+                rect(20., 20., 21., 21.),
+                vec![half_a.clone(), island.clone()],
+                "multi disjoint outside",
+            ),
+            (
+                rect(8., 4., 11., 6.),
+                vec![half_a.clone(), half_b.clone()],
+                "seam straddle",
+            ),
+            (
+                rect(9.5, 4., 9.6, 6.),
+                vec![half_a.clone(), half_b.clone()],
+                "seam sliver",
+            ),
+            // Degenerate and empty inputs follow the overlay path exactly.
+            (
+                poly(&[[0., 0.], [5., 5.]]),
+                vec![outer.clone()],
+                "segment query",
+            ),
+            (
+                poly(&[[1., 1.], [2., 2.], [3., 3.]]),
+                vec![outer.clone()],
+                "collinear query",
+            ),
+            (rect(1., 1., 2., 2.), vec![], "empty contours"),
+            (rect(1., 1., 2., 2.), vec![hole.clone()], "holes only"),
+        ];
+        for (points, contours, label) in &cases {
+            assert_eq!(
+                polygon_within_contours(points, contours),
+                reference(points, contours),
+                "{label}"
+            );
+        }
+        // Non-finite queries never reach the overlay.
+        assert!(!polygon_within_contours(
+            &poly(&[[f64::NAN, 0.], [1., 0.], [1., 1.]]),
+            std::slice::from_ref(&outer)
+        ));
     }
 
     #[test]

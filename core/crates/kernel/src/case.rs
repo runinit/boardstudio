@@ -12,7 +12,7 @@ use boardstudio_contracts::{
     MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains,
     support_polygon_has_self_intersection, support_polygon_outside_area_below_owner_cutoff,
 };
-use i_overlay::i_float::int::{angle::Angle, point::IntPoint};
+use i_overlay::i_float::int::{angle::Angle, number::int::IntNumber, point::IntPoint};
 use i_overlay::mesh::{
     int::{
         outline::offset::IntOutlineOffset,
@@ -24,6 +24,14 @@ use std::f64::consts::PI;
 
 const SCALE: f64 = 1_000.0;
 const MAX_SCALED_COORD: f64 = 1_000_000_000.0;
+/// Upper bound (in scaled grid units) for the `i32` offset fast path.
+///
+/// Input coordinates plus 4x miter headroom on the offset must fit below
+/// this bound (just under `i32::MAX`), covering ±500 m at `SCALE = 1000`.
+/// The `i32` engine uses native 64-bit WASM `i64` cross products instead of
+/// the software-emulated 128-bit `__multi3`/`__divti3` the `i64` engine
+/// needs on WASM32. Above the bound the caller falls back to `i64`.
+const I32_OFFSET_BOUND: f64 = 2_000_000_000.0;
 const MITER_LIMIT: f64 = 0.505_360_510_284_157_3;
 const MITER_MIN_TURN: f64 = 5.0 * PI / 180.0;
 
@@ -557,8 +565,84 @@ fn offset_shapes(
     id: &str,
     label: &str,
 ) -> Result<Vec<Vec<Vec<IntPoint<i64>>>>, String> {
-    let distance = scaled_distance(distance, id, label)?;
-    let style = outline_style(distance)
+    let scaled = scaled_distance(distance, id, label)?;
+    if use_i32_offset(paths, distance) {
+        offset_shapes_i32(paths, scaled, id, label)
+    } else {
+        offset_shapes_i64(paths, scaled, id, label)
+    }
+}
+
+/// Whether the `i32` offset fast path applies: every input coordinate plus 4x
+/// miter headroom on `distance` fits the `i32` grid (`(max_abs_mm +
+/// |distance| * 4) * SCALE <= 2e9`). Integer inputs are always finite, so only
+/// the bound matters; `scaled_distance` has already rejected non-finite
+/// distances by the time this runs.
+fn use_i32_offset(paths: &[Vec<IntPoint<i64>>], distance: f64) -> bool {
+    let mut max_abs: f64 = 0.0;
+    for point in paths.iter().flatten() {
+        max_abs = max_abs
+            .max(point.x.unsigned_abs() as f64)
+            .max(point.y.unsigned_abs() as f64);
+        if max_abs > I32_OFFSET_BOUND {
+            return false;
+        }
+    }
+    max_abs + distance.abs() * 4.0 * SCALE <= I32_OFFSET_BOUND
+}
+
+/// `i32` offset fast path: identical `SCALE`, `MathMode::Float`,
+/// `MITER_LIMIT` and `MITER_MIN_TURN` to the `i64` path, widened back to
+/// `i64` so downstream winding and range checks are shared.
+fn offset_shapes_i32(
+    paths: &[Vec<IntPoint<i64>>],
+    scaled: i64,
+    id: &str,
+    label: &str,
+) -> Result<Vec<Vec<Vec<IntPoint<i64>>>>, String> {
+    let narrow: Vec<Vec<IntPoint<i32>>> = paths
+        .iter()
+        .map(|path| {
+            path.iter()
+                .map(|point| IntPoint::new(point.x as i32, point.y as i32))
+                .collect()
+        })
+        .collect();
+    let style = outline_style(scaled as i32)
+        .ok_or_else(|| format!("Case body '{id}' miter offset is unavailable"))?;
+    let result = narrow
+        .outline(&style)
+        .map_err(|error| format!("Case body '{id}' contour {label} failed: {error}"))?;
+    if result.iter().flatten().flatten().any(|point| {
+        (point.x as f64).abs() > MAX_SCALED_COORD || (point.y as f64).abs() > MAX_SCALED_COORD
+    }) {
+        return Err(format!(
+            "Case body '{id}' {label} exceeds the supported coordinate range"
+        ));
+    }
+    Ok(result
+        .into_iter()
+        .map(|shape| {
+            shape
+                .into_iter()
+                .map(|path| {
+                    path.into_iter()
+                        .map(|point| IntPoint::new(point.x as i64, point.y as i64))
+                        .collect()
+                })
+                .collect()
+        })
+        .filter(|shape: &Vec<Vec<IntPoint<i64>>>| shape.first().is_some_and(|path| path.len() >= 3))
+        .collect())
+}
+
+fn offset_shapes_i64(
+    paths: &[Vec<IntPoint<i64>>],
+    scaled: i64,
+    id: &str,
+    label: &str,
+) -> Result<Vec<Vec<Vec<IntPoint<i64>>>>, String> {
+    let style = outline_style(scaled)
         .ok_or_else(|| format!("Case body '{id}' miter offset is unavailable"))?;
     let result = paths
         .outline(&style)
@@ -694,7 +778,7 @@ fn scaled_distance(distance: f64, id: &str, label: &str) -> Result<i64, String> 
     Ok((distance * SCALE).round() as i64)
 }
 
-fn outline_style(offset: i64) -> Option<IntOutlineStyle<i64>> {
+fn outline_style<I: IntNumber>(offset: I) -> Option<IntOutlineStyle<I>> {
     Some(
         IntOutlineStyle::new(offset)
             .math(MathMode::Float)
