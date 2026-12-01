@@ -750,7 +750,7 @@ pub(super) fn warm_scene_key(
             }
         }
         ViewportSource::Case(case) => {
-            if case.scene.as_ref().is_some_and(|scene| !scene.exact) {
+            if case.scene.as_ref().is_some_and(|scene| !scene.is_exact()) {
                 return None;
             }
             let scene = case
@@ -920,6 +920,7 @@ mod tests {
     use super::*;
     use boardstudio_model::model::{ExplosionGroup, PreparedCaseAssemblyIR, Vec2};
     use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult, resolved_mechanical_cached};
+    use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 
     fn draft_case() -> (Rc<Runtime>, ViewerIdentity, Rc<CadScene>) {
@@ -966,7 +967,7 @@ mod tests {
             }),
             physical_fingerprint: None,
             mechanical: Some(Rc::new(assembly)),
-            exact: false,
+            fidelity: CaseSceneFidelity::Draft,
         });
         (runtime, identity, draft)
     }
@@ -1010,7 +1011,7 @@ mod tests {
         assert!(warm_scene_key(&source, viewer, "dark", "pcb", None, None).is_none());
 
         let exact = Rc::new(CadScene {
-            exact: true,
+            fidelity: CaseSceneFidelity::Exact,
             ..(*draft).clone()
         });
         runtime.set_cad_scene_test(Some(exact.clone()));
@@ -1040,7 +1041,7 @@ mod tests {
 
         let (_, identity, draft) = draft_case();
         let mut exact = (*draft).clone();
-        exact.exact = true;
+        exact.fidelity = CaseSceneFidelity::Exact;
         let mut other = exact.result.bodies[0].clone();
         other.id = "top-test".into();
         exact.result.bodies.push(other);

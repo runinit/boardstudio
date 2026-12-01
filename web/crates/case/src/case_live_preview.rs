@@ -311,7 +311,7 @@ pub(crate) fn is_case_pose_only_compatible(
     suspension: &[Mount],
     closure: &[Mount],
 ) -> bool {
-    scene.exact
+    scene.is_exact()
         && scene.scope == capture.scope
         && scene.token == capture.token
         && scene.snapshot.document.revision == capture.revision
@@ -624,6 +624,7 @@ pub(crate) fn worst_callout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::case_generation_lifecycle::CaseSceneFidelity;
     use boardstudio_application::{AcceptedSnapshot, SessionEpoch};
     use boardstudio_core_mechanical::mechanical::MarkerPose;
     use boardstudio_model::model::{
@@ -726,7 +727,7 @@ mod tests {
             }),
             physical_fingerprint: None,
             mechanical: Some(Rc::new(assembly)),
-            exact: true,
+            fidelity: CaseSceneFidelity::Exact,
             contours: Rc::from([]),
         }
     }
@@ -915,7 +916,7 @@ mod tests {
         let mut assembly = empty_assembly();
         assembly.gasket_supports = vec![support("s1", v(10.0, 20.0), None)];
         let mut inexact = make_scene(assembly);
-        inexact.exact = false;
+        inexact.fidelity = CaseSceneFidelity::Draft;
         assert!(!is_case_pose_only_compatible(&capture, &inexact, &[], &[]));
     }
 

@@ -151,7 +151,7 @@ fn model_operations_share_one_worker_while_case_preview_runs_independently() {
         let scene = runtime
             .cad_scene()
             .expect("preview completes while STEP is parked");
-        assert!(scene.exact);
+        assert!(scene.is_exact());
         assert_eq!(*model_requests.borrow(), [CadOperation::ReadStep]);
         runtime.cancel_native_case_preview();
         let cancellations = model.cancellations();
@@ -294,7 +294,7 @@ fn preview_batches_run_together_publish_in_assembly_order_and_broadcast_cancel()
             ));
         } else {
             let scene = runtime.cad_scene().expect("all batches completed");
-            assert!(scene.exact);
+            assert!(scene.is_exact());
             assert!(scene.result.step.is_empty());
             assert!(scene.result.mesh.is_none());
             let expected = scene

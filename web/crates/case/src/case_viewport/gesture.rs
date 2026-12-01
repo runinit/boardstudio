@@ -170,7 +170,7 @@ pub(super) fn handle_case_gesture(
     handle_id: &str,
     point: Option<[f32; 3]>,
 ) {
-    let identity_current = scene.exact
+    let identity_current = scene.is_exact()
         && scene.scope == identity.scope
         && scene.token == identity.snapshot_token
         && scene.prepared.revision == scene.snapshot.document.revision;

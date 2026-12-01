@@ -271,9 +271,13 @@ impl CompactPanelState {
 #[derive(Clone, Copy)]
 pub struct InstanceSelection(pub Signal<Option<instance_selection::Preference>>);
 
+/// Shared Case generation signals. The live-preview/automatic-generation
+/// switch lives solely in `automatic.enabled` (the old duplicate
+/// `live_preview` signal was merged into [`AutomaticCaseGeneration`]): the
+/// toolbar toggle writes it, and the viewport and panel subscribe via
+/// `automatic.read().enabled()`.
 #[derive(Clone, Copy)]
 pub struct CaseGenerationState {
-    pub live_preview: Signal<bool>,
     pub automatic: Signal<AutomaticCaseGeneration>,
 }
 
@@ -298,12 +302,8 @@ impl InstanceSelection {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn use_test_case_generation_state() {
-    let live_preview = use_signal(|| true);
     let automatic = use_signal(AutomaticCaseGeneration::new);
-    use_context_provider(|| CaseGenerationState {
-        live_preview,
-        automatic,
-    });
+    use_context_provider(|| CaseGenerationState { automatic });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

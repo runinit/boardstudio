@@ -294,7 +294,7 @@ fn MechanicalSettingsBody(
                 config: config.clone(),
                 source: source.clone(),
                 owner: status.identity.clone(),
-                pair_ready: state.pair_ready,
+                resolution_settled: state.resolution_settled,
                 hole: state.hole,
                 extract_profile: state.extract_profile,
                 banner,

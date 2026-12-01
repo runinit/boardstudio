@@ -232,7 +232,8 @@ pub(crate) fn use_case_scenes(
             .as_ref()
             .map(|snapshot| ScopedOwner::capture(snapshot, scope.clone()))
     });
-    let retained_same_scope = retained.filter(|scene| scene.exact && Some(&scene.scope) == scope);
+    let retained_same_scope =
+        retained.filter(|scene| scene.is_exact() && Some(&scene.scope) == scope);
     let exact = retained_same_scope
         .as_ref()
         .filter(|scene| {
@@ -303,7 +304,10 @@ fn CaseViewportStage(
     let runtime = use_context::<Rc<Runtime>>();
     let mechanical_settings =
         try_use_context::<mechanical_settings::MechanicalSettingsSlot>().map(|slot| slot.current());
-    let live_preview = (use_context::<crate::CaseGenerationState>().live_preview)();
+    let live_preview = use_context::<crate::CaseGenerationState>()
+        .automatic
+        .read()
+        .enabled();
     let CaseViewportSource {
         scope: _,
         displayed_scene,
@@ -396,11 +400,11 @@ fn CaseViewportStage(
                     && owner.is_current(runtime.scope().as_ref(), model.accepted.as_ref(), None)
                     && {
                         let retained = runtime.cad_scene();
-                        if scene.exact {
+                        if scene.is_exact() {
                             retained.is_some_and(|current| Rc::ptr_eq(&current, scene))
                         } else {
                             retained.is_none_or(|current| {
-                                !current.exact || current.token != scene.token
+                                !current.is_exact() || current.token != scene.token
                             })
                         }
                     }
@@ -573,7 +577,10 @@ pub(crate) fn CaseViewport(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     // Current and retained completed scenes can both anchor the keycap fit.
-    let keycaps_scene = source.displayed_scene.clone().filter(|scene| scene.exact);
+    let keycaps_scene = source
+        .displayed_scene
+        .clone()
+        .filter(|scene| scene.is_exact());
     let (keycaps_preview, keycaps_feedback) =
         use_case_keycaps(runtime.clone(), &source.scope, keycaps_scene);
     let selection_adapter = use_context::<SelectionAdapter>();
@@ -801,6 +808,7 @@ fn case_edit_extra(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::case_generation_lifecycle::CaseSceneFidelity;
     use crate::runtime::CollisionCheckInput;
     use boardstudio_model::model::Vec2;
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
@@ -857,7 +865,7 @@ mod tests {
             .borrow()
             .clone()
             .expect("live preview builds a draft");
-        assert!(!draft.exact);
+        assert!(draft.is_draft());
         assert!(
             scenes.exact.borrow().is_none(),
             "handles and collisions have no source"
@@ -877,7 +885,7 @@ mod tests {
         assert!(Rc::ptr_eq(&rerender(), &draft));
 
         let mut previous = (*draft).clone();
-        previous.exact = true;
+        previous.fidelity = CaseSceneFidelity::Exact;
         previous.token = SnapshotToken(previous.token.0 - 1);
         previous.snapshot.token = previous.token;
         let previous = Rc::new(previous);
@@ -896,12 +904,12 @@ mod tests {
         // to the draft for the new snapshot instead of keeping stale geometry.
         scenes.allow_draft_over_stale.set(true);
         let fallback_draft = rerender();
-        assert!(!fallback_draft.exact);
+        assert!(fallback_draft.is_draft());
         assert!(scenes.exact.borrow().is_none());
         scenes.allow_draft_over_stale.set(false);
 
         let exact = Rc::new(CadScene {
-            exact: true,
+            fidelity: CaseSceneFidelity::Exact,
             ..(*draft).clone()
         });
         runtime.set_cad_scene_test(Some(exact.clone()));

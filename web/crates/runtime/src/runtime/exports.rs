@@ -1,6 +1,7 @@
 //! Export entry points, export leases and artifact generation.
 use super::state::CachedCaseBodyMesh;
 use super::*;
+use crate::case_generation_lifecycle::CaseSceneFidelity;
 use boardstudio_model::model::BodyRole;
 use boardstudio_web_host::cad_jobs::CadReplyOutcome;
 use boardstudio_web_host::cad_jobs::body_geometry_fingerprint;
@@ -284,7 +285,7 @@ impl Runtime {
             prepared: Rc::new(prepared.prepared),
             physical_fingerprint,
             mechanical: prepared.mechanical_assembly.map(Rc::new),
-            exact: true,
+            fidelity: CaseSceneFidelity::Exact,
             contours: contours.into(),
         }));
         self.notify_dirty(DirtySlices::PREVIEWS);

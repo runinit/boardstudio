@@ -39,7 +39,7 @@ pub fn current_case_layer_ids(
     snap: &AcceptedSnapshot,
 ) -> Option<Rc<[String]>> {
     let scene = runtime.cad_scene()?;
-    (scene.exact
+    (scene.is_exact()
         && scene.scope == *scope
         && scene.token == snap.token
         && scene.prepared.revision == snap.document.revision)

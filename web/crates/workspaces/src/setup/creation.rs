@@ -14,12 +14,8 @@ pub fn use_keyboard_creation(
     mut project_created: Signal<Option<SetupGuideRequest>>,
     mut new_error: Signal<String>,
 ) {
-    let live_preview = use_signal(|| true);
     let automatic = use_signal(AutomaticCaseGeneration::new);
-    use_context_provider(move || CaseGenerationState {
-        live_preview,
-        automatic,
-    });
+    use_context_provider(move || CaseGenerationState { automatic });
     use_effect(move || {
         let Some(pending) = pending_new() else {
             return;

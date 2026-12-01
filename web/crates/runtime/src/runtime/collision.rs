@@ -595,7 +595,7 @@ impl Runtime {
     ) -> Result<Rc<CadGeneratedAnalysis>, String> {
         let is_current = self.collision.current_guard(is_current);
         let revision = scene.snapshot.document.revision;
-        if !scene.exact
+        if !scene.is_exact()
             || !self
                 .cad_scene()
                 .is_some_and(|current| std::ptr::eq(current.as_ref(), scene))

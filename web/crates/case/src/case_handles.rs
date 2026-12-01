@@ -34,7 +34,7 @@ pub(super) fn project_handles(
     gaskets_editable: bool,
     configuration: Option<&MechanicalConfiguration>,
 ) -> Vec<ViewerHandle> {
-    if !scene.exact || scene.prepared.revision != scene.snapshot.document.revision {
+    if !scene.is_exact() || scene.prepared.revision != scene.snapshot.document.revision {
         return Vec::new();
     }
 

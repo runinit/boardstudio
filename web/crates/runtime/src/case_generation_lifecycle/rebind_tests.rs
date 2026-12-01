@@ -1,4 +1,4 @@
-use super::{CadScene, current_cad_scene, physical_case_fingerprint};
+use super::{CadScene, CaseSceneFidelity, current_cad_scene, physical_case_fingerprint};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core::model::{
@@ -7,7 +7,7 @@ use boardstudio_core::model::{
 use boardstudio_web_host::cad_jobs::CadResult;
 use std::{rc::Rc, sync::Arc};
 
-fn runtime_with_scene(exact: bool) -> (Rc<Runtime>, Scope, Rc<CadScene>) {
+fn runtime_with_scene(fidelity: CaseSceneFidelity) -> (Rc<Runtime>, Scope, Rc<CadScene>) {
     let runtime = Runtime::new().unwrap();
     let mut document = ProjectDoc::empty("cad-rebind", "CAD rebind");
     document.boards.push(board("first-board"));
@@ -38,7 +38,7 @@ fn runtime_with_scene(exact: bool) -> (Rc<Runtime>, Scope, Rc<CadScene>) {
         }),
         physical_fingerprint: Some(fingerprint),
         mechanical: None,
-        exact,
+        fidelity,
         contours: Rc::from([]),
     });
     (runtime, scope, scene)
@@ -87,12 +87,12 @@ fn edited(runtime: &Rc<Runtime>, board_thickness: Option<f64>) -> AcceptedSnapsh
 
 #[test]
 fn cad_scene_rebinds_only_exact_output_with_matching_physical_inputs() {
-    for (exact, thickness, rebind) in [
-        (true, None, true),
-        (false, None, false),
-        (true, Some(2.0), false),
+    for (fidelity, thickness, rebind) in [
+        (CaseSceneFidelity::Exact, None, true),
+        (CaseSceneFidelity::Draft, None, false),
+        (CaseSceneFidelity::Exact, Some(2.0), false),
     ] {
-        let (runtime, _, original) = runtime_with_scene(exact);
+        let (runtime, _, original) = runtime_with_scene(fidelity);
         runtime.set_cad_scene_test(Some(original.clone()));
         let current = edited(&runtime, thickness);
         let shown = runtime
@@ -108,7 +108,7 @@ fn cad_scene_rebinds_only_exact_output_with_matching_physical_inputs() {
             assert!(Rc::ptr_eq(&shown, &runtime.cad_scene().unwrap()));
         } else {
             assert!(Rc::ptr_eq(&shown, &original));
-            assert_eq!(shown.exact, exact);
+            assert_eq!(shown.fidelity, fidelity);
             assert_eq!(shown.token, original.token);
             assert_eq!(
                 shown.snapshot.document.revision,
@@ -120,7 +120,7 @@ fn cad_scene_rebinds_only_exact_output_with_matching_physical_inputs() {
 
 #[test]
 fn accepted_board_reference_placement_and_enabled_state_change_case_fingerprint() {
-    let (_, scope, original) = runtime_with_scene(true);
+    let (_, scope, original) = runtime_with_scene(CaseSceneFidelity::Exact);
     let mut baseline = original.snapshot.clone();
     let document = Arc::make_mut(&mut baseline.document);
     document.assets.push(Asset {
@@ -178,7 +178,7 @@ fn cad_scene_rebinds_scope_epoch_on_same_token_round_trip() {
     // Case (epoch 1) -> another tab -> Case (epoch 3), same accepted token:
     // the retained scene must come back carrying the current scope so
     // strict `scope ==` consumers keep accepting it.
-    let (_runtime, scope, original) = runtime_with_scene(true);
+    let (_runtime, scope, original) = runtime_with_scene(CaseSceneFidelity::Exact);
     let accepted = original.snapshot.clone();
     let mut cached = Some(original.clone());
     let returned = Scope {
@@ -197,7 +197,7 @@ fn cad_scene_rebinds_scope_epoch_on_same_token_round_trip() {
 
 #[test]
 fn cad_scene_retires_old_scope_instead_of_rebinding_across_physical_owner() {
-    let (runtime, scope, original) = runtime_with_scene(true);
+    let (runtime, scope, original) = runtime_with_scene(CaseSceneFidelity::Exact);
     let current = edited(&runtime, None);
     let mut cached = Some(original);
     assert!(current_cad_scene(&mut cached, &scope, &current).is_some());
