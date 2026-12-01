@@ -547,13 +547,69 @@ pub(crate) fn feature_edges(mesh: &MeshData) -> Vec<[[f32; 3]; 2]> {
     feature_edges_from_triangles(triangles, mesh.indices.len() / 3)
 }
 
+/// Inline 64-bit Fx/SplitMix64 `BuildHasher` so the edge map needs zero new
+/// Cargo crates. The fixed seed keeps iteration deterministic for a given mesh.
+#[derive(Clone, Default)]
+struct FxBuildHasher;
+
+#[derive(Clone)]
+struct FxHasher(u64);
+
+impl std::hash::BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher(0x51_7c_c1_b7_27_22_0a_95)
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        for chunk in bytes.chunks(8) {
+            let mut word = 0u64;
+            for (i, &b) in chunk.iter().enumerate() {
+                word |= (b as u64) << (8 * i);
+            }
+            self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
+        }
+        self.0 ^= bytes.len() as u64;
+    }
+    fn finish(&self) -> u64 {
+        let mut z = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+/// Quantize one coordinate to 0.1 µm. Covers ±214 m in `i32`; out-of-range
+/// CAD coordinates clamp to the extremes instead of wrapping.
+fn quantize_coord(value: f32) -> i32 {
+    (value as f64 * 10000.0)
+        .round()
+        .clamp(i32::MIN as f64, i32::MAX as f64) as i32
+}
+
+struct EdgeEntry {
+    first_a: [f32; 3],
+    first_b: [f32; 3],
+    first_normal: [f32; 3],
+    count: usize,
+    crease: bool,
+}
+
 /// Unique boundary and crease edges directly from a triangle stream.
+///
+/// Single-pass `O(E)` hash grouping with the same boundary (`count == 1`)
+/// and crease (any face normal dot the first `< 0.866`) semantics as the old
+/// sorted run, without sorting 88-byte tuples over every half-edge.
 pub(crate) fn feature_edges_from_triangles(
     triangles: impl Iterator<Item = [[f32; 3]; 3]>,
     tri_count_hint: usize,
 ) -> Vec<[[f32; 3]; 2]> {
-    let key = |p: [f32; 3]| p.map(|v| (v as f64 * 10000.0).round() as i64);
-    let mut half_edges = Vec::with_capacity(tri_count_hint * 3);
+    let key = |p: [f32; 3]| [quantize_coord(p[0]), quantize_coord(p[1]), quantize_coord(p[2])];
+    let mut edges: std::collections::HashMap<([i32; 3], [i32; 3]), EdgeEntry, FxBuildHasher> =
+        std::collections::HashMap::with_capacity_and_hasher(tri_count_hint * 3 / 2, FxBuildHasher);
     for p in triangles {
         let a = three_d::Vec3::from(p[1]) - three_d::Vec3::from(p[0]);
         let b = three_d::Vec3::from(p[2]) - three_d::Vec3::from(p[0]);
@@ -565,34 +621,37 @@ pub(crate) fn feature_edges_from_triangles(
         let normal: [f32; 3] = cross.normalize().into();
         for i in 0..3 {
             let (mut ea, mut eb) = (p[i], p[(i + 1) % 3]);
-            let mut ka = key(ea);
-            let mut kb = key(eb);
+            let (mut ka, mut kb) = (key(ea), key(eb));
             if ka > kb {
                 std::mem::swap(&mut ea, &mut eb);
                 std::mem::swap(&mut ka, &mut kb);
             }
-            half_edges.push(((ka, kb), ea, eb, normal));
+            match edges.entry((ka, kb)) {
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    let entry = slot.get_mut();
+                    let first = entry.first_normal;
+                    let dot =
+                        first[0] * normal[0] + first[1] * normal[1] + first[2] * normal[2];
+                    entry.crease |= dot < 0.866;
+                    entry.count += 1;
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(EdgeEntry {
+                        first_a: ea,
+                        first_b: eb,
+                        first_normal: normal,
+                        count: 1,
+                        crease: false,
+                    });
+                }
+            }
         }
     }
-    half_edges.sort_unstable_by_key(|entry| entry.0);
-    let mut result = Vec::new();
-    let mut index = 0;
-    while index < half_edges.len() {
-        let (edge_key, ea, eb, first_normal) = half_edges[index];
-        let mut count = 1usize;
-        let mut crease = false;
-        while index + count < half_edges.len() && half_edges[index + count].0 == edge_key {
-            let n = half_edges[index + count].3;
-            let dot = first_normal[0] * n[0] + first_normal[1] * n[1] + first_normal[2] * n[2];
-            crease |= dot < 0.866;
-            count += 1;
-        }
-        if crease || count == 1 {
-            result.push([ea, eb]);
-        }
-        index += count;
-    }
-    result
+    edges
+        .into_values()
+        .filter(|entry| entry.crease || entry.count == 1)
+        .map(|entry| [entry.first_a, entry.first_b])
+        .collect()
 }
 
 #[cfg(test)]

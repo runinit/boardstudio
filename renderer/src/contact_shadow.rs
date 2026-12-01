@@ -74,12 +74,23 @@ pub(crate) fn rasterize_contact_shadow_into(
         // clamping to MIN_COVERAGE made triangles pop 0.28 -> 0 at the cap.
         let weight = ((1.0 / (1.0 + dz * HEIGHT_FALLOFF) - MIN_COVERAGE) / (1.0 - MIN_COVERAGE))
             .clamp(0.0, 1.0);
+        if weight <= 0.0 {
+            continue;
+        }
         let sign = if area > 0.0 { 1.0 } else { -1.0 };
 
-        let x0 = tri_min_x.floor().max(0.0) as usize;
-        let x1 = tri_max_x.ceil().min((size - 1) as f32) as usize;
-        let y0 = tri_min_y.floor().max(0.0) as usize;
-        let y1 = tri_max_y.ceil().min((size - 1) as f32) as usize;
+        // Exact pixel-center bounds: pixel `px` is covered only when its
+        // center `px + 0.5` lies inside the triangle extent. Pixels outside
+        // fail the edge tests below, so iterating them only burns sub-texel
+        // fill work; the raster output is bit-identical.
+        let x0 = (tri_min_x - 0.5).ceil().max(0.0) as isize;
+        let x1 = (tri_max_x - 0.5).floor().min((size - 1) as f32) as isize;
+        let y0 = (tri_min_y - 0.5).ceil().max(0.0) as isize;
+        let y1 = (tri_max_y - 0.5).floor().min((size - 1) as f32) as isize;
+        if x0 > x1 || y0 > y1 {
+            continue;
+        }
+        let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
 
         // Edge functions seeded at the left pixel center, then stepped by
         // dE/dx across the row instead of re-evaluating the full products.
