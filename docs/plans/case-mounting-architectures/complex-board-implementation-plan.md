@@ -107,3 +107,7 @@ The [accepted renderer audit](accepted-pcb-renderer-audit.md) found about 75 ms 
 ## Repeated comparisons in dense offset graphs
 
 The [candidate enumeration replay](per-ring-offset-candidate-audit.md) saved 19.1 ms on accepted wall resolution and 18.7 ms on clearance in optimized WASM by skipping comparisons between two previously unmarked segments whose endpoints survived the prior precision pass. All 144 profiled fragment rings made fewer crossing calls with identical passes and mark counts. The dense isolate used an extra 0.61 MB of peak heap. Integrate for the measured case-offset path, preserve the pinned vendor replay and verify that other overlay callers retain their behavior. Compare dense and sparse workloads, transient allocation and fresh released Case edits against the integrated baseline.
+
+## Case wall edit before the settings resolver
+
+Keep the existing 40 ms debounce after readiness. The [scheduling audit](sandwich-finalization-audit.md#overlapping-the-debounce-with-persistence-and-resolution) observed three superseded worker batches when the timer started earlier. The first post-input microtask used 16.2–16.6 ms of CPU and ResizeObserver delivery used 6.1–7.2 ms before the settings timer. Attribute subscribers, repeated projections and resize delivery in these intervals. Trial a reduction in actual UI work while preserving early feedback, eventual rendering, current scope and the existing quiet window.
