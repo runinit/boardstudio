@@ -8,6 +8,9 @@ use super::*;
 use boardstudio_model::case_readiness::case_outline_available;
 
 #[cfg(test)]
+#[path = "scene_reuse/mirrored_outline_tests.rs"]
+mod mirrored_outline_tests;
+#[cfg(test)]
 #[path = "scene_reuse/tests.rs"]
 mod scene_reuse_tests;
 
@@ -335,6 +338,18 @@ impl CoreEngine {
     }
 
     pub fn apply_edit(&mut self, command: EditCommand) -> Result<EditOutcome, String> {
+        self.apply_edit_inner(
+            command,
+            #[cfg(test)]
+            true,
+        )
+    }
+
+    fn apply_edit_inner(
+        &mut self,
+        command: EditCommand,
+        #[cfg(test)] allow_mirrored_outline_reuse: bool,
+    ) -> Result<EditOutcome, String> {
         let move_preview = self
             .move_preview
             .take()
@@ -455,10 +470,18 @@ impl CoreEngine {
                 && self.document.mirrored_pairs.is_empty()
                 && move_scene_can_publish(&next)
         });
+        let mirrored = !next.mirrored_pairs.is_empty() || !self.document.mirrored_pairs.is_empty();
+        #[cfg(not(test))]
+        let allow_mirrored_outline_reuse = true;
+        let mirrored_outline_reused = mirrored
+            && allow_mirrored_outline_reuse
+            && can_reuse_mirrored_outline(&command, self.resolved.geometry(), resolved.geometry());
         let (outline, board_geometry, preview_scene) = if let Some(preview) = move_preview {
             (Some(preview.outline), None, Some(preview.scene))
-        } else if !next.mirrored_pairs.is_empty() || !self.document.mirrored_pairs.is_empty() {
-            (Some(outlines(resolved.geometry(), None, &[])), None, None)
+        } else if mirrored {
+            let outline =
+                (!mirrored_outline_reused).then(|| outlines(resolved.geometry(), None, &[]));
+            (outline, None, None)
         } else if reuse_scene || !affects_outline(&command.operation) {
             (None, None, None)
         } else {
@@ -491,6 +514,8 @@ impl CoreEngine {
                 )
                 .map(EditOutcome::Preview);
         }
+        let cacheable = (outline.is_some() || mirrored_outline_reused)
+            && !matches!(command.operation, EditOperation::MoveParts { .. });
         self.publish_prepared_edit(PreparedEdit {
             transaction: command.transaction_id,
             document: next,
@@ -499,7 +524,7 @@ impl CoreEngine {
             board_geometry,
             preview_scene,
             reuse_scene,
-            cacheable: !matches!(command.operation, EditOperation::MoveParts { .. }),
+            cacheable,
         })
         .map(EditOutcome::Committed)
     }
@@ -617,7 +642,6 @@ impl CoreEngine {
             let scene = self.scene_with_unchanged_geometry(&transaction, changed)?;
             return Ok(self.committed(scene));
         }
-        let rebuilt = outline.is_some();
         if let Some((cache, contours, findings)) = outline {
             self.outline_cache = cache;
             self.contours = contours;
@@ -630,7 +654,7 @@ impl CoreEngine {
             self.reusable_scene = cacheable.then(|| scene.clone());
             return Ok(self.committed(scene));
         }
-        self.project_committed_scene(&transaction, changed, cacheable && rebuilt, board_geometry)
+        self.project_committed_scene(&transaction, changed, cacheable, board_geometry)
     }
 
     fn apply_layout_edit(
@@ -1392,12 +1416,77 @@ fn position_bits(position: &Position) -> (&str, u64, u64) {
 fn move_scene_can_publish(doc: &ProjectDoc) -> bool {
     // Linked electrical findings are preview-only. Protected gaps can refresh
     // saved recovery during publication and change the board projection.
-    doc.mirrored_pairs.is_empty()
-        && doc.board_outlines.is_empty()
+    doc.mirrored_pairs.is_empty() && outline_has_no_recovery(doc)
+}
+
+fn outline_has_no_recovery(doc: &ProjectDoc) -> bool {
+    doc.board_outlines.is_empty()
         && !doc.outline.iter().any(|feature| {
             matches!(feature, OutlineFeature::PartEnvelope { settings, .. }
                 if settings.repair.as_ref().is_some_and(|repair| !repair.keep_gaps.is_empty()))
         })
+}
+
+fn can_reuse_mirrored_outline(
+    command: &EditCommand,
+    accepted: &ProjectDoc,
+    next: &ProjectDoc,
+) -> bool {
+    use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalDimension};
+    if command.phase != EditPhase::Commit
+        || !matches!(&command.operation, EditOperation::ApplyMechanicalEdit { edit }
+        if matches!(edit.change, MechanicalChange::SetDimension {
+            field: MechanicalDimension::WallThickness, ..
+        }))
+        || !outline_has_no_recovery(accepted)
+        || !outline_has_no_recovery(next)
+    {
+        return false;
+    }
+
+    // With recovery excluded, open/history and mirrored commits establish the
+    // accepted cache from these same resolved inputs. Composition reads the ordered
+    // recipes, board ownership, flex slots, part/definition data (including tab
+    // parameters), and the layout, anchor and mirror inputs to evaluated poses.
+    macro_rules! inputs {
+        ($doc:ident) => {
+            (
+                &$doc.outline,
+                &$doc.boards,
+                &$doc.flex_slots,
+                &$doc.parts,
+                &$doc.definitions,
+                &$doc.layouts,
+                &$doc.matrices,
+                &$doc.constraints,
+                &$doc.mirrored_pairs,
+            )
+        };
+    }
+    let before_inputs = inputs!(accepted);
+    let after_inputs = inputs!(next);
+    // Typed equality rejects changed geometry cheaply. Wire equality preserves
+    // ordering and distinguishes equal floats with different bits, such as signed zero.
+    before_inputs == after_inputs
+        && serde_json::to_vec(&before_inputs)
+            .ok()
+            .zip(serde_json::to_vec(&after_inputs).ok())
+            .is_some_and(|(accepted, next)| accepted == next)
+        // Row and column layout omit zero values on the wire. Compare the
+        // resulting pose bits of any independent part that reads them.
+        && accepted.parts.iter().zip(&next.parts).all(|(before, after)| {
+            before.anchor.is_none()
+                || pose_bits(evaluated_part_pose(accepted, before))
+                    == pose_bits(evaluated_part_pose(next, after))
+        })
+}
+
+fn pose_bits(pose: Pose2) -> [u64; 3] {
+    [
+        pose.at.x.to_bits(),
+        pose.at.y.to_bits(),
+        pose.rotation.to_bits(),
+    ]
 }
 
 struct PreparedEdit {
