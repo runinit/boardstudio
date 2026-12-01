@@ -84,7 +84,7 @@ impl<'a> BodyPatch<'a> {
     }
 }
 
-fn authored_scene_matches(old: &Value, next: &Value) -> bool {
+pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
     // Runtime display and selection use setState. These authored fields
     // instead change the objects built by setScene. Stack updates are safe
     // within the same PCB frame (stack presence controls its base transform).
@@ -117,7 +117,7 @@ fn authored_scene_matches(old: &Value, next: &Value) -> bool {
         && FIELDS.iter().all(|key| old.get(*key) == next.get(*key))
 }
 
-fn same_buffer(a: &Rc<[f32]>, b: &Rc<[f32]>) -> bool {
+pub(super) fn same_buffer(a: &Rc<[f32]>, b: &Rc<[f32]>) -> bool {
     Rc::ptr_eq(a, b)
         || (a.len() == b.len()
             && a.iter()

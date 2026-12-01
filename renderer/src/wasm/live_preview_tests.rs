@@ -5,6 +5,106 @@ use wasm_bindgen_test::*;
 wasm_bindgen_test_configure!(run_in_browser);
 
 #[wasm_bindgen_test]
+fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    let mut renderer = Renderer::new(canvas).unwrap();
+    let scene = Function::new_with_args(
+        "step, retain",
+        "const scale = {x:1, y:1, z:1};
+        const ids = step ? ['moving', 'stable'] : ['stable', 'moving'];
+        return {
+            revision: step+1, keepCamera: true,
+            board: { thickness: 1.6, contours: [{ points: [
+                {x:-4,y:-4}, {x:4+step,y:-4}, {x:4+step,y:4}, {x:-4,y:4}
+            ] }], models: ids.map(id => ({
+                id, reference: 'shared-reference', scale,
+                pose: {at: {x: id === 'moving' ? step : 1, y: 0}}
+            })) },
+            models: ids.map(id => id === retain ? {id, retain: true} : {
+                id,
+                mesh: {
+                    positions: new Float32Array([-1,-1,0, 1,-1,0, 0,1,0]),
+                    normals: new Float32Array([0,0,1, 0,0,1, 0,0,1])
+                },
+                lines: new Float32Array([-1,-1,0, 1,-1,0])
+            })
+        };",
+    );
+    let packet = |step: i32, retain: &str| {
+        scene
+            .call2(&JsValue::NULL, &step.into(), &retain.into())
+            .unwrap()
+    };
+    assert!(
+        !renderer
+            .set_scene_with_retained_models(packet(1, "stable"), 0.0)
+            .unwrap()
+    );
+    assert!(renderer.set_scene(packet(0, "")).unwrap());
+    let stable_slot = renderer
+        .objects
+        .iter()
+        .position(|object| object.groups.iter().any(|group| group == "stable"))
+        .unwrap();
+    let triangles = renderer.objects[stable_slot].triangles.as_ptr();
+    renderer.objects[stable_slot].pose = Mat4::from_translation(Vec3::unit_z());
+
+    for (base, retained) in [(0.0, "stable"), (1.0, "moving")] {
+        assert!(
+            !renderer
+                .set_scene_with_retained_models(packet(1, retained), base)
+                .unwrap()
+        );
+        assert_eq!(renderer.revision, 1);
+        assert_eq!(renderer.objects[stable_slot].triangles.as_ptr(), triangles);
+        assert_eq!(renderer.objects[stable_slot].pose.w.z, 1.0);
+    }
+    assert!(!renderer.set_scene(packet(1, "stable")).unwrap());
+    assert!(
+        renderer
+            .set_scene_with_retained_models(packet(1, "stable"), 1.0)
+            .unwrap()
+    );
+    let models: Vec<_> = renderer
+        .objects
+        .iter()
+        .filter(|object| object.groups.first().is_some_and(|group| group == "Models"))
+        .collect();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].groups[1], "moving");
+    let retained = models[1];
+    assert_eq!(retained.groups[1], "stable");
+    assert_eq!(retained.triangles.as_ptr(), triangles);
+    assert_eq!(retained.pose, Mat4::identity());
+    assert!(retained.lines.is_some());
+
+    let snapshot = |renderer: &Renderer| {
+        renderer
+            .objects
+            .iter()
+            .map(|object| {
+                (
+                    object.id.clone(),
+                    object.groups.clone(),
+                    object.triangles.clone(),
+                    object.local_aabb,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let partial = snapshot(&renderer);
+    assert!(renderer.set_scene(packet(1, "")).unwrap());
+    assert_eq!(partial, snapshot(&renderer));
+}
+
+#[wasm_bindgen_test]
 fn live_proxies_follow_explosion_state_and_refresh_reused_meshes() {
     let canvas = web_sys::window()
         .unwrap()

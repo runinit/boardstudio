@@ -404,7 +404,8 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 continue;
             }
             if let Some(model) = board.models.iter().find(|model| model.id == loaded.id) {
-                if model.path.to_ascii_lowercase().contains("keycap") && hidden("Keycaps") {
+                let keycap = model.path.to_ascii_lowercase().contains("keycap");
+                if keycap && hidden("Keycaps") {
                     continue;
                 }
                 let back = model.side == "back";
@@ -426,26 +427,43 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                     [0.70, 0.73, 0.77, 1.0]
                 };
                 let row_transform = pcb_transform * model_transform;
-                push_mesh(
-                    &mut output,
-                    &model.reference,
-                    loaded.mesh,
-                    row_transform,
-                    color,
-                    0.55,
-                    0.12,
-                )?;
-                let object = output
-                    .objects
-                    .last_mut()
-                    .ok_or("Scene mesh was not built")?;
-                if let Some(lines) = loaded.lines {
+                let mut object = if loaded.retain {
+                    empty_object(&model.reference, color, 0.55, 0.12)
+                } else {
+                    mesh_object(
+                        &model.reference,
+                        loaded.mesh,
+                        row_transform,
+                        color,
+                        0.55,
+                        0.12,
+                    )?
+                };
+                if !loaded.retain
+                    && let Some(lines) = loaded.lines
+                {
                     push_transformed_lines(&mut object.lines, lines, row_transform)?;
                 }
                 object.groups = vec!["Models".into(), loaded.id.clone()];
-                if model.path.to_ascii_lowercase().contains("keycap") {
+                if keycap {
                     object.groups.push("Keycaps".into());
                 }
+                // Print objects may be merged by batch_surfaces below.
+                if is_print_layer(&object.groups) {
+                    if loaded.retain {
+                        return Err("Cannot retain a batched model".into());
+                    }
+                } else {
+                    let cols: [[f32; 4]; 4] = row_transform.into();
+                    let c = object.color;
+                    object.model = Some(ModelPlacement {
+                        row_id: loaded.id,
+                        transform: cols.map(|col| col.map(f32::to_bits)),
+                        color: [c.r, c.g, c.b, c.a],
+                    });
+                    object.retain_model = loaded.retain;
+                }
+                output.objects.push(object);
             }
         }
         for body in input.module_bodies {
@@ -849,6 +867,8 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
         roughness,
         metallic,
         geometry_hash: None,
+        model: None,
+        retain_model: false,
     }
 }
 

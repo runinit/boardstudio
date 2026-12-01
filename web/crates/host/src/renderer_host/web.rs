@@ -2,7 +2,7 @@
 use super::{
     CanvasAttributes, CaseCanvasScene, HighlightSeverity, LivePreviewBuffers, ParkPlacement,
     ProjectedPoint, RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status, WARM_POOL_CAPACITY,
-    body_patch::BodyPatch, park_placement, parse_css_color,
+    body_patch::BodyPatch, model_reuse::retained_models, park_placement, parse_css_color,
 };
 use crate::dom::js_error;
 use boardstudio_application::Scope;
@@ -40,7 +40,7 @@ struct Canvas {
     // keeps legacy meshless submissions, followed by state, handles and preview.
     saved_scene_source: RefCell<Option<SavedScene>>,
     packets: RefCell<[Option<JsValue>; 4]>,
-    patch_base_valid: Cell<bool>,
+    scene_base_valid: Cell<bool>,
     // Last live-preview `proxies` array sent this gesture, re-attached to the
     // saved replay packet when pose-only wire frames omit it (renderer retains
     // the upload), so context restoration still replays a self-contained frame.
@@ -287,7 +287,7 @@ impl RendererPageHost {
                 status: RefCell::new(status),
                 saved_scene_source: RefCell::new(None),
                 packets: RefCell::new([None, None, None, None]),
-                patch_base_valid: Cell::new(false),
+                scene_base_valid: Cell::new(false),
                 live_proxies: RefCell::new(None),
                 live_proxy_ptrs: RefCell::new(Vec::new()),
                 lease: Cell::new(1),
@@ -445,7 +445,8 @@ impl RendererPageHost {
             .max(sequence);
         self.canvas.renderer_sequence.set(renderer_sequence);
         let c = &self.canvas;
-        let patch = if c.patch_base_valid.replace(false) && c.has_method("patchBodies") {
+        let base_valid = c.scene_base_valid.replace(false);
+        let patch = if base_valid && c.has_method("patchBodies") {
             let saved = c.saved_scene_source.borrow();
             saved
                 .as_ref()
@@ -457,18 +458,40 @@ impl RendererPageHost {
         } else {
             None
         };
-        // A rejected patch can only be recovered with a complete scene. Keep
-        // patch admission closed until an upload or context replay succeeds.
+        // Keep admission closed until a submission or context replay succeeds.
         c.scene_key.borrow_mut().take();
-        let patch = patch.is_some_and(|packet| {
-            self.call("patchBodies", &[packet])
+        let patched = patch.as_ref().is_some_and(|packet| {
+            self.call("patchBodies", std::slice::from_ref(packet))
                 .is_ok_and(|reply| reply.as_bool() == Some(true))
         });
+        let retained =
+            if base_valid && patch.is_none() && c.has_method("setSceneWithRetainedModels") {
+                let saved = c.saved_scene_source.borrow();
+                saved
+                    .as_ref()
+                    .zip(meshes)
+                    .and_then(|((old_input, old_meshes, revision), next)| {
+                        retained_models(old_input, old_meshes, &input, next)
+                            .and_then(|retained| {
+                                scene_packet(&input, meshes, renderer_sequence, &retained).ok()
+                            })
+                            .map(|packet| (packet, *revision))
+                    })
+            } else {
+                None
+            };
+        let retained = retained.is_some_and(|(packet, revision)| {
+            self.call(
+                "setSceneWithRetainedModels",
+                &[packet, (revision as f64).into()],
+            )
+            .is_ok_and(|reply| reply.as_bool() == Some(true))
+        });
         let mut full_packet = None;
-        let accepted = if patch {
+        let accepted = if patched || retained {
             true
         } else {
-            let packet = scene_packet(&input, meshes, renderer_sequence)?;
+            let packet = scene_packet(&input, meshes, renderer_sequence, &[])?;
             let reply = self.call("setScene", std::slice::from_ref(&packet))?;
             full_packet = Some(packet);
             reply
@@ -480,10 +503,10 @@ impl RendererPageHost {
             *c.case_scope.borrow_mut() = case_scene
                 .filter(|case| case.pcb_ready)
                 .map(|case| case.scope.clone());
-            c.patch_base_valid.set(true);
+            c.scene_base_valid.set(true);
             *c.saved_scene_source.borrow_mut() =
                 meshes.map(|meshes| (input, meshes.clone(), renderer_sequence));
-            // Both acceptance paths return live objects to their authored placement.
+            // Scene acceptance returns live objects to their authored placement.
             {
                 let mut packets = c.packets.borrow_mut();
                 packets[0] = full_packet.filter(|_| meshes.is_none());
@@ -495,7 +518,7 @@ impl RendererPageHost {
             c.element
                 .set_attribute("data-scene-submissions", &count.to_string())
                 .map_err(js_error)?;
-            if patch {
+            if patched {
                 let count = c.body_patches.get().saturating_add(1);
                 c.body_patches.set(count);
                 c.element
@@ -965,7 +988,7 @@ fn dispose_canvas(c: &Canvas) -> Result<(), String> {
     c.scene_key.borrow_mut().take();
     c.case_scope.borrow_mut().take();
     c.last_display_state.borrow_mut().take();
-    c.patch_base_valid.set(false);
+    c.scene_base_valid.set(false);
     c.saved_scene_source.borrow_mut().take();
     c.packets.replace([None, None, None, None]);
     clear_live_proxies(c);
@@ -1230,7 +1253,7 @@ impl Canvas {
         let packets = self.packets.borrow();
         let scene = if let Some((input, meshes, revision)) = saved.as_ref() {
             Some(
-                scene_packet(input, Some(meshes), *revision)
+                scene_packet(input, Some(meshes), *revision, &[])
                     .map_err(|error| JsValue::from_str(&error))?,
             )
         } else {
@@ -1275,7 +1298,7 @@ impl Canvas {
             return Err(error);
         }
         self.report(release_renderer(&self.renderer.replace(next)));
-        self.patch_base_valid.set(true);
+        self.scene_base_valid.set(true);
         self.lost.set(false);
         self.resize()?;
         if self.lost.get() {
@@ -1481,6 +1504,7 @@ fn scene_packet(
     input: &Value,
     meshes: Option<&SceneMeshBuffers>,
     revision: u64,
+    retained_models: &[bool],
 ) -> Result<JsValue, String> {
     let js = json_to_js(input)?;
     let packet = if let Some(base) = meshes.and_then(|meshes| meshes.base_scene.as_ref()) {
@@ -1499,12 +1523,16 @@ fn scene_packet(
         stamp_scene(&js, revision).map_err(js_error)?
     };
     if let Some(meshes) = meshes {
-        attach_mesh_buffers(&packet, meshes).map_err(js_error)?;
+        attach_mesh_buffers(&packet, meshes, retained_models).map_err(js_error)?;
     }
     Ok(packet.into())
 }
 
-fn attach_mesh_buffers(packet: &Object, meshes: &SceneMeshBuffers) -> Result<(), JsValue> {
+fn attach_mesh_buffers(
+    packet: &Object,
+    meshes: &SceneMeshBuffers,
+    retained_models: &[bool],
+) -> Result<(), JsValue> {
     let bodies = Array::new_with_length(meshes.bodies.len() as u32);
     for (idx, entry) in meshes.bodies.iter().enumerate() {
         let hash = meshes.body_hashes.get(idx).copied().flatten();
@@ -1513,7 +1541,15 @@ fn attach_mesh_buffers(packet: &Object, meshes: &SceneMeshBuffers) -> Result<(),
     Reflect::set(packet, &"bodies".into(), &bodies)?;
     let models = Array::new_with_length(meshes.models.len() as u32);
     for (idx, entry) in meshes.models.iter().enumerate() {
-        models.set(idx as u32, mesh_entry_to_js(entry, None)?);
+        let value = if retained_models.get(idx) == Some(&true) {
+            let stub = Object::new();
+            Reflect::set(&stub, &"id".into(), &entry.id.as_str().into())?;
+            Reflect::set(&stub, &"retain".into(), &JsValue::TRUE)?;
+            stub.into()
+        } else {
+            mesh_entry_to_js(entry, None)?
+        };
+        models.set(idx as u32, value);
     }
     Reflect::set(packet, &"models".into(), &models)?;
     Ok(())

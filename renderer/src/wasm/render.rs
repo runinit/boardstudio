@@ -4,24 +4,40 @@ use std::collections::{HashMap, HashSet};
 
 impl Renderer {
     pub(super) fn accept_scene(&mut self, items: BuiltScene) -> Result<bool, JsValue> {
+        let Some(reservations) = retained_model_indices(&items.objects, &self.objects) else {
+            return Ok(false);
+        };
         self.focused_ids.clear();
         let taken_objects = std::mem::take(&mut self.objects);
         let was_empty = taken_objects.is_empty();
+        let mut previous: Vec<Option<RenderObject>> = taken_objects.into_iter().map(Some).collect();
+        // Reserve exact rows before fingerprint matching. Render ids can be
+        // shared by other objects, so those matches must not consume a row
+        // explicitly referenced later in the new draw order.
+        let mut retained: HashMap<_, _> = reservations
+            .into_iter()
+            .filter_map(|(slot, index)| previous[index].take().map(|old| (slot, old)))
+            .collect();
         // Index previous uploads by id so reuse is O(1) per object instead
         // of an O(N^2) scan; same-id buckets stay tiny.
         let mut previous_by_id: HashMap<String, Vec<usize>> =
-            HashMap::with_capacity(taken_objects.len() * 2);
-        for (index, old) in taken_objects.iter().enumerate() {
-            previous_by_id
-                .entry(old.id.clone())
-                .or_default()
-                .push(index);
+            HashMap::with_capacity(previous.len() * 2);
+        for (index, old) in previous.iter().enumerate() {
+            if let Some(old) = old {
+                previous_by_id
+                    .entry(old.id.clone())
+                    .or_default()
+                    .push(index);
+            }
         }
-        let mut previous: Vec<Option<RenderObject>> = taken_objects.into_iter().map(Some).collect();
         self.objects = items
             .objects
             .into_iter()
-            .map(|item| {
+            .enumerate()
+            .map(|(slot, item)| {
+                if let Some(old) = retained.remove(&slot) {
+                    return accepted_placement(old, item);
+                }
                 let fingerprint = mesh_fingerprint(&item);
                 let reuse = previous_by_id.get_mut(item.id.as_str()).and_then(|bucket| {
                     bucket
@@ -34,12 +50,8 @@ impl Renderer {
                         .map(|position| bucket.swap_remove(position))
                         .and_then(|index| previous[index].take())
                 });
-                if let Some(mut old) = reuse {
-                    old.explode = item.explode;
-                    old.body = item.body;
-                    // A new scene is the accepted placement; live poses never carry over.
-                    old.pose = Mat4::identity();
-                    old
+                if let Some(old) = reuse {
+                    accepted_placement(old, item)
                 } else {
                     let mut uploaded = self.upload(item, fingerprint);
                     // Appearance-only resubmissions (fresh mesh, same geometry)
@@ -710,6 +722,7 @@ impl Renderer {
             body: item.body,
             explode: item.explode,
             fingerprint,
+            model: item.model,
             visible: true,
             triangles,
             pick_chunks: std::cell::OnceCell::new(),
@@ -724,6 +737,44 @@ impl Renderer {
             base_color: cpu_material.albedo,
         }
     }
+}
+
+fn retained_model_indices(
+    next: &[SceneObject],
+    previous: &[RenderObject],
+) -> Option<Vec<(usize, usize)>> {
+    if !next.iter().any(|item| item.retain_model) {
+        return Some(Vec::new());
+    }
+    let mut by_row = HashMap::new();
+    for (index, item) in previous.iter().enumerate() {
+        if let Some(model) = &item.model {
+            by_row
+                .entry(model.row_id.as_str())
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(index));
+        }
+    }
+    next.iter()
+        .enumerate()
+        .filter(|(_, item)| item.retain_model)
+        .map(|(slot, item)| {
+            let model = item.model.as_ref()?;
+            let index = by_row.remove(model.row_id.as_str())??;
+            let old = &previous[index];
+            (old.model.as_ref() == Some(model) && old.id == item.id && old.groups == item.groups)
+                .then_some((slot, index))
+        })
+        .collect()
+}
+
+fn accepted_placement(mut old: RenderObject, item: SceneObject) -> RenderObject {
+    old.explode = item.explode;
+    old.body = item.body;
+    old.model = item.model;
+    // A new scene is the accepted placement; live poses never carry over.
+    old.pose = Mat4::identity();
+    old
 }
 
 pub(super) fn shows_all_edges(state: &DisplayState) -> bool {
