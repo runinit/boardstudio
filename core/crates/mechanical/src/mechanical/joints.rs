@@ -17,8 +17,6 @@ pub(super) enum JointKind {
     WeightFastener,
     #[allow(dead_code)]
     DaughterboardMount,
-    #[allow(dead_code)]
-    SidePanelFastener,
 }
 
 /// Minimum solid material between a blind receiver bore end (heat-set insert,
@@ -292,7 +290,6 @@ fn emits_seat_features(kind: JointKind) -> bool {
             | JointKind::SandwichThroughBolt
             | JointKind::WeightFastener
             | JointKind::DaughterboardMount
-            | JointKind::SidePanelFastener
     )
 }
 
@@ -303,7 +300,6 @@ fn emits_counterbore(kind: JointKind) -> bool {
             | JointKind::BottomMountScrew
             | JointKind::SandwichThroughBolt
             | JointKind::WeightFastener
-            | JointKind::SidePanelFastener
     )
 }
 

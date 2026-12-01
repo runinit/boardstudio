@@ -1,5 +1,24 @@
 use super::*;
 
+/// Per-closure-architecture parameters for the shared region-resolution
+/// engine below..
+/// Screws and magnets share the region-resolution skeleton (candidate
+/// filtering, saved-mount matching, keepout filtering, slot filling) and
+/// differ only in land geometry, site counts, and diagnostic labels.
+struct ClosureSitePolicy<'a> {
+    land_half: f64,
+    /// Extra minimum site count on top of the spacing-driven count
+    /// (magnet per-half minimum; `0.0` for screws).
+    min_count: f64,
+    too_many_label: &'static str,
+    no_layout_label: &'static str,
+    land_poly: &'a dyn Fn(&Candidate, f64, f64) -> Vec<Vec2>,
+    center: &'a dyn Fn(&Candidate) -> Vec2,
+    /// Extra per-candidate wall check (magnet pocket wall; always true
+    /// for screws).
+    wall_ok: &'a dyn Fn(&Candidate) -> bool,
+}
+
 impl InternalGasket<'_> {
     pub(super) fn clears_keepouts(&self, polygon: &[Vec2], owner: Option<&str>) -> bool {
         let bounds = points_bounds(polygon);
@@ -77,51 +96,39 @@ impl InternalGasket<'_> {
         }
     }
 
-    fn resolve_magnet_region(
+    fn resolve_closure_region(
         &self,
         index: usize,
         caps: &[Vec<Vec2>],
         closures: &mut Vec<(String, Candidate)>,
+        prefix: &str,
+        policy: &ClosureSitePolicy<'_>,
     ) -> Result<(), String> {
         let ring = &self.rings[index];
-        let Some((pocket_diameter, _, min_per_half)) = self.magnet_pocket() else {
-            return Err("Magnetic closure needs magnet dimensions.".into());
-        };
         let id = region_id(self.document, &self.config.board_id, ring, index);
         let closure_ring = placement::closure_ring(ring);
-        let land_half = self.magnet_land_half();
-        let pocket_disc = |c: &Candidate| {
-            crate::geometry2d::regular_polygon(
-                self.magnet_center(c),
-                pocket_diameter / 2.,
-                pocket_diameter / 2.,
-                16,
-                true,
-            )
-        };
+        let land_half = policy.land_half;
         let available: Vec<_> = candidates(&closure_ring, land_half + 1.)
             .into_iter()
             .filter(|c| {
-                let land = self.closure_land_poly(c, 0., self.settings.tolerance);
+                let land = (policy.land_poly)(c, 0., self.settings.tolerance);
                 contained(&land, self.outer)
                     && !overlaps(&land, &ring.points)
                     && !caps.iter().any(|o| overlaps(&land, o))
-                    && remaining_wall(&pocket_disc(c), self.outer) + 1e-9 >= MAGNET_MIN_WALL_MM
+                    && (policy.wall_ok)(c)
             })
             .collect();
-        let prefix = format!("magnet:{id}:");
         if let Some(saved) = self
             .config
             .closure_mounts
             .as_ref()
-            .filter(|mounts| mounts.iter().any(|m| m.id.starts_with(&prefix)))
+            .filter(|mounts| mounts.iter().any(|m| m.id.starts_with(prefix)))
         {
-            for mount in saved.iter().filter(|m| m.id.starts_with(&prefix)) {
+            for mount in saved.iter().filter(|m| m.id.starts_with(prefix)) {
                 let candidate = available
                     .iter()
                     .filter_map(|c| {
-                        let center = self.magnet_center(c);
-                        let delta = sub(mount.at, center);
+                        let delta = sub(mount.at, (policy.center)(c));
                         let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
                         if (delta.x * c.normal.x + delta.y * c.normal.y).abs() > 1e-2
                             || along.abs() > 0.51
@@ -130,10 +137,10 @@ impl InternalGasket<'_> {
                         }
                         let mut placed = c.clone();
                         placed.at = add(c.at, scale(c.tangent, along));
-                        let land = self.closure_land_poly(&placed, 0., self.settings.tolerance);
+                        let land =
+                            (policy.land_poly)(&placed, 0., self.settings.tolerance);
                         (contained(&land, self.outer)
-                            && remaining_wall(&pocket_disc(&placed), self.outer) + 1e-9
-                                >= MAGNET_MIN_WALL_MM
+                            && (policy.wall_ok)(&placed)
                             && self.clears_keepouts(&land, Some(&mount.id)))
                         .then_some(placed)
                     })
@@ -151,7 +158,7 @@ impl InternalGasket<'_> {
         let available: Vec<_> = available
             .into_iter()
             .filter(|candidate| {
-                let land = self.closure_land_poly(candidate, 0., self.settings.tolerance);
+                let land = (policy.land_poly)(candidate, 0., self.settings.tolerance);
                 self.clears_keepouts(&land, None)
             })
             .collect();
@@ -160,10 +167,11 @@ impl InternalGasket<'_> {
         // its per-half minimum on top of the spacing-driven count.
         let closure_count = ((perimeter / (2. * CLOSURE_SPACING_MM)).ceil() * 2.)
             .max(4.)
-            .max(min_per_half as f64) as usize;
+            .max(policy.min_count) as usize;
         if closure_count > MAX_AUTOMATIC_CLOSURES {
             return Err(format!(
-                "Case region {id} needs more than {MAX_AUTOMATIC_CLOSURES} automatic magnet sites; split the case into smaller regions."
+                "Case region {id} needs more than {MAX_AUTOMATIC_CLOSURES} automatic {}; split the case into smaller regions.",
+                policy.too_many_label
             ));
         }
         let end_search_radius = if closure_count == 4 {
@@ -177,11 +185,11 @@ impl InternalGasket<'_> {
                 .iter()
                 .filter(|c| {
                     !closures.iter().any(|(other_id, other)| {
-                        (other_id.starts_with(&prefix)
+                        (other_id.starts_with(prefix)
                             && anchor_distance(c.anchor, other.anchor) < minimum_anchor_gap)
                             || overlaps(
-                                &self.closure_land_poly(c, 1., 0.),
-                                &self.closure_land_poly(other, 1., 0.),
+                                &(policy.land_poly)(c, 1., 0.),
+                                &(policy.land_poly)(other, 1., 0.),
                             )
                     })
                 })
@@ -195,12 +203,51 @@ impl InternalGasket<'_> {
                 end_search_radius,
             )
             .ok_or_else(|| {
-                format!("No independent magnet layout fits {id}; increase perimeter clearance or move openings.")
+                format!(
+                    "No independent {} fits {id}; increase perimeter clearance or move openings.",
+                    policy.no_layout_label
+                )
             })?;
             closures.push((format!("{prefix}{slot}"), candidate));
         }
         Ok(())
     }
+
+    fn resolve_magnet_region(
+        &self,
+        index: usize,
+        caps: &[Vec<Vec2>],
+        closures: &mut Vec<(String, Candidate)>,
+    ) -> Result<(), String> {
+        let Some((pocket_diameter, _, min_per_half)) = self.magnet_pocket() else {
+            return Err("Magnetic closure needs magnet dimensions.".into());
+        };
+        let ring = &self.rings[index];
+        let id = region_id(self.document, &self.config.board_id, ring, index);
+        let prefix = format!("magnet:{id}:");
+        let pocket_disc = |c: &Candidate| {
+            crate::geometry2d::regular_polygon(
+                self.magnet_center(c),
+                pocket_diameter / 2.,
+                pocket_diameter / 2.,
+                16,
+                true,
+            )
+        };
+        let policy = ClosureSitePolicy {
+            land_half: self.magnet_land_half(),
+            min_count: min_per_half as f64,
+            too_many_label: "magnet sites",
+            no_layout_label: "magnet layout",
+            land_poly: &|c, extra, tol| self.closure_land_poly(c, extra, tol),
+            center: &|c| self.magnet_center(c),
+            wall_ok: &|c| {
+                remaining_wall(&pocket_disc(c), self.outer) + 1e-9 >= MAGNET_MIN_WALL_MM
+            },
+        };
+        self.resolve_closure_region(index, caps, closures, &prefix, &policy)
+    }
+
 
     fn resolve_magnet_closures(
         &mut self,
@@ -266,108 +313,22 @@ impl InternalGasket<'_> {
         caps: &[Vec<Vec2>],
         closures: &mut Vec<(String, Candidate)>,
     ) -> Result<(), String> {
-        let ring = &self.rings[index];
         let env = self.env;
+        let ring = &self.rings[index];
         let id = region_id(self.document, &self.config.board_id, ring, index);
-        let closure_ring = placement::closure_ring(ring);
-        let available: Vec<_> = candidates(&closure_ring, env.closure_radius + 1.)
-            .into_iter()
-            .filter(|c| {
-                let land = closure_land(c, env, 0., self.settings.tolerance);
-                contained(&land, self.outer)
-                    && !overlaps(&land, &ring.points)
-                    && !caps.iter().any(|o| overlaps(&land, o))
-            })
-            .collect();
         let prefix = format!("closure:{id}:");
-        if let Some(saved) = self
-            .config
-            .closure_mounts
-            .as_ref()
-            .filter(|mounts| mounts.iter().any(|m| m.id.starts_with(&prefix)))
-        {
-            for mount in saved.iter().filter(|m| m.id.starts_with(&prefix)) {
-                let candidate = available
-                    .iter()
-                    .filter_map(|c| {
-                        let center = add(c.at, scale(c.normal, env.front + env.closure_radius));
-                        let delta = sub(mount.at, center);
-                        let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
-                        if (delta.x * c.normal.x + delta.y * c.normal.y).abs() > 1e-2
-                            || along.abs() > 0.51
-                        {
-                            return None;
-                        }
-                        let mut placed = c.clone();
-                        placed.at = add(c.at, scale(c.tangent, along));
-                        let land = closure_land(&placed, env, 0., self.settings.tolerance);
-                        (contained(&land, self.outer)
-                            && self.clears_keepouts(&land, Some(&mount.id)))
-                        .then_some(placed)
-                    })
-                    .next()
-                    .ok_or_else(|| {
-                        format!(
-                            "Closure {} no longer fits its fixed position; move it explicitly or change the hardware/clearance.",
-                            mount.id
-                        )
-                    })?;
-                closures.push((mount.id.clone(), candidate));
-            }
-            return Ok(());
-        }
-        let available: Vec<_> = available
-            .into_iter()
-            .filter(|candidate| {
-                let land = closure_land(candidate, env, 0., self.settings.tolerance);
-                self.clears_keepouts(&land, None)
-            })
-            .collect();
-        let (_, perimeter) = ring_edges(ring);
-        // Add screws in pairs to keep opposite perimeter targets balanced.
-        let closure_count = ((perimeter / (2. * CLOSURE_SPACING_MM)).ceil() * 2.).max(4.) as usize;
-        if closure_count > MAX_AUTOMATIC_CLOSURES {
-            return Err(format!(
-                "Case region {id} needs more than {MAX_AUTOMATIC_CLOSURES} automatic closure screws; split the case into smaller regions."
-            ));
-        }
-        // Compact four-screw cases reserve long straight runs for pads.
-        // Larger layouts also need screws along those runs to limit gaps.
-        let end_search_radius = if closure_count == 4 {
-            f64::INFINITY
-        } else {
-            CLOSURE_END_PREFERENCE_MM
+        let policy = ClosureSitePolicy {
+            land_half: env.closure_radius,
+            min_count: 0.0,
+            too_many_label: "closure screws",
+            no_layout_label: "closure layout",
+            land_poly: &|c, extra, tol| closure_land(c, env, extra, tol),
+            center: &|c| add(c.at, scale(c.normal, env.front + env.closure_radius)),
+            wall_ok: &|_| true,
         };
-        let minimum_anchor_gap = 0.5 / closure_count as f64;
-        for slot in 0..closure_count {
-            let clear: Vec<_> = available
-                .iter()
-                .filter(|c| {
-                    !closures.iter().any(|(other_id, other)| {
-                        (other_id.starts_with(&prefix)
-                            && anchor_distance(c.anchor, other.anchor) < minimum_anchor_gap)
-                            || overlaps(
-                                &closure_land(c, env, 1., 0.),
-                                &closure_land(other, env, 1., 0.),
-                            )
-                    })
-                })
-                .cloned()
-                .collect();
-            let candidate = placement::closure(
-                &closure_ring,
-                &clear,
-                env.closure_radius + 1.,
-                slot as f64 / closure_count as f64,
-                end_search_radius,
-            )
-            .ok_or_else(|| {
-                format!("No independent closure layout fits {id}; increase perimeter clearance or move openings.")
-            })?;
-            closures.push((format!("{prefix}{slot}"), candidate));
-        }
-        Ok(())
+        self.resolve_closure_region(index, caps, closures, &prefix, &policy)
     }
+
 
     pub(super) fn resolve_closures(
         &mut self,

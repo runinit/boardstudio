@@ -130,7 +130,7 @@ fn exact_shell_ops_for_lip_step(
     staging: &crate::mechanical::MechanicalAssembly,
     out: &mut CompiledEnclosure,
 ) -> Result<(), String> {
-    use crate::model::{BodyOp, ExactRing, FeatureSemantic};
+    use crate::model::{BodyOp, ExactRing};
 
     struct Step {
         width: f64,
@@ -249,16 +249,19 @@ fn exact_shell_ops_for_lip_step(
             semantic: None,
         });
     }
-    for (index, ring) in outer.iter().enumerate() {
-        bottom_ops.push(BodyOp::StepRabbet {
-            id: format!("alignment-lip:{index}"),
-            ring: ExactRing::from_polygon(&ring.points),
-            z_min: parting,
-            z_max: lip_top,
-            inset: step.width,
-            semantic: Some(FeatureSemantic::AlignmentLip),
-        });
-    }
+    super::emit_alignment_lip_ops(
+        Some(&mut bottom_ops),
+        None,
+        &super::AlignmentLipRequest {
+            outer: &outer,
+            rabbet_rings: &[],
+            seam_z: parting,
+            tongue_height: step.height,
+            groove_depth: 0.0,
+            tongue_inset: step.width,
+            groove_inset: 0.0,
+        },
+    );
     // The top bezel keeps its key/window holes; the rabbet groove mirrors the
     // tongue with radial and vertical clearance.
     let rabbet_rings = if step.radial_clearance == 0.0 {
@@ -299,14 +302,13 @@ fn exact_shell_ops_for_lip_step(
     let depth = step.height + step.vertical_clearance;
     let groove_inner_offset = (wall + step.radial_clearance).max(inset + 0.4);
     for (index, ring) in rabbet_rings.iter().enumerate() {
-        top_ops.push(BodyOp::StepRabbet {
-            id: format!("alignment-rabbet:{index}"),
-            ring: ExactRing::from_polygon(&ring.points),
-            z_min: parting,
-            z_max: parting + depth,
-            inset: -inset,
-            semantic: Some(FeatureSemantic::AlignmentLip),
-        });
+        top_ops.push(super::alignment_rabbet_op(
+            index,
+            ring,
+            parting,
+            depth,
+            inset,
+        ));
         // Restore the interior solid inside the annular tongue groove so upper
         // gasket seats and inboard magnet/screw pockets retain full stock from
         // the parting seam up to the bezel top.

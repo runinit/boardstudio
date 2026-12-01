@@ -1,7 +1,7 @@
 use crate::model::{
-    Board, BoardContours, BoardOutlineScene, Contour, Finding, FindingMarker, Operation,
-    OutlineFeature, OutlineSettings, Part, Pose2, ProjectDoc, ResolvedMountingTab, Scope, Severity,
-    Side, Vec2,
+    Board, BoardContours, BoardOutlineScene, Contour, ExactRing, Finding, FindingMarker, Operation,
+    OutlineFeature, OutlineSettings, Part, Pose2, ProjectDoc, ResolvedMountingTab, RingSegment,
+    Scope, Severity, Side, Vec2,
 };
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::ShapeType;
@@ -1303,6 +1303,59 @@ fn split_x(doc: &ProjectDoc, part: &Part) -> Result<f64, String> {
         root = crate::matrix::evaluation::logical_matrix(&anchor.matrix_id, doc)?;
     }
     Err(format!("Matrix anchors of {} form a cycle", owner.id))
+}
+
+/// Chord an [`ExactRing`] into a polygon with at most `chord_error_mm`
+/// deviation per arc segment (at least 2 segments per arc).
+///
+/// Shared by swept-clearance chording (`gasket::internal::motion`, which
+/// pads by twice its chord error so inscribed polygons never read as
+/// optimistic). Tab solids (`gasket::internal::tabs`) intentionally keep
+/// fixed 15° steps and fabrication paths (`outline::fabrication_path`)
+/// keep grid-snapped validation, so neither migrates here: their vertex
+/// contracts differ and re-chording would shift resolve output.
+///
+/// Point math mirrors `kicad_source::sexpr::{arc_subdivision_count,
+/// sample_arc}` exactly (same count formula, same sample angles, exact
+/// stored endpoints) without adding a kernel dependency on kicad-source.
+/// The returned polygon drops the closing duplicate like all boolean inputs.
+pub fn tessellate_exact_ring(ring: &ExactRing, chord_error_mm: f64) -> Vec<Vec2> {
+    use std::f64::consts::TAU;
+    let mut from = ring.start;
+    let mut points = vec![from];
+    for segment in &ring.segments {
+        let end = match *segment {
+            RingSegment::Line { end } => end,
+            RingSegment::Arc { end, center, ccw } => {
+                let start = (from.y - center.y).atan2(from.x - center.x);
+                let finish = (end.y - center.y).atan2(end.x - center.x);
+                let angle = if ccw {
+                    (finish - start).rem_euclid(TAU)
+                } else {
+                    -(start - finish).rem_euclid(TAU)
+                };
+                let radius = crate::geometry2d::distance(from, center);
+                let step = 2.0
+                    * (1.0 - chord_error_mm / radius.max(chord_error_mm))
+                        .clamp(-1.0, 1.0)
+                        .acos();
+                let count =
+                    (angle.abs() / step.max(0.001)).ceil().max(2.0) as usize;
+                points.extend((1..count).map(|i| {
+                    let sample = start + angle * i as f64 / count as f64;
+                    Vec2 {
+                        x: center.x + radius * sample.cos(),
+                        y: center.y + radius * sample.sin(),
+                    }
+                }));
+                end
+            }
+        };
+        points.push(end);
+        from = end;
+    }
+    points.pop();
+    points
 }
 
 #[cfg(test)]

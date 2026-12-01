@@ -1,5 +1,6 @@
 use super::*;
 use crate::geometry2d::contour_bounds;
+use crate::mechanical::datums::shell_stock_bands;
 /// Cross-bore pilot radius (M2.2 clearance) shared by every side-panel fastener.
 const CROSS_BORE_RADIUS: f64 = 1.1;
 

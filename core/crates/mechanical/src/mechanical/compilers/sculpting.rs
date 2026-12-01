@@ -2,8 +2,9 @@
 //! underside weights, exterior top/bottom chamfers, front cherry lips, and
 //! horizontal side-panel fastener cross-bores (Wave 6B).
 use super::CompileContext;
-use super::two_piece::lower_legacy_features_to_ops;
+use super::exact_lowering::lower_legacy_features_to_ops;
 use crate::case::offset_polygon;
+use crate::mechanical::datums::shell_stock_bands;
 use crate::mechanical::joints::{blind_seat_points, near_blind_seat};
 use crate::model::*;
 
@@ -106,36 +107,6 @@ fn unique_op_id(body: &CaseBody, base: &str) -> String {
         }
         counter += 1;
     }
-}
-
-/// Returns `(slab_z_min, slab_z_max, wall_z_min, wall_z_max)` for a legacy shell.
-/// Matches `cad/core/src/layered.rs`: `Tray` puts the floor slab below its walls,
-/// `Lid` puts its walls below the roof slab, and `Plate` has only the slab.
-fn shell_stock_bands(body: &CaseBody) -> Option<(f64, f64, f64, f64)> {
-    let thickness = body.thickness;
-    let base = body.z.unwrap_or(0.0);
-    if !thickness.is_finite() || thickness <= 0.0 || !base.is_finite() {
-        return None;
-    }
-    let raw_wall = match body.kind {
-        CaseKind::Plate => 0.0,
-        _ => body.wall_height.unwrap_or(0.0),
-    };
-    let wall_height = if raw_wall.is_finite() && raw_wall > 0.0 {
-        raw_wall
-    } else {
-        0.0
-    };
-    Some(match body.kind {
-        CaseKind::Lid => {
-            let wall_top = base + wall_height;
-            (wall_top, wall_top + thickness, base, wall_top)
-        }
-        CaseKind::Tray | CaseKind::Plate => {
-            let floor_top = base + thickness;
-            (base, floor_top, floor_top, floor_top + wall_height)
-        }
-    })
 }
 
 /// Lower a legacy housing shell (`BottomCase` / `TopCase`) into self-consistent
