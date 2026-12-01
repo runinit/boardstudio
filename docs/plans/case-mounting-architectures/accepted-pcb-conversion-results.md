@@ -45,3 +45,11 @@ The browser saw a new board object after placement. Forced rejection of Macro 12
 Fresh control attempts timed out before placement when the empty library automatically opened its Demo tray during setup. The latency table uses the archived control, whose product source matches the parent. The successful correctness runs waited for the library to settle before activating a demo.
 
 Raw traces, accepted boards, framebuffers, allocator counts and reproduction steps are in the local audit directory. [Reproduction](/home/chris/.local/state/boardstudio-audits/pcb-handoff-conversions/README.md)
+
+## Integrated release comparison
+
+The coordinator captured fresh Radeon 780M controls on the preserved closure-integrated release and on merge `38e10efe0`. One component placement per fixture and package went through Layout save and Case return. The loaded Split 42 presented its current PCB at 750.0 and 683.7 ms, and its final frame at 866.4 and 794.2 ms. Macro 12 presented its current PCB at 83.3 and 88.1 ms, and its final frame at 146.1 and 147.6 ms. Each pair matched the complete ordered PCB values, poses, model identities, upload calls and bytes, inspector state and final framebuffer bytes. These single pairs establish parity and observed presentation times. The small-board difference needs repeated measurements to determine direction.
+
+On the integrated loaded return, the accepted renderer call started 346.2 ms after the click and took 234.6 ms. The final body patch took 21.6 ms. Attribute the remaining accepted submission across PCB tessellation, models that moved, fingerprinting and GPU upload before choosing the next change. Check whether unchanged PCB regions or layers can be reused using exact inputs, with fresh full-scene replay as the oracle.
+
+Formatting, repo/tooling, the full check (2,212 native tests plus browser checks and lint), and release packaging passed. The paired traces are in the [local evidence directory](/home/chris/.local/state/boardstudio-audits/pcb-handoff-conversions). The integration verifier output is in `.evidence/pcb-conversion-browser-compare.log`.
