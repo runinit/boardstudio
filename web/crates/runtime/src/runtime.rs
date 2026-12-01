@@ -478,17 +478,13 @@ impl PreviewModelBatch<'_> {
         document: &ProjectDoc,
         bundled_ids_by_path: &BTreeMap<String, Option<String>>,
     ) -> Option<ModelDeliveryRows> {
-        let native_paths = crate::model_delivery::native_model_path_assets(path_assets);
-        let selections = crate::model_delivery::resolve_preview_assets(
+        let selections = board_model_selections(
             models,
             reference,
-            &native_paths,
+            path_assets,
             document,
-            |path| bundled_ids_by_path.get(path).cloned().flatten(),
-            packaged_model_asset,
-        )
-        .into_iter()
-        .collect();
+            bundled_ids_by_path,
+        );
         self.adapter
             .deliver_models(
                 models,
@@ -526,6 +522,26 @@ impl PreviewModelBatch<'_> {
             )
             .await
     }
+}
+
+fn board_model_selections(
+    models: &[PcbModel],
+    reference: Option<&BoardReference>,
+    path_assets: &BTreeMap<String, String>,
+    document: &ProjectDoc,
+    bundled_ids_by_path: &BTreeMap<String, Option<String>>,
+) -> BTreeMap<String, crate::model_delivery::AssetSelection> {
+    let native_paths = crate::model_delivery::native_model_path_assets(path_assets);
+    crate::model_delivery::resolve_preview_assets(
+        models,
+        reference,
+        &native_paths,
+        document,
+        |path| bundled_ids_by_path.get(path).cloned().flatten(),
+        packaged_model_asset,
+    )
+    .into_iter()
+    .collect()
 }
 
 mod layout_preview;

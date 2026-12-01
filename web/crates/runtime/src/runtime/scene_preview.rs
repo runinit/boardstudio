@@ -74,9 +74,30 @@ impl Runtime {
             .map(|(_, rows)| rows.clone())
     }
 
-    /// Decode all models for this exact accepted native preview. The published
-    /// rows replace the pending state only after the batch settles, preserving
-    /// React's board-first / Promise.all success behavior.
+    // Rebind verified geometry to the new preview before the PCB becomes
+    // visible. A row's transform still comes from this preview's PCB packet.
+    fn bind_cached_case_models(&self, preview: &NativePreviewSnapshot) {
+        let models = &preview.preview.models;
+        let paths = unique_model_paths(models);
+        let ids = boardstudio_core_kernel::generators::model_asset_ids_for_paths(&paths);
+        let selections = board_model_selections(
+            models,
+            preview.board_reference.as_ref(),
+            &preview.path_assets,
+            &preview.inputs.0,
+            &paths.into_iter().zip(ids).collect(),
+        );
+        let rows = self
+            .previews
+            .case_model_delivery
+            .cached_board_models(models, &selections);
+        if !rows.delivered.is_empty() {
+            self.previews.native_model_delivery.borrow_mut().published =
+                Some((preview.owner.clone(), rows));
+        }
+    }
+
+    /// Decode missing models for this exact accepted native preview.
     pub async fn deliver_native_case_models(
         self: &Rc<Self>,
         preview: Rc<NativePreviewSnapshot>,
@@ -442,6 +463,9 @@ impl Runtime {
             .await
         {
             Ok(()) => {
+                if let Some(preview) = slot.published() {
+                    self.bind_cached_case_models(&preview);
+                }
                 self.notify_dirty(DirtySlices::PREVIEWS);
                 Ok(())
             }

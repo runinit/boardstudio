@@ -1,10 +1,11 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
 use super::{
-    CanvasAttributes, HighlightSeverity, LivePreviewBuffers, ParkPlacement, ProjectedPoint,
-    RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status, WARM_POOL_CAPACITY,
+    CanvasAttributes, CaseCanvasScene, HighlightSeverity, LivePreviewBuffers, ParkPlacement,
+    ProjectedPoint, RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status, WARM_POOL_CAPACITY,
     body_patch::BodyPatch, park_placement, parse_css_color,
 };
 use crate::dom::js_error;
+use boardstudio_application::Scope;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
 use serde_json::Value;
 use std::{
@@ -58,6 +59,8 @@ struct Canvas {
     renderer_sequence: Cell<u64>,
     // Identity of the last accepted scene uploaded to this `Renderer`.
     scene_key: RefCell<Option<String>>,
+    // Physical owner of the accepted, complete Case PCB currently on this canvas.
+    case_scope: RefCell<Option<Scope>>,
     disposed: Cell<bool>,
     parked: Cell<bool>,
     lost: Cell<bool>,
@@ -99,7 +102,11 @@ pub fn has_parked_scene(key: &str) -> bool {
     })
 }
 
-fn take_warm(constructor: &Function, scene_key: Option<&str>) -> Option<Rc<Canvas>> {
+fn take_warm(
+    constructor: &Function,
+    scene_key: Option<&str>,
+    case_scene: Option<CaseCanvasScene<'_>>,
+) -> Option<Rc<Canvas>> {
     loop {
         let warm = WARM_POOL.with(|pool| {
             let mut pool = pool.borrow_mut();
@@ -111,7 +118,14 @@ fn take_warm(constructor: &Function, scene_key: Option<&str>) -> Option<Rc<Canva
             {
                 return Some(pool.remove(pos));
             }
-            // 2. Otherwise prefer an unkeyed scratch canvas (e.g. Parts/draft) so
+            // A changed Case projection can reuse the complete same-location
+            // scene and its GPU buffers while the new PCB is being prepared.
+            if let Some(scene) = case_scene
+                && let Some(pos) = pool.iter().rposition(|canvas| canvas.has_case_scene(scene))
+            {
+                return Some(pool.remove(pos));
+            }
+            // Otherwise prefer an unkeyed scratch canvas (e.g. Parts/draft) so
             //    we never clobber a keyed Case/Layout 3D canvas that is still warm.
             if let Some(pos) = pool
                 .iter()
@@ -119,9 +133,9 @@ fn take_warm(constructor: &Function, scene_key: Option<&str>) -> Option<Rc<Canva
             {
                 return Some(pool.remove(pos));
             }
-            // 3. If the pool still has room, leave keyed canvases warm and let the
-            //    caller allocate a separate slot up to WARM_POOL_CAPACITY.
-            if pool.len() < WARM_POOL_CAPACITY {
+            // An unkeyed scratch mount leaves parked keyed scenes alone even
+            // when the pool is full. It can dispose its own canvas on unmount.
+            if scene_key.is_none() || pool.len() < WARM_POOL_CAPACITY {
                 return None;
             }
             // 4. Pool is full of other keyed scenes: evict the oldest (LRU) slot.
@@ -194,7 +208,7 @@ impl RendererPageHost {
             .map_err(|_| "3D canvas element is not a canvas".to_string())?;
         let host = Self::construct(module.renderer_constructor()?, element, status)?;
         host.canvas.install().map_err(js_error)?;
-        host.start(input, None, sequence, None, false, None)
+        host.start(input, None, sequence, None, None, false, None)
     }
 
     /// Acquire a warm pooled WebGL2 `<canvas>` (or create a fresh one), attach it
@@ -209,6 +223,7 @@ impl RendererPageHost {
         meshes: Option<&SceneMeshBuffers>,
         sequence: u64,
         scene_key: Option<String>,
+        case_scene: Option<CaseCanvasScene<'_>>,
         initial_pose: Option<&str>,
         initial_display_state: Option<Value>,
         status: Status,
@@ -216,14 +231,18 @@ impl RendererPageHost {
         let constructor = module.renderer_constructor()?;
         // Wrap the canvas in its leased host before any fallible step so an early
         // `Err` disposes the renderer and its WebGL2 context instead of leaking them.
-        let host = if let Some(canvas) = take_warm(&constructor, scene_key.as_deref()) {
+        let mut retained_camera = None;
+        let host = if let Some(canvas) = take_warm(&constructor, scene_key.as_deref(), case_scene) {
             let reuse_scene = scene_key.is_some() && *canvas.scene_key.borrow() == scene_key;
-            // Only a warm scene reuse with an identical display state keeps
-            // the renderer's state: any mismatch falls back to `resetView`.
-            let keep_state = reuse_scene
-                && initial_display_state.as_ref().is_some_and(|state| {
-                    canvas.last_display_state.borrow().as_ref() == Some(state)
-                });
+            let same_case = case_scene.is_some_and(|scene| canvas.has_case_scene(scene));
+            if same_case {
+                retained_camera = canvas.camera_command();
+            }
+            let keep_state = same_case
+                || reuse_scene
+                    && initial_display_state.as_ref().is_some_and(|state| {
+                        canvas.last_display_state.borrow().as_ref() == Some(state)
+                    });
             Self::reacquire(canvas, status, keep_state)?
         } else {
             let element: HtmlCanvasElement = web_sys::window()
@@ -245,8 +264,9 @@ impl RendererPageHost {
             meshes,
             sequence,
             scene_key,
+            case_scene,
             reuse_scene,
-            initial_pose,
+            initial_pose.or(retained_camera.as_deref()),
         )
     }
 
@@ -274,6 +294,7 @@ impl RendererPageHost {
                 sequence: Cell::new(0),
                 renderer_sequence: Cell::new(0),
                 scene_key: RefCell::new(None),
+                case_scope: RefCell::new(None),
                 disposed: Cell::new(false),
                 parked: Cell::new(false),
                 lost: Cell::new(false),
@@ -339,18 +360,23 @@ impl RendererPageHost {
 
     /// Upload (or reuse) the first scene, size the backing buffer, place the
     /// camera and mark the canvas active.
+    #[allow(clippy::too_many_arguments)]
     fn start(
         self,
         input: serde_json::Value,
         meshes: Option<&SceneMeshBuffers>,
         sequence: u64,
         scene_key: Option<String>,
+        case_scene: Option<CaseCanvasScene<'_>>,
         reuse_scene: bool,
         initial_pose: Option<&str>,
     ) -> Result<Self, String> {
-        if reuse_scene {
+        let retain_case = self.canvas.defer_case_scene(case_scene);
+        if reuse_scene || retain_case {
             self.canvas.sequence.set(sequence);
-        } else if !self.submit_scene_with_meshes_keyed(input, meshes, sequence, scene_key)? {
+        } else if !self
+            .submit_scene_with_meshes_keyed(input, meshes, sequence, scene_key, case_scene)?
+        {
             return Err("The renderer rejected its initial scene".into());
         }
         // Zero-reflow warm mount: a reused scene keeps its valid backing
@@ -358,7 +384,7 @@ impl RendererPageHost {
         // `ResizeObserver` (and its pre-draw follow-up) still corrects any
         // size drift without forcing layout inside the Dioxus mount.
         let backing_warm = self.canvas.element.width() > 1 && self.canvas.element.height() > 1;
-        if !(reuse_scene && backing_warm) {
+        if !((reuse_scene || retain_case) && backing_warm) {
             self.canvas.resize().map_err(js_error)?;
         }
         if let Some(pose) = initial_pose {
@@ -392,7 +418,7 @@ impl RendererPageHost {
     }
 
     pub fn submit_scene(&self, input: serde_json::Value, sequence: u64) -> Result<bool, String> {
-        self.submit_scene_with_meshes_keyed(input, None, sequence, None)
+        self.submit_scene_with_meshes_keyed(input, None, sequence, None, None)
     }
 
     pub fn submit_scene_with_meshes_keyed(
@@ -401,12 +427,16 @@ impl RendererPageHost {
         meshes: Option<&SceneMeshBuffers>,
         sequence: u64,
         scene_key: Option<String>,
+        case_scene: Option<CaseCanvasScene<'_>>,
     ) -> Result<bool, String> {
         self.ensure_active()?;
         if sequence <= self.canvas.sequence.get() {
             return Err("Renderer scene sequence must increase".into());
         }
         self.canvas.sequence.set(sequence);
+        if self.canvas.defer_case_scene(case_scene) {
+            return Ok(false);
+        }
         let renderer_sequence = self
             .canvas
             .renderer_sequence
@@ -447,6 +477,9 @@ impl RendererPageHost {
         };
         if accepted {
             *c.scene_key.borrow_mut() = scene_key;
+            *c.case_scope.borrow_mut() = case_scene
+                .filter(|case| case.pcb_ready)
+                .map(|case| case.scope.clone());
             c.patch_base_valid.set(true);
             *c.saved_scene_source.borrow_mut() =
                 meshes.map(|meshes| (input, meshes.clone(), renderer_sequence));
@@ -675,14 +708,7 @@ impl RendererPageHost {
     /// The renderer's live camera as `[tx, ty, tz, yaw, pitch, distance, fov_y_degrees]`,
     /// or `None` when the renderer is inactive or reports a malformed pose.
     pub fn camera_pose(&self) -> Option<[f32; 7]> {
-        let pose = self
-            .call("cameraPose", &[])
-            .ok()?
-            .dyn_into::<Float32Array>()
-            .ok()?
-            .to_vec();
-        let pose: [f32; 7] = pose.try_into().ok()?;
-        pose.iter().all(|value| value.is_finite()).then_some(pose)
+        self.active().then(|| self.canvas.camera_pose()).flatten()
     }
 
     pub fn focus_objects(&self, ids: &[String]) -> Result<bool, String> {
@@ -937,6 +963,7 @@ fn dispose_canvas(c: &Canvas) -> Result<(), String> {
     c.listeners.borrow_mut().clear();
     c.dpr.borrow_mut().take();
     c.scene_key.borrow_mut().take();
+    c.case_scope.borrow_mut().take();
     c.last_display_state.borrow_mut().take();
     c.patch_base_valid.set(false);
     c.saved_scene_source.borrow_mut().take();
@@ -989,6 +1016,34 @@ impl Drop for RendererPageHost {
 }
 
 impl Canvas {
+    fn has_case_scene(&self, scene: CaseCanvasScene<'_>) -> bool {
+        self.scene_key.borrow().is_some()
+            && self
+                .case_scope
+                .borrow()
+                .as_ref()
+                .is_some_and(|scope| scope.same_location(scene.scope))
+    }
+
+    fn defer_case_scene(&self, scene: Option<CaseCanvasScene<'_>>) -> bool {
+        scene.is_some_and(|scene| !scene.pcb_ready && self.has_case_scene(scene))
+    }
+
+    fn camera_pose(&self) -> Option<[f32; 7]> {
+        let pose = self
+            .call("cameraPose", &[])
+            .ok()?
+            .dyn_into::<Float32Array>()
+            .ok()?;
+        let pose: [f32; 7] = pose.to_vec().try_into().ok()?;
+        pose.iter().all(|value| value.is_finite()).then_some(pose)
+    }
+
+    fn camera_command(&self) -> Option<String> {
+        let [x, y, z, yaw, pitch, distance, fov] = self.camera_pose()?;
+        Some(format!("pose:{x},{y},{z},{yaw},{pitch},{distance},{fov}"))
+    }
+
     fn emit_status(&self, event: RendererStatus) {
         let cb = self.status.borrow().clone();
         cb(event);
@@ -1196,7 +1251,16 @@ impl Canvas {
             "resize",
             &[canvas.width().into(), canvas.height().into()],
         )?;
-        call(next, "fit", &[])?;
+        if let Some(pose) = self
+            .case_scope
+            .borrow()
+            .as_ref()
+            .and_then(|_| self.camera_command())
+        {
+            call(next, "view", &[pose.into()])?;
+        } else {
+            call(next, "fit", &[])?;
+        }
         Ok(())
     }
 

@@ -2,7 +2,7 @@
 //!
 //! Mounting always fails (there is no WebGL without a browser); the query
 //! methods return inert defaults so natively compiled viewport code links.
-use super::{CanvasAttributes, ProjectedPoint, SceneMeshBuffers, Status};
+use super::{CanvasAttributes, CaseCanvasScene, ProjectedPoint, SceneMeshBuffers, Status};
 
 /// Inert renderer module handle; [`renderer_module`] always fails natively.
 pub struct RendererModule;
@@ -42,6 +42,7 @@ impl RendererPageHost {
         _meshes: Option<&SceneMeshBuffers>,
         _sequence: u64,
         _scene_key: Option<String>,
+        _case_scene: Option<CaseCanvasScene<'_>>,
         _initial_pose: Option<&str>,
         _initial_display_state: Option<serde_json::Value>,
         _status: Status,
@@ -71,6 +72,7 @@ impl RendererPageHost {
         _meshes: Option<&SceneMeshBuffers>,
         _sequence: u64,
         _scene_key: Option<String>,
+        _case_scene: Option<CaseCanvasScene<'_>>,
     ) -> Result<bool, String> {
         Err("3D renderer is unavailable in this build".into())
     }

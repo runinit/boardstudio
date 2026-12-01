@@ -473,6 +473,7 @@ fn use_renderer_mount(
                     Some(&projection.payload.meshes),
                     identity.renderer_sequence,
                     projection.payload.warm_scene_key.clone(),
+                    projection.case_scene(),
                     initial_pose_cmd.as_deref(),
                     initial_display_state,
                     report,
@@ -485,9 +486,11 @@ fn use_renderer_mount(
                     // the scene/display effect below bumps exactly once when it
                     // actually uploads something new.
                     let warm_reuse = host.reused_initial_scene();
+                    if host.scene_key() == projection.payload.warm_scene_key {
+                        *interaction.applied.borrow_mut() = Some(identity.clone());
+                    }
                     *interaction.host.borrow_mut() = Some(Rc::new(host));
                     submitted.set(identity.renderer_sequence);
-                    *interaction.applied.borrow_mut() = Some(identity);
                     mounted.set(true);
                     status.set("3D preview ready.".into());
                     if !warm_reuse && let Some(bridge) = &interaction.bridge {
@@ -605,6 +608,7 @@ fn use_renderer_updates(
                             Some(&projection.payload.meshes),
                             identity.renderer_sequence,
                             projection.payload.warm_scene_key.clone(),
+                            projection.case_scene(),
                         )? {
                             *interaction.applied.borrow_mut() = Some(identity.clone());
                             // Full scenes and body patches both clear the live preview.
@@ -617,6 +621,8 @@ fn use_renderer_updates(
                             {
                                 bridge.bump_camera_revision();
                             }
+                        } else {
+                            interaction.applied.borrow_mut().take();
                         }
                     }
                     // Live preview frames are forwarded by the dedicated effect
@@ -653,6 +659,11 @@ fn use_renderer_updates(
                         }
                         *applied_display_inputs.borrow_mut() = Some(display_inputs);
                     }
+                    let handles = if interaction.can_select() {
+                        handles
+                    } else {
+                        Vec::new()
+                    };
                     if applied_handles_inputs.borrow().as_ref() != Some(&handles) {
                         let handles_value = handles_value(&handles)?;
                         if applied_handles.borrow().as_ref() != Some(&handles_value) {
@@ -697,7 +708,8 @@ fn use_renderer_updates(
                 };
                 // Only scenes accepted for this projection identity may show a
                 // live frame; a superseded mount leaves the slot untouched.
-                if submitted.get() < projection.identity.renderer_sequence || !interaction.current()
+                if submitted.get() < projection.identity.renderer_sequence
+                    || (live_preview.is_some() && !interaction.can_select())
                 {
                     return;
                 }

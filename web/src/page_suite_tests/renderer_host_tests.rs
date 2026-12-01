@@ -4,9 +4,11 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
         .apply(receiver, &args.iter().collect::<Array>())
 }
 
+use boardstudio_application::{Scope, SessionEpoch};
 use boardstudio_web_host::dom::Element;
 use boardstudio_web_host::renderer_host::{
-    CanvasAttributes, LivePreviewBuffers, RendererModule, RendererPageHost, clear_warm_pool,
+    CanvasAttributes, CaseCanvasScene, LivePreviewBuffers, RendererModule, RendererPageHost,
+    clear_warm_pool,
 };
 use gloo_timers::future::TimeoutFuture;
 use js_sys::{Array, Float32Array, Function, Object, Reflect};
@@ -37,7 +39,7 @@ impl Fixture {
             "
             const methods = ['setScene', 'setState', 'setHandles', 'resize', 'fit',
                 'render', 'dispose', 'free', 'orbit', 'zoom', 'view', 'pick',
-                'pointOnPlane', 'focusObjects', 'resetView', 'resetTransientView', 'setLivePreview'];
+                'pointOnPlane', 'focusObjects', 'resetView', 'resetTransientView', 'setLivePreview', 'cameraPose'];
             const control = { result: true, next: 0, fail: '' };
             return {
                 control,
@@ -50,6 +52,7 @@ impl Fixture {
                             if (name === 'setScene') return control.result;
                             if (name === 'pointOnPlane') return new Float32Array([1, 2, 3]);
                             if (name === 'pick') return 'body';
+                            if (name === 'cameraPose') return new Float32Array([1, 2, 3, 1, 1, 90, 14]);
                             if (name === 'focusObjects') return true;
                         };
                     }
@@ -169,6 +172,7 @@ fn acquire(
         None,
         1,
         Some(scene_key.to_owned()),
+        None,
         pose,
         Some(serde_json::json!({"mode": "solid"})),
         Rc::new(|_| {}),
@@ -524,6 +528,32 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
     host_3.park().unwrap();
     drop(host_3);
 
+    let scratch = RendererPageHost::acquire_pooled_with_meshes(
+        &module,
+        Element::from(slot_b.clone()),
+        attrs,
+        serde_json::json!({}),
+        None,
+        1,
+        None,
+        None,
+        None,
+        None,
+        Rc::new(|_| {}),
+    )
+    .unwrap();
+    assert!(!Object::is(
+        canvas_a.as_ref(),
+        slot_b.query_selector("canvas").unwrap().unwrap().as_ref()
+    ));
+    scratch.park().unwrap();
+    assert!(
+        slot_b
+            .query_selector("canvas[data-renderer-state=disposed]")
+            .unwrap()
+            .is_some()
+    );
+
     let host_c = acquire(
         &module,
         slot_a,
@@ -602,4 +632,90 @@ async fn stale_pooled_host_wrapper_never_touches_the_reacquired_renderer() {
     new.fit().unwrap();
     drop(new);
     assert_eq!(fixture.calls(1, "free").len(), 1);
+}
+
+#[wasm_bindgen_test]
+fn complete_case_scene_survives_a_same_location_incomplete_projection() {
+    let _pool = WarmPool::isolated();
+    let fixture = Fixture::new("");
+    let slots = Slots::new(&[(100, 80), (100, 80)]);
+    let module = RendererModule::for_tests(fixture.module.clone());
+    let scope = Scope {
+        session_epoch: SessionEpoch(1),
+        scope_epoch: 1,
+        document_id: "project".into(),
+        board_id: "split".into(),
+        instance_id: Some("left".into()),
+    };
+    let acquire_case = |index: usize, key: &str, scope: &Scope, pcb_ready| {
+        RendererPageHost::acquire_pooled_with_meshes(
+            &module,
+            Element::from(slots.0[index].clone()),
+            CanvasAttributes {
+                accessible_name: "Case",
+                case_viewer: true,
+            },
+            serde_json::json!({"label": key}),
+            None,
+            1,
+            Some(key.into()),
+            Some(CaseCanvasScene { scope, pcb_ready }),
+            None,
+            None,
+            Rc::new(|_| {}),
+        )
+        .unwrap()
+    };
+    let initial = acquire_case(0, "complete", &scope, true);
+    initial
+        .set_display_state(serde_json::json!({"selectedLayer": "pcb"}))
+        .unwrap();
+    initial.park().unwrap();
+    let right = Scope {
+        instance_id: Some("right".into()),
+        ..scope.clone()
+    };
+    let other_project = Scope {
+        session_epoch: SessionEpoch(2),
+        ..scope.clone()
+    };
+    for (different_scope, key) in [(&right, "right"), (&other_project, "other-project")] {
+        let cold = acquire_case(1, key, different_scope, false);
+        assert!(!cold.reused_initial_scene());
+        cold.dispose().unwrap();
+    }
+    let revisit = Scope {
+        scope_epoch: 2,
+        ..scope
+    };
+    let retained = acquire_case(1, "outline", &revisit, false);
+    assert_eq!(retained.scene_key().as_deref(), Some("complete"));
+    assert!(retained.display_matches(&serde_json::json!({"selectedLayer": "pcb"})));
+    assert_eq!(fixture.calls(1, "setScene").len(), 1);
+    assert_eq!(fixture.calls(1, "fit").len(), 1);
+    assert_eq!(
+        fixture.calls(1, "view")[0].get(2).as_string().as_deref(),
+        Some("pose:1,2,3,1,1,90,14")
+    );
+    let submit = |sequence, pcb_ready| {
+        retained.submit_scene_with_meshes_keyed(
+            serde_json::json!({"label": "replacement"}),
+            None,
+            sequence,
+            Some("replacement".into()),
+            Some(CaseCanvasScene {
+                scope: &revisit,
+                pcb_ready,
+            }),
+        )
+    };
+    assert!(!submit(2, false).unwrap());
+    assert!(submit(2, true).is_err());
+    assert!(submit(3, true).unwrap());
+    assert_eq!(retained.scene_key().as_deref(), Some("replacement"));
+    assert_eq!(fixture.calls(1, "setScene").len(), 2);
+    retained.park().unwrap();
+    clear_warm_pool();
+    let cold = acquire_case(1, "outline-after-eviction", &revisit, false);
+    assert_eq!(cold.scene_key().as_deref(), Some("outline-after-eviction"));
 }

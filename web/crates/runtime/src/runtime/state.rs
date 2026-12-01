@@ -483,6 +483,7 @@ impl PreviewState {
             }
         }
         if project_changed {
+            self.case_model_delivery.clear();
             workers.cancel_keycaps_preview();
             self.cached_keycaps_cad_preview.borrow_mut().clear();
             self.keycaps_fingerprint_cache.borrow_mut().clear();

@@ -174,6 +174,53 @@ fn batch_delivery_decodes_each_sha_once_and_keeps_model_row_ids() {
     ));
 }
 
+#[test]
+fn cached_board_rows_rebind_only_matching_assets_to_current_descriptors() {
+    let bytes = b"original-model".to_vec();
+    let digest = sha256_hex(&bytes);
+    let adapter = ModelDeliveryAdapter::default();
+    let lease: Rc<dyn ModelSourceLease> = Rc::new(TestLease);
+    let owner = ModelOwnerIdentity::capture(SnapshotToken(1), lease.clone());
+    let old = model("old", "U1", "body.stl");
+    let initial = [(old.id.clone(), archived("asset", &digest, "body.stl"))].into();
+    let decoded =
+        block_on(adapter.deliver_models(&[old], &initial, &ports(bytes), &owner, live())).unwrap();
+
+    let mut current = model("mirror", "U2", "body.stl");
+    current.pose.at.x = -7.0;
+    let replacement = model("old", "U1", "body.stl");
+    let format_changed = model("different-format", "U3", "body.stl");
+    let absent = model("absent", "U4", "body.stl");
+    let selections = [
+        (current.id.clone(), archived("alias", &digest, "body.STL")),
+        (
+            replacement.id.clone(),
+            archived("asset", &sha256_hex(b"changed"), "body.stl"),
+        ),
+        (
+            format_changed.id.clone(),
+            archived("asset", &digest, "body.wrl"),
+        ),
+    ]
+    .into();
+    let models = [current, replacement, format_changed, absent];
+    let rows = adapter.cached_board_models(&models, &selections);
+    assert_eq!(rows.delivered.len(), 1);
+    assert_eq!(rows.delivered[0].id, "mirror");
+    assert_eq!(rows.delivered[0].matrix, None);
+    assert!(Rc::ptr_eq(
+        &rows.delivered[0].mesh,
+        &decoded.delivered[0].mesh
+    ));
+    assert_eq!(rows.pending, ["old", "different-format"]);
+    assert_eq!(rows.failures[0].reference, "U4");
+
+    adapter.clear();
+    let cleared = adapter.cached_board_models(&models, &selections);
+    assert!(cleared.delivered.is_empty());
+    assert_eq!(cleared.pending, ["mirror", "old", "different-format"]);
+}
+
 #[derive(Default)]
 struct TestWorker {
     closed: std::cell::Cell<bool>,
