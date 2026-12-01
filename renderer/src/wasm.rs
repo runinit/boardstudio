@@ -267,6 +267,7 @@ struct LoadedModelInput {
     mesh: MeshInput,
     #[serde(deserialize_with = "optional_float_buffer")]
     lines: Option<Vec<f32>>,
+    retain: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -311,6 +312,15 @@ struct BodyPlacement {
     explosion_group: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
+struct ModelPlacement {
+    row_id: String,
+    // Exact matrix bits for the positions, inverse-transpose normals and
+    // lines already baked into this object.
+    transform: [[u32; 4]; 4],
+    color: [u8; 4],
+}
+
 struct SceneObject {
     id: String,
     groups: Vec<String>,
@@ -326,6 +336,8 @@ struct SceneObject {
     lines: Vec<Vec3>,
     /// Forwarded `MeshInput.geometryHash`, skipping per-float re-hashing.
     geometry_hash: Option<u64>,
+    model: Option<ModelPlacement>,
+    retain_model: bool,
 }
 
 /// One chunk of a large object's triangle soup with its local-space bounds,
@@ -476,6 +488,7 @@ struct RenderObject {
     body: Option<BodyPlacement>,
     explode: f32,
     fingerprint: MeshFingerprint,
+    model: Option<ModelPlacement>,
     visible: bool,
     triangles: Vec<[Vec3; 3]>,
     /// Lazily built 64-triangle AABB chunks for objects over 500 triangles.
@@ -741,12 +754,45 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = setScene)]
     pub fn set_scene(&mut self, value: JsValue) -> Result<bool, JsValue> {
+        self.submit_scene(value, false)
+    }
+
+    /// References to placed models are scoped to the accepted revision of
+    /// this renderer. A stale base must be retried with a complete scene.
+    #[wasm_bindgen(js_name = setSceneWithRetainedModels)]
+    pub fn set_scene_with_retained_models(
+        &mut self,
+        value: JsValue,
+        base_revision: f64,
+    ) -> Result<bool, JsValue> {
+        if base_revision != self.revision as f64 {
+            return Ok(false);
+        }
+        self.submit_scene(value, true)
+    }
+
+    fn submit_scene(&mut self, value: JsValue, retain_models: bool) -> Result<bool, JsValue> {
         let input: SceneInput = serde_wasm_bindgen::from_value(value)
             .map_err(|error| JsValue::from_str(&format!("Invalid 3D scene: {error}")))?;
         if is_stale_scene_revision(self.revision, input.revision) {
             return Ok(false);
         }
-        self.accept_scene(build_scene(input)?)
+        let requested = input.models.iter().filter(|model| model.retain).count();
+        if !retain_models && requested != 0 {
+            return Ok(false);
+        }
+        let scene = build_scene(input)?;
+        if requested != 0
+            && scene
+                .objects
+                .iter()
+                .filter(|item| item.retain_model)
+                .count()
+                != requested
+        {
+            return Ok(false);
+        }
+        self.accept_scene(scene)
     }
 
     #[wasm_bindgen(js_name = patchBodies)]

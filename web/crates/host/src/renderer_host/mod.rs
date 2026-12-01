@@ -13,6 +13,8 @@ mod backend;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod body_patch;
+#[cfg(any(target_arch = "wasm32", test))]
+mod model_reuse;
 
 use boardstudio_application::Scope;
 
