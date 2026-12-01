@@ -92,6 +92,15 @@ pub fn clear_warm_pool() {
     }
 }
 
+/// A parked canvas can skip its next upload only while its projection key is retained.
+pub fn has_parked_scene(key: &str) -> bool {
+    WARM_POOL.with(|pool| {
+        pool.borrow()
+            .iter()
+            .any(|canvas| canvas.scene_key.borrow().as_deref() == Some(key))
+    })
+}
+
 fn take_warm(constructor: &Function, scene_key: Option<&str>) -> Option<Rc<Canvas>> {
     loop {
         let warm = WARM_POOL.with(|pool| {

@@ -254,8 +254,16 @@ fn warm_projection(
     let payload = Rc::new(project(Some(format!("warm:{generation}")))?);
     WARM_PROJECTION_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
+        // Intermediate model deliveries on one canvas must not evict the
+        // only projection key that can reacquire a different parked canvas.
         if cache.len() >= WARM_PROJECTION_CAPACITY {
-            cache.remove(0);
+            let oldest_unparked = cache.iter().position(|(_, scene)| {
+                !scene
+                    .warm_scene_key
+                    .as_deref()
+                    .is_some_and(boardstudio_web_host::renderer_host::has_parked_scene)
+            });
+            cache.remove(oldest_unparked.unwrap_or(0));
         }
         cache.push((key, payload.clone()));
     });

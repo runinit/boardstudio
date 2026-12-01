@@ -168,6 +168,10 @@ impl RendererPageHost {
 /// Dispose any parked warm WebGL2 renderer host (no-op natively).
 pub fn clear_warm_pool() {}
 
+pub fn has_parked_scene(_key: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
