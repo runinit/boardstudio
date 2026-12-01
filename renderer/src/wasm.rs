@@ -495,6 +495,7 @@ struct RenderObject {
     pick_chunks: std::cell::OnceCell<Vec<PickChunk>>,
     shadow_footprint: std::cell::RefCell<Option<crate::contact_shadow::ShadowFootprint>>,
     local_aabb: Option<(Vec3, Vec3)>,
+    finite_shadow_vertices: bool,
     lines: Option<Gm<WorldLines, SectionMaterial>>,
     edges: Option<Gm<Mesh, SectionMaterial>>,
     edges_pending: bool,

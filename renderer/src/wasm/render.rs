@@ -640,11 +640,17 @@ impl Renderer {
                 ]
             })
             .collect();
+        // AABB min/max can ignore NaN, so certify finiteness during the same walk.
+        let mut finite_shadow_vertices = true;
         let (low, high) = bounds_of(
             item.positions
                 .iter()
                 .copied()
-                .chain(item.lines.iter().copied()),
+                .chain(item.lines.iter().copied())
+                .inspect(|point| {
+                    finite_shadow_vertices &=
+                        point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+                }),
         );
         let local_aabb = low.x.is_finite().then_some((low, high));
         // Feature edges are skipped only where no display mode can show them:
@@ -728,6 +734,7 @@ impl Renderer {
             pick_chunks: std::cell::OnceCell::new(),
             shadow_footprint: Default::default(),
             local_aabb,
+            finite_shadow_vertices,
             lines,
             edges: None,
             edges_pending,

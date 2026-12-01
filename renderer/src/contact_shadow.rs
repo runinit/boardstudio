@@ -1,3 +1,4 @@
+use std::ops::Range;
 use three_d::Vec3;
 
 const HEIGHT_FALLOFF: f32 = 0.09;
@@ -34,6 +35,16 @@ pub(crate) struct ShadowFootprint {
     pixels: Vec<f32>,
 }
 
+impl ShadowFootprint {
+    pub(crate) fn matches(&self, raster: ShadowRaster) -> bool {
+        self.raster == raster
+    }
+}
+
+fn average_height(a: f32, b: f32, c: f32) -> f32 {
+    (a + b + c) * (1.0 / 3.0)
+}
+
 fn coverage(avg_z: f32, min_z: f32) -> f32 {
     let dz = (avg_z - min_z).max(0.0);
     ((1.0 / (1.0 + dz * HEIGHT_FALLOFF) - MIN_COVERAGE) / (1.0 - MIN_COVERAGE)).clamp(0.0, 1.0)
@@ -48,6 +59,59 @@ impl ShadowRaster {
         }
     }
 
+    fn pixel_ranges(&self, (low, high): (Vec3, Vec3)) -> (Range<usize>, Range<usize>) {
+        let [x, y, w, h] = self.bounds;
+        let limit = self.size as f32;
+        let range = |low: f32, high: f32, origin: f32, span: f32| {
+            let scale = limit / span.max(1e-3);
+            let begin = ((low - origin) * scale - 0.5).ceil().clamp(0., limit) as usize;
+            let end = (((high - origin) * scale - 0.5).floor() + 1.).clamp(0., limit) as usize;
+            begin..end
+        };
+        (range(low.x, high.x, x, w), range(low.y, high.y, y, h))
+    }
+
+    /// Bounds must enclose finite, unposed vertices. The rounded additions and
+    /// positive multiply in average_height are monotone in each operand, and
+    /// coverage decreases with height. Test the unblurred maximum directly.
+    pub(crate) fn covered(
+        &self,
+        grid: &[f32],
+        bounds: (Vec3, Vec3),
+        triangle_count: usize,
+    ) -> bool {
+        let (low, high) = bounds;
+        let [x, y, w, h] = self.bounds;
+        let limit = self.size as f32;
+        let min_height = average_height(low.z, low.z, low.z);
+        let max_height = average_height(high.z, high.z, high.z);
+        if !(self.min_z.is_finite()
+            && self.bounds.iter().all(|value| value.is_finite())
+            && w > 0.
+            && h > 0.
+            && min_height.is_finite()
+            && max_height.is_finite()
+            && low.x >= x
+            && low.y >= y
+            && (high.x - x) * (limit / w.max(1e-3)) < limit
+            && (high.y - y) * (limit / h.max(1e-3)) < limit)
+        {
+            return false;
+        }
+        let (cols, rows) = self.pixel_ranges(bounds);
+        let area = cols.len() * rows.len();
+        if area == 0 || area >= triangle_count {
+            return false;
+        }
+        let weight = coverage(min_height, self.min_z);
+        rows.into_iter().all(|row| {
+            let start = row * self.size;
+            grid[start + cols.start..start + cols.end]
+                .iter()
+                .all(|&pixel| pixel >= weight)
+        })
+    }
+
     /// Cache dense, unposed geometry when its projected footprint costs less
     /// to retain and merge than walking the triangle soup. Scratch rows use
     /// the original raster coordinates to keep the pixel-center arithmetic exact.
@@ -59,17 +123,7 @@ impl ShadowRaster {
         bounds: (Vec3, Vec3),
         cached: &mut Option<ShadowFootprint>,
     ) {
-        let (low, high) = bounds;
-        let [x, y, w, h] = self.bounds;
-        let range = |low: f32, high: f32, origin: f32, span: f32| {
-            let limit = self.size as f32;
-            let scale = limit / span.max(1e-3);
-            let begin = ((low - origin) * scale - 0.5).ceil().clamp(0., limit) as usize;
-            let end = (((high - origin) * scale - 0.5).floor() + 1.).clamp(0., limit) as usize;
-            begin..end
-        };
-        let cols = range(low.x, high.x, x, w);
-        let rows = range(low.y, high.y, y, h);
+        let (cols, rows) = self.pixel_ranges(bounds);
         let area = cols.len() * rows.len();
         if area == 0 {
             return;
@@ -79,7 +133,7 @@ impl ShadowRaster {
             return;
         }
         let row_range = |row| row * self.size + cols.start..row * self.size + cols.end;
-        if cached.as_ref().is_none_or(|entry| entry.raster != *self) {
+        if cached.as_ref().is_none_or(|entry| !entry.matches(*self)) {
             for row in rows.clone() {
                 scratch[row_range(row)].fill(0.);
             }
@@ -140,7 +194,7 @@ impl ShadowRaster {
             if area.abs() < 1e-4 {
                 continue;
             }
-            let avg_z = (a.z + b.z + c.z) * (1.0 / 3.0);
+            let avg_z = average_height(a.z, b.z, c.z);
             let weight = coverage(avg_z, min_z);
             if weight <= 0.0 {
                 continue;
@@ -350,6 +404,76 @@ mod tests {
                 finish_shadow(&mut expected, &mut vec![0.; size * size], size)
             );
         }
+    }
+
+    #[test]
+    fn coverage_proof_preserves_raw_maximum_with_slopes_and_holes() {
+        let size = 32;
+        let raster = ShadowRaster::new(0., [0., 0., 32., 32.], size);
+        let [a, b, c, d] = [
+            [4.5, 6.5, 1.125],
+            [20.5, 6.5, 6.5],
+            [20.5, 20.5, 2.25],
+            [4.5, 20.5, 3.75],
+        ]
+        .map(Vec3::from);
+        let flat = |point: Vec3| Vec3::new(point.x, point.y, 0.);
+        let dense: Vec<_> = [[a, b, c], [a, c, d]]
+            .into_iter()
+            .cycle()
+            .take(800)
+            .collect();
+        let bounds = (a, Vec3::new(c.x, c.y, b.z));
+        for hole in [false, true] {
+            let mut grid = vec![0.; size * size];
+            raster.accumulate(
+                &mut grid,
+                [[a, b, c].map(flat), [a, c, d].map(flat)].into_iter(),
+            );
+            if hole {
+                grid[9 * size + 12] = 0.;
+            }
+            let mut expected = grid.clone();
+            raster.accumulate(&mut expected, dense.iter().copied());
+            let covered = raster.covered(&grid, bounds, dense.len());
+            assert_eq!(covered, !hole);
+            if !covered {
+                raster.accumulate_mesh(
+                    &mut grid,
+                    &mut vec![0.; size * size],
+                    &dense,
+                    bounds,
+                    &mut None,
+                );
+            }
+            assert!(
+                grid.iter()
+                    .map(|v| v.to_bits())
+                    .eq(expected.iter().map(|v| v.to_bits()))
+            );
+        }
+    }
+
+    #[test]
+    fn coverage_proof_declines_clipped_expensive_and_uncertain_rectangles() {
+        let raster = ShadowRaster::new(0., [0., 0., 32., 32.], 32);
+        let grid = vec![1.; 32 * 32];
+        let low = Vec3::new(4., 5., 1.);
+        let high = Vec3::new(20., 22., 2.);
+        for (bounds, triangles) in [
+            ((Vec3::new(-0.125, low.y, low.z), high), 800),
+            ((low, Vec3::new(32., high.y, high.z)), 800),
+            ((low, Vec3::new(high.x, high.y, f32::INFINITY)), 800),
+            ((low, Vec3::new(high.x, high.y, f32::MAX)), 800),
+            ((low, high), 129),
+            ((low, low), 800),
+        ] {
+            assert!(!raster.covered(&grid, bounds, triangles));
+        }
+        assert!(raster.covered(&grid, (low, high), 800));
+        let near = ShadowRaster::new(-1., [0., 0., 32., 32.], 32);
+        let middle_coverage = vec![coverage(3., -1.); 32 * 32];
+        assert!(!near.covered(&middle_coverage, (low, high), 800));
     }
 
     #[test]
