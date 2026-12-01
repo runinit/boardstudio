@@ -1,6 +1,7 @@
 //! Discrete plate supports and their matching case/retainer geometry.
 use super::*;
-use crate::geometry2d::{add, distance, overlaps, paths, polygon_path, scale, sub};
+pub(super) use crate::geometry2d::paths;
+use crate::geometry2d::{add, distance, overlaps, scale, sub};
 mod internal;
 pub(super) use internal::reconcile_installation;
 pub(super) const INTERNAL_GASKET_TRAVEL: f64 = 0.2;
@@ -51,21 +52,46 @@ pub(crate) fn gasket_pad_footprint(
     )
 }
 fn union(contours: &[Contour], extras: &[Vec<Vec2>]) -> Vec<Contour> {
-    let Some((first, rest)) = extras.split_first() else {
+    if extras.is_empty() {
         return contours.to_vec();
-    };
-    let mut shapes = crate::geometry::overlay(
-        &paths(contours),
-        &polygon_path(first),
+    }
+    // Every extra is a simple ring, so counter-clockwise orientation keeps
+    // each clip shape's winding in `{0, 1}`: one `NonZero` union folds all
+    // remaining extras at once instead of a sequential overlay chain. NEVER
+    // batch overlapping polygons here under `FillRule::EvenOdd`. Subject
+    // rings keep their hole-matched orientation (CCW outers, CW holes) so
+    // holes still subtract under `NonZero`.
+    let subject: Vec<FloatPath> = contours
+        .iter()
+        .map(|contour| {
+            let path: FloatPath = contour
+                .points
+                .iter()
+                .map(|point| [point.x, point.y])
+                .collect();
+            if contour.hole {
+                crate::geometry::ensure_cw(&path)
+            } else {
+                crate::geometry::ensure_ccw(&path)
+            }
+        })
+        .collect();
+    let clips: Vec<Vec<FloatPath>> = extras
+        .iter()
+        .map(|extra| {
+            vec![crate::geometry::ensure_ccw(
+                &extra
+                    .iter()
+                    .map(|point| [point.x, point.y])
+                    .collect::<Vec<_>>(),
+            )]
+        })
+        .collect();
+    let shapes = crate::geometry::overlay_non_zero(
+        &subject,
+        &clips,
         crate::geometry::BooleanOverlayRule::Union,
     );
-    for extra in rest {
-        shapes = crate::geometry::overlay(
-            &shapes,
-            &polygon_path(extra),
-            crate::geometry::BooleanOverlayRule::Union,
-        );
-    }
     crate::geometry2d::shapes_ref_to_contours(&shapes)
 }
 fn simple_ring(contour: &Contour) -> Contour {
@@ -437,11 +463,44 @@ pub(super) fn subtract_plate_cuts(
     cuts: &[Vec<Vec2>],
     slot_semantics: &[String],
 ) -> Result<(), String> {
-    let mut contours = result.plate_contours.clone();
-    for cut in cuts {
-        contours = crate::geometry2d::subtract_polygon(&contours, cut);
+    if !cuts.is_empty() {
+        // Every cut is a simple ring: counter-clockwise orientation keeps each
+        // clip shape's winding at `{1}`, so one `NonZero` difference removes
+        // the union of all cuts (duplicates and overlaps subtract exactly
+        // once). NEVER batch overlapping cuts here under `FillRule::EvenOdd`.
+        let subject: Vec<FloatPath> = result
+            .plate_contours
+            .iter()
+            .map(|contour| {
+                let path: FloatPath = contour
+                    .points
+                    .iter()
+                    .map(|point| [point.x, point.y])
+                    .collect();
+                if contour.hole {
+                    crate::geometry::ensure_cw(&path)
+                } else {
+                    crate::geometry::ensure_ccw(&path)
+                }
+            })
+            .collect();
+        let clips: Vec<Vec<FloatPath>> = cuts
+            .iter()
+            .map(|cut| {
+                vec![crate::geometry::ensure_ccw(
+                    &cut.iter()
+                        .map(|point| [point.x, point.y])
+                        .collect::<Vec<_>>(),
+                )]
+            })
+            .collect();
+        let shapes = crate::geometry::overlay_non_zero(
+            &subject,
+            &clips,
+            crate::geometry::BooleanOverlayRule::Difference,
+        );
+        result.plate_contours = crate::geometry2d::shapes_ref_to_contours(&shapes);
     }
-    result.plate_contours = contours;
     let plate = result
         .case
         .bodies

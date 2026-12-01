@@ -108,14 +108,35 @@ impl InternalGasket<'_> {
         let id = region_id(self.document, &self.config.board_id, ring, index);
         let closure_ring = placement::closure_ring(ring);
         let land_half = policy.land_half;
+        // Test containment against this region's own outer half only: the
+        // candidate ring already traces `rings[index]`, so other halves can
+        // never contain its lands. Cap AABBs are hoisted out of the
+        // ~300-candidate loop; the `overlaps` overlay runs only when the
+        // land AABB actually intersects a cap AABB.
+        let outer_half = std::slice::from_ref(&self.outer[index]);
+        let cap_bounds: Vec<(Vec2, Vec2)> = caps
+            .iter()
+            .map(|cap| crate::geometry2d::points_bounds(cap))
+            .collect();
         let available: Vec<_> = candidates(&closure_ring, land_half + 1.)
             .into_iter()
             .filter(|c| {
                 let land = (policy.land_poly)(c, 0., self.settings.tolerance);
-                contained(&land, self.outer)
-                    && !overlaps(&land, &ring.points)
-                    && !caps.iter().any(|o| overlaps(&land, o))
-                    && (policy.wall_ok)(c)
+                if !contained(&land, outer_half) || overlaps(&land, &ring.points) {
+                    return false;
+                }
+                let (land_min, land_max) = crate::geometry2d::points_bounds(&land);
+                let hits_cap =
+                    caps.iter()
+                        .zip(cap_bounds.iter())
+                        .any(|(cap, (cap_min, cap_max))| {
+                            land_min.x < cap_max.x
+                                && land_max.x > cap_min.x
+                                && land_min.y < cap_max.y
+                                && land_max.y > cap_min.y
+                                && overlaps(&land, cap)
+                        });
+                !hits_cap && (policy.wall_ok)(c)
             })
             .collect();
         if let Some(saved) = self

@@ -96,25 +96,99 @@ pub(super) fn keycap_envelopes(
     Ok(caps)
 }
 
-/// Polygon containment reusing one [`OutlineClipper`] across the whole offset
-/// search instead of allocating a fresh overlay adapter per check.
+/// Polygon containment via the shared [`crate::geometry2d::polygon_within_contours`]
+/// fast path (strictly-inside polygons skip `i_overlay` entirely). The
+/// `clipper` parameter is kept so existing call sites stay unchanged; the
+/// overlay adapter itself is no longer used.
 fn contained_reused(
-    clipper: &mut crate::geometry::OutlineClipper,
+    _clipper: &mut crate::geometry::OutlineClipper,
     points: &[Vec2],
     contours: &[Contour],
 ) -> bool {
-    if !crate::geometry2d::is_finite_polygon(points) {
-        return false;
-    }
-    clipper
-        .difference(
-            &crate::geometry2d::polygon_path(points),
-            &crate::geometry2d::paths(contours),
-        )
-        .is_empty()
+    crate::geometry2d::polygon_within_contours(points, contours)
 }
 
+/// FNV-1a over the exact input bytes. The cache stores the full key bytes
+/// alongside the hash and only hits on exact byte equality, so two
+/// different inputs can never alias to a stale result.
+fn required_offset_fingerprint(
+    rings: &[Contour],
+    envelopes: &[Vec<Vec2>],
+    revision: u64,
+) -> (u64, Vec<u8>) {
+    fn mix(hash: &mut u64, bytes: &[u8], key: &mut Vec<u8>) {
+        key.extend_from_slice(bytes);
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut key = Vec::new();
+    mix(&mut hash, &revision.to_le_bytes(), &mut key);
+    mix(&mut hash, &(rings.len() as u64).to_le_bytes(), &mut key);
+    for ring in rings {
+        mix(&mut hash, &[u8::from(ring.hole)], &mut key);
+        mix(
+            &mut hash,
+            &(ring.points.len() as u64).to_le_bytes(),
+            &mut key,
+        );
+        for point in &ring.points {
+            mix(&mut hash, &point.x.to_bits().to_le_bytes(), &mut key);
+            mix(&mut hash, &point.y.to_bits().to_le_bytes(), &mut key);
+        }
+    }
+    mix(&mut hash, &(envelopes.len() as u64).to_le_bytes(), &mut key);
+    for points in envelopes {
+        mix(&mut hash, &(points.len() as u64).to_le_bytes(), &mut key);
+        for point in points {
+            mix(&mut hash, &point.x.to_bits().to_le_bytes(), &mut key);
+            mix(&mut hash, &point.y.to_bits().to_le_bytes(), &mut key);
+        }
+    }
+    (hash, key)
+}
+
+type RequiredOffsetCacheValue = Result<f64, String>;
+
 pub(super) fn required_offset(
+    rings: &[Contour],
+    envelopes: &[Vec<Vec2>],
+    revision: u64,
+) -> Result<f64, String> {
+    thread_local! {
+        static ENTRIES: std::cell::RefCell<
+            std::collections::VecDeque<(u64, Vec<u8>, RequiredOffsetCacheValue)>,
+        > = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let (fingerprint, key) = required_offset_fingerprint(rings, envelopes, revision);
+    if let Some(hit) = ENTRIES.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        let position = entries
+            .iter()
+            .position(|(cached_fingerprint, cached_key, _)| {
+                *cached_fingerprint == fingerprint && cached_key == &key
+            })?;
+        let entry = entries.remove(position)?;
+        let value = entry.2.clone();
+        entries.push_back(entry);
+        Some(value)
+    }) {
+        return hit;
+    }
+    let computed = compute_required_offset(rings, envelopes, revision);
+    ENTRIES.with(|entries| {
+        let mut entries = entries.borrow_mut();
+        if entries.len() >= 8 {
+            entries.pop_front();
+        }
+        entries.push_back((fingerprint, key, computed.clone()));
+    });
+    computed
+}
+
+fn compute_required_offset(
     rings: &[Contour],
     envelopes: &[Vec<Vec2>],
     revision: u64,
