@@ -1,16 +1,18 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
 use super::{
-    CanvasAttributes, CaseCanvasScene, HighlightSeverity, LivePreviewBuffers, ParkPlacement,
-    ProjectedPoint, RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status, WARM_POOL_CAPACITY,
-    body_patch::BodyPatch, model_reuse::retained_models, park_placement, parse_css_color,
+    CanvasAttributes, CaseCanvasScene, CaseSceneBase, HighlightSeverity, LivePreviewBuffers,
+    ParkPlacement, ProjectedPoint, RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status,
+    WARM_POOL_CAPACITY, body_patch::BodyPatch, model_reuse::retained_models, park_placement,
+    parse_css_color,
 };
 use crate::dom::js_error;
 use boardstudio_application::Scope;
-use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
+use boardstudio_model::model::{Contour, PcbModel, PcbSurface, Pose2, Vec2};
+use js_sys::{Array, Float32Array, Function, JSON, Object, Promise, Reflect};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
@@ -1508,9 +1510,7 @@ fn scene_packet(
 ) -> Result<JsValue, String> {
     let js = json_to_js(input)?;
     let packet = if let Some(base) = meshes.and_then(|meshes| meshes.base_scene.as_ref()) {
-        let base = cached_base_object(base)?
-            .dyn_into::<Object>()
-            .map_err(|_| "Renderer base scene packet must be an object")?;
+        let base = base.object()?;
         let input = js
             .dyn_ref::<Object>()
             .ok_or("Renderer scene packet must be an object")?;
@@ -1555,35 +1555,56 @@ fn attach_mesh_buffers(
     Ok(())
 }
 
-// Converted base-scene packets keyed by their immutable Rust allocation.
-// `Object::assign` mutates its target, so the pristine conversion is cached
-// and merged into a scratch object per scene instead of re-serializing the
-// same static JSON on every `setScene`. A small `Vec` (linear scan, cleared
-// past 8 entries) keeps the `thread_local!` initializer `const`.
-thread_local! {
-    static BASE_SCENE_CACHE: RefCell<Vec<(Weak<Value>, JsValue)>> = const { RefCell::new(Vec::new()) };
-}
-
-fn cached_base_object(base: &Rc<Value>) -> Result<JsValue, String> {
-    let key = Rc::downgrade(base);
-    if let Some(hit) = BASE_SCENE_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .iter()
-            .find(|(entry, _)| entry.ptr_eq(&key))
-            .map(|(_, js)| js.clone())
-    }) {
-        return Ok(hit);
-    }
-    let js = json_to_js(base)?;
-    BASE_SCENE_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= 8 {
-            cache.clear();
+impl CaseSceneBase {
+    fn object(&self) -> Result<Object, String> {
+        if let Some(object) = self.object.get() {
+            return Ok(object.clone());
         }
-        cache.push((key, js.clone()));
-    });
-    Ok(js)
+        #[derive(serde::Serialize)]
+        struct Board<'a> {
+            contours: &'a [Contour],
+            holes: &'a [Vec<Vec2>],
+            models: &'a [PcbModel],
+            revision: u64,
+            surfaces: &'a [PcbSurface],
+            thickness: f64,
+        }
+        #[derive(serde::Serialize)]
+        struct Reference {
+            elevation: f64,
+            pose: Pose2,
+        }
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Base<'a> {
+            board: Board<'a>,
+            module_bodies: [(); 0],
+            reference: Option<Reference>,
+        }
+        // Stream the typed board into one string and parse it on the JS side.
+        // The cached object is released with the PCB that owns it.
+        let json = serde_json::to_string(&Base {
+            board: Board {
+                contours: self.contours(),
+                holes: &self.preview.holes,
+                models: &self.preview.models,
+                revision: 0,
+                surfaces: &self.preview.surfaces,
+                thickness: self.preview.thickness,
+            },
+            module_bodies: [],
+            reference: self.reference().map(|reference| Reference {
+                elevation: reference.elevation,
+                pose: reference.pose,
+            }),
+        })
+        .map_err(|error| error.to_string())?;
+        let object = JSON::parse(&json)
+            .map_err(js_error)?
+            .dyn_into::<Object>()
+            .map_err(|_| "Renderer base scene packet must be an object")?;
+        Ok(self.object.get_or_init(|| object).clone())
+    }
 }
 
 /// Convert a JSON packet into plain JS objects (not ES `Map`s) so `Object.assign`

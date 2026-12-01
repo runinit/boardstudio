@@ -2,6 +2,7 @@ use super::{
     SceneMeshBuffers,
     body_patch::{authored_scene_matches, same_buffer},
 };
+use boardstudio_model::model::PcbModel;
 use serde_json::Value;
 use std::{collections::HashMap, rc::Rc};
 
@@ -19,13 +20,11 @@ pub(super) fn retained_models(
     }
     let old_base = old.base_scene.as_ref()?;
     let base = next.base_scene.as_ref()?;
-    let old_board = &old_base["board"];
-    let board = &base["board"];
-    if old_base["reference"] != base["reference"] || old_board["thickness"] != board["thickness"] {
+    if !old_base.same_placement(base) {
         return None;
     }
-    let old_descriptors = model_descriptors(old_board)?;
-    let descriptors = model_descriptors(board)?;
+    let old_descriptors = model_descriptors(&old_base.preview().models)?;
+    let descriptors = model_descriptors(&base.preview().models)?;
     let mut old_rows: HashMap<_, _> = old
         .models
         .iter()
@@ -54,11 +53,10 @@ pub(super) fn retained_models(
     retained.contains(&true).then_some(retained)
 }
 
-fn model_descriptors(board: &Value) -> Option<HashMap<&str, &Value>> {
-    let models = board["models"].as_array()?;
+fn model_descriptors(models: &[PcbModel]) -> Option<HashMap<&str, &PcbModel>> {
     let mut by_id = HashMap::with_capacity(models.len());
     for model in models {
-        if by_id.insert(model["id"].as_str()?, model).is_some() {
+        if by_id.insert(model.id.as_str(), model).is_some() {
             return None;
         }
     }
@@ -80,7 +78,8 @@ fn same_optional(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::renderer_host::SceneMeshEntry;
+    use crate::renderer_host::{CaseSceneBase, SceneMeshEntry};
+    use boardstudio_model::model::{BoardReference, Pose2, Side, Vec2, Vec3};
     use serde_json::json;
 
     #[test]
@@ -90,17 +89,33 @@ mod tests {
             "hidden": [], "mechanicalStack": []
         });
         let base = |at| {
-            Rc::new(json!({
-                "board": {
-                    "thickness": 1.6, "surfaces": [at],
-                    "models": [
-                        {"id": "stable", "pose": 1},
-                        {"id": "moved", "pose": at},
-                        {"id": "changed-asset", "pose": 3},
-                        {"id": "changed-lines", "pose": 4},
-                    ]
+            let mut base = CaseSceneBase::outline(1.6, Vec::new());
+            base.preview.models = [
+                ("stable", 1.0),
+                ("moved", at),
+                ("changed-asset", 3.0),
+                ("changed-lines", 4.0),
+            ]
+            .into_iter()
+            .map(|(id, x)| PcbModel {
+                id: id.into(),
+                reference: id.into(),
+                path: "models/part.step".into(),
+                pose: Pose2 {
+                    at: Vec2 { x, y: 0.0 },
+                    rotation: 0.0,
                 },
-            }))
+                side: Side::Front,
+                offset: Vec3::default(),
+                rotation: Vec3::default(),
+                scale: Vec3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            })
+            .collect();
+            Rc::new(base)
         };
         let entry = |id: &str| SceneMeshEntry {
             id: id.into(),
@@ -113,7 +128,7 @@ mod tests {
             lines: Some(Rc::from([1., 2., 3., 4., 5., 6.])),
         };
         let old = SceneMeshBuffers {
-            base_scene: Some(base(2)),
+            base_scene: Some(base(2.0)),
             models: ["stable", "moved", "changed-asset", "changed-lines"]
                 .into_iter()
                 .map(entry)
@@ -121,7 +136,7 @@ mod tests {
             ..Default::default()
         };
         let mut next = old.clone();
-        next.base_scene = Some(base(5));
+        next.base_scene = Some(base(5.0));
         next.models[0].lines = entry("stable").lines;
         next.models[2].positions = Rc::from([4., 5., 6.]);
         next.models[3].lines = Some(Rc::from([1., 2., 3., 4., 5., 7.]));
@@ -131,8 +146,20 @@ mod tests {
             retained_models(&input, &old, &input, &next),
             Some(vec![false, false, false, false, true])
         );
-        Rc::make_mut(next.base_scene.as_mut().unwrap())["reference"] =
-            json!({"pose": {"at": {"x": 1}}});
+        Rc::get_mut(next.base_scene.as_mut().unwrap())
+            .unwrap()
+            .reference = Some(BoardReference {
+            id: "import".into(),
+            board_id: "board".into(),
+            asset_id: "pcb".into(),
+            enabled: true,
+            pose: Pose2 {
+                at: Vec2 { x: 1.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            elevation: 0.0,
+            model_assets: Default::default(),
+        });
         assert_eq!(retained_models(&input, &old, &input, &next), None);
     }
 }

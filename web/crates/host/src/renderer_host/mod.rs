@@ -2,8 +2,7 @@
 //!
 //! The backend is selected by target (`web.rs` on wasm32, `inert.rs`
 //! natively); both expose the same item names so viewport code calls without
-//! `cfg`. Scene packets cross the boundary as `serde_json::Value`; only the
-//! wasm backend converts them to JS values.
+//! `cfg`. The wasm backend materializes scene packets for JavaScript.
 #[cfg(target_arch = "wasm32")]
 #[path = "web.rs"]
 mod backend;
@@ -17,6 +16,8 @@ mod body_patch;
 mod model_reuse;
 
 use boardstudio_application::Scope;
+use boardstudio_model::model::{BoardReference, Contour, PcbPreview};
+use std::rc::Rc;
 
 pub use backend::*;
 
@@ -85,14 +86,85 @@ pub struct CaseCanvasScene<'a> {
     pub pcb_ready: bool,
 }
 
+/// The immutable PCB source shared by Case projections and renderer replay.
+#[derive(Debug)]
+pub struct CaseSceneBase {
+    preview: PcbPreview,
+    contours: Vec<Contour>,
+    reference: Option<BoardReference>,
+    #[cfg(target_arch = "wasm32")]
+    object: std::cell::OnceCell<js_sys::Object>,
+}
+
+impl CaseSceneBase {
+    pub fn new(
+        preview: PcbPreview,
+        contours: Vec<Contour>,
+        reference: Option<BoardReference>,
+    ) -> Self {
+        Self {
+            preview,
+            contours,
+            reference,
+            #[cfg(target_arch = "wasm32")]
+            object: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub fn outline(thickness: f64, contours: Vec<Contour>) -> Self {
+        Self::new(
+            PcbPreview {
+                revision: 0,
+                thickness,
+                contours: Vec::new(),
+                surfaces: Vec::new(),
+                holes: Vec::new(),
+                models: Vec::new(),
+                diagnostics: Vec::new(),
+            },
+            contours,
+            None,
+        )
+    }
+
+    pub fn preview(&self) -> &PcbPreview {
+        &self.preview
+    }
+
+    pub fn contours(&self) -> &[Contour] {
+        &self.contours
+    }
+
+    pub fn reference(&self) -> Option<&BoardReference> {
+        self.reference.as_ref()
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn same_placement(&self, other: &Self) -> bool {
+        let placement = |reference: Option<&BoardReference>| {
+            reference.map(|reference| (reference.pose, reference.elevation))
+        };
+        self.preview.thickness == other.preview.thickness
+            && placement(self.reference()) == placement(other.reference())
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn same_board(&self, other: &Self) -> bool {
+        self.same_placement(other)
+            && self.contours == other.contours
+            && self.preview.holes == other.preview.holes
+            && self.preview.surfaces == other.preview.surfaces
+            && self.preview.models == other.preview.models
+    }
+}
+
 /// Typed mesh payload transferred to the 3D renderer as `Float32Array` buffers instead of
 /// JSON number arrays, avoiding per-coordinate JS/WASM boundary calls.
 #[derive(Clone, Default)]
 pub struct SceneMeshBuffers {
     pub bodies: Vec<SceneMeshEntry>,
     pub models: Vec<SceneMeshEntry>,
-    /// Static JSON fields shared by successive projections of the same base.
-    pub base_scene: Option<std::rc::Rc<serde_json::Value>>,
+    pub base_scene: Option<Rc<CaseSceneBase>>,
     /// Optional geometry hashes parallel to `bodies`. Missing hashes use Rc identity.
     pub body_hashes: Vec<Option<u64>>,
 }

@@ -12,8 +12,9 @@ use crate::model_delivery::{
 use crate::runtime::content_fingerprint;
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::Contour;
-use boardstudio_model::model::{BoardReference, Part, PcbPreview, ProjectDoc, Transform, Vec2};
+use boardstudio_model::model::{Part, PcbPreview, ProjectDoc, Transform, Vec2};
 use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
+use boardstudio_web_host::renderer_host::CaseSceneBase;
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::{Rc, Weak},
@@ -175,10 +176,8 @@ pub struct NativePreviewSnapshot {
     pub owner: CasePreviewOwnerIdentity,
     pub lease: Rc<CasePreviewOwnerLease>,
     pub inputs: Rc<CapturedCaseInputs>,
-    pub contours: Vec<boardstudio_model::model::Contour>,
     pub path_assets: BTreeMap<String, String>,
-    pub preview: PcbPreview,
-    pub board_reference: Option<BoardReference>,
+    pub pcb: Rc<CaseSceneBase>,
 }
 
 impl PartialEq for NativePreviewSnapshot {
@@ -298,7 +297,7 @@ pub fn native_preview_pick_part_id(
         &preview.inputs.0,
         &preview.inputs.1.transforms,
         &owner.scope.board_id,
-        &preview.preview,
+        preview.pcb.preview(),
         model_reference,
     )
 }
@@ -386,10 +385,8 @@ pub fn accept_native_preview(
         owner: capture.owner,
         lease: capture.lease,
         inputs: capture.inputs,
-        contours,
         path_assets: capture.path_assets,
-        preview,
-        board_reference,
+        pcb: Rc::new(CaseSceneBase::new(preview, contours, board_reference)),
     })
 }
 
@@ -675,10 +672,8 @@ mod native_preview_pick_tests {
             owner,
             lease,
             inputs: Rc::new((document, crate::test_support::empty_scene(0))),
-            contours: vec![],
             path_assets: BTreeMap::new(),
-            preview: board_preview,
-            board_reference: None,
+            pcb: Rc::new(CaseSceneBase::new(board_preview, vec![], None)),
         };
 
         assert_eq!(
@@ -706,6 +701,7 @@ mod native_preview_pick_tests {
 #[cfg(test)]
 mod capture_error_tests {
     use super::*;
+    use boardstudio_model::model::BoardReference;
 
     #[test]
     fn missing_board_source_only_reports_to_the_captured_owner() {
