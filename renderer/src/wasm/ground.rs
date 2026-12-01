@@ -3,6 +3,8 @@ use crate::contact_shadow::{SHADOW_FALLOFF_CAP, ShadowRaster, finish_shadow};
 use three_d::{Interpolation, Texture2D, Wrapping};
 
 const SHADOW_SIZE: usize = 128;
+// Small meshes are cheaper to rasterize directly than to queue for a coverage proof.
+const MIN_COVERAGE_TRIANGLES: usize = 128;
 const GRID_MINOR_MM: f32 = 19.05;
 const GRID_MAJOR_MM: f32 = GRID_MINOR_MM * 5.0;
 
@@ -255,17 +257,30 @@ impl GroundStage {
         let cap = pose_min.z + SHADOW_FALLOFF_CAP;
         self.shadow_grid.fill(0.);
         let raster = ShadowRaster::new(pose_min.z, self.shadow_rect, SHADOW_SIZE);
-        for (object, (low, high)) in posed.filter(|(_, (low, high))| {
+        // Seed coverage with cheap casters and retained footprints. Queue only
+        // dense misses, so same-bounds rebuilds and small scenes avoid sorting.
+        let mut dense_misses = Vec::new();
+        for (object, bounds) in posed.filter(|(_, (low, high))| {
             low.z <= cap && high.x >= x && low.x < x + width && high.y >= y && low.y < y + height
         }) {
             let pose = object.pose;
             if pose == Mat4::identity() {
+                let mut footprint = object.shadow_footprint.borrow_mut();
+                if object.triangles.len() > MIN_COVERAGE_TRIANGLES
+                    && object.finite_shadow_vertices
+                    && !footprint
+                        .as_ref()
+                        .is_some_and(|entry| entry.matches(raster))
+                {
+                    dense_misses.push((object, bounds));
+                    continue;
+                }
                 raster.accumulate_mesh(
                     &mut self.shadow_grid,
                     &mut self.shadow_scratch,
                     &object.triangles,
-                    (low, high),
-                    &mut object.shadow_footprint.borrow_mut(),
+                    bounds,
+                    &mut footprint,
                 );
             } else {
                 raster.accumulate(
@@ -274,6 +289,18 @@ impl GroundStage {
                         .triangles
                         .iter()
                         .map(|triangle| triangle.map(|p| (pose * p.extend(1.0)).truncate())),
+                );
+            }
+        }
+        dense_misses.sort_unstable_by(|a, b| a.1.0.z.total_cmp(&b.1.0.z));
+        for (object, bounds) in dense_misses {
+            if !raster.covered(&self.shadow_grid, bounds, object.triangles.len()) {
+                raster.accumulate_mesh(
+                    &mut self.shadow_grid,
+                    &mut self.shadow_scratch,
+                    &object.triangles,
+                    bounds,
+                    &mut object.shadow_footprint.borrow_mut(),
                 );
             }
         }
