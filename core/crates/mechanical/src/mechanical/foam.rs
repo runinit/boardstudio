@@ -3,6 +3,8 @@
 use super::{FloatPath, FloatShapes, expanded_outline, transform_part_points};
 use crate::geometry::{self, BooleanOverlayRule};
 use crate::model::*;
+use std::cell::RefCell;
+use std::collections::VecDeque;
 
 pub(super) fn fallback_foam_geometry(
     part: &Part,
@@ -43,72 +45,49 @@ pub(super) fn expanded_clearance(
         .ok_or_else(|| "Foam clearance collapsed while applying its margin".into())
 }
 
-/// FNV-1a over the exact contour bytes. The cache stores the full key
-/// bytes alongside the hash and only hits on exact byte equality, so two
-/// different inputs can never alias to a stale result.
-fn foam_contour_fingerprint(base: &[Contour], exclusions: &[Contour]) -> (u64, Vec<u8>) {
-    fn mix(hash: &mut u64, bytes: &[u8], key: &mut Vec<u8>) {
-        key.extend_from_slice(bytes);
-        for byte in bytes {
-            *hash ^= u64::from(*byte);
-            *hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    fn push_contours(hash: &mut u64, key: &mut Vec<u8>, contours: &[Contour]) {
-        mix(hash, &(contours.len() as u64).to_le_bytes(), key);
-        for contour in contours {
-            mix(hash, &[u8::from(contour.hole)], key);
-            mix(hash, &(contour.points.len() as u64).to_le_bytes(), key);
-            for point in &contour.points {
-                mix(hash, &point.x.to_bits().to_le_bytes(), key);
-                mix(hash, &point.y.to_bits().to_le_bytes(), key);
-            }
-        }
-    }
-    let mut hash = 0xcbf29ce484222325u64;
-    let mut key = Vec::new();
-    push_contours(&mut hash, &mut key, base);
-    push_contours(&mut hash, &mut key, exclusions);
-    (hash, key)
+// Compare the exact ordered contour data, including signed zero, without
+// allocating or hashing a serialized key on lookup.
+fn same_contour_bits(left: &[Contour], right: &[Contour]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left.hole == right.hole
+                && left.points.len() == right.points.len()
+                && left.points.iter().zip(&right.points).all(|(left, right)| {
+                    left.x.to_bits() == right.x.to_bits() && left.y.to_bits() == right.y.to_bits()
+                })
+        })
 }
 
 type FoamSubtractionCacheValue = Result<Vec<Contour>, String>;
 
-fn foam_subtraction_cache_lookup(
-    fingerprint: u64,
-    key: &[u8],
-) -> Option<FoamSubtractionCacheValue> {
-    thread_local! {
-        static ENTRIES: std::cell::RefCell<
-            std::collections::VecDeque<(u64, Vec<u8>, FoamSubtractionCacheValue)>,
-        > = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    }
-    ENTRIES.with(|entries| {
-        let mut entries = entries.borrow_mut();
-        let position = entries
-            .iter()
-            .position(|(cached_fingerprint, cached_key, _)| {
-                *cached_fingerprint == fingerprint && cached_key == key
-            })?;
-        let entry = entries.remove(position)?;
-        let value = entry.2.clone();
-        entries.push_back(entry);
-        Some(value)
-    })
+const FOAM_SUBTRACTION_CACHE_CAPACITY: usize = 8;
+
+struct FoamSubtractionEntry {
+    base: Vec<Contour>,
+    exclusions: Vec<Contour>,
+    result: FoamSubtractionCacheValue,
 }
 
-fn foam_subtraction_cache_store(fingerprint: u64, key: Vec<u8>, value: &FoamSubtractionCacheValue) {
-    thread_local! {
-        static ENTRIES: std::cell::RefCell<
-            std::collections::VecDeque<(u64, Vec<u8>, FoamSubtractionCacheValue)>,
-        > = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    }
-    ENTRIES.with(|entries| {
-        let mut entries = entries.borrow_mut();
-        if entries.len() >= 8 {
-            entries.pop_front();
-        }
-        entries.push_back((fingerprint, key, value.clone()));
+thread_local! {
+    static FOAM_SUBTRACTION_CACHE: RefCell<VecDeque<FoamSubtractionEntry>> =
+        const { RefCell::new(VecDeque::new()) };
+
+    #[cfg(test)]
+    static FOAM_OVERLAY_EXECUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn foam_subtraction_cache_lookup(
+    base: &[Contour],
+    exclusions: &[Contour],
+) -> Option<FoamSubtractionCacheValue> {
+    FOAM_SUBTRACTION_CACHE.with_borrow_mut(|entries| {
+        let position = entries.iter().rposition(|entry| {
+            same_contour_bits(exclusions, &entry.exclusions) && same_contour_bits(base, &entry.base)
+        })?;
+        let entry = entries.remove(position)?;
+        let value = entry.result.clone();
+        entries.push_back(entry);
+        Some(value)
     })
 }
 
@@ -153,6 +132,14 @@ pub(super) fn subtract_foam_exclusions(
     base: &[Contour],
     exclusions: &[Contour],
 ) -> Result<Vec<Contour>, String> {
+    // Only validated inputs that reached the overlay are cached. With no
+    // cuts, validate and return the original outer rings.
+    if (!exclusions.is_empty() || base.iter().any(|contour| contour.hole))
+        && let Some(cached) = foam_subtraction_cache_lookup(base, exclusions)
+    {
+        return cached;
+    }
+
     let path = |contour: &Contour| -> Result<FloatPath, String> {
         if contour.points.len() < 3
             || contour.points.iter().any(|point| {
@@ -191,10 +178,6 @@ pub(super) fn subtract_foam_exclusions(
     if cut_polys.is_empty() {
         return Ok(base.to_vec());
     }
-    let (fingerprint, cache_key) = foam_contour_fingerprint(base, exclusions);
-    if let Some(cached) = foam_subtraction_cache_lookup(fingerprint, &cache_key) {
-        return cached;
-    }
     // Base holes and exclusion cuts are all subtracted as clip shapes, so
     // orient every ring counter-clockwise: CCW clip winding ({1}) removes
     // each covered region exactly once under `FillRule::NonZero`.
@@ -206,32 +189,41 @@ pub(super) fn subtract_foam_exclusions(
         .into_iter()
         .map(|poly| vec![geometry::ensure_ccw(&poly)])
         .collect();
+    #[cfg(test)]
+    FOAM_OVERLAY_EXECUTIONS.with(|count| count.set(count.get() + 1));
     let output = geometry::overlay_non_zero(&solids, &cuts, BooleanOverlayRule::Difference);
-    if output.is_empty() {
-        let result: FoamSubtractionCacheValue =
-            Err("Foam clearances remove the complete sheet".into());
-        foam_subtraction_cache_store(fingerprint, cache_key, &result);
-        return result;
-    }
-    let result: FoamSubtractionCacheValue = Ok(output
-        .into_iter()
-        .flat_map(|shape| {
-            shape
-                .into_iter()
-                .enumerate()
-                .map(|(index, points)| Contour {
-                    hole: index > 0,
-                    points: points
-                        .into_iter()
-                        .map(|point| Vec2 {
-                            x: point[0],
-                            y: point[1],
-                        })
-                        .collect(),
-                })
-        })
-        .collect());
-    foam_subtraction_cache_store(fingerprint, cache_key, &result);
+    let result: FoamSubtractionCacheValue = if output.is_empty() {
+        Err("Foam clearances remove the complete sheet".into())
+    } else {
+        Ok(output
+            .into_iter()
+            .flat_map(|shape| {
+                shape
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, points)| Contour {
+                        hole: index > 0,
+                        points: points
+                            .into_iter()
+                            .map(|point| Vec2 {
+                                x: point[0],
+                                y: point[1],
+                            })
+                            .collect(),
+                    })
+            })
+            .collect())
+    };
+    FOAM_SUBTRACTION_CACHE.with_borrow_mut(|entries| {
+        if entries.len() >= FOAM_SUBTRACTION_CACHE_CAPACITY {
+            entries.pop_front();
+        }
+        entries.push_back(FoamSubtractionEntry {
+            base: base.to_vec(),
+            exclusions: exclusions.to_vec(),
+            result: result.clone(),
+        });
+    });
     result
 }
 
@@ -244,6 +236,97 @@ mod tests {
             hole,
             points: points.iter().map(|&[x, y]| Vec2 { x, y }).collect(),
         }
+    }
+
+    fn contour_bits(contours: &[Contour]) -> Vec<(bool, Vec<[u64; 2]>)> {
+        contours
+            .iter()
+            .map(|contour| {
+                let points = contour
+                    .points
+                    .iter()
+                    .map(|point| [point.x.to_bits(), point.y.to_bits()])
+                    .collect();
+                (contour.hole, points)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn foam_subtraction_caches_exact_inputs_and_evicts_the_least_recent_hit() {
+        let base = [contour(
+            &[[0., 0.], [32., 0.], [32., 32.], [0., 32.]],
+            false,
+        )];
+        let subtract = |index: usize| {
+            let x = index as f64 + 1.;
+            let cut = contour(&[[x, 1.], [x + 1., 1.], [x + 1., 2.], [x, 2.]], true);
+            subtract_foam_exclusions(&base, &[cut]).unwrap()
+        };
+
+        let first = contour_bits(&subtract(0));
+        assert_eq!(contour_bits(&subtract(0)), first);
+        assert_eq!(FOAM_OVERLAY_EXECUTIONS.get(), 1);
+
+        let second = contour_bits(&subtract(1));
+        assert_ne!(first, second);
+        assert_eq!(FOAM_OVERLAY_EXECUTIONS.get(), 2);
+        for index in 2..FOAM_SUBTRACTION_CACHE_CAPACITY {
+            subtract(index);
+        }
+        assert_eq!(contour_bits(&subtract(0)), first);
+        subtract(FOAM_SUBTRACTION_CACHE_CAPACITY);
+        assert_eq!(contour_bits(&subtract(0)), first);
+        assert_eq!(
+            FOAM_OVERLAY_EXECUTIONS.get(),
+            FOAM_SUBTRACTION_CACHE_CAPACITY + 1
+        );
+        assert_eq!(contour_bits(&subtract(1)), second);
+        assert_eq!(
+            FOAM_OVERLAY_EXECUTIONS.get(),
+            FOAM_SUBTRACTION_CACHE_CAPACITY + 2
+        );
+    }
+
+    #[test]
+    fn foam_cache_distinguishes_coordinate_bits_and_hole_flags() {
+        let mut base = [contour(&[[0., 0.], [8., 0.], [8., 8.], [0., 8.]], false)];
+        let mut exclusions = [contour(&[[2., 2.], [4., 2.], [4., 4.], [2., 4.]], true)];
+
+        subtract_foam_exclusions(&base, &exclusions).unwrap();
+        base[0].points[0].x = -0.;
+        subtract_foam_exclusions(&base, &exclusions).unwrap();
+        assert_eq!(FOAM_OVERLAY_EXECUTIONS.get(), 2);
+
+        exclusions[0].hole = false;
+        let cold = subtract_foam_exclusions(&base, &exclusions).unwrap();
+        assert_eq!(FOAM_OVERLAY_EXECUTIONS.get(), 3);
+        let warm = subtract_foam_exclusions(&base, &exclusions).unwrap();
+        assert_eq!(contour_bits(&warm), contour_bits(&cold));
+        assert_eq!(FOAM_OVERLAY_EXECUTIONS.get(), 3);
+    }
+
+    #[test]
+    fn foam_subtraction_preserves_no_cut_bypass_and_diagnostic_order() {
+        let base = [contour(&[[8., 8.], [8., 0.], [-0., 0.], [0., 8.]], false)];
+        let invalid_outer = [contour(&[[0., 0.], [8., 0.], [f64::INFINITY, 8.]], false)];
+        let invalid_hole = contour(&[[0., 0.], [1., 1.]], true);
+        let cover = contour(&[[-1., -1.], [9., -1.], [9., 9.], [-1., 9.]], true);
+        let error = |base: &[Contour], exclusions: &[Contour]| {
+            subtract_foam_exclusions(base, exclusions).unwrap_err()
+        };
+
+        let untouched = subtract_foam_exclusions(&base, &[]).unwrap();
+        assert_eq!(contour_bits(&untouched), contour_bits(&base));
+        assert!(error(&invalid_outer, &[]).contains("finite, in-range"));
+        assert!(error(&[], std::slice::from_ref(&invalid_hole)).contains("at least one outer"));
+        assert_eq!(FOAM_OVERLAY_EXECUTIONS.get(), 0);
+
+        let covered = error(&base, std::slice::from_ref(&cover));
+        assert!(covered.contains("remove the complete sheet"));
+        assert_eq!(error(&base, std::slice::from_ref(&cover)), covered);
+        assert!(error(&base, &[cover, invalid_hole]).contains("finite, in-range"));
+        assert_eq!(FOAM_OVERLAY_EXECUTIONS.get(), 1);
     }
 
     #[test]
@@ -297,6 +380,9 @@ mod tests {
             exclusions.push(rect(x, 5., x + 8., 15.));
         }
         let out = subtract_foam_exclusions(&base, &exclusions).unwrap();
+        let warm = subtract_foam_exclusions(&base, &exclusions).unwrap();
+        assert_eq!(contour_bits(&warm), contour_bits(&out));
+        assert_eq!(FOAM_OVERLAY_EXECUTIONS.get(), 1);
         assert_eq!(out.iter().filter(|c| !c.hole).count(), 1);
         let holes: Vec<_> = out.iter().filter(|c| c.hole).collect();
         assert_eq!(
