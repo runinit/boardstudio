@@ -118,3 +118,15 @@ python3 "$scratch/return-run.py" "$scratch/current-instrumented" loaded trace re
 python3 "$scratch/return-run.py" "$scratch/current-instrumented" loaded trace reproduce-return-filtered --native --repeat 5
 python3 "$scratch/return-summary.py" "$scratch"/reproduce-return-{stock,filtered}.json
 ```
+
+### Production package verification
+
+The coordinator compared the preceding gasket-integrated release (page WASM suffix `dxh687ee7f5c766824`) with the normal release built at `62e93b6` (`dxh70c65afff0d14c3`). Each package ran in a fresh headless Chrome session on the Radeon 780M. Three counter-settled Layout 3D → Case returns retained 130 accepted models, identical model and scene fingerprints, and the original Case canvas with zero scene submissions and body patches. The launch order was stock then filtered. The packages contained no scratch timing switch. Browser probes and CDP tracing were active in both sessions.
+
+| Endpoint from click | Stock median (range) | Filtered median (range) |
+| --- | ---: | ---: |
+| Main-thread application callback CPU | 277 ms (273–278) | 102 ms (100–108) |
+| Case draw | 323 ms (309–332) | 122 ms (121–125) |
+| Matched frame presentation | 348 ms (335–359) | 159 ms (147–193) |
+
+The stock trace recorded 9,787–9,799 Dioxus signal and memo span starts from input through draw on each warm return. The filtered package recorded zero. Its median presented frame was 189 ms earlier, with 99 ms still to remove for the 60 ms target. A single wall edit per package reached fresh presentation at 471 and 391 ms respectively, each with one body patch. These edit observations do not establish a repeatable wall-edit saving. Formatting, repo tooling, the full workspace suite including 2,203 native tests and browser checks, and release packaging passed. See `.evidence/logger-production-summary.log` for per-trial values, `.evidence/logger-production-assets.log` for the packages, and `.evidence/logger-production-directory.log` for the raw trace directory.
