@@ -75,10 +75,7 @@ impl Renderer {
         self.proxies.clear();
         self.live_highlights.clear();
         self.live_preview_active = false;
-        if let Some((center, radius)) = items.bounds {
-            self.bounds_center = center;
-            self.bounds_radius = radius.max(0.1);
-        }
+        self.update_scene_bounds();
         self.apply_state();
         // A `keepCamera` scene re-fits only when it replaces an empty scene and no
         // explicit pose/orbit/pan/zoom has placed the camera yet.
@@ -149,10 +146,9 @@ impl Renderer {
         }
         self.revision = input.revision;
         self.mechanical_stack = input.mechanical_stack;
-        let patch_ranks = precompute_stack_ranks(&self.mechanical_stack);
         self.focused_ids.clear();
         self.clear_live_preview();
-        let pcb_index = stack_index_with_ranks(&patch_ranks, "pcb");
+        let pcb_index = stack_index_with_ranks(&stack_ranks, "pcb");
         let pcb_explode = explode_offset(pcb_index);
         if let Some(base) = &mut self.board_base {
             base.explode = pcb_explode;
@@ -162,13 +158,20 @@ impl Renderer {
                 refresh_body_groups(&object.id, body, &mut object.groups, &self.mechanical_stack);
             }
             object.explode = object_explode_with_ranks(
-                &patch_ranks,
+                &stack_ranks,
                 &object.id,
                 &object.groups,
                 object.body.as_ref(),
                 (pcb_index >= 0).then_some(pcb_explode),
             );
         }
+        self.update_scene_bounds();
+        self.apply_state();
+        self.update_camera();
+        Ok(true)
+    }
+
+    fn update_scene_bounds(&mut self) {
         let (low, high) = bounds_of(
             self.objects
                 .iter()
@@ -179,9 +182,6 @@ impl Renderer {
             self.bounds_center = (low + high) / 2.0;
             self.bounds_radius = ((high - low).magnitude() / 2.0).max(0.1);
         }
-        self.apply_state();
-        self.update_camera();
-        Ok(true)
     }
 
     /// The scene objects as currently displayed: while a transient live board is
@@ -629,9 +629,8 @@ impl Renderer {
             })
             .collect();
         let (low, high) = bounds_of(
-            triangles
+            item.positions
                 .iter()
-                .flatten()
                 .copied()
                 .chain(item.lines.iter().copied()),
         );

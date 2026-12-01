@@ -3,7 +3,6 @@ use super::*;
 
 pub(super) struct BuiltScene {
     pub(super) objects: Vec<SceneObject>,
-    pub(super) bounds: Option<(Vec3, f32)>,
     pub(super) revision: u64,
     pub(super) keep_camera: bool,
     pub(super) board_base: Option<BoardBaseContext>,
@@ -16,7 +15,6 @@ impl BuiltScene {
     pub(super) fn empty() -> Self {
         Self {
             objects: Vec::new(),
-            bounds: None,
             revision: 0,
             keep_camera: true,
             board_base: None,
@@ -552,23 +550,6 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         );
     }
     batch_surfaces(&mut output.objects);
-    let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-    let mut max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for object in &output.objects {
-        for point in object.positions.iter().chain(&object.lines) {
-            min.x = min.x.min(point.x);
-            min.y = min.y.min(point.y);
-            min.z = min.z.min(point.z);
-            max.x = max.x.max(point.x);
-            max.y = max.y.max(point.y);
-            max.z = max.z.max(point.z);
-        }
-    }
-    if min.x.is_finite() {
-        let center = (min + max) / 2.0;
-        let radius = (max - min).magnitude() / 2.0;
-        output.bounds = Some((center, radius));
-    }
     output.mechanical_stack = input.mechanical_stack;
     Ok(output)
 }

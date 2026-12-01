@@ -11,6 +11,9 @@ mod backend;
 #[path = "inert.rs"]
 mod backend;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod body_patch;
+
 pub use backend::*;
 
 /// Backend-selected warm-pool capacity: Layout 3D, Keycaps 3D and Case 3D
@@ -77,8 +80,6 @@ pub struct CanvasAttributes<'a> {
 pub struct SceneMeshBuffers {
     pub bodies: Vec<SceneMeshEntry>,
     pub models: Vec<SceneMeshEntry>,
-    /// Identity of the assembly's board, references and other static geometry.
-    pub base_scene_key: Option<u64>,
     /// Static JSON fields shared by successive projections of the same base.
     pub base_scene: Option<std::rc::Rc<serde_json::Value>>,
     /// Optional geometry hashes parallel to `bodies`. Missing hashes use Rc identity.

@@ -430,7 +430,6 @@ fn project_case(
         meshes: SceneMeshBuffers {
             bodies,
             models: base.models.clone(),
-            base_scene_key: Some(key),
             base_scene: Some(base.packet.clone()),
             body_hashes,
         },
@@ -1366,12 +1365,11 @@ mod tests {
         };
         let first = project(&source, "dark", &preview, &rows);
         let second = project(&edited_source, "dark", &preview, &rows);
-        let first_key = first.meshes.base_scene_key.unwrap();
-        assert_eq!(second.meshes.base_scene_key, Some(first_key));
         assert_ne!(first.meshes.body_hashes[0], second.meshes.body_hashes[0]);
         assert_eq!(first.meshes.body_hashes[1], second.meshes.body_hashes[1]);
+        let packet = first.meshes.base_scene.as_ref().unwrap();
         assert!(Rc::ptr_eq(
-            first.meshes.base_scene.as_ref().unwrap(),
+            packet,
             second.meshes.base_scene.as_ref().unwrap()
         ));
         assert_eq!(
@@ -1384,7 +1382,10 @@ mod tests {
         ));
 
         let light = project(&source, "light", &preview, &rows);
-        assert_ne!(light.meshes.base_scene_key, Some(first_key));
+        assert!(!Rc::ptr_eq(
+            packet,
+            light.meshes.base_scene.as_ref().unwrap()
+        ));
 
         let mut new_preview = (*preview).clone();
         new_preview.content_fingerprint[0] ^= 1;
@@ -1399,12 +1400,18 @@ mod tests {
             unreachable!()
         };
         let changed_preview = project(&new_preview_source, "dark", &new_preview, &rows);
-        assert_ne!(changed_preview.meshes.base_scene_key, Some(first_key));
+        assert_eq!(
+            changed_preview.meshes.base_scene.as_ref().unwrap()["board"]["surfaces"][0]["width"],
+            0.2 + 0.1
+        );
 
         let mut new_rows = rows.clone();
         new_rows.delivered[0].mesh = Rc::new((*rows.delivered[0].mesh).clone());
         let changed_model = project(&source, "dark", &preview, &new_rows);
-        assert_ne!(changed_model.meshes.base_scene_key, Some(first_key));
+        assert!(!Rc::ptr_eq(
+            packet,
+            changed_model.meshes.base_scene.as_ref().unwrap()
+        ));
 
         assert!(WARM_BASE_SCENE.with(|slot| slot.borrow().upgrade().is_some()));
         crate::viewport_3d::clear_warm_projection_cache();
