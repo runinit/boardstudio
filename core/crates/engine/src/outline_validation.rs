@@ -2,8 +2,150 @@
 use crate::geometry2d::{add, centered_rect, paths, regular_polygon, rotate_point};
 use crate::{geometry, model::*, outline_versions};
 use boardstudio_contracts::{path_contains, path_signed_area};
+use std::borrow::Cow;
 
 type Path = Vec<[f64; 2]>;
+type ErodedCores = Option<Vec<Vec<Path>>>;
+
+#[cfg(test)]
+mod erosion_tests;
+
+// Keep the last eligible input for up to four active boards. When all slots
+// are occupied, validate additional boards without displacing the warm ones.
+// Bound the retained payload so oversized geometry gets a full erosion.
+const EROSION_CACHE_BOARDS: usize = 4;
+const EROSION_CACHE_BOARD_BYTES: usize = 128 * 1024;
+
+#[derive(Default)]
+pub(crate) struct ErosionCache {
+    entries: Vec<ErosionEntry>,
+    #[cfg(test)]
+    pub(super) disabled: bool,
+    #[cfg(test)]
+    pub(super) hits: usize,
+}
+
+struct ErosionEntry {
+    board_id: String,
+    material: Vec<Contour>,
+    width: u64,
+    cores: Vec<ErodedCores>,
+}
+
+impl ErosionCache {
+    pub(super) fn clear(&mut self) {
+        self.entries = Vec::new();
+    }
+
+    fn remove(&mut self, board_id: &str) -> Option<ErosionEntry> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.board_id == board_id)?;
+        Some(self.entries.remove(index))
+    }
+
+    fn cores(
+        &mut self,
+        board: &BoardContours,
+        paths: &[Path],
+        width: f64,
+        clipper: &mut geometry::OutlineClipper,
+    ) -> Cow<'_, [ErodedCores]> {
+        let mut compute = || erode(&board.contours, paths, width, clipper);
+        #[cfg(test)]
+        if self.disabled {
+            return Cow::Owned(compute());
+        }
+        let entry = if let Some(entry) = self.remove(&board.board_id).filter(|entry| {
+            entry.width == width.to_bits() && same_material(&entry.material, &board.contours)
+        }) {
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            entry
+        } else {
+            let cores = compute();
+            if self.entries.len() == EROSION_CACHE_BOARDS
+                || erosion_payload(&board.board_id, &board.contours, &cores)
+                    > EROSION_CACHE_BOARD_BYTES
+            {
+                return Cow::Owned(cores);
+            }
+            ErosionEntry {
+                board_id: board.board_id.clone(),
+                material: board.contours.clone(),
+                width: width.to_bits(),
+                cores,
+            }
+        };
+        let index = self.entries.len();
+        self.entries.push(entry);
+        Cow::Borrowed(&self.entries[index].cores)
+    }
+}
+
+fn same_material(left: &[Contour], right: &[Contour]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(a, b)| {
+            a.hole == b.hole
+                && a.points.len() == b.points.len()
+                && a.points
+                    .iter()
+                    .zip(&b.points)
+                    .all(|(a, b)| a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits())
+        })
+}
+
+fn erosion_payload(board_id: &str, material: &[Contour], cores: &Vec<ErodedCores>) -> usize {
+    // The key is cloned into tightly sized vectors. Include the capacities of
+    // the clipper output we carry over, including nested vectors and holes.
+    board_id.len()
+        + std::mem::size_of_val(material)
+        + material
+            .iter()
+            .map(|ring| std::mem::size_of_val(ring.points.as_slice()))
+            .sum::<usize>()
+        + cores.capacity() * size_of::<ErodedCores>()
+        + cores
+            .iter()
+            .flatten()
+            .map(|shapes| {
+                shapes.capacity() * size_of::<Vec<Path>>()
+                    + shapes
+                        .iter()
+                        .map(|shape| {
+                            shape.capacity() * size_of::<Path>()
+                                + shape
+                                    .iter()
+                                    .map(|path| path.capacity() * size_of::<[f64; 2]>())
+                                    .sum::<usize>()
+                        })
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
+}
+
+fn erode(
+    contours: &[Contour],
+    paths: &[Path],
+    width: f64,
+    clipper: &mut geometry::OutlineClipper,
+) -> Vec<ErodedCores> {
+    let rings = || contours.iter().zip(paths);
+    let holes: Vec<_> = rings()
+        .filter(|(contour, _)| contour.hole)
+        .map(|(_, path)| path.as_slice())
+        .collect();
+    rings()
+        .filter(|(contour, _)| !contour.hole)
+        .map(|(_, outer)| {
+            let region = clipper.difference(outer, &holes);
+            geometry::miter_offset_shapes(&region, -width / 2.0)
+        })
+        .collect()
+}
 
 // withClosureClearance projects case bosses as owned NPTH cutters. They remove
 // material where a closure crosses the PCB, including intentional edge notches;
@@ -230,10 +372,16 @@ pub(crate) fn validate(
     doc: &ProjectDoc,
     boards: &[BoardContours],
     sources: &[BoardOutlineScene],
+    mut erosions: Option<&mut ErosionCache>,
 ) -> (Vec<Finding>, Vec<FindingMarker>) {
     let mut findings = vec![];
     let mut markers = vec![];
     let mut clipper = geometry::OutlineClipper::default();
+    if let Some(cache) = erosions.as_deref_mut() {
+        cache
+            .entries
+            .retain(|entry| boards.iter().any(|board| board.board_id == entry.board_id));
+    }
     let native = doc
         .definitions
         .iter()
@@ -317,14 +465,21 @@ pub(crate) fn validate(
                 });
             }
         };
-        if [
+        let valid_settings = [
             repair.maximum_gap_span,
             repair.minimum_connection_width,
             repair.edge_clearance,
         ]
         .iter()
-        .any(|value| !value.is_finite() || *value < 0.0)
+        .all(|value| value.is_finite() && *value >= 0.0);
+        if (!valid_settings
+            || repair.minimum_connection_width == 0.0
+            || resolved.contours.is_empty())
+            && let Some(cache) = erosions.as_deref_mut()
         {
+            cache.remove(&board.id);
+        }
+        if !valid_settings {
             report("settings".into(), "Gap span, minimum connection width and edge clearance must be finite and nonnegative".into(), None, resolved.contours.clone(), Severity::Error);
             continue;
         }
@@ -508,16 +663,18 @@ pub(crate) fn validate(
                 }
             }
             // Erosion detects physical bottlenecks, including manually edited necks.
-            let rings = || resolved.contours.iter().zip(&material.paths);
-            let holes: Vec<_> = rings()
-                .filter(|(contour, _)| contour.hole)
-                .map(|(_, path)| path.as_slice())
-                .collect();
-            for (index, (_, outer)) in rings().filter(|(contour, _)| !contour.hole).enumerate() {
-                let region = clipper.difference(outer, &holes);
-                if let Some(cores) =
-                    geometry::miter_offset_shapes(&region, -repair.minimum_connection_width / 2.0)
-                {
+            let width = repair.minimum_connection_width;
+            let cores = match erosions.as_deref_mut() {
+                Some(cache) => cache.cores(resolved, &material.paths, width, &mut clipper),
+                None => Cow::Owned(erode(
+                    &resolved.contours,
+                    &material.paths,
+                    width,
+                    &mut clipper,
+                )),
+            };
+            for (index, cores) in cores.iter().enumerate() {
+                if let Some(cores) = cores {
                     let substantial: Vec<_> = cores
                         .iter()
                         .filter(|shape| {

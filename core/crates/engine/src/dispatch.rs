@@ -78,6 +78,7 @@ impl CoreEngine {
     pub fn open(&mut self, document: ProjectDoc) -> Result<CommittedScene, String> {
         self.move_preview = None;
         let document = Self::prepare_open(&document)?;
+        self.clear_erosion_cache();
         self.identity_ledger = mechanical::edit::MechanicalIdentityLedger::seeded(&document);
         self.document = document;
         self.undo.clear();
@@ -645,6 +646,9 @@ impl CoreEngine {
                 .map_or(&self.outline_cache, |(cache, _, _)| cache);
             outline_versions::refresh_recovery(&mut next, cache);
         }
+        if self.document.id != next.id {
+            self.clear_erosion_cache();
+        }
         let previous = std::mem::replace(&mut self.document, next);
         self.record_undo(previous);
         self.refresh_resolved();
@@ -874,7 +878,7 @@ impl CoreEngine {
             .unwrap_or_default();
         let (outline, board) =
             geometry::outlines_with_board_reuse(draft, &self.outline_cache, moved, &mut envelopes);
-        let board = board.map(|board| ValidatedBoardScene::new(draft, board));
+        let board = board.map(|board| self.validate_board_scene(draft, board));
         // Shared board geometry rules out saved versions and generated
         // recovery from Keep gap, which publication could otherwise refresh.
         if preview && let Some(board) = &board {
@@ -909,6 +913,9 @@ impl CoreEngine {
         from.pop();
         to.push(self.document.clone());
         next.revision = revision;
+        if self.document.id != next.id {
+            self.clear_erosion_cache();
+        }
         self.document = next;
         self.identity_ledger.capture(&self.document);
         self.recompute();
@@ -951,6 +958,27 @@ impl CoreEngine {
             outlines(self.resolved.geometry(), None, &[]);
         outline_versions::refresh_recovery(&mut self.document, &self.outline_cache);
         self.refresh_resolved();
+    }
+
+    fn clear_erosion_cache(&mut self) {
+        self.erosion_cache
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.erosion_cache.clear_poison();
+    }
+
+    fn validate_board_scene(
+        &self,
+        doc: &ProjectDoc,
+        geometry: geometry::BoardSceneGeometry,
+    ) -> ValidatedBoardScene {
+        // Snapshot can project an uncached scene through &self. If a native
+        // caller unwound during validation, fall back to an uncached pass.
+        let mut erosions = (doc.id == self.document.id)
+            .then(|| self.erosion_cache.lock().ok())
+            .flatten();
+        ValidatedBoardScene::new(doc, geometry, erosions.as_deref_mut())
     }
 
     fn scene_with_board_geometry(
@@ -1006,7 +1034,7 @@ impl CoreEngine {
             #[cfg(test)]
             self.independent_board_projections
                 .set(self.independent_board_projections.get() + 1);
-            ValidatedBoardScene::new(doc, geometry::board_scene_geometry(doc, cache))
+            self.validate_board_scene(doc, geometry::board_scene_geometry(doc, cache))
         });
         let fitted_targets: BTreeSet<_> = board_findings
             .iter()

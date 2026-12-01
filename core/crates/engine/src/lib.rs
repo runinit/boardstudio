@@ -14,7 +14,7 @@ use boardstudio_core_mechanical::modules;
 use boardstudio_core_mirrored_half as mirrored_half;
 pub use boardstudio_model::document_format;
 pub use boardstudio_model::model;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 mod outline_validation;
 mod validate;
 
@@ -67,6 +67,7 @@ pub struct CoreEngine {
     contours: Vec<Contour>,
     findings: Vec<Finding>,
     outline_cache: OutlineCache,
+    erosion_cache: Mutex<outline_validation::ErosionCache>,
     /// Accepted projection when safe to reuse. Reply metadata is set per request.
     reusable_scene: Option<SceneDelta>,
     stagger_preview: Option<scene_reuse::StaggerPreview>,
@@ -151,6 +152,7 @@ impl CoreEngine {
             contours: vec![],
             findings: vec![],
             outline_cache: OutlineCache::default(),
+            erosion_cache: Mutex::default(),
             reusable_scene: None,
             stagger_preview: None,
             move_preview: None,
