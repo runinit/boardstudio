@@ -84,3 +84,75 @@ tar -xf "$prior/raw-evidence.tar.gz" -C "$scratch" ./component_audit.py ./split-
 python3 "$audit/capture.py" "$scratch/component_audit.py" "$scratch/split-pcb.json" --reference "$scratch/split-native-a.json"
 python3 "$audit/capture.py" "$scratch/component_audit.py" "$scratch/macro-pcb.json" --reference "$scratch/macro-native.json" --demo 'Macro 12'
 ```
+
+## Production validation
+
+Renderer commit `b19fb37dd127e315b0302b3fec6d7094067e40dc` selects a path once per surface. A clipper with at least one outline of 256 edges or more starts linear. Each successful clip contributes the smaller of its input and output triangle counts, up to 2,048 accumulated triangles. The next surface uses indexes for qualifying outlines whose coordinates and rounded projection endpoints are finite. Exterior-only surfaces contribute zero. The estimate is board-wide, so work on one outline can trigger construction for another. A single large surface runs linearly on a fresh clipper.
+
+The [linear and indexed paths](../../../renderer/src/geometry.rs) use one clipping loop and the same `f32` edge tests. The indexed path preserves outline admission order and uses the linear predicate for unsupported outlines, nonfinite triangles and overflowing side deltas. The ordered hole scans, boolean operations, tessellation and model delivery use their existing paths. In the first dispatch trial, the compiler emitted per-edge function calls in the linear predicate. Native Macro 12 and medium-concave slowed by 66.5% and 18.1%. Inlining restored native performance, with a 14.7% WASM overhead remaining on Macro 12. The final version wraps the last edge with a comparison, avoiding integer remainder while visiting the same ordered edges. The raw bundle includes both earlier trials.
+
+### Committed replay
+
+The replay compiled the clipping code from the production commit and the original `093ff9fec83d2fe42c742520b9b7e9ba31134e26` in the same scratch crate. The adapter shares the mesh data declarations, trims unrelated renderer routines and exposes test and allocation measurements. Every fixture compared complete ordered positions, normals, optional colors and indices for all surfaces and the board body before timing. Both runtimes passed the eight comparisons. The separate predicate checks exercised 766 indexed rings and 18,384 triangles, plus the deterministic boundary and nonfinite cases. Split 42 matched 96,141 ordered surface vertices, 39,303 surface triangles and 73,792 board body triangles.
+
+Each measurement includes fresh clipper construction and all surface clips. The 21 pairs per fixture and runtime alternated order after parity and one additional warm-up per arm. The host was a Ryzen 9 8945HS with Rust 1.98.0. WASM used size-optimized Rust release codegen with fat LTO, Binaryen 117 `-Oz` and Node 26.13.1. The table shows arm medians in milliseconds and median paired percent change. Positive changes indicate a slower candidate.
+
+| Fixture | Native thread CPU (ms) | Paired change | Optimized WASM wall (ms) | Paired change |
+|---|---:|---:|---:|---:|
+| Split 42 accepted PCB | 209.361 → 64.393 | −69.22% | 211.625 → 77.415 | −63.41% |
+| Dense disconnected islands and 100 hole rings | 384.564 → 298.812 | −22.20% | 416.505 → 329.807 | −20.77% |
+| Medium concave outline with holes | 5.103 → 4.725 | −7.48% | 5.079 → 4.917 | −3.17% |
+| Macro 12 accepted PCB | 0.42577 → 0.34811 | −18.30% | 0.47181 → 0.43920 | −6.79% |
+| Notch, boundary, overlapping holes and degenerate controls | 0.26127 → 0.24952 | −4.60% | 0.32791 → 0.31887 | −2.29% |
+| 2,048-edge outline, all surfaces outside | 0.04209 → 0.04239 | +0.88% | 0.06725 → 0.06768 | +0.51% |
+| 2,048-edge outline, one in-board triangle | 0.02862 → 0.02232 | −22.02% | 0.03301 → 0.03143 | −4.82% |
+| Four-edge outline, two triangles | 0.00410 → 0.00418 | +0.72% | 0.00641 → 0.00642 | −0.63% |
+
+The paired median WASM savings were 134.13 ms for Split 42 and 86.95 ms for dense islands. The exterior-only paired median overhead was 0.37 μs natively and 0.34 μs in WASM. The two-triangle changes were +0.03 and −0.04 μs. The small-control sample ranges include both directions.
+
+In the separate allocator build, the six linear controls added zero heap payload. Clipper construction retained the same heap payload and reached the same peak in both arms on all eight inputs. Subsequent clipping retained the following index payloads. Stage peak is measured above the prepared inputs and also includes the clipping scratch buffers and output meshes. Allocator metadata, stack and WASM linear-memory reservation are outside these counts.
+
+| Fixture and runtime | Retained index bytes | Stage peak above input (bytes) |
+|---|---:|---:|
+| Split 42, native | 57,648 | 3,167,840 → 3,225,520 |
+| Split 42, WASM | 51,480 | 3,164,680 → 3,216,176 |
+| Dense islands, native | 76,816 | 1,093,719 → 1,170,567 |
+| Dense islands, WASM | 70,648 | 1,083,231 → 1,153,895 |
+
+### Radeon release replay
+
+The immutable baseline was the [placement release at `ca82b9156`](component-placement-presentation-audit.md#packaged-release-replay-at-ca82b9156). Its renderer source and Cargo inputs match `dc0029289ea67110da9dfda8f6e0afbf498f9ae2`, the parent of the production commit. The candidate is the same site with the rebuilt release renderer package in a scratch copy. Of the 224 files, only the renderer WASM differed. It grew from 764,247 to 779,074 bytes.
+
+Each browser session replayed the physical component move, verified its persisted revision, selected the PCB and restored the captured orbit. The returning Case renderer accepted the same silhouette-only scene, the changed PCB with print layers and the final mechanical body patch. The accepted PCB measurement starts at the renderer call and ends at its return. Fresh presentation tracks the first draw after the body patch through Chrome's matching main frame, compositor surface and presentation event. The framebuffer read follows a redraw of that fresh scene with the same camera.
+
+Each board had three alternating baseline/candidate pairs, with a fresh headless Chromium 158.0.8127.36 session per arm and zero decoded component models. CDP and the active WebGL2 context both reported ANGLE on the Radeon 780M. Split 42 moved U1 from x = −34.5 to −33.0 mm. Macro 12 moved its first switch from x ≈ −4.7625 to −4.0107 mm. All pairs matched the accepted PCB packet fingerprints and final body-patch records.
+
+| Board and span | Baseline median (ms) | Candidate median (ms) | Paired change, median and range (ms) |
+|---|---:|---:|---:|
+| Split 42 accepted PCB `setScene` | 408.780 | 202.495 | −206.285 (−477.500 to −205.170) |
+| Split 42 click to fresh draw | 970.192 | 743.767 | −226.425 (−540.861 to −212.541) |
+| Split 42 click to fresh presentation | 988.698 | 760.329 | −228.369 (−539.598 to −214.831) |
+| Macro 12 accepted PCB `setScene` | 3.580 | 4.065 | +0.515 (+0.420 to +0.560) |
+| Macro 12 click to fresh draw | 129.792 | 137.504 | +7.439 (−2.757 to +8.597) |
+| Macro 12 click to fresh presentation | 140.121 | 150.157 | +8.712 (−2.300 to +10.342) |
+
+The first Split 42 baseline `setScene` took 678.420 ms and remains in the three-pair summary. Macro 12 took 0.420–0.560 ms longer in the accepted PCB call across the three pairs, despite faster isolated clipping in Node. Its presentation changes had both signs. These are instrumented headless measurements on one workstation, with the loaded-model path outside the sample.
+
+All six fresh WebGL framebuffer pairs were byte-identical. Two Split 42 compositor PNG crops each differed in 256 pixels within a 36 × 40 region near the lower right. The initial verifier stopped at its additional PNG equality assertion. The revised verifier evaluated all twelve stored sessions, required framebuffer equality and recorded the compositor PNG comparison separately.
+
+### Verification and retained evidence
+
+Formatting, all 57 renderer native tests, native and WASM renderer Clippy with warnings denied, and release renderer packaging passed. Verification used crate-scoped checks.
+
+| Artifact | SHA-256 |
+|---|---|
+| Shared release page WASM | `810debefe3432ce499d634a736d767ff2f53249d53378d9dc287e4c46407880a` |
+| Baseline release renderer WASM | `3813e96c7cc83aa3e2ee69405073da853dae6d09f0f2515a1e2468fe066966b2` |
+| Candidate release renderer WASM | `c2d21c29622ed088ad2a063f8cc6a1111b95604198162e147d424031e86134bd` |
+| Optimized fixture timing WASM | `93671c62b94d3c8d3eae5ca9ddc98bd26516ae88196124b3811bb9797db239c8` |
+| Optimized fixture heap WASM | `b020d09803299e8affa2f7955eb8f2b0cfecb4458be6c1e8647b8446a8dec142` |
+| Split 42 fresh RGBA, 1127 × 445 | `bbfb05d1c29ec4f2e86c83d47c1eb7df6b11803dea00aa566657b36f56cf1d57` |
+| Macro 12 fresh RGBA, 1127 × 568 | `f7c1fd4f86b1de0e7765da6ca7bbaaf685b289d9c0003c6acab9d6dc15fd248a` |
+| Raw evidence archive | `b408d6ad66af48f874aa187370e22481a520ed1fbf7765c4262518d85503af23` |
+
+The archive at `/home/chris/.local/state/boardstudio-audits/pcb-containment-production.EkkzEb/raw-evidence.tar.gz` contains the replay adapter, inputs, timing and allocator logs, package hashes, renderer build and check logs, and the browser harness. It retains the edit and return traces, persisted edits, framebuffers and PNGs for all twelve browser sessions. The included `run_committed_checks.sh` and `run_browser.sh` record the build and browser invocations. They use the same blocking FD 9 build lock as the original replay. The browser runner uses the existing immutable site at `/home/chris/.local/state/boardstudio-audits/component-placement-revision-parity/release`.
