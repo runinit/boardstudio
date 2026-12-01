@@ -8,9 +8,13 @@ pub(super) struct ValidatedBoardScene {
 }
 
 impl ValidatedBoardScene {
-    pub fn new(doc: &ProjectDoc, geometry: geometry::BoardSceneGeometry) -> Self {
+    pub fn new(
+        doc: &ProjectDoc,
+        geometry: geometry::BoardSceneGeometry,
+        erosions: Option<&mut outline_validation::ErosionCache>,
+    ) -> Self {
         let (findings, markers) =
-            outline_validation::validate(doc, &geometry.contours, &geometry.outlines);
+            outline_validation::validate(doc, &geometry.contours, &geometry.outlines, erosions);
         Self {
             geometry,
             findings,

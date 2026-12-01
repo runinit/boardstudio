@@ -90,6 +90,7 @@ fn assert_same(a: &CommittedScene, b: &CommittedScene) {
 fn independent_open(doc: &ProjectDoc) -> (CoreEngine, CoreEngine, CommittedScene) {
     let mut warm = CoreEngine::new();
     let mut full = CoreEngine::new();
+    full.erosion_cache.get_mut().unwrap().disabled = true;
     let opened = warm.open(doc.clone()).unwrap();
     assert_same(&opened, &full.open(doc.clone()).unwrap());
     (warm, full, opened)
@@ -148,8 +149,10 @@ fn mirrored_wall_commit_matches_forced_full_scene_and_history() {
     assert!(!can_reuse_mirrored_outline(&cmd, accepted, &changed));
 
     let projections = warm.full_scene_projections.get();
+    let erosion_hits = warm.erosion_cache.get_mut().unwrap().hits;
     let after = compare_commit(&mut warm, &mut full, cmd);
     assert_eq!(warm.full_scene_projections.get(), projections + 1);
+    assert_eq!(warm.erosion_cache.get_mut().unwrap().hits - erosion_hits, 2);
     assert!(warm.reusable_scene.is_some());
     assert_eq!(after.document.revision, rev + 1);
     assert_eq!(after.scene.contours, opened.scene.contours);
