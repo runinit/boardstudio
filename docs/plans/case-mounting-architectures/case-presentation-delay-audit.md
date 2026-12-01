@@ -4,7 +4,7 @@
 
 A warm Split 42 return can reuse the entire Case scene and still spend several hundred milliseconds in both the main-thread workspace update and the headless compositor. With the integrated package and SwiftShader, the retained Case drew at 336 ms and Chrome presented that frame at 813 ms in the counter-settled trial. On the same package and scene, changing only the browser graphics backend to the AMD Radeon 780M reduced the matched swap span from 466–484 ms to 9 ms. The hardware trial still spent 288 ms in the initial application callback on its immediate warm return.
 
-The loaded wall edit had two long spans before CAD began. Across the two packages, the first post-rAF timer's thread CPU fell from 436 to 260 ms while the overlapping stale-scene swap stayed near 580 ms. First CAD post stayed near 690 ms, and fresh draw near 765 ms in this harness. A later rAF callback waited while the stale-scene swap was pending and the main thread continued to service short timers. The fresh draw took 768 ms on SwiftShader and 476 ms in the Radeon trial. The hardware trace linked the fresh draw to compositor presentation at 524 ms. The SwiftShader fresh draw reached compositor submission at 789 ms, and its swap remained open through the end of the 1.79 s trace.
+The loaded wall edit had two long spans before CAD began. Across the two packages, the first post-rAF timer's thread CPU fell from 436 to 260 ms while the overlapping stale-scene swap stayed near 580 ms. First CAD post stayed near 690 ms, and fresh draw near 765 ms in this harness. A later rAF callback waited while the stale-scene swap was pending and the main thread continued to service short timers. The renderer recorded the fresh draw at 768 ms on SwiftShader and 476 ms on Radeon, measured from input. The hardware trace linked the fresh draw to compositor presentation at 524 ms. The SwiftShader fresh draw reached compositor submission at 789 ms, and its swap remained open through the end of the 1.79 s trace.
 
 ## Retained baseline
 
@@ -72,3 +72,17 @@ python3 "$scratch/frame.py" "$scratch"/reproduce-swift-*.trace.json
 Each arm starts a fresh Chrome session and uses a per-session temporary directory. The graphics intervention used `--native --trials immediate edit`, changing SwiftShader to ANGLE OpenGL with `--enable-gpu`. CDP SystemInfo confirmed the AMD Radeon 780M with Mesa radeonsi. The archived outputs include Chrome GPU and compositor trace data, scene identities and LoAF observations. The original harness and coordinator logs were read from their existing paths. No app code or packaged assets were modified or rebuilt.
 
 The traces are individual trials and define the observed spans without estimating a distribution or identifying a specific SwiftShader fence. Fresh Split 42 presentation on SwiftShader is unresolved in the captured windows. The hardware result is from the headless backend on this machine. Desktop display presentation and the exact attribution inside the main-thread application callbacks remain open.
+
+## Hardware recheck after erosion and gasket outline reuse
+
+Three fresh headless Chrome sessions replayed the immediate warm return and the 2.00 → 2.50 mm wall edit against the release package verified at `666089bdd` (page WASM filename suffix `dxh687ee7f5c766824`). CDP reported ANGLE OpenGL on the AMD Radeon 780M in all three. All Case views retained 130 accepted models with fingerprint `1cc1c378`. Every return submitted zero scenes and zero body patches. Each edit patched the scene once.
+
+| Trial | Warm return callback CPU | Return draw / matched presentation | Wall-edit timer CPU | Fresh draw / matched presentation |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 293 ms | 332 / 354 ms | 154 ms | 435 / 470 ms |
+| 2 | 301 ms | 335 / 374 ms | 158 ms | 381 / 416 ms |
+| 3 | 295 ms | 327 / 367 ms | 156 ms | 422 / 457 ms |
+
+The callback CPU columns use the largest main-thread FunctionCall on return and TimerFire on edit from input through the corresponding draw. Those spans are nested within the end-to-end intervals. The presentation column uses the acknowledgement matched to the frame containing the fresh draw. The consistent return callback on hardware is the next attribution target. The zero-submission return and the full-scene uploads on a component move are distinct paths. This recheck used one loaded scene on one GPU and does not establish a desktop-wide latency distribution.
+
+Local evidence includes `.evidence/gasket-present-frames.log` and three `.evidence/gasket-present-radeon-*.log` files. The raw traces, exact packaged site, and harness are in the scratch directory recorded in `.evidence/gasket-present-directory.log`.
