@@ -73,3 +73,7 @@ After retaining decoded meshes and the Case canvas, one loaded placement replay 
 ## Remaining mechanical work on accepted edits
 
 Re-profile the accepted wall and clearance edit on the integrated resolver. Attribute exclusive CPU and repeated geometry work across dense gasket and alternate mounting architectures, including a sparse control. Compare one candidate against forced exact recomputation on ordered geometry, findings and preview or export eligibility. Keep renderer presentation and resolver CPU measurements separate.
+
+## Changed-placement handoff before PCB upload
+
+With retained model rows, the loaded placement trace recorded an early stale render at 115 ms, the accepted PCB renderer call at 415 ms and the first CAD worker post at 947 ms. Recover the CPU and scheduling dependencies inside those intervals. Account for PCB capture, preview generation and delivery, host projection and mechanical readiness separately. Use zero-model and alternate-board controls. Test the highest-cost avoidable dependency against current poses, diagnostics, selection and blocked-generation behavior before recommending an implementation.
