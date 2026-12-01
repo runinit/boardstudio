@@ -1,8 +1,17 @@
+use std::cell::{Cell, OnceCell};
+
 use lyon_path::{Path, math::point};
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, StrokeOptions,
     StrokeTessellator, StrokeVertex, VertexBuffers,
 };
+
+mod containment;
+use containment::EdgeIndex;
+
+const MIN_INDEXED_EDGES: usize = 256;
+const MIN_CLIPPED_TRIANGLES: usize = 2_048;
+const CONTAINMENT_TOLERANCE: f32 = 0.00001;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MeshData {
@@ -100,14 +109,22 @@ fn tessellate_contours_with(
 pub(crate) struct SurfaceClipper {
     outlines: Vec<ClipRing>,
     holes: Vec<ClipRing>,
+    promotion: Option<IndexPromotion>,
 }
+
+#[derive(Default)]
+struct IndexPromotion {
+    clipped_triangles: Cell<usize>,
+    indexes: OnceCell<Option<Box<[Option<EdgeIndex>]>>>,
+}
+
 impl SurfaceClipper {
     pub(crate) fn new(contours: &[BoardContour<'_>], holes: &[Vec<[f32; 2]>]) -> Self {
         let ring = |points: &[[f32; 2]]| ClipRing {
             points: points.to_vec(),
             bounds: bounds(points),
         };
-        let outlines = contours
+        let outlines: Vec<_> = contours
             .iter()
             .filter(|c| !c.hole)
             .map(|c| ring(c.points))
@@ -123,11 +140,76 @@ impl SurfaceClipper {
             }
         }
         Self {
+            promotion: outlines
+                .iter()
+                .any(|ring| ring.points.len() >= MIN_INDEXED_EDGES)
+                .then(IndexPromotion::default),
             outlines,
             holes: voids.iter().map(|p| ring(p)).collect(),
         }
     }
+
     pub(crate) fn clip(&self, mesh: &mut MeshData) -> Result<(), String> {
+        let promotion = self.promotion.as_ref();
+        if let Some(promotion) = promotion
+            && promotion.clipped_triangles.get() >= MIN_CLIPPED_TRIANGLES
+            && let Some(indexes) = promotion.indexes.get_or_init(|| self.index_outlines())
+        {
+            return self.clip_with(
+                mesh,
+                self.outlines.iter().zip(indexes.iter()),
+                |(ring, _)| ring,
+                |(ring, index), polygon| match index {
+                    Some(index) => index.contains(polygon, &ring.points),
+                    None => triangle_fully_inside(polygon, &ring.points),
+                },
+            );
+        }
+
+        let input_indices = mesh.indices.len();
+        self.clip_with(
+            mesh,
+            self.outlines.iter(),
+            |ring| ring,
+            |ring, polygon| triangle_fully_inside(polygon, &ring.points),
+        )?;
+        // Use productive clipping as a workload estimate at surface boundaries.
+        // An exterior-only surface earns no credit, and subdivision cannot count
+        // its output as more work than the entire source surface.
+        if let Some(promotion) = promotion
+            && promotion.clipped_triangles.get() < MIN_CLIPPED_TRIANGLES
+        {
+            let triangles = input_indices.min(mesh.indices.len()) / 3;
+            promotion
+                .clipped_triangles
+                .set((promotion.clipped_triangles.get() + triangles).min(MIN_CLIPPED_TRIANGLES));
+        }
+        Ok(())
+    }
+
+    fn index_outlines(&self) -> Option<Box<[Option<EdgeIndex>]>> {
+        let indexes: Box<[_]> = self
+            .outlines
+            .iter()
+            .map(|ring| {
+                if ring.points.len() >= MIN_INDEXED_EDGES {
+                    EdgeIndex::new(&ring.points)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        indexes.iter().any(Option::is_some).then_some(indexes)
+    }
+
+    // Specialize once per surface so the linear triangle loop never checks index state.
+    fn clip_with<'a, R: Copy>(
+        &self,
+        mesh: &mut MeshData,
+        outlines: impl Iterator<Item = R> + Clone,
+        ring: impl Fn(R) -> &'a ClipRing,
+        contains: impl Fn(R, &[[f32; 2]; 3]) -> bool,
+    ) -> Result<(), String> {
         use i_overlay::{
             core::{fill_rule::FillRule, overlay_rule::OverlayRule},
             float::single::SingleFloatOverlay,
@@ -139,7 +221,7 @@ impl SurfaceClipper {
         let mut tessellator = FillTessellator::new();
         // Scratch buffers reused across triangles so clipping allocates only
         // for triangles that actually need a boolean operation.
-        let mut overlapping: Vec<&ClipRing> = Vec::new();
+        let mut overlapping: Vec<R> = Vec::new();
         let mut hole_shapes: Vec<Vec<[f32; 2]>> = Vec::new();
         for triangle in mesh.indices.as_chunks::<3>().0.iter() {
             let positions =
@@ -147,7 +229,7 @@ impl SurfaceClipper {
             let polygon = positions.map(|p| [p[0], p[1]]);
             let bbox = bounds(&polygon);
             overlapping.clear();
-            overlapping.extend(self.outlines.iter().filter(|r| overlap(bbox, r.bounds)));
+            overlapping.extend(outlines.clone().filter(|&r| overlap(bbox, ring(r).bounds)));
             if overlapping.is_empty() {
                 continue;
             }
@@ -155,10 +237,10 @@ impl SurfaceClipper {
             // Surface-level AABB fast path: a triangle strictly inside one
             // outline with zero overlapping holes needs no boolean at all.
             if !hole_overlap
-                && let Some(ring) = overlapping
+                && let Some(&outline) = overlapping
                     .iter()
-                    .find(|r| strictly_contains(r.bounds, bbox))
-                && triangle_fully_inside(&polygon, &ring.points)
+                    .find(|&&r| strictly_contains(ring(r).bounds, bbox))
+                && contains(outline, &polygon)
             {
                 let start = result.positions.len() as u32;
                 for index in triangle {
@@ -177,9 +259,7 @@ impl SurfaceClipper {
                         .map(|r| r.points.clone()),
                 );
             }
-            let fully_inside = overlapping
-                .iter()
-                .any(|r| triangle_fully_inside(&polygon, &r.points));
+            let fully_inside = overlapping.iter().any(|&r| contains(r, &polygon));
             if fully_inside && hole_shapes.is_empty() {
                 let start = result.positions.len() as u32;
                 for index in triangle {
@@ -196,7 +276,7 @@ impl SurfaceClipper {
                 polygon_vec.overlay(
                     &overlapping
                         .iter()
-                        .map(|r| r.points.clone())
+                        .map(|&r| ring(r).points.clone())
                         .collect::<Vec<_>>(),
                     OverlayRule::Intersect,
                     FillRule::EvenOdd,
@@ -231,40 +311,49 @@ impl SurfaceClipper {
 
 // Kept apart from `boardstudio_contracts::path_contains`: this works in f32 render space and
 // the renderer does not depend on contracts.
+#[inline(always)]
 fn polygon_contains(point: [f32; 2], polygon: &[[f32; 2]]) -> bool {
     if polygon.len() < 3 {
         return false;
     }
     let mut inside = false;
     for (index, a) in polygon.iter().enumerate() {
-        let b = polygon[(index + 1) % polygon.len()];
-        if (a[1] > point[1]) != (b[1] > point[1])
-            && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
+        let b = edge_end(polygon, index);
+        if edge_crosses_ray(*a, b, point) {
             inside = !inside;
         }
     }
     inside
 }
 
+#[inline(always)]
+fn edge_crosses_ray(a: [f32; 2], b: [f32; 2], [x, y]: [f32; 2]) -> bool {
+    (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
+}
+
+#[inline(always)]
 fn polygon_near_edge(point: [f32; 2], polygon: &[[f32; 2]], tolerance: f32) -> bool {
     let tolerance_squared = tolerance * tolerance;
     polygon.iter().enumerate().any(|(index, a)| {
-        let b = polygon[(index + 1) % polygon.len()];
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let length_squared = dx * dx + dy * dy;
-        if length_squared <= f32::EPSILON {
-            let ox = point[0] - a[0];
-            let oy = point[1] - a[1];
-            return ox * ox + oy * oy <= tolerance_squared;
-        }
-        let t =
-            (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length_squared).clamp(0.0, 1.0);
-        let ox = point[0] - (a[0] + t * dx);
-        let oy = point[1] - (a[1] + t * dy);
-        ox * ox + oy * oy <= tolerance_squared
+        let b = edge_end(polygon, index);
+        edge_near_point(*a, b, point, tolerance_squared)
     })
+}
+
+#[inline(always)]
+fn edge_near_point(a: [f32; 2], b: [f32; 2], point: [f32; 2], tolerance_squared: f32) -> bool {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let length_squared = dx * dx + dy * dy;
+    if length_squared <= f32::EPSILON {
+        let ox = point[0] - a[0];
+        let oy = point[1] - a[1];
+        return ox * ox + oy * oy <= tolerance_squared;
+    }
+    let t = (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length_squared).clamp(0.0, 1.0);
+    let ox = point[0] - (a[0] + t * dx);
+    let oy = point[1] - (a[1] + t * dy);
+    ox * ox + oy * oy <= tolerance_squared
 }
 
 /// Strict AABB containment: every side of `inner` clears `outer`.
@@ -272,22 +361,23 @@ fn strictly_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
     outer[0] < inner[0] && outer[1] < inner[1] && outer[2] > inner[2] && outer[3] > inner[3]
 }
 
-fn triangle_fully_inside(polygon: &[[f32; 2]; 3], outline: &[[f32; 2]]) -> bool {
-    polygon
-        .iter()
-        .all(|p| polygon_contains(*p, outline) || polygon_near_edge(*p, outline, 0.00001))
-        && !outline.iter().enumerate().any(|(i, a)| {
-            (0..3).any(|j| {
-                segments_cross(
-                    *a,
-                    outline[(i + 1) % outline.len()],
-                    polygon[j],
-                    polygon[(j + 1) % 3],
-                )
-            })
-        })
+#[inline(always)]
+fn edge_end(ring: &[[f32; 2]], start: usize) -> [f32; 2] {
+    let next = start + 1;
+    ring[if next == ring.len() { 0 } else { next }]
 }
 
+fn triangle_fully_inside(polygon: &[[f32; 2]; 3], outline: &[[f32; 2]]) -> bool {
+    polygon.iter().all(|p| {
+        polygon_contains(*p, outline) || polygon_near_edge(*p, outline, CONTAINMENT_TOLERANCE)
+    }) && !outline.iter().enumerate().any(|(i, a)| {
+        let b = edge_end(outline, i);
+        (0..3).any(|j| segments_cross(*a, b, polygon[j], polygon[(j + 1) % 3]))
+    })
+}
+
+// Keep the original per-edge arithmetic in the linear loop when the index also uses it.
+#[inline(always)]
 fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
     let cross = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
         (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
@@ -923,6 +1013,51 @@ mod tests {
                 .fold([0., 0.], |sum, p| [sum[0] + p[0] / 3., sum[1] + p[1] / 3.]);
             !(p[0] > 4. && p[0] < 6. && p[1] > 4. && p[1] < 6.)
         }));
+    }
+
+    #[test]
+    fn surface_clipping_promotes_only_after_productive_work() {
+        let ring: Vec<_> = (0..MIN_INDEXED_EDGES)
+            .map(|i| {
+                let angle = i as f32 * std::f32::consts::TAU / MIN_INDEXED_EDGES as f32;
+                [10.0 * angle.cos(), 10.0 * angle.sin()]
+            })
+            .collect();
+        let clipper = SurfaceClipper::new(
+            &[BoardContour {
+                points: &ring,
+                hole: false,
+            }],
+            &[],
+        );
+        let promotion = clipper.promotion.as_ref().unwrap();
+        let print = |x, count| MeshData {
+            positions: vec![[x, -0.0, 1.6], [x + 1.0, 0.0, 1.6], [x, 1.0, 1.6]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            indices: [0, 1, 2].repeat(count),
+            colors: None,
+        };
+
+        let mut outside = print(20.0, MIN_CLIPPED_TRIANGLES);
+        clipper.clip(&mut outside).unwrap();
+        assert!(outside.indices.is_empty());
+        assert_eq!(promotion.clipped_triangles.get(), 0);
+
+        let mut inside = print(0.0, MIN_CLIPPED_TRIANGLES - 1);
+        clipper.clip(&mut inside).unwrap();
+        assert!(promotion.indexes.get().is_none());
+        let mut linear = print(0.0, 1);
+        clipper.clip(&mut linear).unwrap();
+        assert!(promotion.indexes.get().is_none());
+
+        let mut indexed = print(0.0, 1);
+        clipper.clip(&mut indexed).unwrap();
+        assert!(promotion.indexes.get().unwrap().as_ref().unwrap()[0].is_some());
+        assert_eq!(linear.indices, [0, 1, 2]);
+        assert_eq!(indexed.indices, linear.indices);
+        assert_eq!(indexed.positions[0][1].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(indexed.positions, linear.positions);
+        assert_eq!(indexed.normals, linear.normals);
     }
 
     fn clip_surface_to_board(
