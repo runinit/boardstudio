@@ -57,3 +57,24 @@ The full arm used the preserved `1a0d676a4` release. The trial was separately re
 Savings are medians of paired differences. The settings timer CPU is the CDP thread duration of the zero-delay settings task around resolution. For presentation, the runner matches each accepted revision to the CAD reply and renderer patch, then correlates the resulting draw with Chrome's compositor feedback. All 32 pairs matched saved documents, worker batch sizes, mesh body IDs and buffer lengths. The observed CAD debounce medians were 40.11–40.14 ms. Ortho96's settings task was faster in all eight height pairs. Presentation varied with the browser pipeline, and wall and Bridge40 provided no consistent presentation gain. The memo pays on Ortho96 when closure search inputs repeat. This run covers two boards and reports browser mesh metadata alongside native exact geometry parity. [Browser timings](/home/chris/.local/state/boardstudio-audits/access-opening-a08fac8/paired-browser-summary.log) · [Package comparison](/home/chris/.local/state/boardstudio-audits/access-opening-a08fac8/package-parity.log)
 
 Only this report is committed. The trial source, fixtures, replays, package output and raw traces are in the external audit directory. [Audit files](/home/chris/.local/state/boardstudio-audits/access-opening-a08fac8)
+
+## Production verification
+
+The integrated implementation at `35009dafe` keeps one suggested closure pattern for the active project. Changing document or session, clearing the host caches, or attempting an oversized key evicts it. A lookup compares the ordered input words directly against the retained key. Misses larger than 128 KiB run the original search without allocating a key. The cache applies to suggested closures even when the installed list is explicitly empty.
+
+The production native replay matched 642 pairs of accepted outputs against forced full search, including suggestion order, assemblies, findings, readiness and prepared or blocked CAD. Repeated access-height edits saved a paired median of 8.09 ms on Ortho96 and 0.73 ms on the U1-derived fixture. Bridge40 bypassed the search. The Ortho96 variant with a 6,400-vertex opening exceeded the cap on every measured edit. Standard Ortho96 retained 59,104 bytes of key and proposal payload. [Production replay and controls](/home/chris/.local/state/boardstudio-audits/access-opening-763748c/README.md)
+
+### Packaged production results
+
+On a Radeon 780M, two fresh Chrome sessions per arm and board each ran four wall and four access-height edits. Arm order reversed for the second session. The stock release was `1a0d676a4`. Both packages had identical CAD, worker, renderer and CSS assets. Positive paired savings mean earlier presentation.
+
+| Board and edit | Stock median → integrated median to fresh presentation | Paired median saving [range] | Integrated earlier |
+| --- | ---: | ---: | ---: |
+| Ortho96 opening height | 201.40 → 171.64 ms | 29.83 [15.37, 36.74] ms | 8/8 |
+| Ortho96 wall | 205.68 → 204.31 ms | −0.08 [−10.53, 4.96] ms | 4/8 |
+| Bridge40 opening height | 145.39 → 144.96 ms | −0.23 [−17.20, 16.91] ms | 4/8 |
+| Bridge40 wall | 153.07 → 152.72 ms | −1.21 [−6.72, 6.45] ms | 3/8 |
+
+On Ortho96 height edits, settings-task CPU fell by 20.81 ms at the paired median, and the first CAD post occurred 28.54 ms sooner. The greater presentation saving includes browser scheduling. Both early animation frames still showed stale geometry in all 32 integrated edits.
+
+All 32 pairs matched saved documents, worker batch membership and byte counts, returned mesh IDs and lengths, and accepted body patches. Browser checks compare mesh metadata. The separate native replay verifies exact ordered geometry. Formatting, repository/tooling, full checks (2,218 workspace tests, lint and browser), and release packaging passed. [Browser replay and traces](/home/chris/.local/state/boardstudio-audits/closure-integrated.jNEJUD/paired-browser.sh) · [Measurements](/home/chris/.t3/worktrees/ts-boardstudio2/feat-case-mounting-arch-9f77cbc6f0fdc1ab/.evidence/closure-production-summary.log)
