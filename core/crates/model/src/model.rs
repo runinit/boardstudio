@@ -39,16 +39,16 @@ mod components;
 mod document;
 #[path = "model/enclosure.rs"]
 mod enclosure;
+#[path = "model/export.rs"]
+mod export;
 #[path = "model/mechanical.rs"]
 mod mechanical;
 #[path = "model/protocol.rs"]
 mod protocol;
-#[path = "model/export.rs"]
-mod export;
 
 pub use self::components::*;
 pub use self::document::*;
 pub use self::enclosure::*;
+pub use self::export::*;
 pub use self::mechanical::*;
 pub use self::protocol::*;
-pub use self::export::*;

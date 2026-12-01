@@ -26,7 +26,7 @@ fn cap(roof: (&str, f64, f64, f64, bool), mount: &str, legend: &str) -> Value {
     })
 }
 
-fn print_body(spec: &Value) -> Result<MeshData, String> {
+fn print_body(spec: &Value) -> Result<std::rc::Rc<MeshData>, String> {
     let request = json!({"revision": 3, "printable": true, "specs": [spec]});
     let mut bodies = super::build(serde_json::from_value(request).unwrap())?
         .bodies

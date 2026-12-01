@@ -209,13 +209,16 @@ fn mounts_and_batteries_avoid_only_obstacles_in_their_z_slice() {
         let (lo, hi) = mount_range;
         assert_eq!(searches_yield_mounts(&map, mount_range), fits);
         assert_eq!(battery(&config, &contours, &map).is_some(), fits);
-        assert_eq!(map.clear_polygon_in_z_range(points, lo, hi, &[]), fits);
+        assert_eq!(
+            map.overlaps_in_z_range(points, points_bounds(points), lo, hi),
+            !fits
+        );
         assert!(map.clear_circle_in_z_range(at, 2.0, lo, hi, &[KeepoutKind::HotswapSocket]));
     }
     // The lower socket and a port ending at Z=8 both clear a boss starting at Z=8.
     assert!(searches_yield_mounts(&map, (8.0, 12.0)));
-    assert!(map.clear_polygon_in_z_range(points, 8.0 - 0.5e-6, 12.0, &[]));
-    assert!(!map.clear_polygon_in_z_range(points, 8.0 - 2.0e-6, 12.0, &[]));
+    assert!(!map.overlaps_in_z_range(points, points_bounds(points), 8.0 - 0.5e-6, 12.0));
+    assert!(map.overlaps_in_z_range(points, points_bounds(points), 8.0 - 2.0e-6, 12.0));
 }
 
 fn assert_clear_mounts(mounts: &[Mount], map: &KeepoutMap) {

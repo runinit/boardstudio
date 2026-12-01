@@ -3,7 +3,7 @@
 use super::super::{BodyMeshData, MeshData};
 use super::{
     empty_mesh,
-    mesh_template::{add_triangle, build_keycap_mesh_template, KeycapMeshTemplate},
+    mesh_template::{KeycapMeshTemplate, add_triangle, build_keycap_mesh_template},
     validate,
 };
 use boardstudio_contracts::{KeycapSpec as Spec, Side};
@@ -79,13 +79,13 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
         bodies.push(BodyMeshData {
             id: format!("keycap:{}", spec.id),
             name: spec.reference.clone(),
-            mesh: cap_mesh,
+            mesh: std::rc::Rc::new(cap_mesh),
         });
         if let Some(legend) = legend_mesh {
             bodies.push(BodyMeshData {
                 id: format!("keycap-legend:{}", spec.id),
                 name: format!("{} legend", spec.reference),
-                mesh: legend,
+                mesh: std::rc::Rc::new(legend),
             });
         }
 

@@ -213,10 +213,8 @@ fn full_assembly_data(
         .map(|(body, entry)| {
             let mesh = entry
                 .mesh
-                .as_ref()
-                .ok_or("Exact assembly body has no mesh")?
-                .as_ref()
-                .clone();
+                .clone()
+                .ok_or("Exact assembly body has no mesh")?;
             Ok(BodyMeshData {
                 id: body.body.id.clone(),
                 name: body.body.name.clone(),
@@ -293,17 +291,16 @@ pub fn export_cached_assembly(input: JsValue, keys: JsValue) -> Result<JsValue, 
     Ok(result.into())
 }
 
-/// String variant of [`export_cached_assembly`]: both payloads arrive as JSON.
+/// String variant of [`export_cached_assembly`]: both payloads arrive as
+/// JSON and `step_only` as a direct parameter (no `serde_json::Value` DOM
+/// round trip on either side of the boundary).
 #[wasm_bindgen]
-pub fn export_cached_assembly_json(input_json: &str, keys_json: &str) -> Result<JsValue, JsValue> {
-    // `stepOnly` rides inside the JSON payload; no `Reflect` walk is needed.
-    let raw: serde_json::Value = deserialize_json(input_json)?;
-    let step_only = raw
-        .get("stepOnly")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    let ir: PreparedCaseAssemblyIR = serde_json::from_value(raw)
-        .map_err(|error| js_error(format!("Invalid CAD input: {error}")))?;
+pub fn export_cached_assembly_json(
+    input_json: &str,
+    keys_json: &str,
+    step_only: bool,
+) -> Result<JsValue, JsValue> {
+    let ir: PreparedCaseAssemblyIR = deserialize_json(input_json)?;
     let keys: Vec<String> = deserialize_json(keys_json)?;
     if !step_only {
         return case_result_to_js(full_assembly_data(&ir, &keys).map_err(js_error)?);

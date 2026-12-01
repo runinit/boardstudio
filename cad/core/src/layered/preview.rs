@@ -584,6 +584,11 @@ fn bands(
     heights: &[f64],
     initial: Option<([f64; 2], &[PreviewRegion])>,
     features: &[FeatureOp],
+    // Features at index >= limit are forced inactive. The pre-opening pass
+    // passes the FULL feature list with a limit so its masks have the same
+    // length as the full pass's — a sliced list made every shared-cache
+    // key miss (Vec<bool> length mismatch).
+    limit: usize,
     profiles: &mut HashMap<(bool, Vec<bool>), Rc<Profile>>,
 ) -> Option<Vec<Band>> {
     let mut bands: Vec<Band> = vec![];
@@ -592,7 +597,8 @@ fn bands(
         let base = initial.filter(|([base, top], _)| low >= *base && high <= *top);
         let mask: Vec<_> = features
             .iter()
-            .map(|f| low >= f.span[0] && high <= f.span[1])
+            .enumerate()
+            .map(|(index, f)| index < limit && low >= f.span[0] && high <= f.span[1])
             .collect();
         let cone = features
             .iter()
@@ -695,13 +701,14 @@ fn preview_regions(input: &PreparedCaseIR) -> Option<Vec<Triangle>> {
         // One shared profile cache: the pre-opening connectivity bands reuse the
         // full pass's `apply` evaluations instead of re-running 2D CSG per Z-span.
         let mut profiles = HashMap::new();
-        let layers = bands(&heights, stock, &features, &mut profiles)?;
+        let layers = bands(&heights, stock, &features, features.len(), &mut profiles)?;
         if !input.body.allow_multi_shell
             && before_openings < features.len()
             && !connected(&bands(
                 &heights,
                 stock,
-                &features[..before_openings],
+                &features,
+                before_openings,
                 &mut profiles,
             )?)?
         {
@@ -902,7 +909,7 @@ fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> 
         feature.span = span;
     }
     let mut profiles = HashMap::new();
-    let layers = bands(&heights, None, &features, &mut profiles)?;
+    let layers = bands(&heights, None, &features, features.len(), &mut profiles)?;
     let mut triangles = vec![];
     mesh_bands(&layers, &mut triangles)?;
     surface_components(&triangles, !input.body.allow_multi_shell).then_some(triangles)
@@ -1655,7 +1662,9 @@ pub(crate) fn build(input: &PreparedCaseIR) -> Result<Option<MeshBuffers>, Strin
                             }
                         }
                     }
-                    if min < -Z_EPS && max > Z_EPS {
+                    // Match exact clip's `is_cut` tolerance (`B_REP_EPS`):
+                    // preview must defer exactly the straddles exact cuts.
+                    if min < -super::brep3d::B_REP_EPS && max > super::brep3d::B_REP_EPS {
                         return Ok(None);
                     }
                 }

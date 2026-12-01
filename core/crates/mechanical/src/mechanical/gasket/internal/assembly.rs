@@ -1,7 +1,6 @@
 use super::*;
 
 impl InternalGasket<'_> {
-
     /// Floor hard-stop bosses beneath component-free PCB zones. Each stop tops
     /// out exactly at full downward travel so extreme impacts bottom out on
     /// bare PCB before sockets hit the floor or Poron passes its compression

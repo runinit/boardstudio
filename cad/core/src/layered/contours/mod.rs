@@ -23,12 +23,24 @@ pub(super) enum Source {
 pub(super) struct Ring {
     inner: Rc<RingInner>,
 }
-#[derive(Clone)]
 pub(super) struct RingInner {
     pline: Polyline<f64>,
     sources: Vec<Option<Source>>,
     bounds: OnceCell<Option<[f64; 4]>>,
     index: OnceCell<StaticAABB2DIndex<f64>>,
+}
+/// Manual `Clone`: a clone only ever happens inside `Rc::make_mut` on the
+/// mutation path, where derived caches are dropped anyway — never copy a
+/// built segment index just to reset it.
+impl Clone for RingInner {
+    fn clone(&self) -> Self {
+        Self {
+            pline: self.pline.clone(),
+            sources: self.sources.clone(),
+            bounds: OnceCell::new(),
+            index: OnceCell::new(),
+        }
+    }
 }
 impl std::ops::Deref for Ring {
     type Target = Polyline<f64>;

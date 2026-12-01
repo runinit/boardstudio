@@ -49,19 +49,18 @@ pub(super) use crate::geometry2d::{
     FloatPath, FloatShapes, convex_hull as convex_envelope, same_ring,
 };
 
+use outline_prep::{PlacementGeometry, gasket_board_outline, preview_automatic_battery};
 pub use profiles::{
     DEFAULT_BOTTOM_FOAM_THICKNESS, default_gasket_layout, default_internal_gasket,
     default_layer_process, default_material, default_plate_foam_thickness, default_plate_thickness,
     generator_switch_family, mounting_datum,
 };
-pub(crate) use profiles::{plate_case_ir, propose_mounts};
 use profiles::{
     effective_family, empty_assembly, inferred_switch_family, is_legacy_mx_stabilizer,
     is_switch_position, material_is_valid, normalize_process_profile, normalized_processes,
     supports_both_choc_versions, switch_mounting_datum, transform_part_points,
 };
-use outline_prep::{PlacementGeometry, gasket_board_outline, preview_automatic_battery};
-
+pub(crate) use profiles::{plate_case_ir, propose_mounts};
 
 pub(super) struct MechanicalResolver<'a> {
     pub(super) document: &'a ProjectDoc,
@@ -622,8 +621,6 @@ impl<'a> MechanicalResolver<'a> {
         self.result.modules = modules;
     }
 }
-
-
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
     let mut diagnostics = Vec::new();

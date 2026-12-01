@@ -9,6 +9,7 @@ use crate::mechanical::joints::JointKind;
 pub(super) struct TrayCompiler;
 
 impl ArchitectureCompiler for TrayCompiler {
+    #[cfg(test)]
     fn name(&self) -> &'static str {
         "tray"
     }

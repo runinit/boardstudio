@@ -26,7 +26,10 @@ pub(in crate::mechanical) fn resolve_top_interfaces(
     boardstudio_footprints::registry::top_interfaces(&generator.source, &parameters)
 }
 
-pub(in crate::mechanical) fn nominal_part_height_mm(part: &Part, definition: &PartDefinition) -> Option<f64> {
+pub(in crate::mechanical) fn nominal_part_height_mm(
+    part: &Part,
+    definition: &PartDefinition,
+) -> Option<f64> {
     fn highest_top(bands: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
         bands
             .filter(|(bottom, height)| bottom.is_finite() && height.is_finite() && *height > 0.0)
@@ -188,7 +191,10 @@ pub(in crate::mechanical) fn synthesized_component_volume(
         if crate::geometry2d::is_finite_polygon(&courtyard.points) {
             local_points.extend(courtyard.points.iter().copied());
         }
-        crate::mechanical::transform_part_points(part, &crate::mechanical::convex_envelope(local_points))
+        crate::mechanical::transform_part_points(
+            part,
+            &crate::mechanical::convex_envelope(local_points),
+        )
     } else if crate::geometry2d::is_finite_polygon(&courtyard.points) {
         crate::mechanical::transform_part_points(part, &courtyard.points)
     } else {

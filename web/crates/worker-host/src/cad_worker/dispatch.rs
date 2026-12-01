@@ -298,16 +298,10 @@ async fn execute_operation(
                     keys.push("m1-independent-step-cache-miss".to_owned());
                 }
             }
-            // JSON-string entrypoint: `stepOnly` rides inside the payload and
-            // the CAD side deserializes with `serde_json` directly.
-            let mut input =
-                serde_json::to_value(prepared).map_err(|error| failed(error.to_string()))?;
-            input
-                .as_object_mut()
-                .ok_or_else(|| failed("prepared assembly is not a JSON object"))?
-                .insert("stepOnly".into(), serde_json::Value::Bool(step_only));
+            // JSON-string entrypoint with `step_only` as a direct parameter:
+            // neither side pays a `serde_json::Value` DOM round trip.
             let input_json =
-                serde_json::to_string(&input).map_err(|error| failed(error.to_string()))?;
+                serde_json::to_string(prepared).map_err(|error| failed(error.to_string()))?;
             let keys_json =
                 serde_json::to_string(&keys).map_err(|error| failed(error.to_string()))?;
             invoke(
@@ -315,6 +309,7 @@ async fn execute_operation(
                 &[
                     JsValue::from_str(&input_json),
                     JsValue::from_str(&keys_json),
+                    JsValue::from_bool(step_only),
                 ],
             )?
         }

@@ -241,13 +241,10 @@ impl InternalGasket<'_> {
             no_layout_label: "magnet layout",
             land_poly: &|c, extra, tol| self.closure_land_poly(c, extra, tol),
             center: &|c| self.magnet_center(c),
-            wall_ok: &|c| {
-                remaining_wall(&pocket_disc(c), self.outer) + 1e-9 >= MAGNET_MIN_WALL_MM
-            },
+            wall_ok: &|c| remaining_wall(&pocket_disc(c), self.outer) + 1e-9 >= MAGNET_MIN_WALL_MM,
         };
         self.resolve_closure_region(index, caps, closures, &prefix, &policy)
     }
-
 
     fn resolve_magnet_closures(
         &mut self,
@@ -328,7 +325,6 @@ impl InternalGasket<'_> {
         };
         self.resolve_closure_region(index, caps, closures, &prefix, &policy)
     }
-
 
     pub(super) fn resolve_closures(
         &mut self,

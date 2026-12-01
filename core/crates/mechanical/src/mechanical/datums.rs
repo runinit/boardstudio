@@ -4,7 +4,6 @@
 //! Positive Z is above the PCB top surface; negative Z is below it.
 use crate::model::*;
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct EnclosureDatums {
     pub(super) pcb_top: f64,
@@ -177,7 +176,6 @@ pub(super) fn gasket_floor_and_bottom(
     (floor_z, bottom_z)
 }
 
-#[allow(dead_code)]
 impl EnclosureDatums {
     /// Solves canonical vertical datums from configuration, component underside floor,
     /// and resolved battery height.
@@ -309,20 +307,9 @@ impl EnclosureDatums {
         (self.floor_z, self.pcb_bottom)
     }
 
-    pub(super) fn cavity_range(&self) -> (f64, f64) {
-        (self.floor_z, self.plate_bottom - self.gasket_travel)
-    }
-
     /// The bezel top height is measured from PCB top.
     pub(super) fn top_case_range(&self, bezel_top_height: f64) -> (f64, f64) {
         (self.parting_seam_z, bezel_top_height)
-    }
-
-    pub(super) fn total_height_for_architecture(
-        &self,
-        architecture: Option<&EnclosureArchitecture>,
-    ) -> f64 {
-        self.enclosure_top(architecture) - self.bottom_z
     }
 
     pub(super) fn enclosure_top(&self, architecture: Option<&EnclosureArchitecture>) -> f64 {
@@ -464,12 +451,16 @@ mod tests {
             assert!((datums.floor_z - floor_z).abs() < 1e-9);
             assert!((datums.bottom_z - bottom_z).abs() < 1e-9);
             assert_eq!(datums.under_pcb_range(), (datums.floor_z, -1.6));
-            assert_eq!(datums.cavity_range(), (datums.floor_z, 3.5 - travel));
+            assert_eq!(
+                (datums.floor_z, datums.plate_bottom - datums.gasket_travel),
+                (datums.floor_z, 3.5 - travel)
+            );
             assert!((datums.parting_seam_z - seam).abs() < 1e-9);
             assert_eq!(datums.gasket_travel, travel);
             assert_eq!(datums.top_case_range(8.0), (datums.parting_seam_z, 8.0));
             assert!(
-                (datums.total_height_for_architecture(config.architecture.as_ref()) - height).abs()
+                (datums.enclosure_top(config.architecture.as_ref()) - datums.bottom_z - height)
+                    .abs()
                     < 1e-9
             );
         }

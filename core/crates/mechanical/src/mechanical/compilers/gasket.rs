@@ -14,6 +14,7 @@ pub(super) struct GasketCompiler {
 }
 
 impl ArchitectureCompiler for GasketCompiler {
+    #[cfg(test)]
     fn name(&self) -> &'static str {
         "gasket"
     }
@@ -92,23 +93,41 @@ impl ArchitectureCompiler for GasketCompiler {
             });
         }
 
-        out.bodies = staging.case.bodies;
-        out.stack = staging.stack;
-        out.diagnostics = staging.diagnostics;
-        out.generated_hardware = staging.generated_hardware;
-        out.generated_materials = staging.generated_materials;
-        out.gasket_supports = staging.gasket_supports;
-        out.gasket_tracks = staging.gasket_tracks;
-        out.suggested_mounts = Some(staging.suggested_mounts);
-        out.plate_contours = Some(staging.plate_contours);
+        // `generate`/`apply_allowance` are typed on `MechanicalAssembly`
+        // while compilers emit `CompiledEnclosure`; the staging assembly is
+        // that type boundary. Everything moves (no payload copies): fields
+        // are `mem::take`n in above and destructured out here.
+        let crate::model::MechanicalAssembly {
+            case,
+            stack,
+            diagnostics,
+            generated_hardware,
+            generated_materials,
+            gasket_supports,
+            gasket_tracks,
+            suggested_mounts,
+            plate_contours,
+            nominal_plate_contours,
+            generation_blocked,
+            ..
+        } = staging;
+        out.bodies = case.bodies;
+        out.stack = stack;
+        out.diagnostics = diagnostics;
+        out.generated_hardware = generated_hardware;
+        out.generated_materials = generated_materials;
+        out.gasket_supports = gasket_supports;
+        out.gasket_tracks = gasket_tracks;
+        out.suggested_mounts = Some(suggested_mounts);
+        out.plate_contours = Some(plate_contours);
         // A plateless build has no switch plate to fabricate: clear even the
         // nominal pre-gasket plate so FR4 export stays empty.
         out.nominal_plate_contours = Some(if self.plate_mode == PlateMode::Plateless {
             Vec::new()
         } else {
-            staging.nominal_plate_contours
+            nominal_plate_contours
         });
-        out.generation_blocked = staging.generation_blocked;
+        out.generation_blocked = generation_blocked;
         out
     }
 }
@@ -303,11 +322,7 @@ fn exact_shell_ops_for_lip_step(
     let groove_inner_offset = (wall + step.radial_clearance).max(inset + 0.4);
     for (index, ring) in rabbet_rings.iter().enumerate() {
         top_ops.push(super::alignment_rabbet_op(
-            index,
-            ring,
-            parting,
-            depth,
-            inset,
+            index, ring, parting, depth, inset,
         ));
         // Restore the interior solid inside the annular tongue groove so upper
         // gasket seats and inboard magnet/screw pockets retain full stock from

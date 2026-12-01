@@ -1,7 +1,6 @@
 //! Wire/RPC protocol structs for worker requests, replies, and job payloads.
 use super::*;
 
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BoardContours {
     #[serde(rename = "boardId")]

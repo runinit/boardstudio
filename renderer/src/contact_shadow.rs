@@ -70,7 +70,10 @@ pub(crate) fn rasterize_contact_shadow_into(
         }
         let avg_z = (a.z + b.z + c.z) * (1.0 / 3.0);
         let dz = (avg_z - min_z).max(0.0);
-        let weight = (1.0 / (1.0 + dz * HEIGHT_FALLOFF)).clamp(MIN_COVERAGE, 1.0);
+        // Remap the falloff so coverage reaches 0 exactly at the cull cap:
+        // clamping to MIN_COVERAGE made triangles pop 0.28 -> 0 at the cap.
+        let weight = ((1.0 / (1.0 + dz * HEIGHT_FALLOFF) - MIN_COVERAGE) / (1.0 - MIN_COVERAGE))
+            .clamp(0.0, 1.0);
         let sign = if area > 0.0 { 1.0 } else { -1.0 };
 
         let x0 = tri_min_x.floor().max(0.0) as usize;

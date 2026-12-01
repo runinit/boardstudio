@@ -12,6 +12,7 @@ pub(super) struct SandwichCompiler {
 }
 
 impl ArchitectureCompiler for SandwichCompiler {
+    #[cfg(test)]
     fn name(&self) -> &'static str {
         "sandwich"
     }

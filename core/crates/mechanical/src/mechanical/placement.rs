@@ -213,7 +213,6 @@ impl MountSearch<'_> {
     }
 
     /// Searches the specified Z span at the full boss radius.
-    #[allow(dead_code)] // Used by slice-specific enclosure compilers.
     pub(super) fn mounts_in_z_range(
         &self,
         hole_diameter: f64,

@@ -29,6 +29,7 @@ pub(super) struct Band {
 /// evaluates the identical shared profiles under the identical activity mask.
 pub(super) fn push_merged_band(bands: &mut Vec<Band>, band: Band) {
     if let Some(last) = bands.last_mut()
+        && canonical_f64_bits(last.high) == canonical_f64_bits(band.low)
         && last.initial == band.initial
         && last.active == band.active
         && Rc::ptr_eq(&last.lower, &band.lower)
@@ -779,8 +780,50 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
 /// the same connectivity that `assemble` would confirm, while any ambiguity
 /// (`Err`) fails closed so the caller still rejects the input. `Ok(false)`
 /// means the bands are provably disconnected.
+/// Material-overlap test between two profile regions at a shared z face:
+/// outer∩outer with BOTH regions' holes removed (a pillar landing inside
+/// the other region's hole is not a bridge, whichever side carries it).
+fn regions_share_material(a: &contours::Region, b: &contours::Region) -> Result<bool> {
+    if let (Some(a_box), Some(b_box)) = (a.outer().cached_bounds(), b.outer().cached_bounds())
+        && contours::aabb_disjoint(a_box, b_box)
+    {
+        return Ok(false);
+    }
+    let (pos, neg, _) = contours::pair(a.outer(), b.outer(), BooleanOp::And)?;
+    if pos.is_empty() {
+        return Ok(false);
+    }
+    let mut shared = contours::from_rings(
+        pos.into_iter()
+            .map(|ring| (ring, true))
+            .chain(neg.into_iter().map(|ring| (ring, false)))
+            .collect(),
+    )?;
+    for hole in a.holes().iter().chain(b.holes()) {
+        shared = contours::difference(&shared, hole)?;
+    }
+    Ok(!shared.is_empty())
+}
+
+fn union_find_root(parent: &mut [usize], mut node: usize) -> usize {
+    while parent[node] != node {
+        parent[node] = parent[parent[node]];
+        node = parent[node];
+    }
+    node
+}
+
+/// One-shell proof for a band stack without a sacrificial 3D assembly.
+/// Nodes are `(band, region)` columns (a band lofts `lower[i]` to
+/// `upper[i]`); edges join columns whose material footprints overlap —
+/// across adjacent band faces and across a band's own lower/upper (a
+/// shifting profile can merge columns mid-band). The stack is a single
+/// shell iff every column lands in one component: per-band "touches
+/// something below" checks miss twin towers and shells floating over an
+/// empty (air-gap) band, both of which stay disconnected here.
 pub(super) fn bands_connected_2d(bands: &[Band]) -> Result<bool> {
-    let mut previous: Rc<Profile> = Rc::new(vec![]);
+    let mut offsets = Vec::with_capacity(bands.len());
+    let mut total = 0usize;
     for band in bands {
         if band.lower.len() != band.upper.len() {
             return Err(format!(
@@ -788,42 +831,41 @@ pub(super) fn bands_connected_2d(bands: &[Band]) -> Result<bool> {
                 band.low, band.high
             ));
         }
-        for lower in band.lower.iter() {
-            let mut joined = previous.is_empty();
-            for upper in previous.iter() {
-                if let (Some(l_box), Some(u_box)) =
-                    (lower.outer().cached_bounds(), upper.outer().cached_bounds())
-                    && contours::aabb_disjoint(l_box, u_box)
-                {
-                    continue;
+        offsets.push(total);
+        total += band.lower.len();
+    }
+    if total == 0 {
+        return Ok(true);
+    }
+    let mut parent: Vec<usize> = (0..total).collect();
+    let union = |parent: &mut Vec<usize>, a: usize, b: usize| {
+        let (ra, rb) = (union_find_root(parent, a), union_find_root(parent, b));
+        if ra != rb {
+            parent[ra] = rb;
+        }
+    };
+    for (index, band) in bands.iter().enumerate() {
+        let base = offsets[index];
+        for (i, lower) in band.lower.iter().enumerate() {
+            for (j, upper) in band.upper.iter().enumerate() {
+                if i != j && regions_share_material(lower, upper)? {
+                    union(&mut parent, base + i, base + j);
                 }
-                // Strictly interior holes cannot remove the shared outer collar:
-                // overlap that survives every upper hole is a material bridge.
-                let (pos, neg, _) = contours::pair(lower.outer(), upper.outer(), BooleanOp::And)?;
-                if pos.is_empty() {
-                    continue;
-                }
-                let mut shared = contours::from_rings(
-                    pos.into_iter()
-                        .map(|ring| (ring, true))
-                        .chain(neg.into_iter().map(|ring| (ring, false)))
-                        .collect(),
-                )?;
-                for hole in upper.holes() {
-                    shared = contours::difference(&shared, hole)?;
-                }
-                if !shared.is_empty() {
-                    joined = true;
-                    break;
-                }
-            }
-            if !joined {
-                return Ok(false);
             }
         }
-        previous = band.upper.clone();
+        if let Some(next) = bands.get(index + 1) {
+            let next_base = offsets[index + 1];
+            for (i, upper) in band.upper.iter().enumerate() {
+                for (j, lower) in next.lower.iter().enumerate() {
+                    if regions_share_material(upper, lower)? {
+                        union(&mut parent, base + i, next_base + j);
+                    }
+                }
+            }
+        }
     }
-    Ok(true)
+    let root = union_find_root(&mut parent, 0);
+    Ok((1..total).all(|node| union_find_root(&mut parent, node) == root))
 }
 pub(super) fn assemble(bands: &[Band], features: &[Feature]) -> Result<Region> {
     let caps = caps(bands, features)?;
@@ -870,6 +912,70 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap()
+    }
+
+    fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Ring {
+        poly(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+    }
+
+    fn band(low: f64, high: f64, profile: Profile) -> Band {
+        let profile = Rc::new(profile);
+        Band {
+            low,
+            high,
+            initial: false,
+            active: vec![],
+            lower: profile.clone(),
+            upper: profile,
+        }
+    }
+
+    #[test]
+    fn bands_connected_accepts_a_stacked_overlap() {
+        let solid = || contours::from_rings(vec![(square(0., 0., 10., 10.), true)]).unwrap();
+        let bands = vec![band(0., 1., solid()), band(1., 2., solid())];
+        assert!(bands_connected_2d(&bands).unwrap());
+    }
+
+    #[test]
+    fn bands_connected_rejects_twin_towers() {
+        let towers = || {
+            contours::from_rings(vec![
+                (square(0., 0., 4., 4.), true),
+                (square(10., 0., 14., 4.), true),
+            ])
+            .unwrap()
+        };
+        let bands = vec![band(0., 1., towers()), band(1., 2., towers())];
+        assert!(!bands_connected_2d(&bands).unwrap());
+    }
+
+    #[test]
+    fn bands_connected_rejects_a_pillar_inside_a_hole() {
+        let holed = || {
+            contours::from_rings(vec![
+                (square(0., 0., 10., 10.), true),
+                (square(4., 4., 6., 6.), false),
+            ])
+            .unwrap()
+        };
+        let pillar = || contours::from_rings(vec![(square(4.5, 4.5, 5.5, 5.5), true)]).unwrap();
+        // Hole on the lower band and on the upper band: neither bridges.
+        let bands = vec![band(0., 1., holed()), band(1., 2., pillar())];
+        assert!(!bands_connected_2d(&bands).unwrap());
+        let bands = vec![band(0., 1., pillar()), band(1., 2., holed())];
+        assert!(!bands_connected_2d(&bands).unwrap());
+    }
+
+    #[test]
+    fn bands_connected_rejects_a_shell_over_an_air_gap() {
+        let solid = || contours::from_rings(vec![(square(0., 0., 10., 10.), true)]).unwrap();
+        let bands = vec![
+            band(0., 1., solid()),
+            band(1., 2., Vec::new()),
+            band(2., 3., solid()),
+        ];
+        assert!(!bands_connected_2d(&bands).unwrap());
     }
 
     fn cap_at(z: f64, ring: Ring) -> Cap {

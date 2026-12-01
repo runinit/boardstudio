@@ -9,6 +9,7 @@ use crate::mechanical::joints::JointKind;
 pub(super) struct RigidCompiler {}
 
 impl ArchitectureCompiler for RigidCompiler {
+    #[cfg(test)]
     fn name(&self) -> &'static str {
         "rigid"
     }

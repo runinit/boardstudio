@@ -9,9 +9,7 @@ use super::super::datums::body_z_span;
 use super::super::joints::{JointKind, JointSpec};
 use super::super::plate_case_ir;
 use super::super::ports::{AutoPort, daughterboard_port_interface};
-use super::{
-    CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut,
-};
+use super::{CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut};
 use crate::geometry2d::{add, contour_bounds, distance, inside_outline, scale, sub};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;

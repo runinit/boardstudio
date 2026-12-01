@@ -13,6 +13,7 @@ pub(super) struct TopMountCompiler {
 }
 
 impl ArchitectureCompiler for TopMountCompiler {
+    #[cfg(test)]
     fn name(&self) -> &'static str {
         "top-mount"
     }
@@ -27,6 +28,7 @@ pub(super) struct BottomMountCompiler {
 }
 
 impl ArchitectureCompiler for BottomMountCompiler {
+    #[cfg(test)]
     fn name(&self) -> &'static str {
         "bottom-mount"
     }
@@ -41,6 +43,7 @@ pub(super) struct IntegratedPlateCompiler {
 }
 
 impl ArchitectureCompiler for IntegratedPlateCompiler {
+    #[cfg(test)]
     fn name(&self) -> &'static str {
         "integrated-plate"
     }

@@ -24,6 +24,7 @@ pub(super) struct TwoPieceCompiler {
 }
 
 impl ArchitectureCompiler for TwoPieceCompiler {
+    #[cfg(test)]
     fn name(&self) -> &'static str {
         "two-piece"
     }
@@ -1050,7 +1051,6 @@ fn shell_ops(
     }
     Ok((bottom_ops, top_ops))
 }
-
 
 /// Lower deferred exact `BodyOp` shells at the end of Stage 3, after attachments,
 /// compiled joints, seam-split ports/inserts, and module openings have all settled

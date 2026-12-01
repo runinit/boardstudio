@@ -56,7 +56,9 @@ pub(super) struct CompiledEnclosure {
 }
 
 pub(super) trait ArchitectureCompiler {
-    #[allow(dead_code)]
+    /// Compiler-selection test seam (the only consumer is the
+    /// `select_compiler` test); not part of the production surface.
+    #[cfg(test)]
     fn name(&self) -> &'static str;
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure;
 }

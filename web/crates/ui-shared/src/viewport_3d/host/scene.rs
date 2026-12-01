@@ -518,7 +518,10 @@ fn hash_reference(
 // and revision (e.g. all demos at `demo-board` revision 0) apart.
 // A small `Vec` (linear scan, cleared past 8 entries) keeps the
 // `thread_local!` initializer `const` without a `HashMap`.
-type CapturedCaseInputs = (ProjectDoc, std::sync::Arc<boardstudio_model::model::SceneDelta>);
+type CapturedCaseInputs = (
+    ProjectDoc,
+    std::sync::Arc<boardstudio_model::model::SceneDelta>,
+);
 
 struct ProceduralInputsKey {
     captured: std::rc::Weak<CapturedCaseInputs>,
@@ -683,19 +686,29 @@ fn cad_keycap_parts(keycaps_preview: Option<&KeycapsCadPreview>) -> BTreeSet<&st
 /// Pointer identity of a shared allocation. Holding the `Weak` keeps the
 /// allocation's address reserved, so a later allocation can never reuse it (no
 /// ABA) while the scene contents it identifies stay owned by the runtime.
-#[derive(Clone)]
-pub(super) struct SameRc<T>(Weak<T>);
+pub(super) struct SameRc<T: ?Sized>(Weak<T>);
 
-impl<T> PartialEq for SameRc<T> {
+impl<T: ?Sized> Clone for SameRc<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: ?Sized> PartialEq for SameRc<T> {
     fn eq(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.0, &other.0)
     }
 }
 
-#[derive(Clone)]
-pub(super) struct SameArc<T>(std::sync::Weak<T>);
+pub(super) struct SameArc<T: ?Sized>(std::sync::Weak<T>);
 
-impl<T> PartialEq for SameArc<T> {
+impl<T: ?Sized> Clone for SameArc<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: ?Sized> PartialEq for SameArc<T> {
     fn eq(&self, other: &Self) -> bool {
         std::sync::Weak::ptr_eq(&self.0, &other.0)
     }
@@ -731,6 +744,9 @@ pub(super) struct WarmSceneKey {
     keycaps: Option<(u64, ScopeLocation)>,
 }
 
+/// A Case result body's id + mesh buffer identities (positions, normals).
+pub(super) type WarmBodyMesh = (String, SameRc<[f32]>, SameRc<[f32]>);
+
 /// A delivered model's id, mesh identity (a re-delivered STEP/normals/colors
 /// mesh is a new allocation even at the same vertex count) and placement.
 pub(super) type WarmModel = (
@@ -756,9 +772,13 @@ pub(super) fn warm_models(model_rows: Option<&ModelDeliveryRows>) -> Vec<WarmMod
 #[derive(Clone, PartialEq)]
 enum WarmSource {
     Case {
-        // Content identity, not the `CadScene` allocation: scope-epoch
-        // rebinds re-wrap the same `prepared` payload in a fresh `Rc`.
+        // Content identities, not the `CadScene` allocation: scope-epoch
+        // rebinds re-wrap the same payloads in a fresh `Rc`. `prepared`
+        // pins the geometry recipe; `bodies` pins the actual result mesh
+        // buffers the payload is built from (a regenerated result must
+        // miss even when it shares the recipe).
         prepared: Option<SameRc<boardstudio_model::model::PreparedCaseAssemblyIR>>,
+        bodies: Vec<WarmBodyMesh>,
         preview: Option<SameRc<NativePreviewSnapshot>>,
         base_owner: WarmBaseOwner,
         models: Vec<WarmModel>,
@@ -815,6 +835,20 @@ pub(super) fn warm_scene_key(
                 .scene
                 .as_ref()
                 .map(|scene| SameRc(Rc::downgrade(&scene.prepared)));
+            let bodies = case.scene.as_ref().map_or_else(Vec::new, |scene| {
+                scene
+                    .result
+                    .bodies
+                    .iter()
+                    .map(|body| {
+                        (
+                            body.id.clone(),
+                            SameRc(Rc::downgrade(&body.positions)),
+                            SameRc(Rc::downgrade(&body.normals)),
+                        )
+                    })
+                    .collect()
+            });
             let preview = case
                 .preview
                 .as_ref()
@@ -828,6 +862,7 @@ pub(super) fn warm_scene_key(
             }
             WarmSource::Case {
                 prepared,
+                bodies,
                 preview,
                 base_owner: WarmBaseOwner::acquire(),
                 models: warm_models(model_rows),
@@ -1118,15 +1153,10 @@ mod tests {
         });
         assert!(Rc::ptr_eq(&rebound.prepared, &exact.prepared));
         let source = case_source(rebound, None);
-        let viewer = (
-            &returned_scope,
-            identity.snapshot_token,
-            identity.revision,
-        );
+        let viewer = (&returned_scope, identity.snapshot_token, identity.revision);
         let key_after = warm_scene_key(&source, viewer, "dark", "pcb", None, None).unwrap();
-        assert_eq!(key, key_after);
-        let warm =
-            warm_projection(Some(key_after), |_| panic!("round trip reprojected")).unwrap();
+        assert!(key == key_after, "warm key changed across scope_epoch bump");
+        let warm = warm_projection(Some(key_after), |_| panic!("round trip reprojected")).unwrap();
         assert!(Rc::ptr_eq(&first, &warm));
         crate::viewport_3d::clear_warm_projection_cache();
     }

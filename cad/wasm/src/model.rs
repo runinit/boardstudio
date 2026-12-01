@@ -29,7 +29,8 @@ pub(crate) struct MeshData {
 pub(crate) struct BodyMeshData {
     pub(crate) id: String,
     pub(crate) name: String,
-    pub(crate) mesh: MeshData,
+    /// Shared with the exact-model cache entry; never deep-clone float buffers.
+    pub(crate) mesh: std::rc::Rc<MeshData>,
 }
 
 pub(crate) struct CaseResultData {

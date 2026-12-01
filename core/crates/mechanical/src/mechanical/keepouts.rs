@@ -102,22 +102,6 @@ impl KeepoutMap {
         })
     }
 
-    #[allow(dead_code)] // Used by slice-specific enclosure compilers.
-    pub(super) fn clear_polygon_in_z_range(
-        &self,
-        points: &[Vec2],
-        z_min: f64,
-        z_max: f64,
-        ignore_kinds: &[KeepoutKind],
-    ) -> bool {
-        let bounds = points_bounds(points);
-        self.entries.iter().all(|entry| {
-            !entry.intersects_z_range(z_min, z_max)
-                || ignore_kinds.contains(&entry.kind)
-                || !entry.overlaps(points, bounds)
-        })
-    }
-
     pub(super) fn overlaps_in_z_range(
         &self,
         points: &[Vec2],

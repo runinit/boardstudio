@@ -131,9 +131,7 @@ pub(super) fn apply_automatic_battery(
         if let Some(battery) = &effective_config.battery {
             keepouts.add_battery(battery, effective_config.clearance);
         } else {
-            diagnostics.push(inputs::battery_omitted_finding(
-                &effective_config.board_id,
-            ));
+            diagnostics.push(inputs::battery_omitted_finding(&effective_config.board_id));
         }
     }
 }

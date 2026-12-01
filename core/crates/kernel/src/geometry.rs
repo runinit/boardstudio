@@ -1339,8 +1339,7 @@ pub fn tessellate_exact_ring(ring: &ExactRing, chord_error_mm: f64) -> Vec<Vec2>
                     * (1.0 - chord_error_mm / radius.max(chord_error_mm))
                         .clamp(-1.0, 1.0)
                         .acos();
-                let count =
-                    (angle.abs() / step.max(0.001)).ceil().max(2.0) as usize;
+                let count = (angle.abs() / step.max(0.001)).ceil().max(2.0) as usize;
                 points.extend((1..count).map(|i| {
                     let sample = start + angle * i as f64 / count as f64;
                     Vec2 {

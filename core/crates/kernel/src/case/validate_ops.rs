@@ -7,7 +7,11 @@ pub(super) fn validate_pose(pose: &Pose3, id: &str) -> Result<(), String> {
         .map_err(|error| format!("Case body '{id}' {error}"))
 }
 
-pub(super) fn validate_exact_ring(ring: &ExactRing, body_id: &str, op_id: &str) -> Result<(), String> {
+pub(super) fn validate_exact_ring(
+    ring: &ExactRing,
+    body_id: &str,
+    op_id: &str,
+) -> Result<(), String> {
     const RING_TOL: f64 = 1e-5;
     const POS_EPS: f64 = 1e-10;
     if ring.segments.is_empty() {

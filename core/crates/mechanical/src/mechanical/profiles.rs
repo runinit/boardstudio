@@ -89,7 +89,8 @@ pub(super) fn effective_family(
 pub(super) fn is_legacy_mx_stabilizer(profile: &MechanicalPartProfile) -> bool {
     profile.plate_to_pcb == 5.0
         && profile.source_geometry.as_ref().is_some_and(|source| {
-            source.text == include_str!("../../../../tests/fixtures/mechanical/STAB_MX_2u.kicad_mod")
+            source.text
+                == include_str!("../../../../tests/fixtures/mechanical/STAB_MX_2u.kicad_mod")
                 || source.text
                     == include_str!("../../../../tests/fixtures/mechanical/STAB_MX_6.25u.kicad_mod")
         })

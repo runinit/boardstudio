@@ -7,15 +7,10 @@ pub(super) enum JointKind {
     ClosureScrew,
     TrayStandoff,
     RigidSupport,
-    #[allow(dead_code)]
     TopMountScrew,
-    #[allow(dead_code)]
     BottomMountScrew,
-    #[allow(dead_code)]
     SandwichThroughBolt,
-    #[allow(dead_code)]
     WeightFastener,
-    #[allow(dead_code)]
     DaughterboardMount,
 }
 
@@ -147,7 +142,6 @@ fn seat_enters_from_top(joint: &JointSpec) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)]
 pub(super) struct JointHardwareSpec {
     pub(super) designation: String,
     pub(super) thread: String,

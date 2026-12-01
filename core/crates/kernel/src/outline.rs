@@ -1,7 +1,6 @@
 //! Automatic perimeter construction in board coordinates. Authored cutouts are composed later.
 #[path = "outline/pcb_features.rs"]
 mod pcb_features;
-pub(super) use pcb_features::{compose_pcb_features, has_pcb_features, pcb_feature_arcs};
 use super::{
     FeatureShape, MAX_ARC_SEGMENTS, MAX_CHORD_ERROR_MM, OutlineClipper, Path, SCALE, Shapes,
     cleanup, rect, snap,
@@ -31,6 +30,7 @@ use i_overlay::{
         },
     },
 };
+pub(super) use pcb_features::{compose_pcb_features, has_pcb_features, pcb_feature_arcs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
@@ -181,7 +181,6 @@ fn snap_shapes(shapes: &mut Shapes) {
         }
     }
 }
-
 
 fn path_bounds(path: &Path) -> [f64; 4] {
     let mut min_x = f64::INFINITY;

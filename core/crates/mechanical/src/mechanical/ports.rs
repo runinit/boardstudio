@@ -504,7 +504,6 @@ pub(super) fn openings(
 /// anchor sits flush with the bay mounting surface; the bay compiler offsets
 /// it by the bay Z when it resolves the opening against the case walls.
 // Wave 5C's attachment compiler is the first caller; unit tests pin it now.
-#[allow(dead_code)]
 pub(super) fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInterface {
     // The USB-C connector envelope is identical across unified presets and
     // custom bays; the match keeps preset support explicit so a future preset

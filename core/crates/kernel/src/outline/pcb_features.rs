@@ -231,7 +231,11 @@ pub fn pcb_feature_arcs(doc: &ProjectDoc, board: &Board) -> Vec<[Vec2; 3]> {
     arcs
 }
 
-pub(super) fn one_region(clipper: &mut OutlineClipper, shapes: &Shapes, path: &Path) -> Option<usize> {
+pub(super) fn one_region(
+    clipper: &mut OutlineClipper,
+    shapes: &Shapes,
+    path: &Path,
+) -> Option<usize> {
     let mut regions = shapes.iter().enumerate().filter(|(_, shape)| {
         !clipper
             .overlay(*shape, path, OverlayRule::Intersect, FillRule::EvenOdd)
