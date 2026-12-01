@@ -52,4 +52,6 @@ The coordinator captured fresh Radeon 780M controls on the preserved closure-int
 
 On the integrated loaded return, the accepted renderer call started 346.2 ms after the click and took 234.6 ms. The final body patch took 21.6 ms. Attribute the remaining accepted submission across PCB tessellation, models that moved, fingerprinting and GPU upload before choosing the next change. Check whether unchanged PCB regions or layers can be reused using exact inputs, with fresh full-scene replay as the oracle.
 
+The [renderer follow-up](accepted-pcb-renderer-audit.md) attributes that call and compares exact warmed and updated PCB geometry by layer.
+
 Formatting, repo/tooling, the full check (2,212 native tests plus browser checks and lint), and release packaging passed. The paired traces are in the [local evidence directory](/home/chris/.local/state/boardstudio-audits/pcb-handoff-conversions). The integration verifier output is in `.evidence/pcb-conversion-browser-compare.log`.
