@@ -1,0 +1,74 @@
+# Split 42 component placement and Case presentation
+
+A real Layout drag changed the Split 42 MCU from (−34.5, 11) to (−33.0, 11) mm and saved document revision 1. On the AMD Radeon 780M, returning to Case still spent 416 ms rebuilding the accepted PCB with the previous Case bodies, then 531 ms rebuilding the same PCB as the current Case bodies arrived. The zero-model run presented the current assembly at 1,785 ms. A guarded scratch substitution of the final body patch saved 272 ms to matched presentation in a separate paired run and produced byte-identical final viewport captures.
+
+## Ranked findings
+
+1. **The final scene repeats PCB work.** Both costly zero-model submissions included the same ordered PCB contours, 258 drill rings, 1,058 surface descriptors and 130 model descriptors at the current accepted placement. The last submission changed 15 bodies. Thirteen were mechanical and two were the mirrored procedural MCU housings. A separate 1 ms CPU profile sampled about 254 and 249 ms of self time in the renderer's triangle containment function on the second and third submissions. The packed function index was matched to the named renderer build by signature, instructions and its two call sites in surface clipping. The trace attached these samples to the corresponding `setScene` intervals. The final Radeon swap took about 2.4 ms. [Surface clipping](../../../renderer/src/geometry.rs#L130) · [Triangle containment](../../../renderer/src/geometry.rs#L275)
+2. **Loaded assets turn the same return into four submissions.** The first replacement removed the 130 previously accepted meshes and brought back 88 procedural housings. The second brought in the current PCB descriptors and holes with no mesh rows. The third accepted the 130 delivered meshes at the current descriptor poses and removed the now-redundant housings. On a single loaded run its renderer call took 9,288 ms, including 458 ms in measured WebGL `bufferData` calls totaling 710 MB. The last submission changed 13 mechanical bodies and left the PCB and model descriptors unchanged. It copied another 650 MB from page WASM into JS in 240 ms and took 3,564 ms inside the renderer, with 4.47 MB in WebGL buffer uploads. Model packet IDs, paths, sizes and sampled mesh data matched between the final two submissions. The small amount of final GPU buffer data also agrees with reuse inside the renderer. Source inspection shows that reuse follows deserialization, PCB tessellation, model transforms, bounds scans and object fingerprinting. Per-step timing inside that loaded rebuild remains unresolved. [Host packet assembly](../../../web/crates/host/src/renderer_host/web.rs#L1487) · [Renderer acceptance](../../../renderer/src/wasm/render.rs#L6) · [PCB model transforms](../../../renderer/src/wasm/scene.rs#L404)
+3. **Case can keep displaying the old fallback pose on a blocked revision.** The opposite drag moved the MCU to approximately (−53.645, 11.368) mm, also at revision 1. Its second upload contained the accepted PCB and both moved U1 descriptors. The procedural left MCU mesh still started at x = −43.700, the same vertex as before the edit. The mirrored fallback was also unchanged. Generation stayed disabled with the gasket tab overlap error and the view remained stale throughout the 12 s observation. On the successful move, the same fallback updated only with the last upload, with the equivalent left vertex moving to x = −42.200. PCB descriptors update independently of the procedural bodies because the latter are projected from the displayed CAD snapshot. [Case preview ownership](../../../web/crates/runtime/src/runtime/scene_preview.rs#L29) · [Case projection sources](../../../web/crates/ui-shared/src/viewport_3d/host/scene.rs#L235) · [Blocker handling](../../../web/crates/case/src/cad_presentation.rs#L917)
+4. **The first mount loses the warm canvas on this path.** The returns all opened a new renderer and canvas when the full warm scene key missed. The new canvas and renderer stayed together through the remaining submissions. Its first small upload combined retained Case geometry and procedural components with just the PCB outline. It dropped the prior PCB holes, surfaces and model descriptors. Loaded and selected stock runs preserved the PCB row selection but reset a deliberately orbited camera to the default angles. The pool looks for a matching render-content key and otherwise prefers an unkeyed slot or a fresh canvas while capacity remains. [Pool lookup](../../../web/crates/host/src/renderer_host/web.rs#L104) · [First mount and fit](../../../web/crates/host/src/renderer_host/web.rs#L342)
+
+## Accepted submission stages
+
+Every row below is one `setScene` call on the returning Case renderer in a fresh browser session. Host copy times are the measured runs of typed-array constructors of at least 1 KiB immediately before the renderer call. They cover the large allocations in packet preparation. Host projection, JS conversion of descriptors, application callbacks and worker handling also occupy the enclosing trace spans. WebGL columns are the renderer-side buffer transfers observed through `bufferData`. The duration column includes the entire renderer invocation.
+
+| Split 42 stage | Mode at submit | Bodies / decoded models | Host float copy | Renderer call | WebGL buffer data |
+|---|---|---:|---:|---:|---:|
+| Light 1, retained bodies and outline | stale | 193 / 0 | 0.34 ms / 2.26 MB | 15 ms | 2.0 ms / 2.82 MB |
+| Light 2, accepted PCB and retained bodies | stale | 193 / 0 | 0.29 ms / 2.26 MB | 416 ms | 7.0 ms / 16.62 MB |
+| Light 3, accepted PCB and current bodies | fast-2.5d | 193 / 0 | 1.19 ms / 2.15 MB | 531 ms | 0.9 ms / 4.47 MB |
+| Loaded 1, retained bodies and outline | stale | 191 / 0 | 3.96 ms / 8.69 MB | 31 ms | 5.0 ms / 9.23 MB |
+| Loaded 2, accepted PCB and retained bodies | stale | 191 / 0 | 3.92 ms / 8.69 MB | 414 ms | 6.8 ms / 16.95 MB |
+| Loaded 3, delivered models with accepted placement | stale | 103 / 130 | 251 ms / 650 MB | 9,288 ms | 458 ms / 710 MB |
+| Loaded 4, accepted CAD bodies | fast-2.5d | 103 / 130 | 240 ms / 650 MB | 3,564 ms | 0.5 ms / 4.47 MB |
+
+The intermediate zero-model packet updated the board outline, holes, copper, mask and silkscreen inputs while its procedural MCU geometry stayed old. Renderer sequence values in the tables and logs increment on each submission. The persisted project revision changed once. The assembled renderer packet uses the current selection from display state. The current Case bodies were completed worker output displayed in fast 2.5D. The light trial posted its three body-job messages around 1,042 ms and saw their replies at 1,055–1,067 ms. The last main-thread callback began at 1,067 ms, used 690 ms of thread CPU and included the 531 ms renderer call. The first click-following callback used 133 ms of thread CPU. These spans overlap.
+
+| Radeon fixture | Input to first draw / presentation | Accepted PCB transition draw / presentation | Last draw / matched presentation |
+|---|---:|---:|---:|
+| Split 42, zero decoded meshes | 175 / 188 ms | 1,029 / 1,033 ms | 1,777 / 1,785 ms |
+| Split 42, 130 meshes before the move | 300 / 312 ms | Coalesced with model arrival at 10,963 / 10,986 ms | 15,136 / 15,164 ms |
+| Split 42, blocked move | 179 / 194 ms | 690 / 721 ms | 703 / 721 ms, stale |
+| Macro 12, switch move | 82 / 92 ms | 126 / 133 ms | 189 / 196 ms |
+
+Macro 12 saved revision 1 when its switch moved from x = −4.7625 to −4.0107 mm. Its three renderer calls took 3.2, 2.6 and 4.6 ms. The alternate shape reproduced the scene handoff sequence with a much smaller renderer cost. The blocked Split 42 returned with two submissions of 15 and 234 ms. Loaded Split 42 produced no separate presented frame for the second scene before model delivery superseded it. The last two draws in each successful run were folded into a single compositor frame while the backing buffer resized.
+
+## Scratch patch and minimum handoff
+
+For the matched light pair, both arms used the same package, Radeon backend and saved MCU move. Both restored the deliberately orbited seven-value camera through the existing renderer `view` pose command on remount, since the stock changed return re-fits the new canvas. The scratch branch intercepted only the final renderer invocation. Its guard checked the entire ordered PCB input other than the renderer sequence, plus theme, reference, assembled mode, matching body ID order, nonempty stack, and zero delivered meshes. It byte-compared the body buffers and issued one native `patchBodies` call with 15 upserts. By then the app had already serialized the full packet. Both arms accepted the final scene, matched packet descriptors, drew with the same 1127 × 445 backing size and kept the PCB row selected. Final clipped viewport PNGs were byte-identical.
+
+| Matched light pair | Final renderer call | Guard | Last draw | Chrome presentation |
+|---|---:|---:|---:|---:|
+| Full upload with camera restoration | 354.3 ms | — | 1,511.3 ms | 1,519.6 ms |
+| Body patch with camera restoration | 22.1 ms | 39.5 ms | 1,239.8 ms | 1,247.4 ms |
+
+The existing host already picks `patchBodies` when its base key and the authored appearance match. The Case base key includes procedural source content alongside the accepted PCB and model information. On this edit it changes while the canonical PCB and delivered mesh inputs remain stable. To make the fast path correct for this transition, the equality test needs to cover the PCB frame, contours, drill rings, ordered surfaces, model asset and placement state independently from patchable Case and procedural body entries. The patch must also keep the fresh selection/visibility state and update bounds and stack roles. The scratch control proves this narrow case with the current body patch and one visual configuration. It leaves textured or exploded configurations, model-loaded parity and production host serialization savings unmeasured. [Base-key construction](../../../web/crates/ui-shared/src/viewport_3d/host/scene.rs#L302) · [Host patch admission](../../../web/crates/host/src/renderer_host/web.rs#L420) · [Existing body patch](../../../renderer/src/wasm/render.rs#L92)
+
+- Reattach the same Case canvas by project session and physical scope when available, with its camera and last complete display. While a new accepted PCB is pending, the retained scene can remain explicitly stale. The stripped first upload delivers no current geometry in these fixtures.
+- Apply the accepted PCB and component placement coherently. The moved MCU changed print/surface and drill inputs as well as transforms, so the board update must survive any coalescing. Missing decoded models should use procedural bodies from the current accepted placement. When previously verified meshes match the current accepted asset identity, the new descriptors can reuse their geometry with refreshed transforms. New or changed assets still require delivery or a current fallback.
+- When generation succeeds, apply the current CAD delta once. If the canonical PCB and model base is already displayed, update just the affected bodies. If it has yet to be displayed and the accepted inputs are ready together, submit the combined scene once.
+- When generation is blocked, preserve the blocker and keep historical Case bodies visibly stale while showing the current accepted PCB and MCU placement. Retain current-owner guards on handles, picking, collision and export. A blocked result cannot require later successful CAD to repair visible placement. The Macro 12 control exercised the same update sequence and offers a second shape for acceptance.
+
+## Evidence and reproduction
+
+The immutable site was the coordinator's verified `666089bdd` release, page WASM suffix `dxh687ee7f5c766824`, renderer WASM SHA-256 `8d9be9f42b4ac86e02e37e969d218abb236ce11bdf64cf1e60d0d4cedb545f02`. Chrome CDP `SystemInfo.getInfo` reported ANGLE on AMD Radeon 780M, Mesa radeonsi. The active Case context independently reported Radeon through `WEBGL_debug_renderer_info`. The browser viewport was 1513 × 843 at DPR 1. Zero-model Case started and settled at 1127 × 445. Loaded Case started and settled at 1127 × 492. Return canvas briefly expanded to 1127 × 711 before the status/chrome resized. This is a headless hardware trace. The sample profile, detailed packet probes and User Timing incur their own cost. The comparable patch pair used the same probes and retained the same packaged files. The single loaded run establishes the observed cost and sequence on this machine.
+
+The evidence bundle at `/home/chris/.local/state/boardstudio-audits/component-placement-666089bdd/raw-evidence.tar.gz` contains the harness, raw packet logs, accepted documents, edit and return traces, CPU profile, symbol correspondence, summaries and screenshot parity. The component harness reused the coordinator's pointer gesture and IndexedDB checks and the existing presentation trace setup. The original SwiftShader timings remain in the coordinator's `gasket-component.log`. They used the same MCU move. The Radeon runs reproduce the expensive renderer path independently of SwiftShader's compositor delay.
+
+From the research worktree, extract the raw bundle to a scratch directory and run with fresh prefixes.
+
+```bash
+exec 9>"$HOME/.cache/tmp/boardstudio-build.lock" && flock 9
+export BOARDSTUDIO_BUILD_LOCK_FD=9 TMPDIR="$HOME/.cache/tmp"
+audit_dir=/home/chris/.cache/tmp/boardstudio-component-audit.aRPXey
+python3 "$audit_dir/component_audit.py" reproduce-light
+python3 "$audit_dir/component_audit.py" reproduce-loaded --loaded --selection
+python3 "$audit_dir/component_audit.py" reproduce-blocked --direction=-1 --pixels=55
+python3 "$audit_dir/component_audit.py" reproduce-macro --demo 'Macro 12'
+python3 "$audit_dir/component_audit.py" reproduce-baseline --selection --capture --restore-camera
+python3 "$audit_dir/component_audit.py" reproduce-patch --selection --capture --restore-camera --patch-final
+python3 "$audit_dir/summarize.py" "$audit_dir/reproduce-baseline.json" "$audit_dir/reproduce-patch.json"
+```
+
+The exact internal split between bulk deserialization, tessellation, model transforms, fingerprinting and driver work remains open for the loaded fixture. The scratch route leaves the app's host accounting in place and does not exercise a renderer lost-context replay. The worktree and immutable releases were read-only throughout.
