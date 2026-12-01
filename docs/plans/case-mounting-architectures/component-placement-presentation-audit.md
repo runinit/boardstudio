@@ -72,3 +72,26 @@ python3 "$audit_dir/summarize.py" "$audit_dir/reproduce-baseline.json" "$audit_d
 ```
 
 The exact internal split between bulk deserialization, tessellation, model transforms, fingerprinting and driver work remains open for the loaded fixture. The scratch route leaves the app's host accounting in place and does not exercise a renderer lost-context replay. The worktree and immutable releases were read-only throughout.
+
+## Integrated placement fixes
+
+Commit `a4b919ae2` derives procedural component poses from the displayed PCB capture. Historical Case bodies can stay visible while generation is pending or blocked. In the blocked Split 42 trial, both mirrored MCU housings moved with the accepted PCB, all 16 historical gasket meshes stayed in place, and Settings and Build kept generation and mechanical exports disabled. The Macro 12 control also moved its fallback with the PCB.
+
+Commit `b522bc756` checks the ordered PCB geometry and loaded meshes before the host copies arrays into a JavaScript scene packet. Matching inputs allow a body patch. A changed base requires a full submission. In the lane's WebGL context replacement test the new renderer received all 193 current bodies, including the latest patched geometry.
+
+### Packaged release replay at `ca82b9156`
+
+One matched Radeon 780M pair moved the MCU from −34.5 to −33.0 mm with 130 models loaded. Both arms used the same package, selected the PCB, and restored the captured orbit through the harness. The fresh 1127 × 492 RGBA framebuffers and clipped PNGs were byte-identical. Chrome's matched compositor presentation supplied the end time.
+
+| Loaded Case return | Production patch | Forced full |
+|---|---:|---:|
+| Full submissions / patches | 3 / 1 | 4 / 0 |
+| Final host bytes copied | 1,879,776 | 649,947,168 |
+| Final renderer call | 25.05 ms | 3,427.00 ms |
+| Case click to fresh presentation | 10,849.62 ms | 14,176.10 ms |
+
+Before the final patch, the production arm still submitted two scenes without decoded models and then restored all 130 models. The restoration alone took 9,288.56 ms in the renderer and uploaded 709,660,128 bytes through WebGL. Retaining unchanged meshes across placement is the next measured opportunity. The preceding accepted PCB submission took 422.86 ms.
+
+The integrated zero-model blocked control reproduced the opposite MCU move. The two fallback housings moved by −19.145 and +19.145 mm along X, the PCB stayed selected, and all 16 historical gasket meshes matched the retained geometry. The interface marked the Case stale and disabled geometry generation, STL, STEP and full package output.
+
+Formatting, repo/tooling, the full check (2,207 native tests plus browser checks), and release packaging passed. The local run directory is recorded in `.evidence/component-integrated-directory.log`. The host and framebuffer checks are in `.evidence/component-integrated-verification.log`, and the compositor observations are in `.evidence/component-integrated-{patch,full}-trace.log`.
