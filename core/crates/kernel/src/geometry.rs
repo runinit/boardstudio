@@ -58,6 +58,55 @@ pub fn overlay(
     subject.overlay(clip, rule.into(), FillRule::EvenOdd)
 }
 
+/// Signed (shoelace) area of a ring; positive is counter-clockwise.
+fn signed_ring_area(path: &[[f64; 2]]) -> f64 {
+    let mut sum = 0.0;
+    for index in 0..path.len() {
+        let [x1, y1] = path[index];
+        let [x2, y2] = path[(index + 1) % path.len()];
+        sum += x1 * y2 - x2 * y1;
+    }
+    sum / 2.0
+}
+
+/// Return `path` in counter-clockwise order (reversing it when clockwise).
+/// Degenerate rings (fewer than 3 points or zero area) are returned unchanged.
+pub fn ensure_ccw(path: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    if path.len() >= 3 && signed_ring_area(path) < 0.0 {
+        path.iter().rev().copied().collect()
+    } else {
+        path.to_vec()
+    }
+}
+
+/// Return `path` in clockwise order (reversing it when counter-clockwise).
+/// Degenerate rings (fewer than 3 points or zero area) are returned unchanged.
+pub fn ensure_cw(path: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    if path.len() >= 3 && signed_ring_area(path) > 0.0 {
+        path.iter().rev().copied().collect()
+    } else {
+        path.to_vec()
+    }
+}
+
+/// Non-zero boolean overlay between any two geometric resources.
+///
+/// # Invariant (callers MUST guarantee)
+/// Every subject and clip shape must be oriented CCW outer / CW hole so each
+/// individual shape contributes winding in `{0, 1}` (a simple solid ring is one
+/// CCW path; see [`ensure_ccw`]/[`ensure_cw`]). Under `FillRule::NonZero` many
+/// such shapes may then be batched into one overlay call and union/intersect
+/// correctly even where they overlap. NEVER batch overlapping or arbitrarily
+/// oriented polygons here expecting even-odd semantics: use [`overlay`] for
+/// unvalidated input.
+pub fn overlay_non_zero(
+    subject: &impl ShapeResource<[f64; 2]>,
+    clip: &impl ShapeResource<[f64; 2]>,
+    rule: BooleanOverlayRule,
+) -> Vec<Vec<Vec<[f64; 2]>>> {
+    subject.overlay(clip, rule.into(), FillRule::NonZero)
+}
+
 /// Even-odd overlay on a shared micrometre grid for mating enclosure profiles.
 pub fn overlay_fixed_scale(
     subject: &impl ShapeResource<[f64; 2]>,
@@ -133,6 +182,18 @@ impl OutlineClipper {
         // does. Reusing the buffers preserves ordered clipping and rounding.
         self.0.reinit_with_subj_and_clip(subject, clip);
         self.0.overlay(rule, fill)
+    }
+
+    /// Non-zero overlay reusing this clipper's buffers. Same orientation
+    /// invariant as [`overlay_non_zero`]: every subject and clip shape must be
+    /// CCW outer / CW hole so winding stays in `{0, 1}` per shape.
+    pub fn overlay_non_zero(
+        &mut self,
+        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        rule: BooleanOverlayRule,
+    ) -> Shapes {
+        self.overlay(subject, clip, rule.into(), FillRule::NonZero)
     }
 
     /// Even-odd difference from the current board's material contours.
@@ -645,6 +706,45 @@ pub fn resolve_board_outline(
         board_contours: result.contours,
         resolved_mounting_tabs: result.mounting_tabs,
     })
+}
+
+/// Resolve one board's outline directly, computing feature geometry only for
+/// that board's features. Equivalent to `outlines(doc, None, &[])` followed by
+/// [`resolve_board_outline`] for `board_id`, without composing (and discarding)
+/// every other board / unowned outline feature. Cache entries are built in the
+/// same order `project_outlines` uses (document features first, then the active
+/// snapshot's features overwriting by id) so results are identical.
+pub fn resolve_board_outline_direct(
+    doc: &ProjectDoc,
+    board_id: &str,
+) -> Result<ResolvedBoardOutline, String> {
+    let board = doc
+        .boards
+        .iter()
+        .find(|board| board.id == board_id)
+        .ok_or_else(|| format!("Unknown board {board_id}"))?;
+    let wanted: Vec<OutlineFeature> = crate::outline_versions::features(doc, board);
+    let wanted_ids: std::collections::BTreeSet<&str> =
+        wanted.iter().map(OutlineFeature::id).collect();
+    let mut cache = OutlineCache {
+        layouts: doc.layouts.clone(),
+        ..Default::default()
+    };
+    for feature in doc
+        .outline
+        .iter()
+        .filter(|feature| wanted_ids.contains(feature.id()))
+        .cloned()
+        .chain(
+            crate::outline_versions::active_snapshot(doc, board_id)
+                .map(|_| wanted.clone())
+                .unwrap_or_default(),
+        )
+    {
+        let paths = feature_geometry(doc, &feature);
+        cache.paths.insert(feature.id().into(), (feature, paths));
+    }
+    resolve_board_outline(doc, &cache, board_id)
 }
 
 /// Nominal circular supports for the tab and slot vertices surviving clipping.
@@ -1441,6 +1541,63 @@ mod tests {
                     )
             );
         }
+    }
+
+    #[test]
+    fn ensure_ccw_and_cw_orient_rings() {
+        let cw = [[0.0, 0.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0]];
+        let ccw = ensure_ccw(&cw);
+        assert!(signed_ring_area(&ccw) > 0.0);
+        assert_eq!(ensure_ccw(&ccw), ccw);
+        assert!(signed_ring_area(&ensure_cw(&ccw)) < 0.0);
+        assert_eq!(ensure_ccw(&[[1.0, 1.0]]), vec![[1.0, 1.0]]);
+    }
+
+    #[test]
+    fn non_zero_overlay_unions_overlapping_ccw_shapes_in_one_call() {
+        let a = ensure_ccw(&[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]);
+        let b = ensure_ccw(&[[2.0, 0.0], [6.0, 0.0], [6.0, 4.0], [2.0, 4.0]]);
+        let subject: Vec<Vec<[f64; 2]>> = vec![a, b];
+        let empty: Vec<[f64; 2]> = vec![];
+        let shapes = overlay_non_zero(&subject, &empty, BooleanOverlayRule::Union);
+        assert_eq!(shapes.len(), 1);
+        let area: f64 = shapes[0]
+            .iter()
+            .map(|path| signed_ring_area(path).abs())
+            .sum();
+        assert!((area - 24.0).abs() < 1e-9, "union area {area}");
+        let mut clipper = OutlineClipper::default();
+        assert_eq!(
+            clipper.overlay_non_zero(&subject, &empty, BooleanOverlayRule::Union),
+            shapes
+        );
+    }
+
+    #[test]
+    fn direct_board_outline_matches_full_projection() {
+        let mut doc = fixture(3);
+        doc.boards.push(Board {
+            id: "board".into(),
+            name: "Board".into(),
+            outline_ids: doc.outline.iter().map(|f| f.id().to_owned()).collect(),
+            part_ids: doc.parts.iter().map(|part| part.id.clone()).collect(),
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        let (cache, _, _) = outlines(&doc, None, &[]);
+        let full = resolve_board_outline(&doc, &cache, "board").unwrap();
+        let direct = resolve_board_outline_direct(&doc, "board").unwrap();
+        assert_eq!(
+            serde_json::to_value(&direct.board_contours).unwrap(),
+            serde_json::to_value(&full.board_contours).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&direct.base_board_contours).unwrap(),
+            serde_json::to_value(&full.base_board_contours).unwrap()
+        );
+        assert!(resolve_board_outline_direct(&doc, "missing").is_err());
     }
 
     #[test]
