@@ -6,11 +6,13 @@ use boardstudio_core_mechanical::mechanical::{
     ClosureProposalCache, LiveClearanceSnapshot, MechanicalInputs,
 };
 use boardstudio_model::model::*;
+use boardstudio_web_worker_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
 use boardstudio_web_worker_host::cad_jobs::CadJobError;
 use boardstudio_web_worker_host::cad_jobs::PreparedCadSnapshot;
 use boardstudio_web_worker_host::cad_jobs::{
     CadSnapshotIdentity, revision_supported_by_cad_boundary,
 };
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -90,12 +92,14 @@ struct ResolvedMechanicalCacheEntry {
     assembly: Rc<MechanicalAssembly>,
     configuration: MechanicalConfiguration,
     preparation: CasePreparation,
+    inputs: Option<Rc<MechanicalInputs>>,
+    counterpart_inputs: Option<(Scope, Rc<MechanicalInputs>)>,
 }
 
 enum CasePreparation {
     // Finalization may supply CAD early. Subset exports see a cache miss
     // until a full request has passed the host's admission checks.
-    AwaitingFullRequest(Option<Rc<PreparedCaseAssemblyIR>>),
+    AwaitingFullRequest(Option<Result<Rc<PreparedCaseAssemblyIR>, String>>),
     Requested(Result<Rc<PreparedCaseAssemblyIR>, String>),
 }
 
@@ -160,10 +164,42 @@ pub fn resolved_mechanical_cached(
         return Ok(hit);
     }
     let captured = captured_case_inputs_cached(snapshot, scope)?;
+    let (request, accepted_outline) = mechanical_source(snapshot, scope, &captured)?;
+    let resolved = CLOSURE_PROPOSALS.with_borrow_mut(|cache| {
+        if cache.as_ref().is_some_and(|entry| {
+            entry.session_epoch != snapshot.session_epoch || entry.document_id != scope.document_id
+        }) {
+            *cache = None;
+        }
+        let entry = cache.get_or_insert_with(|| ProjectClosureProposals {
+            session_epoch: snapshot.session_epoch,
+            document_id: scope.document_id.clone(),
+            proposals: ClosureProposalCache::default(),
+        });
+        request.resolve(&captured.0, accepted_outline, &mut entry.proposals)
+    });
+    publish_mechanical_resolution(snapshot, scope, resolved)
+}
+
+pub fn mechanical_request<'a>(
+    snapshot: &'a AcceptedSnapshot,
+    scope: &Scope,
+    captured: &'a (ProjectDoc, Arc<SceneDelta>),
+) -> Result<MechanicalRequest<'a>, CadJobError> {
+    let (mut request, outline) = mechanical_source(snapshot, scope, captured)?;
+    request.outline = outline.map(Into::into);
+    Ok(request)
+}
+
+fn mechanical_source<'a>(
+    snapshot: &'a AcceptedSnapshot,
+    scope: &Scope,
+    captured: &'a (ProjectDoc, Arc<SceneDelta>),
+) -> Result<(MechanicalRequest<'a>, Option<&'a CaseOutlineProjection>), CadJobError> {
     let (effective_document, effective_scene) = (&captured.0, &captured.1);
-    let configuration = effective_document
+    let _configuration = effective_document
         .mechanical
-        .clone()
+        .as_ref()
         .filter(|configuration| configuration.board_id == scope.board_id)
         .ok_or_else(|| {
             CadJobError::Blocked(
@@ -197,46 +233,66 @@ pub fn resolved_mechanical_cached(
     } else {
         None
     };
-    let (mut assembly, prepared) = CLOSURE_PROPOSALS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_some_and(|entry| {
-            entry.session_epoch != snapshot.session_epoch || entry.document_id != scope.document_id
-        }) {
-            *cache = None;
-        }
-        let entry = cache.get_or_insert_with(|| ProjectClosureProposals {
-            session_epoch: snapshot.session_epoch,
-            document_id: scope.document_id.clone(),
-            proposals: ClosureProposalCache::default(),
-        });
-        CoreEngine::resolve_accepted_mechanical_with_closure_proposals(
-            effective_document,
-            contours.unwrap_or_default(),
-            accepted_outline,
-            &mut entry.proposals,
-        )
-    });
-    // Linked features can block a single half even if its stack still resolves.
-    if effective_document
-        .hardware
-        .as_ref()
-        .is_some_and(|hardware| !hardware.pairs.is_empty())
-        && let Ok(inputs) = effective_inputs_cached(snapshot, scope)
+    Ok((
+        MechanicalRequest {
+            session_epoch: snapshot.session_epoch.0,
+            document: Cow::Borrowed(&snapshot.document),
+            target: mechanical_target(scope),
+            board_contours: Cow::Borrowed(&snapshot.scene.board_contours),
+            physical_contours: (!Arc::ptr_eq(effective_scene, &snapshot.scene))
+                .then(|| Cow::Borrowed(contours.unwrap_or_default())),
+            outline: None,
+        },
+        accepted_outline,
+    ))
+}
+
+/// Publish only after the caller has verified its live Session scope and accepted snapshot.
+pub fn publish_mechanical_resolution(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    resolution: MechanicalResolution,
+) -> Result<(Rc<MechanicalAssembly>, MechanicalConfiguration), CadJobError> {
+    let revision = snapshot.document.revision;
+    if resolution.assembly.revision != revision
+        || resolution.assembly.case.revision != revision
+        || resolution
+            .prepared
+            .as_ref()
+            .and_then(|prepared| prepared.as_ref().ok())
+            .is_some_and(|prepared| {
+                prepared.revision != revision
+                    || prepared.bodies.iter().any(|body| body.revision != revision)
+            })
     {
-        assembly.generation_blocked |= !inputs.case_findings_are_clear();
-        assembly.diagnostics.extend(
-            inputs
-                .findings
-                .iter()
-                .filter(|finding| finding.scope == boardstudio_model::model::Scope::Case)
-                .cloned(),
-        );
+        return Err(CadJobError::Stale(
+            "worker resolved another mechanical revision".into(),
+        ));
     }
-    // Linked-case checks above can block an otherwise successful preparation.
-    let carried = prepared
-        .filter(|_| !assembly.generation_blocked)
+    if let Some(hit) = try_resolved_mechanical_cached(snapshot, scope) {
+        return Ok(hit);
+    }
+    let captured = captured_case_inputs_cached(snapshot, scope)?;
+    let configuration = captured
+        .0
+        .mechanical
+        .clone()
+        .filter(|configuration| configuration.board_id == scope.board_id)
+        .ok_or_else(|| CadJobError::Blocked("No effective mechanical configuration".into()))?;
+    let inputs = resolution
+        .inputs
+        .filter(|inputs| inputs.board_id == scope.board_id)
         .map(Rc::new);
-    let assembly = Rc::new(assembly);
+    let counterpart_inputs = resolution.counterpart_inputs.map(|(peer, inputs)| {
+        let peer_scope = Scope {
+            instance_id: Some(peer),
+            board_id: inputs.board_id.clone(),
+            ..scope.clone()
+        };
+        (peer_scope, Rc::new(inputs))
+    });
+    let assembly = Rc::new(resolution.assembly);
+    let carried = resolution.prepared.map(|prepared| prepared.map(Rc::new));
     RESOLVED_MECHANICAL_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache.retain(|entry| entry.identity.is_alive());
@@ -248,6 +304,8 @@ pub fn resolved_mechanical_cached(
             assembly: assembly.clone(),
             configuration: configuration.clone(),
             preparation: CasePreparation::AwaitingFullRequest(carried),
+            inputs,
+            counterpart_inputs,
         });
     });
     Ok((assembly, configuration))
@@ -455,7 +513,7 @@ fn prepared_case_cached(
     scope: &Scope,
     assembly: &MechanicalAssembly,
 ) -> Result<Rc<PreparedCaseAssemblyIR>, CadJobError> {
-    let prepare = || CoreEngine::prepare_case(&assembly.case).map(Rc::new);
+    let missing = || Err("Accepted mechanical CAD preparation is unavailable".to_owned());
     RESOLVED_MECHANICAL_CACHE
         .with(|cache| {
             let mut cache = cache.borrow_mut();
@@ -463,12 +521,12 @@ fn prepared_case_cached(
                 entry.identity.matches(snapshot, scope)
                     && std::ptr::eq(entry.assembly.as_ref(), assembly)
             }) else {
-                return prepare();
+                return CoreEngine::prepare_case(&assembly.case).map(Rc::new);
             };
             match &mut entry.preparation {
                 CasePreparation::Requested(prepared) => prepared.clone(),
                 CasePreparation::AwaitingFullRequest(carried) => {
-                    let prepared = carried.take().map_or_else(prepare, Ok);
+                    let prepared = carried.take().unwrap_or_else(missing);
                     entry.preparation = CasePreparation::Requested(prepared.clone());
                     prepared
                 }
@@ -512,6 +570,29 @@ pub fn prepare_captured_case(
     scope: &Scope,
     include_pcb_reference: bool,
 ) -> Result<PreparedCadSnapshot, CadJobError> {
+    prepare_captured_case_with(snapshot, scope, include_pcb_reference, || {
+        resolved_mechanical_cached(snapshot, scope)
+    })
+}
+
+/// Browser generation requires the current worker result before admitting CAD.
+pub fn prepare_captured_case_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Result<PreparedCadSnapshot, CadJobError> {
+    prepare_captured_case_with(snapshot, scope, false, || {
+        try_resolved_mechanical_cached(snapshot, scope).ok_or_else(|| {
+            CadJobError::Blocked("Accepted mechanical resolution is unavailable".into())
+        })
+    })
+}
+
+fn prepare_captured_case_with(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    include_pcb_reference: bool,
+    resolve: impl FnOnce() -> Result<(Rc<MechanicalAssembly>, MechanicalConfiguration), CadJobError>,
+) -> Result<PreparedCadSnapshot, CadJobError> {
     let (identity, captured, configured) = preparation_inputs(snapshot, scope)?;
     if !configured {
         return Err(CadJobError::Blocked(
@@ -519,7 +600,7 @@ pub fn prepare_captured_case(
         ));
     }
 
-    let (assembly, _) = resolved_mechanical_cached(snapshot, scope)?;
+    let (assembly, _) = resolve()?;
     if assembly.revision != identity.revision || assembly.case.revision != identity.revision {
         return Err(CadJobError::Stale(
             "core resolved another case revision".into(),
@@ -756,7 +837,7 @@ pub fn effective_inputs_cached(
         scope,
         "case scene scope or accepted revision changed",
     )?;
-    if let Some(hit) = EFFECTIVE_INPUTS_CACHE.with(|cache| cache.borrow().get(snapshot, scope)) {
+    if let Some(hit) = try_effective_inputs_cached(snapshot, scope) {
         return Ok(hit);
     }
     // The target read performs its own physical-instance reflection.
@@ -773,8 +854,41 @@ pub fn effective_inputs_cached(
             "mechanical inputs resolved another board".into(),
         ));
     }
-    EFFECTIVE_INPUTS_CACHE.with(|cache| cache.borrow_mut().insert(snapshot, scope, value.clone()));
+    store_effective_inputs(snapshot, scope, value.clone());
     Ok(value)
+}
+
+pub fn try_effective_inputs_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Option<Rc<MechanicalInputs>> {
+    EFFECTIVE_INPUTS_CACHE
+        .with(|cache| cache.borrow().get(snapshot, scope))
+        .or_else(|| {
+            RESOLVED_MECHANICAL_CACHE.with_borrow(|cache| {
+                cache.iter().find_map(|entry| {
+                    if entry.identity.matches(snapshot, scope) {
+                        return entry.inputs.clone();
+                    }
+                    let (peer, inputs) = entry.counterpart_inputs.as_ref()?;
+                    (peer.same_location(scope)
+                        && entry.identity.matches(snapshot, &entry.identity.scope))
+                    .then(|| inputs.clone())
+                })
+            })
+        })
+}
+
+fn store_effective_inputs(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    inputs: Rc<MechanicalInputs>,
+) {
+    EFFECTIVE_INPUTS_CACHE.with_borrow_mut(|cache| {
+        if cache.get(snapshot, scope).is_none() {
+            cache.insert(snapshot, scope, inputs);
+        }
+    });
 }
 
 type PreparationInputs = (CadSnapshotIdentity, Rc<(ProjectDoc, Arc<SceneDelta>)>, bool);
@@ -1329,7 +1443,7 @@ mod tests {
                 .iter()
                 .find(|entry| entry.identity.matches(snapshot, scope))
                 .unwrap();
-            let CasePreparation::AwaitingFullRequest(Some(carried)) = &entry.preparation else {
+            let CasePreparation::AwaitingFullRequest(Some(Ok(carried))) = &entry.preparation else {
                 panic!("expected unclaimed preparation");
             };
             Rc::downgrade(carried)

@@ -366,7 +366,7 @@ class BuildWebTests(unittest.TestCase):
         self.assertLess(len(staged), 272 * 1024)
         self.assertEqual(staged, BUILD.minify_json_text(parts.read_text()).encode())
         for relative in ("cad/cad.js", "renderer/renderer.js", "cad-worker/m1_cad_worker.js",
-                         "cad-worker/entry.js"):
+                         "cad-worker/entry.js", "cad-worker/mechanical.js"):
             self.assertEqual((site / "assets" / relative).read_text(), (dev / relative).read_text(), relative)
         self.assertEqual((dev / "cad-worker/entry.js").read_text(),
                          'import init, { start_cad_worker } from "./m1_cad_worker.js";\nawait init();\n'

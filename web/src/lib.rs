@@ -8,3 +8,6 @@ mod service_worker;
 // The CAD worker's `start_cad_worker` export is defined in the worker-host crate.
 #[cfg(all(target_arch = "wasm32", feature = "cad-worker"))]
 pub use boardstudio_web_worker_host::cad_worker::start_cad_worker;
+
+#[cfg(all(target_arch = "wasm32", feature = "cad-worker"))]
+pub use boardstudio_web_worker_host::accepted_mechanical::resolve_accepted_mechanical_frame;

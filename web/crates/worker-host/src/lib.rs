@@ -42,3 +42,6 @@ mod cad_diagnostics {
         }
     }
 }
+
+#[cfg(feature = "mechanical")]
+pub mod accepted_mechanical;

@@ -117,6 +117,25 @@ fn compare(
     };
     let carried = read(&snapshot);
     assert_eq!(carried, read(&direct));
+    let captured = captured_case_inputs_cached(&snapshot, &scope).unwrap();
+    let frame = wire(&mechanical_request(&snapshot, &scope, &captured).unwrap());
+    let request: MechanicalRequest<'_> = serde_json::from_slice(&frame).unwrap();
+    let resolved = request
+        .resolve_frame(&mut ClosureProposalCache::default())
+        .unwrap();
+    let resolved: MechanicalResolution = serde_json::from_slice(&wire(&resolved)).unwrap();
+    assert_eq!(wire(&resolved.assembly), carried.0);
+    clear_captured_case_caches();
+    assert!(prepare_captured_case_cached(&snapshot, &scope).is_err());
+    publish_mechanical_resolution(&snapshot, &scope, resolved).unwrap();
+    let preview = prepare_captured_case_cached(&snapshot, &scope).map(|capture| {
+        wire(&(
+            capture.identity,
+            capture.prepared,
+            capture.mechanical_assembly,
+        ))
+    });
+    assert_eq!(preview, carried.2);
     (
         snapshot.scene.board_contours[0].contours.clone(),
         carried.2.is_ok(),
