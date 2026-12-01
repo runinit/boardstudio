@@ -149,6 +149,17 @@ impl CoreEngine {
         )
     }
 
+    /// Resolve a host-bound assembly together with its successful CAD preparation.
+    pub fn resolve_mechanical_with_prepared(
+        document: &ProjectDoc,
+        contours: &[Contour],
+    ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+        mechanical::resolve_with_prepared(
+            mirrored_half::project_document(document).geometry(),
+            contours,
+        )
+    }
+
     pub fn prepare_case(ir: &CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
         case::prepare(ir)
     }

@@ -219,6 +219,18 @@ fn blocked_case_preparation_preserves_the_assembly_diagnostics() {
         panic!("the invalid mechanical assembly was admitted");
     };
     assert!(reason.lines().any(|line| line == foam.message));
+    assert_eq!(reason, error_messages(&assembly.diagnostics));
+    RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        let entry = cache
+            .iter()
+            .find(|entry| entry.identity.matches(&snapshot, &scope))
+            .unwrap();
+        assert!(matches!(
+            entry.preparation,
+            CasePreparation::AwaitingFullRequest(None)
+        ));
+    });
 }
 
 #[test]

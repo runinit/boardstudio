@@ -624,6 +624,24 @@ impl<'a> MechanicalResolver<'a> {
 }
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
+    resolve_inner(document, contours, None)
+}
+
+/// Resolve a host-bound case and retain successful preparation for its compiled case IR.
+pub fn resolve_with_prepared(
+    document: &ProjectDoc,
+    contours: &[Contour],
+) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+    let mut prepared = None;
+    let assembly = resolve_inner(document, contours, Some(&mut prepared));
+    (assembly, prepared)
+}
+
+fn resolve_inner(
+    document: &ProjectDoc,
+    contours: &[Contour],
+    preparation: Option<&mut Option<PreparedCaseAssemblyIR>>,
+) -> MechanicalAssembly {
     let mut diagnostics = Vec::new();
     let fallback;
     let contours = if let Some(config) = &document.mechanical
@@ -979,15 +997,21 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     );
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
-    construction::finalize_assembly(
+    let prepared = construction::finalize_assembly(
         &mut resolver,
         contours,
         &compiled_joints.pcb_requirements,
         &component_volumes[..part_volume_count],
+        preparation.is_some(),
     );
     // Publish the compiled plate after the nominal mount checks, which also
     // validate shell closure sites outside the clipped switch plate.
     resolver.finalize_plate(&component_volumes);
+    // Plate finalization updates separate contours and findings. The case IR
+    // that finalization prepared is the one returned with the assembly.
+    if let Some(preparation) = preparation {
+        *preparation = prepared;
+    }
     resolver.result
 }
 
