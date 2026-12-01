@@ -122,7 +122,7 @@ The [selected-edge audit](selected-pcb-edge-preparation-audit.md) measured featu
 
 With the dense offset strategy integrated, recheck the next measured gasket cost. The [mechanical edit audit](remaining-mechanical-edit-audit.md) counted 196 ordered polygon differences across eleven batches and about 18–19 ms of WASM on dense edits. Measure identical subject/cutter prefixes, irrelevant cutters and repeated material evaluations across adjacent height bands. Compare one exact improvement with full ordered differences, including disconnected islands, holes, clearance boundaries, collision findings and blocked output.
 
-The [integrated motion cut audit](gasket-motion-cut-audit.md) removed 52 differences by reusing exact ordered prefixes across bottom-case height bands. The Split 42 optimized WASM accepted transactions improved by 6.49 ms on wall and 5.99 ms on clearance at the paired median. Carry the exact-prefix approach to production review and packaged validation with the replay's ordered, travel, allocation, and fabrication controls.
+The [integrated motion cut audit](gasket-motion-cut-audit.md) removed 52 differences by reusing exact ordered prefixes across bottom-case height bands. The Split 42 optimized WASM accepted transactions improved by 6.49 ms on wall and 5.99 ms on clearance at the paired median. Integrated in `1a0d676a4`. Across four paired packaged edits per setting, Split 42 presented 12.8 ms earlier on wall and 26.3 ms earlier on clearance at the paired median. Studio 60 Floating-PCB Gasket had mixed presentation results. All 18 browser pairs matched saved edits and CAD output. [Packaged edits](gasket-motion-cut-audit.md#packaged-edits)
 
 ## Repeated class merging in shared controls
 

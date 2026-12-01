@@ -75,3 +75,31 @@ The [replay archive](/home/chris/.local/state/boardstudio-audits/integrated-moti
 python3 verify-retained.py /absolute/path/to/integrated-pair-pruning.RR49MT
 ./verify-provider.sh /absolute/path/to/boardstudio_cad_wasm.js
 ```
+
+## Production verification
+
+The integrated change at `1a0d676a4` keeps checkpoints inside a single stationary body. A hit requires identical coordinate bits in the starting profile and in each cutter through the saved checkpoint, including ring and vertex order. After the first mismatch the clipper applies the remaining cuts in order. The no-cut controls allocated zero checkpoints. The largest observed checkpoint payload was 95.4 KiB in WASM, and the cache was released when traversal left the body.
+
+| Gasket workload | Polygon differences skipped | Accepted wall edit, WASM paired median saving | Accepted clearance edit, WASM paired median saving |
+| --- | ---: | ---: | ---: |
+| Split 42 | 52 of 196 | 7.18 ms | 6.24 ms |
+| Split 42 with deeper stack and moved stops | 52 of 184 | 8.39 ms | 6.46 ms |
+| Studio 60 Floating-PCB Gasket | 20 of 70 | 4.71 ms | 2.37 ms |
+
+Each timing cell used 32 pairs. Native and optimized WASM each matched 486 ordered band profiles and 49 accepted snapshots. Per runtime, the CAD provider matched 114 ordered previews, seven STEP assemblies and 34 verified STL exports. Local compilation overlapped the native timing samples. The integrated repository check passed, including 2,216 native tests and the browser suite. [Replay and controls](/home/chris/.local/state/boardstudio-audits/production-motion.I5mBxB/README.md)
+
+### Packaged edits
+
+Chrome on the Radeon 780M applied a 0.10 mm edit through the Case inspector in a fresh browser per run. Stock was the rebuilt release at `b371dd0eb` and the candidate was `1a0d676a4`. Each pair used the same fixture, starting value and edit. Run order alternated between pairs. Studio 60 used the revision-zero Floating-PCB Gasket document from the native replay, imported through the library. The endpoint was the compositor presentation after the accepted mesh patch. Savings are medians of within-pair differences.
+
+| Board and edit | Pairs | Median stock → candidate presentation | Paired saving [range], ms | Candidate earlier |
+| --- | ---: | ---: | ---: | ---: |
+| Split 42 wall | 4 | 340.7 → 330.5 ms | 12.8 [4.6, 29.4] | 4/4 |
+| Split 42 clearance | 4 | 428.4 → 413.0 ms | 26.3 [1.1, 33.0] | 4/4 |
+| Studio 60 gasket wall | 4 | 215.0 → 215.1 ms | −0.1 [−3.8, 7.8] | 2/4 |
+| Studio 60 gasket clearance | 4 | 229.0 → 234.0 ms | −3.9 [−5.7, 5.3] | 1/4 |
+| Macro 12 wall, no eligible cuts | 2 | 129.8 → 123.8 ms | 6.0 [5.6, 6.4] | 2/2 |
+
+The Split 42 main thread also spent less CPU through the first CAD request in every pair, with median savings of 13.6 ms for wall and 15.1 ms for clearance. The smaller Studio 60 reduction in clipping work did not consistently advance presentation. The two Macro 12 runs illustrate timing variation where the checkpoint path does no work.
+
+All 18 pairs matched the saved edit, ordered CAD requests, reply metadata and returned mesh buffer digests. Each run posted one CAD job for the accepted revision. The evidence includes both packages, the Studio 60 import, the harness and the raw browser traces. [Packaged replay](/home/chris/.local/state/boardstudio-audits/motion-packaged.kLZskT/run-pairs.sh) · [Paired measurements](/home/chris/.t3/worktrees/ts-boardstudio2/feat-case-mounting-arch-9f77cbc6f0fdc1ab/.evidence/motion-integrated-summary.log)
