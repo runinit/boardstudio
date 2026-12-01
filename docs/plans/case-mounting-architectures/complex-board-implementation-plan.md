@@ -85,3 +85,5 @@ The [accepted PCB handoff audit](accepted-pcb-handoff-audit.md) measured 299 ms 
 ## Dense gasket frame offset
 
 The [accepted-edit replay](remaining-mechanical-edit-audit.md) measured 79–88 ms of fresh outward offsets per wall or clearance edit. Trace the provisional frame through the placement consumers and the final frame. Determine which exact contour outputs are required for each decision and whether any offset construction can be avoided without changing the final assembly or ordered findings. Keep the existing per-ring solver as the oracle. The separate closure search lane owns candidate scanning.
+
+The [dense gasket frame offset audit](dense-gasket-frame-offset-audit.md) found that edge preparation saved under 0.1 ms per changed WASM edit and retained 76 KB on the initial dense board. Keep the shipped path. Skipping the provisional offset split a blocked lower shell into two islands. Composing offsets changed the ordered contour. The per-ring graph and contour extraction accounted for 73–86 ms on the stock dense fixture. Measure segment splitting, fill classification, graph construction and extraction separately before choosing another algorithm.
