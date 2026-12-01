@@ -114,3 +114,45 @@ cargo test --locked --offline --release -p boardstudio-core-engine \
   > "$audit_dir/replay.log" 2>&1
 python3 "$audit_dir/summarize.py.log" "$audit_dir/replay.log"
 ```
+
+## Settled scene reuse on `8d3ce0368`
+
+The engine has two useful dependency boundaries. A material match can reuse minimum-width
+erosion when the ordered rings, holes and width bits match. A whole fabrication result also needs
+the active outline recipe and recovery state, bridge widths and points, board and part order,
+evaluated part pose and side, and the definition and instance data used for native pad/drill,
+courtyard and switch/keycap support. The part comparison must include generated closure holes
+and their clearance-cutter exemption. Draft settlement can add those parts and definitions or
+move a mirrored counterpart even when the edit is labelled as a Case dimension. Keep saved,
+fixed, linked and protected outline cases on the full path unless the selected recovery result
+is proven current. [Settled guard](../../../core/crates/engine/src/dispatch.rs#L1497) ·
+[Fabrication inputs](../../../core/crates/engine/src/outline_validation.rs#L371)
+
+The smallest reusable result at the scene boundary is already represented by
+`ValidatedBoardScene`. Stagger previews own one within the current accepted document. General
+mechanical reuse would need an accepted owner for that result as well. The published
+`SceneDelta` interleaves its findings and markers with other diagnostics. Reconstructing the
+validation result from it would have to recover those boundaries and their order. A cached
+result would still need current mechanical pair findings, markers derived from the assembled
+findings, readiness, scope, revision, transaction and transforms at publication. A differential
+replay would also need to compare `BoardOutlineScene::case_outline` explicitly, since typed scene
+equality and wire serialization both omit that in-process Case input. The canonical board
+contours used to apply a mechanical edit are a separate input from the resolved contours
+published by the mirrored scene. [Scene assembly](../../../core/crates/engine/src/dispatch.rs#L1018) ·
+[Mechanical draft input](../../../core/crates/engine/src/dispatch.rs#L747) ·
+[Case projection field](../../../core/crates/model/src/model/components.rs#L947)
+
+Keep the existing wall guard and erosion cache. The 5 mm clearance control above is a
+whole-validation miss and an erosion hit. The earlier Split 42 replay measured 30.839 ms of
+median erosion CPU on that miss. Its changed-tab control missed both, as did the sparse rotated
+pair's changed-anchor control. Replacing erosion with a single whole-result guard would give
+up the clearance-path saving. Adding a second accepted result alongside erosion would add retained
+state and invalidation rules, and still require an exact settled-input comparison. Typed equality
+alone also collapses signed zero, which the mirrored pose control exercises. The existing
+wall timing and changed-input controls quantify those distinct reuse opportunities. They do
+not measure a new whole-validation candidate on this base.
+
+A fresh native engine run on this base passed 71 tests (one ignored). It includes the
+optimized-versus-forced-full mirrored wall, new closure, companion movement and protected/linked
+recovery controls, plus the fabrication clearance, width, changed-hole and history control.
+No new optimized-WASM timing was collected for this source-only decision.
