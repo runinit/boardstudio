@@ -961,7 +961,7 @@ fn selected_ring_strategy_preserves_ordered_case_offset() {
             Default::default(),
             |index, count| {
                 let strategy = case_ring_strategy(&inputs[0].1[index], 2_900, count);
-                selected_fragmentation |= strategy == Strategy::Frag;
+                selected_fragmentation |= strategy == Strategy::FragPrune;
                 strategy
             },
         )

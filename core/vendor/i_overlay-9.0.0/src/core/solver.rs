@@ -1,4 +1,5 @@
-use crate::core::solver::Strategy::{Auto, Frag, List, Tree};
+// BoardStudio patch: opt in to repeated-pass pruning for dense Case rings.
+use crate::core::solver::Strategy::{Auto, Frag, FragPrune, List, Tree};
 use crate::segm::segment::Segment;
 use i_float::int::number::int::IntNumber;
 
@@ -16,6 +17,8 @@ pub enum Strategy {
     Tree,
     Frag,
     Auto,
+    /// Fragmentation with repeated-pass pair pruning in the serial splitter.
+    FragPrune,
 }
 
 /// Represents the precision level used by the solver to determine
@@ -172,7 +175,7 @@ impl Solver {
     ) -> bool {
         match self.strategy {
             List => true,
-            Tree | Frag => false,
+            Tree | Frag | FragPrune => false,
             Auto => segments.len() < Self::MAX_SPLIT_LIST_COUNT,
         }
     }
@@ -181,13 +184,13 @@ impl Solver {
         &self,
         segments: &[Segment<C, I, D>],
     ) -> bool {
-        segments.len() > Self::MIN_FRAGMENT_COUNT || self.strategy == Frag
+        segments.len() > Self::MIN_FRAGMENT_COUNT || matches!(self.strategy, Frag | FragPrune)
     }
 
     pub(crate) fn is_list_fill<C: Send, D: Send, I: IntNumber>(&self, segments: &[Segment<C, I, D>]) -> bool {
         match self.strategy {
             List => true,
-            Tree | Frag => false,
+            Tree | Frag | FragPrune => false,
             Auto => segments.len() < Self::MAX_FILL_LIST_COUNT,
         }
     }

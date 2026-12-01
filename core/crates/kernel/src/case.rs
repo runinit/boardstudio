@@ -657,7 +657,7 @@ fn case_ring_strategy(ring: &[IntPoint<i32>], offset: i32, segments: usize) -> S
         })
         .count();
     if ring.len() - short_edges <= ring.len() / 8 {
-        Strategy::Frag
+        Strategy::FragPrune
     } else {
         Strategy::Auto
     }
