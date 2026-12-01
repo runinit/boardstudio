@@ -1148,8 +1148,11 @@ mod tests {
         let old_part = positions(&old, "switch");
         let new_part = positions(&next, "switch");
         assert_eq!(old_part.len(), new_part.len());
-        for (old, new) in old_part.chunks_exact(3).zip(new_part.chunks_exact(3)) {
-            assert_eq!(new, [old[0] + 4., old[1], old[2]]);
+        let (old_vertices, remainder) = old_part.as_chunks::<3>();
+        assert!(remainder.is_empty());
+        assert!(!old_vertices.is_empty());
+        for (old, new) in old_vertices.iter().zip(new_part.as_chunks::<3>().0) {
+            assert_eq!(*new, [old[0] + 4., old[1], old[2]]);
         }
     }
 
