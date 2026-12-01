@@ -127,3 +127,7 @@ The [integrated motion cut audit](gasket-motion-cut-audit.md) removed 52 differe
 ## Repeated class merging in shared controls
 
 The [UI CPU audit](sandwich-finalization-audit.md#reusing-exact-class-results) measured repeated class merges in the first render after an accepted edit. Advance exact-input reuse to a production trial on the integrated page. Measure cold mount and changing inputs as well as warm repeated renders, retained bytes and fresh presentation. Preserve ordered conflict handling, real canvas resizes and rapid-edit coalescing. The 512-entry JavaScript probe establishes the opportunity; choose the smallest Rust implementation that retains the measured benefit.
+
+## Complex boards beyond the demo set
+
+Use two importable non-demo projects to check which costs dominate a changed mechanical edit as geometry grows. Include a dense contiguous board and an asymmetric board with real openings or multiple islands. Record the feature counts, accepted or blocked status, and actual mesh load. Compare wall edits and edits that change geometry through ordinary application entry points. Trace accepted resolution and the first fresh compositor frame separately. Select the next optimization from measured stages shared across boards, while retaining distinct bottlenecks when the architectures differ.
