@@ -57,3 +57,11 @@ The release comparison used the preceding erosion-integrated package, two altern
 In one model-loaded wall trace, the main mechanical timer callback took 231.7 ms, the renderer patch took 9.4 ms and the fast preview appeared at 951.7 ms. The first two animation frames still showed stale geometry at 282.1 and 530.5 ms. Warm Keycaps → Case took 224.4 ms and the unedited Layout 3D → Case return took 776.0 ms with zero scene submissions. In the separate 1.5 mm MCU move control the correct pose persisted, and two full-scene submissions on Case return still took 438.5 and 362.5 ms. The scope of the demonstrated benefit is one duplicate outline composition.
 
 Formatting, repo tooling, the full suite (2,203 native tests plus browser checks), and release packaging passed. The logs are `.evidence/gasket-integrated-summary.log`, `.evidence/gasket-macro-summary.log`, `.evidence/model-loaded-Split-42-gasket.log`, and `.evidence/gasket-component.log`.
+
+## Changed PCB surface clipping
+
+The [containment replay](pcb-triangle-containment-audit.md) measured about 90 ms of recoverable WASM clipping time on a board with two complex outlines. The medium concave and Macro 12 fixtures got slower even with deferred indexing. The accepted-PCB submission took 423 ms in the integrated placement trace. The replay covers only clipping within that submission.
+
+- **Renderer implementation.** Own the containment predicate in `renderer/src/geometry.rs` and its geometry submodule. Select the existing linear path or an exact edge index from geometry and workload. Compare complete ordered meshes against the baseline on all eight replay inputs, including the sparse regressions. Verify the accepted-PCB submission, fresh pixels and matched Chrome presentation using a release package.
+- **Independent hole-search research.** Own a separate audit and external scratch replay. Measure the cost of scanning ordered hole bounds and constructing boolean operands after containment indexing. Test ordered candidate collection on dense holes, overlapping holes and sparse controls. Use the results to decide whether a production change is worthwhile.
+- **Decoded model retention.** Continue the existing runtime lane for the separate 9.29 s mesh restoration. Keep its timing distinct from the PCB clipping comparison.
