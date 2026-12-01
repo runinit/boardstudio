@@ -84,16 +84,9 @@ impl Runtime {
             .map_err(|_| "Mechanical request was superseded".to_owned())?
     }
 
-    fn check_mechanical_request(&self, request: &Request) -> Result<(), String> {
-        if request.reply.is_canceled() {
-            return Err("Mechanical request was superseded".into());
-        }
-        self.ensure_accepted_mechanical_source_current(&request.accepted, &request.scope)
-    }
-
     async fn resolve_mechanical_in_worker(&self, request: &Request) -> Resolution {
-        self.check_mechanical_request(request)?;
         let (accepted, scope) = (&request.accepted, &request.scope);
+        self.ensure_accepted_mechanical_source_current(accepted, scope)?;
         if let Some((assembly, _)) = try_resolved_mechanical_cached(accepted, scope) {
             return Ok(assembly);
         }
@@ -124,8 +117,9 @@ impl Runtime {
             self.mechanical_worker.worker.borrow_mut().take();
         }
         // The worker handles one frame at a time. Reject superseded replies before
-        // copying them into page WASM or decoding them.
-        self.check_mechanical_request(request)?;
+        // copying them into page WASM or decoding them. A still-current result
+        // can also satisfy Export if the Case component unmounted in the meantime.
+        self.ensure_accepted_mechanical_source_current(accepted, scope)?;
         let buffer = reply.inspect_err(|error| {
             self.alert(format!("Could not resolve the accepted Case: {error}"));
         })?;

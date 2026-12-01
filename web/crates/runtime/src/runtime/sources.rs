@@ -185,6 +185,16 @@ impl Runtime {
             .map_err(|error| format!("Could not resolve accepted mechanical settings: {error:?}"))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn request_accepted_mechanical_settings(
+        self: &Rc<Self>,
+        accepted: AcceptedSnapshot,
+        scope: Scope,
+    ) -> Result<Rc<MechanicalAssembly>, String> {
+        self.resolve_accepted_mechanical_settings(accepted, scope)
+            .map(|(assembly, _)| assembly)
+    }
+
     /// Wiring is board-scoped even when a physical instance is selected.
     pub fn resolve_electrical_preview(
         &self,

@@ -8,7 +8,7 @@ use crate::zmk_firmware_export::{
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode};
 use boardstudio_model::model::OutlineExportFormat;
 use boardstudio_web_ui_model::mechanical_export::{
-    MechanicalExportReadiness, mechanical_export_options, mechanical_export_options_if_cached,
+    MechanicalExportReadiness, mechanical_export_options_if_cached,
 };
 use boardstudio_web_ui_model::{
     AppStore, Workspace, selection::SelectionAdapter, store::SnapshotMeta, use_app_store,
@@ -140,32 +140,36 @@ pub fn ExportWorkspace(
         .as_ref()
         .and_then(|s| s.document.boards.iter().find(|b| b.id == active_board_id))
         .map_or_else(|| "this board".into(), |b| b.name.clone());
-    // Read mechanical options only from the already-cached resolution so
-    // switching to Export never blocks first paint on a synchronous resolve;
-    // a post-paint `request_frame` warms the cache and re-renders below.
+    // Export uses the same accepted worker result as Case. Key the request on
+    // identity so the effect never deep-compares the document and scene.
     let mut mechanical_tick = use_signal(|| 0u64);
     let _ = mechanical_tick();
+    let mechanical_task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
     {
         let mechanical_snap = snap.clone();
-        // Key on snapshot identity + scope only: keying on the whole accepted
-        // snapshot would deep-compare the document and scene on every render.
         use_effect(use_reactive((&snap_meta, &scope), move |(_meta, scope)| {
-            let snap = mechanical_snap.clone();
-            dom::request_frame(move || {
-                // Export may have unmounted before this frame fires. A dropped
-                // tick signal means no listener remains, so skip the uncached
-                // resolve instead of panicking on a dead signal write.
-                let Ok(current) = mechanical_tick.try_peek().map(|tick| *tick) else {
-                    return;
-                };
-                if let (Some(snap), Some(scope)) = (snap.as_ref(), scope.as_ref())
-                    && mechanical_export_options_if_cached(snap, scope).is_none()
+            if let Some(task) = mechanical_task.take() {
+                task.cancel();
+            }
+            let Some((snapshot, scope)) = mechanical_snap.clone().zip(scope) else {
+                return;
+            };
+            let runtime = store.runtime();
+            mechanical_task.set(Some(spawn(async move {
+                boardstudio_web_runtime::platform::yield_for_paint().await;
+                if boardstudio_model::case_readiness::case_outline_available(
+                    &snapshot.document,
+                    &snapshot.scene,
+                    &scope.board_id,
+                ) && mechanical_export_options_if_cached(&snapshot, &scope).is_none()
                 {
-                    let _ = mechanical_export_options(snap, scope);
+                    let _ = runtime
+                        .request_accepted_mechanical_settings(snapshot, scope)
+                        .await;
                 }
-                let next = current.wrapping_add(1);
-                let _ = mechanical_tick.try_write().map(|mut tick| *tick = next);
-            });
+                let next = mechanical_tick.peek().wrapping_add(1);
+                mechanical_tick.set(next);
+            })));
         }));
     }
     let durability = durability_label(&store.durability.read());
