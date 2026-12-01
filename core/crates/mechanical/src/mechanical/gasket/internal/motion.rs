@@ -3,6 +3,8 @@ use super::*;
 use crate::geometry::BooleanOverlayRule::{self, Difference, Intersect, Union};
 use crate::geometry2d::{convex_hull, polygon_path, regular_polygon};
 use boardstudio_contracts::Vec3;
+use std::cell::RefCell;
+use std::collections::VecDeque;
 
 const Z_EPSILON: f64 = 1e-8;
 /// Chord error budget for arc tessellation on both the moving and case
@@ -37,6 +39,12 @@ struct MovingBody {
     nominal: ZRange,
     swept: ZRange,
     keycap: bool,
+    /// The footprint was built from a Hausdorff-coarsened profile (a
+    /// conservative outward enclosure). Hits against it must be re-verified
+    /// against `exact_source` before reporting a collision.
+    coarsened: bool,
+    /// Original profile for exact re-verification; kept only when `coarsened`.
+    exact_source: Option<Vec<FloatPath>>,
 }
 
 fn profile_bounds(profile: &[FloatPath]) -> Option<(Vec2, Vec2)> {
@@ -71,10 +79,150 @@ fn offset_convex_rectangle(ring: &FloatPath, tolerance: f64) -> Option<FloatPath
     })
 }
 
+/// Thread-local cache for swept moving-body footprints: identical profiles
+/// recur across bodies (`plate`, `plate-foam`, `pcb-reference`) and across
+/// Case-only re-resolves, so repeated miter offsets become `0 ms` hits.
+/// Follows the `EXPANDED_OUTLINE_CACHE` pattern: FNV-1a over the inputs for a
+/// one-`u64` reject, then full `(profile, pad)` equality before accepting.
+type TravelBodyCacheEntry = (u64, Vec<FloatPath>, u64, Vec<FloatPath>, bool);
+
+thread_local! {
+    static TRAVEL_BODY_CACHE: RefCell<VecDeque<TravelBodyCacheEntry>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+/// FNV-1a hash over a body profile plus the float bits of the pad, so cache
+/// lookups reject mismatches on one `u64` compare before paying for slice
+/// equality.
+fn travel_body_cache_hash(profile: &[FloatPath], pad_bits: u64) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut mix = |bits: u64| {
+        hash ^= bits;
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    mix(pad_bits);
+    for ring in profile {
+        mix(ring.len() as u64);
+        for &[x, y] in ring {
+            mix(x.to_bits());
+            mix(y.to_bits());
+        }
+    }
+    hash
+}
+
 struct Travel {
     down: f64,
     up: f64,
     tolerance: f64,
+}
+
+/// A profile is already a clean overlay operand when it holds a lone ring
+/// (nothing to union) or when every ring's AABB is strictly disjoint from
+/// every other ring's: neither overlap nor boundary touch is possible, so no
+/// nesting or holes can hide in it and union-with-empty is the identity.
+/// Every clean ring is therefore a solid, so orienting it CCW preserves the
+/// even-odd fill exactly. Touching or nested rings return `false` and keep
+/// the existing overlay cleaning path, which also groups holes with outers.
+fn profile_is_clean(profile: &[FloatPath]) -> bool {
+    if profile.len() <= 1 {
+        return true;
+    }
+    for (index, ring) in profile.iter().enumerate() {
+        let Some((lo, hi)) = paths_bounds_2d(std::slice::from_ref(ring)) else {
+            continue;
+        };
+        for other in &profile[index + 1..] {
+            let Some((olo, ohi)) = paths_bounds_2d(std::slice::from_ref(other)) else {
+                continue;
+            };
+            if lo[0] <= ohi[0] && olo[0] <= hi[0] && lo[1] <= ohi[1] && olo[1] <= hi[1] {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Ramer-Douglas-Peucker simplification of one open polyline: only vertices
+/// within `eps` of a kept chord are dropped, so the Hausdorff distance
+/// between input and output never exceeds `eps`.
+fn rdp_simplify_open(points: &[[f64; 2]], eps: f64) -> Vec<[f64; 2]> {
+    if points.len() <= 2 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[points.len() - 1] = true;
+    let mut stack = vec![(0usize, points.len() - 1)];
+    let eps2 = eps * eps;
+    while let Some((start, end)) = stack.pop() {
+        if end <= start + 1 {
+            continue;
+        }
+        let (ax, ay) = (points[start][0], points[start][1]);
+        let (dx, dy) = (points[end][0] - ax, points[end][1] - ay);
+        let len2 = dx * dx + dy * dy;
+        let mut furthest = start;
+        let mut furthest_d2 = 0.0;
+        for (relative, point) in points[start + 1..end].iter().enumerate() {
+            let index = start + 1 + relative;
+            let d2 = if len2 > 0.0 {
+                let t = (((point[0] - ax) * dx + (point[1] - ay) * dy) / len2).clamp(0.0, 1.0);
+                let (px, py) = (ax + t * dx - point[0], ay + t * dy - point[1]);
+                px * px + py * py
+            } else {
+                let (px, py) = (ax - point[0], ay - point[1]);
+                px * px + py * py
+            };
+            if d2 > furthest_d2 {
+                furthest_d2 = d2;
+                furthest = index;
+            }
+        }
+        if furthest_d2 > eps2 {
+            keep[furthest] = true;
+            stack.push((start, furthest));
+            stack.push((furthest, end));
+        }
+    }
+    points
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| keep[*index])
+        .map(|(_, point)| *point)
+        .collect()
+}
+
+/// Simplify one closed ring with Hausdorff bound `eps`, splitting the loop at
+/// the vertex furthest from the start so both halves simplify as open
+/// chains. Returns `None` when simplification gains nothing (tiny rings) or
+/// would degenerate below a triangle, letting the caller keep the exact ring.
+fn simplify_closed_ring(ring: &[[f64; 2]], eps: f64) -> Option<Vec<[f64; 2]>> {
+    if ring.len() <= 4 {
+        return None;
+    }
+    let mut split = 1;
+    let mut split_d2 = 0.0;
+    for (index, point) in ring.iter().enumerate().skip(1) {
+        let d2 = (point[0] - ring[0][0]).powi(2) + (point[1] - ring[0][1]).powi(2);
+        if d2 > split_d2 {
+            split_d2 = d2;
+            split = index;
+        }
+    }
+    if split_d2 <= 0.0 {
+        return None;
+    }
+    let mut chain = Vec::with_capacity(ring.len() + 1);
+    for offset in 0..=ring.len() {
+        chain.push(ring[(split + offset) % ring.len()]);
+    }
+    let simplified = rdp_simplify_open(&chain, eps);
+    if simplified.len() < 3 || simplified.len() >= ring.len() {
+        return None;
+    }
+    Some(simplified)
 }
 
 impl Travel {
@@ -83,6 +231,70 @@ impl Travel {
             z.low - self.down - self.tolerance,
             z.high + self.up + self.tolerance,
         )
+    }
+
+    /// Offset one profile outward by `pad`, skipping the union-with-empty
+    /// cleaning overlay when the rings are already disjoint solids
+    /// (`profile_is_clean`). Clean rings offset as lone CCW shapes exactly as
+    /// the overlay output would (disjoint solids union to themselves); nested
+    /// or touching rings keep the overlay path so holes stay grouped.
+    fn offset_profile(&self, profile: &[FloatPath], pad: f64) -> Vec<FloatPath> {
+        if profile.len() == 1
+            && let Some(expanded) = offset_convex_rectangle(&profile[0], pad)
+        {
+            return vec![expanded];
+        }
+        // Arc tessellation inscribes polygons inside true curves on both
+        // sides (moving outlines here, case `ring_path` outlines there),
+        // each short by up to `ARC_CHORD_ERROR`. Pad by tolerance plus both
+        // shortfalls so the effective clearance reserve never drops below
+        // `self.tolerance` and checks can never turn optimistic.
+        let shapes: Vec<Vec<FloatPath>> = if profile_is_clean(profile) {
+            profile
+                .iter()
+                .map(|ring| vec![crate::geometry::ensure_ccw(ring)])
+                .collect()
+        } else {
+            crate::geometry::overlay(&profile, &Vec::<FloatPath>::new(), Union)
+        };
+        let offset = if pad > 0.0 {
+            crate::geometry::miter_offset_shapes(&shapes, pad).unwrap_or(shapes)
+        } else {
+            shapes
+        };
+        offset.into_iter().flatten().collect()
+    }
+
+    /// Build a swept footprint for `profile`, coarsening dense profiles when
+    /// asked. Coarsening simplifies tessellated chains with Hausdorff error at
+    /// most `0.01 mm`, then pads by `pad + 0.01`: the extra `eps` provably
+    /// encloses the exact offset body, so tests against the coarsened body
+    /// can only false-positive (re-verified by the caller), never miss.
+    fn build_footprint(
+        &self,
+        profile: &[FloatPath],
+        pad: f64,
+        coarsen: bool,
+    ) -> (Vec<FloatPath>, bool) {
+        let total: usize = profile.iter().map(Vec::len).sum();
+        if coarsen && total > 256 {
+            let eps = 0.01;
+            let mut simplified = Vec::with_capacity(profile.len());
+            let mut reduced = false;
+            for ring in profile {
+                match simplify_closed_ring(ring, eps) {
+                    Some(coarse) => {
+                        simplified.push(coarse);
+                        reduced = true;
+                    }
+                    None => simplified.push(ring.clone()),
+                }
+            }
+            if reduced {
+                return (self.offset_profile(&simplified, pad + eps), true);
+            }
+        }
+        (self.offset_profile(profile, pad), false)
     }
 
     fn body(
@@ -98,20 +310,50 @@ impl Travel {
         // shortfalls so the effective clearance reserve never drops below
         // `self.tolerance` and checks can never turn optimistic.
         let pad = self.tolerance + 2.0 * ARC_CHORD_ERROR;
-        let footprint = if profile.len() == 1
-            && let Some(expanded) = offset_convex_rectangle(&profile[0], pad)
-        {
-            vec![expanded]
-        } else {
-            let shapes = crate::geometry::overlay(&profile, &Vec::<FloatPath>::new(), Union);
-            let offset = if pad > 0.0 {
-                crate::geometry::miter_offset_shapes(&shapes, pad).unwrap_or(shapes)
-            } else {
-                shapes
+        let pad_bits = pad.to_bits();
+        let hash = travel_body_cache_hash(&profile, pad_bits);
+        if let Some((footprint, coarsened)) = TRAVEL_BODY_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let position =
+                cache
+                    .iter()
+                    .position(|(cached_hash, cached_profile, cached_pad, _, _)| {
+                        *cached_hash == hash
+                            && *cached_pad == pad_bits
+                            && *cached_profile == profile
+                    })?;
+            let entry = cache.remove(position)?;
+            let result = (entry.3.clone(), entry.4);
+            cache.push_back(entry);
+            Some(result)
+        }) {
+            let bounds = profile_bounds(&footprint);
+            return MovingBody {
+                id,
+                footprint,
+                bounds,
+                nominal,
+                swept: self.sweep(nominal),
+                keycap,
+                coarsened,
+                exact_source: coarsened.then(|| profile.clone()),
             };
-            offset.into_iter().flatten().collect()
-        };
+        }
+        let (footprint, coarsened) = self.build_footprint(&profile, pad, true);
         let bounds = profile_bounds(&footprint);
+        TRAVEL_BODY_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= 16 {
+                cache.pop_front();
+            }
+            cache.push_back((
+                hash,
+                profile.clone(),
+                pad_bits,
+                footprint.clone(),
+                coarsened,
+            ));
+        });
         MovingBody {
             id,
             footprint,
@@ -119,6 +361,8 @@ impl Travel {
             nominal,
             swept: self.sweep(nominal),
             keycap,
+            coarsened,
+            exact_source: coarsened.then_some(profile),
         }
     }
 }
@@ -269,12 +513,29 @@ fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
                 .iter()
                 .map(|p| polygon_path(p))
                 .collect::<Vec<_>>();
-            sections.push(Section::new(
-                wall_bottom,
-                wall_top,
-                combine(&stock, &cavities, Difference),
-                Union,
-            ));
+            if region.holes.is_empty() && !cavities.is_empty() {
+                // Zero-overlay wall: with no slab holes the stock is a lone
+                // outer ring, so the wall is exactly outer-minus-cavities.
+                // Emit the CCW outer plus CW cavities directly (0 overlays)
+                // instead of spending a Difference on them; even-odd
+                // consumers read this identically, and the orientation is
+                // already correct for future NonZero batching.
+                let mut wall = Vec::with_capacity(1 + cavities.len());
+                wall.push(crate::geometry::ensure_ccw(&stock[0]));
+                wall.extend(
+                    cavities
+                        .iter()
+                        .map(|cavity| crate::geometry::ensure_cw(cavity)),
+                );
+                sections.push(Section::new(wall_bottom, wall_top, wall, Union));
+            } else {
+                sections.push(Section::new(
+                    wall_bottom,
+                    wall_top,
+                    combine(&stock, &cavities, Difference),
+                    Union,
+                ));
+            }
         }
     }
     let mut mount_cuts = Vec::new();
@@ -487,6 +748,63 @@ fn bands(
         .collect()
 }
 
+/// Merge one consecutive run of single-ring `Union` sections (each oriented
+/// CCW, so every ring contributes non-negative winding) with a single
+/// `FillRule::NonZero` union, then fold the merged run into the accumulated
+/// profile with the existing even-odd path. Pure-CCW NonZero union is exactly
+/// the geometric union (covered regions wind >= 1, never 0), while the
+/// even-odd fold keeps hole semantics for profiles whose ring roles (outer vs
+/// hole) are not tracked here. NEVER batch overlapping or arbitrarily
+/// oriented polygons here expecting even-odd semantics.
+fn flush_union_batch(
+    clipper: &mut crate::geometry::OutlineClipper,
+    profile: &mut Vec<FloatPath>,
+    batch: &mut Vec<FloatPath>,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let merged: Vec<FloatPath> = clipper
+        .overlay_non_zero(&*batch, &Vec::<FloatPath>::new(), Union)
+        .into_iter()
+        .flatten()
+        .collect();
+    batch.clear();
+    let next = combine(&*profile, &merged, Union);
+    *profile = next;
+}
+
+/// Subtract one consecutive run of AABB-overlapping single-ring `Difference`
+/// cutters: union the cutters once under `NonZero` (pure-CCW, exact), then a
+/// single even-odd difference. Sequential differences equal
+/// difference-of-union, so batching only removes repeated overlays, never
+/// changes the result.
+fn flush_cut_batch(
+    clipper: &mut crate::geometry::OutlineClipper,
+    profile: &mut Vec<FloatPath>,
+    batch: &mut Vec<FloatPath>,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    if profile.is_empty() {
+        batch.clear();
+        return;
+    }
+    let cutters: Vec<FloatPath> = clipper
+        .overlay_non_zero(&*batch, &Vec::<FloatPath>::new(), Union)
+        .into_iter()
+        .flatten()
+        .collect();
+    batch.clear();
+    let next = clipper
+        .difference(&*profile, &cutters)
+        .into_iter()
+        .flatten()
+        .collect();
+    *profile = next;
+}
+
 fn section_material<'a>(
     sections: impl Iterator<Item = &'a Section>,
     band: ZRange,
@@ -502,17 +820,51 @@ fn section_material<'a>(
         return overlapping[0].profile.clone();
     }
     let mut profile = Vec::new();
+    // Consecutive single-ring runs batch into one NonZero overlay each:
+    // Unions merge directly, Differences union their cutters first.
+    // Multi-ring profiles (stock-with-holes, nested walls) keep the existing
+    // sequential even-odd path, which is agnostic to ring orientation and
+    // hole roles. Batch state always flushes in section order, so the result
+    // matches the sequential fold.
+    let mut union_batch = Vec::new();
+    let mut cut_batch = Vec::new();
     for section in overlapping {
-        if profile.is_empty() && section.rule == BooleanOverlayRule::Difference {
+        if section.rule == BooleanOverlayRule::Union && section.profile.len() == 1 {
+            if !cut_batch.is_empty() {
+                flush_cut_batch(clipper, &mut profile, &mut cut_batch);
+            }
+            union_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
             continue;
         }
-        if section.rule == BooleanOverlayRule::Difference
-            && let (Some((lo, hi)), Some((slo, shi))) =
-                (paths_bounds_2d(&profile), paths_bounds_2d(&section.profile))
-            && (shi[0] <= lo[0] || slo[0] >= hi[0] || shi[1] <= lo[1] || slo[1] >= hi[1])
-        {
-            // Subtracting a disjoint cutter is a no-op; skipping it also
-            // avoids reordering the accumulated profile through the overlay.
+        if section.rule == BooleanOverlayRule::Difference {
+            if profile.is_empty() && union_batch.is_empty() {
+                continue;
+            }
+            if !union_batch.is_empty() {
+                flush_union_batch(clipper, &mut profile, &mut union_batch);
+            }
+            if section.profile.len() == 1 {
+                if profile.is_empty() {
+                    continue;
+                }
+                if let (Some((lo, hi)), Some((slo, shi))) =
+                    (paths_bounds_2d(&profile), paths_bounds_2d(&section.profile))
+                    && (shi[0] <= lo[0] || slo[0] >= hi[0] || shi[1] <= lo[1] || slo[1] >= hi[1])
+                {
+                    // Subtracting a disjoint cutter is a no-op; skipping it also
+                    // avoids reordering the accumulated profile through the overlay.
+                    continue;
+                }
+                cut_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
+                continue;
+            }
+        } else if !union_batch.is_empty() {
+            flush_union_batch(clipper, &mut profile, &mut union_batch);
+        }
+        if !cut_batch.is_empty() {
+            flush_cut_batch(clipper, &mut profile, &mut cut_batch);
+        }
+        if profile.is_empty() && section.rule == BooleanOverlayRule::Difference {
             continue;
         }
         if section.rule == BooleanOverlayRule::Difference {
@@ -524,6 +876,12 @@ fn section_material<'a>(
         } else {
             profile = combine(&profile, &section.profile, section.rule);
         }
+    }
+    if !union_batch.is_empty() {
+        flush_union_batch(clipper, &mut profile, &mut union_batch);
+    }
+    if !cut_batch.is_empty() {
+        flush_cut_batch(clipper, &mut profile, &mut cut_batch);
     }
     profile
 }
@@ -848,7 +1206,58 @@ fn check_case(
                 BodyOp::CrossBore { axis, .. } => axis.z.abs() <= Z_EPSILON,
                 _ => false,
             });
-        for (band, material) in bands(&sections, &mut clipper) {
+        // Lazy Z-bands: compute the sorted Z-breakpoints first and skip
+        // `section_material` entirely for bands with zero Z-overlapping moving
+        // candidates. Sub-floor bands rarely overlap any swept body, so this
+        // eliminates the sub-floor slab material overlays on deep cases.
+        let mut levels: Vec<f64> = sections
+            .iter()
+            .flat_map(|section| [section.z.low, section.z.high])
+            .collect();
+        levels.sort_unstable_by(f64::total_cmp);
+        levels.dedup();
+        for window in levels.windows(2) {
+            let band = ZRange::new(window[0], window[1]);
+            if !band.has_depth() {
+                continue;
+            }
+            // Conservative world-Z interval for the band without material:
+            // exact for identity and Z-extruded poses, unknown for tilted
+            // attachments (those keep the full material path below).
+            let pose = body.body.pose;
+            let band_world = if pose.is_identity() {
+                Some(band)
+            } else if pose.x_axis.z.abs().max(pose.y_axis.z.abs()) <= Z_EPSILON {
+                let (bottom, top) = (
+                    pose.transform_point(Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: band.low,
+                    })
+                    .z,
+                    pose.transform_point(Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: band.high,
+                    })
+                    .z,
+                );
+                Some(ZRange::new(bottom.min(top), bottom.max(top)))
+            } else {
+                None
+            };
+            if let Some(world) = band_world
+                && !moving.iter().any(|part| {
+                    !(part.keycap && role != BodyRole::TopCase)
+                        && world.overlap(part.swept).has_depth()
+                })
+            {
+                continue;
+            }
+            let material = section_material(sections.iter(), band, &mut clipper);
+            if material.is_empty() {
+                continue;
+            }
             let (world_z, world_profile) = world_band(&body.body, band, &material);
             let world_bounds = profile_bounds(&world_profile);
             if world_bounds.is_none() {
@@ -868,53 +1277,34 @@ fn check_case(
             if candidates.is_empty() {
                 continue;
             }
-            let has_stop_sections = body.body.pose.is_identity()
-                && role == BodyRole::BottomCase
-                && candidates.iter().any(|&(idx, _)| {
-                    let part = &moving[idx];
-                    part.id == "pcb-reference"
-                        && sections
+            // Single-pass NonZero batch collision test across every candidate
+            // footprint: each footprint ring is oriented CCW, so batch-`Intersect`
+            // inside means covered-by-at-least-one-footprint, and a batch miss
+            // proves every per-part test below would also miss (the sculpted and
+            // stop-filtered profiles below are subsets of this base profile, so
+            // the batch can only false-positive, never false-negative). On a hit,
+            // fall through to the per-part loop so error IDs and Z-deficit
+            // reporting stay identical.
+            if candidates.len() > 1 {
+                let mut batch = Vec::new();
+                for &(index, _) in &candidates {
+                    batch.extend(
+                        moving[index]
+                            .footprint
                             .iter()
-                            .any(|s| permitted_stop(s, part) && s.z.overlap(band).has_depth())
-                });
-            // Batch pairwise-disjoint overlapping footprints into a single boolean
-            // intersection on un-sculpted bands (`EvenOdd` forbids self-overlapping
-            // batch elements), falling back to per-part checks only on hit or overlap.
-            let unbatched = if !has_sculpting && !has_stop_sections && candidates.len() > 1 {
-                let mut disjoint_batch: Vec<(usize, ZRange)> = Vec::new();
-                let mut remainder = Vec::new();
-                for &(idx, overlap) in &candidates {
-                    let b = moving[idx].bounds;
-                    if disjoint_batch
-                        .iter()
-                        .all(|&(other, _)| !bounds_overlap(b, moving[other].bounds))
-                    {
-                        disjoint_batch.push((idx, overlap));
-                    } else {
-                        remainder.push((idx, overlap));
-                    }
+                            .map(|ring| crate::geometry::ensure_ccw(ring)),
+                    );
                 }
-                if disjoint_batch.len() > 1 {
-                    let total_paths: usize = disjoint_batch
-                        .iter()
-                        .map(|&(idx, _)| moving[idx].footprint.len())
-                        .sum();
-                    let mut batch = Vec::with_capacity(total_paths);
-                    for &(idx, _) in &disjoint_batch {
-                        batch.extend(moving[idx].footprint.iter().cloned());
-                    }
-                    if combine(&world_profile, &batch, Intersect).is_empty() {
-                        remainder
-                    } else {
-                        candidates
-                    }
-                } else {
-                    candidates
+                let batch_hit: Vec<FloatPath> =
+                    crate::geometry::overlay_non_zero(&world_profile, &batch, Intersect)
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                if batch_hit.is_empty() {
+                    continue;
                 }
-            } else {
-                candidates
-            };
-            for (idx, overlap) in unbatched {
+            }
+            for (idx, overlap) in candidates {
                 let part = &moving[idx];
                 // Borrow the shared world profile instead of cloning it per
                 // unbatched body; only the stop-filtered and sculpted
@@ -939,6 +1329,26 @@ fn check_case(
                     has_sculpting.then(|| sculpted_profile(&body.body, overlap, base.to_vec()));
                 let profile: &[FloatPath] = sculpted_owned.as_deref().unwrap_or(base);
                 if combine(profile, &part.footprint, Intersect).is_empty() {
+                    continue;
+                }
+                // Coarsened bodies enclose the exact swept body; re-verify hits
+                // against the exact footprint so conservative coarsening can
+                // never raise a false positive.
+                if part.coarsened
+                    && let Some(source) = &part.exact_source
+                    && combine(
+                        profile,
+                        &travel
+                            .build_footprint(
+                                source,
+                                travel.tolerance + 2.0 * ARC_CHORD_ERROR,
+                                false,
+                            )
+                            .0,
+                        Intersect,
+                    )
+                    .is_empty()
+                {
                     continue;
                 }
                 let (direction, deficit) = if part.nominal.low >= world_z.high {
@@ -984,6 +1394,64 @@ impl crate::mechanical::MechanicalResolver<'_> {
     }
 }
 
+/// Bounds of `Vec2` contour points for AABB pruning.
+fn points_bounds_vec(points: &[Vec2]) -> Option<([f64; 2], [f64; 2])> {
+    let first = points.first()?;
+    let mut lo = [first.x, first.y];
+    let mut hi = lo;
+    for point in &points[1..] {
+        lo[0] = lo[0].min(point.x);
+        lo[1] = lo[1].min(point.y);
+        hi[0] = hi[0].max(point.x);
+        hi[1] = hi[1].max(point.y);
+    }
+    Some((lo, hi))
+}
+
+/// Analytic radial expansion for regular circular hard-stop discs: every
+/// vertex sits on one circle (within 1%), so scaling about the centroid by
+/// `(r + margin / cos(pi / n)) / r` advances edges by exactly `margin`,
+/// matching the kernel miter offset vertex for vertex. Returns `None` for
+/// non-circular polygons so callers fall back to `expanded_outline`.
+fn circular_disc_expansion(points: &[Vec2], margin: f64) -> Option<Vec<Vec2>> {
+    if points.len() < 8 {
+        return None;
+    }
+    let count = points.len() as f64;
+    let mut center = Vec2 { x: 0.0, y: 0.0 };
+    for point in points {
+        center.x += point.x;
+        center.y += point.y;
+    }
+    center.x /= count;
+    center.y /= count;
+    let mut radius = 0.0;
+    for point in points {
+        radius += (point.x - center.x).hypot(point.y - center.y);
+    }
+    radius /= count;
+    if !radius.is_finite() || radius <= 1e-9 {
+        return None;
+    }
+    if points.iter().any(|point| {
+        ((point.x - center.x).hypot(point.y - center.y) - radius).abs() > 0.01 * radius
+    }) {
+        return None;
+    }
+    // Miter-exact: convex vertices of a regular n-gon advance along the
+    // bisector by `margin / cos(pi / n)`.
+    let scale = (radius + margin / (std::f64::consts::PI / count).cos()) / radius;
+    Some(
+        points
+            .iter()
+            .map(|point| Vec2 {
+                x: center.x + (point.x - center.x) * scale,
+                y: center.y + (point.y - center.y) * scale,
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn clear_foam(
     config: &MechanicalConfiguration,
     settings: &InternalGasketConfiguration,
@@ -1014,17 +1482,59 @@ pub(super) fn clear_foam(
     {
         let low = foam.body.z.unwrap_or(0.) - travel;
         let high = foam.body.z.unwrap_or(0.) + foam.body.thickness + travel;
+        // AABB of the foam body once: supports whose expanded exclusion cannot
+        // touch it are skipped without an overlay.
+        let foam_bounds: Option<([f64; 2], [f64; 2])> = foam
+            .contours
+            .iter()
+            .flat_map(|contour| points_bounds_vec(&contour.points))
+            .reduce(|(lo, hi), (olo, ohi)| {
+                (
+                    [lo[0].min(olo[0]), lo[1].min(olo[1])],
+                    [hi[0].max(ohi[0]), hi[1].max(ohi[1])],
+                )
+            });
         let mut exclusions = Vec::new();
         for (points, bottom, top) in &supports {
             if high > *bottom && low < *top {
-                exclusions.extend(expanded_outline(
-                    &[Contour {
-                        points: points.clone(),
-                        hole: false,
-                    }],
-                    margin,
-                    result.revision,
-                )?);
+                // Analytic prism expansion: 4-vertex rectangles expand exactly
+                // along edge normals via the shared kernel helper, and regular
+                // circular discs expand radially; arbitrary polygons keep the
+                // existing `expanded_outline` fallback unchanged.
+                let analytic = if points.len() == 4 {
+                    super::envelope::expand_rectangle(points, margin)
+                } else {
+                    circular_disc_expansion(points, margin)
+                };
+                match analytic {
+                    Some(expanded) => {
+                        let overlaps = match (foam_bounds, points_bounds_vec(&expanded)) {
+                            (Some((flo, fhi)), Some((lo, hi))) => {
+                                lo[0] <= fhi[0]
+                                    && flo[0] <= hi[0]
+                                    && lo[1] <= fhi[1]
+                                    && flo[1] <= hi[1]
+                            }
+                            _ => true,
+                        };
+                        if overlaps {
+                            exclusions.push(Contour {
+                                points: expanded,
+                                hole: false,
+                            });
+                        }
+                    }
+                    None => {
+                        exclusions.extend(expanded_outline(
+                            &[Contour {
+                                points: points.clone(),
+                                hole: false,
+                            }],
+                            margin,
+                            result.revision,
+                        )?);
+                    }
+                }
             }
         }
         if !exclusions.is_empty() {
