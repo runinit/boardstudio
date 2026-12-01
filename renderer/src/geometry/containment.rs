@@ -95,9 +95,7 @@ impl EdgeIndex {
         let [a, b, c] = *polygon;
         let sides = [Side::new(a, b), Side::new(b, c), Side::new(c, a)];
         if !polygon.iter().flatten().copied().all(f32::is_finite)
-            || !sides
-                .iter()
-                .all(|side| side.dx.is_finite() && side.dy.is_finite())
+            || !sides.iter().all(Side::is_finite)
         {
             return triangle_fully_inside(polygon, outline);
         }
@@ -180,7 +178,7 @@ impl EdgeIndex {
     }
 }
 
-struct Side {
+pub(super) struct Side {
     a: [f32; 2],
     b: [f32; 2],
     dx: f32,
@@ -188,7 +186,7 @@ struct Side {
 }
 
 impl Side {
-    fn new(a: [f32; 2], b: [f32; 2]) -> Self {
+    pub(super) fn new(a: [f32; 2], b: [f32; 2]) -> Self {
         Self {
             a,
             b,
@@ -197,7 +195,11 @@ impl Side {
         }
     }
 
-    fn may_straddle(&self, b: [f32; 4]) -> bool {
+    pub(super) fn is_finite(&self) -> bool {
+        self.dx.is_finite() && self.dy.is_finite()
+    }
+
+    pub(super) fn may_straddle(&self, b: [f32; 4]) -> bool {
         // Bound the rounded cross(c,d,endpoint) in the original operation order.
         // Same-side endpoints cannot pass the strict product < 0 test, even when
         // cross products underflow. An indeterminate bound keeps the candidate.
