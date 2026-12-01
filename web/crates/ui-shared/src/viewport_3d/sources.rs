@@ -24,7 +24,13 @@ pub fn use_keycaps_cad_preview(
     input: Option<KeycapsPreviewInput>,
 ) -> KeycapsCadPreviewState {
     let active = use_hook(|| Rc::new(Cell::new(None::<Task>)));
-    let mut preview = use_signal(|| None::<Rc<KeycapsCadPreview>>);
+    // Seed from the runtime MRU on mount so a warm `Case ↔ Keycaps` return
+    // skips the redundant `preview.set` re-render inside the effect below.
+    let mut preview = use_signal(|| {
+        input
+            .as_ref()
+            .and_then(|input| runtime.cached_keycaps_cad_preview(input))
+    });
     let mut error = use_signal(|| None::<(KeycapsPreviewInput, String)>);
     let mut retry_generation = use_signal(|| 0_u64);
     use_effect(use_reactive((&input, &retry_generation()), {

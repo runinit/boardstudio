@@ -1,4 +1,8 @@
 //! Source resolution for mechanical settings, electrical previews and keycap previews.
+use super::state::{
+    KEYCAPS_FINGERPRINT_CAPACITY, KEYCAPS_RESOLUTION_CAPACITY, KeycapsFingerprintEntry,
+    KeycapsResolutionEntry,
+};
 use super::*;
 
 /// Keycap fit reads board-space parts, matrix membership, legend bindings and
@@ -64,6 +68,46 @@ pub fn keycaps_input_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
 }
 
 impl Runtime {
+    /// Memoized `keycaps_input_fingerprint`: warm tab switches re-resolve the
+    /// same accepted document without re-walking board parts. The `Weak`
+    /// pins the document allocation against ABA while an entry lives; the
+    /// token and scope location keep revisions apart. Cleared on
+    /// `project_changed`.
+    pub fn cached_keycaps_input_fingerprint(
+        &self,
+        snapshot: &AcceptedSnapshot,
+        scope: &Scope,
+    ) -> Option<[u8; 32]> {
+        let document = std::sync::Arc::downgrade(&snapshot.document);
+        if let Some(hit) = self
+            .previews
+            .keycaps_fingerprint_cache
+            .borrow()
+            .iter()
+            .find(|entry| {
+                entry.token == snapshot.token
+                    && entry.scope.same_location(scope)
+                    && entry.document.upgrade().is_some()
+                    && std::sync::Weak::ptr_eq(&entry.document, &document)
+            })
+        {
+            return hit.fingerprint;
+        }
+        let fingerprint = keycaps_input_fingerprint(snapshot, scope);
+        let mut cache = self.previews.keycaps_fingerprint_cache.borrow_mut();
+        cache.retain(|entry| entry.document.strong_count() > 0);
+        cache.retain(|entry| !(entry.token == snapshot.token && entry.scope.same_location(scope)));
+        cache.push(KeycapsFingerprintEntry {
+            document,
+            token: snapshot.token,
+            scope: scope.clone(),
+            fingerprint,
+        });
+        while cache.len() > KEYCAPS_FINGERPRINT_CAPACITY {
+            cache.remove(0);
+        }
+        fingerprint
+    }
     /// Resolve mechanical settings against the exact accepted source and the proposed canonical
     /// document. The proposal carrier exists only for the existing effective-case projection;
     /// it is never installed in Session or any accepted/display authority.
@@ -187,15 +231,39 @@ impl Runtime {
         physical_case: bool,
     ) -> Result<boardstudio_model::model::KeycapResolution, String> {
         let accepted = self.keycaps_snapshot(&scope, token, revision)?;
-        let cases = self
-            .cad_scene()
-            .filter(|scene| {
-                scene.is_exact()
-                    && scene.scope.same_location(&scope)
-                    && scene.token == token
-                    && scene.prepared.revision == revision
+        let scene = self.cad_scene().filter(|scene| {
+            scene.is_exact()
+                && scene.scope.same_location(&scope)
+                && scene.token == token
+                && scene.prepared.revision == revision
+        });
+        let cases = scene.as_ref().map(|scene| scene.prepared.clone());
+        // The `Weak` pins the prepared assembly allocation against ABA while
+        // an entry lives; the document identity, token, revision, location
+        // and case selection keep projects apart. Cleared on `project_changed`.
+        let document_id = std::sync::Arc::downgrade(&accepted.document);
+        let prepared_id = scene.as_ref().map(|scene| Rc::downgrade(&scene.prepared));
+        if let Some(hit) = self
+            .previews
+            .keycaps_resolution_cache
+            .borrow()
+            .iter()
+            .find(|entry| {
+                entry.document.upgrade().is_some()
+                    && std::sync::Weak::ptr_eq(&entry.document, &document_id)
+                    && match (&entry.prepared, &prepared_id) {
+                        (None, None) => true,
+                        (Some(cached), Some(live)) => std::rc::Weak::ptr_eq(cached, live),
+                        (None, Some(_)) | (Some(_), None) => false,
+                    }
+                    && entry.token == token
+                    && entry.revision == revision
+                    && entry.scope.same_location(&scope)
+                    && entry.physical_case == physical_case
             })
-            .map(|scene| scene.prepared.clone());
+        {
+            return Ok(hit.resolution.clone());
+        }
         let physical_inputs;
         let document = if physical_case {
             // Borrow the cached projection instead of cloning the whole `ProjectDoc`.
@@ -212,6 +280,20 @@ impl Runtime {
         if result.revision != accepted.document.revision {
             return Err("Core resolved keycap fit for another document revision.".into());
         }
+        let mut cache = self.previews.keycaps_resolution_cache.borrow_mut();
+        cache.retain(|entry| entry.document.strong_count() > 0);
+        while cache.len() >= KEYCAPS_RESOLUTION_CAPACITY {
+            cache.remove(0);
+        }
+        cache.push(KeycapsResolutionEntry {
+            document: document_id,
+            prepared: prepared_id,
+            token,
+            revision,
+            scope: scope.clone(),
+            physical_case,
+            resolution: result.clone(),
+        });
         Ok(result)
     }
 
@@ -243,31 +325,34 @@ impl Runtime {
     }
 
     /// Reuse completed meshes when the live input resolves to the same specs.
+    /// A bounded 4-slot MRU keeps `generation` stable across intra-project
+    /// `Case ↔ Keycaps` switches instead of thrashing one slot.
     pub fn cached_keycaps_cad_preview(
         &self,
         input: &KeycapsPreviewInput,
     ) -> Option<Rc<KeycapsCadPreview>> {
-        let preview = self
-            .previews
-            .cached_keycaps_cad_preview
-            .borrow()
-            .as_ref()
-            .filter(|preview| {
-                preview.scope.same_location(&input.scope) && preview.specs == input.specs
-            })
-            .filter(|_| self.snapshot_current(input.token, &input.scope))
-            .cloned()?;
-        if preview.scope == input.scope {
-            return Some(preview);
+        if !self.snapshot_current(input.token, &input.scope) {
+            return None;
         }
-        // Same location, newer visit epoch: rebind the stored scope so
-        // strict `scope ==` consumers keep accepting the retained preview
-        // (bodies are shared `Rc` meshes, so the clone is cheap).
-        let mut rebound = (*preview).clone();
-        rebound.scope = input.scope.clone();
-        let rebound = Rc::new(rebound);
-        *self.previews.cached_keycaps_cad_preview.borrow_mut() = Some(rebound.clone());
-        Some(rebound)
+        let mut previews = self.previews.cached_keycaps_cad_preview.borrow_mut();
+        let position = previews.iter().position(|preview| {
+            preview.scope.same_location(&input.scope) && preview.specs == input.specs
+        })?;
+        // MRU: the hit moves to the back so the next eviction drops the
+        // least-recently-used preview first.
+        let preview = previews.remove(position);
+        let preview = if preview.scope == input.scope {
+            preview
+        } else {
+            // Same location, newer visit epoch: rebind the stored scope so
+            // strict `scope ==` consumers keep accepting the retained preview
+            // (bodies are shared `Rc` meshes, so the clone is cheap).
+            let mut rebound = (*preview).clone();
+            rebound.scope = input.scope.clone();
+            Rc::new(rebound)
+        };
+        previews.push(preview.clone());
+        Some(preview)
     }
 
     /// Build meshes on a scope-owned worker independent of Case generation and STEP export.
@@ -337,7 +422,14 @@ impl Runtime {
             specs: input.specs.clone(),
             bodies,
         });
-        *self.previews.cached_keycaps_cad_preview.borrow_mut() = Some(preview.clone());
+        let mut previews = self.previews.cached_keycaps_cad_preview.borrow_mut();
+        previews.retain(|existing| {
+            !(existing.scope.same_location(&preview.scope) && existing.specs == preview.specs)
+        });
+        previews.push(preview.clone());
+        while previews.len() > super::state::KEYCAPS_CAD_PREVIEW_CAPACITY {
+            previews.remove(0);
+        }
         Ok(preview)
     }
 }
@@ -463,6 +555,31 @@ mod tests {
         let newer = block_on(runtime.request_keycaps_cad_preview(changed.clone())).unwrap();
         assert_eq!(calls.get(), 2);
         assert_eq!(newer.specs, changed.specs);
+        // The 4-slot MRU retains both specs with stable generations.
+        // (Read the length, not a lookup: a lookup would touch the entry
+        // and disturb the eviction order asserted below.)
+        assert_eq!(
+            runtime.previews.cached_keycaps_cad_preview.borrow().len(),
+            2
+        );
+        // A fifth distinct spec evicts the least-recently-used entry while
+        // the others keep their generations.
+        let mut extra = changed.clone();
+        for legend in ["B", "C", "D"] {
+            extra.specs = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "key", "reference": "SW1", "profile": "choc", "mount": "choc-v1",
+                    "row": 0, "size": {"x": 17.5, "y": 16.5}, "topSize": {"x": 14.5, "y": 13.5},
+                    "height": 3.0, "tilt": 0.0, "dishDepth": 0.5, "spherical": false,
+                    "wallThickness": 1.0, "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0},
+                    "side": "front", "z": 3.5, "travel": 1.5, "legend": legend,
+                    "color": "#ffffff", "legendColor": "#000000"
+                }))
+                .unwrap(),
+            ];
+            block_on(runtime.request_keycaps_cad_preview(extra.clone())).unwrap();
+        }
+        assert_eq!(calls.get(), 5);
         assert!(runtime.cached_keycaps_cad_preview(&input).is_none());
         assert!(Rc::ptr_eq(
             &runtime.cached_keycaps_cad_preview(&changed).unwrap(),
@@ -488,8 +605,36 @@ mod tests {
                 .previews
                 .cached_keycaps_cad_preview
                 .borrow()
-                .is_none()
+                .is_empty()
         );
         assert!(runtime.cached_keycaps_cad_preview(&input).is_none());
+    }
+
+    #[test]
+    fn keycaps_fingerprint_memo_is_stable_and_clears_on_close() {
+        let runtime = new_native_runtime();
+        let (session, accepted, scope) = opened_session();
+        install(&runtime, session);
+        install_memory_persistence(&runtime);
+        let first = runtime.cached_keycaps_input_fingerprint(&accepted, &scope);
+        let second = runtime.cached_keycaps_input_fingerprint(&accepted, &scope);
+        assert_eq!(first, second);
+        assert_eq!(runtime.previews.keycaps_fingerprint_cache.borrow().len(), 1);
+        runtime.close();
+        block_on(run_pending(&runtime));
+        assert!(
+            runtime
+                .previews
+                .keycaps_fingerprint_cache
+                .borrow()
+                .is_empty()
+        );
+        assert!(
+            runtime
+                .previews
+                .keycaps_resolution_cache
+                .borrow()
+                .is_empty()
+        );
     }
 }

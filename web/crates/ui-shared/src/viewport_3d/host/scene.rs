@@ -6,6 +6,7 @@ use crate::viewport_3d::geometry::{
 };
 use boardstudio_model::model::{Board, Contour, PcbModel, ProjectDoc, Transform};
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
+use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -181,6 +182,10 @@ struct WarmBaseScene {
     bodies: Vec<SceneMeshEntry>,
     models: Vec<SceneMeshEntry>,
     layers: Vec<(String, String)>,
+    /// Cached content hashes parallel to `bodies` for the appended keycap
+    /// bodies, so warm `patchBodies` diffs skip re-hashing them on remount.
+    /// Procedural/board entries keep `None` and match by buffer identity.
+    body_hashes: Vec<Option<u64>>,
 }
 
 type BaseSceneSlot = RefCell<Option<Rc<WarmBaseScene>>>;
@@ -350,7 +355,16 @@ fn project_case(
             );
         }
         let models = model_entries(&mut bodies, &mut layers, model_rows, None);
+        let keycap_base = bodies.len();
         append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, identity)?;
+        let mut body_hashes = vec![None; bodies.len()];
+        for (entry, slot) in bodies
+            .iter()
+            .skip(keycap_base)
+            .zip(body_hashes.iter_mut().skip(keycap_base))
+        {
+            *slot = Some(body_geometry_hash(&entry.positions, &entry.normals));
+        }
         let pcb = preview.map(|preview| &preview.preview);
         let reference = preview.and_then(|preview| preview.board_reference.as_ref());
         let packet = Rc::new(json!({
@@ -364,6 +378,7 @@ fn project_case(
             bodies,
             models,
             layers,
+            body_hashes,
         });
         if let Some(slot) = slot {
             *slot.borrow_mut() = Some(base.clone());
@@ -424,7 +439,7 @@ fn project_case(
         }
     }
     bodies.extend(base.bodies.iter().cloned());
-    body_hashes.resize(bodies.len(), None);
+    body_hashes.extend(base.body_hashes.iter().copied());
     layers.extend(base.layers.iter().cloned());
     Ok(ProjectedScenePayload {
         warm_scene_key,
@@ -772,6 +787,10 @@ pub(super) fn warm_models(model_rows: Option<&ModelDeliveryRows>) -> Vec<WarmMod
 #[derive(Clone, PartialEq)]
 enum WarmSource {
     Case {
+        /// `FastPreview` and `Exact` both stay warm so an unedited return
+        /// skips reprojection; only `Draft` stays unkeyed. The fidelity pins
+        /// which output phase the bodies below came from.
+        fidelity: Option<CaseSceneFidelity>,
         // Content identities, not the `CadScene` allocation: scope-epoch
         // rebinds re-wrap the same payloads in a fresh `Rc`. `prepared`
         // pins the geometry recipe; `bodies` pins the actual result mesh
@@ -832,7 +851,7 @@ pub(super) fn warm_scene_key(
             }
         }
         ViewportSource::Case(case) => {
-            if case.scene.as_ref().is_some_and(|scene| !scene.is_exact()) {
+            if case.scene.as_ref().is_some_and(|scene| scene.is_draft()) {
                 return None;
             }
             let prepared = case
@@ -865,6 +884,7 @@ pub(super) fn warm_scene_key(
                 return None;
             }
             WarmSource::Case {
+                fidelity: case.scene.as_ref().map(|scene| scene.fidelity),
                 prepared,
                 token: case.scene.as_ref().map(|scene| scene.token),
                 bodies,
@@ -937,7 +957,7 @@ fn append_keycap_bodies(
     identity: &ViewerIdentity,
 ) -> Result<(), String> {
     if let Some(keycaps) = keycaps_preview {
-        if keycaps.scope != identity.scope {
+        if !keycaps.scope.same_location(&identity.scope) {
             return Err("Keycap preview does not match the current viewer source".into());
         }
         for body in &keycaps.bodies {
@@ -1127,6 +1147,54 @@ mod tests {
         })
         .unwrap();
         let warm = warm_projection(key, |_| panic!("exact Case remount reprojected")).unwrap();
+        assert!(Rc::ptr_eq(&first, &warm));
+        crate::viewport_3d::clear_warm_projection_cache();
+    }
+
+    #[test]
+    fn fast_preview_case_stays_warm_with_own_key() {
+        // `FastPreview` worker output stays warm like `Exact` (only `Draft`
+        // is unkeyed), but the fidelity pins the output phase so a preview
+        // payload can never satisfy an exact remount.
+        let (_runtime, identity, draft) = draft_case();
+        let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
+        let fast_source = case_source(
+            Rc::new(CadScene {
+                fidelity: CaseSceneFidelity::FastPreview,
+                ..(*draft).clone()
+            }),
+            None,
+        );
+        let exact_source = case_source(
+            Rc::new(CadScene {
+                fidelity: CaseSceneFidelity::Exact,
+                ..(*draft).clone()
+            }),
+            None,
+        );
+        let fast_key = warm_scene_key(&fast_source, viewer, "dark", "pcb", None, None).unwrap();
+        let exact_key = warm_scene_key(&exact_source, viewer, "dark", "pcb", None, None).unwrap();
+        assert!(
+            fast_key != exact_key,
+            "FastPreview and Exact must key apart"
+        );
+        let first = warm_projection(Some(fast_key.clone()), |key| {
+            project_source(
+                &fast_source,
+                &identity,
+                "dark",
+                "pcb",
+                None,
+                None,
+                None,
+                key,
+            )
+        })
+        .unwrap();
+        let warm = warm_projection(Some(fast_key), |_| {
+            panic!("FastPreview Case remount reprojected")
+        })
+        .unwrap();
         assert!(Rc::ptr_eq(&first, &warm));
         crate::viewport_3d::clear_warm_projection_cache();
     }
