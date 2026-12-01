@@ -41,7 +41,24 @@ impl Renderer {
                     old.pose = Mat4::identity();
                     old
                 } else {
-                    self.upload(item, fingerprint)
+                    let mut uploaded = self.upload(item, fingerprint);
+                    // Appearance-only resubmissions (fresh mesh, same geometry)
+                    // keep the already-extracted edges instead of rebuilding them.
+                    if let Some(bucket) = previous_by_id.get_mut(uploaded.id.as_str()) {
+                        let hit = bucket.iter().rposition(|&index| {
+                            previous[index].as_ref().is_some_and(|old| {
+                                old.fingerprint.geometry == fingerprint.geometry
+                            })
+                        });
+                        if let Some(position) = hit {
+                            let index = bucket.swap_remove(position);
+                            if let Some(old) = previous[index].take() {
+                                uploaded.edges = old.edges;
+                                uploaded.edges_pending = old.edges_pending;
+                            }
+                        }
+                    }
+                    uploaded
                 }
             })
             .collect();
@@ -102,12 +119,29 @@ impl Renderer {
         for item in upserts {
             let fingerprint = mesh_fingerprint(&item);
             if let Some(&index) = body_index.get(item.id.as_str()) {
-                let old = &mut self.objects[index];
-                if old.groups == item.groups && old.fingerprint == fingerprint {
-                    old.body = item.body;
-                } else {
-                    self.objects[index] = self.upload(item, fingerprint);
+                let full_match = {
+                    let old = &self.objects[index];
+                    old.groups == item.groups && old.fingerprint == fingerprint
+                };
+                if full_match {
+                    self.objects[index].body = item.body;
+                    continue;
                 }
+                // Same geometry, changed appearance: the fresh mesh upload
+                // still carries the right colours, but the extracted edges
+                // move over instead of rebuilding on the next hybrid frame.
+                let preserved = {
+                    let old = &mut self.objects[index];
+                    (old.groups == item.groups
+                        && old.fingerprint.geometry == fingerprint.geometry)
+                        .then(|| (old.edges.take(), old.edges_pending))
+                };
+                let mut uploaded = self.upload(item, fingerprint);
+                if let Some((edges, pending)) = preserved {
+                    uploaded.edges = edges;
+                    uploaded.edges_pending = pending;
+                }
+                self.objects[index] = uploaded;
             } else {
                 self.objects.push(self.upload(item, fingerprint));
             }
@@ -467,22 +501,19 @@ impl Renderer {
         if self.live_preview_active {
             self.light.clear_shadow_map();
             self.directional_shadow_key = None;
+            self.desired_directional_shadow_key = None;
+            self.directional_shadow_dirty = false;
             return;
         }
 
         // Collect casters once into scratch storage; the fingerprints, ground
         // update and directional map below used to re-walk the scene each time.
-        let casters: Vec<&RenderObject> =
-            visible_scene_objects(&self.objects, self.transient_board.as_deref())
-                .filter(|o| {
-                    !o.triangles.is_empty()
-                        && o.id != "pcb-selection"
-                        && !is_print_layer(&o.groups)
-                        && !is_keycap_legend_id(&o.id)
-                })
-                .collect();
+        let casters = shadow_casters(&self.objects, self.transient_board.as_deref());
         let world_key = caster_fingerprint(casters.iter().copied());
         let contact_key = contact_shadow_fingerprint(casters.iter().copied());
+        // The contact-shadow raster stays synchronous (its rebuild counter is
+        // pinned by renderer tests); only the 1024px directional depth pass
+        // defers to the next `render()` so `patchBodies` never blocks on it.
         self.ground.update(
             casters.iter().copied(),
             world_key,
@@ -496,14 +527,35 @@ impl Renderer {
             (world_key, direction.map(f32::to_bits)).hash(&mut hash);
             hash.finish()
         });
+        self.desired_directional_shadow_key = key;
         if key != self.directional_shadow_key {
-            self.directional_shadow_key = key;
             self.light.clear_shadow_map();
-            if key.is_some() {
-                let _ = self
-                    .light
-                    .generate_shadow_map(2048, casters.iter().map(|o| &o.object.geometry));
-            }
+            self.directional_shadow_key = None;
+            self.directional_shadow_dirty = key.is_some();
+        }
+    }
+
+    /// Depth pass deferred out of `update_shadows`: at most one 1024px shadow
+    /// render per visible frame, coalescing `resetView + setScene + fit +
+    /// setState` storms that used to block `patchBodies` for ~537 ms.
+    pub(super) fn flush_directional_shadow(&mut self) {
+        if !self.directional_shadow_dirty {
+            return;
+        }
+        self.directional_shadow_dirty = false;
+        let desired = self.desired_directional_shadow_key;
+        if desired == self.directional_shadow_key {
+            return;
+        }
+        // Converge the GPU map to the desired key: `resetView` clears to no
+        // map, scene/state packets regenerate exactly one 1024px depth pass.
+        self.light.clear_shadow_map();
+        self.directional_shadow_key = desired;
+        if desired.is_some() {
+            let casters = shadow_casters(&self.objects, self.transient_board.as_deref());
+            let _ = self
+                .light
+                .generate_shadow_map(1024, casters.iter().map(|o| &o.object.geometry));
         }
     }
     pub(super) fn ray(&self, x: f32, y: f32) -> (Vec3, Vec3) {
@@ -589,7 +641,7 @@ impl Renderer {
         // Eligible meshes defer edge extraction until a mode that displays edges.
         let skip_feature_edges = !item.lines.is_empty()
             || is_print_layer(&item.groups)
-            || is_procedural_legend_id(&item.id);
+            || is_keycap_legend_id(&item.id);
         let edges_pending = !skip_feature_edges && !triangles.is_empty();
         let lines = if item.lines.is_empty() {
             None
@@ -678,13 +730,29 @@ pub(super) fn shows_all_edges(state: &DisplayState) -> bool {
     matches!(state.mode.as_str(), "hybrid" | "wireframe") || state.show_hidden
 }
 
+/// Mirrors `scene::is_keycap_body_id` locally (`scene.rs` sits outside this
+/// lane's owned files, so its private predicate cannot be imported here).
+fn is_keycap_body_id(id: &str) -> bool {
+    id.starts_with("keycap:") || id.starts_with("keycap-prism:")
+}
+
 fn needs_edges(item: &RenderObject, state: &DisplayState, is_scene_object: bool) -> bool {
-    item.visible
-        && item.edges_pending
-        && (shows_all_edges(state)
-            || (is_scene_object
-                && !state.selected_layer.is_empty()
-                && item.id == state.selected_layer))
+    if !item.visible || !item.edges_pending {
+        return false;
+    }
+    // Wireframe always shows edges; an explicitly selected body shows its own.
+    if state.mode == "wireframe" {
+        return true;
+    }
+    if is_scene_object && !state.selected_layer.is_empty() && item.id == state.selected_layer {
+        return true;
+    }
+    // Curved sculpted keycap bodies have no meaningful crease edges: skip
+    // their extraction in hybrid mode (42 Cherry keycaps dominate edge time).
+    if state.mode == "hybrid" && is_keycap_body_id(&item.id) {
+        return false;
+    }
+    shows_all_edges(state)
 }
 
 fn ensure_edges(
@@ -701,22 +769,26 @@ fn ensure_edges(
     if edge_data.indices.is_empty() {
         return;
     }
+    // Pre-sized buffers: the ribbon expands every edge to known counts, so
+    // the upload never reallocates while copying the extracted edges.
+    let mut positions = Vec::with_capacity(edge_data.positions.len());
+    positions.extend(
+        edge_data
+            .positions
+            .iter()
+            .map(|p| Vec3::new(p[0], p[1], p[2])),
+    );
+    let mut normals = Vec::with_capacity(edge_data.normals.len());
+    normals.extend(
+        edge_data
+            .normals
+            .iter()
+            .map(|p| Vec3::new(p[0], p[1], p[2])),
+    );
     let edge_cpu = CpuMesh {
-        positions: Positions::F32(
-            edge_data
-                .positions
-                .iter()
-                .map(|p| Vec3::new(p[0], p[1], p[2]))
-                .collect(),
-        ),
+        positions: Positions::F32(positions),
         indices: Indices::U32(edge_data.indices),
-        normals: Some(
-            edge_data
-                .normals
-                .iter()
-                .map(|p| Vec3::new(p[0], p[1], p[2]))
-                .collect(),
-        ),
+        normals: Some(normals),
         ..CpuMesh::default()
     };
     let edge_material = Renderer::line_material(context);
@@ -747,6 +819,22 @@ fn visible_scene_objects<'a>(
     transient: Option<&'a [RenderObject]>,
 ) -> impl Iterator<Item = &'a RenderObject> + Clone {
     displayed_objects(objects, transient).filter(|o| o.visible)
+}
+
+/// Meshes that cast the directional/contact shadows: visible triangle meshes
+/// excluding the selection stroke, batched print layers and keycap legends.
+fn shadow_casters<'a>(
+    objects: &'a [RenderObject],
+    transient: Option<&'a [RenderObject]>,
+) -> Vec<&'a RenderObject> {
+    visible_scene_objects(objects, transient)
+        .filter(|o| {
+            !o.triangles.is_empty()
+                && o.id != "pcb-selection"
+                && !is_print_layer(&o.groups)
+                && !is_keycap_legend_id(&o.id)
+        })
+        .collect()
 }
 
 fn caster_fingerprint<'a>(casters: impl Iterator<Item = &'a RenderObject>) -> u64 {

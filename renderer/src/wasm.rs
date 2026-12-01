@@ -557,6 +557,11 @@ pub struct Renderer {
     camera: Camera,
     light: DirectionalLight,
     directional_shadow_key: Option<u64>,
+    /// Key the directional map should show once flushed; the 1024px depth
+    /// pass itself runs lazily at the top of `render()`.
+    desired_directional_shadow_key: Option<u64>,
+    /// True while the GPU map lags `desired_directional_shadow_key`.
+    directional_shadow_dirty: bool,
     fill: DirectionalLight,
     rim: DirectionalLight,
     state: DisplayState,
@@ -642,6 +647,8 @@ impl Renderer {
                 Vec3::new(-0.42, 0.48, -0.77).normalize(),
             ),
             directional_shadow_key: None,
+            desired_directional_shadow_key: None,
+            directional_shadow_dirty: false,
             fill: DirectionalLight::new(
                 &context,
                 0.58,
@@ -851,7 +858,13 @@ impl Renderer {
         self.clear_live_preview();
         self.fov_y_degrees = FOV_Y_DEGREES;
         self.camera_placed = false;
-        self.apply_state();
+        // No `apply_state()`/`update_shadows()` here: the next accepted scene
+        // or state packet refreshes visibility and shadows. Dropping the
+        // synchronous 2048px depth pass keeps warm mounts off the ~537 ms
+        // shadow hitch; the desired key is unknown until then, so a stale GPU
+        // map clears on the next flush and regenerates exactly once.
+        self.desired_directional_shadow_key = None;
+        self.directional_shadow_dirty = true;
     }
 
     fn projected_bounds(&self, predicate: impl Fn(&RenderObject) -> bool) -> (Vec3, Vec3) {
@@ -918,7 +931,11 @@ impl Renderer {
     }
 
     #[wasm_bindgen(js_name = render)]
-    pub fn render(&self) -> Result<(), JsValue> {
+    pub fn render(&mut self) -> Result<(), JsValue> {
+        // Coalesced directional shadow pass: `patchBodies`/`setState` storms
+        // only mark it dirty, so at most one 1024px depth render happens here
+        // right before the first visible frame that needs it.
+        self.flush_directional_shadow();
         if let Some(ss) = &self.supersample {
             let mut ss_camera = self.camera.clone();
             ss_camera.set_viewport(ss.viewport());
@@ -1317,6 +1334,8 @@ impl Renderer {
         self.supersample = None;
         self.light.clear_shadow_map();
         self.directional_shadow_key = None;
+        self.desired_directional_shadow_key = None;
+        self.directional_shadow_dirty = false;
         // Cached Programs hold cloned Contexts. Empty the cache to break that
         // ownership cycle before the renderer's final Context is dropped.
         if let Ok(mut programs) = self.context.programs.write() {
@@ -1458,9 +1477,15 @@ fn batch_surfaces(objects: &mut Vec<SceneObject>) {
     *objects = result;
 }
 fn edge_mesh_from_triangles(triangles: &[[Vec3; 3]]) -> MeshData {
-    let mut result = MeshData::default();
     let iter = triangles.iter().map(|tri| tri.map(|p| [p.x, p.y, p.z]));
-    for [a, b] in feature_edges_from_triangles(iter, triangles.len()) {
+    let edges = feature_edges_from_triangles(iter, triangles.len());
+    // Every edge expands to a fixed 8-vertex / 12-index ribbon pair, so the
+    // buffers below never reallocate while the ribbons are pushed.
+    let mut result = MeshData::default();
+    result.positions.reserve(edges.len() * 8);
+    result.normals.reserve(edges.len() * 8);
+    result.indices.reserve(edges.len() * 12);
+    for [a, b] in edges {
         let a = Vec3::from(a);
         let b = Vec3::from(b);
         let direction = (b - a).normalize();
