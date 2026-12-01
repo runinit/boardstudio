@@ -41,7 +41,7 @@ async fn invalid_raw_pcb_source_settles_export_without_delivery() {
         prepared: Rc::new(nominal.prepared),
         physical_fingerprint: None,
         mechanical: nominal.mechanical_assembly.map(Rc::new),
-        exact: true,
+        fidelity: boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity::Exact,
         contours: Rc::from([]),
     });
     runtime.start_generation(scope.clone());
