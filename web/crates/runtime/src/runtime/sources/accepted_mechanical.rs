@@ -1,31 +1,61 @@
 use super::*;
-use boardstudio_web_host::accepted_mechanical::MechanicalResolution;
-use boardstudio_web_host::cad_jobs::{
-    captured_case_inputs_cached, mechanical_request, publish_mechanical_resolution,
-    try_resolved_mechanical_cached,
-};
 use futures_channel::oneshot;
-use js_sys::{Array, ArrayBuffer, Uint8Array};
 use std::cell::{Cell, RefCell};
-use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{Event, MessageEvent, Worker, WorkerOptions, WorkerType};
+#[cfg(target_arch = "wasm32")]
+use {
+    boardstudio_web_host::accepted_mechanical::MechanicalResolution,
+    boardstudio_web_host::cad_jobs::{
+        captured_case_inputs_cached, mechanical_request, publish_mechanical_resolution,
+        try_resolved_mechanical_cached,
+    },
+    js_sys::{Array, ArrayBuffer, Uint8Array},
+    wasm_bindgen::{JsCast, closure::Closure},
+    web_sys::{Event, MessageEvent, Worker, WorkerOptions, WorkerType},
+};
 
 type Resolution = Result<Rc<MechanicalAssembly>, String>;
 
 struct Request {
     accepted: AcceptedSnapshot,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     scope: Scope,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     reply: oneshot::Sender<Resolution>,
 }
 
-#[derive(Default)]
-pub(in crate::runtime) struct MechanicalWorkerLane {
-    running: Cell<bool>,
-    pending: RefCell<Option<Request>>,
-    worker: RefCell<Option<(boardstudio_application::SessionEpoch, Rc<MechanicalWorker>)>>,
+pub(in crate::runtime) trait MechanicalWorkerPort {
+    fn abort(&self);
 }
 
-impl MechanicalWorkerLane {
+struct WorkerSlot<W> {
+    // Only set while a request is awaiting a reply from `worker`. An idle worker
+    // (`in_flight_epoch == None`) stays warm across project switches; the worker's
+    // own `PROPOSALS` cache resets when `(session_epoch, document.id)` changes.
+    in_flight_epoch: Option<boardstudio_application::SessionEpoch>,
+    worker: Rc<W>,
+}
+
+pub(in crate::runtime) struct WorkerLane<W> {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    running: Cell<bool>,
+    pending: RefCell<Option<Request>>,
+    worker: RefCell<Option<WorkerSlot<W>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(in crate::runtime) type MechanicalWorkerLane = WorkerLane<MechanicalWorker>;
+
+impl<W> Default for WorkerLane<W> {
+    fn default() -> Self {
+        Self {
+            running: Cell::new(false),
+            pending: RefCell::new(None),
+            worker: RefCell::new(None),
+        }
+    }
+}
+
+impl<W: MechanicalWorkerPort> WorkerLane<W> {
     pub(in crate::runtime) fn retire_other_project(
         &self,
         epoch: Option<boardstudio_application::SessionEpoch>,
@@ -33,16 +63,61 @@ impl MechanicalWorkerLane {
         self.pending
             .borrow_mut()
             .take_if(|request| Some(request.accepted.session_epoch) != epoch);
-        if let Some((_, worker)) = self
-            .worker
-            .borrow_mut()
-            .take_if(|(owner, _)| Some(*owner) != epoch)
-        {
-            worker.abort();
+        if let Some(slot) = self.worker.borrow_mut().take_if(|slot| {
+            slot.in_flight_epoch
+                .is_some_and(|owner| Some(owner) != epoch)
+        }) {
+            slot.worker.abort();
+        }
+    }
+
+    fn acquire_worker(
+        &self,
+        epoch: boardstudio_application::SessionEpoch,
+        spawn: impl FnOnce() -> Result<W, String>,
+    ) -> Result<Rc<W>, String> {
+        let mut slot = self.worker.borrow_mut();
+        if let Some(existing) = slot.as_mut() {
+            match existing.in_flight_epoch {
+                None => {
+                    existing.in_flight_epoch = Some(epoch);
+                    return Ok(existing.worker.clone());
+                }
+                Some(owner) if owner == epoch => {
+                    return Ok(existing.worker.clone());
+                }
+                Some(_) => {
+                    if let Some(old) = slot.take() {
+                        old.worker.abort();
+                    }
+                }
+            }
+        }
+        let worker = Rc::new(spawn()?);
+        *slot = Some(WorkerSlot {
+            in_flight_epoch: Some(epoch),
+            worker: worker.clone(),
+        });
+        Ok(worker)
+    }
+
+    fn finish_worker(&self, worker: &Rc<W>, healthy: bool) {
+        let mut slot = self.worker.borrow_mut();
+        let Some(existing) = slot.as_mut() else {
+            return;
+        };
+        if !Rc::ptr_eq(&existing.worker, worker) {
+            return;
+        }
+        if healthy {
+            existing.in_flight_epoch = None;
+        } else {
+            slot.take();
         }
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Runtime {
     /// Resolve the current accepted Case settings without running the resolver on the page.
     pub async fn request_accepted_mechanical_settings(
@@ -97,25 +172,11 @@ impl Runtime {
                 .map_err(|error| format!("{error:?}"))?;
             serde_json::to_vec(&source).map_err(|error| error.to_string())?
         };
-        let worker = {
-            let mut slot = self.mechanical_worker.worker.borrow_mut();
-            if slot
-                .as_ref()
-                .is_some_and(|(epoch, _)| *epoch != accepted.session_epoch)
-            {
-                slot.take();
-            }
-            if slot.is_none() {
-                *slot = Some((accepted.session_epoch, Rc::new(MechanicalWorker::new()?)));
-            }
-            slot.as_ref()
-                .map(|(_, worker)| worker.clone())
-                .ok_or("Mechanical worker is unavailable")?
-        };
+        let worker = self
+            .mechanical_worker
+            .acquire_worker(accepted.session_epoch, MechanicalWorker::new)?;
         let reply = worker.resolve(bytes).await;
-        if reply.is_err() {
-            self.mechanical_worker.worker.borrow_mut().take();
-        }
+        self.mechanical_worker.finish_worker(&worker, reply.is_ok());
         // The worker handles one frame at a time. Reject superseded replies before
         // copying them into page WASM or decoding them. A still-current result
         // can also satisfy Export if the Case component unmounted in the meantime.
@@ -125,7 +186,7 @@ impl Runtime {
         })?;
         let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
         let resolution: MechanicalResolution = serde_json::from_slice(&bytes).map_err(|error| {
-            self.mechanical_worker.worker.borrow_mut().take();
+            self.mechanical_worker.finish_worker(&worker, false);
             format!("Invalid mechanical worker output: {error}")
         })?;
         publish_mechanical_resolution(accepted, scope, resolution)
@@ -134,13 +195,16 @@ impl Runtime {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 type WireReply = Rc<RefCell<Option<oneshot::Sender<Result<ArrayBuffer, String>>>>>;
 
-struct MechanicalWorker {
+#[cfg(target_arch = "wasm32")]
+pub(in crate::runtime) struct MechanicalWorker {
     worker: Worker,
     reply: WireReply,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl MechanicalWorker {
     fn new() -> Result<Self, String> {
         let options = WorkerOptions::new();
@@ -212,7 +276,10 @@ impl MechanicalWorker {
         self.reply.borrow_mut().take();
         result
     }
+}
 
+#[cfg(target_arch = "wasm32")]
+impl MechanicalWorkerPort for MechanicalWorker {
     fn abort(&self) {
         self.worker.terminate();
         if let Some(send) = self.reply.borrow_mut().take() {
@@ -221,8 +288,10 @@ impl MechanicalWorker {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 struct ReplyListeners<'a>(&'a Worker);
 
+#[cfg(target_arch = "wasm32")]
 impl Drop for ReplyListeners<'_> {
     fn drop(&mut self) {
         self.0.set_onmessage(None);
@@ -231,8 +300,109 @@ impl Drop for ReplyListeners<'_> {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Drop for MechanicalWorker {
     fn drop(&mut self) {
         self.worker.terminate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::in_process_support::opened_session;
+    use boardstudio_application::SessionEpoch;
+
+    struct FakeWorker {
+        id: usize,
+        aborted: Cell<bool>,
+    }
+
+    impl FakeWorker {
+        fn new(id: usize) -> Self {
+            Self {
+                id,
+                aborted: Cell::new(false),
+            }
+        }
+    }
+
+    impl MechanicalWorkerPort for FakeWorker {
+        fn abort(&self) {
+            self.aborted.set(true);
+        }
+    }
+
+    #[test]
+    fn idle_worker_stays_warm_across_project_switches_and_closes() {
+        let (_, accepted, scope) = opened_session();
+        let lane = WorkerLane::<FakeWorker>::default();
+        let spawns = Cell::new(0);
+        let spawn = || {
+            let next = spawns.get() + 1;
+            spawns.set(next);
+            Ok(FakeWorker::new(next))
+        };
+
+        let first = lane.acquire_worker(SessionEpoch(1), spawn).unwrap();
+        assert_eq!(first.id, 1);
+        assert_eq!(spawns.get(), 1);
+        lane.finish_worker(&first, true);
+
+        // Stale pending requests for the old project are still discarded, while the
+        // idle worker stays warm across close (`None`) and open (`Some(2)`).
+        let (tx, mut rx) = oneshot::channel();
+        *lane.pending.borrow_mut() = Some(Request {
+            accepted,
+            scope,
+            reply: tx,
+        });
+        lane.retire_other_project(None);
+        assert!(rx.try_recv().is_err());
+        assert!(lane.pending.borrow().is_none());
+        assert!(!first.aborted.get());
+
+        lane.retire_other_project(Some(SessionEpoch(2)));
+        assert!(!first.aborted.get());
+
+        let reused = lane.acquire_worker(SessionEpoch(2), spawn).unwrap();
+        assert!(Rc::ptr_eq(&first, &reused));
+        assert_eq!(spawns.get(), 1);
+        lane.finish_worker(&reused, true);
+    }
+
+    #[test]
+    fn in_flight_worker_is_terminated_only_for_a_different_project_epoch() {
+        let lane = WorkerLane::<FakeWorker>::default();
+        let spawns = Cell::new(0);
+        let spawn = || {
+            let next = spawns.get() + 1;
+            spawns.set(next);
+            Ok(FakeWorker::new(next))
+        };
+
+        let first = lane.acquire_worker(SessionEpoch(1), spawn).unwrap();
+        // Same-project edit/refresh keeps the in-flight worker alive.
+        lane.retire_other_project(Some(SessionEpoch(1)));
+        assert!(!first.aborted.get());
+
+        // Switching to another project while in flight aborts and evicts the worker.
+        lane.retire_other_project(Some(SessionEpoch(2)));
+        assert!(first.aborted.get());
+        lane.finish_worker(&first, false);
+
+        let second = lane.acquire_worker(SessionEpoch(2), spawn).unwrap();
+        assert_eq!(second.id, 2);
+        assert!(!Rc::ptr_eq(&first, &second));
+
+        // Closing while in flight also aborts and evicts the worker.
+        lane.retire_other_project(None);
+        assert!(second.aborted.get());
+
+        // Worker error/timeout evicts an unhealthy worker cleanly.
+        let third = lane.acquire_worker(SessionEpoch(3), spawn).unwrap();
+        lane.finish_worker(&third, false);
+        let fourth = lane.acquire_worker(SessionEpoch(3), spawn).unwrap();
+        assert_eq!(fourth.id, 4);
     }
 }

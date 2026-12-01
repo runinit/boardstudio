@@ -159,6 +159,31 @@ impl MechanicalRequest<'_> {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn resolve_frame_with_cache(
+    cache: &mut Option<(u64, String, ClosureProposalCache)>,
+    frame: &[u8],
+) -> Result<(Vec<u8>, bool), String> {
+    let request: MechanicalRequest<'_> =
+        serde_json::from_slice(frame).map_err(|error| error.to_string())?;
+    let reset = cache.as_ref().is_some_and(|(epoch, id, _)| {
+        *epoch != request.session_epoch || *id != request.document.id
+    });
+    if reset {
+        *cache = None;
+    }
+    let (_, _, proposals) = cache.get_or_insert_with(|| {
+        (
+            request.session_epoch,
+            request.document.id.clone(),
+            ClosureProposalCache::default(),
+        )
+    });
+    let resolution = request.resolve_frame(proposals)?;
+    let bytes = serde_json::to_vec(&resolution).map_err(|error| error.to_string())?;
+    Ok((bytes, reset))
+}
+
 #[cfg(target_arch = "wasm32")]
 mod worker {
     use super::*;
@@ -172,27 +197,145 @@ mod worker {
 
     #[wasm_bindgen]
     pub fn resolve_accepted_mechanical_frame(frame: &[u8]) -> Result<Vec<u8>, JsError> {
-        let request: MechanicalRequest<'_> = serde_json::from_slice(frame)?;
-        let resolution = PROPOSALS
-            .with_borrow_mut(|cache| {
-                if cache.as_ref().is_some_and(|(epoch, id, _)| {
-                    *epoch != request.session_epoch || *id != request.document.id
-                }) {
-                    *cache = None;
-                }
-                let (_, _, proposals) = cache.get_or_insert_with(|| {
-                    (
-                        request.session_epoch,
-                        request.document.id.clone(),
-                        ClosureProposalCache::default(),
-                    )
-                });
-                request.resolve_frame(proposals)
-            })
-            .map_err(|error| JsError::new(&error))?;
-        Ok(serde_json::to_vec(&resolution)?)
+        PROPOSALS
+            .with_borrow_mut(|cache| resolve_frame_with_cache(cache, frame))
+            .map(|(bytes, _)| bytes)
+            .map_err(|error| JsError::new(&error))
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 pub use worker::resolve_accepted_mechanical_frame;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sandwich_document(id: &str) -> ProjectDoc {
+        let mut document = ProjectDoc::empty(id, "Sandwich");
+        document.boards.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "board",
+                "name": "Board",
+                "outlineIds": ["outline"],
+                "partIds": [],
+                "netIds": [],
+                "thickness": 1.6,
+                "traces": [],
+                "vias": []
+            }))
+            .unwrap(),
+        );
+        document.outline.push(
+            serde_json::from_value(serde_json::json!({
+                "kind": "polygon",
+                "id": "outline",
+                "operation": "add",
+                "points": [
+                    {"x": 0.0, "y": 0.0},
+                    {"x": 120.0, "y": 0.0},
+                    {"x": 120.0, "y": 60.0},
+                    {"x": 0.0, "y": 60.0}
+                ]
+            }))
+            .unwrap(),
+        );
+        let mut config = boardstudio_core_mechanical::mechanical::edit::default_configuration(
+            &document, "board",
+        )
+        .unwrap();
+        config.architecture = Some(EnclosureArchitecture::Sandwich {
+            layers: vec![
+                StackLayerSpec {
+                    id: "base".into(),
+                    name: "Base".into(),
+                    kind: StackLayerKind::ClosedPlate,
+                    thickness: 2.0,
+                    inset: None,
+                },
+                StackLayerSpec {
+                    id: "mid".into(),
+                    name: "Mid".into(),
+                    kind: StackLayerKind::OpenMidFrame,
+                    thickness: 6.0,
+                    inset: None,
+                },
+                StackLayerSpec {
+                    id: "plate".into(),
+                    name: "Plate".into(),
+                    kind: StackLayerKind::SwitchPlate,
+                    thickness: 1.5,
+                    inset: None,
+                },
+            ],
+        });
+        document.mechanical = Some(config);
+        document
+    }
+
+    fn frame_bytes(session_epoch: u64, document: &ProjectDoc) -> Vec<u8> {
+        let board_contours = vec![BoardContours {
+            board_id: "board".into(),
+            contours: vec![Contour {
+                points: vec![
+                    Vec2 { x: 0.0, y: 0.0 },
+                    Vec2 { x: 120.0, y: 0.0 },
+                    Vec2 { x: 120.0, y: 60.0 },
+                    Vec2 { x: 0.0, y: 60.0 },
+                ],
+                hole: false,
+            }],
+        }];
+        let request = MechanicalRequest {
+            session_epoch,
+            document: Cow::Borrowed(document),
+            target: MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+            board_contours: Cow::Borrowed(&board_contours),
+            outline: None,
+            physical_contours: None,
+        };
+        serde_json::to_vec(&request).unwrap()
+    }
+
+    #[test]
+    fn proposal_cache_reuses_same_project_and_resets_on_epoch_or_document_change() {
+        let mut cache = None;
+        let doc_a = sandwich_document("doc-a");
+        let doc_b = sandwich_document("doc-b");
+
+        let (first, reset) = resolve_frame_with_cache(&mut cache, &frame_bytes(1, &doc_a)).unwrap();
+        assert!(!reset);
+        assert!(
+            cache
+                .as_ref()
+                .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
+        );
+
+        // Same (session_epoch, document.id) reuses the warm cache slot.
+        let (second, reset) =
+            resolve_frame_with_cache(&mut cache, &frame_bytes(1, &doc_a)).unwrap();
+        assert!(!reset);
+        assert_eq!(first, second);
+
+        // Changing session_epoch with the same document.id resets the proposal cache.
+        let (third, reset) = resolve_frame_with_cache(&mut cache, &frame_bytes(2, &doc_a)).unwrap();
+        assert!(reset);
+        assert_eq!(first, third);
+        assert!(
+            cache
+                .as_ref()
+                .is_some_and(|(e, id, _)| *e == 2 && id == "doc-a")
+        );
+
+        // Changing document.id at the same session_epoch resets the proposal cache.
+        let (_, reset) = resolve_frame_with_cache(&mut cache, &frame_bytes(2, &doc_b)).unwrap();
+        assert!(reset);
+        assert!(
+            cache
+                .as_ref()
+                .is_some_and(|(e, id, _)| *e == 2 && id == "doc-b")
+        );
+    }
+}

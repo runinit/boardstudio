@@ -667,7 +667,7 @@ mod tests {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod accepted_mechanical;
 
 #[cfg(target_arch = "wasm32")]
