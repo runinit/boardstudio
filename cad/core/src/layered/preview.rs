@@ -1,6 +1,7 @@
 //! Direct preview of planar bands and trailing half-space cuts.
 use super::{
     BodyOp, CaseKind, Feature, MeshBuffers, PreparedCaseIR, Z_EPS,
+    bands::canonical_f64_bits,
     brep3d::orthonormal_frame,
     case_context, check_coordinates, check_op_span, contours, is_pure_flat_sheet,
     layered_and_3d_ops, preview_flat_sheet_mesh, region_features, region_inputs, snap_heights,
@@ -583,9 +584,9 @@ fn bands(
     heights: &[f64],
     initial: Option<([f64; 2], &[PreviewRegion])>,
     features: &[FeatureOp],
+    profiles: &mut HashMap<(bool, Vec<bool>), Rc<Profile>>,
 ) -> Option<Vec<Band>> {
     let mut bands: Vec<Band> = vec![];
-    let mut profiles = HashMap::<(bool, Vec<bool>), Rc<Profile>>::new();
     for window in heights.windows(2) {
         let [low, high] = [window[0], window[1]];
         let base = initial.filter(|([base, top], _)| low >= *base && high <= *top);
@@ -643,7 +644,7 @@ fn region_from_feature(feature: Feature) -> Option<FeatureOp> {
             radii: [r0, r1],
         })
     } else {
-        let ring = PreviewRing::new(feature.ring.pline)?;
+        let ring = PreviewRing::new(feature.ring.pline().clone())?;
         if feature.add {
             Operation::Add(vec![PreviewRegion::filled(ring)])
         } else {
@@ -684,17 +685,25 @@ fn preview_regions(input: &PreparedCaseIR) -> Option<Vec<Triangle>> {
                 };
                 let mut cutter = vec![PreviewRegion::filled(outer.clone())];
                 for hole in &gasket.holes {
-                    let ring = PreviewRing::new(contours::polygon(hole).ok()?.pline)?;
+                    let ring = PreviewRing::new(contours::polygon(hole).ok()?.pline().clone())?;
                     cutter = difference_preview(&cutter, &ring)?;
                 }
                 feature.operation = Operation::Cut(cutter);
             }
         }
         let stock = Some((span, initial.as_slice()));
-        let layers = bands(&heights, stock, &features)?;
+        // One shared profile cache: the pre-opening connectivity bands reuse the
+        // full pass's `apply` evaluations instead of re-running 2D CSG per Z-span.
+        let mut profiles = HashMap::new();
+        let layers = bands(&heights, stock, &features, &mut profiles)?;
         if !input.body.allow_multi_shell
             && before_openings < features.len()
-            && !connected(&bands(&heights, stock, &features[..before_openings])?)?
+            && !connected(&bands(
+                &heights,
+                stock,
+                &features[..before_openings],
+                &mut profiles,
+            )?)?
         {
             return None;
         }
@@ -709,7 +718,12 @@ fn preview_regions(input: &PreparedCaseIR) -> Option<Vec<Triangle>> {
 }
 
 fn op_ring(exact: &boardstudio_contracts::ExactRing, id: &str, hole: bool) -> Option<PreviewRing> {
-    PreviewRing::new(contours::exact_ring_to_ring(exact, id, hole).ok()?.pline)
+    PreviewRing::new(
+        contours::exact_ring_to_ring(exact, id, hole)
+            .ok()?
+            .pline()
+            .clone(),
+    )
 }
 
 fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> {
@@ -887,7 +901,8 @@ fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> 
     for (feature, span) in features.iter_mut().zip(spans) {
         feature.span = span;
     }
-    let layers = bands(&heights, None, &features)?;
+    let mut profiles = HashMap::new();
+    let layers = bands(&heights, None, &features, &mut profiles)?;
     let mut triangles = vec![];
     mesh_bands(&layers, &mut triangles)?;
     surface_components(&triangles, !input.body.allow_multi_shell).then_some(triangles)
@@ -968,7 +983,7 @@ fn surface_components(triangles: &[Triangle], require_single: bool) -> bool {
     let mut components = Components::default();
     let mut edges: HashMap<([u64; 3], [u64; 3]), EdgeUse> =
         HashMap::with_capacity((triangles.len() * 3) / 2);
-    let vertex_key = |p: Point3| [p.x, p.y, p.z].map(|v| if v == 0. { 0 } else { v.to_bits() });
+    let vertex_key = |p: Point3| [p.x, p.y, p.z].map(canonical_f64_bits);
     for triangle in triangles {
         let id = components.add();
         let keys = triangle.map(vertex_key);
@@ -1376,36 +1391,52 @@ fn wall(
     }
 }
 
+/// Cut-loop vertex welding in the clip plane's own 2D frame.
+///
+/// Every `node` input lies exactly on the clip plane, so hashing the
+/// plane-frame `(u, v)` coordinates needs only a 9-cell neighborhood instead
+/// of the 27 cells a raw 3D hash would visit. Join comparisons stay in 3D.
 struct ClipBoundary {
     points: Vec<Point3>,
-    cells: HashMap<[i64; 3], Vec<usize>>,
+    origin: Point3,
+    u: Vector3,
+    v: Vector3,
+    cells: HashMap<[i64; 2], Vec<usize>>,
     edges: HashSet<(usize, usize)>,
 }
 
 impl ClipBoundary {
-    fn new() -> Self {
+    fn new(origin: Point3, n: Vector3) -> Self {
+        let (u, v) = orthonormal_frame(n);
         Self {
             points: vec![],
+            origin,
+            u,
+            v,
             cells: HashMap::new(),
             edges: HashSet::new(),
         }
     }
 
+    fn frame(&self, point: Point3) -> [f64; 2] {
+        let d = point - self.origin;
+        [self.u.dot(d), self.v.dot(d)]
+    }
+
     fn node(&mut self, point: Point3) -> usize {
-        let cell = [point.x, point.y, point.z].map(|v| (v / JOIN_EPS).floor() as i64);
-        let [x, y, z] = cell;
+        let [s, t] = self.frame(point);
+        let cell = [s, t].map(|v| (v / JOIN_EPS).floor() as i64);
+        let [x, y] = cell;
         for x in x - 1..=x + 1 {
             for y in y - 1..=y + 1 {
-                for z in z - 1..=z + 1 {
-                    if let Some(&index) = self
-                        .cells
-                        .get(&[x, y, z])
-                        .into_iter()
-                        .flatten()
-                        .find(|&&i| (self.points[i] - point).magnitude2() <= JOIN_EPS.powi(2))
-                    {
-                        return index;
-                    }
+                if let Some(&index) = self
+                    .cells
+                    .get(&[x, y])
+                    .into_iter()
+                    .flatten()
+                    .find(|&&i| (self.points[i] - point).magnitude2() <= JOIN_EPS.powi(2))
+                {
+                    return index;
                 }
             }
         }
@@ -1475,7 +1506,7 @@ fn clip(triangles: &mut Vec<Triangle>, origin: Point3, normal: Vector3) -> Resul
     if min >= -Z_EPS {
         return Err(ClipError::Removed);
     }
-    let mut boundary = ClipBoundary::new();
+    let mut boundary = ClipBoundary::new(origin, n);
     let mut kept = Vec::with_capacity(triangles.len());
     for &triangle in triangles.iter() {
         let distances = triangle.map(|p| {

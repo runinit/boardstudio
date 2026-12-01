@@ -1,3 +1,4 @@
+use super::bands::canonical_f64_bits;
 use super::brep::{Point3, Vector3};
 use super::{
     Feature,
@@ -11,6 +12,7 @@ use cgmath::{EuclideanSpace, InnerSpace};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap, HashMap},
+    rc::Rc,
 };
 type Result<T> = std::result::Result<T, String>;
 pub(super) struct Band {
@@ -18,8 +20,24 @@ pub(super) struct Band {
     pub high: f64,
     pub initial: bool,
     pub active: Vec<bool>,
-    pub lower: Profile,
-    pub upper: Profile,
+    // Shared across identical consecutive Z-bands so merging bands is O(1) and
+    // `partition_points`/`caps` never clone a profile twice for one span.
+    pub lower: Rc<Profile>,
+    pub upper: Rc<Profile>,
+}
+/// Folds `band` into `bands`, extending the previous band when the new span
+/// evaluates the identical shared profiles under the identical activity mask.
+pub(super) fn push_merged_band(bands: &mut Vec<Band>, band: Band) {
+    if let Some(last) = bands.last_mut()
+        && last.initial == band.initial
+        && last.active == band.active
+        && Rc::ptr_eq(&last.lower, &band.lower)
+        && Rc::ptr_eq(&last.upper, &band.upper)
+    {
+        last.high = band.high;
+        return;
+    }
+    bands.push(band);
 }
 #[derive(Clone)]
 struct Cap {
@@ -42,11 +60,12 @@ struct Cache {
 type EdgeKey = ([u64; 3], [u64; 3], [u64; 4]);
 type SurfaceKey = [u64; 6];
 
-fn bits(x: f64) -> u64 {
-    if x == 0. { 0 } else { x.to_bits() }
-}
 fn key(p: Point3) -> [u64; 3] {
-    [bits(p.x), bits(p.y), bits(p.z)]
+    [
+        canonical_f64_bits(p.x),
+        canonical_f64_bits(p.y),
+        canonical_f64_bits(p.z),
+    ]
 }
 impl Cache {
     fn vertex(&mut self, point: Point3) -> usize {
@@ -76,7 +95,12 @@ impl Cache {
         };
         let support = circle.map_or([0; 4], |circle| {
             let [x, y] = circle.center;
-            [bits(x), bits(y), bits(circle.radius), bits(bulge.signum())]
+            [
+                canonical_f64_bits(x),
+                canonical_f64_bits(y),
+                canonical_f64_bits(circle.radius),
+                canonical_f64_bits(bulge.signum()),
+            ]
         });
         let k = (key(first), key(last), support);
         if key(first) == key(last) {
@@ -143,7 +167,7 @@ fn ring_points(ring: &Ring) -> Vec<PartitionPoint> {
             let previous = (index + ring.vertex_count() - 1) % ring.vertex_count();
             let lines = [index, previous]
                 .into_iter()
-                .filter_map(|i| match &ring.sources[i] {
+                .filter_map(|i| match &ring.sources()[i] {
                     Some(contours::Source::Line(a, b)) => Some((*a, *b)),
                     _ => None,
                 })
@@ -153,7 +177,7 @@ fn ring_points(ring: &Ring) -> Vec<PartitionPoint> {
                 lines,
                 circles: [index, previous]
                     .into_iter()
-                    .filter_map(|i| match &ring.sources[i] {
+                    .filter_map(|i| match &ring.sources()[i] {
                         Some(contours::Source::Circle(circle)) => {
                             Some((circle.center, circle.radius))
                         }
@@ -173,10 +197,10 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
     let profiles = caps.iter().map(|cap| (cap.z, &cap.profile)).chain(
         bands
             .iter()
-            .flat_map(|band| [(band.low, &band.lower), (band.high, &band.upper)]),
+            .flat_map(|band| [(band.low, &*band.lower), (band.high, &*band.upper)]),
     );
     for (z, profile) in profiles {
-        by_z.entry(bits(z))
+        by_z.entry(canonical_f64_bits(z))
             .or_default()
             .extend(rings(profile).iter().flat_map(ring_points));
     }
@@ -185,7 +209,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
     let mut points: Vec<PartitionPoint> = Vec::new();
     let mut by_circle: HashMap<[u64; 3], Vec<[f64; 2]>> = HashMap::new();
     for p in by_z.into_values().flatten() {
-        let xy_key = [bits(p.xy[0]), bits(p.xy[1])];
+        let xy_key = [canonical_f64_bits(p.xy[0]), canonical_f64_bits(p.xy[1])];
         if let Some(&idx) = dedup_map.get(&xy_key) {
             let existing = &mut points[idx];
             for line in p.lines {
@@ -196,7 +220,11 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             for circle in p.circles {
                 if !existing.circles.contains(&circle) {
                     existing.circles.push(circle);
-                    let ckey = [bits(circle.0[0]), bits(circle.0[1]), bits(circle.1)];
+                    let ckey = [
+                        canonical_f64_bits(circle.0[0]),
+                        canonical_f64_bits(circle.0[1]),
+                        canonical_f64_bits(circle.1),
+                    ];
                     by_circle.entry(ckey).or_default().push(p.xy);
                 }
             }
@@ -204,7 +232,11 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             let idx = points.len();
             dedup_map.insert(xy_key, idx);
             for &circle in &p.circles {
-                let ckey = [bits(circle.0[0]), bits(circle.0[1]), bits(circle.1)];
+                let ckey = [
+                    canonical_f64_bits(circle.0[0]),
+                    canonical_f64_bits(circle.0[1]),
+                    canonical_f64_bits(circle.1),
+                ];
                 by_circle.entry(ckey).or_default().push(p.xy);
             }
             points.push(p);
@@ -266,9 +298,9 @@ fn partitions(
         let sign = a.bulge.signum();
         let span = arc_distance(circle.center, first, last, sign);
         let ckey = [
-            bits(circle.center[0]),
-            bits(circle.center[1]),
-            bits(circle.radius),
+            canonical_f64_bits(circle.center[0]),
+            canonical_f64_bits(circle.center[1]),
+            canonical_f64_bits(circle.radius),
         ];
         if let Some(candidates) = index.by_circle.get(&ckey) {
             for &xy in candidates {
@@ -308,9 +340,15 @@ fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], feature
             .iter()
             .filter(|band| band.active[feature_index])
             .flat_map(|band| [band.low, band.high])
-            .map(|z| bits(feature.radius_at(z)))
+            .map(|z| canonical_f64_bits(feature.radius_at(z)))
             .collect();
-        let key = |radius| [bits(center[0]), bits(center[1]), radius];
+        let key = |radius| {
+            [
+                canonical_f64_bits(center[0]),
+                canonical_f64_bits(center[1]),
+                radius,
+            ]
+        };
         let directions: Vec<_> = radii
             .iter()
             .filter_map(|&radius| index.by_circle.get(&key(radius)))
@@ -344,28 +382,28 @@ fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], feature
 fn ring_wire(cache: &mut Cache, ring: &Ring, z: f64, points: &PartitionIndex) -> Result<EdgeRing> {
     let mut edges = vec![];
     for (index, (a, b)) in ring.iter_segments().enumerate() {
-        let ts = partitions(a, b, ring.sources[index].as_ref(), points);
+        let ts = partitions(a, b, ring.sources()[index].as_ref(), points);
         for pair in ts.windows(2) {
             edges.push(cache.edge(
                 Point3::new(pair[0].1[0], pair[0].1[1], z),
                 Point3::new(pair[1].1[0], pair[1].1[1], z),
                 a.bulge,
-                ring.sources[index].as_ref(),
+                ring.sources()[index].as_ref(),
             )?);
         }
     }
     Ok(edges)
 }
-fn caps(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Vec<Cap>> {
+fn caps(bands: &[Band], features: &[Feature]) -> Result<Vec<Cap>> {
     let mut caps = vec![];
     for i in 0..=bands.len() {
         let below = if i == 0 {
-            vec![]
+            Rc::new(vec![])
         } else {
             bands[i - 1].upper.clone()
         };
         let above = if i == bands.len() {
-            vec![]
+            Rc::new(vec![])
         } else {
             bands[i].lower.clone()
         };
@@ -401,7 +439,7 @@ fn caps(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Vec<Cap>> 
         if shrinks {
             caps.push(Cap {
                 z,
-                profile: contours::subtract_profile(&below, &above, frame)
+                profile: contours::subtract_profile(&below, &above)
                     .map_err(|e| format!("upper cap at z={z}: {e}"))?,
                 up: true,
             });
@@ -409,7 +447,7 @@ fn caps(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Vec<Cap>> 
         if grows {
             caps.push(Cap {
                 z,
-                profile: contours::subtract_profile(&above, &below, frame)
+                profile: contours::subtract_profile(&above, &below)
                     .map_err(|e| format!("lower cap at z={z}: {e}"))?,
                 up: false,
             });
@@ -445,7 +483,14 @@ fn surface_key(
             v: Vector3::unit_z(),
         };
         Ok((
-            [0, bits(normal.x), bits(normal.y), bits(d), 0, 0],
+            [
+                0,
+                canonical_f64_bits(normal.x),
+                canonical_f64_bits(normal.y),
+                canonical_f64_bits(d),
+                0,
+                0,
+            ],
             support,
             false,
         ))
@@ -464,10 +509,10 @@ fn surface_key(
         Ok((
             [
                 1,
-                bits(x),
-                bits(y),
-                bits(intercept),
-                bits(slope),
+                canonical_f64_bits(x),
+                canonical_f64_bits(y),
+                canonical_f64_bits(intercept),
+                canonical_f64_bits(slope),
                 positive as u64,
             ],
             support,
@@ -507,8 +552,14 @@ fn wall_patches(
                         band.low, band.high
                     ));
                 }
-                let lower = partitions(a, b, low.sources[index].as_ref(), points);
-                let upper = partitions(c, d, high.sources[index].as_ref(), points);
+                let lower = partitions(a, b, low.sources()[index].as_ref(), points);
+                // Non-cone bands share identical lower/upper rings: reuse the lower
+                // partitions instead of re-walking the same segment index twice.
+                let upper = if low.same_path(high) {
+                    lower.clone()
+                } else {
+                    partitions(c, d, high.sources()[index].as_ref(), points)
+                };
                 if lower.len() != upper.len() {
                     return Err(format!(
                         "wall partitions disagree from ({}, {}, {}) to ({}, {}, {})",
@@ -523,15 +574,15 @@ fn wall_patches(
                     let r = point(upper[0].1, band.high);
                     let s = point(upper[1].1, band.high);
                     let bulge = a.bulge;
-                    let lower = cache.edge(p, q, bulge, low.sources[index].as_ref())?;
+                    let lower = cache.edge(p, q, bulge, low.sources()[index].as_ref())?;
                     let right = cache.edge(q, s, 0., None)?;
-                    let upper = cache.edge(r, s, bulge, high.sources[index].as_ref())?;
+                    let upper = cache.edge(r, s, bulge, high.sources()[index].as_ref())?;
                     let left = cache.edge(p, r, 0., None)?;
                     let wire = [lower, right, upper.inverse(), left.inverse()];
                     let authored = if bulge == 0. {
                         None
                     } else {
-                        let source = low.sources[index]
+                        let source = low.sources()[index]
                             .as_ref()
                             .and_then(|source| {
                                 if let contours::Source::Circle(circle) = source {
@@ -541,7 +592,7 @@ fn wall_patches(
                                 }
                             })
                             .ok_or("circular wall has no structural authored source")?;
-                        let top = high.sources[index]
+                        let top = high.sources()[index]
                             .as_ref()
                             .and_then(|source| {
                                 if let contours::Source::Circle(circle) = source {
@@ -570,10 +621,10 @@ fn wall_patches(
                         Some((source.center, source.radius, top.radius))
                     };
                     let authored_line = if bulge == 0. {
-                        if low.sources[index] != high.sources[index] {
+                        if low.sources()[index] != high.sources()[index] {
                             return Err("planar wall changed authored source".into());
                         }
-                        match low.sources[index] {
+                        match low.sources()[index] {
                             Some(contours::Source::Line(a, b)) => Some((a, b)),
                             _ => None,
                         }
@@ -595,6 +646,29 @@ fn wall_patches(
     Ok(groups)
 }
 fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
+    // Single-patch fast path: one quad closes on itself, so skip the
+    // adjacency map, candidate heap, and boundary re-chaining entirely.
+    if let [patch] = patches.as_slice() {
+        let [e0, e1, e2, e3] = patch.wire;
+        let closed = e0.vertices(topology)[1] == e1.vertices(topology)[0]
+            && e1.vertices(topology)[1] == e2.vertices(topology)[0]
+            && e2.vertices(topology)[1] == e3.vertices(topology)[0]
+            && e3.vertices(topology)[1] == e0.vertices(topology)[0];
+        if closed {
+            let mut wires = vec![vec![e0, e1, e2, e3]];
+            if patch.reversed {
+                for ring in &mut wires {
+                    brep::reverse(ring);
+                }
+            }
+            return Ok(vec![Face {
+                rings: wires,
+                support: patch.support,
+                forward: !patch.reversed,
+                strips: vec![patch.strip],
+            }]);
+        }
+    }
     let mut adjacent = HashMap::<usize, Vec<usize>>::new();
     for (index, patch) in patches.iter().enumerate() {
         for edge in patch.wire {
@@ -697,8 +771,62 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
     }
     Ok(faces)
 }
-pub(super) fn assemble(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Region> {
-    let caps = caps(bands, features, frame)?;
+/// 2D band connectivity proof: consecutive bands share material overlap.
+///
+/// This replaces the sacrificial pre-opening `assemble` (full 3D topology
+/// construction just to count shells) in the disconnected-material check:
+/// 2D overlap of every lower profile with the previous upper profile proves
+/// the same connectivity that `assemble` would confirm, while any ambiguity
+/// (`Err`) fails closed so the caller still rejects the input. `Ok(false)`
+/// means the bands are provably disconnected.
+pub(super) fn bands_connected_2d(bands: &[Band]) -> Result<bool> {
+    let mut previous: Rc<Profile> = Rc::new(vec![]);
+    for band in bands {
+        if band.lower.len() != band.upper.len() {
+            return Err(format!(
+                "2D connectivity: profile count changes in z={}..{}",
+                band.low, band.high
+            ));
+        }
+        for lower in band.lower.iter() {
+            let mut joined = previous.is_empty();
+            for upper in previous.iter() {
+                if let (Some(l_box), Some(u_box)) =
+                    (lower.outer().cached_bounds(), upper.outer().cached_bounds())
+                    && contours::aabb_disjoint(l_box, u_box)
+                {
+                    continue;
+                }
+                // Strictly interior holes cannot remove the shared outer collar:
+                // overlap that survives every upper hole is a material bridge.
+                let (pos, neg, _) = contours::pair(lower.outer(), upper.outer(), BooleanOp::And)?;
+                if pos.is_empty() {
+                    continue;
+                }
+                let mut shared = contours::from_rings(
+                    pos.into_iter()
+                        .map(|ring| (ring, true))
+                        .chain(neg.into_iter().map(|ring| (ring, false)))
+                        .collect(),
+                )?;
+                for hole in upper.holes() {
+                    shared = contours::difference(&shared, hole)?;
+                }
+                if !shared.is_empty() {
+                    joined = true;
+                    break;
+                }
+            }
+            if !joined {
+                return Ok(false);
+            }
+        }
+        previous = band.upper.clone();
+    }
+    Ok(true)
+}
+pub(super) fn assemble(bands: &[Band], features: &[Feature]) -> Result<Region> {
+    let caps = caps(bands, features)?;
     let mut points = partition_points(&caps, bands);
     propagate_cone_partitions(&mut points, bands, features);
     let mut cache = Cache::default();
@@ -831,8 +959,8 @@ mod tests {
             high: 2.,
             initial: true,
             active: vec![true],
-            lower: profile(lower.clone()),
-            upper: profile(upper.clone()),
+            lower: Rc::new(profile(lower.clone())),
+            upper: Rc::new(profile(upper.clone())),
         };
         let feature = Feature {
             id: "cone".into(),
@@ -847,13 +975,13 @@ mod tests {
         let existing = [0., 4.];
         index
             .by_circle
-            .get_mut(&[0, 0, bits(4.)])
+            .get_mut(&[0, 0, canonical_f64_bits(4.)])
             .unwrap()
             .push(existing);
         propagate_cone_partitions(&mut index, &[band], &[feature]);
         for (ring, expected) in [(lower, existing), (upper, [0., 2.])] {
             let (a, b) = ring.iter_segments().next().unwrap();
-            let partition = partitions(a, b, ring.sources[0].as_ref(), &index);
+            let partition = partitions(a, b, ring.sources()[0].as_ref(), &index);
             assert_eq!(partition.len(), 3);
             assert_eq!(partition[1], (0.5, expected));
         }
@@ -883,7 +1011,11 @@ mod tests {
         assert!(shared.circles.contains(&([0., 0.], 2.)));
         assert!(shared.circles.contains(&([1., 0.], 1.)));
         for (center, radius) in [([0., 0.], 2.), ([1., 0.], 1.)] {
-            let key = [bits(center[0]), bits(center[1]), bits(radius)];
+            let key = [
+                canonical_f64_bits(center[0]),
+                canonical_f64_bits(center[1]),
+                canonical_f64_bits(radius),
+            ];
             assert!(
                 index
                     .by_circle

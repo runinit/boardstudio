@@ -447,6 +447,114 @@ fn parity_inside(p: [f64; 2], polys: &[Vec<[f64; 2]>]) -> bool {
     inside
 }
 
+/// Closed-form O(1) distance from `q` to a directed circle arc.
+///
+/// `min_dist_to_face_2d` projects a planar face into its own orthonormal
+/// `(u_hat, v_hat)` frame, so circle edges of that face project rigidly:
+/// the center, radius, and angular span carry over unchanged and the closest
+/// point is the radial clamp of `q` onto the directed sweep. `None` falls
+/// back to sampling (non-planar edge or degenerate radius).
+#[allow(clippy::too_many_arguments)]
+fn circle_arc_dist_2d(
+    q: [f64; 2],
+    eu: EdgeUse,
+    topology: &Topology,
+    center: Point3,
+    normal: Vector3,
+    ref_x: Vector3,
+    radius: f64,
+    sweep: f64,
+    origin: Point3,
+    u_hat: Vector3,
+    v_hat: Vector3,
+) -> Option<f64> {
+    if !radius.is_finite() || radius <= 0. || !sweep.is_finite() || sweep == 0. {
+        return None;
+    }
+    let ref_y = normal.cross(ref_x);
+    let ex = [ref_x.dot(u_hat), ref_x.dot(v_hat)];
+    let ey = [ref_y.dot(u_hat), ref_y.dot(v_hat)];
+    // A rigid projection keeps the circle basis orthonormal; otherwise bail out.
+    if (ex[0].hypot(ex[1]) - 1.).abs() > 1e-9
+        || (ey[0].hypot(ey[1]) - 1.).abs() > 1e-9
+        || (ex[0] * ey[0] + ex[1] * ey[1]).abs() > 1e-9
+    {
+        return None;
+    }
+    let handed = (ex[0] * ey[1] - ex[1] * ey[0]).signum();
+    let c = project_2d(center, origin, u_hat, v_hat);
+    let angle_in_basis = |p: [f64; 2]| {
+        let wx = p[0] - c[0];
+        let wy = p[1] - c[1];
+        (wx * ey[0] + wy * ey[1]).atan2(wx * ex[0] + wy * ex[1])
+    };
+    let [v0, v1] = eu.vertices(topology).map(|vi| topology.vertices[vi]);
+    let start = if eu.forward { v0 } else { v1 };
+    let phi0 = angle_in_basis(project_2d(start, origin, u_hat, v_hat));
+    let directed_sweep = handed * if eu.forward { sweep } else { -sweep };
+    let wx = q[0] - c[0];
+    let wy = q[1] - c[1];
+    if wx == 0. && wy == 0. {
+        // Query at the center: every arc point is exactly `radius` away.
+        return Some(radius);
+    }
+    let theta = angle_in_basis(q);
+    let closest = if directed_sweep >= 0. {
+        phi0 + (theta - phi0)
+            .rem_euclid(std::f64::consts::TAU)
+            .min(directed_sweep)
+    } else {
+        phi0 - (phi0 - theta)
+            .rem_euclid(std::f64::consts::TAU)
+            .min(-directed_sweep)
+    };
+    let (sin, cos) = closest.sin_cos();
+    let px = c[0] + radius * (cos * ex[0] + sin * ey[0]);
+    let py = c[1] + radius * (cos * ex[1] + sin * ey[1]);
+    Some((q[0] - px).hypot(q[1] - py))
+}
+
+fn sampled_arc_dist_2d(
+    q: [f64; 2],
+    eu: EdgeUse,
+    topology: &Topology,
+    origin: Point3,
+    u_hat: Vector3,
+    v_hat: Vector3,
+) -> f64 {
+    const STEPS: usize = 64;
+    let mut min_u = 0.0_f64;
+    let mut min_d = f64::INFINITY;
+    for step in 0..=STEPS {
+        let u = step as f64 / STEPS as f64;
+        let p = project_2d(eval_edge_use_point(eu, topology, u), origin, u_hat, v_hat);
+        let d = (p[0] - q[0]).hypot(p[1] - q[1]);
+        if d < min_d {
+            min_d = d;
+            min_u = u;
+        }
+    }
+    // Ternary refinement around closest sample.
+    let half = 1.0 / STEPS as f64;
+    let mut lo = (min_u - half).max(0.0);
+    let mut hi = (min_u + half).min(1.0);
+    for _ in 0..24 {
+        let u1 = lo + (hi - lo) / 3.0;
+        let u2 = hi - (hi - lo) / 3.0;
+        let p1 = project_2d(eval_edge_use_point(eu, topology, u1), origin, u_hat, v_hat);
+        let p2 = project_2d(eval_edge_use_point(eu, topology, u2), origin, u_hat, v_hat);
+        let d1 = (p1[0] - q[0]).hypot(p1[1] - q[1]);
+        let d2 = (p2[0] - q[0]).hypot(p2[1] - q[1]);
+        min_d = min_d.min(d1).min(d2);
+        if d1 <= d2 {
+            hi = u2;
+        } else {
+            lo = u1;
+        }
+    }
+    min_d
+}
+
 fn min_dist_to_face_2d(
     q: [f64; 2],
     face: &Face,
@@ -465,41 +573,18 @@ fn min_dist_to_face_2d(
                         .map(|vi| project_2d(topology.vertices[vi], origin, u_hat, v_hat));
                     segment_dist_2d(q, a, b)
                 }
-                EdgeCurve::Circle { .. } | EdgeCurve::Ellipse { .. } => {
-                    const STEPS: usize = 64;
-                    let mut min_u = 0.0_f64;
-                    let mut min_d = f64::INFINITY;
-                    for step in 0..=STEPS {
-                        let u = step as f64 / STEPS as f64;
-                        let p =
-                            project_2d(eval_edge_use_point(eu, topology, u), origin, u_hat, v_hat);
-                        let d = (p[0] - q[0]).hypot(p[1] - q[1]);
-                        if d < min_d {
-                            min_d = d;
-                            min_u = u;
-                        }
-                    }
-                    // Ternary refinement around closest sample.
-                    let half = 1.0 / STEPS as f64;
-                    let mut lo = (min_u - half).max(0.0);
-                    let mut hi = (min_u + half).min(1.0);
-                    for _ in 0..24 {
-                        let u1 = lo + (hi - lo) / 3.0;
-                        let u2 = hi - (hi - lo) / 3.0;
-                        let p1 =
-                            project_2d(eval_edge_use_point(eu, topology, u1), origin, u_hat, v_hat);
-                        let p2 =
-                            project_2d(eval_edge_use_point(eu, topology, u2), origin, u_hat, v_hat);
-                        let d1 = (p1[0] - q[0]).hypot(p1[1] - q[1]);
-                        let d2 = (p2[0] - q[0]).hypot(p2[1] - q[1]);
-                        min_d = min_d.min(d1).min(d2);
-                        if d1 <= d2 {
-                            hi = u2;
-                        } else {
-                            lo = u1;
-                        }
-                    }
-                    min_d
+                EdgeCurve::Circle {
+                    center,
+                    normal,
+                    ref_x,
+                    radius,
+                    sweep,
+                } => circle_arc_dist_2d(
+                    q, eu, topology, center, normal, ref_x, radius, sweep, origin, u_hat, v_hat,
+                )
+                .unwrap_or_else(|| sampled_arc_dist_2d(q, eu, topology, origin, u_hat, v_hat)),
+                EdgeCurve::Ellipse { .. } => {
+                    sampled_arc_dist_2d(q, eu, topology, origin, u_hat, v_hat)
                 }
             };
             best = best.min(d);

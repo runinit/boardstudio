@@ -40,6 +40,14 @@ mod allocation_tests;
 
 mod collision_qualification;
 
+/// Canonical exact-equality bit key for an `f64` coordinate (`-0.0` maps to `+0.0`).
+///
+/// All layered vertex/edge deduplication maps must use this helper instead of a
+/// local `to_bits` closure so `-0.0` and `+0.0` always share one entry.
+pub(crate) fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0. { 0 } else { value.to_bits() }
+}
+
 /// Immutable final-mesh qualification and bounded exact queries.
 pub mod qualification;
 
