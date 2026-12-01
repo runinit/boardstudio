@@ -11,3 +11,9 @@ Base audit at `218f3a99e`. Split 42 supplied a measured pair of outlines. Board 
 Integrate verified slices independently. After merging, run formatting, repo/tooling and full checks, build release, then repeat wall, clearance and component edits on complex boards. Record whole-edit latency, resolver, preparation and renderer separately. Compare accepted assemblies, ordered diagnostics, generation eligibility, prepared bodies and manufacturing outputs with the original. Lane A's isolated 134 ms saving is a hypothesis for application testing.
 
 Queue mirrored-commit invalidation after validating unchanged settled inputs from both halves. Queue gasket-outline reuse after establishing dependencies on anchors, matrices, constraints, physical scope and linked/fixed outlines. Use the research results to rank the next implementation. Worker scheduling is a separate workstream.
+
+## Follow-up priorities from native profiling
+
+The [motion and placement audit](motion-and-placement-performance-audit.md) found less than 1 ms median total resolver savings from an XY grid on the dense wired fixtures and a regression on sparse inputs. Defer grid integration until a packaged profile shows a material placement cost. Swept motion and obstructed battery placement remain candidates for targeted measurement. The battery measurements so far cover first-fit cases only.
+
+Investigate fabrication validation next. The [mirrored commit audit](mirrored-commit-outline-audit.md) measured about 33 ms of native validation even after safe wall-edit outline reuse. Separate geometry-dependent work from revision- or scope-dependent findings and compare complete ordered outputs before enabling reuse.
