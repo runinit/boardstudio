@@ -115,3 +115,5 @@ Keep the existing 40 ms debounce after readiness. The [scheduling audit](sandwic
 ## Selected PCB edges after a placement edit
 
 The [accepted renderer profile](accepted-pcb-renderer-audit.md) attributed 64.18 ms of the accepted call to selected feature edges. The isolated grouping trial saved 1.19 ms in optimized WASM and leaves ribbon construction, temporary mesh conversion, and upload preparation unmeasured within that total. Attribute these stages on the exact changed substrate and compare one geometry-driven improvement to the full path. Validate ordered stroke geometry, section clipping, selection and fresh pixels on dense and sparse inputs.
+
+The [selected-edge audit](selected-pcb-edge-preparation-audit.md) measured feature grouping at 43.65 ms and ribbon construction at 9.97 ms in the integrated Node WASM replay. Fixed-width hashing saved 4.61 ms across the full edge path with identical ordered uploads and pick results. Defer the change pending evidence of a worthwhile Case presentation gain.
