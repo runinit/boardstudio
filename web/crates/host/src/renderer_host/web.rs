@@ -12,6 +12,7 @@ use js_sys::{Array, Float32Array, Function, JSON, Object, Promise, Reflect};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -634,7 +635,7 @@ impl RendererPageHost {
             if !unchanged {
                 let proxies = Array::new_with_length(preview.proxies.len() as u32);
                 for (index, proxy) in preview.proxies.iter().enumerate() {
-                    let entry = mesh_entry_to_js(&proxy.mesh, None).map_err(js_error)?;
+                    let entry = mesh_entry_to_js(&proxy.mesh, None, None).map_err(js_error)?;
                     // The mesh can name its source stack layer while the proxy
                     // id still addresses its independent live pose.
                     if proxy.mesh.id != proxy.id {
@@ -1392,7 +1393,15 @@ fn highlight_colors() -> Result<([f32; 4], [f32; 4]), String> {
 fn mesh_entry_to_js(
     entry: &SceneMeshEntry,
     geometry_hash: Option<u64>,
+    mut model_buffers: Option<&mut HashMap<*const [f32], Float32Array>>,
 ) -> Result<JsValue, JsValue> {
+    let mut typed_array = |source: &Rc<[f32]>| match model_buffers.as_deref_mut() {
+        Some(buffers) => buffers
+            .entry(Rc::as_ptr(source))
+            .or_insert_with(|| Float32Array::from(source.as_ref()))
+            .clone(),
+        None => Float32Array::from(source.as_ref()),
+    };
     let mesh = Object::new();
     if let Some(hash) = geometry_hash {
         // Forwarded to the renderer's `MeshInput.geometryHash` so upload
@@ -1404,22 +1413,10 @@ fn mesh_entry_to_js(
             &JsValue::bigint_from_str(&hash.to_string()),
         )?;
     }
-    Reflect::set(
-        &mesh,
-        &"positions".into(),
-        &Float32Array::from(entry.positions.as_ref()),
-    )?;
-    Reflect::set(
-        &mesh,
-        &"normals".into(),
-        &Float32Array::from(entry.normals.as_ref()),
-    )?;
+    Reflect::set(&mesh, &"positions".into(), &typed_array(&entry.positions))?;
+    Reflect::set(&mesh, &"normals".into(), &typed_array(&entry.normals))?;
     if let Some(colors) = &entry.colors {
-        Reflect::set(
-            &mesh,
-            &"colors".into(),
-            &Float32Array::from(colors.as_ref()),
-        )?;
+        Reflect::set(&mesh, &"colors".into(), &typed_array(colors))?;
     }
     let obj = Object::new();
     Reflect::set(&obj, &"id".into(), &JsValue::from_str(&entry.id))?;
@@ -1438,7 +1435,7 @@ fn mesh_entry_to_js(
         )?;
     }
     if let Some(lines) = &entry.lines {
-        Reflect::set(&obj, &"lines".into(), &Float32Array::from(lines.as_ref()))?;
+        Reflect::set(&obj, &"lines".into(), &typed_array(lines))?;
     }
     Ok(obj.into())
 }
@@ -1477,7 +1474,7 @@ fn body_patch_packet(
 ) -> Result<JsValue, String> {
     let upserts = Array::new();
     for (entry, hash) in delta.upserts {
-        upserts.push(&mesh_entry_to_js(entry, hash).map_err(js_error)?);
+        upserts.push(&mesh_entry_to_js(entry, hash, None).map_err(js_error)?);
     }
     let removals: Array = delta.removals.into_iter().map(JsValue::from_str).collect();
     let packet = Object::new();
@@ -1536,10 +1533,14 @@ fn attach_mesh_buffers(
     let bodies = Array::new_with_length(meshes.bodies.len() as u32);
     for (idx, entry) in meshes.bodies.iter().enumerate() {
         let hash = meshes.body_hashes.get(idx).copied().flatten();
-        bodies.set(idx as u32, mesh_entry_to_js(entry, hash)?);
+        bodies.set(idx as u32, mesh_entry_to_js(entry, hash, None)?);
     }
     Reflect::set(packet, &"bodies".into(), &bodies)?;
     let models = Array::new_with_length(meshes.models.len() as u32);
+    // All source allocations stay alive through the borrow of meshes, so an
+    // address cannot be recycled while building this packet. JS owns each copy
+    // and the renderer reads it synchronously without mutating or transferring it.
+    let mut model_buffers = HashMap::new();
     for (idx, entry) in meshes.models.iter().enumerate() {
         let value = if retained_models.get(idx) == Some(&true) {
             let stub = Object::new();
@@ -1547,7 +1548,7 @@ fn attach_mesh_buffers(
             Reflect::set(&stub, &"retain".into(), &JsValue::TRUE)?;
             stub.into()
         } else {
-            mesh_entry_to_js(entry, None)?
+            mesh_entry_to_js(entry, None, Some(&mut model_buffers))?
         };
         models.set(idx as u32, value);
     }
