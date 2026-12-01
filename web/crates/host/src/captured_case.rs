@@ -2,7 +2,9 @@
 
 use boardstudio_application::CoreEngine;
 use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
-use boardstudio_core_mechanical::mechanical::{LiveClearanceSnapshot, MechanicalInputs};
+use boardstudio_core_mechanical::mechanical::{
+    ClosureProposalCache, LiveClearanceSnapshot, MechanicalInputs,
+};
 use boardstudio_model::model::*;
 use boardstudio_web_worker_host::cad_jobs::CadJobError;
 use boardstudio_web_worker_host::cad_jobs::PreparedCadSnapshot;
@@ -97,7 +99,15 @@ enum CasePreparation {
     Requested(Result<Rc<PreparedCaseAssemblyIR>, String>),
 }
 
+struct ProjectClosureProposals {
+    session_epoch: SessionEpoch,
+    document_id: String,
+    proposals: ClosureProposalCache,
+}
+
 thread_local! {
+    static CLOSURE_PROPOSALS: RefCell<Option<ProjectClosureProposals>> =
+        const { RefCell::new(None) };
     static CAPTURED_CASE_CACHE: RefCell<CaseCache<(ProjectDoc, Arc<SceneDelta>)>> =
         const { RefCell::new(CaseCache::new()) };
     static EFFECTIVE_INPUTS_CACHE: RefCell<CaseCache<MechanicalInputs>> =
@@ -113,6 +123,7 @@ thread_local! {
 /// Called when the accepted project changes so a new document can never read
 /// the previous project's cached projections.
 pub fn clear_captured_case_caches() {
+    CLOSURE_PROPOSALS.with(|cache| *cache.borrow_mut() = None);
     CAPTURED_CASE_CACHE.with(|cache| cache.borrow_mut().clear());
     EFFECTIVE_INPUTS_CACHE.with(|cache| cache.borrow_mut().clear());
     RESOLVED_MECHANICAL_CACHE.with(|cache| cache.borrow_mut().clear());
@@ -186,11 +197,25 @@ pub fn resolved_mechanical_cached(
     } else {
         None
     };
-    let (mut assembly, prepared) = CoreEngine::resolve_accepted_mechanical_with_prepared(
-        effective_document,
-        contours.unwrap_or_default(),
-        accepted_outline,
-    );
+    let (mut assembly, prepared) = CLOSURE_PROPOSALS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_some_and(|entry| {
+            entry.session_epoch != snapshot.session_epoch || entry.document_id != scope.document_id
+        }) {
+            *cache = None;
+        }
+        let entry = cache.get_or_insert_with(|| ProjectClosureProposals {
+            session_epoch: snapshot.session_epoch,
+            document_id: scope.document_id.clone(),
+            proposals: ClosureProposalCache::default(),
+        });
+        CoreEngine::resolve_accepted_mechanical_with_closure_proposals(
+            effective_document,
+            contours.unwrap_or_default(),
+            accepted_outline,
+            &mut entry.proposals,
+        )
+    });
     // Linked features can block a single half even if its stack still resolves.
     if effective_document
         .hardware
@@ -1211,6 +1236,35 @@ mod tests {
             &first,
             &prepared_case_cached(&other_doc, &scope, &doc_assembly).unwrap()
         ));
+    }
+
+    #[test]
+    fn closure_proposals_follow_accepted_project_lifetime() {
+        clear_captured_case_caches();
+        let (mut snapshot, mut scope) = cache_fixture();
+        let resolve = |snapshot: &AcceptedSnapshot, scope: &Scope| {
+            let (assembly, _) = resolved_mechanical_cached(snapshot, scope).unwrap();
+            CLOSURE_PROPOSALS.with(|cache| {
+                let cache = cache.borrow();
+                let owner = cache.as_ref().unwrap();
+                assert_eq!(owner.document_id, scope.document_id);
+                assert_eq!(owner.session_epoch, scope.session_epoch);
+            });
+            assembly
+        };
+        let before = resolve(&snapshot, &scope);
+        snapshot.session_epoch.0 += 1;
+        scope.session_epoch = snapshot.session_epoch;
+        let reopened = resolve(&snapshot, &scope);
+        assert_eq!(wire(&*before), wire(&*reopened));
+
+        Arc::make_mut(&mut snapshot.document).id = "other-project".into();
+        scope.document_id = snapshot.document.id.clone();
+        let other = resolve(&snapshot, &scope);
+        assert_eq!(wire(&*reopened), wire(&*other));
+
+        clear_captured_case_caches();
+        CLOSURE_PROPOSALS.with(|cache| assert!(cache.borrow().is_none()));
     }
 
     #[test]

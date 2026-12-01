@@ -1,7 +1,7 @@
 //! Deterministic placement in the material left after reserving fixed interfaces.
 
 use super::gasket::ring_edges;
-use super::keepouts::{KeepoutKind, KeepoutMap, edge_distance};
+use super::keepouts::{Keepout, KeepoutKind, KeepoutMap, edge_distance};
 use super::part_geometry::battery_keepout;
 use crate::geometry2d::{contour_bounds, distance, points_bounds, polygon_within_contours};
 use crate::model::*;
@@ -492,6 +492,58 @@ pub(super) fn closures(
     keepouts: &KeepoutMap,
     height: f64,
 ) -> Vec<Mount> {
+    closures_with_cache(config, pcb, material, keepouts, height, None)
+}
+
+/// One ordered proposal for the caller's project lifetime.
+#[derive(Default)]
+pub struct ClosureProposalCache(Option<(Box<[u64]>, Vec<Mount>)>);
+
+const MAX_KEY_WORDS: usize = 128 * 1024 / size_of::<u64>();
+
+fn point_words(point: Vec2) -> [u64; 2] {
+    [point.x.to_bits(), point.y.to_bits()]
+}
+
+fn contour_words(contours: &[Contour]) -> impl Iterator<Item = u64> + '_ {
+    std::iter::once(contours.len() as u64).chain(contours.iter().flat_map(|ring| {
+        [u64::from(ring.hole), ring.points.len() as u64]
+            .into_iter()
+            .chain(ring.points.iter().copied().flat_map(point_words))
+    }))
+}
+
+fn keepout_words(entry: &Keepout) -> impl Iterator<Item = u64> + '_ {
+    // Match clears_circle: both shapes use the stored bounds, and only the
+    // polygon branch reads vertices. The tag and length preserve framing.
+    let (lo, hi) = entry.bounds;
+    let (center, radius) = entry.circle.unwrap_or_default();
+    let (shape, points): (&[_], &[_]) = if entry.circle.is_some() {
+        (
+            &[1, center.x.to_bits(), center.y.to_bits(), radius.to_bits()],
+            &[],
+        )
+    } else {
+        (&[0, entry.points.len() as u64], &entry.points)
+    };
+    let mut words = [0; 8];
+    words[..2].copy_from_slice(&point_words(lo));
+    words[2..4].copy_from_slice(&point_words(hi));
+    words[4..4 + shape.len()].copy_from_slice(shape);
+    words
+        .into_iter()
+        .take(4 + shape.len())
+        .chain(points.iter().copied().flat_map(point_words))
+}
+
+pub(super) fn closures_with_cache(
+    config: &MechanicalConfiguration,
+    pcb: &[Contour],
+    material: &[Contour],
+    keepouts: &KeepoutMap,
+    height: f64,
+    cache: Option<&mut ClosureProposalCache>,
+) -> Vec<Mount> {
     let search = MountSearch {
         material,
         pcb: Some(pcb),
@@ -502,8 +554,9 @@ pub(super) fn closures(
             .max(crate::mechanical_checks::minimum_wall(config)),
         upper_clearance: None,
     };
-    let mut best = Vec::new();
     let count = target_count(pcb);
+    let radial_wall = radial_wall(config);
+    let z_range = keepouts.occupied_range();
     // Legacy configurations used M2 clearance. A declared process
     // authorizes the larger tier, with M2 as the compact fallback.
     let tiers: &[f64] = if crate::mechanical_checks::bottom_process(config).is_some() {
@@ -511,9 +564,47 @@ pub(super) fn closures(
     } else {
         &[2.2]
     };
+    // Closure searches use no upper clearance or ignored kinds. Z affects
+    // only membership, via the same tolerant predicate as the XY scan.
+    // Keepout owners/kinds never enter proposal scoring or generated IDs.
+    let words = || {
+        [
+            search.clearance.to_bits(),
+            search.rim_margin.to_bits(),
+            radial_wall.to_bits(),
+            height.to_bits(),
+            count as u64,
+            tiers.len() as u64,
+        ]
+        .into_iter()
+        .chain(contour_words(pcb))
+        .chain(contour_words(material))
+        .chain(
+            keepouts
+                .entries()
+                .iter()
+                .filter(|entry| entry.intersects_z_range(z_range.0, z_range.1))
+                .flat_map(keepout_words),
+        )
+    };
+    let store = if let Some(cache) = cache {
+        if let Some((key, proposal)) = &cache.0
+            && words().eq(key.iter().copied())
+        {
+            return proposal.clone();
+        }
+        let len = words().take(MAX_KEY_WORDS + 1).count();
+        // Drop the prior key before a miss allocates its replacement.
+        cache.0 = None;
+        (len <= MAX_KEY_WORDS).then_some((cache, len))
+    } else {
+        None
+    };
+    let mut best = Vec::new();
     for &hole in tiers {
-        let radius = hole / 2. + radial_wall(config);
-        let proposal = search.mounts(hole, radius, count, MOUNT_PROPOSAL_PREFIX);
+        let radius = hole / 2. + radial_wall;
+        let proposal =
+            search.search_mounts(hole, radius, count, MOUNT_PROPOSAL_PREFIX, z_range, None);
         if proposal.len() > best.len() {
             best = proposal;
         }
@@ -525,6 +616,11 @@ pub(super) fn closures(
         mount.kind = MountKind::Boss;
         mount.height = Some(height);
     }
+    if let Some((cache, len)) = store {
+        let mut key = Vec::with_capacity(len);
+        key.extend(words());
+        cache.0 = Some((key.into_boxed_slice(), best.clone()));
+    }
     best
 }
 
@@ -533,6 +629,97 @@ mod tests {
     use super::*;
     use crate::geometry2d::inside_outline;
     use crate::test_support::rectangle;
+
+    #[test]
+    fn closure_proposals_match_full_search_across_key_changes() {
+        let base = crate::test_support::rigid_configuration("board");
+        let pcb = vec![rectangle(0., 0., 45., 32.), rectangle(60., 0., 100., 35.)];
+        let material = vec![rectangle(-5., -5., 105., 40.)];
+        let (_, top) = KeepoutMap::from_configuration(&base).occupied_range();
+        let mut cache = ClosureProposalCache::default();
+        let mut previous_key = None;
+        for (index, (lower_z, moved, stock, reorder, clearance, height)) in [
+            (top - 0.5e-6, false, false, false, 0.3, 6.),
+            (top - 0.9e-6, false, false, false, 0.3, 6.),
+            (top - 1.1e-6, false, false, false, 0.3, 6.),
+            (top - 2.0e-6, false, false, false, 0.3, 6.),
+            (top - 2.0e-6, true, false, false, 0.3, 6.),
+            (top - 2.0e-6, true, true, false, 0.3, 6.),
+            (top - 2.0e-6, true, true, true, 0.3, 6.),
+            (top - 2.0e-6, true, true, true, 0.5, 6.),
+            (top - 2.0e-6, true, true, true, 0.5, 7.),
+            (top - 2.0e-6, true, true, true, 0.5, 7.),
+            (top - 0.5e-6, false, false, false, 0.3, 6.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut config = base.clone();
+            config.clearance = clearance;
+            if index == 9 {
+                config.part_processes = Some(vec![MechanicalPartProcess {
+                    part_id: "bottom".into(),
+                    method: PlateMethod::Printed,
+                    material: "PLA".into(),
+                    thickness: 3.,
+                    constraints_version: String::new(),
+                    profile: Some(ManufacturingProcessProfile::Jlc3dpFdm),
+                }]);
+            }
+            let mut pcb = pcb.clone();
+            let mut material = material.clone();
+            if reorder {
+                pcb.reverse();
+            }
+            if stock {
+                material[0].points[0].x -= 0.5;
+            }
+            let mut map = KeepoutMap::from_configuration(&config);
+            let edge = if moved { 30. } else { 50. };
+            map.add_with_z(
+                "coverage",
+                KeepoutKind::PortAccessCorridor,
+                rectangle(-20., -20., edge, 50.).points,
+                (lower_z, top),
+            );
+            let expected = closures(&config, &pcb, &material, &map, height);
+            assert!(!expected.is_empty());
+            let actual =
+                closures_with_cache(&config, &pcb, &material, &map, height, Some(&mut cache));
+            assert_eq!(actual, expected, "ordered proposal at step {index}");
+            let key = &cache.0.as_ref().unwrap().0;
+            assert_eq!(
+                previous_key.as_ref() == Some(key),
+                matches!(index, 1 | 3),
+                "key at step {index}"
+            );
+            previous_key = Some(key.clone());
+        }
+
+        // Oversized data bypasses allocation and evicts the retained proposal.
+        let oversize = Contour {
+            hole: true,
+            points: vec![Vec2::default(); MAX_KEY_WORDS],
+        };
+        let map = KeepoutMap::from_configuration(&base);
+        assert_eq!(
+            closures_with_cache(
+                &base,
+                std::slice::from_ref(&oversize),
+                &[],
+                &map,
+                6.,
+                Some(&mut cache)
+            ),
+            closures(&base, &[oversize], &[], &map, 6.),
+        );
+        assert!(cache.0.is_none());
+        assert_eq!(
+            closures_with_cache(&base, &pcb, &material, &map, 6., Some(&mut cache)),
+            closures(&base, &pcb, &material, &map, 6.),
+        );
+        assert!(cache.0.is_some());
+    }
 
     #[test]
     fn mount_search_preserves_outline_membership_at_ring_bounds() {
