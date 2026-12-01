@@ -31,7 +31,7 @@ Consolidated summary of the 31 performance, profiling, and architecture audits c
 ## 2. Architectural Decisions
 
 ### Adopted & Retained in Production
-1. **Per-ring `case-offset` strategy (`i_overlay-9.0.0` patch + candidate pair pruning):** Keep the pinned per-ring solver (`0.001 mm` grid, `IntPoint<i32>` fast path inside `±500 m` with `i64` fallback) and two-unmarked-segment pair pruning. Reverting to the unpatched published solver adds `+115 ms` to changed Split 42 resolution; coarser `0.00025 mm` PCB feature chords break slot eligibility and manufacturing outputs.
+1. **Decoupled tab/slot chord error + stock `i_overlay = "=9.0.0"` (`0.001 mm` grid, `IntPoint<i32>` fast path inside `±500 m` with `i64` fallback):** Gasket tabs use `0.005 mm` runtime chord error (`TAB_CHORD_ERROR_MM`, matching `CASE_CHORD_ERROR_MM`) while flex slots keep `0.00025 mm` (`SLOT_CHORD_ERROR_MM`) and KiCad `Edge.Cuts` export preserves exact `0.00025 mm` tab contours; retiring the 28k-LOC vendored `i_overlay-9.0.0` fork in favor of stock crates.io `i_overlay = "=9.0.0"` cuts Split 42 runtime perimeter density (`1,347 -> 537` verts) without solver patches.
 2. **Scoped caches with strict owner/identity guards:**
    - Core/Engine: minimum-width erosion reuse (`128 KiB` payload cap, keyed on ordered contours + width) and single-entry `ClosureProposalCache` (`128 KiB` key cap, bounded to `(session_epoch, document.id)`).
    - Host/Runtime: `Weak<ProjectDoc>` + `Weak<SceneDelta>`-verified `captured_case` caches, `CaseSceneBase` lazy JS parse, `Rc<[f32]>` shared model buffers, `FastPreview` warm pool retention, 4-slot `KeycapsCadPreview` LRU, and `MechanicalAssembly` / `PreparedCaseAssemblyIR` carry across edits.

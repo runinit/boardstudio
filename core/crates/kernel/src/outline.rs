@@ -30,7 +30,10 @@ use i_overlay::{
         },
     },
 };
-pub(super) use pcb_features::{compose_pcb_features, has_pcb_features, pcb_feature_arcs};
+pub(super) use pcb_features::{
+    compose_exact_pcb_features, compose_pcb_features, has_pcb_features, has_pcb_tabs,
+    pcb_feature_arcs,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 

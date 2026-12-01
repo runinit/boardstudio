@@ -918,7 +918,7 @@ fn i32_offset_fast_path_is_bit_identical_to_i64() {
 }
 
 #[test]
-fn selected_ring_strategy_preserves_ordered_case_offset() {
+fn i32_fast_path_preserves_ordered_case_offset() {
     let outer: Vec<_> = (0..480)
         .map(|index| {
             let angle = f64::from(index) * std::f64::consts::TAU / 480.0;
@@ -953,23 +953,6 @@ fn selected_ring_strategy_preserves_ordered_case_offset() {
         ("mirrored", vec![mirrored]),
         ("near range limit", vec![translate(999_975_000)]),
     ];
-    let mut selected_fragmentation = false;
-    inputs[0]
-        .1
-        .outline_custom_with_ring_strategy(
-            &outline_style(2_900).unwrap(),
-            Default::default(),
-            |index, count| {
-                let strategy = case_ring_strategy(&inputs[0].1[index], 2_900, count);
-                selected_fragmentation |= strategy == Strategy::FragPrune;
-                strategy
-            },
-        )
-        .unwrap();
-    assert!(
-        selected_fragmentation,
-        "the parity inputs must select fragmentation"
-    );
     for (label, rings) in inputs {
         let wide = rings
             .iter()

@@ -11,17 +11,19 @@ pub(super) fn is_tab_provider(definition: &crate::model::PartDefinition) -> bool
     !definition.mounting_tabs.is_empty() || crate::generators::is_gasket_tab(definition)
 }
 
+pub fn has_pcb_tabs(doc: &ProjectDoc) -> bool {
+    doc.definitions
+        .iter()
+        .filter(|definition| is_tab_provider(definition))
+        .any(|definition| {
+            doc.parts
+                .iter()
+                .any(|part| part.definition_id == definition.id && !part.is_visual_only())
+        })
+}
+
 pub fn has_pcb_features(doc: &ProjectDoc) -> bool {
-    doc.flex_slots.values().any(|slots| !slots.is_empty())
-        || doc
-            .definitions
-            .iter()
-            .filter(|definition| is_tab_provider(definition))
-            .any(|definition| {
-                doc.parts
-                    .iter()
-                    .any(|part| part.definition_id == definition.id && !part.is_visual_only())
-            })
+    doc.flex_slots.values().any(|slots| !slots.is_empty()) || has_pcb_tabs(doc)
 }
 
 pub(super) fn placed_tabs(doc: &ProjectDoc, board: &Board) -> Result<Vec<PlacedTab>, String> {
@@ -170,9 +172,13 @@ fn arc_point(center: Vec2, angle: f64, radius: f64) -> Vec2 {
     )
 }
 
-fn fabrication_path(ring: &ExactRing) -> Option<Path> {
-    // Allow room for grid rounding within KiCad's 0.001 mm arc fitting tolerance.
-    const CHORD_ERROR_MM: f64 = 0.00025;
+// Flex slots keep 0.00025 mm chord error to preserve near-tangent 0.4 mm slot eligibility
+// and 0.381 mm semicircle arc precision after grid rounding within KiCad's 0.001 mm tolerance.
+const SLOT_CHORD_ERROR_MM: f64 = 0.00025;
+// Gasket tabs match `CASE_CHORD_ERROR_MM` so tab fillets do not inflate PCB contours.
+const TAB_CHORD_ERROR_MM: f64 = 0.005;
+
+fn fabrication_path(ring: &ExactRing, chord_error_mm: f64) -> Option<Path> {
     let mut previous = ring.start;
     let mut path = vec![ring.start];
     for &segment in &ring.segments {
@@ -181,7 +187,7 @@ fn fabrication_path(ring: &ExactRing) -> Option<Path> {
                 RingSegment::Line { end } => end,
                 RingSegment::Arc { end, center, ccw } => {
                     let (first, sweep, radius) = arc_parameters(previous, end, center, ccw)?;
-                    let step = 2.0 * (1.0 - CHORD_ERROR_MM / radius).clamp(-1.0, 1.0).acos();
+                    let step = 2.0 * (1.0 - chord_error_mm / radius).clamp(-1.0, 1.0).acos();
                     let count = (sweep.abs() / step).ceil().max(4.0) as usize;
                     if count > MAX_ARC_SEGMENTS {
                         return None;
@@ -251,6 +257,25 @@ pub fn compose_pcb_features(
     base: &[Contour],
     fixed: bool,
 ) -> Result<super::super::PcbFeatures, String> {
+    compose_pcb_features_with_tab_chord(doc, board, base, fixed, TAB_CHORD_ERROR_MM)
+}
+
+pub fn compose_exact_pcb_features(
+    doc: &ProjectDoc,
+    board: &Board,
+    base: &[Contour],
+    fixed: bool,
+) -> Result<super::super::PcbFeatures, String> {
+    compose_pcb_features_with_tab_chord(doc, board, base, fixed, SLOT_CHORD_ERROR_MM)
+}
+
+fn compose_pcb_features_with_tab_chord(
+    doc: &ProjectDoc,
+    board: &Board,
+    base: &[Contour],
+    fixed: bool,
+    tab_chord_error_mm: f64,
+) -> Result<super::super::PcbFeatures, String> {
     let tabs = placed_tabs(doc, board)?;
     let mut slots = slots(doc, board).peekable();
     if tabs.is_empty() && slots.peek().is_none() {
@@ -280,7 +305,7 @@ pub fn compose_pcb_features(
         interface,
     } in tabs
     {
-        let path = fabrication_path(&interface.material_polygon)
+        let path = fabrication_path(&interface.material_polygon, tab_chord_error_mm)
             .ok_or_else(|| format!("Gasket tab {tab_id} has an invalid material polygon"))?;
         let region_id = one_region(&mut clipper, &shapes, &path)
             .ok_or_else(|| format!("Gasket tab {tab_id} must overlap exactly one PCB body"))?;
@@ -315,7 +340,7 @@ pub fn compose_pcb_features(
         for (tab, _, cutouts) in &prepared {
             let shape = &mut shapes[tab.region_id];
             for ring in cutouts {
-                let path = fabrication_path(ring)
+                let path = fabrication_path(ring, tab_chord_error_mm)
                     .ok_or_else(|| format!("Gasket tab {} has invalid root relief", tab.tab_id))?;
                 *shape = apply_to_region(&mut clipper, shape, &path, OverlayRule::Difference)
                     .ok_or_else(|| {
@@ -329,7 +354,7 @@ pub fn compose_pcb_features(
     }
     let changed = needs_tab_union || slots.peek().is_some();
     for slot in slots {
-        let path = fabrication_path(&slot_ring(slot)?)
+        let path = fabrication_path(&slot_ring(slot)?, SLOT_CHORD_ERROR_MM)
             .ok_or_else(|| format!("Flex slot {} collapses at PCB outline precision", slot.id))?;
         let contained = || {
             format!(

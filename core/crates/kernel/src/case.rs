@@ -12,7 +12,6 @@ use boardstudio_contracts::{
     MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains,
     support_polygon_has_self_intersection, support_polygon_outside_area_below_owner_cutoff,
 };
-use i_overlay::core::solver::Strategy;
 use i_overlay::i_float::int::{angle::Angle, number::int::IntNumber, point::IntPoint};
 use i_overlay::mesh::{
     int::{
@@ -612,9 +611,7 @@ fn offset_shapes_i32(
     let style = outline_style(scaled as i32)
         .ok_or_else(|| format!("Case body '{id}' miter offset is unavailable"))?;
     let result = narrow
-        .outline_custom_with_ring_strategy(&style, Default::default(), |index, segments| {
-            case_ring_strategy(&narrow[index], scaled as i32, segments)
-        })
+        .outline(&style)
         .map_err(|error| format!("Case body '{id}' contour {label} failed: {error}"))?;
     if result.iter().flatten().flatten().any(|point| {
         (point.x as f64).abs() > MAX_SCALED_COORD || (point.y as f64).abs() > MAX_SCALED_COORD
@@ -637,30 +634,6 @@ fn offset_shapes_i32(
         })
         .filter(|shape: &Vec<Vec<IntPoint<i64>>>| shape.first().is_some_and(|path| path.len() >= 3))
         .collect())
-}
-
-fn case_ring_strategy(ring: &[IntPoint<i32>], offset: i32, segments: usize) -> Strategy {
-    // Fragmentation helps when a large constructed ring has broadly overlapping joins.
-    // A high share of source edges shorter than the offset is a cheap proxy for overlap.
-    // Compare against the offset in grid units so the rule scales with the geometry.
-    if segments < 1_024 || offset == 0 {
-        return Strategy::Auto;
-    }
-    let offset_squared = u64::from(offset.unsigned_abs()).pow(2);
-    let short_edges = ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .filter(|(a, b)| {
-            let dx = u64::from(a.x.abs_diff(b.x));
-            let dy = u64::from(a.y.abs_diff(b.y));
-            (dx * dx).saturating_add(dy * dy) <= offset_squared
-        })
-        .count();
-    if ring.len() - short_edges <= ring.len() / 8 {
-        Strategy::FragPrune
-    } else {
-        Strategy::Auto
-    }
 }
 
 fn offset_shapes_i64(

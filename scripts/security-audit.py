@@ -12,9 +12,6 @@ ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "renderer/vendor/cgmath-next-0.18.1"
 PROVENANCE = ROOT / "renderer/vendor/cgmath-next-security.json"
 PROVENANCE_SHA256 = "4118cd11df30c1011214ddcbd57f714ad72858b38f491a717e15f58d32b10ea7"
-I_OVERLAY_VENDOR = ROOT / "core/vendor/i_overlay-9.0.0"
-I_OVERLAY_PROVENANCE = I_OVERLAY_VENDOR.with_name("i_overlay-9.0.0-security.json")
-I_OVERLAY_PROVENANCE_SHA256 = "fdc511c01e75bc50f16f44a2eab1132f4d629e95ac5d3e4e17b965d47c05247a"
 UPSTREAM_PACKAGE = "cgmath-next"
 UPSTREAM_REPO = "https://github.com/kent-tokyo/cgmath-next"
 UPSTREAM_REVISION = "ca1e234d333d184894d1838cd67451a871f33ba1"
@@ -67,16 +64,6 @@ def vendor_hashes(vendor):
         for file in vendor.rglob("*")
         if file.is_file() and file.relative_to(vendor).parts[0] != "target"
     }
-
-
-def verify_i_overlay_vendor():
-    raw = I_OVERLAY_PROVENANCE.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != I_OVERLAY_PROVENANCE_SHA256:
-        raise ValueError("i_overlay provenance record has changed")
-    provenance = json.loads(raw)
-    if vendor_hashes(I_OVERLAY_VENDOR) != provenance["files"]:
-        raise ValueError("Vendored i_overlay differs from the reviewed source")
-    return provenance
 
 
 def verify_vendor():
@@ -135,15 +122,13 @@ def registry_lockfile(source, provenance, *, name="cgmath"):
 
 def main():
     provenance = verify_vendor()
-    overlay = verify_i_overlay_vendor()
     failed = False
     for manifest in CGMATH_MANIFESTS:
         lock = Path(manifest).with_name("Cargo.lock")
         print(f"\nAuditing {lock}", flush=True)
         source = (ROOT / lock).read_text()
         with tempfile.NamedTemporaryFile(mode="w", suffix=".lock") as audit_input:
-            source = registry_lockfile(source, provenance)
-            audit_input.write(registry_lockfile(source, overlay, name="i_overlay"))
+            audit_input.write(registry_lockfile(source, provenance))
             audit_input.flush()
             command = ["cargo", "audit", "--file", audit_input.name, "--deny", "unsound"]
             print(f"Verified cgmath-next source; ignoring its renamed upstream advisories {', '.join(PATCHED_ADVISORIES)}.", flush=True)

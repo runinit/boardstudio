@@ -261,6 +261,8 @@ pub(super) fn edge_forms(
     doc: &ProjectDoc,
     board: &Board,
 ) -> Result<Vec<String>, ArtifactError> {
+    let exact_contours = geometry::fabrication_board_contours(doc, board, contours);
+    let contours = exact_contours.as_deref().unwrap_or(contours);
     let mut corners = rounded_rect_arcs(doc, board);
     corners.extend(geometry::pcb_feature_arcs(doc, board));
     let mut vertices = BTreeSet::new();

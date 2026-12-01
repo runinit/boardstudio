@@ -1229,3 +1229,116 @@ fn straight_edged_polygons_never_export_as_gr_arc() {
         );
     }
 }
+
+#[test]
+fn decoupled_tab_and_slot_chord_error_reduces_tab_vertices_while_preserving_kicad_arcs() {
+    use boardstudio_core_kernel::geometry::{board_contours, outlines};
+    use boardstudio_core_kicad_source::{mechanical_extract, preview};
+
+    let mut document = board_document();
+    document.boards[0].outline_ids.push("rect".into());
+    document.outline.push(OutlineFeature::Rect {
+        id: "rect".into(),
+        center: Vec2::default(),
+        size: Vec2 { x: 40.0, y: 40.0 },
+        radius: 0.0,
+        rotation: None,
+        anchor_part_id: None,
+        operation: Operation::Add,
+    });
+    let tab_def = boardstudio_core_kernel::generators::catalogue()
+        .unwrap()
+        .into_iter()
+        .find(|definition| {
+            definition
+                .generator
+                .as_ref()
+                .is_some_and(|g| g.source == "boardstudio/gasket_tab")
+        })
+        .unwrap();
+    for (id, y) in [("tab-top", 7.2), ("tab-bottom", -7.2)] {
+        document.parts.push(Part {
+            id: id.into(),
+            definition_id: tab_def.id.clone(),
+            reference: id.into(),
+            pose: Pose2 {
+                at: Vec2 { x: 20.0, y },
+                rotation: -90.0,
+            },
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            anchor: None,
+            locked: None,
+            generator_parameters: Some(BTreeMap::from([
+                ("profile".into(), "simple-rounded".into()),
+                ("side".into(), "F".into()),
+            ])),
+            properties: None,
+        });
+        document.boards[0].part_ids.push(id.into());
+    }
+    document.definitions.push(tab_def);
+    document.flex_slots.insert(
+        "board".into(),
+        vec![FlexSlotSpec {
+            id: "flex".into(),
+            start: Vec2 { x: -8.0, y: 0.0 },
+            end: Vec2 { x: 8.0, y: 0.0 },
+            width_mm: 0.762,
+            end_radius_mm: 0.381,
+        }],
+    );
+
+    let (cache, contours, findings) = outlines(&document, None, &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(contours.len(), 2);
+    assert_eq!(board_contours(&document, &cache).0[0].contours, contours);
+    let outer = contours.iter().find(|c| !c.hole).unwrap();
+    let slot = contours.iter().find(|c| c.hole).unwrap();
+    // 0.005 mm tab tessellation keeps the outer perimeter compact while
+    // 0.00025 mm slot tessellation preserves dense 0.381 mm semicircle arcs.
+    assert!(
+        outer.points.len() < 100,
+        "expected coarse 0.005 mm tab perimeter (< 100 verts), got {}",
+        outer.points.len()
+    );
+    assert!(
+        slot.points.len() >= 86,
+        "expected fine 0.00025 mm flex-slot hole (>= 86 verts), got {}",
+        slot.points.len()
+    );
+
+    let artifact = export(PrepareExportRequest {
+        snapshot_token: "decoupled-tab-slot".into(),
+        expected_revision: document.revision,
+        document,
+        target: ExportTarget::Board {
+            board_id: "board".into(),
+        },
+        contours,
+        model_paths: BTreeMap::new(),
+    })
+    .unwrap();
+    let content = &artifact.files[0].content;
+    assert_eq!(content.matches("(gr_line ").count(), 13);
+    assert_eq!(content.matches("(gr_arc ").count(), 10);
+
+    let parsed = preview::parse_board(content).unwrap();
+    let (source, _) = mechanical_extract::extract_board_source(&parsed, Vec2::default()).unwrap();
+    let mut radii: Vec<f64> = source
+        .contours
+        .iter()
+        .flat_map(|ring| &ring.primitives)
+        .filter_map(|primitive| match primitive.geometry {
+            MechanicalShape::Arc { .. } => Some(primitive.curve_support.unwrap().radius_mm),
+            _ => None,
+        })
+        .collect();
+    radii.sort_by(f64::total_cmp);
+    let expected = [0.381, 0.381, 0.8, 0.8, 0.8, 0.8, 1.2, 1.2, 1.2, 1.2];
+    assert_eq!(radii.len(), expected.len(), "{radii:?}");
+    for (radius, expected) in radii.into_iter().zip(expected) {
+        assert!((radius - expected).abs() <= 0.002, "{radius} vs {expected}");
+    }
+}

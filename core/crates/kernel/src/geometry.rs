@@ -729,6 +729,31 @@ pub fn resolve_board_outline(
     })
 }
 
+fn board_outline_cache(doc: &ProjectDoc, board: &Board) -> OutlineCache {
+    let wanted: Vec<OutlineFeature> = crate::outline_versions::features(doc, board);
+    let wanted_ids: std::collections::BTreeSet<&str> =
+        wanted.iter().map(OutlineFeature::id).collect();
+    let mut cache = OutlineCache {
+        layouts: doc.layouts.clone(),
+        ..Default::default()
+    };
+    for feature in doc
+        .outline
+        .iter()
+        .filter(|feature| wanted_ids.contains(feature.id()))
+        .cloned()
+        .chain(
+            crate::outline_versions::active_snapshot(doc, &board.id)
+                .map(|_| wanted.clone())
+                .unwrap_or_default(),
+        )
+    {
+        let paths = feature_geometry(doc, &feature);
+        cache.paths.insert(feature.id().into(), (feature, paths));
+    }
+    cache
+}
+
 /// Resolve one board's outline directly, computing feature geometry only for
 /// that board's features. Equivalent to `outlines(doc, None, &[])` followed by
 /// [`resolve_board_outline`] for `board_id`, without composing (and discarding)
@@ -744,28 +769,40 @@ pub fn resolve_board_outline_direct(
         .iter()
         .find(|board| board.id == board_id)
         .ok_or_else(|| format!("Unknown board {board_id}"))?;
-    let wanted: Vec<OutlineFeature> = crate::outline_versions::features(doc, board);
-    let wanted_ids: std::collections::BTreeSet<&str> =
-        wanted.iter().map(OutlineFeature::id).collect();
-    let mut cache = OutlineCache {
-        layouts: doc.layouts.clone(),
-        ..Default::default()
-    };
-    for feature in doc
-        .outline
-        .iter()
-        .filter(|feature| wanted_ids.contains(feature.id()))
-        .cloned()
-        .chain(
-            crate::outline_versions::active_snapshot(doc, board_id)
-                .map(|_| wanted.clone())
-                .unwrap_or_default(),
-        )
-    {
-        let paths = feature_geometry(doc, &feature);
-        cache.paths.insert(feature.id().into(), (feature, paths));
-    }
+    let cache = board_outline_cache(doc, board);
     resolve_board_outline(doc, &cache, board_id)
+}
+
+/// Re-compose gasket-tab contours at KiCad's `0.00025 mm` arc-fitting precision
+/// when `contours` matches this board's resolved `0.005 mm` runtime outline,
+/// preserving exact circle intersections for clipped tab fillets.
+pub fn fabrication_board_contours(
+    doc: &ProjectDoc,
+    board: &Board,
+    contours: &[Contour],
+) -> Option<Vec<Contour>> {
+    if !automatic::has_pcb_tabs(doc) {
+        return None;
+    }
+    let cache = board_outline_cache(doc, board);
+    let (base, problem) = base_board_composition(doc, &cache, board);
+    if problem.is_some()
+        || base
+            .findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Error)
+    {
+        return None;
+    }
+    let fixed = crate::outline_versions::active_version(doc, &board.id)
+        .is_some_and(|version| version.ownership.is_fixed());
+    let coarse = automatic::compose_pcb_features(doc, board, &base.contours, fixed).ok()?;
+    if coarse.contours.as_deref().unwrap_or(&base.contours) != contours {
+        return None;
+    }
+    automatic::compose_exact_pcb_features(doc, board, &base.contours, fixed)
+        .ok()?
+        .contours
 }
 
 /// Nominal circular supports for the tab and slot vertices surviving clipping.
