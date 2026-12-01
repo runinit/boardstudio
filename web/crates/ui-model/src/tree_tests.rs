@@ -52,6 +52,7 @@ fn standalone_component(part_id: &str) -> TreeContext {
 
 fn bridge_scene(board_id: &str, matrix_id: &str, bridge_id: &str) -> BoardOutlineScene {
     BoardOutlineScene {
+        case_outline: None,
         board_id: board_id.into(),
         source_contours: Vec::new(),
         bridges: vec![OutlineBridge {

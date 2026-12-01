@@ -77,3 +77,79 @@ git apply "$audit_dir/reproduction.patch.log"
 bash "$audit_dir/replay.sh.log"
 python3 "$audit_dir/summarize.py.log" "$audit_dir/replay.log"
 ```
+
+## Production implementation
+
+`50ee584f9` moves the finished pre-tab rings and ordered tabs out of the board
+composition and borrows the fabricated rings already present in the accepted
+scene. The first composition error travels with the same projection. Case uses
+its existing admission, outline fallback and diagnostic order. The projection
+requires a generated owner, unambiguous feature lookup, and the original
+accepted scene for the selected board. Flips, fixed and linked owners, recovery
+snapshots, documents with second-board mirror pairs, and scene captures with
+missing or replaced geometry use the direct resolver. Live clearance and the
+public direct resolver entry points also use direct geometry.
+
+The carried data is shared across native scene clones and omitted by Serde. The
+fabricated perimeter stays in the existing scene field. The dead gasket memo,
+including its key construction and retained queue, was removed.
+
+### Native replay against forced direct resolution
+
+The replay compared 79 snapshots from Split 42 and Macro 12 using both the
+normal host path and the same document with a wire-round-tripped scene. It
+compared the complete ordered assembly and effective configuration, plus the
+preview identity, prepared bodies and returned assembly for 26 successful
+previews and the exact errors for 53 blocked previews. It covered five opens,
+46 accepted edits, 14 Undos and 14 Redos. Matrix, anchor, constraint-source,
+tab and slot shifts and the corner fillet were checked to move the projected
+geometry. The fillet also changed the finished pre-tab contour relative to its
+source. Controls included a malformed slot, fixed and linked owners, a flipped
+and upright instance on the same board, and a rotated flipped two-board pair.
+
+Native samples use Linux thread CPU with the repository's test profile, whose
+kernel and mechanical crates use `opt-level = 2`. The probe clears host
+snapshot caches and alternates the first arm by revision. Geometry and preview
+comparisons are outside the timing span. The gasket helper measures the direct
+composition saving with less influence from cache warming elsewhere in the
+host. The probe's counting allocator adds overhead to both arms.
+
+| Fixture and edit | Snapshots | Host median, current / forced (ms) | Gasket helper median, current / forced (ms) | Direct calls, current / forced |
+| --- | ---: | ---: | ---: | ---: |
+| Split 42 wall | 9 | 86.489 / 106.480 | 0.0027 / 19.4454 | 0 / 1 |
+| Split 42 clearance | 7 | 86.059 / 103.862 | 0.0026 / 19.4776 | 0 / 1 |
+| Split 42 tab move | 7 | 84.474 / 106.627 | 0.0026 / 19.5066 | 0 / 1 |
+| Macro 12 flex slot wall | 9 | 0.332 / 2.472 | 0.0011 / 2.1035 | 0 / 1 |
+| Macro 12 matrix move | 7 | 0.350 / 2.442 | 0.0011 / 2.0975 | 0 / 1 |
+| Macro 12 part anchor | 7 | 0.558 / 3.916 | 0.0011 / 3.1541 | 0 / 1 |
+| Macro 12 constraint source | 7 | 0.472 / 3.152 | 0.0011 / 2.6548 | 0 / 1 |
+| Macro 12 slot shift | 3 | 0.343 / 2.490 | 0.0011 / 2.1112 | 0 / 1 |
+| Macro 12 finishing fillet | 3 | 0.645 / 2.779 | 0.0011 / 2.1595 | 0 / 1 |
+| Macro 12 invalid slot | 3 | 0.058 / 2.333 | 0.0012 / 2.0918 | 0 / 1 |
+| Macro 12 linked outline | 3 | 2.445 / 2.449 | 2.0983 / 2.1020 | 1 / 1 |
+| Macro 12 fixed outline | 3 | 0.525 / 0.510 | 0.1793 / 0.1801 | 1 / 1 |
+| Rotated flipped instance | 3 | 4.136 / 4.137 | 2.9142 / 2.9201 | 1 / 1 |
+| Same-board flipped instance | 4 | 55.371 / 52.063 | 23.4297 / 23.4133 | 1 / 1 |
+
+The two opening size measurements confirmed byte-identical scene JSON after
+removing the carried data. The in-process field adds 24 inline bytes per board
+outline on this target. The heap measurements count requested bytes freed by
+dropping the last owner, including the Arc allocation and owned capacities.
+
+| Fixture | Finished pre-tab vertices | Tabs | Retained heap bytes | Scene JSON bytes | Additional transported bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Split 42 | 251 | 8 | 25,784 | 122,610 | 0 |
+| Macro 12 with a flex slot | 28 | 0 | 640 | 16,574 | 0 |
+
+The replay sources, temporary instrumentation patch and raw logs are in
+`/home/chris/.local/state/boardstudio-gasket-outline-db767ec76/production-50ee584f9/`.
+The targeted checks there cover 14 host capture tests, 14 kernel geometry
+tests, 17 engine scene reuse tests and five native boundary tests, including the
+golden transport transcript.
+From a checkout at `50ee584f9`, run the probe under the shared build lock.
+
+```bash
+evidence_dir=/home/chris/.local/state/boardstudio-gasket-outline-db767ec76/production-50ee584f9
+bash "$evidence_dir/gasket-native-replay.sh.log" "$evidence_dir"
+python3 "$evidence_dir/gasket-native-summary.py.log" "$evidence_dir/gasket-native-replay.log"
+```
