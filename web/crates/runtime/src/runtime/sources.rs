@@ -190,7 +190,7 @@ impl Runtime {
         let cases = self
             .cad_scene()
             .filter(|scene| {
-                scene.exact
+                scene.is_exact()
                     && scene.scope.same_location(&scope)
                     && scene.token == token
                     && scene.prepared.revision == revision

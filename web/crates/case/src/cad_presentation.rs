@@ -31,7 +31,8 @@ use std::rc::Rc;
 pub(crate) struct CaseTransientView(pub Signal<TransientView>);
 
 use crate::case_generation_lifecycle::{
-    AutomaticCaseGeneration, CaseGenerationOwner, CaseGeometryStatus, case_generation_title,
+    AutomaticCaseGeneration, CaseGenerationOwner, CaseGeometryStatus, CaseSceneFidelity,
+    case_generation_title,
 };
 
 /// Compact `Case > Settings` build readiness summary card backed by the shared Case actions.
@@ -115,7 +116,6 @@ pub(crate) fn CaseBuildOutputCard(
 /// stationary toolbar never double-dispatches generation.
 #[derive(Clone)]
 struct CaseActions {
-    live_preview: Signal<bool>,
     automatic_generation: Signal<AutomaticCaseGeneration>,
     generation_owner: Option<CaseGenerationOwner>,
     generation_ready: bool,
@@ -157,7 +157,6 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
         try_use_context::<crate::mechanical_settings::MechanicalSettingsSlot>();
     let store = use_app_store();
     let case_generation = use_context::<crate::CaseGenerationState>();
-    let live_preview = case_generation.live_preview;
     let automatic_generation = case_generation.automatic;
 
     // Targeted subscriptions replacing the blanket runtime-version read.
@@ -247,12 +246,10 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
             export_mechanical.export_mechanical_package(package);
         }
     });
-    let mut toggle_live_preview = live_preview;
     let mut toggle_automatic = automatic_generation;
     let toggle_runtime = runtime.clone();
     let on_toggle_live_preview = use_callback(move |state: CheckboxState| {
         let enabled = bool::from(state);
-        toggle_live_preview.set(enabled);
         toggle_automatic.write().set_enabled(enabled);
         if !enabled && generation_busy {
             toggle_runtime.cancel_generation();
@@ -289,7 +286,6 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     };
     let title = case_generation_title(&model.generation, geometry);
     Some(CaseActions {
-        live_preview,
         automatic_generation,
         generation_owner,
         generation_ready,
@@ -627,7 +623,6 @@ pub fn CasePanel(
     };
     rsx! {
         CasePanelBody {
-            live_preview: actions.live_preview,
             automatic_generation: actions.automatic_generation,
             generation_owner: actions.generation_owner.clone(),
             generation_ready: actions.generation_ready,
@@ -688,7 +683,6 @@ fn start_automatic_generation(
 /// `CaseActions` signals never double-dispatch) never runs conditionally.
 #[component]
 fn CasePanelBody(
-    live_preview: Signal<bool>,
     automatic_generation: Signal<AutomaticCaseGeneration>,
     generation_owner: Option<CaseGenerationOwner>,
     generation_ready: bool,
@@ -707,10 +701,13 @@ fn CasePanelBody(
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let current_scene = runtime.cad_scene();
     let accepted_preview = preview.snapshot.map(|snapshot| snapshot.0);
+    // The single live-preview switch lives in `automatic_generation.enabled`;
+    // reading the signal here subscribes this panel to toggle changes.
+    let live_preview = automatic_generation.read().enabled();
     let has_prior_scene = generation_owner
         .as_ref()
         .zip(current_scene.as_deref())
-        .is_some_and(|(owner, scene)| scene.exact && scene.scope == owner.scope);
+        .is_some_and(|(owner, scene)| scene.is_exact() && scene.scope == owner.scope);
     let generation_failed = matches!(
         (store.generation)(),
         GenerationStatus::Blocked { .. }
@@ -739,7 +736,7 @@ fn CasePanelBody(
         (
             &generation_ready,
             &generation_owner,
-            &live_preview(),
+            &live_preview,
             &has_reusable_result,
             &generation_busy,
             &has_prior_scene,
@@ -813,12 +810,12 @@ fn CasePanelBody(
         &runtime,
         scope.as_ref(),
         current_scene,
-        live_preview(),
+        live_preview,
         allow_draft_over_stale,
         mechanical,
     );
     let preview_mode = displayed_scene.as_ref().map_or("none", |scene| {
-        if !scene.exact {
+        if scene.fidelity == CaseSceneFidelity::Draft {
             "draft"
         } else if exact_scene.is_none() {
             "stale"
@@ -913,7 +910,7 @@ fn exact_scene(owner: &CaseGenerationOwner, scene: &CadScene) -> bool {
         scene.token,
         scene.snapshot.document.revision,
         scene.prepared.revision,
-        scene.exact,
+        scene.is_exact(),
     )
 }
 
@@ -949,12 +946,10 @@ mod tests {
         use_context_provider(|| ResolvedAppearance(appearance));
         use_test_case_generation_state();
         crate::workspace::use_case_workspace_state();
-        let live_preview = use_signal(|| false);
         let automatic_generation = use_signal(AutomaticCaseGeneration::new);
         let on_generate = use_callback(|()| {});
         rsx! {
             CasePanelBody {
-                live_preview,
                 automatic_generation,
                 generation_owner: None,
                 generation_ready: false,
@@ -1095,7 +1090,7 @@ mod tests {
             }),
             physical_fingerprint: None,
             mechanical: None,
-            exact: true,
+            fidelity: CaseSceneFidelity::Exact,
             contours: preview.contours.clone().into(),
         });
         runtime.set_cad_scene_test(Some(scene.clone()));
@@ -1221,8 +1216,13 @@ mod tests {
             token: snapshot.token,
             revision: snapshot.document.revision,
         };
-        let live_preview = use_signal(|| false);
-        let automatic_generation = use_signal(AutomaticCaseGeneration::new);
+        // Live preview off: the automatic-generation effect must early-return
+        // so toggling `busy` exercises only the no-op observe path.
+        let automatic_generation = use_signal(|| {
+            let mut generation = AutomaticCaseGeneration::new();
+            generation.set_enabled(false);
+            generation
+        });
         let busy = use_signal(|| false);
         busy_cell.0.set(Some(busy));
         let on_generate = use_callback(|()| {});
@@ -1232,7 +1232,6 @@ mod tests {
                 renders: observer_renders,
             }
             CasePanelBody {
-                live_preview,
                 automatic_generation,
                 generation_owner: Some(owner),
                 generation_ready: true,

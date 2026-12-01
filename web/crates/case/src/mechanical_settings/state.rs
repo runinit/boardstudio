@@ -122,7 +122,12 @@ impl MechanicalSettingsSlot {
 
 #[derive(Clone, PartialEq)]
 pub struct MechanicalSettingsState {
-    /// The Case preview may generate: nothing it depends on is still being prepared or edited.
+    /// The Case preview may start generating: mechanical resolution has
+    /// settled for the current snapshot (`resolution_settled`), admission
+    /// allows a build, and the session is saved and idle. This is the
+    /// can-start-generation flag — distinct from mere settings readiness
+    /// (`resolution_settled`), which only says resolution finished and may
+    /// still block generation via findings.
     pub generation_ready: bool,
     pub(crate) status: Option<MechanicalEditStatus>,
     pub(crate) source: Option<Source>,
@@ -131,7 +136,12 @@ pub struct MechanicalSettingsState {
     pub(crate) feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
     pub(super) hole_error: Option<String>,
     pub(super) retry_hole: EventHandler<()>,
-    pub(super) pair_ready: bool,
+    /// Mechanical resolution settled for the current snapshot (settings are
+    /// ready). Necessary but not sufficient for [`Self::generation_ready`],
+    /// which additionally requires admission, saved durability and idle
+    /// generation. A transient `!saved` window must keep holding the
+    /// retained same-scope scene rather than falling back to draft.
+    pub(super) resolution_settled: bool,
     pub(super) hole: Option<Rc<PartDefinition>>,
     pub(crate) on_select_layer: EventHandler<String>,
     pub(crate) on_show_finding: EventHandler<String>,
@@ -169,7 +179,7 @@ impl MechanicalSettingsState {
     }
 
     pub(crate) fn resolution_settled(&self) -> bool {
-        self.pair_ready
+        self.resolution_settled
     }
 
     pub(crate) fn submit_patch(&self, patch: MechanicalSettingsPatch) -> bool {
@@ -547,14 +557,14 @@ pub fn use_mechanical_settings(
 
     let scene = runtime.cad_scene();
     let exact_scene = current.as_ref().and_then(|(accepted, scope)| {
-        scene
-            .clone()
-            .filter(|scene| scene.exact && scene.scope == *scope && scene.token == accepted.token)
+        scene.clone().filter(|scene| {
+            scene.is_exact() && scene.scope == *scope && scene.token == accepted.token
+        })
     });
     let display_scene = current.as_ref().and_then(|(_, scope)| {
         scene.clone().filter(|scene| {
             crate::case_generation_lifecycle::same_owner_completed_scene_for_display(
-                scene.exact,
+                scene.fidelity,
                 &scene.scope,
                 scope,
             )
@@ -794,7 +804,7 @@ pub fn use_mechanical_settings(
         feedback,
         hole_error: hole_error(),
         retry_hole,
-        pair_ready: resolution_settled,
+        resolution_settled,
         hole: hole(),
         on_select_layer,
         on_show_finding,

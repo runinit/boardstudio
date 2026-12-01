@@ -48,7 +48,7 @@ impl CollisionCheckInput {
     }
 
     fn is_ready(&self, runtime: &Runtime) -> bool {
-        self.scene.exact
+        self.scene.is_exact()
             && self.is_current(runtime)
             && (self
                 .preview

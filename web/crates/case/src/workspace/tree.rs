@@ -106,7 +106,7 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
         .unwrap_or_else(|| scope.board_id.clone());
     let live_scene = input.scene.as_ref().filter(|s| {
         crate::case_generation_lifecycle::same_owner_completed_scene_for_display(
-            s.exact, &s.scope, &scope,
+            s.fidelity, &s.scope, &scope,
         )
     });
     let prev_geom = live_scene.is_some_and(|s| s.token != snap.token);
@@ -407,7 +407,7 @@ pub(super) fn apply_tree_action(
             let ok = layer_id == "pcb"
                 || runtime.cad_scene().is_some_and(|s| {
                     crate::case_generation_lifecycle::same_owner_completed_scene_for_display(
-                        s.exact, &s.scope, &scope,
+                        s.fidelity, &s.scope, &scope,
                     ) && if layer_id == "gaskets" {
                         s.mechanical
                             .as_ref()

@@ -7,7 +7,9 @@
 pub mod assembly_layers;
 pub mod assembly_projection;
 pub mod assembly_viewer;
+pub mod bridge;
 pub mod camera;
+pub mod draft_mesh;
 pub mod geometry;
 mod host;
 pub mod live_preview;

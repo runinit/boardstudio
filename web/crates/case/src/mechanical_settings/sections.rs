@@ -44,7 +44,7 @@ pub(super) fn ConstructionSection(
     config: Rc<MechanicalConfiguration>,
     source: Source,
     owner: ScopedOwner,
-    pair_ready: bool,
+    resolution_settled: bool,
     hole: Option<Rc<PartDefinition>>,
     extract_profile: Option<MechanicalProfileExtractionPort>,
     banner: Element,
@@ -76,7 +76,7 @@ pub(super) fn ConstructionSection(
                 title: "Linked halves".to_owned(),
                 default_open: false,
                 finding_key: "pair".to_owned(),
-                LinkedHalvesBody { owner: owner.clone(), ready: pair_ready, hole, editable, send }
+                LinkedHalvesBody { owner: owner.clone(), ready: resolution_settled, hole, editable, send }
             }
             DisclosureCard {
                 title: "Switch fit profiles".to_owned(),

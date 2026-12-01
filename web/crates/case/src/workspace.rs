@@ -273,7 +273,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         let id = layer.as_str();
         let valid = id == "pcb"
             || scene.as_ref().is_some_and(|s| {
-                s.exact
+                s.is_exact()
                     && s.scope == *scope
                     && (s.mechanical.as_ref().is_some_and(|a| {
                         a.stack.iter().any(|l| l.id == id)
@@ -396,7 +396,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
 fn workspace_display_scene(scene: Option<Rc<CadScene>>, scope: &Scope) -> Option<Rc<CadScene>> {
     scene.filter(|s| {
         crate::case_generation_lifecycle::same_owner_completed_scene_for_display(
-            s.exact, &s.scope, scope,
+            s.fidelity, &s.scope, scope,
         )
     })
 }

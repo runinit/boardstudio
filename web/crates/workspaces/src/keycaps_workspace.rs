@@ -74,7 +74,7 @@ pub(crate) fn use_clearance_assessment(
         .and_then(|scope| {
             model.accepted.as_ref().map(|snapshot| {
                 let case_preview_current = cad_scene.as_ref().is_some_and(|scene| {
-                    scene.exact
+                    scene.is_exact()
                         && scene.scope == *scope
                         && scene.token == snapshot.token
                         && scene.prepared.revision == snapshot.document.revision

@@ -48,6 +48,23 @@ thread_local! {
         const { std::cell::Cell::new(0) };
 }
 
+/// Which pipeline produced a [`CadScene`].
+///
+/// `Draft` is the locally triangulated placeholder built before accepted exact
+/// CAD arrives; `Exact` is completed worker output (which may still carry
+/// fast 2.5D preview bodies alongside exact ones — see
+/// [`CadScene::is_fast_preview`]); `FastPreview` names the worker
+/// fast-preview phase vocabulary for a future fast assembly stage and is not
+/// constructed yet. Every completed-output gate (rebind, warm display,
+/// collision, handles, export) keys on [`CaseSceneFidelity::Exact`] exactly
+/// as the old `exact: bool` did, so introducing the enum changes no behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaseSceneFidelity {
+    Draft,
+    FastPreview,
+    Exact,
+}
+
 #[derive(Clone)]
 pub struct CadScene {
     pub scope: Scope,
@@ -59,13 +76,24 @@ pub struct CadScene {
     pub prepared: Rc<boardstudio_model::model::PreparedCaseAssemblyIR>,
     pub physical_fingerprint: Option<[u8; 32]>,
     pub mechanical: Option<Rc<boardstudio_model::model::MechanicalAssembly>>,
-    pub exact: bool,
+    pub fidelity: CaseSceneFidelity,
     pub contours: Rc<[boardstudio_model::model::Contour]>,
 }
 
 impl CadScene {
     pub fn is_fast_preview(&self) -> bool {
         !self.result.preview_body_ids.is_empty()
+    }
+
+    /// Completed worker output: rebindable, warm-displayable, and admitted to
+    /// collision checks, handles, export and pose-only drag gating.
+    pub fn is_exact(&self) -> bool {
+        self.fidelity == CaseSceneFidelity::Exact
+    }
+
+    /// Locally triangulated placeholder shown before exact CAD arrives.
+    pub fn is_draft(&self) -> bool {
+        self.fidelity == CaseSceneFidelity::Draft
     }
 }
 
@@ -85,7 +113,7 @@ pub(crate) fn current_cad_scene(
     // require the completed-result gate below.
     let token_rebind = scene.token != accepted.token
         && may_rebind_completed_case_result(
-            scene.exact,
+            scene.fidelity,
             &scene.scope,
             scene.token,
             scene.physical_fingerprint,
@@ -129,6 +157,12 @@ pub struct CaseGenerationOwner {
     pub revision: u64,
 }
 
+/// Admission state for automatic Case preview generation.
+///
+/// `enabled` is the single live-preview/automatic-generation switch (the old
+/// duplicate `CaseGenerationState.live_preview` signal was merged into it):
+/// the Case toolbar's Live preview toggle writes it, and the viewport and
+/// panel read it via `automatic.read().enabled()`.
 #[derive(Default)]
 pub struct AutomaticCaseGeneration {
     enabled: bool,
@@ -389,6 +423,12 @@ impl AutomaticCaseGeneration {
 
     /// Read-only check matching [`Self::observe`], so callers can peek before
     /// taking a reactive write lock on the containing signal.
+    ///
+    /// This is the can-start-generation gate: it decides whether a build may
+    /// actually dispatch right now. It is distinct from mechanical-settings
+    /// readiness (`generation_ready` on `MechanicalSettingsState`, which only
+    /// says the resolved settings admit a build) — both must hold before
+    /// [`Self::observe`] records an attempt.
     pub fn should_observe(
         &self,
         owner: Option<&CaseGenerationOwner>,
@@ -445,7 +485,7 @@ impl AutomaticCaseGeneration {
 }
 
 pub fn may_rebind_completed_case_result(
-    exact: bool,
+    fidelity: CaseSceneFidelity,
     scene_scope: &Scope,
     scene_token: SnapshotToken,
     scene_fingerprint: Option<[u8; 32]>,
@@ -453,7 +493,7 @@ pub fn may_rebind_completed_case_result(
     current_token: SnapshotToken,
     current_fingerprint: Option<[u8; 32]>,
 ) -> bool {
-    exact
+    fidelity == CaseSceneFidelity::Exact
         && scene_scope.same_location(current_scope)
         && scene_token != current_token
         && scene_fingerprint.is_some()
@@ -461,11 +501,11 @@ pub fn may_rebind_completed_case_result(
 }
 
 pub fn same_owner_completed_scene_for_display(
-    exact: bool,
+    fidelity: CaseSceneFidelity,
     scene_scope: &Scope,
     current_scope: &Scope,
 ) -> bool {
-    exact && scene_scope.same_location(current_scope)
+    fidelity == CaseSceneFidelity::Exact && scene_scope.same_location(current_scope)
 }
 
 #[derive(Clone, Copy)]
@@ -617,13 +657,17 @@ mod tests {
         let mut other_instance = original.clone();
         other_instance.instance_id = Some("right-half".into());
         assert!(same_owner_completed_scene_for_display(
-            true, &original, &original,
+            CaseSceneFidelity::Exact,
+            &original,
+            &original,
         ));
         assert!(!same_owner_completed_scene_for_display(
-            false, &original, &original,
+            CaseSceneFidelity::Draft,
+            &original,
+            &original,
         ));
         assert!(!same_owner_completed_scene_for_display(
-            true,
+            CaseSceneFidelity::Exact,
             &original,
             &other_instance,
         ));

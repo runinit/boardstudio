@@ -1,5 +1,6 @@
 //! Viewport-local geometry for the interval before accepted exact CAD is ready.
 
+use crate::case_generation_lifecycle::CaseSceneFidelity;
 use crate::runtime::CadScene;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{
@@ -43,7 +44,7 @@ pub(crate) fn build_draft_case_scene(
         }),
         physical_fingerprint: None,
         mechanical: Some(Rc::new(assembly.clone())),
-        exact: false,
+        fidelity: CaseSceneFidelity::Draft,
         contours: contours.to_vec().into(),
     }))
 }
@@ -277,7 +278,7 @@ mod tests {
             };
             let assembly = CoreEngine::resolve_mechanical(&snapshot.document, &contours);
             let draft = build_draft_case_scene(&snapshot, &scope, &assembly, &contours).unwrap();
-            assert!(!draft.exact);
+            assert!(draft.is_draft());
             assert_eq!(draft.scope, scope);
             assert_eq!(draft.token, snapshot.token);
             assert_eq!(draft.result.revision, snapshot.document.revision);
