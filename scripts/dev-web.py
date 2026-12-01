@@ -22,8 +22,9 @@ REQUIRED = (
     ROOT / "web/assets/cad/boardstudio_cad_wasm_bg.wasm",
     ROOT / "web/assets/renderer/boardstudio_renderer_wasm_bg.wasm",
     ROOT / "web/assets/cad-worker/entry.js",
-    ROOT / "web/assets/cad-worker/mechanical.js",
     ROOT / "web/assets/cad-worker/m1_cad_worker_bg.wasm",
+    ROOT / "web/assets/mechanical-worker/entry.js",
+    ROOT / "web/assets/mechanical-worker/boardstudio_mechanical_worker_bg.wasm",
     ROOT / "web/assets/modules-index.json",
     ROOT / "web/assets/imported-parts.min.json",
 )

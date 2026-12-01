@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Worker entry points packaged by wasm-pack (`cad-worker`, `service-worker`).
+//! Worker entry points packaged by wasm-pack (`cad-worker`, `mechanical-worker`, `service-worker`).
 //! The page is the `boardstudio-web` bin. Worker services live in `boardstudio-web-worker-host`.
 
 #[cfg(all(target_arch = "wasm32", feature = "service-worker"))]
@@ -9,5 +9,5 @@ mod service_worker;
 #[cfg(all(target_arch = "wasm32", feature = "cad-worker"))]
 pub use boardstudio_web_worker_host::cad_worker::start_cad_worker;
 
-#[cfg(all(target_arch = "wasm32", feature = "cad-worker"))]
+#[cfg(all(target_arch = "wasm32", feature = "mechanical-worker"))]
 pub use boardstudio_web_worker_host::accepted_mechanical::resolve_accepted_mechanical_frame;

@@ -1,10 +1,11 @@
 //! The accepted mechanical resolver shared by the page's explicit APIs and the worker.
 
-use boardstudio_core_engine::{CoreEngine, project_document};
+use boardstudio_core_kernel::case;
 use boardstudio_core_mechanical::mechanical::{
     ClosureProposalCache, MechanicalInputs, MechanicalTarget, effective_inputs,
     inputs::effective_document_with_contours, resolve_accepted,
 };
+use boardstudio_core_mirrored_half::project_document;
 use boardstudio_model::model::*;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -123,7 +124,7 @@ impl MechanicalRequest<'_> {
                 .diagnostics
                 .iter()
                 .any(|finding| finding.severity == Severity::Error))
-        .then(|| prepared.map_or_else(|| CoreEngine::prepare_case(&assembly.case), Ok));
+        .then(|| prepared.map_or_else(|| case::prepare(&assembly.case), Ok));
         MechanicalResolution {
             assembly,
             prepared,

@@ -13,13 +13,19 @@ cad = [
     "dep:boardstudio-model",
     "dep:serde_json",
 ]
-mechanical = ["dep:boardstudio-core-engine", "dep:boardstudio-core-mechanical", "dep:boardstudio-model", "dep:serde_json"]
+mechanical = [
+    "dep:boardstudio-core-kernel",
+    "dep:boardstudio-core-mechanical",
+    "dep:boardstudio-core-mirrored-half",
+    "dep:boardstudio-model",
+    "dep:serde_json",
+]
 # Test-only hooks the page suite drives through boardstudio-web-host's test-support.
 test-support = []
 
 [dependencies]
-boardstudio-core-engine = { path = "../../../core/crates/engine", optional = true }
 boardstudio-core-mechanical = { path = "../../../core/crates/mechanical", optional = true }
+boardstudio-core-mirrored-half = { path = "../../../core/crates/mirrored-half", optional = true }
 boardstudio-contracts = { path = "../../../contracts/rust", optional = true }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel", optional = true }
 boardstudio-model = { path = "../../../core/crates/model", optional = true }

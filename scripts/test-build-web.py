@@ -32,7 +32,7 @@ class BuildWebTests(unittest.TestCase):
     def test_provider_commands_use_retained_build_steps(self):
         joined = "\n".join(" ".join(command) for command in BUILD.provider_commands())
         self.assertNotIn("wasm-pack build core", joined)
-        for retained in ("--features cad-worker", "--features service-worker",
+        for retained in ("--features cad-worker", "--features mechanical-worker", "--features service-worker",
                          "cad/scripts/build-cad-wasm.py", "stage-ergogen-models.py"):
             self.assertIn(retained, joined)
 
@@ -42,7 +42,7 @@ class BuildWebTests(unittest.TestCase):
                     if command[:2] == ["wasm-pack", "build"]]
 
         fast, release = builds(True), builds(False)
-        self.assertEqual(len(fast), 3)
+        self.assertEqual(len(fast), 4)
         for command in fast:
             self.assertIn("--no-opt", command)
             self.assertNotIn("--release", command)
@@ -160,11 +160,11 @@ class BuildWebTests(unittest.TestCase):
              patch.object(BUILD, "bake_bundled_step"), \
              patch.object(BUILD, "_stage_provider_entries"):
             BUILD.prepare_runtime_providers(fast=True)
-        self.assertEqual(run.call_count, 5)
-        for call in run.call_args_list[:2]:
+        self.assertEqual(run.call_count, 6)
+        for call in run.call_args_list[:3]:
             self.assertEqual(call.kwargs["env"]["CARGO_TARGET_DIR"], str(root / "target" / "wasm-workers"))
             self.assertNotIn("wasm-offline-worker", call.kwargs["env"]["CARGO_TARGET_DIR"])
-        self.assertNotIn("env", run.call_args_list[2].kwargs)
+        self.assertNotIn("env", run.call_args_list[3].kwargs)
 
     def test_same_target_fast_providers_build_sequentially(self):
         lock = threading.Lock()
@@ -221,6 +221,7 @@ class BuildWebTests(unittest.TestCase):
         )
         targets = {name: str(target) for name, _, _, target in BUILD.worker_providers()}
         self.assertEqual(targets["m1_cad_worker"], targets["boardstudio_offline_worker"])
+        self.assertEqual(targets["boardstudio_mechanical_worker"], targets["m1_cad_worker"])
         self.assertNotIn("wasm-offline-worker", targets["boardstudio_offline_worker"])
 
     def test_two_fast_builds_skip_staging_and_packaging_when_unchanged(self):
@@ -333,7 +334,8 @@ class BuildWebTests(unittest.TestCase):
         root = self.root
         for path in ("web/assets/workbench-base.css", "web/assets/nested/modules/keep.txt",
                      "cad/wasm/pkg/cad.js", "renderer/pkg/renderer.js",
-                     "web/target/providers/cad-worker/m1_cad_worker.js"):
+                     "web/target/providers/cad-worker/m1_cad_worker.js",
+                     "web/target/providers/mechanical-worker/boardstudio_mechanical_worker.js"):
             self.write(path, path.encode())
         (catalogue := root / BUILD.MODULE_CATALOGUE).parent.mkdir(parents=True)
         catalogue.symlink_to(BUILD.ROOT / BUILD.MODULE_CATALOGUE)
@@ -366,11 +368,15 @@ class BuildWebTests(unittest.TestCase):
         self.assertLess(len(staged), 272 * 1024)
         self.assertEqual(staged, BUILD.minify_json_text(parts.read_text()).encode())
         for relative in ("cad/cad.js", "renderer/renderer.js", "cad-worker/m1_cad_worker.js",
-                         "cad-worker/entry.js", "cad-worker/mechanical.js"):
+                         "cad-worker/entry.js", "mechanical-worker/boardstudio_mechanical_worker.js",
+                         "mechanical-worker/entry.js"):
             self.assertEqual((site / "assets" / relative).read_text(), (dev / relative).read_text(), relative)
+        self.assertFalse((dev / "cad-worker/mechanical.js").exists())
         self.assertEqual((dev / "cad-worker/entry.js").read_text(),
                          'import init, { start_cad_worker } from "./m1_cad_worker.js";\nawait init();\n'
                          'start_cad_worker(new URL("../cad/boardstudio_cad_wasm.js", import.meta.url).href);\n')
+        self.assertIn('import init, { resolve_accepted_mechanical_frame } from "./boardstudio_mechanical_worker.js";',
+                      (dev / "mechanical-worker/entry.js").read_text())
         defn = {"id": "m0", "name": "n", "family": "f", "variant": "v", "board": {"contours": []}, "electrical": {"protocol": "i2c"}}
         host = {"definitions": [{"name": "Horizontal", "hardwareProfile": {"vikRole": "host"}}]}
         for mods, exc in (([{"row": "r", "definition": defn}], ValueError),
@@ -417,7 +423,8 @@ class BuildWebTests(unittest.TestCase):
         self.write("site/assets/app.wasm", b"app")
         self.write("site/assets/modules-index.json", b"{}")
         optional = ["assets/ergogen-models/m.step", "assets/cad/kernel.wasm",
-                    "assets/cad-worker/bundled-step/m.bstep", "assets/modules/m.json"]
+                    "assets/cad-worker/bundled-step/m.bstep", "assets/modules/m.json",
+                    "assets/mechanical-worker/boardstudio_mechanical_worker_bg.wasm"]
         for relative in optional:
             self.write("site/" + relative, b"on demand")
         worker = self.write("offline-worker/boardstudio_offline_worker.js", b"export function initSync(){}").parent

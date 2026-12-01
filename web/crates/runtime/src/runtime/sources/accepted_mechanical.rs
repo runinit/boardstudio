@@ -145,7 +145,7 @@ impl MechanicalWorker {
     fn new() -> Result<Self, String> {
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
-        let url = crate::platform::resource_url("assets/cad-worker/mechanical.js")?;
+        let url = crate::platform::resource_url("assets/mechanical-worker/entry.js")?;
         Worker::new_with_options(&url, &options)
             .map(|worker| Self {
                 worker,

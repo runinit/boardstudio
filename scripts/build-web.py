@@ -27,7 +27,8 @@ ROUTES = {"subpath": "/boardstudio/", "root": "/"}
 DEFAULT_ROUTES = ("subpath",)
 MODULE_CATALOGUE = "catalogue/modules/imported-modules.json"
 PARTS_CATALOGUE = "catalogue/parts/imported-parts.json"
-ON_DEMAND_PREFIXES = ("assets/ergogen-models/", "assets/cad/", "assets/cad-worker/bundled-step/", "assets/modules/")
+ON_DEMAND_PREFIXES = ("assets/ergogen-models/", "assets/cad/", "assets/cad-worker/bundled-step/",
+                      "assets/modules/", "assets/mechanical-worker/")
 # Cargo config already passes the getrandom WASM cfg to every build.
 DX_FLAGS = ("--wasm-js-cfg", "false")
 PAGE_TARGET = WEB / "target/page"
@@ -103,6 +104,7 @@ def run(command, *, cwd=ROOT, env=None):
 def worker_providers():
     return (
         ("m1_cad_worker", WEB / "target/providers/cad-worker", "cad-worker", ROOT / "target/wasm-workers"),
+        ("boardstudio_mechanical_worker", WEB / "target/providers/mechanical-worker", "mechanical-worker", ROOT / "target/wasm-workers"),
         ("boardstudio_offline_worker", OFFLINE_WORKER, "service-worker", ROOT / "target/wasm-workers"),
     )
 
@@ -225,6 +227,8 @@ def _stage_provider_entries(assets: Path, provider_root: Path, *, include_site_a
     shutil.copytree(provider_root / "cad/wasm/pkg", assets / "cad", dirs_exist_ok=True)
     shutil.copytree(provider_root / "web/target/providers/cad-worker", assets / "cad-worker",
                     dirs_exist_ok=True)
+    shutil.copytree(provider_root / "web/target/providers/mechanical-worker", assets / "mechanical-worker",
+                    dirs_exist_ok=True)
     shutil.copytree(provider_root / "renderer/pkg", assets / "renderer", dirs_exist_ok=True)
     baked_loader = _stage_baked_step(assets / "cad-worker", provider_root)
     loader_argument = ", loadBakedStep" if baked_loader else ""
@@ -234,9 +238,10 @@ def _stage_provider_entries(assets: Path, provider_root: Path, *, include_site_a
         + 'await init();\n'
         + f'start_cad_worker(new URL("../cad/boardstudio_cad_wasm.js", import.meta.url).href{loader_argument});\n'
     )
+    (assets / "cad-worker/mechanical.js").unlink(missing_ok=True)
 
-    (assets / "cad-worker/mechanical.js").write_text(
-        'import init, { resolve_accepted_mechanical_frame } from "./m1_cad_worker.js";\n'
+    (assets / "mechanical-worker/entry.js").write_text(
+        'import init, { resolve_accepted_mechanical_frame } from "./boardstudio_mechanical_worker.js";\n'
         'const ready = init().then(() => ({ ok: true }), error => ({ error }));\n'
         'self.onmessage = async ({ data }) => {\n'
         '    try {\n'
@@ -534,8 +539,8 @@ def bake_bundled_step():
 
 def provider_inputs():
     return [ROOT / "cad/wasm/pkg", ROOT / "renderer/pkg", WEB / "target/providers/cad-worker",
-            WEB / "target/providers/bundled-step", ROOT / MODULE_CATALOGUE,
-            ROOT / PARTS_CATALOGUE, Path(__file__)]
+            WEB / "target/providers/mechanical-worker", WEB / "target/providers/bundled-step",
+            ROOT / MODULE_CATALOGUE, ROOT / PARTS_CATALOGUE, Path(__file__)]
 
 
 def prepare_runtime_providers(fast=False):
@@ -573,8 +578,8 @@ def prepare_runtime_providers(fast=False):
         else:
             run(command)
     bake_bundled_step()
-    outputs = [WEB / "assets" / name for name in ("cad", "renderer", "cad-worker", "modules-index.json",
-                                                     "modules", "imported-parts.min.json")]
+    outputs = [WEB / "assets" / name for name in ("cad", "renderer", "cad-worker", "mechanical-worker",
+                                                     "modules-index.json", "modules", "imported-parts.min.json")]
     stamp = WEB / "target/providers/.staged-assets.json"
     current = snapshot(provider_inputs()) if fast else None
     if fast and stamp.is_file() and stamp_matches(stamp, lambda: {"inputs": current, "outputs": snapshot(outputs)}):
