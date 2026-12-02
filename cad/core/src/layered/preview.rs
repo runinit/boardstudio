@@ -4,8 +4,9 @@ use super::{
     bands::canonical_f64_bits,
     brep3d::orthonormal_frame,
     case_context, check_coordinates, check_op_span, contours, is_pure_flat_sheet,
-    layered_and_3d_ops, preview_flat_sheet_mesh, region_features, region_inputs, snap_heights,
-    snap_spans,
+    layered_and_3d_ops, preview_flat_sheet_mesh,
+    region::{self, RingOps},
+    region_features, region_inputs, snap_heights, snap_spans,
     tessellation::{chord_span, triangulate_planar_rings},
 };
 use crate::mesh::{Point3, Vector3, place_triangle, push_generated_triangle};
@@ -24,7 +25,8 @@ const PREVIEW_DEFLECTION_MM: f64 = 0.15;
 const PREVIEW_ANGULAR_RAD: f64 = 0.5;
 const JOIN_EPS: f64 = 1e-5;
 type Bounds = [f64; 4];
-type Profile = Vec<PreviewRegion>;
+type PreviewRegion = region::Region<PreviewRing>;
+type Profile = region::Profile<PreviewRing>;
 type Triangle = [Point3; 3];
 
 #[derive(Clone)]
@@ -115,22 +117,65 @@ impl PreviewRing {
     }
 }
 
-#[derive(Clone)]
-struct PreviewRegion {
-    outer: PreviewRing,
-    holes: Vec<PreviewRing>,
-}
+impl RingOps for PreviewRing {
+    type Error = ();
 
-impl PreviewRegion {
-    fn filled(outer: PreviewRing) -> Self {
-        Self {
-            outer,
-            holes: vec![],
-        }
+    fn bounds_disjoint(&self, other: &Self) -> bool {
+        disjoint(self, other)
     }
 
-    fn rings(&self) -> impl Iterator<Item = &PreviewRing> {
-        std::iter::once(&self.outer).chain(&self.holes)
+    fn same_path(&self, other: &Self) -> bool {
+        PreviewRing::same_path(self, other)
+    }
+
+    fn ccw(self) -> Self {
+        self
+    }
+
+    fn boolean_pair(
+        &self,
+        other: &Self,
+        op: BooleanOp,
+    ) -> Result<(Vec<Self>, Vec<Self>, BooleanResultInfo), ()> {
+        if disjoint(self, other) {
+            return match op {
+                BooleanOp::And => Ok((Vec::new(), Vec::new(), BooleanResultInfo::Disjoint)),
+                BooleanOp::Not => Ok((vec![self.clone()], Vec::new(), BooleanResultInfo::Disjoint)),
+                BooleanOp::Or | BooleanOp::Xor => Ok((
+                    vec![self.clone(), other.clone()],
+                    Vec::new(),
+                    BooleanResultInfo::Disjoint,
+                )),
+            };
+        }
+        let result = pair(self, other, op).ok_or(())?;
+        let info = result.result_info;
+        let pos = result_rings(result.pos_plines).ok_or(())?;
+        let neg = result_rings(result.neg_plines).ok_or(())?;
+        Ok((pos, neg, info))
+    }
+
+    fn contains_ring(&self, inner: &Self) -> Result<bool, ()> {
+        contains(self, inner).ok_or(())
+    }
+
+    fn assemble_regions(outers: Vec<Self>, holes: Vec<Self>) -> Result<Profile, ()> {
+        assign_holes(outers, holes).ok_or(())
+    }
+
+    fn validate_union_exterior(&self) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn error(_message: &'static str) {}
+
+    fn on_void_island(
+        _region: &PreviewRegion,
+        _cutter: &Self,
+        _pos: Vec<Self>,
+        _neg: Vec<Self>,
+    ) -> Result<Profile, ()> {
+        Err(())
     }
 }
 
@@ -207,185 +252,16 @@ fn assign_holes(outers: Vec<PreviewRing>, holes: Vec<PreviewRing>) -> Option<Pro
     for hole in holes {
         let mut owner = None;
         for (i, region) in regions.iter().enumerate() {
-            if contains(&region.outer, &hole)? {
+            if contains(region.outer(), &hole)? {
                 if owner.is_some() {
                     return None;
                 }
                 owner = Some(i);
             }
         }
-        regions[owner?].holes.push(hole);
+        regions[owner?].holes_mut().push(hole);
     }
     Some(regions)
-}
-
-/// Union a pair whose material exteriors overlap. Keep only the portions of
-/// either side's voids that the other material has not filled.
-fn merge_regions(a: &PreviewRegion, b: &PreviewRegion) -> Option<Option<PreviewRegion>> {
-    if disjoint(&a.outer, &b.outer) {
-        return Some(None);
-    }
-    for (region, added) in [(a, b), (b, a)] {
-        for hole in &region.holes {
-            if contains(hole, &added.outer)? {
-                return Some(None); // An island inside an owned void.
-            }
-        }
-    }
-    let outer = pair(&a.outer, &b.outer, BooleanOp::Or)?;
-    if matches!(outer.result_info, BooleanResultInfo::Disjoint) {
-        return Some(None);
-    }
-    let outer_ring = match outer.result_info {
-        BooleanResultInfo::Pline2InsidePline1 | BooleanResultInfo::Overlapping => a.outer.clone(),
-        BooleanResultInfo::Pline1InsidePline2 => b.outer.clone(),
-        _ => {
-            let [ring] = result_rings(outer.pos_plines)?.try_into().ok()?;
-            ring
-        }
-    };
-    let mut holes = result_rings(outer.neg_plines)?;
-    for (region, added) in [(a, b), (b, a)] {
-        for hole in &region.holes {
-            if disjoint(hole, &added.outer) {
-                holes.push(hole.clone());
-                continue;
-            }
-            let trimmed = pair(hole, &added.outer, BooleanOp::Not)?;
-            if !trimmed.neg_plines.is_empty() {
-                return None;
-            }
-            holes.extend(result_rings(trimmed.pos_plines)?);
-        }
-    }
-    for a_hole in &a.holes {
-        for b_hole in &b.holes {
-            if !disjoint(a_hole, b_hole) {
-                let overlap = pair(a_hole, b_hole, BooleanOp::And)?;
-                holes.extend(result_rings(overlap.pos_plines)?);
-            }
-        }
-    }
-    // A clipped void can share edges with the intersection of two voids.
-    // Consolidate only when both inputs had holes.
-    if !a.holes.is_empty() && !b.holes.is_empty() {
-        let mut voids = vec![];
-        for hole in holes {
-            union_preview(&mut voids, PreviewRegion::filled(hole))?;
-        }
-        if voids.iter().any(|region| !region.holes.is_empty()) {
-            return None;
-        }
-        holes = voids.into_iter().map(|region| region.outer).collect();
-    }
-    Some(Some(PreviewRegion {
-        outer: outer_ring,
-        holes,
-    }))
-}
-
-fn union_preview(profile: &mut Profile, mut added: PreviewRegion) -> Option<()> {
-    let mut i = 0;
-    while i < profile.len() {
-        if let Some(merged) = merge_regions(&profile[i], &added)? {
-            added = merged;
-            profile.remove(i);
-            i = 0; // The grown exterior may now reach an earlier island.
-        } else {
-            i += 1;
-        }
-    }
-    profile.push(added);
-    Some(())
-}
-
-fn difference_region(region: &PreviewRegion, cutter: &PreviewRing) -> Option<Profile> {
-    if disjoint(&region.outer, cutter) {
-        return Some(vec![region.clone()]);
-    }
-    if region.outer.same_path(cutter) {
-        return Some(vec![]);
-    }
-    let mut cutter = cutter.clone();
-    let mut holes = region.holes.clone();
-    let mut i = 0;
-    while i < holes.len() {
-        if disjoint(&cutter, &holes[i]) {
-            i += 1;
-            continue;
-        }
-        let merged = pair(&cutter, &holes[i], BooleanOp::Or)?;
-        if matches!(merged.result_info, BooleanResultInfo::Disjoint) {
-            i += 1;
-            continue;
-        }
-        if matches!(merged.result_info, BooleanResultInfo::Pline1InsidePline2)
-            || cutter.same_path(&holes[i])
-        {
-            return Some(vec![region.clone()]);
-        }
-        if !merged.neg_plines.is_empty() {
-            return None;
-        }
-        let [merged_ring] = result_rings(merged.pos_plines)?.try_into().ok()?;
-        cutter = merged_ring;
-        holes.swap_remove(i);
-        i = 0;
-    }
-    let result = pair(&region.outer, &cutter, BooleanOp::Not)?;
-    let outers = result_rings(result.pos_plines)?;
-    if outers.is_empty() {
-        return Some(vec![]);
-    }
-    holes.extend(result_rings(result.neg_plines)?);
-    if matches!(result.result_info, BooleanResultInfo::Pline2InsidePline1) {
-        let [outer] = outers.try_into().ok()?;
-        return Some(vec![PreviewRegion { outer, holes }]);
-    }
-    if matches!(result.result_info, BooleanResultInfo::Disjoint) {
-        return Some(vec![region.clone()]);
-    }
-    assign_holes(outers, holes)
-}
-
-fn difference_preview(profile: &[PreviewRegion], cutter: &PreviewRing) -> Option<Profile> {
-    let mut result = vec![];
-    for region in profile {
-        result.extend(difference_region(region, cutter)?);
-    }
-    Some(result)
-}
-
-fn intersect_region(region: &PreviewRegion, ring: &PreviewRing) -> Option<Profile> {
-    if disjoint(&region.outer, ring) {
-        return Some(vec![]);
-    }
-    let intersection = pair(&region.outer, ring, BooleanOp::And)?;
-    let mut material = assign_holes(
-        result_rings(intersection.pos_plines)?,
-        result_rings(intersection.neg_plines)?,
-    )?;
-    for hole in &region.holes {
-        if !disjoint(ring, hole) {
-            material = difference_preview(&material, hole)?;
-        }
-    }
-    Some(material)
-}
-
-fn subtract_preview(a: &[PreviewRegion], b: &[PreviewRegion]) -> Option<Profile> {
-    let mut remaining = a.to_vec();
-    for cut in b {
-        let mut next = vec![];
-        for region in remaining {
-            next.extend(difference_region(&region, &cut.outer)?);
-            for island in &cut.holes {
-                next.extend(intersect_region(&region, island)?);
-            }
-        }
-        remaining = next;
-    }
-    Some(remaining)
 }
 
 fn checked_region(outer: PreviewRing, holes: Vec<PreviewRing>) -> Option<PreviewRegion> {
@@ -404,7 +280,7 @@ fn checked_region(outer: PreviewRing, holes: Vec<PreviewRing>) -> Option<Preview
             }
         }
     }
-    Some(PreviewRegion { outer, holes })
+    Some(PreviewRegion::from_parts(outer, holes))
 }
 
 #[derive(Clone, Copy)]
@@ -483,18 +359,18 @@ fn apply(
                     for ring in region.rings() {
                         check(ring, false)?;
                     }
-                    union_preview(&mut result, region.clone())?;
+                    region::union_region_into(&mut result, region.clone()).ok()?;
                 }
             }
             Operation::Cut(profile) => {
                 for ring in profile.iter().flat_map(PreviewRegion::rings) {
                     check(ring, true)?;
                 }
-                result = subtract_preview(&result, profile)?;
+                result = region::subtract_profile(&result, profile).ok()?;
             }
             Operation::Bore(ring) => {
                 check(ring, true)?;
-                result = difference_preview(&result, ring)?;
+                result = region::difference_profile(&result, ring).ok()?;
             }
             Operation::Taper(cone) => {
                 let [r0, r1] = band.map(|end| cone.radius(end, feature.span));
@@ -507,10 +383,10 @@ fn apply(
                 let mut owner = None;
                 let mut overlaps_exterior = false;
                 'regions: for (i, region) in result.iter().enumerate() {
-                    if disjoint(&region.outer, &large) {
+                    if disjoint(region.outer(), &large) {
                         continue;
                     }
-                    let overlap = pair(&region.outer, &large, BooleanOp::And)?;
+                    let overlap = pair(region.outer(), &large, BooleanOp::And)?;
                     overlaps_exterior |= !overlap.pos_plines.is_empty();
                     if !matches!(overlap.result_info, BooleanResultInfo::Pline2InsidePline1) {
                         if !overlap.pos_plines.is_empty() {
@@ -519,7 +395,7 @@ fn apply(
                         continue;
                     }
                     let mut keep = vec![];
-                    for hole in &region.holes {
+                    for hole in region.holes() {
                         if disjoint(hole, &large) {
                             keep.push(hole.clone());
                             continue;
@@ -555,7 +431,7 @@ fn apply(
                 }
                 if let Some((i, mut holes)) = owner {
                     holes.push(section);
-                    result[i].holes = holes;
+                    *result[i].holes_mut() = holes;
                     active_cones.push(ActiveCone { small, large });
                 } else if overlaps_exterior {
                     return None;
@@ -569,7 +445,8 @@ fn apply(
 fn same_profile(a: &[PreviewRegion], b: &[PreviewRegion]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(a, b)| {
-            a.holes.len() == b.holes.len() && a.rings().zip(b.rings()).all(|(a, b)| a.same_path(b))
+            a.holes().len() == b.holes().len()
+                && a.rings().zip(b.rings()).all(|(a, b)| a.same_path(b))
         })
 }
 
@@ -692,7 +569,7 @@ fn preview_regions(input: &PreparedCaseIR) -> Option<Vec<Triangle>> {
                 let mut cutter = vec![PreviewRegion::filled(outer.clone())];
                 for hole in &gasket.holes {
                     let ring = PreviewRing::new(contours::polygon(hole).ok()?.pline().clone())?;
-                    cutter = difference_preview(&cutter, &ring)?;
+                    cutter = region::difference_profile(&cutter, &ring).ok()?;
                 }
                 feature.operation = Operation::Cut(cutter);
             }
@@ -846,39 +723,16 @@ fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> 
                     return None;
                 }
                 let ring = op_ring(ring, id, false)?;
-                // Cavalier offsets a CCW ring inward for a positive distance.
-                let offsets = ring.0.pline.parallel_offset_opt(
-                    inset.abs(),
-                    &PlineOffsetOptions {
-                        handle_self_intersects: false,
-                        touching_loop_behavior: TouchingLoopBehavior::Separate,
-                        coincident_segment_behavior: CoincidentSegmentBehavior::Discard,
-                        ..Default::default()
-                    },
-                );
-                let inner = {
-                    // Cavalier reports inward-offset islands and trapped voids as
-                    // separate loops. Keep the exact kernel's sign convention
-                    // (contours.rs): positive-area loops are material, the rest are
-                    // voids owned by an outer loop.
-                    let mut outers = vec![];
-                    let mut holes = vec![];
-                    for pline in offsets {
-                        let positive = pline.area() > 0.0;
-                        let ring = PreviewRing::new(pline)?;
-                        if positive {
-                            outers.push(ring);
-                        } else {
-                            holes.push(ring);
-                        }
-                    }
-                    if outers.is_empty() {
-                        return None;
-                    }
-                    assign_holes(outers, holes)?
-                };
+                let inner = region::offset_loops(&ring, &ring.0.pline, -inset.abs(), |_, pline| {
+                    let positive = pline.area() > 0.0;
+                    Ok(Some((PreviewRing::new(pline).ok_or(())?, positive)))
+                })
+                .ok()?;
+                if inner.is_empty() {
+                    return None;
+                }
                 let cutter = if *inset > 0. {
-                    subtract_preview(&[PreviewRegion::filled(ring)], &inner)?
+                    region::subtract_profile(&[PreviewRegion::filled(ring)], &inner).ok()?
                 } else {
                     inner
                 };
@@ -895,10 +749,13 @@ fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> 
     if !constrained.is_empty() {
         let mut footprint = vec![];
         for ring in extrudes {
-            union_preview(&mut footprint, PreviewRegion::filled(ring))?;
+            region::union_region_into(&mut footprint, PreviewRegion::filled(ring)).ok()?;
         }
         for ring in constrained {
-            if !subtract_preview(&[PreviewRegion::filled(ring)], &footprint)?.is_empty() {
+            if !region::subtract_profile(&[PreviewRegion::filled(ring)], &footprint)
+                .ok()?
+                .is_empty()
+            {
                 return None;
             }
         }
@@ -928,17 +785,17 @@ fn connected(bands: &[Band]) -> Option<bool> {
         let ids: Vec<_> = band.lower.iter().map(|_| components.add()).collect();
         for (lower, &id) in band.lower.iter().zip(&ids) {
             for (upper, &old) in previous.iter().zip(&previous_ids) {
-                if disjoint(&lower.outer, &upper.outer) {
+                if disjoint(lower.outer(), upper.outer()) {
                     continue;
                 }
-                if lower.outer.same_path(&upper.outer) {
+                if lower.outer().same_path(upper.outer()) {
                     // Strictly interior holes cannot remove the shared outer collar.
                     components.join(id, old);
                     continue;
                 }
-                let mut overlap = intersect_region(lower, &upper.outer)?;
-                for hole in &upper.holes {
-                    overlap = difference_preview(&overlap, hole)?;
+                let mut overlap = region::intersect_region(lower, upper.outer()).ok()?;
+                for hole in upper.holes() {
+                    overlap = region::difference_profile(&overlap, hole).ok()?;
                 }
                 if !overlap.is_empty() {
                     components.join(id, old);
@@ -1191,8 +1048,8 @@ impl Level {
             (Rc::clone(below), Rc::clone(above))
         } else {
             (
-                Rc::new(subtract_preview(below, above)?),
-                Rc::new(subtract_preview(above, below)?),
+                Rc::new(region::subtract_profile(below, above).ok()?),
+                Rc::new(region::subtract_profile(above, below).ok()?),
             )
         };
         let mut rings: HashMap<_, &PreviewRing> = HashMap::new();
@@ -1341,7 +1198,7 @@ fn mesh_bands(bands: &[Band], triangles: &mut Vec<Triangle>) -> Option<()> {
             return None;
         }
         for (lower, upper) in band.lower.iter().zip(band.upper.iter()) {
-            if lower.holes.len() != upper.holes.len() {
+            if lower.holes().len() != upper.holes().len() {
                 return None;
             }
             for ((a, b), hole) in lower

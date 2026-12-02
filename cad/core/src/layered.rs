@@ -10,6 +10,7 @@ mod brep3d;
 mod contours;
 mod pcb;
 pub(super) mod preview;
+mod region;
 pub(crate) mod tessellation;
 mod topology;
 mod validation;

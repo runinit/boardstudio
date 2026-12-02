@@ -166,7 +166,7 @@ fn fast_preview_matches_exact_sheet_bounds_volume_and_cap_planes() {
     lower(&mut pad);
     let tolerance = 1e-4;
     for (input, levels) in [(plate, [0., 4.]), (pad, [0.5, 2.])] {
-        let fast = crate::preview_flat_sheet_mesh(&input).unwrap().unwrap();
+        let fast = preview_flat_sheet_mesh(&input).unwrap().unwrap();
         assert_eq!(
             crate::preview_layered_mesh(&input).unwrap(),
             Some(fast.clone())

@@ -1,5 +1,5 @@
 pub(super) mod parse;
-use super::{Feature, circle};
+use super::{Feature, circle, region};
 use cavalier_contours::{core::math::Vector2, polyline::*, static_aabb2d_index::StaticAABB2DIndex};
 pub(super) use parse::{cavity_polygon, exact_ring_to_ring, polygon};
 use std::{cell::OnceCell, rc::Rc};
@@ -387,27 +387,8 @@ fn collapse_micro_segments(ring: &mut Ring) {
         ring.remove_vertex(index);
     }
 }
-#[derive(Clone)]
-pub(super) struct Region {
-    outer: Ring,
-    holes: Vec<Ring>,
-}
-
-impl Region {
-    /// Read-only access keeps the strict-containment and pairwise-disjoint hole invariants intact.
-    pub(super) fn outer(&self) -> &Ring {
-        &self.outer
-    }
-
-    pub(super) fn holes(&self) -> &[Ring] {
-        &self.holes
-    }
-
-    pub(super) fn into_parts(self) -> (Ring, Vec<Ring>) {
-        (self.outer, self.holes)
-    }
-}
-pub(super) type Profile = Vec<Region>;
+pub(super) type Region = region::Region<Ring>;
+pub(super) type Profile = region::Profile<Ring>;
 pub(super) fn validate(r: &Ring) -> Result<(), String> {
     if r.sources().len() != r.vertex_count() {
         return Err("contour is missing structural segment sources".into());
@@ -513,10 +494,7 @@ pub(super) fn from_normalized_region(
             }
         }
     }
-    Ok(vec![Region {
-        outer: outer_ring,
-        holes: hole_rings,
-    }])
+    Ok(vec![Region::from_parts(outer_ring, hole_rings)])
 }
 fn ccw(mut r: Ring) -> Ring {
     if r.area() < 0. {
@@ -620,45 +598,91 @@ fn contained(outer: &Ring, inner: &Ring) -> Result<bool, String> {
     let (_, _, info) = pair(outer, inner, BooleanOp::And)?;
     Ok(matches!(info, BooleanResultInfo::Pline2InsidePline1))
 }
-pub(super) fn from_rings(rings: Vec<(Ring, bool)>) -> Result<Profile, String> {
-    for (ring, _) in &rings {
+impl region::RingOps for Ring {
+    type Error = String;
+
+    fn bounds_disjoint(&self, other: &Self) -> bool {
+        matches!(
+            (self.cached_bounds(), other.cached_bounds()),
+            (Some(a), Some(b)) if aabb_disjoint(a, b)
+        )
+    }
+
+    fn same_path(&self, other: &Self) -> bool {
+        Ring::same_path(self, other)
+    }
+
+    fn ccw(self) -> Self {
+        ccw(self)
+    }
+
+    fn boolean_pair(
+        &self,
+        other: &Self,
+        op: BooleanOp,
+    ) -> Result<(Vec<Self>, Vec<Self>, BooleanResultInfo), String> {
+        pair(self, other, op)
+    }
+
+    fn contains_ring(&self, inner: &Self) -> Result<bool, String> {
+        contained(self, inner)
+    }
+
+    fn assemble_regions(outers: Vec<Self>, holes: Vec<Self>) -> Result<Profile, String> {
+        assemble_regions(outers, holes)
+    }
+
+    fn validate_union_exterior(&self) -> Result<(), String> {
+        validate(self).map_err(|error| format!("2D union exterior: {error}"))
+    }
+
+    fn error(message: &'static str) -> String {
+        message.to_string()
+    }
+
+    fn on_void_island(
+        region: &Region,
+        cutter: &Self,
+        pos: Vec<Self>,
+        neg: Vec<Self>,
+    ) -> Result<Profile, String> {
+        let void = assemble_regions(pos, neg)?;
+        // This union contains only old voids and possibly the cutter.
+        // Keep its inner rings as material, then apply the complete cutter.
+        let remaining = region::subtract_profile(std::slice::from_ref(region), &void)?;
+        difference(&remaining, cutter)
+    }
+}
+
+fn assemble_regions(outers: Vec<Ring>, holes: Vec<Ring>) -> Result<Profile, String> {
+    for ring in outers.iter().chain(&holes) {
         validate(ring)?;
     }
-    let mut p: Profile = rings
-        .iter()
-        .filter(|(_, positive)| *positive)
-        .map(|(r, _)| Region {
-            outer: ccw(r.clone()),
-            holes: vec![],
-        })
-        .collect();
-    for (h, positive) in &rings {
-        if *positive {
-            continue;
-        }
+    let mut p: Profile = outers.into_iter().map(|r| Region::filled(ccw(r))).collect();
+    for h in holes {
         let mut owners = vec![];
         for (i, r) in p.iter().enumerate() {
-            if contained(&r.outer, h)? {
+            if contained(r.outer(), &h)? {
                 owners.push(i);
             }
         }
         let owner = owners
             .into_iter()
-            .min_by(|&a, &b| p[a].outer.area().total_cmp(&p[b].outer.area()))
+            .min_by(|&a, &b| p[a].outer().area().total_cmp(&p[b].outer().area()))
             .ok_or("2D hole has no fully containing material owner")?;
-        for existing in &p[owner].holes {
+        for existing in p[owner].holes() {
             // `difference()` requires pairwise-disjoint holes, so touching holes fail
             // closed here rather than slipping a degenerate region into topology/CDT.
-            let (_, _, info) = pair(existing, h, BooleanOp::And)?;
+            let (_, _, info) = pair(existing, &h, BooleanOp::And)?;
             if !matches!(info, BooleanResultInfo::Disjoint) {
                 return Err("2D hole interiors overlap or touch".into());
             }
         }
-        p[owner].holes.push(ccw(h.clone()));
+        p[owner].holes_mut().push(ccw(h));
     }
     for i in 0..p.len() {
         for j in i + 1..p.len() {
-            let (overlap, _, info) = pair(&p[i].outer, &p[j].outer, BooleanOp::And)?;
+            let (overlap, _, info) = pair(p[i].outer(), p[j].outer(), BooleanOp::And)?;
             if overlap.is_empty() {
                 continue;
             }
@@ -668,8 +692,8 @@ pub(super) fn from_rings(rings: Vec<(Ring, bool)>) -> Result<Profile, String> {
                 _ => return Err("2D material exteriors overlap or touch".into()),
             };
             let mut island = false;
-            for h in &p[large].holes {
-                if contained(h, &p[small].outer)? {
+            for h in p[large].holes() {
+                if contained(h, p[small].outer())? {
                     island = true;
                 }
             }
@@ -681,229 +705,27 @@ pub(super) fn from_rings(rings: Vec<(Ring, bool)>) -> Result<Profile, String> {
     Ok(p)
 }
 
-/// Direct union of two material regions with hole lineage.
-///
-/// This replaces the old complement-based `union`: instead of building a
-/// synthetic `frame` ring and running every operand through two `from_rings`
-/// passes, overlapping exteriors merge pairwise, voids survive only where
-/// neither material fills them, and disjoint or island-nested exteriors stay
-/// separate regions. `Ok(None)` means the regions stay separate; `Err` fails
-/// closed on ambiguous void topology.
-fn merge_regions(a: &Region, b: &Region) -> Result<Option<Region>, String> {
-    if let (Some(a_box), Some(b_box)) = (a.outer.cached_bounds(), b.outer.cached_bounds())
-        && aabb_disjoint(a_box, b_box)
-    {
-        return Ok(None);
-    }
-    // A material island fully inside the other side's void is not a merge.
-    for (region, added) in [(a, b), (b, a)] {
-        for hole in &region.holes {
-            if contained(hole, &added.outer)? {
-                return Ok(None);
-            }
+pub(super) fn from_rings(rings: Vec<(Ring, bool)>) -> Result<Profile, String> {
+    let mut outers = Vec::new();
+    let mut holes = Vec::new();
+    for (ring, positive) in rings {
+        if positive {
+            outers.push(ring);
+        } else {
+            holes.push(ring);
         }
     }
-    let (pos, neg, info) = pair(&a.outer, &b.outer, BooleanOp::Or)?;
-    if matches!(info, BooleanResultInfo::Disjoint) {
-        return Ok(None);
-    }
-    let outer = match info {
-        BooleanResultInfo::Pline2InsidePline1 | BooleanResultInfo::Overlapping => a.outer.clone(),
-        BooleanResultInfo::Pline1InsidePline2 => b.outer.clone(),
-        _ => {
-            let [ring] = pos
-                .try_into()
-                .map_err(|_| "2D union produced no single exterior")?;
-            ring
-        }
-    };
-    let mut holes = neg;
-    for (region, added) in [(a, b), (b, a)] {
-        for hole in &region.holes {
-            if let (Some(h_box), Some(a_box)) = (hole.cached_bounds(), added.outer.cached_bounds())
-                && aabb_disjoint(h_box, a_box)
-            {
-                holes.push(hole.clone());
-                continue;
-            }
-            let (kept, filled, _) = pair(hole, &added.outer, BooleanOp::Not)?;
-            if !filled.is_empty() {
-                return Err("unsupported void union in 2D merge".into());
-            }
-            holes.extend(kept);
-        }
-    }
-    for a_hole in &a.holes {
-        for b_hole in &b.holes {
-            if let (Some(x), Some(y)) = (a_hole.cached_bounds(), b_hole.cached_bounds())
-                && aabb_disjoint(x, y)
-            {
-                continue;
-            }
-            let (overlap, _, _) = pair(a_hole, b_hole, BooleanOp::And)?;
-            holes.extend(overlap);
-        }
-    }
-    // A clipped void can share edges with the intersection of two voids.
-    // Consolidate only when both inputs had holes.
-    if !a.holes.is_empty() && !b.holes.is_empty() {
-        let mut voids = vec![];
-        for hole in holes {
-            union_region_into(
-                &mut voids,
-                Region {
-                    outer: hole,
-                    holes: vec![],
-                },
-            )?;
-        }
-        if voids.iter().any(|region| !region.holes.is_empty()) {
-            return Err("unsupported void union in 2D merge".into());
-        }
-        holes = voids.into_iter().map(|region| region.outer).collect();
-    }
-    Ok(Some(Region { outer, holes }))
+    assemble_regions(outers, holes)
 }
-/// Folds one region into a disjoint profile, merging every exterior it touches.
-/// The grown region restarts the scan because it may now reach an earlier island.
-fn union_region_into(out: &mut Profile, mut added: Region) -> Result<(), String> {
-    validate(&added.outer).map_err(|error| format!("2D union exterior: {error}"))?;
-    let mut i = 0;
-    while i < out.len() {
-        match merge_regions(&out[i], &added)? {
-            Some(merged) => {
-                added = merged;
-                out.remove(i);
-                i = 0;
-            }
-            None => i += 1,
-        }
-    }
-    out.push(added);
-    Ok(())
-}
+
 pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> {
-    let cutter_extents = cutter.cached_bounds();
-    let mut result = Vec::with_capacity(p.len());
-    'regions: for r in p {
-        if let (Some(outer_ext), Some(cut_ext)) = (r.outer.cached_bounds(), cutter_extents)
-            && aabb_disjoint(outer_ext, cut_ext)
-        {
-            result.push(r.clone());
-            continue;
-        }
-        // Existing holes in `r` are already pairwise disjoint and strictly inside `r.outer`.
-        // Only merge `cutter` against holes whose bounds overlap the growing void.
-        let mut remaining_holes: Vec<(Ring, Option<[f64; 4]>)> = r
-            .holes
-            .iter()
-            .map(|h| (h.clone(), h.cached_bounds()))
-            .collect();
-        let mut pending = ccw(cutter.clone());
-        let mut pending_extents = cutter_extents;
-        loop {
-            let mut grew = false;
-            let mut i = 0;
-            while i < remaining_holes.len() {
-                if let (Some(pe), Some(he)) = (pending_extents, remaining_holes[i].1)
-                    && aabb_disjoint(pe, he)
-                {
-                    i += 1;
-                    continue;
-                }
-                let (pos, neg, info) = pair(&pending, &remaining_holes[i].0, BooleanOp::Or)?;
-                if !neg.is_empty() {
-                    let void = from_rings(
-                        pos.into_iter()
-                            .map(|ring| (ring, true))
-                            .chain(neg.into_iter().map(|ring| (ring, false)))
-                            .collect(),
-                    )?;
-                    // This union contains only old voids and possibly the cutter.
-                    // Keep its inner rings as material, then apply the complete cutter.
-                    let remaining = subtract_profile(&vec![r.clone()], &void)?;
-                    result.extend(difference(&remaining, cutter)?);
-                    continue 'regions;
-                }
-                if matches!(info, BooleanResultInfo::Disjoint) {
-                    i += 1;
-                    continue;
-                }
-                if pos.len() != 1 {
-                    return Err("unsupported touching void union".into());
-                }
-                pending = pos.into_iter().next().ok_or("empty positive void union")?;
-                pending_extents = pending.cached_bounds();
-                remaining_holes.remove(i);
-                grew = true;
-                break;
-            }
-            if !grew {
-                break;
-            }
-        }
-        let (pos, neg, info) = pair(&r.outer, &pending, BooleanOp::Not)?;
-        match info {
-            BooleanResultInfo::Disjoint => {
-                result.push(Region {
-                    outer: r.outer.clone(),
-                    holes: remaining_holes.into_iter().map(|(h, _)| h).collect(),
-                });
-                continue 'regions;
-            }
-            BooleanResultInfo::Pline2InsidePline1 if pos.len() == 1 => {
-                let mut holes: Vec<Ring> = remaining_holes.into_iter().map(|(h, _)| h).collect();
-                holes.extend(neg);
-                if let Some(outer) = pos.into_iter().next() {
-                    result.push(Region { outer, holes });
-                }
-                continue 'regions;
-            }
-            BooleanResultInfo::Pline1InsidePline2 | BooleanResultInfo::Overlapping
-                if pos.is_empty() =>
-            {
-                continue 'regions;
-            }
-            _ => {}
-        }
-        let mut outers = pos;
-        let mut holes = neg;
-        for (void, _) in remaining_holes {
-            let mut next = vec![];
-            for outer in outers {
-                let (pos, neg, _) = pair(&outer, &void, BooleanOp::Not)?;
-                next.extend(pos);
-                holes.extend(neg);
-            }
-            outers = next;
-        }
-        result.extend(from_rings(
-            outers
-                .into_iter()
-                .map(|r| (r, true))
-                .chain(holes.into_iter().map(|r| (r, false)))
-                .collect(),
-        )?);
-    }
-    Ok(result)
+    region::difference_profile(p, cutter)
 }
 pub(super) fn union(p: &Profile, add: &Ring) -> Result<Profile, String> {
-    let mut out = p.clone();
-    union_region_into(
-        &mut out,
-        Region {
-            outer: ccw(add.clone()),
-            holes: vec![],
-        },
-    )?;
-    Ok(out)
+    region::union_ring(p, add)
 }
 pub(super) fn union_profile(a: &Profile, b: &Profile) -> Result<Profile, String> {
-    let mut out = a.clone();
-    for region in b {
-        union_region_into(&mut out, region.clone())?;
-    }
-    Ok(out)
+    region::union_profile(a, b)
 }
 /// Offsets an arc-preserving `Ring` by a signed distance in millimeters
 /// (negative = inward shrink, positive = outward expansion) using Cavalier `parallel_offset_opt`,
@@ -913,28 +735,15 @@ pub(super) fn offset_ring(ring: &Ring, signed_distance: f64, id: &str) -> Result
         return Err(format!("ring '{id}' offset distance must be finite"));
     }
     let input = ccw(ring.clone());
-    if signed_distance == 0.0 {
-        return from_rings(vec![(input, true)]);
-    }
-    // For a CCW polyline, Cavalier positive offset moves left (inward),
-    // so negate standard signed distance (negative = inward).
-    let opts = PlineOffsetOptions {
-        handle_self_intersects: false,
-        touching_loop_behavior: TouchingLoopBehavior::Separate,
-        coincident_segment_behavior: CoincidentSegmentBehavior::Discard,
-        ..Default::default()
-    };
-    let offset_plines = input.pline().parallel_offset_opt(-signed_distance, &opts);
-    let mut rings = Vec::with_capacity(offset_plines.len());
-    for (loop_idx, pline) in offset_plines.into_iter().enumerate() {
+    region::offset_loops(&input, input.pline(), signed_distance, |loop_idx, pline| {
         if pline.vertex_count() < 2 {
-            continue;
+            return Ok(None);
         }
         let count = pline.vertex_count();
         let mut out = Ring::from_parts(pline, vec![None; count]);
         collapse_micro_segments(&mut out);
         if out.vertex_count() < 2 || out.area().abs() <= 1e-12 {
-            continue;
+            return Ok(None);
         }
         let mut sources = Vec::with_capacity(out.vertex_count());
         let mut clamped_bulges = Vec::new();
@@ -974,90 +783,11 @@ pub(super) fn offset_ring(ring: &Ring, signed_distance: f64, id: &str) -> Result
         }
         out.set_sources(sources);
         let positive = out.area() > 0.0;
-        rings.push((out, positive));
-    }
-    if rings.is_empty() {
-        return Ok(vec![]);
-    }
-    from_rings(rings)
-}
-fn intersection(a: &Profile, b: &Profile) -> Result<Profile, String> {
-    let mut result = vec![];
-    for ar in a {
-        for br in b {
-            let (pos, neg, _) = pair(&ar.outer, &br.outer, BooleanOp::And)?;
-            let mut p = from_rings(
-                pos.into_iter()
-                    .map(|r| (r, true))
-                    .chain(neg.into_iter().map(|r| (r, false)))
-                    .collect(),
-            )?;
-            for h in ar.holes.iter().chain(&br.holes) {
-                p = difference(&p, h)?;
-            }
-            result.extend(p);
-        }
-    }
-    Ok(result)
+        Ok(Some((out, positive)))
+    })
 }
 pub(super) fn subtract_profile(a: &Profile, b: &Profile) -> Result<Profile, String> {
-    // Single-region cutter fast path: one `Not` difference per material region,
-    // with only the region's own holes re-applied. This skips the general
-    // hole-island fallback loop below (no O(H^2) hole re-subtraction) while
-    // the AABB check inside `difference` still skips disjoint regions.
-    if b.len() == 1 && b[0].holes.is_empty() {
-        let cutter = &b[0].outer;
-        let mut result = Vec::with_capacity(a.len());
-        for ar in a {
-            if let (Some(outer_ext), Some(cut_ext)) =
-                (ar.outer.cached_bounds(), cutter.cached_bounds())
-                && aabb_disjoint(outer_ext, cut_ext)
-            {
-                result.push(ar.clone());
-                continue;
-            }
-            let (pos, neg, _) = pair(&ar.outer, cutter, BooleanOp::Not)?;
-            let mut remaining = from_rings(
-                pos.into_iter()
-                    .map(|r| (r, true))
-                    .chain(neg.into_iter().map(|r| (r, false)))
-                    .collect(),
-            )?;
-            for h in &ar.holes {
-                remaining = difference(&remaining, h)?;
-            }
-            result.extend(remaining);
-        }
-        return Ok(result);
-    }
-    let mut result = a.clone();
-    for r in b {
-        let previous = result;
-        result = vec![];
-        for ar in &previous {
-            let (pos, neg, _) = pair(&ar.outer, &r.outer, BooleanOp::Not)?;
-            let mut remaining = from_rings(
-                pos.into_iter()
-                    .map(|r| (r, true))
-                    .chain(neg.into_iter().map(|r| (r, false)))
-                    .collect(),
-            )?;
-            for h in &ar.holes {
-                remaining = difference(&remaining, h)?;
-            }
-            result.extend(remaining);
-        }
-        for h in &r.holes {
-            result.extend(intersection(
-                &previous,
-                &vec![Region {
-                    outer: h.clone(),
-                    holes: vec![],
-                }],
-            )?);
-        }
-    }
-    Ok(result)
+    region::subtract_profile(a, b)
 }
 pub(super) fn check_cone_opening(
     cone: &Feature,
@@ -1105,13 +835,13 @@ pub(super) fn check_contained_cone(
     let min = circle(center, r0.min(r1), &f.id);
     let mut overlaps_exterior = false;
     for r in p {
-        let (overlap, _, info) = pair(&r.outer, &max, BooleanOp::And)?;
+        let (overlap, _, info) = pair(r.outer(), &max, BooleanOp::And)?;
         overlaps_exterior |= !overlap.is_empty();
         if !matches!(info, BooleanResultInfo::Pline2InsidePline1) {
             continue;
         }
         let mut valid = true;
-        for h in &r.holes {
+        for h in r.holes() {
             let (overlap, _, _) = pair(h, &max, BooleanOp::And)?;
             if overlap.is_empty() {
                 continue;
@@ -1126,7 +856,7 @@ pub(super) fn check_contained_cone(
                 }
             }
         }
-        if valid && r.outer.winding_number(Vector2::new(center[0], center[1])) != 0 {
+        if valid && r.outer().winding_number(Vector2::new(center[0], center[1])) != 0 {
             return Ok(());
         }
     }
