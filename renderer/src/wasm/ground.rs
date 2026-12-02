@@ -239,7 +239,7 @@ impl GroundStage {
         self.shadow_key = Some(contact_key);
         let posed = objects.filter_map(|object| {
             let (low, high) = object.local_aabb?;
-            let pose = object.pose;
+            let pose = object.world_transform();
             let bounds = if pose == Mat4::identity() {
                 (low, high)
             } else {
@@ -263,7 +263,7 @@ impl GroundStage {
         for (object, bounds) in posed.filter(|(_, (low, high))| {
             low.z <= cap && high.x >= x && low.x < x + width && high.y >= y && low.y < y + height
         }) {
-            let pose = object.pose;
+            let pose = object.world_transform();
             if pose == Mat4::identity() {
                 let mut footprint = object.shadow_footprint.borrow_mut();
                 if object.triangles.len() > MIN_COVERAGE_TRIANGLES

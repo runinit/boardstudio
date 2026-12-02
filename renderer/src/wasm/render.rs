@@ -157,15 +157,40 @@ impl Renderer {
             }
         }
         self.revision = input.revision;
+        let stack_was_empty = self.mechanical_stack.is_empty();
+        let stack_is_empty = input.mechanical_stack.is_empty();
         self.mechanical_stack = input.mechanical_stack;
         self.focused_ids.clear();
         self.clear_live_preview();
         let pcb_index = stack_index_with_ranks(&stack_ranks, "pcb");
         let pcb_explode = explode_offset(pcb_index);
+        let mut pcb_z_delta = 0.0_f32;
         if let Some(base) = &mut self.board_base {
             base.explode = pcb_explode;
+            let next_z_shift = if let Some(shift) = input.pcb_z_shift.filter(|v| v.is_finite()) {
+                shift
+            } else if stack_was_empty != stack_is_empty {
+                if stack_is_empty { 0.0 } else { -base.thickness }
+            } else {
+                base.pcb_z_shift
+            };
+            if next_z_shift != base.pcb_z_shift {
+                pcb_z_delta = next_z_shift - base.pcb_z_shift;
+                base.pcb_z_shift = next_z_shift;
+                base.pcb_transform =
+                    base.pcb_transform * Mat4::from_translation(Vec3::new(0.0, 0.0, pcb_z_delta));
+            }
         }
+        let pcb_shift_matrix =
+            (pcb_z_delta != 0.0).then(|| Mat4::from_translation(Vec3::new(0.0, 0.0, pcb_z_delta)));
         for object in &mut self.objects {
+            if let Some(delta) = pcb_shift_matrix
+                && (is_board_body(&object.id, &object.groups)
+                    || is_print_layer(&object.groups)
+                    || object.id == "pcb-selection")
+            {
+                object.base_transform = object.base_transform * delta;
+            }
             if let Some(body) = &object.body {
                 refresh_body_groups(&object.id, body, &mut object.groups, &self.mechanical_stack);
             }
@@ -184,12 +209,14 @@ impl Renderer {
     }
 
     fn update_scene_bounds(&mut self) {
-        let (low, high) = bounds_of(
-            self.objects
-                .iter()
-                .filter_map(|o| o.local_aabb)
-                .flat_map(|(low, high)| [low, high]),
-        );
+        let (low, high) = bounds_of(self.objects.iter().flat_map(|o| {
+            let base = o.base_transform;
+            o.local_aabb.into_iter().flat_map(move |(min, max)| {
+                aabb_corners(min, max)
+                    .into_iter()
+                    .map(move |corner| (base * corner.extend(1.0)).truncate())
+            })
+        }));
         if low.x.is_finite() {
             self.bounds_center = (low + high) / 2.0;
             self.bounds_radius = ((high - low).magnitude() / 2.0).max(0.1);
@@ -417,10 +444,11 @@ impl Renderer {
 
     pub(super) fn section_equation(&self) -> (Vec4, Vec3, f32) {
         let (mut low, mut high) = bounds_of(self.visible_objects().flat_map(|object| {
+            let world = object.world_transform();
             object.local_aabb.into_iter().flat_map(move |(min, max)| {
                 aabb_corners(min, max)
                     .into_iter()
-                    .map(move |corner| (object.pose * corner.extend(1.)).truncate())
+                    .map(move |corner| (world * corner.extend(1.)).truncate())
             })
         }));
         if !low.x.is_finite() {
@@ -739,6 +767,7 @@ impl Renderer {
             edges: None,
             edges_pending,
             object: Gm::new(Mesh::new(&self.context, &cpu_mesh), material),
+            base_transform: item.base_transform,
             pose: Mat4::identity(),
             handle_length: None,
             base_color: cpu_material.albedo,
@@ -779,6 +808,7 @@ fn accepted_placement(mut old: RenderObject, item: SceneObject) -> RenderObject 
     old.explode = item.explode;
     old.body = item.body;
     old.model = item.model;
+    old.base_transform = item.base_transform;
     // A new scene is the accepted placement; live poses never carry over.
     old.pose = Mat4::identity();
     old
@@ -908,19 +938,19 @@ fn contact_shadow_fingerprint<'a>(casters: impl Iterator<Item = &'a RenderObject
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     for caster in casters {
         caster.fingerprint.geometry.hash(&mut hash);
-        let pose: [[f32; 4]; 4] = caster.pose.into();
+        let pose: [[f32; 4]; 4] = caster.world_transform().into();
         pose.map(|col| col.map(f32::to_bits)).hash(&mut hash);
     }
     hash.finish()
 }
 
-/// Place `item` at its exploded-view offset times its live pose.
+/// Place `item` at its exploded-view offset times its live pose and base transform.
 fn sync_transform(item: &mut RenderObject, state: &DisplayState) {
     let transform = Mat4::from_translation(Vec3::new(
         0.,
         0.,
         exploded_view_offset(&state.view, item.explode, state.explode_amount),
-    )) * item.pose;
+    )) * item.world_transform();
     item.object.geometry.set_transformation(transform);
     if let Some(edges) = &mut item.edges {
         edges.geometry.set_transformation(transform);
