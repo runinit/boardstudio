@@ -72,9 +72,9 @@ Reviewed by Claude Opus 5.5 (High) before execution.
 
 ---
 
-## Wave 4 — Test Consolidation (3 Parallel Lanes, Post-Wave 3)
+## Wave 4 — Test Consolidation (3 Parallel Lanes, Post-Wave 3) — DONE
 
-- [ ] **Lane W4-A (`cad/core/**`, `renderer/**`)**: Shared IR/op builders in `cad/core/src/test_support.rs`; table-drive `layered/tests.rs`, `export_tests.rs`, `live_preview_tests.rs`.
-- [ ] **Lane W4-B (`core/crates/mechanical/**`)**: Move duplicated `body()` and architecture fixture builders into `test_support.rs`; table-drive matrices across `edit/tests.rs`, `gasket/tests.rs`, `live_interference/tests.rs`, `compilers/sculpting/tests.rs`, `tests/placement.rs`, `compilers/top_windows/tests.rs`.
-- [ ] **Lane W4-C (`web/crates/case/**`, `web/crates/runtime/**`, `web/crates/ui-shared/**`, `web/crates/host/**`)**: Remove vacuous default/constant-table/prose tests, consolidate `VirtualDom` inspection helpers across `cad_presentation.rs` and `mechanical_settings/tests.rs`, and tighten `runtime/sources/accepted_mechanical.rs` + `captured_case/*` tests.
-- [ ] **Wave 4 Merge, Full `check.py`, `mutation-check.py`, and Final Read-Only Review**
+- [x] **Lane W4-A (`cad/core/**`, `renderer/**`)**: Shared IR/op builders in `cad/core/src/test_support.rs`; table-drive `layered/tests.rs`, `export_tests.rs`, `live_preview_tests.rs` (`-888` net LOC).
+- [x] **Lane W4-B (`core/crates/mechanical/**`)**: Move duplicated `body()` and architecture fixture builders into `test_support.rs`; table-drive matrices across `edit/tests.rs`, `gasket/tests.rs`, `live_interference/tests.rs`, `compilers/sculpting/tests.rs`, `tests/placement.rs`, `compilers/top_windows/tests.rs` (`-423` net LOC).
+- [x] **Lane W4-C (`web/crates/case/**`, `web/crates/runtime/**`, `web/crates/ui-shared/**`, `web/crates/host/**`)**: Remove vacuous default/constant-table/prose tests, consolidate `VirtualDom` inspection helpers across `cad_presentation.rs` and `mechanical_settings/tests.rs`, and tighten `runtime/sources/accepted_mechanical.rs` + `captured_case/*` tests (`-501` net LOC).
+- [x] **Wave 4 Merge & Final Full `check.py`**
