@@ -56,6 +56,38 @@ pub(crate) fn park_placement(pool_keyed: &[bool], parking_keyed: bool) -> ParkPl
     }
 }
 
+/// Warm-pool readiness for an exact `scene_key` hit. A disposed or
+/// context-lost parked canvas is never a warm hit (the acquire path discards
+/// it), so readiness queries must ignore it too. Pure over the borrowed pool
+/// fields so native unit tests cover the wasm `has_parked_scene` query.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn parked_scene_hit(
+    parked_key: Option<&str>,
+    key: &str,
+    disposed: bool,
+    lost: bool,
+) -> bool {
+    !disposed && !lost && parked_key == Some(key)
+}
+
+/// Warm-pool readiness for a Case location hit. Mirrors `Canvas::has_case_scene`
+/// (the acquire path): the parked canvas must be keyed and its Case scope must
+/// be the same location. Pure over the borrowed pool fields so native unit
+/// tests cover the wasm `has_parked_case_scene` query.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn parked_case_hit(
+    parked_key: Option<&str>,
+    parked_scope: Option<&Scope>,
+    scene: CaseCanvasScene<'_>,
+    disposed: bool,
+    lost: bool,
+) -> bool {
+    !disposed
+        && !lost
+        && parked_key.is_some()
+        && parked_scope.is_some_and(|scope| scope.same_location(scene.scope))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RendererStatus {
     ContextLost,
@@ -471,6 +503,89 @@ mod tests {
             ParkPlacement::Park { evict: None },
             "keyed park with room evicts nothing"
         );
+    }
+
+    fn case_scope(board_id: &str, instance_id: Option<&str>, scope_epoch: u64) -> Scope {
+        Scope {
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            scope_epoch,
+            document_id: "project".into(),
+            board_id: board_id.into(),
+            instance_id: instance_id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn parked_scene_hit_ignores_dead_and_unkeyed_canvases() {
+        assert!(parked_scene_hit(Some("warm:1"), "warm:1", false, false));
+        for (parked, key, disposed, lost) in [
+            (None, "warm:1", false, false),
+            (Some("warm:2"), "warm:1", false, false),
+            (Some("warm:1"), "warm:1", true, false),
+            (Some("warm:1"), "warm:1", false, true),
+        ] {
+            assert!(
+                !parked_scene_hit(parked, key, disposed, lost),
+                "parked={parked:?} key={key} disposed={disposed} lost={lost}"
+            );
+        }
+    }
+
+    #[test]
+    fn parked_case_hit_matches_keyed_same_location_canvases_only() {
+        fn scene(scope: &Scope, pcb_ready: bool) -> CaseCanvasScene<'_> {
+            CaseCanvasScene { scope, pcb_ready }
+        }
+        let parked = case_scope("board-1", None, 0);
+        // Exact location hits even while the new PCB is still being prepared:
+        // the parked context and GPU buffers are reused regardless.
+        assert!(parked_case_hit(
+            Some("warm:1"),
+            Some(&parked),
+            scene(&parked, true),
+            false,
+            false
+        ));
+        assert!(parked_case_hit(
+            Some("warm:1"),
+            Some(&parked),
+            scene(&parked, false),
+            false,
+            false
+        ));
+        // A revisit epoch keeps the warm hit; location ignores `scope_epoch`.
+        let revisit = case_scope("board-1", None, 7);
+        assert!(parked_case_hit(
+            Some("warm:1"),
+            Some(&parked),
+            scene(&revisit, true),
+            false,
+            false
+        ));
+        // Unkeyed scratch canvases, dead canvases and other locations miss.
+        let other_board = case_scope("board-2", None, 0);
+        let other_instance = case_scope("board-1", Some("n1"), 0);
+        for (key, scope, disposed, lost) in [
+            (None, &parked, false, false),
+            (Some("warm:1"), &other_board, false, false),
+            (Some("warm:1"), &other_instance, false, false),
+            (Some("warm:1"), &parked, true, false),
+            (Some("warm:1"), &parked, false, true),
+        ] {
+            assert!(
+                !parked_case_hit(key, Some(&parked), scene(scope, true), disposed, lost),
+                "key={key:?} board={} disposed={disposed} lost={lost}",
+                scope.board_id,
+            );
+        }
+        // A parked canvas with no Case scope never matches.
+        assert!(!parked_case_hit(
+            Some("warm:1"),
+            None,
+            scene(&parked, true),
+            false,
+            false
+        ));
     }
 
     #[test]

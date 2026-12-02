@@ -11,7 +11,7 @@ mod scene;
 
 use super::{
     CanvasAttributes, CaseCanvasScene, ParkPlacement, RendererStatus, SceneMeshBuffers, Status,
-    WARM_POOL_CAPACITY, park_placement,
+    WARM_POOL_CAPACITY, park_placement, parked_case_hit, parked_scene_hit,
 };
 use crate::dom::js_error;
 use boardstudio_application::Scope;
@@ -111,11 +111,35 @@ pub fn clear_warm_pool() {
 }
 
 /// A parked canvas can skip its next upload only while its projection key is retained.
+/// Disposed and context-lost canvases are never warm hits.
 pub fn has_parked_scene(key: &str) -> bool {
     WARM_POOL.with(|pool| {
-        pool.borrow()
-            .iter()
-            .any(|canvas| canvas.scene_key.borrow().as_deref() == Some(key))
+        pool.borrow().iter().any(|canvas| {
+            parked_scene_hit(
+                canvas.scene_key.borrow().as_deref(),
+                key,
+                canvas.disposed.get(),
+                canvas.lost.get(),
+            )
+        })
+    })
+}
+
+/// A parked Case canvas already holds the accepted scene for this location, so a
+/// mount with the same [`CaseCanvasScene`] reattaches it instantly instead of
+/// paying the cold-mount first-paint debounce. Disposed and context-lost
+/// canvases are never warm hits.
+pub fn has_parked_case_scene(case_scene: CaseCanvasScene<'_>) -> bool {
+    WARM_POOL.with(|pool| {
+        pool.borrow().iter().any(|canvas| {
+            parked_case_hit(
+                canvas.scene_key.borrow().as_deref(),
+                canvas.case_scope.borrow().as_ref(),
+                case_scene,
+                canvas.disposed.get(),
+                canvas.lost.get(),
+            )
+        })
     })
 }
 

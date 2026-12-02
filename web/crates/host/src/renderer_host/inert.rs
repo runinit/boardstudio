@@ -174,6 +174,10 @@ pub fn has_parked_scene(_key: &str) -> bool {
     false
 }
 
+pub fn has_parked_case_scene(_case_scene: CaseCanvasScene<'_>) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +221,22 @@ mod tests {
         );
         assert_eq!(host.scene_key(), None);
         assert_eq!(host.camera_pose(), None);
+    }
+
+    #[test]
+    fn inert_backend_reports_no_parked_scenes() {
+        use boardstudio_application::{Scope, SessionEpoch};
+        assert!(!has_parked_scene("warm:1"));
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "project".into(),
+            board_id: "board-1".into(),
+            instance_id: None,
+        };
+        assert!(!has_parked_case_scene(CaseCanvasScene {
+            scope: &scope,
+            pcb_ready: true
+        }));
     }
 }

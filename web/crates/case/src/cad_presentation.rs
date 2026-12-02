@@ -885,22 +885,46 @@ fn CasePanelBody(
             }
         }
     });
+    // Transient banners float above the viewport's bottom-left, clear of the
+    // bottom-right toolbar/objects panel and the top-right board-models popover,
+    // so mounting them never resizes the flex-flow canvas container and never
+    // trips the renderer's `ResizeObserver`. Both class strings stay literal so
+    // Tailwind's content scan keeps them.
+    let overlay_class = if show_inline_controls {
+        "pointer-events-none absolute inset-x-3 bottom-20 z-[6] flex max-w-[min(70%,420px)] flex-col items-start gap-1.5"
+    } else {
+        "pointer-events-none absolute inset-x-3 bottom-9 z-[6] flex max-w-[min(70%,420px)] flex-col items-start gap-1.5"
+    };
+    let show_generation_retry = generation_failed && generation_ready && !generation_busy;
+    let has_error_blockers = blockers.as_ref().is_some_and(|findings| {
+        !generation_ready
+            && !generation_failed
+            && findings
+                .iter()
+                .any(|finding| finding.severity == boardstudio_model::model::Severity::Error)
+    });
+    let show_transient_overlay =
+        show_generation_retry || has_error_blockers || preview.pending || preview.error.is_some();
     rsx! {
         section { class: "relative flex h-full min-h-0 flex-1 flex-col gap-0 overflow-hidden bg-canvas p-0 [&_h2]:m-0 [&_p]:m-0", "aria-label": "Case assembly",
-            p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-muted-foreground", role: "status", "aria-live": "polite", "data-cad-preview-mode": preview_mode, "{title}" }
-            if generation_failed && generation_ready && !generation_busy {
-                Button { variant: ButtonVariant::Secondary, class: "order-[9] self-start", onclick: move |_| on_generate.call(()), "Retry generation" }
-            }
-            if let Some(findings) = blockers.as_ref().filter(|_| !generation_ready && !generation_failed) {
-                for finding in findings.iter().filter(|finding| finding.severity == boardstudio_model::model::Severity::Error) {
-                    p { key: "{finding.id}", class: "order-[9] m-0 flex-none px-3 py-1 text-xs text-destructive", role: "alert", "{finding.message}" }
+            p { class: "order-[9] m-0 h-7 flex-none truncate px-3 leading-7 text-xs text-muted-foreground", role: "status", "aria-live": "polite", "data-cad-preview-mode": preview_mode, "{title}" }
+            if show_transient_overlay {
+                div { class: "{overlay_class}",
+                    if show_generation_retry {
+                        Button { variant: ButtonVariant::Secondary, class: "pointer-events-auto shadow-sm", onclick: move |_| on_generate.call(()), "Retry generation" }
+                    }
+                    if let Some(findings) = blockers.as_ref().filter(|_| !generation_ready && !generation_failed) {
+                        for finding in findings.iter().filter(|finding| finding.severity == boardstudio_model::model::Severity::Error) {
+                            p { key: "{finding.id}", class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs text-destructive shadow-sm", role: "alert", "{finding.message}" }
+                        }
+                    }
+                    if preview.pending {
+                        p { class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs leading-[1.35] text-muted-foreground shadow-sm", role: "status", "aria-live": "polite", "Preparing the accepted PCB preview…" }
+                    } else if let Some(error) = preview.error {
+                        p { class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs leading-[1.35] text-destructive shadow-sm", role: "alert", "{error}" }
+                        Button { variant: ButtonVariant::Secondary, class: "pointer-events-auto shadow-sm", onclick: move |_| retry_preview.call(()), "Retry PCB preview" }
+                    }
                 }
-            }
-            if preview.pending {
-                p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-muted-foreground", role: "status", "aria-live": "polite", "Preparing the accepted PCB preview…" }
-            } else if let Some(error) = preview.error {
-                p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-destructive", role: "alert", "{error}" }
-                Button { variant: ButtonVariant::Secondary, class: "order-[9] self-start", onclick: move |_| retry_preview.call(()), "Retry PCB preview" }
             }
             if let Some(preview) = accepted_preview.as_ref()
                 && let Some(rows) = model_rows
@@ -976,7 +1000,9 @@ mod tests {
         Workspace,
         store::{NativeCasePreviewSlice, PreviewSlices, PtrRc, use_app_store_test_provider},
     };
-    use dioxus::core::{DynamicNode, Mutation, ScopeId, VirtualDom};
+    use dioxus::core::{
+        AttributeValue, DynamicNode, Mutation, ScopeId, TemplateAttribute, TemplateNode, VirtualDom,
+    };
     use std::cell::Cell;
 
     #[component]
@@ -1039,6 +1065,411 @@ mod tests {
                 }
                 _ => false,
             })
+    }
+
+    fn element_attr(node: &VNode, attrs: &[TemplateAttribute], name: &str) -> Option<String> {
+        attrs.iter().find_map(|attr| match attr {
+            TemplateAttribute::Static {
+                name: actual,
+                value,
+                ..
+            } if *actual == name => Some((*value).to_owned()),
+            TemplateAttribute::Dynamic { id } => {
+                node.dynamic_attrs.get(*id)?.iter().find_map(|attr| {
+                    (attr.name == name).then(|| match &attr.value {
+                        AttributeValue::Text(value) => Some(value.clone()),
+                        _ => None,
+                    })?
+                })
+            }
+            _ => None,
+        })
+    }
+
+    /// Markers for one template node's rendered children, flattening `if`/`for`
+    /// fragments and naming components, so toggling the transient overlay can be
+    /// compared against the flex-flow siblings around it.
+    fn root_markers(node: &VNode, tpl: &TemplateNode) -> Vec<String> {
+        match tpl {
+            TemplateNode::Element { tag, attrs, .. } => vec![format!(
+                "{tag}#{}",
+                element_attr(node, attrs, "class").unwrap_or_default()
+            )],
+            TemplateNode::Text { text } => vec![format!("text:{text}")],
+            TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                DynamicNode::Text(text) => vec![format!("text:{}", text.value)],
+                DynamicNode::Placeholder(_) => vec![],
+                DynamicNode::Component(child) => vec![format!(
+                    "component:{}",
+                    child.name.rsplit("::").next().unwrap_or(child.name)
+                )],
+                DynamicNode::Fragment(nodes) => nodes
+                    .iter()
+                    .flat_map(|node| {
+                        node.template
+                            .roots
+                            .iter()
+                            .flat_map(|root| root_markers(node, root))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    /// Markers for the direct children of `section[aria-label="Case assembly"]`.
+    fn section_markers(dom: &VirtualDom, node: &VNode, tpl: &TemplateNode) -> Option<Vec<String>> {
+        match tpl {
+            TemplateNode::Element {
+                tag,
+                attrs,
+                children,
+                ..
+            } => {
+                if *tag == "section"
+                    && element_attr(node, attrs, "aria-label").as_deref() == Some("Case assembly")
+                {
+                    return Some(
+                        children
+                            .iter()
+                            .flat_map(|child| root_markers(node, child))
+                            .collect(),
+                    );
+                }
+                children
+                    .iter()
+                    .find_map(|child| section_markers(dom, node, child))
+            }
+            TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                DynamicNode::Component(child) => {
+                    let scope = child.mounted_scope(*id, node, dom)?;
+                    flow_markers(dom, scope.root_node())
+                }
+                DynamicNode::Fragment(nodes) => {
+                    nodes.iter().find_map(|node| flow_markers(dom, node))
+                }
+                _ => None,
+            },
+            TemplateNode::Text { .. } => None,
+        }
+    }
+
+    fn flow_markers(dom: &VirtualDom, node: &VNode) -> Option<Vec<String>> {
+        node.template
+            .roots
+            .iter()
+            .find_map(|root| section_markers(dom, node, root))
+            .or_else(|| {
+                node.dynamic_nodes
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, child)| match child {
+                        DynamicNode::Component(child) => {
+                            let scope = child.mounted_scope(index, node, dom)?;
+                            flow_markers(dom, scope.root_node())
+                        }
+                        DynamicNode::Fragment(nodes) => {
+                            nodes.iter().find_map(|node| flow_markers(dom, node))
+                        }
+                        _ => None,
+                    })
+            })
+    }
+
+    /// Markers for the in-flow children only; the transient overlay is absolute.
+    fn flex_flow_markers(markers: &[String]) -> Vec<&String> {
+        markers
+            .iter()
+            .filter(|marker| !marker.contains("absolute"))
+            .collect()
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct OverlayBanner {
+        tag: String,
+        role: Option<String>,
+        live: Option<String>,
+        texts: Vec<String>,
+    }
+
+    fn collect_texts(
+        dom: &VirtualDom,
+        node: &VNode,
+        roots: &[TemplateNode],
+        out: &mut Vec<String>,
+    ) {
+        for root in roots {
+            match root {
+                TemplateNode::Element { children, .. } => collect_texts(dom, node, children, out),
+                TemplateNode::Text { text } => out.push((*text).to_owned()),
+                TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                    DynamicNode::Text(text) => out.push(text.value.clone()),
+                    DynamicNode::Fragment(nodes) => {
+                        for node in nodes {
+                            collect_texts(dom, node, node.template.roots, out);
+                        }
+                    }
+                    DynamicNode::Component(child) => {
+                        if let Some(scope) = child.mounted_scope(*id, node, dom) {
+                            let root = scope.root_node();
+                            collect_texts(dom, root, root.template.roots, out);
+                        }
+                    }
+                    DynamicNode::Placeholder(_) => {}
+                },
+            }
+        }
+    }
+
+    fn collect_banners(
+        dom: &VirtualDom,
+        node: &VNode,
+        roots: &[TemplateNode],
+        in_overlay: bool,
+        out: &mut Vec<OverlayBanner>,
+    ) {
+        for root in roots {
+            match root {
+                TemplateNode::Element {
+                    tag,
+                    attrs,
+                    children,
+                    ..
+                } => {
+                    let overlay_here = in_overlay
+                        || element_attr(node, attrs, "class")
+                            .is_some_and(|class| class.contains("absolute inset-x-3"));
+                    if overlay_here && (*tag == "p" || *tag == "button") {
+                        let mut banner = OverlayBanner {
+                            tag: (*tag).to_owned(),
+                            role: element_attr(node, attrs, "role"),
+                            live: element_attr(node, attrs, "aria-live"),
+                            texts: Vec::new(),
+                        };
+                        collect_texts(dom, node, children, &mut banner.texts);
+                        out.push(banner);
+                    } else {
+                        collect_banners(dom, node, children, overlay_here, out);
+                    }
+                }
+                TemplateNode::Text { .. } => {}
+                TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                    DynamicNode::Component(child) => {
+                        if let Some(scope) = child.mounted_scope(*id, node, dom) {
+                            let root = scope.root_node();
+                            collect_banners(dom, root, root.template.roots, in_overlay, out);
+                        }
+                    }
+                    DynamicNode::Fragment(nodes) => {
+                        for node in nodes {
+                            collect_banners(dom, node, node.template.roots, in_overlay, out);
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
+
+    fn overlay_banners(dom: &VirtualDom, node: &VNode) -> Vec<OverlayBanner> {
+        let mut out = Vec::new();
+        collect_banners(dom, node, node.template.roots, false, &mut out);
+        out
+    }
+
+    struct StatusLine {
+        class: String,
+        role: Option<String>,
+        live: Option<String>,
+        mode: Option<String>,
+    }
+
+    fn status_line(dom: &VirtualDom, node: &VNode, roots: &[TemplateNode]) -> Option<StatusLine> {
+        for root in roots {
+            match root {
+                TemplateNode::Element {
+                    tag,
+                    attrs,
+                    children,
+                    ..
+                } => {
+                    let class = element_attr(node, attrs, "class").unwrap_or_default();
+                    if *tag == "p" && class.contains("order-[9]") {
+                        return Some(StatusLine {
+                            class,
+                            role: element_attr(node, attrs, "role"),
+                            live: element_attr(node, attrs, "aria-live"),
+                            mode: element_attr(node, attrs, "data-cad-preview-mode"),
+                        });
+                    }
+                    if let Some(found) = status_line(dom, node, children) {
+                        return Some(found);
+                    }
+                }
+                TemplateNode::Dynamic { id } => {
+                    let found = match &node.dynamic_nodes[*id] {
+                        DynamicNode::Component(child) => {
+                            child.mounted_scope(*id, node, dom).and_then(|scope| {
+                                status_line(
+                                    dom,
+                                    scope.root_node(),
+                                    scope.root_node().template.roots,
+                                )
+                            })
+                        }
+                        DynamicNode::Fragment(nodes) => nodes
+                            .iter()
+                            .find_map(|node| status_line(dom, node, node.template.roots)),
+                        _ => None,
+                    };
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+                TemplateNode::Text { .. } => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn pending_preview_toggle_keeps_transient_status_in_the_absolute_overlay() {
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-pending-overlay")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+            .build();
+        runtime.open_project(document).unwrap();
+        let snapshot = runtime.model().accepted.unwrap();
+        let scope = runtime.scope().unwrap();
+        let revision = snapshot.document.revision;
+        let capture = capture_native_preview(&snapshot, &scope, 1, "overlay-test".into()).unwrap();
+        let preview = PcbPreview {
+            revision,
+            thickness: 1.6,
+            contours: capture.contours.clone(),
+            surfaces: vec![],
+            holes: vec![],
+            models: vec![],
+            diagnostics: vec![],
+        };
+        let preview = Rc::new(accept_native_preview(capture, preview).unwrap());
+        let slices = PtrRc(Rc::new(Cell::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            PreviewHost,
+            PreviewHostProps {
+                slices: slices.clone(),
+            },
+        );
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+        runtime.unsubscribe();
+        let mut slices = slices.0.get().unwrap();
+
+        slices.native_case_preview.set(NativeCasePreviewSlice {
+            snapshot: Some(PtrRc(preview.clone())),
+            ..Default::default()
+        });
+        dom.render_immediate_to_vec();
+        let find = |dom: &VirtualDom, name| component(dom, dom.base_scope().root_node(), name);
+        let viewport = find(&dom, "CaseViewport").expect("the accepted preview mounts a viewport");
+        let root = dom.base_scope().root_node();
+        let baseline = flow_markers(&dom, root).expect("case assembly section");
+        assert!(
+            !baseline.iter().any(|marker| marker.contains("absolute")),
+            "no overlay without transient banners: {baseline:?}"
+        );
+        assert_eq!(
+            baseline
+                .iter()
+                .filter(|marker| marker.contains("order-[9]"))
+                .count(),
+            1,
+            "only the persistent status line stays in flow: {baseline:?}"
+        );
+        let status = status_line(&dom, root, root.template.roots).expect("persistent status line");
+        assert!(
+            status.class.contains("h-7"),
+            "fixed single-line height: {}",
+            status.class
+        );
+        assert_eq!(status.role.as_deref(), Some("status"));
+        assert_eq!(status.live.as_deref(), Some("polite"));
+        assert!(
+            status.mode.is_some(),
+            "data-cad-preview-mode hook is preserved"
+        );
+        assert!(overlay_banners(&dom, root).is_empty());
+
+        // Toggling `pending` mounts the transient status inside the absolute
+        // overlay; the flex-flow siblings and the viewport are untouched.
+        slices.native_case_preview.set(NativeCasePreviewSlice {
+            snapshot: Some(PtrRc(preview.clone())),
+            pending: true,
+            ..Default::default()
+        });
+        // The pending copy is static template text, so it never surfaces as a text
+        // mutation; the overlay walker below asserts it instead.
+        dom.render_immediate_to_vec();
+        let root = dom.base_scope().root_node();
+        assert_eq!(
+            overlay_banners(&dom, root),
+            vec![OverlayBanner {
+                tag: "p".into(),
+                role: Some("status".into()),
+                live: Some("polite".into()),
+                texts: vec!["Preparing the accepted PCB preview…".into()],
+            }]
+        );
+        let toggled = flow_markers(&dom, root).expect("case assembly section");
+        assert!(
+            toggled
+                .iter()
+                .any(|marker| marker.contains("absolute inset-x-3")),
+            "transient status mounts in the overlay container: {toggled:?}"
+        );
+        assert_eq!(flex_flow_markers(&baseline), flex_flow_markers(&toggled));
+        assert_eq!(find(&dom, "CaseViewport"), Some(viewport.clone()));
+
+        // Toggling back unmounts the overlay without touching the flex flow.
+        slices.native_case_preview.set(NativeCasePreviewSlice {
+            snapshot: Some(PtrRc(preview.clone())),
+            ..Default::default()
+        });
+        dom.render_immediate_to_vec();
+        let root = dom.base_scope().root_node();
+        assert!(overlay_banners(&dom, root).is_empty());
+        let restored = flow_markers(&dom, root).expect("case assembly section");
+        assert_eq!(flex_flow_markers(&baseline), flex_flow_markers(&restored));
+        assert_eq!(find(&dom, "CaseViewport"), Some(viewport.clone()));
+
+        // Preview errors keep `role="alert"` and the retry action in the overlay.
+        let reason = "The PCB source no longer matches its saved digest.";
+        slices.native_case_preview.set(NativeCasePreviewSlice {
+            snapshot: Some(PtrRc(preview)),
+            error: Some(reason.into()),
+            ..Default::default()
+        });
+        assert!(publishes_text(&mut dom, reason));
+        let root = dom.base_scope().root_node();
+        let banners = overlay_banners(&dom, root);
+        assert!(
+            banners.iter().any(|banner| {
+                banner.tag == "p"
+                    && banner.role.as_deref() == Some("alert")
+                    && banner.texts.iter().any(|text| text == reason)
+            }),
+            "error keeps role=alert in the overlay: {banners:?}"
+        );
+        assert!(
+            banners
+                .iter()
+                .any(|banner| banner.texts.iter().any(|text| text == "Retry PCB preview")),
+            "error keeps its retry action in the overlay: {banners:?}"
+        );
+        let errored = flow_markers(&dom, root).expect("case assembly section");
+        assert_eq!(flex_flow_markers(&baseline), flex_flow_markers(&errored));
+        assert_eq!(find(&dom, "CaseViewport"), Some(viewport));
     }
 
     #[test]

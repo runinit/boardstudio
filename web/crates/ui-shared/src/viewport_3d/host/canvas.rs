@@ -377,6 +377,22 @@ fn use_renderer_mount(
         };
         *interaction.canvas.borrow_mut() = Some(element.clone());
         let has_morph = live.borrow().4.0.is_some();
+        // A mount whose exact scene is already parked reattaches instantly when
+        // the renderer module is cached: skip the cold-mount first-paint
+        // debounce. Read from the mount-time projection snapshot; the acquire
+        // path in `finish_mount` re-matches authoritatively.
+        let has_warm_canvas = {
+            let live_ref = live.borrow();
+            let projection = &live_ref.0;
+            projection
+                .payload
+                .warm_scene_key
+                .as_deref()
+                .is_some_and(boardstudio_web_host::renderer_host::has_parked_scene)
+                || projection
+                    .case_scene()
+                    .is_some_and(boardstudio_web_host::renderer_host::has_parked_case_scene)
+        };
         let owner = interaction.owner.clone();
         let interaction = interaction.clone();
         let live = live.clone();
@@ -515,11 +531,13 @@ fn use_renderer_mount(
                 }
             }
         };
-        if has_morph && let Some(module) = cached_renderer_module() {
+        if (has_morph || has_warm_canvas)
+            && let Some(module) = cached_renderer_module()
+        {
             finish_mount(Ok(module));
         } else {
             spawn(async move {
-                if !has_morph {
+                if !has_morph && !has_warm_canvas {
                     boardstudio_web_runtime::platform::yield_for_paint().await;
                     #[cfg(target_arch = "wasm32")]
                     boardstudio_web_runtime::platform::sleep(25).await;
