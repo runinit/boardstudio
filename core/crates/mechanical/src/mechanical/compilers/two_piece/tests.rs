@@ -1,16 +1,14 @@
 use super::*;
 use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
-use crate::test_support::{configuration, definition, part_at, rectangle, switch_document};
+pub(in crate::mechanical::compilers) use crate::test_support::body;
+use crate::test_support::{
+    catalogue_definition, configuration, definition, part_at, rectangle, switch_document,
+    two_piece_spec,
+};
 use std::collections::BTreeMap;
 
 pub(in crate::mechanical::compilers) fn spec() -> TwoPieceSpec {
-    TwoPieceSpec {
-        bezel_top_height: 8.0,
-        bezel_margin: 4.0,
-        parting_seam_z: None,
-        lip: None,
-        blocker: None,
-    }
+    two_piece_spec(4.0, None, None)
 }
 
 pub(in crate::mechanical::compilers) fn document(
@@ -62,23 +60,9 @@ pub(in crate::mechanical::compilers) fn compile(
     })
 }
 
-pub(in crate::mechanical::compilers) fn body(assembly: &MechanicalAssembly, id: &str) -> CaseIR {
-    assembly
-        .case
-        .bodies
-        .iter()
-        .find(|entry| entry.body.id == id)
-        .unwrap()
-        .clone()
-}
-
 #[test]
 fn choc_top_mount_keeps_untouched_cavity_walls_exact_across_the_ledge() {
-    let choc = crate::generators::catalogue()
-        .unwrap()
-        .into_iter()
-        .find(|def| def.id == "generator:ceoloide/switch_choc_v1_v2")
-        .unwrap();
+    let choc = catalogue_definition("ceoloide/switch_choc_v1_v2");
     let parts = [0.0, 17.0]
         .into_iter()
         .flat_map(|y| {
@@ -297,7 +281,7 @@ fn usb_cutout_follows_the_parting_seam_with_and_without_an_alignment_lip() {
                 assert!(shell.body.openings.is_none());
                 spans[0]
             } else {
-                let openings = shell.body.openings.unwrap();
+                let openings = shell.body.openings.as_ref().unwrap();
                 assert_eq!(openings.len(), 1);
                 (openings[0].z, openings[0].z + openings[0].height)
             };

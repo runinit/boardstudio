@@ -6,7 +6,7 @@ use crate::mechanical::{effective_inputs, features};
 use crate::model::{
     HardwareTransport, MechanicalConfiguration, MechanicalConstructionOwnership,
     MechanicalFeatureKind, MechanicalFeatureState, MechanicalFeatureValue, MechanicalMirrorPair,
-    MountKind, PhysicalBoardInstance, Pose2, Vec2,
+    MountKind, PhysicalBoardInstance, Vec2,
 };
 use crate::test_support::*;
 use serde_json::json;
@@ -20,15 +20,14 @@ fn configuration_without_closures() -> MechanicalConfiguration {
 
 /// The normalized bundled mounting-hole catalogue entry projection expects.
 fn document() -> ProjectDoc {
-    let mut document = ProjectDoc::empty("doc", "Fixture");
-    document.boards.push(board("board", vec![], 1.6));
+    let mut document = switch_document(vec![], vec![]);
     document.mechanical = Some(edit_configuration());
     document
 }
 
 /// A board whose outline yields at least one suggested closure mount.
 fn document_with_outline() -> ProjectDoc {
-    let mut document = ProjectDoc::empty("doc", "Fixture");
+    let mut document = document();
     document.outline.push(OutlineFeature::Rect {
         anchor_part_id: None,
         id: "outline".into(),
@@ -38,7 +37,6 @@ fn document_with_outline() -> ProjectDoc {
         rotation: None,
         operation: Operation::Add,
     });
-    document.boards.push(board("board", vec![], 1.6));
     document.boards[0].outline_ids = vec!["outline".into()];
     document.mechanical = Some(configuration_without_closures());
     document
@@ -56,20 +54,79 @@ fn instance_target() -> MechanicalTarget {
     }
 }
 
-fn apply_change(doc: &mut ProjectDoc, change: MechanicalChange) -> Result<Vec<String>, String> {
+fn apply_edit(
+    doc: &mut ProjectDoc,
+    target: MechanicalTarget,
+    change: MechanicalChange,
+    with_template: bool,
+) -> Result<Vec<String>, String> {
     apply(
         doc,
         &[],
         &MechanicalEdit {
-            target: board_target(),
+            target,
             change,
-            mounting_hole: Some(Box::new(mounting_hole_template())),
+            mounting_hole: with_template.then(|| Box::new(mounting_hole_template())),
         },
     )
 }
 
+fn apply_change(doc: &mut ProjectDoc, change: MechanicalChange) -> Result<Vec<String>, String> {
+    apply_edit(doc, board_target(), change, true)
+}
+
+fn apply_instance(doc: &mut ProjectDoc, change: MechanicalChange) -> Result<Vec<String>, String> {
+    apply_edit(doc, instance_target(), change, true)
+}
+
+fn apply_plain(
+    doc: &mut ProjectDoc,
+    target: MechanicalTarget,
+    change: MechanicalChange,
+) -> Result<Vec<String>, String> {
+    apply_edit(doc, target, change, false)
+}
+
+#[track_caller]
+fn assert_rejected_unchanged(
+    doc: &mut ProjectDoc,
+    target: MechanicalTarget,
+    with_template: bool,
+    changes: impl IntoIterator<Item = MechanicalChange>,
+) {
+    let snapshot = doc.clone();
+    for change in changes {
+        let label = format!("{change:?}");
+        assert!(
+            apply_edit(doc, target.clone(), change, with_template).is_err(),
+            "{label} must error"
+        );
+        assert_eq!(*doc, snapshot, "{label} must mutate nothing");
+    }
+}
+
+#[track_caller]
+fn assert_non_projecting(changes: &[MechanicalChange]) {
+    for change in changes {
+        assert!(!requires_projection(change), "{change:?}");
+        assert!(!affects_outline(change), "{change:?}");
+    }
+}
+
 fn stored(doc: &ProjectDoc) -> &MechanicalConfiguration {
     doc.mechanical.as_ref().expect("stored configuration")
+}
+
+fn instance_config(doc: &ProjectDoc, instance_id: &str) -> MechanicalConfiguration {
+    effective_inputs(
+        doc,
+        &[],
+        &MechanicalTarget::Instance {
+            instance_id: instance_id.into(),
+        },
+    )
+    .unwrap()
+    .configuration
 }
 
 #[test]
@@ -243,6 +300,12 @@ fn reflected_feature_installation_preserves_each_members_identity() {
 fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_it() {
     // An earlier queued edit addressed to a surviving vertex must still hit
     // that vertex after a different opening was removed before it.
+    let set_vertex_x = |opening_id: &str, value| MechanicalChange::SetOpeningDimension {
+        opening_id: opening_id.into(),
+        vertex_id: Some("vertex-1".into()),
+        field: MechanicalDimension::OpeningPointX,
+        value,
+    };
     let mut doc = document();
     apply_change(&mut doc, MechanicalChange::AddOpening).unwrap();
     apply_change(&mut doc, MechanicalChange::AddOpening).unwrap();
@@ -256,16 +319,7 @@ fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_i
             .collect::<Vec<_>>(),
         vec!["opening-1", "opening-2"]
     );
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetOpeningDimension {
-            opening_id: "opening-2".into(),
-            vertex_id: Some("vertex-1".into()),
-            field: MechanicalDimension::OpeningPointX,
-            value: -4.0,
-        },
-    )
-    .unwrap();
+    apply_change(&mut doc, set_vertex_x("opening-2", -4.0)).unwrap();
     apply_change(
         &mut doc,
         MechanicalChange::RemoveOpening {
@@ -275,22 +329,13 @@ fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_i
     .unwrap();
     // The surviving opening keeps its durable id even though it is now index 0.
     assert_eq!(stored(&doc).openings.as_ref().unwrap().len(), 1);
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetOpeningDimension {
-            opening_id: "opening-2".into(),
-            vertex_id: Some("vertex-1".into()),
-            field: MechanicalDimension::OpeningPointX,
-            value: -9.0,
-        },
-    )
-    .unwrap();
+    apply_change(&mut doc, set_vertex_x("opening-2", -9.0)).unwrap();
     let opening = &stored(&doc).openings.as_ref().unwrap()[0];
     assert_eq!(opening.id, "opening-2");
     assert_eq!(opening.vertices[0].id, "vertex-1");
     assert_eq!(opening.vertices[0].point.x, -9.0);
 
-    // An edit whose addressed vertex was removed is a Core error and mutates nothing.
+    // An edit whose addressed vertex or opening was removed is a Core error and mutates nothing.
     apply_change(
         &mut doc,
         MechanicalChange::RemoveOpeningVertex {
@@ -299,35 +344,15 @@ fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_i
         },
     )
     .unwrap();
-    let before = stored(&doc).clone();
-    assert!(
-        apply_change(
-            &mut doc,
-            MechanicalChange::SetOpeningDimension {
-                opening_id: "opening-2".into(),
-                vertex_id: Some("vertex-1".into()),
-                field: MechanicalDimension::OpeningPointX,
-                value: 5.0,
-            },
-        )
-        .is_err(),
-        "a removed vertex id is no longer a valid target"
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [
+            set_vertex_x("opening-2", 5.0),
+            set_vertex_x("opening-1", 5.0),
+        ],
     );
-    assert_eq!(stored(&doc), &before);
-    assert!(
-        apply_change(
-            &mut doc,
-            MechanicalChange::SetOpeningDimension {
-                opening_id: "opening-1".into(),
-                vertex_id: Some("vertex-1".into()),
-                field: MechanicalDimension::OpeningPointX,
-                value: 5.0,
-            },
-        )
-        .is_err(),
-        "a removed opening id is no longer a valid target"
-    );
-    assert_eq!(stored(&doc), &before);
 }
 
 /// Case 1: absent closure mounts initialize from the resolved assembly, and an
@@ -377,16 +402,7 @@ fn a_missing_required_template_rolls_back_the_configuration() {
     let mut doc = document();
     doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![mount("closure-1", 4.0, 0.0)]);
     let before = doc.clone();
-    let error = apply(
-        &mut doc,
-        &[],
-        &MechanicalEdit {
-            target: board_target(),
-            change: MechanicalChange::AddOpening,
-            mounting_hole: None,
-        },
-    )
-    .unwrap_err();
+    let error = apply_plain(&mut doc, board_target(), MechanicalChange::AddOpening).unwrap_err();
     assert!(error.contains("mounting-hole"), "{error}");
     assert_eq!(doc, before, "the configuration change rolled back");
 }
@@ -406,9 +422,7 @@ fn mirror_instance(id: &str, mount_x: f64) -> PhysicalBoardInstance {
 
 /// Two physical halves on one board, each with its own local mount geometry.
 fn mirror_document() -> ProjectDoc {
-    let mut doc = ProjectDoc::empty("doc", "Fixture");
-    doc.boards.push(board("board", vec![], 1.6));
-    doc.mechanical = Some(edit_configuration());
+    let mut doc = document();
     doc.hardware = Some(hardware(
         vec![mirror_instance("left", 2.0), mirror_instance("right", 7.0)],
         None,
@@ -417,37 +431,18 @@ fn mirror_document() -> ProjectDoc {
     doc
 }
 
-fn correspondence() -> MechanicalFeatureCorrespondence {
-    MechanicalFeatureCorrespondence {
-        kind: MechanicalFeatureKind::Mount,
-        first_feature_id: "mount-1".into(),
-        second_feature_id: "mount-1".into(),
-        source_instance_id: None,
-    }
-}
-
-fn link_edit(target: MechanicalTarget, pair_id: &str, source: &str) -> MechanicalEdit {
-    MechanicalEdit {
-        target,
-        change: MechanicalChange::LinkMirrorPair {
-            pair_id: pair_id.into(),
-            members: ["left".into(), "right".into()],
-            mapping: Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            construction_source: source.into(),
-            correspondences: vec![correspondence()],
-        },
-        mounting_hole: Some(Box::new(mounting_hole_template())),
-    }
-}
-
-fn lifecycle_edit(change: MechanicalChange) -> MechanicalEdit {
-    MechanicalEdit {
-        target: instance_target(),
-        change,
-        mounting_hole: Some(Box::new(mounting_hole_template())),
+fn link_pair_change(pair_id: &str, source: &str) -> MechanicalChange {
+    MechanicalChange::LinkMirrorPair {
+        pair_id: pair_id.into(),
+        members: ["left".into(), "right".into()],
+        mapping: pose(0.0, 0.0, 0.0),
+        construction_source: source.into(),
+        correspondences: vec![MechanicalFeatureCorrespondence {
+            kind: MechanicalFeatureKind::Mount,
+            first_feature_id: "mount-1".into(),
+            second_feature_id: "mount-1".into(),
+            source_instance_id: None,
+        }],
     }
 }
 
@@ -491,18 +486,7 @@ fn mount_at(configuration: &MechanicalConfiguration, id: &str) -> Vec2 {
 /// The visible geometry a physical half shows for a mount, resolved through the
 /// effective read path (pair-derived when the feature is linked).
 fn visible_mount(doc: &ProjectDoc, instance_id: &str, id: &str) -> Vec2 {
-    mount_at(
-        &effective_inputs(
-            doc,
-            &[],
-            &MechanicalTarget::Instance {
-                instance_id: instance_id.into(),
-            },
-        )
-        .unwrap()
-        .configuration,
-        id,
-    )
+    mount_at(&instance_config(doc, instance_id), id)
 }
 
 /// Whether a physical half stores its own copy of a feature.
@@ -518,24 +502,14 @@ fn stores_mount(doc: &ProjectDoc, instance_id: &str, id: &str) -> bool {
 
 fn linked_document() -> ProjectDoc {
     let mut doc = mirror_document();
-    apply(
-        &mut doc,
-        &[],
-        &link_edit(board_target(), "pair-left-right", "left"),
-    )
-    .unwrap();
+    apply_change(&mut doc, link_pair_change("pair-left-right", "left")).unwrap();
     doc
 }
 
 #[test]
 fn linking_a_pair_shares_construction_and_sets_both_ownerships() {
     let mut doc = mirror_document();
-    let changed = apply(
-        &mut doc,
-        &[],
-        &link_edit(board_target(), "pair-left-right", "left"),
-    )
-    .unwrap();
+    let changed = apply_change(&mut doc, link_pair_change("pair-left-right", "left")).unwrap();
     assert_eq!(changed, vec!["pair-left-right", "left", "right"]);
     let pair = &pairs(&doc)[0];
     assert_eq!(pair.members, ["left".to_string(), "right".to_string()]);
@@ -581,12 +555,7 @@ fn linking_a_pair_shares_construction_and_sets_both_ownerships() {
 fn linking_an_already_paired_instance_errors_and_mutates_nothing() {
     let mut doc = linked_document();
     let before = doc.clone();
-    let error = apply(
-        &mut doc,
-        &[],
-        &link_edit(board_target(), "pair-second", "left"),
-    )
-    .unwrap_err();
+    let error = apply_change(&mut doc, link_pair_change("pair-second", "left")).unwrap_err();
     assert!(
         error.contains("already belongs to a mechanical pair"),
         "{error}"
@@ -603,12 +572,11 @@ fn unlinking_keeps_geometry_and_localizes_ownership() {
         .plate_thickness = 2.5;
     let before_right = visible_mount(&doc, "right", "mount-1");
     let before_left = visible_mount(&doc, "left", "mount-1");
-    let changed = apply(
+    let changed = apply_instance(
         &mut doc,
-        &[],
-        &lifecycle_edit(MechanicalChange::UnlinkMirrorPair {
+        MechanicalChange::UnlinkMirrorPair {
             instance_id: "right".into(),
-        }),
+        },
     )
     .unwrap();
     assert_eq!(changed, vec!["pair-left-right", "left", "right"]);
@@ -665,7 +633,7 @@ fn make_local_and_omit_keep_the_other_half_linked_and_move_authorship_off_the_ac
             }
         };
         let label = format!("{change:?}");
-        let changed = apply(&mut doc, &[], &lifecycle_edit(change)).unwrap();
+        let changed = apply_instance(&mut doc, change).unwrap();
         // The pair and both member instances are affected, not just the edited half.
         assert_eq!(
             changed,
@@ -705,18 +673,10 @@ fn make_local_and_omit_keep_the_other_half_linked_and_move_authorship_off_the_ac
         if omit {
             assert!(stored_instance(&doc, actor).mounts.is_empty(), "{label}");
             assert!(
-                !effective_inputs(
-                    &doc,
-                    &[],
-                    &MechanicalTarget::Instance {
-                        instance_id: actor.into(),
-                    },
-                )
-                .unwrap()
-                .configuration
-                .mounts
-                .iter()
-                .any(|mount| mount.id == "mount-1"),
+                !instance_config(&doc, actor)
+                    .mounts
+                    .iter()
+                    .any(|mount| mount.id == "mount-1"),
                 "an omitted half shows no linked geometry"
             );
         } else {
@@ -732,13 +692,12 @@ fn make_local_and_omit_keep_the_other_half_linked_and_move_authorship_off_the_ac
 #[test]
 fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
     let mut doc = linked_document();
-    apply(
+    apply_instance(
         &mut doc,
-        &[],
-        &lifecycle_edit(MechanicalChange::MakeFeatureLocal {
+        MechanicalChange::MakeFeatureLocal {
             feature_id: "mount-1".into(),
             instance_id: "right".into(),
-        }),
+        },
     )
     .unwrap();
     // The localized half has drifted to its own authored position.
@@ -755,16 +714,12 @@ fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
         .mounts[0]
         .at = Vec2 { x: 100.0, y: 100.0 };
 
-    let changed = apply(
-        &mut doc,
-        &[],
-        &lifecycle_edit(MechanicalChange::RejoinFeatureMember {
-            feature_id: "mount-1".into(),
-            instance_id: "right".into(),
-            source_instance_id: "left".into(),
-        }),
-    )
-    .unwrap();
+    let rejoin = MechanicalChange::RejoinFeatureMember {
+        feature_id: "mount-1".into(),
+        instance_id: "right".into(),
+        source_instance_id: "left".into(),
+    };
+    let changed = apply_instance(&mut doc, rejoin.clone()).unwrap();
     assert_eq!(changed, vec!["mount-1", "right", "left", "pair-left-right"]);
     let pair = &pairs(&doc)[0];
     assert_eq!(pair.features[0].author, "left");
@@ -787,30 +742,19 @@ fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
     // Repeating a lifecycle action that already holds is a no-op.
     let before = doc.clone();
     assert!(
-        apply(
-            &mut doc,
-            &[],
-            &lifecycle_edit(MechanicalChange::RejoinFeatureMember {
-                feature_id: "mount-1".into(),
-                instance_id: "right".into(),
-                source_instance_id: "left".into(),
-            }),
-        )
-        .unwrap()
-        .is_empty(),
+        apply_instance(&mut doc, rejoin).unwrap().is_empty(),
         "an already linked half is unchanged"
     );
     assert_eq!(doc, before);
     doc.hardware.as_mut().unwrap().pairs[0].features[0].members[1].state =
         MechanicalFeatureState::Omitted;
     assert!(
-        apply(
+        apply_instance(
             &mut doc,
-            &[],
-            &lifecycle_edit(MechanicalChange::OmitFeatureMember {
+            MechanicalChange::OmitFeatureMember {
                 feature_id: "mount-1".into(),
                 instance_id: "right".into(),
-            }),
+            },
         )
         .unwrap()
         .is_empty(),
@@ -821,35 +765,37 @@ fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
 #[test]
 fn unknown_pair_feature_and_instance_ids_error_and_mutate_nothing() {
     let mut doc = linked_document();
+    assert_rejected_unchanged(
+        &mut doc,
+        instance_target(),
+        true,
+        [
+            MechanicalChange::UnlinkMirrorPair {
+                instance_id: "ghost".into(),
+            },
+            MechanicalChange::MakeFeatureLocal {
+                feature_id: "ghost".into(),
+                instance_id: "right".into(),
+            },
+            MechanicalChange::OmitFeatureMember {
+                feature_id: "mount-1".into(),
+                instance_id: "ghost".into(),
+            },
+            MechanicalChange::RejoinFeatureMember {
+                feature_id: "mount-1".into(),
+                instance_id: "ghost".into(),
+                source_instance_id: "left".into(),
+            },
+        ],
+    );
     let before = doc.clone();
-    for change in [
-        MechanicalChange::UnlinkMirrorPair {
-            instance_id: "ghost".into(),
-        },
-        MechanicalChange::MakeFeatureLocal {
-            feature_id: "ghost".into(),
-            instance_id: "right".into(),
-        },
-        MechanicalChange::OmitFeatureMember {
-            feature_id: "mount-1".into(),
-            instance_id: "ghost".into(),
-        },
-        MechanicalChange::RejoinFeatureMember {
-            feature_id: "mount-1".into(),
-            instance_id: "ghost".into(),
-            source_instance_id: "left".into(),
-        },
-    ] {
-        assert!(
-            apply(&mut doc, &[], &lifecycle_edit(change.clone())).is_err(),
-            "{change:?} must error"
-        );
-        assert_eq!(doc, before, "{change:?} must mutate nothing");
-    }
-    let mut missing_template = link_edit(board_target(), "pair-left-right", "left");
-    missing_template.mounting_hole = None;
     assert!(
-        apply(&mut doc, &[], &missing_template).is_err(),
+        apply_plain(
+            &mut doc,
+            board_target(),
+            link_pair_change("pair-left-right", "left")
+        )
+        .is_err(),
         "the projection template is required"
     );
     assert_eq!(doc, before);
@@ -904,45 +850,43 @@ fn material_selection_activates_profiles_and_method_changes_reconcile_them() {
     };
     use crate::mechanical::dfm::{JLC_VERSION, LEGACY_VERSION};
     assert_eq!(bottom(&doc).constraints_version, LEGACY_VERSION);
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetProcessMaterial {
-            part_id: part_id.clone(),
-            material: "SLA resin".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        bottom(&doc).profile,
-        Some(ManufacturingProcessProfile::Jlc3dpSla)
-    );
-    assert_eq!(bottom(&doc).constraints_version, JLC_VERSION);
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetProcessMethod {
-            part_id: part_id.clone(),
-            method: PlateMethod::Cnc,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        bottom(&doc).profile,
-        Some(ManufacturingProcessProfile::JlcCncMetal)
-    );
-    assert_eq!(bottom(&doc).material, "Aluminium");
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetProcessMaterial {
-            part_id,
-            material: "Acrylic".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        bottom(&doc).profile,
-        Some(ManufacturingProcessProfile::JlcCncPlastic)
-    );
-    assert_eq!(bottom(&doc).constraints_version, JLC_VERSION);
+    for (change, expected_profile, expected_material, expected_version) in [
+        (
+            MechanicalChange::SetProcessMaterial {
+                part_id: part_id.clone(),
+                material: "SLA resin".into(),
+            },
+            ManufacturingProcessProfile::Jlc3dpSla,
+            None,
+            JLC_VERSION,
+        ),
+        (
+            MechanicalChange::SetProcessMethod {
+                part_id: part_id.clone(),
+                method: PlateMethod::Cnc,
+            },
+            ManufacturingProcessProfile::JlcCncMetal,
+            Some("Aluminium"),
+            JLC_VERSION,
+        ),
+        (
+            MechanicalChange::SetProcessMaterial {
+                part_id,
+                material: "Acrylic".into(),
+            },
+            ManufacturingProcessProfile::JlcCncPlastic,
+            None,
+            JLC_VERSION,
+        ),
+    ] {
+        apply_change(&mut doc, change).unwrap();
+        let entry = bottom(&doc);
+        assert_eq!(entry.profile, Some(expected_profile));
+        assert_eq!(entry.constraints_version, expected_version);
+        if let Some(material) = expected_material {
+            assert_eq!(entry.material, material);
+        }
+    }
 }
 
 #[test]
@@ -954,16 +898,12 @@ fn manufacturing_presets_atomically_choose_method_material_and_jlc_rules() {
         assert!(profile.material_options().iter().all(|material| {
             Profile::from_material(&profile.method(), material) == Some(profile)
         }));
-        apply(
+        apply_plain(
             &mut doc,
-            &[],
-            &MechanicalEdit {
-                target: board_target(),
-                change: MechanicalChange::SetManufacturingPreset {
-                    part_id: "plate".into(),
-                    profile,
-                },
-                mounting_hole: None,
+            board_target(),
+            MechanicalChange::SetManufacturingPreset {
+                part_id: "plate".into(),
+                profile,
             },
         )
         .unwrap();
@@ -1075,16 +1015,12 @@ fn auto_port_preferences_stay_local_on_a_mirrored_pair() {
     doc.boards[0].part_ids.push("usb".into());
     let pair = doc.hardware.as_ref().unwrap().pairs[0].clone();
     let right = stored_instance(&doc, "right").clone();
-    let changed = apply(
+    let changed = apply_plain(
         &mut doc,
-        &[],
-        &MechanicalEdit {
-            target: instance_target(),
-            change: MechanicalChange::SetAutoPortEnabled {
-                part_id: "usb".into(),
-                enabled: false,
-            },
-            mounting_hole: None,
+        instance_target(),
+        MechanicalChange::SetAutoPortEnabled {
+            part_id: "usb".into(),
+            enabled: false,
         },
     )
     .unwrap();
@@ -1173,16 +1109,12 @@ fn ordinary_first_edit_on_auto_tray_preserves_suggested_suspension_mounts() {
     let automatic = resolve(&effective, &contours);
     assert!(!automatic.suggested_suspension_mounts.is_empty());
 
-    apply(
+    apply_plain(
         &mut doc,
-        &[],
-        &MechanicalEdit {
-            target: board_target(),
-            mounting_hole: None,
-            change: MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: 3.0,
-            },
+        board_target(),
+        MechanicalChange::SetDimension {
+            field: MechanicalDimension::WallThickness,
+            value: 3.0,
         },
     )
     .unwrap();
@@ -1193,12 +1125,7 @@ fn ordinary_first_edit_on_auto_tray_preserves_suggested_suspension_mounts() {
     let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
     let edited = resolve(&effective, &contours);
     assert!(edited.closure_holes_blocking_fabrication());
-    let bottom = edited
-        .case
-        .bodies
-        .iter()
-        .find(|body| body.body.id == "bottom")
-        .unwrap();
+    let bottom = body(&edited, "bottom");
     for expected in &stored(&doc).mounts {
         assert!(
             bottom
@@ -1263,18 +1190,7 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
         MechanicalChange::SetAttachments(attachments.clone()),
         MechanicalChange::SetExteriorProfile(profile.clone()),
     ] {
-        apply(
-            &mut doc,
-            &[],
-            &MechanicalEdit {
-                target: MechanicalTarget::Instance {
-                    instance_id: "left".into(),
-                },
-                mounting_hole: None,
-                change,
-            },
-        )
-        .unwrap();
+        apply_plain(&mut doc, instance_target(), change).unwrap();
     }
 
     let pair_construction = &doc.hardware.as_ref().unwrap().pairs[0].construction;
@@ -1282,58 +1198,38 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
     assert_eq!(pair_construction.attachments, attachments);
     assert_eq!(pair_construction.exterior_profile, profile);
 
-    let right_inputs = crate::mechanical::inputs::effective_inputs(
-        &doc,
-        &[],
-        &MechanicalTarget::Instance {
-            instance_id: "right".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        right_inputs.configuration.architecture.as_ref(),
-        Some(&arch)
-    );
-    assert_eq!(right_inputs.configuration.attachments, attachments);
-    assert_eq!(right_inputs.configuration.exterior_profile, profile);
+    let right_config = instance_config(&doc, "right");
+    assert_eq!(right_config.architecture.as_ref(), Some(&arch));
+    assert_eq!(right_config.attachments, attachments);
+    assert_eq!(right_config.exterior_profile, profile);
 
     // Invalid payloads are rejected without mutating the document.
-    let snapshot = doc.clone();
-    for invalid in [
-        MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Sandwich { layers: vec![] })),
-        MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
-            typing_angle_deg: 45.0,
-            ..ExteriorProfileSpec::default()
-        }),
-        MechanicalChange::SetAttachments(ModularAttachments {
-            weights: vec![WeightBaySpec {
-                id: "".into(),
-                name: "Bad".into(),
-                exposed: false,
-                width: 10.0,
-                depth: 10.0,
-                thickness: 2.0,
-                offset: Vec2::default(),
-            }],
-            ..ModularAttachments::default()
-        }),
-    ] {
-        assert!(
-            apply(
-                &mut doc,
-                &[],
-                &MechanicalEdit {
-                    target: MechanicalTarget::Instance {
-                        instance_id: "left".into(),
-                    },
-                    mounting_hole: None,
-                    change: invalid,
-                },
-            )
-            .is_err()
-        );
-        assert_eq!(doc, snapshot);
-    }
+    assert_rejected_unchanged(
+        &mut doc,
+        instance_target(),
+        false,
+        [
+            MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Sandwich {
+                layers: vec![],
+            })),
+            MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                typing_angle_deg: 45.0,
+                ..ExteriorProfileSpec::default()
+            }),
+            MechanicalChange::SetAttachments(ModularAttachments {
+                weights: vec![WeightBaySpec {
+                    id: "".into(),
+                    name: "Bad".into(),
+                    exposed: false,
+                    width: 10.0,
+                    depth: 10.0,
+                    thickness: 2.0,
+                    offset: Vec2::default(),
+                }],
+                ..ModularAttachments::default()
+            }),
+        ],
+    );
 }
 
 #[test]
@@ -1357,22 +1253,19 @@ fn tray_profile_and_rim_height_commit_as_pure_settings() {
     .unwrap();
     assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::Recessed));
     // Non-positive and non-finite rim heights are rejected without mutation.
-    let snapshot = doc.clone();
-    for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert!(
-            apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(Some(invalid))).is_err(),
-            "rim height {invalid} should be rejected"
-        );
-        assert_eq!(doc, snapshot);
-    }
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [0.0, -1.0, f64::NAN, f64::INFINITY]
+            .into_iter()
+            .map(|invalid| MechanicalChange::SetTrayRimHeight(Some(invalid))),
+    );
     // Tray settings normalize processes but never project holes or outlines.
-    for change in [
+    assert_non_projecting(&[
         MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
         MechanicalChange::SetTrayRimHeight(Some(8.0)),
-    ] {
-        assert!(!requires_projection(&change), "{change:?}");
-        assert!(!affects_outline(&change), "{change:?}");
-    }
+    ]);
 }
 
 #[test]
@@ -1509,13 +1402,18 @@ fn stack_spec(parent_part_id: &str, clearance_z_mm: f64) -> PartStackSpec {
     }
 }
 
-#[test]
-fn part_socket_commits_and_clears_as_a_pure_part_property() {
-    let mut doc = mounting_document();
-    let mut configuration = stored(&doc).clone();
+fn normalized_configuration(doc: &ProjectDoc) -> MechanicalConfiguration {
+    let mut configuration = stored(doc).clone();
     // Effective-input synthesis normalizes absent stabilizers on every
     // persisted settings edit; the expectation carries the same normalization.
     configuration.stabilizers.get_or_insert_default();
+    configuration
+}
+
+#[test]
+fn part_socket_commits_and_clears_as_a_pure_part_property() {
+    let mut doc = mounting_document();
+    let configuration = normalized_configuration(&doc);
     for (socket, expected) in [
         (Some(SocketKind::MillMaxLow), Some(SocketKind::MillMaxLow)),
         (
@@ -1537,13 +1435,10 @@ fn part_socket_commits_and_clears_as_a_pure_part_property() {
         );
     }
     assert_eq!(*stored(&doc), configuration);
-    for change in [
+    assert_non_projecting(&[
         set_socket("mcu", Some(SocketKind::MillMaxLow)),
         set_socket("mcu", None),
-    ] {
-        assert!(!requires_projection(&change), "{change:?}");
-        assert!(!affects_outline(&change), "{change:?}");
-    }
+    ]);
 }
 
 #[test]
@@ -1553,47 +1448,39 @@ fn part_socket_rejects_invalid_values_and_missing_parts_without_mutation() {
     // a board member, both fail the board-membership check.
     doc.boards[0].part_ids.push("stale".into());
     doc.parts.push(part_at("orphan", "view", 40.0, 40.0));
-    let snapshot = doc.clone();
-    for change in [
-        set_socket(
-            "mcu",
-            Some(SocketKind::Custom {
-                height_mm: f64::NAN,
-            }),
-        ),
-        set_socket("mcu", Some(SocketKind::Custom { height_mm: -1.0 })),
-        set_socket("mcu", Some(SocketKind::Custom { height_mm: 31.0 })),
-        set_socket("ghost", Some(SocketKind::MillMaxLow)),
-        set_socket("stale", Some(SocketKind::MillMaxLow)),
-        set_socket("orphan", Some(SocketKind::MillMaxLow)),
-        set_socket("ghost", None),
-    ] {
-        assert!(apply_change(&mut doc, change).is_err());
-        assert_eq!(doc, snapshot);
-    }
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [
+            set_socket(
+                "mcu",
+                Some(SocketKind::Custom {
+                    height_mm: f64::NAN,
+                }),
+            ),
+            set_socket("mcu", Some(SocketKind::Custom { height_mm: -1.0 })),
+            set_socket("mcu", Some(SocketKind::Custom { height_mm: 31.0 })),
+            set_socket("ghost", Some(SocketKind::MillMaxLow)),
+            set_socket("stale", Some(SocketKind::MillMaxLow)),
+            set_socket("orphan", Some(SocketKind::MillMaxLow)),
+            set_socket("ghost", None),
+        ],
+    );
 }
 
 #[test]
 fn part_stack_commits_chains_and_clears_as_a_pure_part_property() {
     let mut doc = mounting_document();
-    let mut configuration = stored(&doc).clone();
-    // Effective-input synthesis normalizes absent stabilizers on every
-    // persisted settings edit; the expectation carries the same normalization.
-    configuration.stabilizers.get_or_insert_default();
-    let changed = apply_change(
-        &mut doc,
-        set_stacked_on("display", Some(stack_spec("mcu", 1.0))),
-    )
-    .unwrap();
-    assert_eq!(changed, vec!["board".to_string(), "display".to_string()]);
-    assert_eq!(part_stack(&doc, "display"), Some(stack_spec("mcu", 1.0)));
-    let changed = apply_change(
-        &mut doc,
-        set_stacked_on("spare", Some(stack_spec("display", 0.5))),
-    )
-    .unwrap();
-    assert_eq!(changed, vec!["board".to_string(), "spare".to_string()]);
-    assert_eq!(part_stack(&doc, "spare"), Some(stack_spec("display", 0.5)));
+    let configuration = normalized_configuration(&doc);
+    for (part_id, spec) in [
+        ("display", stack_spec("mcu", 1.0)),
+        ("spare", stack_spec("display", 0.5)),
+    ] {
+        let changed = apply_change(&mut doc, set_stacked_on(part_id, Some(spec.clone()))).unwrap();
+        assert_eq!(changed, vec!["board".to_string(), part_id.to_string()]);
+        assert_eq!(part_stack(&doc, part_id), Some(spec));
+    }
     assert_eq!(*stored(&doc), configuration);
     // Re-committing the accepted value is a no-op that reports nothing.
     assert!(
@@ -1607,13 +1494,10 @@ fn part_stack_commits_chains_and_clears_as_a_pure_part_property() {
     apply_change(&mut doc, set_stacked_on("display", None)).unwrap();
     assert_eq!(part_stack(&doc, "display"), None);
     assert_eq!(*stored(&doc), configuration);
-    for change in [
+    assert_non_projecting(&[
         set_stacked_on("display", Some(stack_spec("mcu", 1.0))),
         set_stacked_on("display", None),
-    ] {
-        assert!(!requires_projection(&change), "{change:?}");
-        assert!(!affects_outline(&change), "{change:?}");
-    }
+    ]);
 }
 
 #[test]
@@ -1629,21 +1513,22 @@ fn part_stack_rejects_invalid_self_parent_and_cycles_without_mutation() {
         set_stacked_on("spare", Some(stack_spec("display", 0.5))),
     )
     .unwrap();
-    let snapshot = doc.clone();
-    for change in [
-        // Self-stacking, missing parts and invalid specs fail validation.
-        set_stacked_on("display", Some(stack_spec("display", 1.0))),
-        set_stacked_on("display", Some(stack_spec("ghost", 1.0))),
-        set_stacked_on("ghost", Some(stack_spec("mcu", 1.0))),
-        set_stacked_on("ghost", None),
-        set_stacked_on("display", Some(stack_spec("", 1.0))),
-        set_stacked_on("display", Some(stack_spec("mcu", f64::NAN))),
-        set_stacked_on("display", Some(stack_spec("mcu", -0.5))),
-        // Closing a two-link or three-link loop is a mounting cycle.
-        set_stacked_on("mcu", Some(stack_spec("display", 1.0))),
-        set_stacked_on("mcu", Some(stack_spec("spare", 1.0))),
-    ] {
-        assert!(apply_change(&mut doc, change).is_err());
-        assert_eq!(doc, snapshot);
-    }
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [
+            // Self-stacking, missing parts and invalid specs fail validation.
+            set_stacked_on("display", Some(stack_spec("display", 1.0))),
+            set_stacked_on("display", Some(stack_spec("ghost", 1.0))),
+            set_stacked_on("ghost", Some(stack_spec("mcu", 1.0))),
+            set_stacked_on("ghost", None),
+            set_stacked_on("display", Some(stack_spec("", 1.0))),
+            set_stacked_on("display", Some(stack_spec("mcu", f64::NAN))),
+            set_stacked_on("display", Some(stack_spec("mcu", -0.5))),
+            // Closing a two-link or three-link loop is a mounting cycle.
+            set_stacked_on("mcu", Some(stack_spec("display", 1.0))),
+            set_stacked_on("mcu", Some(stack_spec("spare", 1.0))),
+        ],
+    );
 }

@@ -60,25 +60,12 @@ fn resolve_with(
     (assembly, config)
 }
 
-fn body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
-    assembly
-        .case
-        .bodies
-        .iter()
-        .find(|body| body.body.id == id)
-        .unwrap_or_else(|| panic!("expected body {id:?}"))
-}
-
 fn has_diagnostic(assembly: &MechanicalAssembly, id: &str) -> bool {
     assembly.diagnostics.iter().any(|finding| finding.id == id)
 }
 
 fn assert_prepares(assembly: &MechanicalAssembly) {
-    assert!(
-        crate::case::prepare(&assembly.case).is_ok(),
-        "case::prepare failed: {:?}",
-        crate::case::prepare(&assembly.case).err()
-    );
+    crate::test_support::assert_prepares(assembly);
     assert!(
         !assembly
             .diagnostics
