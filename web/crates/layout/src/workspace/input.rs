@@ -8,7 +8,7 @@ use boardstudio_web_layout_core::interaction::{
 use boardstudio_web_ui_shared::dom;
 use dioxus::prelude::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct LayoutInput {
     pub keyboard: CopyValue<Option<EventHandler<KeyboardEvent>>>,
     pub cancel_placement: CopyValue<Option<EventHandler<CanvasMode>>>,

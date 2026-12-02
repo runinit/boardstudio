@@ -358,7 +358,7 @@ mod browser {
         rc::Rc,
     };
 
-    #[derive(Clone)]
+    #[derive(Clone, PartialEq)]
     pub struct PartPlacementSession {
         pub projection: Option<ActivePartPlacement>,
         pub busy: bool,

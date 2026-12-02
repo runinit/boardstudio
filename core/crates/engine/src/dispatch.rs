@@ -6,6 +6,8 @@ use super::scene_reuse::{
 };
 use super::*;
 use boardstudio_model::case_readiness::case_outline_available;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(test)]
 #[path = "scene_reuse/mirrored_outline_tests.rs"]
@@ -28,10 +30,47 @@ fn normalize_stale_generator_definitions(document: &mut ProjectDoc) {
                 .as_ref()
                 .and_then(|source| source.courtyard)
                 != Some(EnvelopeOrigin::Authored);
-        if stale && let Ok(normalized) = generators::normalize_definition(definition.clone()) {
+        if stale && let Ok(normalized) = normalize_definition_cached(definition) {
             *definition = normalized;
         }
     }
+}
+
+/// Memoized [`generators::normalize_definition`].
+///
+/// Normalization re-renders the generator footprint from scratch, which costs
+/// ~5 ms natively on Split 42's four generator-backed definitions and runs on
+/// every `validate_open`/`open` (twice per `Library → Demo`). Normalization is
+/// a pure function of the input definition within one binary, so results are
+/// cached by the definition's serialized bytes: a repeat open of an unchanged
+/// (already normalized) definition hits the cache and returns a bit-identical
+/// clone. The cache is bounded and shared across engine instances so the
+/// `validate_open` + `open` pair pays the render at most once.
+const NORMALIZE_CACHE_MAX: usize = 64;
+
+fn normalize_cache() -> &'static Mutex<HashMap<Vec<u8>, PartDefinition>> {
+    static CACHE: OnceLock<Mutex<HashMap<Vec<u8>, PartDefinition>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn normalize_definition_cached(definition: &PartDefinition) -> Result<PartDefinition, String> {
+    let key = serde_json::to_vec(definition).map_err(|error| error.to_string())?;
+    if let Some(hit) = normalize_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+    {
+        return Ok(hit.clone());
+    }
+    let normalized = generators::normalize_definition(definition.clone())?;
+    let mut cache = normalize_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= NORMALIZE_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key, normalized.clone());
+    Ok(normalized)
 }
 
 impl CoreEngine {
@@ -1535,4 +1574,329 @@ struct SceneInput<'a> {
     contours: &'a [Contour],
     geom_findings: &'a [Finding],
     cache: &'a OutlineCache,
+}
+
+#[cfg(test)]
+mod open_regression_tests {
+    //! W2-C: `Library → Demo` open must stay bit-identical while the
+    //! memoized generator normalization collapses the repeated per-open
+    //! footprint re-renders (Split 42: 4 generator-backed definitions).
+    use super::*;
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+
+    fn generator_def(id: &str) -> PartDefinition {
+        generators::catalogue()
+            .unwrap()
+            .iter()
+            .find(|def| def.id == id)
+            .unwrap()
+            .clone()
+    }
+
+    fn shell(name: &str, generator_backed: bool) -> ProjectDoc {
+        let mut doc = ProjectDoc::empty("demo-template", name);
+        if generator_backed {
+            doc.definitions = vec![
+                generator_def("generator:ceoloide/switch_mx"),
+                generator_def("generator:ceoloide/mcu_nice_nano"),
+                generator_def("generator:ceoloide/diode_tht_sod123"),
+                generator_def("generator:ceoloide/reset_switch_smd_side"),
+            ];
+        } else {
+            doc.definitions.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "demo-switch", "name": "Demo switch", "kind": "switch",
+                    "keycap": {"x": 18.0, "y": 18.0},
+                    "envelopeSource": {"courtyard": "authored", "keycap": "authored"},
+                    "courtyard": [{"x": -7.0, "y": -7.0}, {"x": 7.0, "y": -7.0},
+                                  {"x": 7.0, "y": 7.0}, {"x": -7.0, "y": 7.0}],
+                    "pads": []
+                }))
+                .unwrap(),
+            );
+        }
+        doc.outline.push(OutlineFeature::PartEnvelope {
+            connections: vec![],
+            settings: OutlineSettings::default(),
+            id: "demo-outline".into(),
+            part_ids: vec![],
+            margin: 4.0,
+            operation: Operation::Add,
+        });
+        doc.boards.push(Board {
+            id: "demo-board".into(),
+            name: "Main board".into(),
+            outline_ids: vec!["demo-outline".into()],
+            part_ids: vec![],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        if generator_backed {
+            let mut config: MechanicalConfiguration = serde_json::from_value(serde_json::json!({
+                "boardId": "demo-board", "method": "printed", "mount": "rigid",
+                "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
+                "bottomFoamThickness": 0.5, "batteryHeight": 4.0,
+                "bottomThickness": 2.0, "plateToPcb": 3.5,
+                "wallThickness": 2.0, "clearance": 0.2, "profiles": []
+            }))
+            .unwrap();
+            config.architecture = Some(EnclosureArchitecture::floating_pcb_gasket_default());
+            doc.mechanical = Some(config);
+        }
+        doc
+    }
+
+    fn commit_op(engine: &mut CoreEngine, rev: &mut u64, op: EditOperation) -> CommittedScene {
+        let committed = engine
+            .commit_edit(EditCommand {
+                base_revision: *rev,
+                transaction_id: format!("regression-{rev}"),
+                phase: EditPhase::Commit,
+                target_ids: vec![],
+                operation: op,
+            })
+            .unwrap();
+        *rev = committed.document.revision;
+        committed
+    }
+
+    fn matrix(id: &str, rows: u32, columns: u32, origin: Vec2, definition_id: &str) -> Matrix {
+        Matrix {
+            id: id.into(),
+            name: None,
+            rows,
+            columns,
+            pitch: Vec2 { x: 19.05, y: 19.05 },
+            origin,
+            definition_id: definition_id.into(),
+            part_ids: vec![],
+            board_id: Some("demo-board".into()),
+            mirror: None,
+            rotation: None,
+            edge_gap: Some(Vec2 { x: 1.05, y: 1.05 }),
+            diode_direction: None,
+            column_layout: vec![],
+            row_layout: vec![],
+            anchor: None,
+            cells: vec![],
+        }
+    }
+
+    /// Split 42 shape: one sourced half plus a mirrored pair, diodes, and an
+    /// MCU, over generator-backed definitions.
+    fn split42_like() -> ProjectDoc {
+        const SWITCH: &str = "generator:ceoloide/switch_mx";
+        let mut engine = CoreEngine::new();
+        let opened = engine.open(shell("Split 42", true)).unwrap();
+        let mut rev = opened.document.revision;
+        let mut left = matrix(
+            "left-main",
+            3,
+            6,
+            Vec2 {
+                x: -56.0,
+                y: -19.05,
+            },
+            SWITCH,
+        );
+        left.mirror = Some(Mirror::X);
+        left.column_layout = [0.0, 2.5, 3.0, -3.0, -5.0, 0.0]
+            .into_iter()
+            .map(|stagger| ColumnLayout {
+                stagger,
+                ..Default::default()
+            })
+            .collect();
+        let committed = commit_op(
+            &mut engine,
+            &mut rev,
+            EditOperation::SetMatrix {
+                matrix: left,
+                definitions: None,
+            },
+        );
+        let mut doc = committed.document;
+        let switch_poses: Vec<Pose2> = doc
+            .parts
+            .iter()
+            .filter(|part| part.definition_id == SWITCH)
+            .map(|part| part.pose)
+            .collect();
+        doc.parts.push(Part {
+            id: "mcu-left".into(),
+            reference: "U1".into(),
+            definition_id: "generator:ceoloide/mcu_nice_nano".into(),
+            pose: Pose2 {
+                at: Vec2 { x: -34.5, y: 11.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            anchor: None,
+            locked: None,
+            generator_parameters: Default::default(),
+            properties: Default::default(),
+        });
+        let mut extra = vec!["mcu-left".to_string()];
+        for (index, pose) in switch_poses.iter().enumerate() {
+            let id = format!("diode-left-{}", index + 1);
+            doc.parts.push(Part {
+                id: id.clone(),
+                reference: format!("D{}", index + 1),
+                definition_id: "generator:ceoloide/diode_tht_sod123".into(),
+                pose: Pose2 {
+                    at: Vec2 {
+                        x: pose.at.x,
+                        y: pose.at.y - 6.5,
+                    },
+                    rotation: pose.rotation,
+                },
+                side: Side::Front,
+                keycap: None,
+                outline: None,
+                anchor: None,
+                locked: None,
+                generator_parameters: Default::default(),
+                properties: Default::default(),
+            });
+            extra.push(id);
+        }
+        if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
+            board.part_ids.extend(extra.iter().cloned());
+        }
+        doc.layouts.push(Layout {
+            id: "left".into(),
+            name: "Left".into(),
+            board_id: "demo-board".into(),
+            matrix_ids: vec!["left-main".into()],
+            part_ids: extra,
+            mirror_link: None,
+        });
+        doc.layouts.push(Layout {
+            id: "right".into(),
+            name: "Right".into(),
+            board_id: "demo-board".into(),
+            matrix_ids: vec![],
+            part_ids: vec![],
+            mirror_link: None,
+        });
+        doc.mirrored_pairs.push(MirroredPair {
+            id: "right".into(),
+            source: MirrorDestination::SameBoardLayout("left".into()),
+            destination: MirrorDestination::SameBoardLayout("right".into()),
+            mapping: Pose2 {
+                at: Vec2::default(),
+                rotation: 0.0,
+            },
+            overrides: vec![],
+        });
+        let committed = commit_op(
+            &mut engine,
+            &mut rev,
+            EditOperation::ReplaceDocument {
+                document: Box::new(doc),
+            },
+        );
+        let mut doc = committed.document;
+        doc.revision = 0;
+        doc
+    }
+
+    fn single_matrix_like(name: &str, rows: u32, columns: u32, origin: Vec2) -> ProjectDoc {
+        let mut engine = CoreEngine::new();
+        let opened = engine.open(shell(name, false)).unwrap();
+        let mut rev = opened.document.revision;
+        let committed = commit_op(
+            &mut engine,
+            &mut rev,
+            EditOperation::SetMatrix {
+                matrix: matrix("main", rows, columns, origin, "demo-switch"),
+                definitions: None,
+            },
+        );
+        let mut doc = committed.document;
+        doc.layouts.push(Layout {
+            id: "layout".into(),
+            name: "Main".into(),
+            board_id: "demo-board".into(),
+            matrix_ids: vec!["main".into()],
+            part_ids: vec![],
+            mirror_link: None,
+        });
+        doc.revision = 0;
+        doc
+    }
+
+    fn demo_like_documents() -> Vec<(&'static str, ProjectDoc)> {
+        vec![
+            ("split42", split42_like()),
+            (
+                "studio60",
+                single_matrix_like(
+                    "Studio 60",
+                    5,
+                    12,
+                    Vec2 {
+                        x: -104.775,
+                        y: -38.1,
+                    },
+                ),
+            ),
+            (
+                "macro12",
+                single_matrix_like(
+                    "Macro 12",
+                    3,
+                    4,
+                    Vec2 {
+                        x: -28.575,
+                        y: -19.05,
+                    },
+                ),
+            ),
+        ]
+    }
+
+    #[test]
+    fn repeated_demo_opens_agree_bit_for_bit() {
+        for (name, doc) in demo_like_documents() {
+            CoreEngine::validate_open(&doc)
+                .unwrap_or_else(|message| panic!("{name} validate_open: {message}"));
+            // The first open populates the normalization cache (cold path) and
+            // the second reuses it (warm path); both must agree exactly.
+            let first = CoreEngine::new()
+                .open(doc.clone())
+                .unwrap_or_else(|message| panic!("{name} first open: {message}"));
+            let second = CoreEngine::new()
+                .open(doc.clone())
+                .unwrap_or_else(|message| panic!("{name} second open: {message}"));
+            assert_eq!(first.scene, second.scene, "{name} scene");
+            assert_eq!(first.document, second.document, "{name} document");
+        }
+    }
+
+    #[test]
+    fn cached_normalize_matches_direct_normalize() {
+        let mut checked = 0;
+        for (name, doc) in demo_like_documents() {
+            for definition in &doc.definitions {
+                if definition.generator.is_none() {
+                    continue;
+                }
+                let direct = generators::normalize_definition(definition.clone())
+                    .unwrap_or_else(|message| panic!("{name} direct normalize: {message}"));
+                let cached = normalize_definition_cached(definition)
+                    .unwrap_or_else(|message| panic!("{name} cached normalize: {message}"));
+                assert_eq!(direct, cached, "{name} {}", definition.id);
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 4,
+            "expected generator-backed defs, got {checked}"
+        );
+    }
 }

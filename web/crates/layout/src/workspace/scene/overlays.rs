@@ -305,6 +305,13 @@ pub(super) fn finding_marker_draft(
 ) -> Element {
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
+    // `FocusedFindingMarker` only reads `markers` while a finding is focused;
+    // skip the per-render clone of every marker (with contours) otherwise.
+    let markers: Rc<[boardstudio_model::model::FindingMarker]> = if focused_finding.is_some() {
+        Rc::from(snapshot.scene.finding_markers.as_slice())
+    } else {
+        Rc::from([])
+    };
     rsx! {
         FocusedFindingMarker {
             workspace: Workspace::Layout,
@@ -313,7 +320,7 @@ pub(super) fn finding_marker_draft(
             revision: Some(snapshot.document.revision),
             active_board_id: model.active_board_id.clone(),
             finding: focused_finding,
-            markers: Rc::from(snapshot.scene.finding_markers.clone()),
+            markers,
         }
         if let Some(data) = outline_inspector.filter(|d| (d.session.ui.drawing_operation)().is_some()) {
             OutlineDraftCanvasOverlay {

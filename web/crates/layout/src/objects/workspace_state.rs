@@ -107,7 +107,7 @@ pub struct ComponentInspectorDraftEntry {
 }
 
 /// Draft text and field-level validation failures for the Component Inspector.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ComponentInspectorDrafts {
     pub x: Signal<Option<ComponentInspectorDraftEntry>>,
     pub y: Signal<Option<ComponentInspectorDraftEntry>>,
@@ -119,7 +119,7 @@ pub struct ComponentInspectorDrafts {
 }
 
 /// Active canvas transform tool, its owning context, handle visibility, and splay affect.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct TransformToolState {
     tool: Signal<Option<LayoutTransformTool>>,
     owner: CopyValue<Option<TransformToolOwner>>,
@@ -128,7 +128,7 @@ struct TransformToolState {
 }
 
 /// Armed canvas pick requests for splay origin and anchor selection.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct AnchorPickState {
     splay_origin: Signal<Option<MatrixTransformInspectorOwner>>,
     anchor: Signal<Option<MatrixTransformInspectorOwner>>,
@@ -136,7 +136,7 @@ struct AnchorPickState {
 
 /// Layout's selection, command, transform, and view state. Editor retains the
 /// cross-workspace owner and supplies the current selected tree context.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct LayoutWorkspaceState {
     selection_kind: Signal<LayoutSelectionKind>,
     snap_settings: Signal<LayoutSnapSettings>,
