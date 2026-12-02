@@ -2,7 +2,8 @@
 //! tests exercise `build_case` and not a second builder.
 use crate::{ExactModel, build_case};
 use boardstudio_contracts::{
-    CaseBody, CaseFeature, CaseKind, Mount, MountKind, PreparedCaseIR, PreparedCaseRegion, Vec2,
+    BodyOp, CaseBody, CaseFeature, CaseKind, ExactRing, Mount, MountKind, PreparedCaseIR,
+    PreparedCaseRegion, RingSegment, Vec2, Vec3,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -187,5 +188,229 @@ pub fn assert_rejected<T>(result: Result<T, String>, fragment: &str, context: &s
     match result {
         Ok(_) => panic!("{context}"),
         Err(error) => assert!(error.contains(fragment), "{error}"),
+    }
+}
+
+/// Exact polygon ring from `(x, y)` coordinates.
+pub fn exact_ring(points: &[(f64, f64)]) -> ExactRing {
+    let vertices: Vec<Vec2> = points.iter().map(|&(x, y)| Vec2 { x, y }).collect();
+    ExactRing::from_polygon(&vertices)
+}
+
+/// Exact axis-aligned rectangular ring from `(x0, y0)` to `(x1, y1)`.
+pub fn exact_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> ExactRing {
+    exact_ring(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+}
+
+/// Exact rounded-rectangle ring with corner radius `r`.
+pub fn exact_rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> ExactRing {
+    ExactRing {
+        start: Vec2 { x: x0 + r, y: y0 },
+        segments: vec![
+            RingSegment::Line {
+                end: Vec2 { x: x1 - r, y: y0 },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x1, y: y0 + r },
+                center: Vec2 {
+                    x: x1 - r,
+                    y: y0 + r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x1, y: y1 - r },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x1 - r, y: y1 },
+                center: Vec2 {
+                    x: x1 - r,
+                    y: y1 - r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x0 + r, y: y1 },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x0, y: y1 - r },
+                center: Vec2 {
+                    x: x0 + r,
+                    y: y1 - r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x0, y: y0 + r },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x0 + r, y: y0 },
+                center: Vec2 {
+                    x: x0 + r,
+                    y: y0 + r,
+                },
+                ccw: true,
+            },
+        ],
+    }
+}
+
+/// Prepared `BodyOp` case IR fixture.
+pub fn ops_case(ops: Vec<BodyOp>, allow_multi_shell: bool) -> PreparedCaseIR {
+    PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id: "ops-body".into(),
+            name: "Ops Body".into(),
+            board_id: "board".into(),
+            kind: CaseKind::Plate,
+            ops,
+            allow_multi_shell,
+            ..CaseBody::default()
+        },
+        regions: Vec::new(),
+    }
+}
+
+pub fn extrude(id: &str, outer: ExactRing, z_min: f64, z_max: f64) -> BodyOp {
+    extrude_holed(id, outer, vec![], z_min, z_max)
+}
+
+pub fn extrude_holed(
+    id: &str,
+    outer: ExactRing,
+    holes: Vec<ExactRing>,
+    z_min: f64,
+    z_max: f64,
+) -> BodyOp {
+    BodyOp::Extrude {
+        id: id.into(),
+        outer,
+        holes,
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+pub fn union_prism(
+    id: &str,
+    ring: ExactRing,
+    z_min: f64,
+    z_max: f64,
+    allow_exterior: bool,
+) -> BodyOp {
+    BodyOp::UnionPrism {
+        id: id.into(),
+        ring,
+        z_min,
+        z_max,
+        allow_exterior,
+        semantic: None,
+    }
+}
+
+pub fn subtract_prism(id: &str, ring: ExactRing, z_min: f64, z_max: f64) -> BodyOp {
+    BodyOp::SubtractPrism {
+        id: id.into(),
+        ring,
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+pub fn union_cylinder(id: &str, x: f64, y: f64, radius: f64, z_min: f64, z_max: f64) -> BodyOp {
+    BodyOp::UnionCylinder {
+        id: id.into(),
+        at: Vec2 { x, y },
+        radius,
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+pub fn subtract_cylinder(id: &str, x: f64, y: f64, radius: f64, z_min: f64, z_max: f64) -> BodyOp {
+    BodyOp::SubtractCylinder {
+        id: id.into(),
+        at: Vec2 { x, y },
+        radius,
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+pub fn subtract_cone(
+    id: &str,
+    x: f64,
+    y: f64,
+    r_bottom: f64,
+    r_top: f64,
+    z_min: f64,
+    z_max: f64,
+) -> BodyOp {
+    BodyOp::SubtractCone {
+        id: id.into(),
+        at: Vec2 { x, y },
+        r_bottom,
+        r_top,
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+pub fn step_rabbet(id: &str, ring: ExactRing, z_min: f64, z_max: f64, inset: f64) -> BodyOp {
+    BodyOp::StepRabbet {
+        id: id.into(),
+        ring,
+        z_min,
+        z_max,
+        inset,
+        semantic: None,
+    }
+}
+
+pub fn clip_plane(id: &str, [ox, oy, oz]: [f64; 3], [nx, ny, nz]: [f64; 3]) -> BodyOp {
+    BodyOp::ClipPlane {
+        id: id.into(),
+        origin: Vec3 {
+            x: ox,
+            y: oy,
+            z: oz,
+        },
+        normal: Vec3 {
+            x: nx,
+            y: ny,
+            z: nz,
+        },
+        semantic: None,
+    }
+}
+
+pub fn cross_bore(
+    id: &str,
+    [ox, oy, oz]: [f64; 3],
+    [ax, ay, az]: [f64; 3],
+    radius: f64,
+    depth: f64,
+) -> BodyOp {
+    BodyOp::CrossBore {
+        id: id.into(),
+        origin: Vec3 {
+            x: ox,
+            y: oy,
+            z: oz,
+        },
+        axis: Vec3 {
+            x: ax,
+            y: ay,
+            z: az,
+        },
+        radius,
+        depth,
+        semantic: None,
     }
 }
