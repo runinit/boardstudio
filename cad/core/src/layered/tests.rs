@@ -2,7 +2,10 @@ pub(super) use super::brep::{Point3, Vector3};
 use super::*;
 use crate::export_tests::{StepRecords, assert_step_round_trip, id, list, num, step_text};
 use crate::test_support::{
-    assert_rejected, assert_rejected_all, conical_seat, hole_mount, plate, rectangle, round_seat,
+    assert_rejected, assert_rejected_all, clip_plane, conical_seat, cross_bore, exact_rect,
+    exact_ring, exact_rounded_rect, extrude, extrude_holed, hole_mount, ops_case, plate, rectangle,
+    round_seat, step_rabbet, subtract_cone, subtract_cylinder, subtract_prism, union_cylinder,
+    union_prism,
 };
 use boardstudio_contracts::*;
 pub(super) use cgmath::prelude::*;
@@ -65,34 +68,22 @@ fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
     let z_max = z_min + plate.body.thickness;
     // Test the compiled plate's sheet stock in isolation from legacy mount cuts.
     plate.body.mounts = None;
-    plate.body.ops = vec![BodyOp::Extrude {
-        id: "compiled-plate".into(),
-        outer: ExactRing::from_polygon(&region.outer),
-        holes: region
+    plate.body.ops = vec![extrude_holed(
+        "compiled-plate",
+        ExactRing::from_polygon(&region.outer),
+        region
             .holes
             .iter()
             .map(|ring| ExactRing::from_polygon(ring))
             .collect(),
         z_min,
         z_max,
-        semantic: None,
-    }];
+    )];
 
     let preview = preview_flat_sheet_mesh(&plate).unwrap().unwrap();
     let exact = crate::mesh_profile(&crate::build_case(&plate).unwrap()).unwrap();
     let measurements = [&preview, &exact].map(|mesh| {
-        let triangles: Vec<_> = mesh
-            .positions
-            .as_chunks::<9>()
-            .0
-            .iter()
-            .map(|coords| {
-                let [a, b, c] = *coords.as_chunks::<3>().0 else {
-                    unreachable!()
-                };
-                [a, b, c].map(|point| Point3::from(point.map(f64::from)))
-            })
-            .collect();
+        let triangles = mesh_buffer_triangles(mesh);
         assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
         let volume = crate::profile::shell_signed_volume(triangles.iter().copied());
         assert!(volume > 0.);
@@ -130,6 +121,53 @@ pub(super) fn check_solid<'a>(solid: impl std::borrow::Borrow<Solid<'a>>) {
     let solid = solid.borrow();
     Solid::try_new(solid.boundaries()).expect("closed consistently oriented topology");
     assert!(solid.is_geometric_consistent());
+}
+
+fn mesh_buffer_triangles(mesh: &MeshBuffers) -> Vec<[Point3; 3]> {
+    mesh.positions
+        .as_chunks::<9>()
+        .0
+        .iter()
+        .map(|coords| {
+            std::array::from_fn(|i| {
+                Point3::new(
+                    f64::from(coords[i * 3]),
+                    f64::from(coords[i * 3 + 1]),
+                    f64::from(coords[i * 3 + 2]),
+                )
+            })
+        })
+        .collect()
+}
+
+fn assert_preview_matches_exact(preview: &MeshBuffers, exact_volume: f64) {
+    let triangles = mesh_buffer_triangles(preview);
+    assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
+    let preview_volume = crate::profile::shell_signed_volume(triangles.into_iter());
+    assert!(preview_volume > 0.);
+    assert!(
+        (preview_volume - exact_volume).abs() <= exact_volume * 0.005,
+        "preview volume {preview_volume} vs exact {exact_volume}"
+    );
+}
+
+fn assert_solid_volumes(model: &ExactModel, expected: &[f64], tolerance: f64) -> Vec<f64> {
+    assert_eq!(model.test_solids().len(), expected.len());
+    let mut volumes = Vec::with_capacity(expected.len());
+    for solid in model.test_solids() {
+        assert_eq!(solid.boundaries().len(), 1);
+        check_solid(solid);
+        volumes.push(
+            shell_to_polygon_strict(&solid.boundaries()[0], 1e-3)
+                .unwrap()
+                .volume(),
+        );
+    }
+    volumes.sort_by(f64::total_cmp);
+    for (&actual, &want) in volumes.iter().zip(expected) {
+        assert!((actual - want).abs() < tolerance, "{actual} != {want}");
+    }
+    volumes
 }
 
 /// Check the public analysis rolls up exactly the direct shell emission in
@@ -579,15 +617,20 @@ fn far_near_collinear_hole_is_an_error_not_a_panic() {
         "out-of-range ring was built",
     );
 }
-type InvalidInput = (&'static str, fn(&mut PreparedCaseIR), Option<&'static str>);
+enum CoordExpectation {
+    Reject(&'static [&'static str]),
+    PassCoordCheck,
+    BuildOk,
+}
 
 #[test]
-fn invalid_coordinates_are_rejected() {
-    let cases: [InvalidInput; 4] = [
+fn coordinate_limits_accept_boundary_and_reject_invalid_inputs() {
+    type Case = (&'static str, fn(&mut PreparedCaseIR), CoordExpectation);
+    let cases: [Case; 10] = [
         (
             "non-finite ring point",
             |input| input.regions[0].outer[0].x = f64::NAN,
-            None,
+            CoordExpectation::Reject(&[]),
         ),
         (
             "out-of-range hole point",
@@ -601,12 +644,12 @@ fn invalid_coordinates_are_rejected() {
                     Vec2 { x: 1., y: 2. },
                 ]];
             },
-            Some("'plate'"),
+            CoordExpectation::Reject(&["'plate'"]),
         ),
         (
             "non-finite mount",
             |input| input.regions[0].mounts[0].at = Vec2 { x: f64::NAN, y: 8. },
-            Some("'plate'"),
+            CoordExpectation::Reject(&["'plate'"]),
         ),
         (
             "out-of-range mount",
@@ -616,34 +659,85 @@ fn invalid_coordinates_are_rejected() {
                     y: 2_000_000.,
                 }
             },
-            Some("'plate'"),
+            CoordExpectation::Reject(&["'plate'"]),
+        ),
+        (
+            "invalid-seat",
+            |input| {
+                input.body.features =
+                    Some(vec![round_seat("invalid-seat", f64::NAN, 8., 1., 1., 2.)])
+            },
+            CoordExpectation::Reject(&["plate", "invalid-seat"]),
+        ),
+        (
+            "opening-0",
+            |input| {
+                input.body.openings = Some(vec![wall_opening(2., 2., 4., 4., 1., f64::INFINITY)])
+            },
+            CoordExpectation::Reject(&["plate", "opening-0"]),
+        ),
+        (
+            "body-mount",
+            |input| {
+                input.body.mounts = Some(vec![hole_mount(
+                    "body-mount",
+                    2. * MAX_COORDINATE_MM,
+                    8.,
+                    1.,
+                )])
+            },
+            CoordExpectation::Reject(&["plate", "body-mount"]),
+        ),
+        (
+            "invalid-support",
+            |input| {
+                input.body.features = Some(vec![CaseFeature::SupportPrism {
+                    id: "invalid-support".into(),
+                    points: rectangle(2., 3., 2., 2.),
+                    z: MAX_COORDINATE_MM,
+                    height: 1.,
+                }])
+            },
+            CoordExpectation::Reject(&["plate", "invalid-support"]),
+        ),
+        (
+            "mount exactly at limit",
+            |input| {
+                input.regions[0].outer = rectangle(0., 0., 1_000_000., 16.);
+                input.regions[0].mounts[0].at.x = 1_000_000.;
+            },
+            CoordExpectation::PassCoordCheck,
+        ),
+        (
+            "ring vertex exactly at limit",
+            |input| {
+                input.regions[0].mounts.clear();
+                input.regions[0].outer = rectangle(0., 0., 1_000_000., 16.);
+            },
+            CoordExpectation::BuildOk,
         ),
     ];
-    for (name, mutate, fragment) in cases {
+    for (name, mutate, expect) in cases {
         let mut input = plate();
         mutate(&mut input);
-        match fragment {
-            Some(fragment) => assert_rejected(build_layered_case(&input), fragment, name),
-            None => assert!(build_layered_case(&input).is_err(), "{name} was built"),
+        match expect {
+            CoordExpectation::Reject([]) => {
+                assert!(build_layered_case(&input).is_err(), "{name} was built");
+            }
+            CoordExpectation::Reject(fragments) => {
+                assert_rejected_all(build_layered_case(&input), fragments, name);
+            }
+            CoordExpectation::PassCoordCheck => {
+                // Geometry at the edge may fail for other reasons; only the coordinate check is under test.
+                if let Err(error) = build_layered_case(&input) {
+                    assert!(!error.contains("not finite or lies beyond"), "{error}");
+                }
+            }
+            CoordExpectation::BuildOk => {
+                assert!(build_layered_case(&input).is_ok(), "{name} failed");
+            }
         }
     }
-}
-#[test]
-fn mount_exactly_at_the_limit_passes_the_coordinate_check() {
-    let mut input = plate();
-    input.regions[0].outer = rectangle(0., 0., 1_000_000., 16.);
-    input.regions[0].mounts[0].at.x = 1_000_000.;
-    // Geometry at the edge may fail for other reasons; only the coordinate check is under test.
-    if let Err(error) = build_layered_case(&input) {
-        assert!(!error.contains("not finite or lies beyond"), "{error}");
-    }
-}
-#[test]
-fn ring_vertex_exactly_at_the_limit_builds() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.regions[0].outer = rectangle(0., 0., 1_000_000., 16.);
-    assert!(build_layered_case(&input).is_ok());
 }
 #[test]
 fn round_seat_touching_plate_top_preserves_material_without_boolean() {
@@ -741,55 +835,53 @@ fn cone_crossing_vertical_wall_is_rejected_with_feature_identity() {
     );
 }
 
+fn ring_island_input() -> PreparedCaseIR {
+    prepared_input!("../../tests/fixtures/adoption/opening-ring-island.json")
+}
+
 #[test]
 fn adoption_clipped_cone_retains_closed_exact_topology_and_native_geometry() {
     let input: PreparedCaseIR =
         prepared_input!("../../tests/fixtures/adoption/cone-clipped-height.json");
     let model = crate::build_case(&input).expect("height-clipped exact cone");
-    assert_eq!(model.test_solids().len(), 1);
-    let solid = &model.test_solids()[0];
-    assert_eq!(solid.boundaries().len(), 1);
-    check_solid(solid);
-    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
-    assert!((mesh.volume() - (1280. - 112. * std::f64::consts::PI / 3.)).abs() < 0.065);
+    assert_solid_volumes(&model, &[1280. - 112. * std::f64::consts::PI / 3.], 0.065);
 }
 
 #[test]
-fn adoption_overlapping_openings_preserve_collinear_authored_segments() {
-    let input: PreparedCaseIR =
-        prepared_input!("../../tests/fixtures/adoption/overlapping-openings-lineage.json");
-    verify(
-        &input,
-        1208.,
-        [[0., 0., 0.], [20., 16., 4.]],
-        &[
-            ([5., 5., 3.], false),
-            ([15., 8., 3.], false),
-            ([10., 8., 3.], true),
-            ([5., 5., 1.], true),
-        ],
-        0,
-        0,
-    );
-}
-
-#[test]
-fn adoption_ring_island_blind_cut_preserves_connected_floor() {
-    let input: PreparedCaseIR =
-        prepared_input!("../../tests/fixtures/adoption/opening-ring-island.json");
-    verify(
-        &input,
-        1116., // Existing independent oracle: 1280 - (48 + 42 - 8) * 2.
-        [[0., 0., 0.], [20., 16., 4.]],
-        &[
-            ([5., 5., 3.], false),
-            ([10., 8., 3.], true),
-            ([5., 5., 1.], true),
-            ([3.5, 11., 3.], false),
-        ],
-        0,
-        0,
-    );
+fn adoption_authored_openings_preserve_segments_and_connected_floor() {
+    type Case = (PreparedCaseIR, f64, &'static [([f64; 3], bool)]);
+    let cases: [Case; 2] = [
+        (
+            prepared_input!("../../tests/fixtures/adoption/overlapping-openings-lineage.json"),
+            1208.,
+            &[
+                ([5., 5., 3.], false),
+                ([15., 8., 3.], false),
+                ([10., 8., 3.], true),
+                ([5., 5., 1.], true),
+            ],
+        ),
+        (
+            ring_island_input(),
+            1116., // Existing independent oracle: 1280 - (48 + 42 - 8) * 2.
+            &[
+                ([5., 5., 3.], false),
+                ([10., 8., 3.], true),
+                ([5., 5., 1.], true),
+                ([3.5, 11., 3.], false),
+            ],
+        ),
+    ];
+    for (input, expected_volume, samples) in cases {
+        verify(
+            &input,
+            expected_volume,
+            [[0., 0., 0.], [20., 16., 4.]],
+            samples,
+            0,
+            0,
+        );
+    }
 }
 
 #[test]
@@ -812,11 +904,12 @@ fn adoption_ring_island_product_removes_only_the_authored_blind_union() {
     .unwrap();
     let baseline = crate::build_case(&baseline).unwrap();
     assert_eq!(baseline.test_solids().len(), 1);
-    let baseline =
-        shell_to_polygon_strict(&baseline.test_solids()[0].boundaries()[0], 1e-3).unwrap();
+    let baseline_volume = shell_to_polygon_strict(&baseline.test_solids()[0].boundaries()[0], 1e-3)
+        .unwrap()
+        .volume();
     verify(
         &product,
-        baseline.volume() - 164., // Unchanged independent cutter union: 82 mm² * 2 mm.
+        baseline_volume - 164., // Unchanged independent cutter union: 82 mm² * 2 mm.
         [[-7.502, -7.502, -4.25], [107.502, 77.502, 8.2]],
         &[
             ([10., 8., -2.75], true),
@@ -831,32 +924,13 @@ fn adoption_ring_island_product_removes_only_the_authored_blind_union() {
 
 #[test]
 fn adoption_ring_island_through_cut_reports_two_explicit_material_solids() {
-    let mut input: PreparedCaseIR =
-        prepared_input!("../../tests/fixtures/adoption/opening-ring-island.json");
+    let mut input = ring_island_input();
     for opening in input.body.openings.as_mut().unwrap() {
         opening.z = 0.;
         opening.height = 4.;
     }
     let model = crate::build_case(&input).expect("legitimate post-opening material split");
-    assert_eq!(
-        model.test_solids().len(),
-        2,
-        "through cut disconnects the 32 mm² island"
-    );
-    let mut volumes = Vec::new();
-    for solid in model.test_solids() {
-        assert_eq!(solid.boundaries().len(), 1);
-        check_solid(solid);
-        volumes.push(
-            shell_to_polygon_strict(&solid.boundaries()[0], 1e-3)
-                .unwrap()
-                .volume(),
-        );
-    }
-    volumes.sort_by(f64::total_cmp);
-    for (actual, expected) in volumes.into_iter().zip([128., 824.]) {
-        assert!((actual - expected).abs() < 1e-8);
-    }
+    assert_solid_volumes(&model, &[128., 824.], 1e-8);
     let step = step_text(&model);
     assert_eq!(step.matches("MANIFOLD_SOLID_BREP(").count(), 2);
     assert_eq!(step.matches("CLOSED_SHELL(").count(), 2);
@@ -873,27 +947,22 @@ fn adoption_ring_island_through_cut_reports_two_explicit_material_solids() {
 }
 
 #[test]
-fn adoption_ring_island_retains_disjoint_through_holes_in_either_opening_order() {
-    let mut input: PreparedCaseIR =
-        prepared_input!("../../tests/fixtures/adoption/opening-ring-island.json");
-    input.regions[0]
+fn adoption_ring_island_retains_disjoint_cuts_in_either_authoring_order() {
+    let mut holes_input = ring_island_input();
+    holes_input.regions[0]
         .mounts
         .push(hole_mount("disjoint-round-through-hole", 18., 8., 1.));
-    let rectangle = CaseOpening {
-        points: rectangle(1., 1., 1., 1.),
-        z: 0.,
-        height: 4.,
-    };
-    let ring_openings = input.body.openings.clone().unwrap();
+    let rect_opening = wall_opening(1., 1., 1., 1., 0., 4.);
+    let ring_openings = holes_input.body.openings.clone().unwrap();
     for &(reverse_ring, rectangle_first) in &[(false, true), (true, false)] {
         let mut openings = ring_openings.clone();
         if reverse_ring {
             openings.reverse();
         }
-        openings.insert(if rectangle_first { 0 } else { 2 }, rectangle.clone());
-        input.body.openings = Some(openings);
+        openings.insert(if rectangle_first { 0 } else { 2 }, rect_opening.clone());
+        holes_input.body.openings = Some(openings);
         verify(
-            &input,
+            &holes_input,
             1116. - std::f64::consts::PI - 4., // Independent Ø1 × 4 mm bore and 1 × 1 × 4 mm cut.
             [[0., 0., 0.], [20., 16., 4.]],
             &[
@@ -911,20 +980,17 @@ fn adoption_ring_island_retains_disjoint_through_holes_in_either_opening_order()
             0,
         );
     }
-}
 
-#[test]
-fn adoption_ring_island_retains_another_owned_cut_in_either_authoring_order() {
-    let mut input: PreparedCaseIR =
-        prepared_input!("../../tests/fixtures/adoption/opening-ring-island.json");
-    input.body.openings.as_mut().unwrap().push(CaseOpening {
-        points: rectangle(8., 7., 4., 2.),
-        z: 2.,
-        height: 2.,
-    });
+    let mut owned_input = ring_island_input();
+    owned_input
+        .body
+        .openings
+        .as_mut()
+        .unwrap()
+        .push(wall_opening(8., 7., 4., 2., 2., 2.));
     for _ in 0..2 {
         verify(
-            &input,
+            &owned_input,
             1100., // Original 164 mm³ cut plus an independent 8 mm² * 2 mm island pocket.
             [[0., 0., 0.], [20., 16., 4.]],
             &[
@@ -936,7 +1002,7 @@ fn adoption_ring_island_retains_another_owned_cut_in_either_authoring_order() {
             0,
             0,
         );
-        input.body.openings.as_mut().unwrap().reverse();
+        owned_input.body.openings.as_mut().unwrap().reverse();
     }
 }
 
@@ -1122,12 +1188,7 @@ fn outward_material_split_by_opening_remains_two_valid_solids() {
         assert!((volume - 512.).abs() < 1e-8);
         assert!(mesh_winding(faces, Point3::new(10., 8., 2.)).abs() < 1e-8);
     }
-    assert_eq!(model.test_solids().len(), 2);
-    for solid in model.test_solids() {
-        check_solid(solid);
-        let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
-        assert!((mesh.volume() - 512.).abs() < 1e-8);
-    }
+    assert_solid_volumes(&model, &[512., 512.], 1e-8);
     let step = step_text(&model);
     assert_eq!(step.matches("MANIFOLD_SOLID_BREP(").count(), 2);
 }
@@ -1195,40 +1256,6 @@ fn invalid_outer_ring_is_reported_before_support_ownership() {
 }
 
 #[test]
-fn invalid_case_coordinates_report_the_offending_authored_feature() {
-    type Corruption = fn(&mut PreparedCaseIR);
-    let controls: [(&str, Corruption); 4] = [
-        ("invalid-seat", |input| {
-            input.body.features = Some(vec![round_seat("invalid-seat", f64::NAN, 8., 1., 1., 2.)])
-        }),
-        ("opening-0", |input| {
-            input.body.openings = Some(vec![wall_opening(2., 2., 4., 4., 1., f64::INFINITY)])
-        }),
-        ("body-mount", |input| {
-            input.body.mounts = Some(vec![hole_mount(
-                "body-mount",
-                2. * MAX_COORDINATE_MM,
-                8.,
-                1.,
-            )])
-        }),
-        ("invalid-support", |input| {
-            input.body.features = Some(vec![CaseFeature::SupportPrism {
-                id: "invalid-support".into(),
-                points: rectangle(2., 3., 2., 2.),
-                z: MAX_COORDINATE_MM,
-                height: 1.,
-            }])
-        }),
-    ];
-    for (id, corrupt) in controls {
-        let mut input = plate();
-        corrupt(&mut input);
-        assert_rejected_all(build_layered_case(&input), &["plate", id], id);
-    }
-}
-
-#[test]
 fn opening_that_clips_a_conical_wall_identifies_both_features() {
     let mut input = plate();
     input.regions[0].mounts.clear();
@@ -1287,83 +1314,6 @@ fn opening_that_clips_a_conical_wall_identifies_both_features() {
     );
 }
 
-fn ops_case(ops: Vec<BodyOp>, allow_multi_shell: bool) -> PreparedCaseIR {
-    PreparedCaseIR {
-        revision: 1,
-        body: CaseBody {
-            id: "ops-body".into(),
-            name: "Ops Body".into(),
-            board_id: "board".into(),
-            kind: CaseKind::Plate,
-            ops,
-            allow_multi_shell,
-            ..CaseBody::default()
-        },
-        regions: Vec::new(),
-    }
-}
-
-fn exact_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> ExactRing {
-    ExactRing::from_polygon(&[
-        Vec2 { x: x0, y: y0 },
-        Vec2 { x: x1, y: y0 },
-        Vec2 { x: x1, y: y1 },
-        Vec2 { x: x0, y: y1 },
-    ])
-}
-
-fn exact_rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> ExactRing {
-    ExactRing {
-        start: Vec2 { x: x0 + r, y: y0 },
-        segments: vec![
-            RingSegment::Line {
-                end: Vec2 { x: x1 - r, y: y0 },
-            },
-            RingSegment::Arc {
-                end: Vec2 { x: x1, y: y0 + r },
-                center: Vec2 {
-                    x: x1 - r,
-                    y: y0 + r,
-                },
-                ccw: true,
-            },
-            RingSegment::Line {
-                end: Vec2 { x: x1, y: y1 - r },
-            },
-            RingSegment::Arc {
-                end: Vec2 { x: x1 - r, y: y1 },
-                center: Vec2 {
-                    x: x1 - r,
-                    y: y1 - r,
-                },
-                ccw: true,
-            },
-            RingSegment::Line {
-                end: Vec2 { x: x0 + r, y: y1 },
-            },
-            RingSegment::Arc {
-                end: Vec2 { x: x0, y: y1 - r },
-                center: Vec2 {
-                    x: x0 + r,
-                    y: y1 - r,
-                },
-                ccw: true,
-            },
-            RingSegment::Line {
-                end: Vec2 { x: x0, y: y0 + r },
-            },
-            RingSegment::Arc {
-                end: Vec2 { x: x0 + r, y: y0 },
-                center: Vec2 {
-                    x: x0 + r,
-                    y: y0 + r,
-                },
-                ccw: true,
-            },
-        ],
-    }
-}
-
 fn check_ops_model_volume(model: &ExactModel, expected_volume: f64) -> PolygonMesh {
     assert_eq!(model.test_solids().len(), 1);
     let direct = direct_analysis(model, None);
@@ -1388,37 +1338,10 @@ fn check_ops_model_volume(model: &ExactModel, expected_volume: f64) -> PolygonMe
 
 #[test]
 fn ops_ordered_csg_cavity_boss_and_bore_respects_authored_order() {
-    let base = BodyOp::Extrude {
-        id: "base".into(),
-        outer: exact_rect(0., 0., 20., 16.),
-        holes: vec![],
-        z_min: 0.,
-        z_max: 4.,
-        semantic: None,
-    };
-    let cavity = BodyOp::SubtractPrism {
-        id: "cavity".into(),
-        ring: exact_rect(4., 4., 16., 12.),
-        z_min: 2.,
-        z_max: 4.,
-        semantic: None,
-    };
-    let boss = BodyOp::UnionCylinder {
-        id: "boss".into(),
-        at: Vec2 { x: 10., y: 8. },
-        radius: 2.0,
-        z_min: 2.,
-        z_max: 4.,
-        semantic: None,
-    };
-    let bore = BodyOp::SubtractCylinder {
-        id: "bore".into(),
-        at: Vec2 { x: 10., y: 8. },
-        radius: 0.8,
-        z_min: 0.,
-        z_max: 4.,
-        semantic: None,
-    };
+    let base = extrude("base", exact_rect(0., 0., 20., 16.), 0., 4.);
+    let cavity = subtract_prism("cavity", exact_rect(4., 4., 16., 12.), 2., 4.);
+    let boss = union_cylinder("boss", 10., 8., 2.0, 2., 4.);
+    let bore = subtract_cylinder("bore", 10., 8., 0.8, 0., 4.);
 
     // Order 1: cavity -> boss -> bore keeps the boss standing inside the cavity.
     let model = build_layered_case(&ops_case(
@@ -1457,14 +1380,13 @@ fn ops_arc_preserving_exact_ring_emits_analytic_round_faces() {
         }],
     };
     let model = build_layered_case(&ops_case(
-        vec![BodyOp::Extrude {
-            id: "rounded-plate".into(),
-            outer: exact_rounded_rect(0., 0., 20., 16., 2.0),
-            holes: vec![full_circle_hole],
-            z_min: 0.,
-            z_max: 4.,
-            semantic: None,
-        }],
+        vec![extrude_holed(
+            "rounded-plate",
+            exact_rounded_rect(0., 0., 20., 16., 2.0),
+            vec![full_circle_hole],
+            0.,
+            4.,
+        )],
         false,
     ))
     .unwrap();
@@ -1492,14 +1414,7 @@ fn ops_arc_preserving_exact_ring_emits_analytic_round_faces() {
         ],
     };
     let arc_model = build_layered_case(&ops_case(
-        vec![BodyOp::Extrude {
-            id: "major-arc".into(),
-            outer: pac_man,
-            holes: vec![],
-            z_min: 0.,
-            z_max: 2.,
-            semantic: None,
-        }],
+        vec![extrude("major-arc", pac_man, 0., 2.)],
         false,
     ))
     .unwrap();
@@ -1527,21 +1442,6 @@ fn ops_arc_preserving_exact_ring_emits_analytic_round_faces() {
             },
         ],
     };
-    assert!(
-        build_layered_case(&ops_case(
-            vec![BodyOp::Extrude {
-                id: "open".into(),
-                outer: open,
-                holes: vec![],
-                z_min: 0.,
-                z_max: 1.,
-                semantic: None,
-            }],
-            false,
-        ))
-        .is_err()
-    );
-
     let bad_arc = ExactRing {
         start: Vec2 { x: 2., y: 0. },
         segments: vec![
@@ -1558,46 +1458,18 @@ fn ops_arc_preserving_exact_ring_emits_analytic_round_faces() {
             },
         ],
     };
-    assert!(
-        build_layered_case(&ops_case(
-            vec![BodyOp::Extrude {
-                id: "bad-arc".into(),
-                outer: bad_arc,
-                holes: vec![],
-                z_min: 0.,
-                z_max: 1.,
-                semantic: None,
-            }],
-            false,
-        ))
-        .is_err()
-    );
+    for (id, ring) in [("open", open), ("bad-arc", bad_arc)] {
+        assert!(build_layered_case(&ops_case(vec![extrude(id, ring, 0., 1.)], false)).is_err());
+    }
 }
 
 #[test]
 fn ops_union_prism_allow_exterior_controls_protrusions() {
-    let base = BodyOp::Extrude {
-        id: "base".into(),
-        outer: exact_rect(0., 0., 20., 16.),
-        holes: vec![],
-        z_min: 0.,
-        z_max: 4.,
-        semantic: None,
-    };
+    let base = extrude("base", exact_rect(0., 0., 20., 16.), 0., 4.);
     let ear = exact_rect(18., 5., 24., 11.);
 
     let allowed = build_layered_case(&ops_case(
-        vec![
-            base.clone(),
-            BodyOp::UnionPrism {
-                id: "ear".into(),
-                ring: ear.clone(),
-                z_min: 0.,
-                z_max: 2.,
-                allow_exterior: true,
-                semantic: None,
-            },
-        ],
+        vec![base.clone(), union_prism("ear", ear.clone(), 0., 2., true)],
         false,
     ))
     .unwrap();
@@ -1606,17 +1478,7 @@ fn ops_union_prism_allow_exterior_controls_protrusions() {
     material(&mesh, [22., 8., 3.], false);
 
     let forbidden = build_layered_case(&ops_case(
-        vec![
-            base,
-            BodyOp::UnionPrism {
-                id: "ear".into(),
-                ring: ear,
-                z_min: 0.,
-                z_max: 2.,
-                allow_exterior: false,
-                semantic: None,
-            },
-        ],
+        vec![base, union_prism("ear", ear, 0., 2., false)],
         false,
     ));
     assert_rejected(
@@ -1628,30 +1490,9 @@ fn ops_union_prism_allow_exterior_controls_protrusions() {
 
 #[test]
 fn ops_arbitrary_z_union_cylinders_support_ceiling_boss_and_mid_standoff() {
-    let lid = BodyOp::Extrude {
-        id: "lid".into(),
-        outer: exact_rect(0., 0., 20., 16.),
-        holes: vec![],
-        z_min: 6.,
-        z_max: 8.,
-        semantic: None,
-    };
-    let ceiling_boss = BodyOp::UnionCylinder {
-        id: "ceiling-boss".into(),
-        at: Vec2 { x: 5., y: 8. },
-        radius: 1.5,
-        z_min: 3.,
-        z_max: 6.,
-        semantic: None,
-    };
-    let standoff = BodyOp::UnionCylinder {
-        id: "standoff".into(),
-        at: Vec2 { x: 15., y: 8. },
-        radius: 1.5,
-        z_min: 2.,
-        z_max: 6.,
-        semantic: None,
-    };
+    let lid = extrude("lid", exact_rect(0., 0., 20., 16.), 6., 8.);
+    let ceiling_boss = union_cylinder("ceiling-boss", 5., 8., 1.5, 3., 6.);
+    let standoff = union_cylinder("standoff", 15., 8., 1.5, 2., 6.);
     let model = build_layered_case(&ops_case(vec![lid, ceiling_boss, standoff], false)).unwrap();
     let expected = 20. * 16. * 2. + std::f64::consts::PI * 2.25 * (3. + 4.);
     let mesh = check_ops_model_volume(&model, expected);
@@ -1664,14 +1505,7 @@ fn ops_arbitrary_z_union_cylinders_support_ceiling_boss_and_mid_standoff() {
 
 #[test]
 fn ops_subtract_cone_supports_both_taper_directions() {
-    let base = BodyOp::Extrude {
-        id: "plate".into(),
-        outer: exact_rect(0., 0., 20., 16.),
-        holes: vec![],
-        z_min: 0.,
-        z_max: 4.,
-        semantic: None,
-    };
+    let base = extrude("plate", exact_rect(0., 0., 20., 16.), 0., 4.);
     let frustum_vol = std::f64::consts::PI * 4. * (9. + 4.5 + 2.25) / 3.;
     let expected = 1280. - frustum_vol;
 
@@ -1679,15 +1513,7 @@ fn ops_subtract_cone_supports_both_taper_directions() {
         let model = build_layered_case(&ops_case(
             vec![
                 base.clone(),
-                BodyOp::SubtractCone {
-                    id: name.into(),
-                    at: Vec2 { x: 10., y: 8. },
-                    r_bottom,
-                    r_top,
-                    z_min: 0.,
-                    z_max: 4.,
-                    semantic: None,
-                },
+                subtract_cone(name, 10., 8., r_bottom, r_top, 0., 4.),
             ],
             false,
         ))
@@ -1703,27 +1529,13 @@ fn ops_subtract_cone_supports_both_taper_directions() {
 #[test]
 fn ops_step_rabbet_supports_positive_inner_lip_and_negative_outer_rim() {
     let rect_outline = exact_rect(0., 0., 20., 16.);
-    let base = BodyOp::Extrude {
-        id: "base".into(),
-        outer: rect_outline.clone(),
-        holes: vec![],
-        z_min: 0.,
-        z_max: 5.,
-        semantic: None,
-    };
+    let base = extrude("base", rect_outline.clone(), 0., 5.);
 
     // Positive inset -> inner alignment lip (outer 2mm annular strip removed on z=3..5).
     let lip_model = build_layered_case(&ops_case(
         vec![
             base.clone(),
-            BodyOp::StepRabbet {
-                id: "inner-lip".into(),
-                ring: rect_outline.clone(),
-                z_min: 3.,
-                z_max: 5.,
-                inset: 2.0,
-                semantic: None,
-            },
+            step_rabbet("inner-lip", rect_outline.clone(), 3., 5., 2.0),
         ],
         false,
     ))
@@ -1734,17 +1546,7 @@ fn ops_step_rabbet_supports_positive_inner_lip_and_negative_outer_rim() {
 
     // Negative inset -> outer raised rabbet rim (inner pocket removed on z=3..5).
     let rim_model = build_layered_case(&ops_case(
-        vec![
-            base,
-            BodyOp::StepRabbet {
-                id: "outer-rim".into(),
-                ring: rect_outline,
-                z_min: 3.,
-                z_max: 5.,
-                inset: -2.0,
-                semantic: None,
-            },
-        ],
+        vec![base, step_rabbet("outer-rim", rect_outline, 3., 5., -2.0)],
         false,
     ))
     .unwrap();
@@ -1756,22 +1558,8 @@ fn ops_step_rabbet_supports_positive_inner_lip_and_negative_outer_rim() {
     let rounded = exact_rounded_rect(0., 0., 20., 16., 3.0);
     let rounded_rabbet = build_layered_case(&ops_case(
         vec![
-            BodyOp::Extrude {
-                id: "rounded-base".into(),
-                outer: rounded.clone(),
-                holes: vec![],
-                z_min: 0.,
-                z_max: 4.,
-                semantic: None,
-            },
-            BodyOp::StepRabbet {
-                id: "rounded-lip".into(),
-                ring: rounded,
-                z_min: 2.,
-                z_max: 4.,
-                inset: 1.5,
-                semantic: None,
-            },
+            extrude("rounded-base", rounded.clone(), 0., 4.),
+            step_rabbet("rounded-lip", rounded, 2., 4., 1.5),
         ],
         false,
     ))
@@ -1783,22 +1571,8 @@ fn ops_step_rabbet_supports_positive_inner_lip_and_negative_outer_rim() {
 
 #[test]
 fn ops_allow_multi_shell_gates_disconnected_extrusions() {
-    let left = BodyOp::Extrude {
-        id: "left".into(),
-        outer: exact_rect(0., 0., 8., 8.),
-        holes: vec![],
-        z_min: 0.,
-        z_max: 4.,
-        semantic: None,
-    };
-    let right = BodyOp::Extrude {
-        id: "right".into(),
-        outer: exact_rect(12., 0., 20., 8.),
-        holes: vec![],
-        z_min: 0.,
-        z_max: 4.,
-        semantic: None,
-    };
+    let left = extrude("left", exact_rect(0., 0., 8., 8.), 0., 4.);
+    let right = extrude("right", exact_rect(12., 0., 20., 8.), 0., 4.);
 
     assert_rejected(
         build_layered_case(&ops_case(vec![left.clone(), right.clone()], false)),
@@ -1807,127 +1581,65 @@ fn ops_allow_multi_shell_gates_disconnected_extrusions() {
     );
 
     let model = build_layered_case(&ops_case(vec![left, right], true)).unwrap();
-    assert_eq!(model.test_solids().len(), 2);
     let direct = direct_analysis(&model, None);
     assert_eq!(direct.len(), 2);
-    let total_volume: f64 = model
-        .test_solids()
-        .iter()
-        .map(|s| {
-            check_solid(s);
-            shell_to_polygon_strict(&s.boundaries()[0], 1e-3)
-                .unwrap()
-                .volume()
-        })
-        .sum();
-    assert!((total_volume - 512.).abs() < 1e-6);
+    assert_solid_volumes(&model, &[256., 256.], 1e-6);
     assert_eq!(step_text(&model).matches("MANIFOLD_SOLID_BREP(").count(), 2);
 }
 
 #[test]
 fn ops_reject_constrained_union_without_extrude_mixed_legacy_and_duplicate_ids() {
-    // M1: allow_exterior=false requires an Extrude op even when other additive ops exist.
-    let no_extrude = vec![
-        BodyOp::UnionCylinder {
-            id: "base".into(),
-            at: Vec2 { x: 5., y: 5. },
-            radius: 4.,
-            z_min: 0.,
-            z_max: 4.,
-            semantic: None,
-        },
-        BodyOp::UnionPrism {
-            id: "protrude".into(),
-            ring: exact_rect(0., 0., 20., 10.),
-            z_min: 0.,
-            z_max: 4.,
-            allow_exterior: false,
-            semantic: None,
-        },
+    // M1: allow_exterior=false without Extrude; M2: mixed ops + legacy; L5: duplicate ids; L2: touching multi-shells.
+    let cases = [
+        (
+            "allow_exterior=false without Extrude must error",
+            ops_case(
+                vec![
+                    union_cylinder("base", 5., 5., 4., 0., 4.),
+                    union_prism("protrude", exact_rect(0., 0., 20., 10.), 0., 4., false),
+                ],
+                false,
+            ),
+            "requires at least one Extrude",
+        ),
+        (
+            "mixed ops + legacy openings must error",
+            {
+                let mut mixed = ops_case(
+                    vec![extrude("base", exact_rect(0., 0., 20., 10.), 0., 4.)],
+                    false,
+                );
+                mixed.body.openings = Some(vec![wall_opening(2., 2., 4., 4., 0., 4.)]);
+                mixed
+            },
+            "cannot combine BodyOp ops with legacy",
+        ),
+        (
+            "duplicate op ids must error",
+            ops_case(
+                vec![
+                    extrude("same", exact_rect(0., 0., 20., 10.), 0., 4.),
+                    subtract_cylinder("same", 10., 5., 2., 0., 4.),
+                ],
+                false,
+            ),
+            "Duplicate op id",
+        ),
+        (
+            "touching shells sharing a vertex must be rejected at build time",
+            ops_case(
+                vec![
+                    extrude("a", exact_rect(0., 0., 5., 5.), 0., 3.),
+                    extrude("b", exact_rect(5., 5., 10., 10.), 3., 6.),
+                ],
+                true,
+            ),
+            "non-manifold vertex",
+        ),
     ];
-    assert_rejected(
-        build_layered_case(&ops_case(no_extrude, false)),
-        "requires at least one Extrude",
-        "allow_exterior=false without Extrude must error",
-    );
-
-    // M2: ops cannot be silently mixed with legacy openings/features.
-    let mut mixed = ops_case(
-        vec![BodyOp::Extrude {
-            id: "base".into(),
-            outer: exact_rect(0., 0., 20., 10.),
-            holes: vec![],
-            z_min: 0.,
-            z_max: 4.,
-            semantic: None,
-        }],
-        false,
-    );
-    mixed.body.openings = Some(vec![boardstudio_contracts::CaseOpening {
-        points: vec![
-            Vec2 { x: 2., y: 2. },
-            Vec2 { x: 6., y: 2. },
-            Vec2 { x: 6., y: 6. },
-            Vec2 { x: 2., y: 6. },
-        ],
-        z: 0.,
-        height: 4.,
-    }]);
-    assert_rejected(
-        build_layered_case(&mixed),
-        "cannot combine BodyOp ops with legacy",
-        "mixed ops + legacy openings must error",
-    );
-
-    // L5: duplicate op ids are rejected.
-    let dup = vec![
-        BodyOp::Extrude {
-            id: "same".into(),
-            outer: exact_rect(0., 0., 20., 10.),
-            holes: vec![],
-            z_min: 0.,
-            z_max: 4.,
-            semantic: None,
-        },
-        BodyOp::SubtractCylinder {
-            id: "same".into(),
-            at: Vec2 { x: 10., y: 5. },
-            radius: 2.,
-            z_min: 0.,
-            z_max: 4.,
-            semantic: None,
-        },
-    ];
-    assert_rejected(
-        build_layered_case(&ops_case(dup, false)),
-        "Duplicate op id",
-        "duplicate op ids must error",
-    );
-
-    // L2: touching multi-shells sharing a vertex are rejected at build time.
-    let touching = vec![
-        BodyOp::Extrude {
-            id: "a".into(),
-            outer: exact_rect(0., 0., 5., 5.),
-            holes: vec![],
-            z_min: 0.,
-            z_max: 3.,
-            semantic: None,
-        },
-        BodyOp::Extrude {
-            id: "b".into(),
-            outer: exact_rect(5., 5., 10., 10.),
-            holes: vec![],
-            z_min: 3.,
-            z_max: 6.,
-            semantic: None,
-        },
-    ];
-    assert_rejected(
-        build_layered_case(&ops_case(touching, true)),
-        "non-manifold vertex",
-        "touching shells sharing a vertex must be rejected at build time",
-    );
+    for (context, case, fragment) in cases {
+        assert_rejected(build_layered_case(&case), fragment, context);
+    }
 }
 
 #[test]
@@ -1952,267 +1664,91 @@ fn check_shell_rejects_inverted_3d_shell_via_divergence_theorem() {
 
 #[test]
 fn brep3d_clip_and_cross_bore_validation_and_hollowed_cavity_cut() {
-    let base_extrude = BodyOp::Extrude {
-        id: "base".into(),
-        outer: exact_rect(0., 0., 40., 30.),
-        holes: vec![],
-        z_min: 0.,
-        z_max: 12.,
-        semantic: None,
+    let base_extrude = extrude("base", exact_rect(0., 0., 40., 30.), 0., 12.);
+    let cyl_outer = ExactRing {
+        start: Vec2 { x: 20., y: 0. },
+        segments: vec![
+            RingSegment::Arc {
+                end: Vec2 { x: 0., y: 0. },
+                center: Vec2 { x: 10., y: 0. },
+                ccw: true,
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: 20., y: 0. },
+                center: Vec2 { x: 10., y: 0. },
+                ccw: true,
+            },
+        ],
     };
 
-    // 3D op before any base solid is rejected.
-    assert_rejected(
-        build_layered_case(&ops_case(
-            vec![BodyOp::ClipPlane {
-                id: "clip-first".into(),
-                origin: Vec3 {
-                    x: 0.,
-                    y: 0.,
-                    z: 5.,
-                },
-                normal: Vec3 {
-                    x: 0.,
-                    y: 0.,
-                    z: 1.,
-                },
-                semantic: None,
-            }],
-            false,
-        )),
-        "requires a base solid",
-        "ClipPlane before Extrude must fail",
-    );
-
-    // 2.5D op after 3D op is rejected.
-    assert_rejected(
-        build_layered_case(&ops_case(
+    let rejections = [
+        (
+            "ClipPlane before Extrude must fail",
+            vec![clip_plane("clip-first", [0., 0., 5.], [0., 0., 1.])],
+            "requires a base solid",
+        ),
+        (
+            "2.5D op after ClipPlane must fail",
             vec![
                 base_extrude.clone(),
-                BodyOp::ClipPlane {
-                    id: "clip".into(),
-                    origin: Vec3 {
-                        x: 0.,
-                        y: 0.,
-                        z: 10.,
-                    },
-                    normal: Vec3 {
-                        x: 0.,
-                        y: 0.,
-                        z: 1.,
-                    },
-                    semantic: None,
-                },
-                BodyOp::SubtractPrism {
-                    id: "after".into(),
-                    ring: exact_rect(5., 5., 15., 15.),
-                    z_min: 0.,
-                    z_max: 10.,
-                    semantic: None,
-                },
+                clip_plane("clip", [0., 0., 10.], [0., 0., 1.]),
+                subtract_prism("after", exact_rect(5., 5., 15., 15.), 0., 10.),
             ],
-            false,
-        )),
-        "cannot follow 3D B-rep operations",
-        "2.5D op after ClipPlane must fail",
-    );
-
-    // ClipPlane removing entire solid is rejected.
-    assert_rejected(
-        build_layered_case(&ops_case(
+            "cannot follow 3D B-rep operations",
+        ),
+        (
+            "ClipPlane removing entire solid must fail",
             vec![
                 base_extrude.clone(),
-                BodyOp::ClipPlane {
-                    id: "remove-all".into(),
-                    origin: Vec3 {
-                        x: 0.,
-                        y: 0.,
-                        z: -1.,
-                    },
-                    normal: Vec3 {
-                        x: 0.,
-                        y: 0.,
-                        z: 1.,
-                    },
-                    semantic: None,
-                },
+                clip_plane("remove-all", [0., 0., -1.], [0., 0., 1.]),
             ],
-            false,
-        )),
-        "removes entire solid",
-        "ClipPlane removing entire solid must fail",
-    );
-
-    // CrossBore missing solid, crossing boundary, or hitting non-planar/oblique face is rejected.
-    assert_rejected(
-        build_layered_case(&ops_case(
+            "removes entire solid",
+        ),
+        (
+            "CrossBore missing solid must fail",
             vec![
                 base_extrude.clone(),
-                BodyOp::CrossBore {
-                    id: "miss".into(),
-                    origin: Vec3 {
-                        x: 0.,
-                        y: 50.,
-                        z: 6.,
-                    },
-                    axis: Vec3 {
-                        x: 1.,
-                        y: 0.,
-                        z: 0.,
-                    },
-                    radius: 2.,
-                    depth: 5.,
-                    semantic: None,
-                },
+                cross_bore("miss", [0., 50., 6.], [1., 0., 0.], 2., 5.),
             ],
-            false,
-        )),
-        "does not pierce",
-        "CrossBore missing solid must fail",
-    );
-
-    assert_rejected(
-        build_layered_case(&ops_case(
+            "does not pierce",
+        ),
+        (
+            "CrossBore crossing boundary must fail",
             vec![
                 base_extrude.clone(),
-                BodyOp::CrossBore {
-                    id: "edge-cross".into(),
-                    origin: Vec3 {
-                        x: 0.,
-                        y: 1.,
-                        z: 6.,
-                    },
-                    axis: Vec3 {
-                        x: 1.,
-                        y: 0.,
-                        z: 0.,
-                    },
-                    radius: 2.,
-                    depth: 5.,
-                    semantic: None,
-                },
+                cross_bore("edge-cross", [0., 1., 6.], [1., 0., 0.], 2., 5.),
             ],
-            false,
-        )),
-        "crosses planar face boundary",
-        "CrossBore crossing boundary must fail",
-    );
-
-    assert_rejected(
-        build_layered_case(&ops_case(
+            "crosses planar face boundary",
+        ),
+        (
+            "CrossBore hitting round cylinder must fail",
             vec![
-                BodyOp::Extrude {
-                    id: "cyl".into(),
-                    outer: ExactRing {
-                        start: Vec2 { x: 20., y: 0. },
-                        segments: vec![
-                            RingSegment::Arc {
-                                end: Vec2 { x: 0., y: 0. },
-                                center: Vec2 { x: 10., y: 0. },
-                                ccw: true,
-                            },
-                            RingSegment::Arc {
-                                end: Vec2 { x: 20., y: 0. },
-                                center: Vec2 { x: 10., y: 0. },
-                                ccw: true,
-                            },
-                        ],
-                    },
-                    holes: vec![],
-                    z_min: 0.,
-                    z_max: 12.,
-                    semantic: None,
-                },
-                BodyOp::CrossBore {
-                    id: "hit-round".into(),
-                    origin: Vec3 {
-                        x: 20.,
-                        y: 0.,
-                        z: 6.,
-                    },
-                    axis: Vec3 {
-                        x: -1.,
-                        y: 0.,
-                        z: 0.,
-                    },
-                    radius: 2.,
-                    depth: 5.,
-                    semantic: None,
-                },
+                extrude("cyl", cyl_outer, 0., 12.),
+                cross_bore("hit-round", [20., 0., 6.], [-1., 0., 0.], 2., 5.),
             ],
-            false,
-        )),
-        "intersects non-planar",
-        "CrossBore hitting round cylinder must fail",
-    );
-
-    assert_rejected(
-        build_layered_case(&ops_case(
+            "intersects non-planar",
+        ),
+        (
+            "CrossBore hitting oblique face must fail",
             vec![
                 base_extrude.clone(),
-                BodyOp::ClipPlane {
-                    id: "slope".into(),
-                    origin: Vec3 {
-                        x: 0.,
-                        y: 0.,
-                        z: 6.,
-                    },
-                    normal: Vec3 {
-                        x: 0.,
-                        y: -0.5,
-                        z: 3.0_f64.sqrt() / 2.0,
-                    },
-                    semantic: None,
-                },
-                BodyOp::CrossBore {
-                    id: "hit-tilted".into(),
-                    origin: Vec3 {
-                        x: 20.,
-                        y: 5.,
-                        z: 15.,
-                    },
-                    axis: Vec3 {
-                        x: 0.,
-                        y: 0.,
-                        z: -1.,
-                    },
-                    radius: 2.,
-                    depth: 10.,
-                    semantic: None,
-                },
+                clip_plane("slope", [0., 0., 6.], [0., -0.5, 3.0_f64.sqrt() / 2.0]),
+                cross_bore("hit-tilted", [20., 5., 15.], [0., 0., -1.], 2., 10.),
             ],
-            false,
-        )),
-        "non-orthogonal",
-        "CrossBore hitting oblique face must fail",
-    );
+            "non-orthogonal",
+        ),
+    ];
+    for (context, ops, fragment) in rejections {
+        assert_rejected(build_layered_case(&ops_case(ops, false)), fragment, context);
+    }
 
     // Oblique ClipPlane cutting into a hollowed tray cavity creates a holed clip-cap face.
     let angle = 15.0_f64.to_radians();
     let hollowed = build_layered_case(&ops_case(
         vec![
             base_extrude,
-            BodyOp::SubtractPrism {
-                id: "cavity".into(),
-                ring: exact_rect(5., 5., 35., 25.),
-                z_min: 4.,
-                z_max: 12.,
-                semantic: None,
-            },
-            BodyOp::ClipPlane {
-                id: "deep-wedge".into(),
-                origin: Vec3 {
-                    x: 0.,
-                    y: 0.,
-                    z: 0.,
-                },
-                normal: Vec3 {
-                    x: 0.,
-                    y: angle.sin(),
-                    z: -angle.cos(),
-                },
-                semantic: None,
-            },
+            subtract_prism("cavity", exact_rect(5., 5., 35., 25.), 4., 12.),
+            clip_plane("deep-wedge", [0., 0., 0.], [0., angle.sin(), -angle.cos()]),
         ],
         false,
     ))
@@ -2229,105 +1765,123 @@ fn brep3d_clip_and_cross_bore_validation_and_hollowed_cavity_cut() {
 }
 
 #[test]
-fn blind_insert_seat_bounds_mount_drill_and_keeps_roof_solid() {
-    let mut input = plate();
-    input.body.features = Some(vec![round_seat("seat:insert", 10., 8., 0., 2., 3.2)]);
-    input
-        .body
-        .feature_semantics
-        .insert("seat:insert".into(), FeatureSemantic::HeatSetInsert);
-    verify(
-        &input,
-        1280. - 5.12 * std::f64::consts::PI,
-        [[0., 0., 0.], [20., 16., 4.]],
-        &[
-            ([10., 8., 1.], false),
-            ([10., 8., 3.], true),
-            ([11.7, 8., 1.], true),
-            ([1., 1., 1.], true),
-        ],
-        1,
-        0,
+fn blind_and_non_blind_seats_enforce_roof_and_drill_bounds() {
+    type ValidBlindCase = (
+        fn() -> PreparedCaseIR,
+        f64,
+        [[f64; 3]; 2],
+        &'static [([f64; 3], bool)],
+        usize,
     );
+    let cases: [ValidBlindCase; 3] = [
+        (
+            || {
+                let mut input = plate();
+                input.body.features = Some(vec![round_seat("seat:insert", 10., 8., 0., 2., 3.2)]);
+                input
+                    .body
+                    .feature_semantics
+                    .insert("seat:insert".into(), FeatureSemantic::HeatSetInsert);
+                input
+            },
+            1280. - 5.12 * std::f64::consts::PI,
+            [[0., 0., 0.], [20., 16., 4.]],
+            &[
+                ([10., 8., 1.], false),
+                ([10., 8., 3.], true),
+                ([11.7, 8., 1.], true),
+                ([1., 1., 1.], true),
+            ],
+            1,
+        ),
+        (
+            || {
+                let mut input = tray_input();
+                set_boss(&mut input, 4.);
+                input.body.features = Some(vec![round_seat("seat:post", 10., 8., 3.5, 1.5, 2.5)]);
+                input
+                    .body
+                    .feature_semantics
+                    .insert("seat:post".into(), FeatureSemantic::TappedHole);
+                input
+            },
+            1152. + 9.65625 * std::f64::consts::PI,
+            [[0., 0., 0.], [20., 16., 6.]],
+            &[
+                ([10., 8., 1.], true),
+                ([10., 8., 2.5], true),
+                ([10., 8., 4.5], false),
+                ([11.5, 8., 4.5], true),
+                ([1., 8., 4.], true),
+            ],
+            2,
+        ),
+        (
+            || {
+                let mut input = plate();
+                // No blind semantic: a plain pocket keeps its through clearance.
+                input.body.features = Some(vec![round_seat("pocket", 10., 8., 2., 2., 4.)]);
+                input
+            },
+            1280. - 10. * std::f64::consts::PI,
+            [[0., 0., 0.], [20., 16., 4.]],
+            &[
+                ([10., 8., 1.], false),
+                ([10., 8., 3.], false),
+                ([13., 8., 3.], true),
+                ([1., 1., 1.], true),
+            ],
+            2,
+        ),
+    ];
+    for (build, expected, bounds, samples, cylinders) in cases {
+        verify(&build(), expected, bounds, samples, cylinders, 0);
+    }
 }
 
 #[test]
-fn blind_tray_post_keeps_boss_and_floor_solid_below_seat() {
-    let mut input = tray_input();
-    set_boss(&mut input, 4.);
-    input.body.features = Some(vec![round_seat("seat:post", 10., 8., 3.5, 1.5, 2.5)]);
-    input
-        .body
-        .feature_semantics
-        .insert("seat:post".into(), FeatureSemantic::TappedHole);
-    verify(
-        &input,
-        1152. + 9.65625 * std::f64::consts::PI,
-        [[0., 0., 0.], [20., 16., 6.]],
-        &[
-            ([10., 8., 1.], true),
-            ([10., 8., 2.5], true),
-            ([10., 8., 4.5], false),
-            ([11.5, 8., 4.5], true),
-            ([1., 8., 4.], true),
-        ],
-        2,
-        0,
+fn blind_seats_violating_solid_roof_are_rejected() {
+    type RejectedBlindCase = (
+        fn() -> PreparedCaseIR,
+        &'static [&'static str],
+        &'static str,
     );
-}
-
-#[test]
-fn blind_seat_without_roof_stock_is_rejected() {
-    let mut input = plate();
-    input.body.features = Some(vec![round_seat("seat:deep", 10., 8., 0., 3.5, 3.2)]);
-    input
-        .body
-        .feature_semantics
-        .insert("seat:deep".into(), FeatureSemantic::HeatSetInsert);
-    assert_rejected_all(
-        build_layered_case(&input),
-        &["Blind seat 'seat:deep'", "solid roof"],
-        "blind bore must keep 1.5 mm roof",
-    );
-}
-
-#[test]
-fn top_case_blind_seat_breaking_top_exterior_face_is_rejected() {
-    let mut input = plate();
-    input.body.role = Some(boardstudio_contracts::BodyRole::TopCase);
-    input.body.z = Some(3.5);
-    input.body.thickness = 4.5; // 3.5..8.0 mm
-    // Seat at 6.5..8.0 breaks the visible top exterior face despite 3.0 mm below.
-    input.body.features = Some(vec![round_seat("seat:top-break", 10., 8., 6.5, 1.5, 3.2)]);
-    input
-        .body
-        .feature_semantics
-        .insert("seat:top-break".into(), FeatureSemantic::HeatSetInsert);
-    assert_rejected_all(
-        build_layered_case(&input),
-        &["Blind seat 'seat:top-break'", "solid roof"],
-        "top-case blind seat must not punch through the top exterior bezel",
-    );
-}
-
-#[test]
-fn non_blind_seat_keeps_full_mount_drill() {
-    let mut input = plate();
-    // No blind semantic: a plain pocket keeps its through clearance.
-    input.body.features = Some(vec![round_seat("pocket", 10., 8., 2., 2., 4.)]);
-    verify(
-        &input,
-        1280. - 10. * std::f64::consts::PI,
-        [[0., 0., 0.], [20., 16., 4.]],
-        &[
-            ([10., 8., 1.], false),
-            ([10., 8., 3.], false),
-            ([13., 8., 3.], true),
-            ([1., 1., 1.], true),
-        ],
-        2,
-        0,
-    );
+    let cases: [RejectedBlindCase; 2] = [
+        (
+            || {
+                let mut input = plate();
+                input.body.features = Some(vec![round_seat("seat:deep", 10., 8., 0., 3.5, 3.2)]);
+                input
+                    .body
+                    .feature_semantics
+                    .insert("seat:deep".into(), FeatureSemantic::HeatSetInsert);
+                input
+            },
+            &["Blind seat 'seat:deep'", "solid roof"],
+            "blind bore must keep 1.5 mm roof",
+        ),
+        (
+            || {
+                let mut input = plate();
+                input.body.role = Some(boardstudio_contracts::BodyRole::TopCase);
+                input.body.z = Some(3.5);
+                input.body.thickness = 4.5; // 3.5..8.0 mm
+                // Seat at 6.5..8.0 breaks the visible top exterior face despite 3.0 mm below.
+                input.body.features =
+                    Some(vec![round_seat("seat:top-break", 10., 8., 6.5, 1.5, 3.2)]);
+                input
+                    .body
+                    .feature_semantics
+                    .insert("seat:top-break".into(), FeatureSemantic::HeatSetInsert);
+                input
+            },
+            &["Blind seat 'seat:top-break'", "solid roof"],
+            "top-case blind seat must not punch through the top exterior bezel",
+        ),
+    ];
+    for (build, fragments, context) in cases {
+        assert_rejected_all(build_layered_case(&build()), fragments, context);
+    }
 }
 
 #[test]
@@ -2336,63 +1890,22 @@ fn choc_top_mount_skirt_bezel_and_blind_seat_form_one_oriented_shell() {
     let cavity = exact_rect(-9.123, -8.456, 27.123, 25.456);
     // A 4.6 mm bearing pad projects into the opening while three cavity
     // walls continue through the ledge at exactly the same coordinates.
-    let window = ExactRing::from_polygon(&[
-        Vec2 {
-            x: -9.123,
-            y: -8.456,
-        },
-        Vec2 {
-            x: 27.123,
-            y: -8.456,
-        },
-        Vec2 {
-            x: 27.123,
-            y: 25.456,
-        },
-        Vec2 {
-            x: -9.123,
-            y: 25.456,
-        },
-        Vec2 { x: -9.123, y: 10.3 },
-        Vec2 { x: -4.523, y: 10.3 },
-        Vec2 { x: -4.523, y: 5.7 },
-        Vec2 { x: -9.123, y: 5.7 },
+    let window = exact_ring(&[
+        (-9.123, -8.456),
+        (27.123, -8.456),
+        (27.123, 25.456),
+        (-9.123, 25.456),
+        (-9.123, 10.3),
+        (-4.523, 10.3),
+        (-4.523, 5.7),
+        (-9.123, 5.7),
     ]);
-    let at = Vec2 { x: -7.0, y: 8.0 };
     let mut input = ops_case(
         vec![
-            BodyOp::Extrude {
-                id: "lower-skirt".into(),
-                outer: outer.clone(),
-                holes: vec![cavity],
-                z_min: 3.0,
-                z_max: 3.5,
-                semantic: None,
-            },
-            BodyOp::Extrude {
-                id: "top-bezel".into(),
-                outer,
-                holes: vec![window],
-                z_min: 3.5,
-                z_max: 8.0,
-                semantic: None,
-            },
-            BodyOp::UnionCylinder {
-                id: "blind-boss".into(),
-                at,
-                radius: 2.0,
-                z_min: 3.5,
-                z_max: 8.0,
-                semantic: None,
-            },
-            BodyOp::SubtractCylinder {
-                id: "seat".into(),
-                at,
-                radius: 1.2,
-                z_min: 3.5,
-                z_max: 6.5,
-                semantic: None,
-            },
+            extrude_holed("lower-skirt", outer.clone(), vec![cavity], 3.0, 3.5),
+            extrude_holed("top-bezel", outer, vec![window], 3.5, 8.0),
+            union_cylinder("blind-boss", -7.0, 8.0, 2.0, 3.5, 8.0),
+            subtract_cylinder("seat", -7.0, 8.0, 1.2, 3.5, 6.5),
         ],
         false,
     );
@@ -2410,41 +1923,16 @@ fn choc_top_mount_skirt_bezel_and_blind_seat_form_one_oriented_shell() {
 
 #[test]
 fn preview_cone_clip_plane_fallback_matches_exact_trim_rejection() {
-    let stock = || BodyOp::Extrude {
-        id: "stock".into(),
-        outer: exact_rect(0., 0., 40., 30.),
-        holes: vec![],
-        z_min: 0.,
-        z_max: 8.,
-        semantic: None,
-    };
-    let cone = || BodyOp::SubtractCone {
-        id: "countersink".into(),
-        at: Vec2 { x: 12., y: 15. },
-        r_bottom: 1.,
-        r_top: 2.,
-        z_min: 6.,
-        z_max: 8.,
-        semantic: None,
-    };
-    let plane = |id: &str, origin: [f64; 3], normal: [f64; 3]| BodyOp::ClipPlane {
-        id: id.into(),
-        origin: Vec3 {
-            x: origin[0],
-            y: origin[1],
-            z: origin[2],
-        },
-        normal: Vec3 {
-            x: normal[0],
-            y: normal[1],
-            z: normal[2],
-        },
-        semantic: None,
-    };
+    let stock = || extrude("stock", exact_rect(0., 0., 40., 30.), 0., 8.);
+    let cone = || subtract_cone("countersink", 12., 15., 1., 2., 6., 8.);
     // A plane slicing through the cone envelope must trim a conical face in
     // exact B-rep (brep3d/clip.rs); the faceted preview defers instead.
     let cut = ops_case(
-        vec![stock(), cone(), plane("cut", [12., 0., 0.], [1., 0., 0.])],
+        vec![
+            stock(),
+            cone(),
+            clip_plane("cut", [12., 0., 0.], [1., 0., 0.]),
+        ],
         false,
     );
     assert!(crate::preview_layered_mesh(&cut).unwrap().is_none());
@@ -2457,178 +1945,90 @@ fn preview_cone_clip_plane_fallback_matches_exact_trim_rejection() {
     // A plane that never touches the cone envelope keeps the fast path with
     // preview and exact in agreement.
     let kept = ops_case(
-        vec![stock(), cone(), plane("far", [-5., 0., 0.], [-1., 0., 0.])],
+        vec![
+            stock(),
+            cone(),
+            clip_plane("far", [-5., 0., 0.], [-1., 0., 0.]),
+        ],
         false,
     );
     let preview = crate::preview_layered_mesh(&kept)
         .unwrap()
         .expect("far plane keeps the fast preview");
     let exact = crate::mesh_profile(&crate::build_case(&kept).unwrap()).unwrap();
-    let triangles = |mesh: &MeshBuffers| -> Vec<[Point3; 3]> {
-        mesh.positions
-            .as_chunks::<9>()
-            .0
-            .iter()
-            .map(|coords| {
-                std::array::from_fn(|i| {
-                    Point3::new(
-                        f64::from(coords[i * 3]),
-                        f64::from(coords[i * 3 + 1]),
-                        f64::from(coords[i * 3 + 2]),
-                    )
-                })
-            })
-            .collect()
-    };
-    let preview_triangles = triangles(&preview);
-    assert!(crate::profile::closed_oriented_shell_triangles(
-        &preview_triangles
-    ));
-    let volumes = [&preview_triangles, &triangles(&exact)]
-        .map(|t| crate::profile::shell_signed_volume(t.iter().copied()));
-    assert!(volumes[0] > 0. && volumes[1] > 0.);
-    assert!(
-        (volumes[0] - volumes[1]).abs() <= volumes[1] * 0.005,
-        "preview volume {} vs exact {}",
-        volumes[0],
-        volumes[1]
-    );
+    let exact_volume =
+        crate::profile::shell_signed_volume(mesh_buffer_triangles(&exact).into_iter());
+    assert!(exact_volume > 0.);
+    assert_preview_matches_exact(&preview, exact_volume);
 }
 
 #[test]
 fn preview_step_rabbet_inner_hole_matches_exact() {
     // C-shaped outline whose inward offset pinches the notch shut, trapping a
     // void loop that the exact kernel treats as part of the rabbet cutter.
-    let outline = ExactRing::from_polygon(&[
-        Vec2 { x: 0., y: 0. },
-        Vec2 { x: 40., y: 0. },
-        Vec2 { x: 40., y: 18. },
-        Vec2 { x: 16., y: 18. },
-        Vec2 { x: 16., y: 22. },
-        Vec2 { x: 40., y: 22. },
-        Vec2 { x: 40., y: 40. },
-        Vec2 { x: 0., y: 40. },
+    let outline = exact_ring(&[
+        (0., 0.),
+        (40., 0.),
+        (40., 18.),
+        (16., 18.),
+        (16., 22.),
+        (40., 22.),
+        (40., 40.),
+        (0., 40.),
     ]);
-    let input = ops_case(
-        vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: outline.clone(),
-                holes: vec![],
-                z_min: 0.,
-                z_max: 6.,
-                semantic: None,
-            },
-            BodyOp::StepRabbet {
-                id: "lip".into(),
-                ring: outline,
-                z_min: 4.,
-                z_max: 6.,
-                inset: 6.,
-                semantic: None,
-            },
-        ],
-        false,
-    );
-    let preview = crate::preview_layered_mesh(&input)
-        .unwrap()
-        .expect("rabbet with trapped offset void keeps the fast preview");
-    let model = build_layered_case(&input).unwrap();
-    let mesh = check_ops_model_volume(&model, 6846.905106663363);
-    // The pinched notch interior is cutter material: air in the exact solid.
-    material(&mesh, [28., 20., 5.], false);
-    let preview_triangles: Vec<[Point3; 3]> = preview
-        .positions
-        .as_chunks::<9>()
-        .0
-        .iter()
-        .map(|coords| {
-            std::array::from_fn(|i| {
-                Point3::new(
-                    f64::from(coords[i * 3]),
-                    f64::from(coords[i * 3 + 1]),
-                    f64::from(coords[i * 3 + 2]),
-                )
-            })
-        })
-        .collect();
-    assert!(crate::profile::closed_oriented_shell_triangles(
-        &preview_triangles
-    ));
-    let preview_volume = crate::profile::shell_signed_volume(preview_triangles.into_iter());
-    assert!(
-        (preview_volume - mesh.volume()).abs() <= mesh.volume() * 0.005,
-        "preview volume {preview_volume} vs exact {}",
-        mesh.volume()
-    );
-    // A corridor pinch that splits the offset into two islands exercises the
-    // multi-outer assign_holes path with the same preview==exact agreement.
-    let dumbbell = ExactRing::from_polygon(&[
-        Vec2 { x: 0., y: 0. },
-        Vec2 { x: 14., y: 0. },
-        Vec2 { x: 14., y: 8. },
-        Vec2 { x: 26., y: 8. },
-        Vec2 { x: 26., y: 0. },
-        Vec2 { x: 40., y: 0. },
-        Vec2 { x: 40., y: 20. },
-        Vec2 { x: 26., y: 20. },
-        Vec2 { x: 26., y: 12. },
-        Vec2 { x: 14., y: 12. },
-        Vec2 { x: 14., y: 20. },
-        Vec2 { x: 0., y: 20. },
+    // Dumbbell corridor pinch splits the offset into two islands (multi-outer assign_holes path).
+    let dumbbell = exact_ring(&[
+        (0., 0.),
+        (14., 0.),
+        (14., 8.),
+        (26., 8.),
+        (26., 0.),
+        (40., 0.),
+        (40., 20.),
+        (26., 20.),
+        (26., 12.),
+        (14., 12.),
+        (14., 20.),
+        (0., 20.),
     ]);
-    let split = ops_case(
-        vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: dumbbell.clone(),
-                holes: vec![],
-                z_min: 0.,
-                z_max: 6.,
-                semantic: None,
-            },
-            BodyOp::StepRabbet {
-                id: "lip".into(),
-                ring: dumbbell,
-                z_min: 4.,
-                z_max: 6.,
-                inset: 3.,
-                semantic: None,
-            },
-        ],
-        false,
-    );
-    let preview = crate::preview_layered_mesh(&split)
-        .unwrap()
-        .expect("split offset keeps the fast preview");
-    let model = build_layered_case(&split).unwrap();
-    let mesh = check_ops_model_volume(&model, 2883.84);
-    // The pinched corridor is cutter material; the chambers stay solid.
-    material(&mesh, [20., 10., 5.], false);
-    material(&mesh, [7., 10., 5.], true);
-    material(&mesh, [33., 10., 5.], true);
-    let preview_triangles: Vec<[Point3; 3]> = preview
-        .positions
-        .as_chunks::<9>()
-        .0
-        .iter()
-        .map(|coords| {
-            std::array::from_fn(|i| {
-                Point3::new(
-                    f64::from(coords[i * 3]),
-                    f64::from(coords[i * 3 + 1]),
-                    f64::from(coords[i * 3 + 2]),
-                )
-            })
-        })
-        .collect();
-    assert!(crate::profile::closed_oriented_shell_triangles(
-        &preview_triangles
-    ));
-    let preview_volume = crate::profile::shell_signed_volume(preview_triangles.into_iter());
-    assert!(
-        (preview_volume - mesh.volume()).abs() <= mesh.volume() * 0.005,
-        "preview volume {preview_volume} vs exact {}",
-        mesh.volume()
-    );
+    type Case = (PreparedCaseIR, f64, &'static [([f64; 3], bool)]);
+    let cases: [Case; 2] = [
+        (
+            ops_case(
+                vec![
+                    extrude("stock", outline.clone(), 0., 6.),
+                    step_rabbet("lip", outline, 4., 6., 6.),
+                ],
+                false,
+            ),
+            6846.905106663363,
+            &[([28., 20., 5.], false)],
+        ),
+        (
+            ops_case(
+                vec![
+                    extrude("stock", dumbbell.clone(), 0., 6.),
+                    step_rabbet("lip", dumbbell, 4., 6., 3.),
+                ],
+                false,
+            ),
+            2883.84,
+            &[
+                ([20., 10., 5.], false),
+                ([7., 10., 5.], true),
+                ([33., 10., 5.], true),
+            ],
+        ),
+    ];
+    for (input, expected_volume, probes) in cases {
+        let preview = crate::preview_layered_mesh(&input)
+            .unwrap()
+            .expect("rabbet keeps the fast preview");
+        let model = build_layered_case(&input).unwrap();
+        let mesh = check_ops_model_volume(&model, expected_volume);
+        for &(point, inside) in probes {
+            material(&mesh, point, inside);
+        }
+        assert_preview_matches_exact(&preview, mesh.volume());
+    }
 }
