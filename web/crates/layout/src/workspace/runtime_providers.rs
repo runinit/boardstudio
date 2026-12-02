@@ -23,7 +23,8 @@ use boardstudio_web_ui_model::{
     setup_guide::{SetupGuidePreferences, SetupGuidePreferencesSignal},
     state::{
         ActiveSvgSurface, FieldPreview, FieldPreviewSource, FieldPreviewSourceSlot,
-        FieldPreviewState, ReactiveSlot, RelationHighlight, TreeCellAnchorSlot, use_reactive_slot,
+        FieldPreviewState, ReactiveSlot, RelationHighlight, TreeCellAnchorSlot,
+        use_reactive_slot_eq,
     },
     tree::OwnedTreeCellAnchor,
     use_app_store,
@@ -63,6 +64,41 @@ pub struct LayoutRuntimeBundle {
     pub layout_target: Signal<Option<String>>,
     pub placement_bridge: LayoutPlacementBridge,
     pub matrix_count: usize,
+}
+
+// Manual `PartialEq` because `LayoutPlacementBridge` (owned by `ui-model`)
+// does not implement it; every bridge field is a `Signal`/`EventHandler`
+// handle with identity equality, so field-by-field comparison is exact.
+impl PartialEq for LayoutRuntimeBundle {
+    fn eq(&self, other: &Self) -> bool {
+        self.input == other.input
+            && self.layout_state == other.layout_state
+            && self.tree_cell_anchor == other.tree_cell_anchor
+            && self.matrix_inspector == other.matrix_inspector
+            && self.matrix_transform_inspector == other.matrix_transform_inspector
+            && self.matrix_setup == other.matrix_setup
+            && self.matrix_placement == other.matrix_placement
+            && self.mirrored_pair == other.mirrored_pair
+            && self.pair_created_selection == other.pair_created_selection
+            && self.part_placement == other.part_placement
+            && self.outline_ui == other.outline_ui
+            && self.outline_inspector == other.outline_inspector
+            && self.layout_target == other.layout_target
+            && self.placement_bridge.busy == other.placement_bridge.busy
+            && self.placement_bridge.error == other.placement_bridge.error
+            && self.placement_bridge.controller_placement_enabled
+                == other.placement_bridge.controller_placement_enabled
+            && self.placement_bridge.controller_back == other.placement_bridge.controller_back
+            && self.placement_bridge.layout_target == other.placement_bridge.layout_target
+            && self.placement_bridge.on_place_component == other.placement_bridge.on_place_component
+            && self.placement_bridge.on_place_controller
+                == other.placement_bridge.on_place_controller
+            && self.placement_bridge.on_choose_controller
+                == other.placement_bridge.on_choose_controller
+            && self.placement_bridge.on_place_assembly == other.placement_bridge.on_place_assembly
+            && self.placement_bridge.on_board_placed == other.placement_bridge.on_board_placed
+            && self.matrix_count == other.matrix_count
+    }
 }
 
 impl LayoutRuntimeBundle {
@@ -467,7 +503,10 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         placement_bridge,
         matrix_count,
     };
-    let slot = use_reactive_slot(bundle.clone());
+    // Equality-gated slot: an unchanged bundle (e.g. a parent re-render from
+    // an unrelated store publication during `Library → Demo` open) must not
+    // bump the slot version and force a redundant `LayoutWorkspace` re-render.
+    let slot = use_reactive_slot_eq(bundle.clone());
     use_context_provider(|| LayoutRuntimeHandle(slot));
     bundle
 }
@@ -540,4 +579,99 @@ fn use_layout_transient_highlights(
             FieldPreview(field_preview).clear();
         }
     }));
+}
+
+#[cfg(test)]
+mod bundle_slot_tests {
+    //! W2-C: the `LayoutRuntimeBundle` slot must not notify subscribers when
+    //! a parent re-render rebuilds an identical bundle (the redundant third
+    //! `bs:layout_mount` during `Library → Demo` open).
+    use super::*;
+    use crate::ported_suite::open_runtime;
+    use crate::workspace::input::use_layout_input;
+    use crate::workspace::test_support::switch_document;
+    use boardstudio_web_ui_model::store::use_app_store_test_provider;
+    use std::cell::Cell;
+
+    #[derive(Clone)]
+    struct SlotProbe {
+        scope: Rc<Cell<Option<ScopeId>>>,
+        previous: Rc<RefCell<Option<LayoutRuntimeBundle>>>,
+        consumer_renders: Rc<Cell<usize>>,
+    }
+
+    #[component]
+    fn SlotConsumer() -> Element {
+        let probe = use_context::<SlotProbe>();
+        let _bundle = use_context::<LayoutRuntimeHandle>().current();
+        probe.consumer_renders.set(probe.consumer_renders.get() + 1);
+        rsx! {}
+    }
+
+    fn slot_host() -> Element {
+        use boardstudio_web_ui_shared::ui::toast::ToastProvider;
+        rsx! { ToastProvider { SlotFixture {} } }
+    }
+
+    #[component]
+    fn SlotFixture() -> Element {
+        let probe = use_context::<SlotProbe>();
+        probe.scope.set(Some(dioxus::core::current_scope_id()));
+        let runtime = use_context::<Rc<crate::runtime::Runtime>>();
+        let store = use_app_store_test_provider(runtime.clone());
+        use_context_provider(|| store.panels);
+        use_context_provider(|| store.layers);
+        use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
+        boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
+        boardstudio_web_parts::parts::use_assembly_action_provider();
+        use_layout_input();
+        let context = use_signal(|| {
+            runtime.scope().map(|scope| objects::ScopedTreeContext {
+                scope,
+                context: TreeContext::Board {
+                    board_id: "board".into(),
+                },
+            })
+        });
+        let anchor = use_signal(|| None::<Scope>);
+        use_context_provider(|| SelectionAdapter::new(context, anchor));
+        let bundle = use_layout_runtime_providers();
+        // Identical provider renders must produce equal bundles, or the
+        // equality-gated slot cannot suppress the redundant notification.
+        if let Some(previous) = probe.previous.borrow().clone() {
+            assert!(
+                previous == bundle,
+                "identical provider renders must produce equal bundles"
+            );
+        } else {
+            *probe.previous.borrow_mut() = Some(bundle);
+        }
+        rsx! { SlotConsumer {} }
+    }
+
+    #[test]
+    fn unchanged_bundle_does_not_rerender_slot_consumers() {
+        let runtime = open_runtime(switch_document("slot", "Slot", &["part"]));
+        let probe = SlotProbe {
+            scope: Rc::new(Cell::new(None)),
+            previous: Rc::new(RefCell::new(None)),
+            consumer_renders: Rc::new(Cell::new(0)),
+        };
+        let mut dom = VirtualDom::new(slot_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context(probe.clone());
+        dom.rebuild_in_place();
+        assert_eq!(probe.consumer_renders.get(), 1, "initial mount");
+        let scope = probe.scope.get().expect("fixture scope");
+        dom.mark_dirty(scope);
+        // Two flushes: the first re-renders the fixture and queues the slot
+        // effect, the second applies any version bump the effect emits.
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        assert_eq!(
+            probe.consumer_renders.get(),
+            1,
+            "consumer must not re-render when the rebuilt bundle is unchanged"
+        );
+    }
 }
