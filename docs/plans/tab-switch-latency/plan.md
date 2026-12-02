@@ -114,17 +114,22 @@ Stage C0.5 closed the instrumentation blind spots (post-paint `(endTime, stableA
 
 ---
 
-### Wave 2 — Gated AA Experiment & First-Frame CPU-2D Budget (Stages C4 + C5)
+### Wave 2 — Renderer Cost, Prefetch Polish & Open/Layout CPU-2D Budget (3 Parallel Lanes)
 
-Scoped and launched immediately after Wave 1 benchmarks confirm Wave 1 targets:
-
-- **Lane W2-A — Stage C4 (Gated AA Consolidation Experiment):**
-  - A/B benchmark in `renderer/src/wasm.rs` / `aa.rs`: (a) current (`antialias: true` + 2×2 SSAA), (b) `antialias: false` + 2×2 SSAA, (c) `antialias: true` MSAA-only. Verify SwapBuffers trace + screenshot parity on silkscreen and thin edges across Split 42, Studio 60, Macro 12; ship the cheapest variant passing visual parity.
-- **Lane W2-B — Stage C5 (First-Frame CPU-2D Page-Thread Budget):**
-  - **Cold `Case → Parts` (`84.40 ms → < 40 ms` CPU-2D):** Use C0.5 V8 CPU trace (`c05-trace-split42-parts.json`) to cut the ~34 ms Dioxus VirtualDom mount/unmount & DOM/SVG creation overhead on first Parts mount without breaking search/filtering/selection/keyboard navigation.
-  - **`Library → Demo` (`112–191 ms → < 100 ms` CPU-2D):** Profile Split 42 `bs:open_document` (`42 ms`) natively and reduce Layout first-mount Dioxus DOM creation (~70 ms).
-  - Evaluate folding PCB `sleep(25)` only if adjacent-tab `ms`, `maxLoafMs`, and `postPaintMaxLoafMs` do not worsen.
-- **Wave 2 Closeout:** Merge, full `python3 scripts/check.py`, mandatory read-only Claude review, full `python3 scripts/build-web.py`, and final 3-repeat medians across Split 42, Studio 60, and Macro 12 (CPU-2D, SwiftShader unsettled, SwiftShader settled 500 ms).
+Grounded in Wave 1 release benchmark medians (`350989c`):
+- **Wave 1 achieved:** Cold `Keycaps → Case` `contentMs` Split 42 `922.5 → 550.1 ms` (`-372.4 ms`, TBT `60.6 → 10.2 ms`), Studio 60 `521.5 → 300.2 ms` (`-221.3 ms`), Macro 12 `532.3 → 284.5 ms` (`-247.9 ms`); warm `Keycaps → Case` `contentMs` `155.9 → 51.1 ms` / `164.2 → 56.8 ms` / `88.1 → 38.3 ms`; `Case → Layout 3D` and `Layout 3D → Keycaps 3D` `123–137 → 20.6–39.0 ms`; Split 42 cold `Case → Parts` `84.4 → 42.0 ms` CPU-2D (`37.0 ms` SS, now sub-50 ms on all 3 boards); `settleMaxLoafMs = 0.00 ms` everywhere; `mechanical-worker` `.wasm` `4.1 → 4.7 MB` (`+0.6 MB`).
+- **Remaining Wave 2 targets:**
+  - **Lane W2-A — Stage C4 + C2 Finish (`renderer/src/*` — Codex Sol High):**
+    - Profile & optimize `bs:accept_scene` (`51.4 ms` Split 42) and `bs:set_scene_deserialize` (`25.6 ms` Split 42) in `renderer/src/wasm.rs` / `scene.rs`.
+    - Resolve M4 (`prewarmShaders` / `prewarmBoardMeshes` dead exports) and `aa.rs`/`ground.rs` review cleanups: remove unused exports that cannot run without blocking or convert `prewarmShaders` only if step-chunked and wired in Pass XD; prepare clean `antialias` toggle seam for coordinator's gated C4 A/B + screenshot-parity benchmark (`antialias: true + SSAA` vs `antialias: false + SSAA` vs `antialias: true` MSAA-only).
+  - **Lane W2-B — Stage C1 Polish & M3 Prefetch Hygiene (`runtime`, `router`, `host` — Antigravity Hydrogen High):**
+    - Persist background `PreviewPcb` into `self.previews.last_pcb_preview` directly inside `run_pcb_preview_in_worker` (fixing Split 42's `62.8 ms` CPU-2D `Layout → PCB` collision and eliminating the redundant second `preview_pcb` when switching tabs mid-prefetch).
+    - Deduplicate idle prefetch per `(session_epoch, revision, case_scope)` so workspace switches on an unchanged snapshot never re-trigger prefetch (`M3`).
+    - Asynchronously pre-load the renderer JS/WASM module at idle (`renderer_module()`) with zero main-thread LoAF after `prefetch_pcb_preview` settles.
+  - **Lane W2-C — Stage C5 Open & Layout First Mount (`core/crates/engine/*`, `web/crates/layout/src/*` — Muse Spark 1.3 Max):**
+    - Natively profile `CoreEngine::validate_open` + `CoreEngine::open` on Split 42 (`41 ms` WASM `bs:open_document`) and optimize algorithmic hotspots without coarsening canonical geometry.
+    - Eliminate the redundant `3×` `bs:layout_mount` / `2×` `bs:workspace_switch` re-renders observed on `Library → Split 42` (`182.8 ms` CPU-2D → target `< 120 ms`).
+- **Wave 2 Pass XD & Closeout:** Merge W2-A, W2-B, W2-C; run the gated Stage C4 AA A/B benchmark + screenshot parity check on release builds and lock in the winning AA mode; run full `python3 scripts/check.py`; run mandatory read-only Claude review; rebuild final release bundle and report full before/after 3-repeat medians across Split 42, Studio 60, and Macro 12.
 
 ---
 
@@ -146,9 +151,9 @@ Scoped and launched immediately after Wave 1 benchmarks confirm Wave 1 targets:
 
 ## 5. Progress Tracker
 - [x] Stage C0 (`4d6f04719`) & Stage C0.5 (`66eb0284a`) — Instrumentation, native profiles, and V8 CPU traces
-- [ ] Wave 1 — Lane W1-A (C1: Off-thread mechanical & `preview_pcb` prefetch)
-- [ ] Wave 1 — Lane W1-B (C2 + C3 renderer: Fast `SurfaceClipper`, grow-only `SupersamplePass`, shader prewarm & `patch_bodies` span)
-- [ ] Wave 1 — Lane W1-C (C3 web: Instant warm 3D reattach & zero-resize Case layout)
-- [ ] Wave 1 — Pass XD merge, full `check.py`, Claude read-only review & release benchmarks
-- [ ] Wave 2 — Stage C4 (Gated AA experiment + parity) & Stage C5 (Parts & Open CPU-2D budget)
-- [ ] Final review & before/after multi-board benchmark report
+- [x] Wave 1 — Lane W1-A (`ab4d16e8b`: C1 off-thread mechanical & `preview_pcb` prefetch)
+- [x] Wave 1 — Lane W1-B (`0384f8ff6`: C2 + C3 renderer fast `SurfaceClipper`, grow-only `SupersamplePass`, `bs:patch_bodies`)
+- [x] Wave 1 — Lane W1-C (`d23da3447`: C3 web instant warm 3D reattach & zero-resize Case layout)
+- [x] Wave 1 — Pass XD merge (`bb86c079e`), full `check.py`, Claude review fixes (`350989c`), & release benchmarks
+- [ ] Wave 2 — Lanes W2-A (`renderer` accept/deserialize + AA seam), W2-B (C1 prefetch polish + idle module preload), W2-C (C5 `open_document` + Layout first mount)
+- [ ] Wave 2 Pass XD — Merge, gated C4 AA A/B + parity, full `check.py`, final Claude review & release benchmark report
