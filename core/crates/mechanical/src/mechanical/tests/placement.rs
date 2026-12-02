@@ -2,7 +2,8 @@ use crate::geometry2d::{inside_outline, overlaps, points_bounds};
 use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap, edge_distance};
 use crate::model::*;
 use crate::test_support::{
-    configuration, definition, generator_definition, hardware, part_at, rectangle, switch_document,
+    body, catalogue_definition, configuration, definition, generator_definition, hardware, part_at,
+    rectangle, switch_document,
 };
 use serde_json::json;
 
@@ -36,6 +37,16 @@ fn nano() -> PartDefinition {
     def
 }
 
+fn stab() -> PartDefinition {
+    let mut def = definition("stab", "passive", None);
+    def.courtyard = rectangle(-14., -3., 14., 3.).points;
+    def.kicad_source = Some(KicadSource {
+        source: "(footprint \"STAB_MX_2u\")".into(),
+        format_version: 1,
+    });
+    def
+}
+
 fn occupy(doc: &ProjectDoc) -> KeepoutMap {
     let config = doc.mechanical.as_ref().unwrap();
     let mut map = KeepoutMap::from_configuration(config);
@@ -56,19 +67,13 @@ fn keepout_entries_have_finite_z_extents() {
         MechanicalResolver, empty_assembly, part_geometry::collect_part_geometry,
     };
 
-    let mut stab = definition("stab", "passive", None);
-    stab.courtyard = rectangle(-14., -3., 14., 3.).points;
-    stab.kicad_source = Some(KicadSource {
-        source: "(footprint \"STAB_MX_2u\")".into(),
-        format_version: 1,
-    });
     let mut doc = configured(
         vec![
             part_at("key", "mx", 10., 10.),
             part_at("stab", "stab", 25., 10.),
             part_at("controller", "nano", 40., 10.),
         ],
-        vec![mx(), stab, nano()],
+        vec![mx(), stab(), nano()],
     );
     let config = doc.mechanical.as_mut().unwrap();
     config.battery = Some(MechanicalBattery {
@@ -272,15 +277,6 @@ fn assert_clear_mounts(mounts: &[Mount], map: &KeepoutMap) {
     }
 }
 
-fn bottom(assembly: &MechanicalAssembly) -> &CaseIR {
-    assembly
-        .case
-        .bodies
-        .iter()
-        .find(|body| body.body.id == "bottom")
-        .unwrap()
-}
-
 #[test]
 fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() {
     let mut doc = configured(
@@ -296,7 +292,7 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     let pcb = [rectangle(0., 0., 73., 52.)];
     let assembly = crate::mechanical::resolve(&doc, &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let shell = bottom(&assembly);
+    let shell = body(&assembly, "bottom");
     let [opening] = shell.body.openings.as_deref().unwrap() else {
         panic!("expected the Nano connector opening");
     };
@@ -340,7 +336,7 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     }]);
     let user_opening = crate::mechanical::resolve(&doc, &pcb);
     assert_eq!(
-        bottom(&user_opening).body.openings.as_deref(),
+        body(&user_opening, "bottom").body.openings.as_deref(),
         Some(std::slice::from_ref(opening))
     );
 
@@ -362,7 +358,14 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     );
     crate::mechanical::edit::apply(&mut doc, &[], &edit).unwrap();
     let disabled = crate::mechanical::resolve(&doc, &pcb);
-    assert!(bottom(&disabled).body.openings.as_ref().unwrap().is_empty());
+    assert!(
+        body(&disabled, "bottom")
+            .body
+            .openings
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         doc.mechanical.as_ref().unwrap().disabled_auto_ports,
         ["mcu"]
@@ -374,7 +377,7 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     crate::mechanical::edit::apply(&mut doc, &[], &edit).unwrap();
     let enabled = crate::mechanical::resolve(&doc, &pcb);
     assert_eq!(
-        bottom(&enabled).body.openings.as_deref(),
+        body(&enabled, "bottom").body.openings.as_deref(),
         Some(std::slice::from_ref(opening))
     );
 }
@@ -453,15 +456,9 @@ fn staggered_tray_mounts_clear_switch_housing_sockets_stabilizer_and_diode() {
     let mut diode = part_at("diode", "diode", 200., 106.);
     diode.side = Side::Back;
     parts.push(diode);
-    let mut stab = definition("stab", "passive", None);
-    stab.courtyard = rectangle(-14., -3., 14., 3.).points;
-    stab.kicad_source = Some(KicadSource {
-        source: "(footprint \"STAB_MX_2u\")".into(),
-        format_version: 1,
-    });
     let mut diode = definition("diode", "passive", None);
     diode.courtyard = rectangle(-2., -1., 2., 1.).points;
-    let doc = configured(parts, vec![mx(), stab, diode]);
+    let doc = configured(parts, vec![mx(), stab(), diode]);
     let pcb = [rectangle(0., 0., 271., 114.)];
     let assembly = crate::mechanical::resolve(&doc, &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
@@ -477,7 +474,11 @@ fn staggered_tray_mounts_clear_switch_housing_sockets_stabilizer_and_diode() {
             "{kind:?}"
         );
     }
-    let mounts = bottom(&assembly).body.mounts.as_deref().unwrap_or(&[]);
+    let mounts = body(&assembly, "bottom")
+        .body
+        .mounts
+        .as_deref()
+        .unwrap_or(&[]);
     assert!(assembly.suggested_suspension_mounts.is_empty());
     assert!(
         mounts
@@ -518,14 +519,14 @@ fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit()
     let mut doc = configured(vec![part], vec![nano()]);
     let pcb = vec![rectangle(-10., 0., 45., 54.)];
     let first = crate::mechanical::resolve(&doc, &pcb);
-    let opening = &bottom(&first).body.openings.as_ref().unwrap()[0];
+    let opening = &body(&first, "bottom").body.openings.as_ref().unwrap()[0];
     assert!(opening.z < -1.6);
     let mut flipped = doc.parts.clone();
     crate::mechanical::inputs::mirror_parts(&mut flipped, &doc, "board");
     doc.parts = flipped;
     let pcb = crate::mechanical::inputs::mirror_contours(pcb);
     let second = crate::mechanical::resolve(&doc, &pcb);
-    let reflected = &bottom(&second).body.openings.as_ref().unwrap()[0];
+    let reflected = &body(&second, "bottom").body.openings.as_ref().unwrap()[0];
     assert!(reflected.z > 0.);
     assert!(opening.points.iter().all(|point| {
         reflected
@@ -541,7 +542,14 @@ fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit()
     doc.definitions.push(mx());
     doc.boards[0].part_ids.push("key".into());
     let blocked = crate::mechanical::resolve(&doc, &pcb);
-    assert!(bottom(&blocked).body.openings.as_ref().unwrap().is_empty());
+    assert!(
+        body(&blocked, "bottom")
+            .body
+            .openings
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
     assert!(blocked.diagnostics.iter().any(|finding| {
         finding.id == "mechanical:auto-port-skipped:mcu"
             && finding.severity == Severity::Warning
@@ -559,7 +567,14 @@ fn automatic_ports_report_wall_reach_and_open_sides() {
             doc.mechanical.as_mut().unwrap().bottom_style = Some(MechanicalBottomStyle::Sheet);
         }
         let assembly = crate::mechanical::resolve(&doc, &pcb);
-        assert!(bottom(&assembly).body.openings.as_ref().unwrap().is_empty());
+        assert!(
+            body(&assembly, "bottom")
+                .body
+                .openings
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
         assert!(assembly.diagnostics.iter().any(|finding| {
             finding.id == "mechanical:auto-port-skipped:mcu"
                 && finding.severity == Severity::Warning
@@ -595,7 +610,7 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
     let pcb = [rectangle(0., 0., 127., 91.), rectangle(169., 0., 271., 91.)];
     let assembly = crate::mechanical::resolve(&doc, &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let shell = bottom(&assembly);
+    let shell = body(&assembly, "bottom");
     let port = shell
         .body
         .openings
@@ -684,12 +699,7 @@ fn internal_default_hardware_follows_the_retainer_process() {
             }),
             profile == ManufacturingProcessProfile::Jlc3dpSla
         );
-        let top_case = assembly
-            .case
-            .bodies
-            .iter()
-            .find(|body| body.body.id == "top-case")
-            .unwrap();
+        let top_case = body(&assembly, "top-case");
         assert_eq!(top_case.body.role, Some(BodyRole::TopCase));
         assert!(top_case.body.features.iter().flatten().any(|feature| {
             matches!(feature, CaseFeature::RoundSeat { id, .. } if id.starts_with(seat))
@@ -812,7 +822,7 @@ fn side_switch_is_blocked_by_switch_housing_while_reverse_usb_passes_underneath(
         assembly.diagnostics
     );
     assert_eq!(
-        bottom(&assembly)
+        body(&assembly, "bottom")
             .body
             .openings
             .as_deref()
@@ -827,15 +837,7 @@ fn side_switch_is_blocked_by_switch_housing_while_reverse_usb_passes_underneath(
 #[test]
 fn auto_tray_finds_inter_switch_standoffs_on_standard_ortho_mx_hotswap_matrix() {
     use crate::mechanical::{MechanicalTarget, inputs::effective_document, resolve};
-    let mut catalogue_mx = crate::generators::catalogue()
-        .unwrap()
-        .into_iter()
-        .find(|def| {
-            def.generator
-                .as_ref()
-                .is_some_and(|generator| generator.source == "ceoloide/switch_mx")
-        })
-        .unwrap();
+    let mut catalogue_mx = catalogue_definition("ceoloide/switch_mx");
     catalogue_mx.models = None;
     let mut parts = Vec::new();
     for row in 0..5 {
@@ -938,6 +940,31 @@ fn suspension_per_half(assembly: &MechanicalAssembly) -> [Vec<&Mount>; 2] {
     ]
 }
 
+#[track_caller]
+fn assert_plate_captive_inside_tray<'a>(
+    assembly: &'a MechanicalAssembly,
+    config: &MechanicalConfiguration,
+) -> (&'a CaseIR, &'a CaseIR) {
+    let tray = body(assembly, "bottom");
+    let plate = body(assembly, "plate");
+    let shell: Vec<_> = tray.contours.iter().filter(|c| !c.hole).collect();
+    for ring in plate.contours.iter().filter(|c| !c.hole) {
+        for point in &ring.points {
+            assert!(inside_outline(*point, &tray.contours));
+            let gap = shell
+                .iter()
+                .map(|outer| edge_distance(&outer.points, *point))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                gap >= config.wall_thickness + config.clearance - 1e-6,
+                "plate point {point:?} is inside the tray wall band (gap {gap})"
+            );
+        }
+    }
+    assert_eq!(plate.body.mounts.iter().flatten().count(), 0);
+    (tray, plate)
+}
+
 #[test]
 fn recessed_tray_gives_each_half_its_own_captive_standoffs_and_raised_rim() {
     let (doc, contours) = split_tray_document(None);
@@ -961,39 +988,16 @@ fn recessed_tray_gives_each_half_its_own_captive_standoffs_and_raised_rim() {
         }
         assert!(spread > 1.0, "half {half} standoffs are collinear");
     }
-    let tray = bottom(&assembly);
+    let config = doc.mechanical.as_ref().unwrap();
+    let (tray, plate) = assert_plate_captive_inside_tray(&assembly, config);
     let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
     assert!(
         rim_top >= 7.5,
         "recessed rim must frame the keycaps, got {rim_top}"
     );
     assert!((rim_top - 8.0).abs() < 1e-6, "default rim top is +8.0");
-    // The switch plate sits on the PCB outline, strictly inside the cavity:
-    // every plate point clears the outer shell by wall + clearance.
-    let plate = assembly
-        .case
-        .bodies
-        .iter()
-        .find(|body| body.body.id == "plate")
-        .unwrap();
-    let config = doc.mechanical.as_ref().unwrap();
-    let shell: Vec<_> = tray.contours.iter().filter(|c| !c.hole).collect();
-    for ring in plate.contours.iter().filter(|c| !c.hole) {
-        for point in &ring.points {
-            assert!(inside_outline(*point, &tray.contours));
-            let gap = shell
-                .iter()
-                .map(|outer| edge_distance(&outer.points, *point))
-                .fold(f64::INFINITY, f64::min);
-            assert!(
-                gap >= config.wall_thickness + config.clearance - 1e-6,
-                "plate point {point:?} is inside the tray wall band (gap {gap})"
-            );
-        }
-    }
     // No closure joint drills through the captive plate: the plate carries no
     // mounts, while the tray floor carries suspension and bottom-only bosses.
-    assert!(plate.body.mounts.iter().flatten().count() == 0);
     assert!(
         tray.body
             .mounts
@@ -1026,7 +1030,7 @@ fn recessed_tray_gives_each_half_its_own_captive_standoffs_and_raised_rim() {
     tall.mechanical.as_mut().unwrap().tray_rim_height = Some(9.0);
     let assembly = crate::mechanical::resolve(&tall, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let tray = bottom(&assembly);
+    let tray = body(&assembly, "bottom");
     let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
     assert!((rim_top - 9.0).abs() < 1e-6);
 }
@@ -1036,31 +1040,12 @@ fn low_profile_tray_keeps_the_plate_captive_below_a_lower_rim() {
     let (doc, contours) = split_tray_document(Some(TrayProfile::LowProfile));
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let tray = bottom(&assembly);
+    let (tray, _) = assert_plate_captive_inside_tray(&assembly, doc.mechanical.as_ref().unwrap());
     let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
     assert!(
         (4.5..=5.0).contains(&rim_top),
         "low-profile rim must sit at +4.5..+5.0, got {rim_top}"
     );
-    let plate = assembly
-        .case
-        .bodies
-        .iter()
-        .find(|body| body.body.id == "plate")
-        .unwrap();
-    let config = doc.mechanical.as_ref().unwrap();
-    let shell: Vec<_> = tray.contours.iter().filter(|c| !c.hole).collect();
-    for ring in plate.contours.iter().filter(|c| !c.hole) {
-        for point in &ring.points {
-            assert!(inside_outline(*point, &tray.contours));
-            let gap = shell
-                .iter()
-                .map(|outer| edge_distance(&outer.points, *point))
-                .fold(f64::INFINITY, f64::min);
-            assert!(gap >= config.wall_thickness + config.clearance - 1e-6);
-        }
-    }
-    assert!(plate.body.mounts.iter().flatten().count() == 0);
     for (half, mounts) in suspension_per_half(&assembly).iter().enumerate() {
         assert!((3..=4).contains(&mounts.len()), "half {half}");
     }

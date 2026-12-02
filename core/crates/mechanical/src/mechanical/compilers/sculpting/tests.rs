@@ -1,7 +1,10 @@
 use super::*;
 use crate::geometry2d::contour_bounds;
 use crate::mechanical::{plate_case_ir, resolve};
-use crate::test_support::{configuration, rectangle, switch_document};
+use crate::test_support::{
+    assert_close, assert_prepares, body, body_by_role, configuration, framed_sandwich_layers,
+    rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,
+};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 fn pcb() -> Vec<Contour> {
@@ -18,29 +21,23 @@ fn tray_doc(profile: ExteriorProfileSpec, panels: Vec<SidePanelSpec>) -> Project
 }
 
 fn two_piece_doc(profile: ExteriorProfileSpec) -> ProjectDoc {
-    let mut doc = switch_document(vec![], vec![]);
-    let mut config = configuration("board");
-    config.architecture = Some(EnclosureArchitecture::TwoPiece {
-        spec: TwoPieceSpec {
-            bezel_top_height: 8.0,
-            bezel_margin: 4.0,
-            parting_seam_z: None,
-            lip: None,
-            blocker: None,
+    arch_doc(
+        EnclosureArchitecture::TwoPiece {
+            spec: two_piece_spec(4.0, None, None),
         },
-    });
-    config.exterior_profile = profile;
-    doc.mechanical = Some(config);
-    doc
+        profile,
+    )
 }
 
-fn body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
+fn signed_plane_distance(origin: &Vec3, normal: &Vec3, p: Vec3) -> f64 {
+    (p.x - origin.x) * normal.x + (p.y - origin.y) * normal.y + (p.z - origin.z) * normal.z
+}
+
+fn has_warning(assembly: &MechanicalAssembly, id: &str) -> bool {
     assembly
-        .case
-        .bodies
+        .diagnostics
         .iter()
-        .find(|shell| shell.body.id == id)
-        .unwrap()
+        .any(|finding| finding.id == id && finding.severity == Severity::Warning)
 }
 
 fn clip_plane<'a>(
@@ -198,15 +195,12 @@ fn typing_wedge_slopes_down_toward_the_rear() {
     let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
     assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
     let theta = 6.0f64.to_radians();
-    assert!((normal.x - 0.0).abs() < 1e-9, "normal = {normal:?}");
-    assert!((normal.y + theta.sin()).abs() < 1e-9, "normal = {normal:?}");
-    assert!((normal.z + theta.cos()).abs() < 1e-9, "normal = {normal:?}");
+    assert_close(normal.x, 0.0);
+    assert_close(normal.y, -theta.sin());
+    assert_close(normal.z, -theta.cos());
     // Sign check: a kept point on the rear plane scores `<= 0` while a
     // point below the front plane (removed wedge) scores `> 0`.
     let (lo, hi) = contour_bounds(&bottom.contours);
-    let dot = |p: Vec3| {
-        (p.x - origin.x) * normal.x + (p.y - origin.y) * normal.y + (p.z - origin.z) * normal.z
-    };
     let z_front = origin.z;
     let z_rear = z_front - (hi.y - lo.y) * theta.tan();
     let rear_bottom = Vec3 {
@@ -219,9 +213,15 @@ fn typing_wedge_slopes_down_toward_the_rear() {
         y: lo.y,
         z: z_front - 1.0,
     };
-    assert!(dot(rear_bottom) <= 1e-9, "rear bottom must be kept");
-    assert!(dot(front_below) > 0.0, "below-front must be removed");
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert!(
+        signed_plane_distance(origin, normal, rear_bottom) <= 1e-9,
+        "rear bottom must be kept"
+    );
+    assert!(
+        signed_plane_distance(origin, normal, front_below) > 0.0,
+        "below-front must be removed"
+    );
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -235,15 +235,12 @@ fn front_chin_height_clamps_with_a_warning_when_the_floor_thins() {
         vec![],
     );
     let assembly = resolve(&doc, &pcb());
-    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert!(
-        assembly.diagnostics.iter().any(|finding| {
-            finding.id == "mechanical:typing-wedge-chin" && finding.severity == Severity::Warning
-        }),
+        has_warning(&assembly, "mechanical:typing-wedge-chin"),
         "{:?}",
         assembly.diagnostics
     );
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -273,10 +270,10 @@ fn typing_wedge_seats_exposed_weights_flush_on_the_slope() {
     // Local `+Z` aligns with the sloped plane normal `(0, sin, cos)`.
     let theta = 6.0f64.to_radians();
     let z_axis = weight.body.pose.z_axis;
-    assert!((z_axis.x - 0.0).abs() < 1e-9);
-    assert!((z_axis.y - theta.sin()).abs() < 1e-9);
-    assert!((z_axis.z - theta.cos()).abs() < 1e-9);
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_close(z_axis.x, 0.0);
+    assert_close(z_axis.y, theta.sin());
+    assert_close(z_axis.z, theta.cos());
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -301,16 +298,12 @@ fn top_and_bottom_chamfers_cut_four_symmetric_edges() {
         ..ExteriorProfileSpec::default()
     });
     let assembly = resolve(&doc, &pcb());
-    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert!(
-        assembly.diagnostics.iter().any(|finding| {
-            finding.id == "mechanical:exterior-chamfer-clamp"
-                && finding.severity == Severity::Warning
-        }),
+        has_warning(&assembly, "mechanical:exterior-chamfer-clamp"),
         "{:?}",
         assembly.diagnostics
     );
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -324,7 +317,6 @@ fn sloped_bottoms_skip_front_and_rear_chamfers() {
         vec![],
     );
     let assembly = resolve(&doc, &pcb());
-    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
     let ids: Vec<&str> = bottom
         .body
@@ -336,7 +328,7 @@ fn sloped_bottoms_skip_front_and_rear_chamfers() {
         })
         .collect();
     assert_eq!(ids, vec!["chamfer:bottom:left", "chamfer:bottom:right"]);
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -357,38 +349,47 @@ fn cherry_lip_trims_only_the_front_top_corner() {
     assert_eq!(*semantic, Some(FeatureSemantic::ExteriorChamfer));
     let (lo, _) = contour_bounds(&top.contours);
     let angle = 45.0f64.to_radians();
-    assert!((origin.y - (lo.y + 2.0)).abs() < 1e-9);
-    assert!((normal.x - 0.0).abs() < 1e-9);
-    assert!((normal.y + angle.sin()).abs() < 1e-9);
-    assert!((normal.z - angle.cos()).abs() < 1e-9);
-    let dot = |p: Vec3| {
-        (p.x - origin.x) * normal.x + (p.y - origin.y) * normal.y + (p.z - origin.z) * normal.z
-    };
+    assert_close(origin.y, lo.y + 2.0);
+    assert_close(normal.x, 0.0);
+    assert_close(normal.y, -angle.sin());
+    assert_close(normal.z, angle.cos());
     let cx = origin.x;
     let top_z = origin.z;
     // Front-top corner is removed; the bezel face and interior stay.
     assert!(
-        dot(Vec3 {
-            x: cx,
-            y: lo.y,
-            z: top_z
-        }) > 0.0
+        signed_plane_distance(
+            origin,
+            normal,
+            Vec3 {
+                x: cx,
+                y: lo.y,
+                z: top_z
+            }
+        ) > 0.0
     );
     assert!(
-        dot(Vec3 {
-            x: cx,
-            y: lo.y + 3.0,
-            z: top_z - 1.0
-        }) < 0.0
+        signed_plane_distance(
+            origin,
+            normal,
+            Vec3 {
+                x: cx,
+                y: lo.y + 3.0,
+                z: top_z - 1.0
+            }
+        ) < 0.0
     );
     assert!(
-        dot(Vec3 {
-            x: cx,
-            y: lo.y,
-            z: top_z - 5.0
-        }) < 0.0
+        signed_plane_distance(
+            origin,
+            normal,
+            Vec3 {
+                x: cx,
+                y: lo.y,
+                z: top_z - 5.0
+            }
+        ) < 0.0
     );
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -427,20 +428,17 @@ fn side_panel_drills_two_inward_horizontal_cross_bores() {
         let (lo, hi) = contour_bounds(&bottom.contours);
         for (origin, axis, radius, depth, semantic) in &bores {
             assert_eq!(**semantic, Some(FeatureSemantic::CrossBore));
-            assert!((axis.z - 0.0).abs() < 1e-9, "bore must be horizontal");
-            assert!((*radius - 1.1).abs() < 1e-9);
-            assert!(
-                (*depth - 1.5).abs() < 1e-9,
-                "blind depth stays inside 2 mm wall"
-            );
+            assert_close(axis.z, 0.0);
+            assert_close(*radius, 1.1);
+            assert_close(*depth, 1.5);
             match side {
                 AttachmentSide::Left => {
-                    assert!((axis.x - 1.0).abs() < 1e-9);
-                    assert!((origin.x - lo.x).abs() < 1e-9);
+                    assert_close(axis.x, 1.0);
+                    assert_close(origin.x, lo.x);
                 }
                 AttachmentSide::Front => {
-                    assert!((axis.y - 1.0).abs() < 1e-9);
-                    assert!((origin.y - lo.y).abs() < 1e-9);
+                    assert_close(axis.y, 1.0);
+                    assert_close(origin.y, lo.y);
                 }
                 _ => unreachable!(),
             }
@@ -461,9 +459,9 @@ fn side_panel_drills_two_inward_horizontal_cross_bores() {
             })
             .collect();
         along.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert!((along[0] - 0.25).abs() < 1e-9, "{along:?}");
-        assert!((along[1] - 0.75).abs() < 1e-9, "{along:?}");
-        assert!(crate::case::prepare(&assembly.case).is_ok());
+        assert_close(along[0], 0.25);
+        assert_close(along[1], 0.75);
+        assert_prepares(&assembly);
     }
 }
 
@@ -578,14 +576,12 @@ fn typing_wedge_extends_bottom_entry_holes_and_removes_buried_exposed_weight_poc
         z: z_top,
     });
     let (origin, normal, _) = clip_plane(bottom, "typing-wedge");
-    let sd = (world_top.x - origin.x) * normal.x
-        + (world_top.y - origin.y) * normal.y
-        + (world_top.z - origin.z) * normal.z;
+    let sd = signed_plane_distance(origin, normal, world_top);
     assert!(
         sd.abs() < 1e-6,
         "exposed weight top face must lie on wedge plane (sd={sd})"
     );
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -613,23 +609,21 @@ fn wedged_bottom_chamfers_follow_sloped_underside_plane() {
         ("right", hi.x, FRAC_1_SQRT_2),
     ] {
         let (orig, normal, _) = clip_plane(bottom, &format!("chamfer:bottom:{edge}"));
-        assert!((normal.x - nx).abs() < 1e-9);
-        assert!((normal.y + FRAC_1_SQRT_2 * sin).abs() < 1e-9);
-        assert!((normal.z + FRAC_1_SQRT_2 * cos).abs() < 1e-9);
+        assert_close(normal.x, nx);
+        assert_close(normal.y, -FRAC_1_SQRT_2 * sin);
+        assert_close(normal.z, -FRAC_1_SQRT_2 * cos);
         let sd = |y: f64| {
-            let p = Vec3 {
-                x: edge_x,
-                y,
-                z: sloped_z(y),
-            };
-            (p.x - orig.x) * normal.x + (p.y - orig.y) * normal.y + (p.z - orig.z) * normal.z
+            signed_plane_distance(
+                orig,
+                normal,
+                Vec3 {
+                    x: edge_x,
+                    y,
+                    z: sloped_z(y),
+                },
+            )
         };
-        assert!(
-            (sd(lo.y) - sd(hi.y)).abs() < 1e-9,
-            "chamfer depth must stay uniform from front {} to rear {}",
-            sd(lo.y),
-            sd(hi.y)
-        );
+        assert_close(sd(lo.y), sd(hi.y));
         assert!(sd(lo.y) > 0.5, "bottom sloped edge must be clipped");
     }
 }
@@ -666,7 +660,7 @@ fn cnc_cavity_corner_radius_preserved_when_sculpting_lowers_shell() {
         wall_holes.iter().any(|ring| ring.segments.len() > 4),
         "CNC cavity corner fillet must be preserved in lowered wall hole"
     );
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -771,45 +765,12 @@ fn arch_doc(architecture: EnclosureArchitecture, profile: ExteriorProfileSpec) -
     doc
 }
 
-fn mount_two_piece() -> TwoPieceSpec {
-    TwoPieceSpec {
-        bezel_top_height: 8.0,
-        bezel_margin: 4.0,
-        parting_seam_z: None,
-        lip: None,
-        blocker: None,
-    }
-}
-
-fn sandwich_layers() -> Vec<StackLayerSpec> {
-    [
-        ("base", StackLayerKind::ClosedPlate, 3.0),
-        ("mid", StackLayerKind::OpenMidFrame, 8.1),
-        ("plate", StackLayerKind::SwitchPlate, 1.5),
-        ("bezel", StackLayerKind::OpenMidFrame, 3.0),
-    ]
-    .into_iter()
-    .map(|(id, kind, thickness)| StackLayerSpec {
-        id: id.into(),
-        name: id.into(),
-        kind,
-        thickness,
-        inset: None,
-    })
-    .collect()
-}
-
 fn gasket_fixture_doc(
     profile: ExteriorProfileSpec,
     carrier: GasketCarrier,
     closure: Option<CaseClosureSpec>,
 ) -> (ProjectDoc, Vec<Contour>) {
-    let input: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
-    ))
-    .unwrap();
-    let mut document: ProjectDoc = serde_json::from_value(input["document"].clone()).unwrap();
-    let contours: Vec<Contour> = serde_json::from_value(input["contours"].clone()).unwrap();
+    let (mut document, contours) = rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
     config.architecture = Some(EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
@@ -882,24 +843,13 @@ fn assert_typing_wedge(
             shell.body.id
         );
     }
-    let bottom = assembly
-        .case
-        .bodies
-        .iter()
-        .find(|shell| shell.body.effective_role() == BodyRole::BottomCase)
-        .unwrap_or_else(|| panic!("{label} @{angle_deg}: missing BottomCase"));
+    let bottom = body_by_role(assembly, BodyRole::BottomCase);
     let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
     assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
     let theta = angle_deg.to_radians();
-    assert!((normal.x - 0.0).abs() < 1e-9, "{label} normal = {normal:?}");
-    assert!(
-        (normal.y + theta.sin()).abs() < 1e-9,
-        "{label} normal = {normal:?}"
-    );
-    assert!(
-        (normal.z + theta.cos()).abs() < 1e-9,
-        "{label} normal = {normal:?}"
-    );
+    assert_close(normal.x, 0.0);
+    assert_close(normal.y, -theta.sin());
+    assert_close(normal.z, -theta.cos());
     let (lo, hi) = contour_bounds(&bottom.contours);
     let z_front = origin.z;
     let z_rear = z_front - (hi.y - lo.y) * theta.tan();
@@ -958,7 +908,7 @@ fn customizable_typing_angles_wedge_every_architecture() {
             (
                 arch_doc(
                     EnclosureArchitecture::TopMount {
-                        two_piece: mount_two_piece(),
+                        two_piece: two_piece_spec(4.0, None, None),
                     },
                     profile,
                 ),
@@ -969,7 +919,7 @@ fn customizable_typing_angles_wedge_every_architecture() {
             (
                 arch_doc(
                     EnclosureArchitecture::BottomMount {
-                        two_piece: mount_two_piece(),
+                        two_piece: two_piece_spec(4.0, None, None),
                     },
                     profile,
                 ),
@@ -980,7 +930,7 @@ fn customizable_typing_angles_wedge_every_architecture() {
             (
                 arch_doc(
                     EnclosureArchitecture::IntegratedPlate {
-                        two_piece: mount_two_piece(),
+                        two_piece: two_piece_spec(4.0, None, None),
                     },
                     profile,
                 ),
@@ -991,7 +941,7 @@ fn customizable_typing_angles_wedge_every_architecture() {
             (
                 arch_doc(
                     EnclosureArchitecture::Sandwich {
-                        layers: sandwich_layers(),
+                        layers: framed_sandwich_layers(),
                     },
                     profile,
                 ),
@@ -1034,12 +984,7 @@ fn customizable_typing_angles_wedge_every_architecture() {
             "{label} flat baseline blocked: {:?}",
             flat.diagnostics
         );
-        let flat_bottom = flat
-            .case
-            .bodies
-            .iter()
-            .find(|shell| shell.body.effective_role() == BodyRole::BottomCase)
-            .unwrap_or_else(|| panic!("{label} flat: missing BottomCase"));
+        let flat_bottom = body_by_role(&flat, BodyRole::BottomCase);
         let flat_base = flat_bottom.body.z.unwrap();
         let flat_top = flat_base + flat_bottom.body.thickness;
         for angle in [4.5, 6.0, 8.0, 12.0] {
@@ -1054,24 +999,20 @@ fn customizable_typing_angles_wedge_every_architecture() {
 fn sandwich_typing_wedge_warns_that_the_bottom_plate_leaves_flat_sheet() {
     let doc = arch_doc(
         EnclosureArchitecture::Sandwich {
-            layers: sandwich_layers(),
+            layers: framed_sandwich_layers(),
         },
         angle_profile(6.0),
     );
     let assembly = resolve(&doc, &pcb());
-    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert!(
-        assembly.diagnostics.iter().any(|finding| {
-            finding.id == "mechanical:typing-wedge-sandwich"
-                && finding.severity == Severity::Warning
-        }),
+        has_warning(&assembly, "mechanical:typing-wedge-sandwich"),
         "{:?}",
         assembly.diagnostics
     );
     let bottom = body(&assembly, "bottom");
     let (_, _, semantic) = clip_plane(bottom, "typing-wedge");
     assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_prepares(&assembly);
 }
 
 #[test]

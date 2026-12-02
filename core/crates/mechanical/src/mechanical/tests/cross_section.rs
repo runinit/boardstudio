@@ -6,7 +6,9 @@
 
 use crate::mechanical::resolve;
 use crate::model::*;
-use crate::test_support::{configuration, definition, part_at, rectangle, switch_document};
+use crate::test_support::{
+    body, configuration, definition, framed_sandwich_layers, part_at, rectangle, switch_document,
+};
 
 fn body_z_span(body: &CaseIR) -> (f64, f64) {
     let base = body.body.z.unwrap_or(0.0);
@@ -16,15 +18,6 @@ fn body_z_span(body: &CaseIR) -> (f64, f64) {
         body.body.wall_height.unwrap_or(0.0)
     };
     (base, base + body.body.thickness + wall)
-}
-
-fn find_body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
-    assembly
-        .case
-        .bodies
-        .iter()
-        .find(|body| body.body.id == id)
-        .unwrap_or_else(|| panic!("expected body '{id}' in compiled assembly"))
 }
 
 fn assert_blind_roofs_safe(assembly: &MechanicalAssembly, min_roof: f64) {
@@ -104,8 +97,8 @@ fn cross_section_recessed_tray_and_low_profile_tray() {
 
     let recessed = resolve(&doc, &contours);
     assert!(!recessed.generation_blocked, "{:?}", recessed.diagnostics);
-    let bottom = find_body(&recessed, "bottom");
-    let plate = find_body(&recessed, "plate");
+    let bottom = body(&recessed, "bottom");
+    let plate = body(&recessed, "plate");
     let (_, bottom_top) = body_z_span(bottom);
     let (plate_lo, plate_hi) = body_z_span(plate);
     assert!(
@@ -138,7 +131,7 @@ fn cross_section_recessed_tray_and_low_profile_tray() {
     doc.mechanical = Some(cfg);
     let low = resolve(&doc, &contours);
     assert!(!low.generation_blocked, "{:?}", low.diagnostics);
-    let (_, low_top) = body_z_span(find_body(&low, "bottom"));
+    let (_, low_top) = body_z_span(body(&low, "bottom"));
     assert!(low_top >= 4.0 && low_top <= plate_hi + 1e-6);
     assert_blind_roofs_safe(&low, 1.5);
 }
@@ -163,7 +156,7 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
     doc.mechanical = Some(cfg.clone());
     let top_mount = resolve(&doc, &contours);
     assert!(!top_mount.generation_blocked, "{:?}", top_mount.diagnostics);
-    let (_, top_hi) = body_z_span(find_body(&top_mount, "top-case"));
+    let (_, top_hi) = body_z_span(body(&top_mount, "top-case"));
     assert!(top_hi >= 8.0 - 1e-6);
     assert_blind_roofs_safe(&top_mount, 1.5);
 
@@ -178,7 +171,7 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
         "{:?}",
         bottom_mount.diagnostics
     );
-    let (_, b_top_hi) = body_z_span(find_body(&bottom_mount, "top-case"));
+    let (_, b_top_hi) = body_z_span(body(&bottom_mount, "top-case"));
     assert!(b_top_hi >= 8.0 - 1e-6);
     assert_blind_roofs_safe(&bottom_mount, 1.5);
 
@@ -199,42 +192,13 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
 
     // 4. Framed Sandwich
     cfg.architecture = Some(EnclosureArchitecture::Sandwich {
-        layers: vec![
-            StackLayerSpec {
-                id: "base".into(),
-                name: "Base".into(),
-                kind: StackLayerKind::ClosedPlate,
-                thickness: 3.0,
-                inset: None,
-            },
-            StackLayerSpec {
-                id: "mid".into(),
-                name: "Mid frame".into(),
-                kind: StackLayerKind::OpenMidFrame,
-                thickness: 8.1,
-                inset: None,
-            },
-            StackLayerSpec {
-                id: "plate".into(),
-                name: "Switch plate".into(),
-                kind: StackLayerKind::SwitchPlate,
-                thickness: 1.5,
-                inset: None,
-            },
-            StackLayerSpec {
-                id: "bezel".into(),
-                name: "Top bezel".into(),
-                kind: StackLayerKind::OpenMidFrame,
-                thickness: 3.0,
-                inset: None,
-            },
-        ],
+        layers: framed_sandwich_layers(),
     });
     doc.mechanical = Some(cfg);
     let sandwich = resolve(&doc, &contours);
     assert!(!sandwich.generation_blocked, "{:?}", sandwich.diagnostics);
     assert!(sandwich.stack.iter().any(|l| l.id == "pcb"));
-    let (_, bezel_hi) = body_z_span(find_body(&sandwich, "layer:bezel"));
+    let (_, bezel_hi) = body_z_span(body(&sandwich, "layer:bezel"));
     assert!((bezel_hi - 8.0).abs() < 1e-6);
 }
 
@@ -262,7 +226,7 @@ fn cross_section_split_two_region_recessed_tray_retains_both_halves() {
     ];
     let assembly = resolve(&doc, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let bottom = find_body(&assembly, "bottom");
+    let bottom = body(&assembly, "bottom");
     let (_, rim_top) = body_z_span(bottom);
     assert!(rim_top >= 7.5, "Split recessed tray rim must be >= 7.5 mm");
     assert_blind_roofs_safe(&assembly, 1.5);

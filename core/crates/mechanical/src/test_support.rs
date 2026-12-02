@@ -87,15 +87,19 @@ pub(crate) fn edit_configuration() -> MechanicalConfiguration {
     configuration
 }
 
+pub(crate) fn rect_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
+    vec![
+        Vec2 { x: x0, y: y0 },
+        Vec2 { x: x1, y: y0 },
+        Vec2 { x: x1, y: y1 },
+        Vec2 { x: x0, y: y1 },
+    ]
+}
+
 pub(crate) fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
     Contour {
         hole: false,
-        points: vec![
-            Vec2 { x: x0, y: y0 },
-            Vec2 { x: x1, y: y0 },
-            Vec2 { x: x1, y: y1 },
-            Vec2 { x: x0, y: y1 },
-        ],
+        points: rect_points(x0, y0, x1, y1),
     }
 }
 
@@ -145,13 +149,22 @@ pub(crate) fn part_full(
     }
 }
 
-/// The normalized bundled mounting-hole catalogue entry tests project.
-pub(crate) fn mounting_hole_template() -> PartDefinition {
+pub(crate) fn catalogue_definition(source: &str) -> PartDefinition {
     crate::generators::catalogue()
         .unwrap()
         .into_iter()
-        .find(|entry| entry.id == "generator:ceoloide/mounting_hole_npth")
-        .unwrap()
+        .find(|entry| {
+            entry
+                .generator
+                .as_ref()
+                .is_some_and(|generator| generator.source == source)
+        })
+        .unwrap_or_else(|| panic!("catalogue is missing generator {source}"))
+}
+
+/// The normalized bundled mounting-hole catalogue entry tests project.
+pub(crate) fn mounting_hole_template() -> PartDefinition {
+    catalogue_definition("ceoloide/mounting_hole_npth")
 }
 
 /// A part definition; `generator` is an optional `(source, parameters)` pair.
@@ -391,6 +404,77 @@ pub(crate) fn pair_construction() -> SharedEnclosureSpec {
         "plateToPcb": 4.0, "wallThickness": 2.5, "clearance": 0.3
     }))
     .unwrap()
+}
+
+#[track_caller]
+pub(crate) fn body_in<'a>(bodies: &'a [CaseIR], id: &str) -> &'a CaseIR {
+    bodies
+        .iter()
+        .find(|entry| entry.body.id == id)
+        .unwrap_or_else(|| panic!("expected body '{id}'"))
+}
+
+#[track_caller]
+pub(crate) fn body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
+    body_in(&assembly.case.bodies, id)
+}
+
+#[track_caller]
+pub(crate) fn body_by_role(assembly: &MechanicalAssembly, role: BodyRole) -> &CaseIR {
+    assembly
+        .case
+        .bodies
+        .iter()
+        .find(|entry| entry.body.effective_role() == role)
+        .unwrap_or_else(|| panic!("expected body with role {role:?}"))
+}
+
+pub(crate) fn two_piece_spec(
+    bezel_margin: f64,
+    lip: Option<AlignmentLipSpec>,
+    blocker: Option<BlockerSpec>,
+) -> TwoPieceSpec {
+    TwoPieceSpec {
+        bezel_top_height: 8.0,
+        bezel_margin,
+        parting_seam_z: None,
+        lip,
+        blocker,
+    }
+}
+
+pub(crate) fn framed_sandwich_layers() -> Vec<StackLayerSpec> {
+    [
+        ("base", "Base", StackLayerKind::ClosedPlate, 3.0),
+        ("mid", "Mid frame", StackLayerKind::OpenMidFrame, 8.1),
+        ("plate", "Switch plate", StackLayerKind::SwitchPlate, 1.5),
+        ("bezel", "Top bezel", StackLayerKind::OpenMidFrame, 3.0),
+    ]
+    .map(|(id, name, kind, thickness)| StackLayerSpec {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        thickness,
+        inset: None,
+    })
+    .to_vec()
+}
+
+pub(crate) fn rectangle_gasket_fixture() -> (ProjectDoc, Vec<Contour>) {
+    let input: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/internal-gasket-v1/rectangle.json"
+    ))
+    .unwrap();
+    let document: ProjectDoc = serde_json::from_value(input["document"].clone()).unwrap();
+    let contours: Vec<Contour> = serde_json::from_value(input["contours"].clone()).unwrap();
+    (document, contours)
+}
+
+#[track_caller]
+pub(crate) fn assert_prepares(assembly: &MechanicalAssembly) {
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    crate::case::prepare(&assembly.case)
+        .unwrap_or_else(|error| panic!("case::prepare failed: {error}"));
 }
 
 #[track_caller]

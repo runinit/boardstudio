@@ -4,8 +4,8 @@ use super::*;
 use crate::geometry2d::{overlaps, points_bounds, regular_polygon};
 use crate::mechanical::keepouts::KeepoutKind;
 use crate::test_support::{
-    assert_close, assert_point, configuration, generator_definition, opening, part_at, rectangle,
-    rigid_configuration, switch_document,
+    assert_close, assert_point, body, configuration, generator_definition, opening, part_at,
+    rect_points as rect, rectangle, rigid_configuration, switch_document,
 };
 use serde_json::json;
 
@@ -13,8 +13,20 @@ fn v(x: f64, y: f64) -> Vec2 {
     Vec2 { x, y }
 }
 
-fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
-    crate::geometry2d::rect_corners(v(x0, y0), v(x1, y1)).to_vec()
+fn drag_mount(
+    id: &str,
+    at: Vec2,
+    boss_diameter: f64,
+    collection: MechanicalMountCollection,
+) -> DragTarget {
+    DragTarget::Mount {
+        mount: boss(id, at, boss_diameter),
+        collection,
+    }
+}
+
+fn drag_rect(id: &str, x0: f64, y0: f64, x1: f64, y1: f64, z: (f64, f64)) -> DragTarget {
+    component(id, rect(x0, y0, x1, y1), z)
 }
 
 fn keepout(owner: &str, kind: KeepoutKind, points: Vec<Vec2>, z: (f64, f64)) -> SnapshotKeepout {
@@ -107,7 +119,7 @@ fn keepout_kinds_map_to_named_blockers_and_clear_poses_are_empty() {
         )];
         let hits = evaluate_drag(
             &snapshot,
-            &component("dragged", rect(45.0, 25.0, 55.0, 35.0), (0.5, 1.5)),
+            &drag_rect("dragged", 45.0, 25.0, 55.0, 35.0, (0.5, 1.5)),
         );
         assert_eq!(hits.len(), 1, "{kind:?}");
         assert_eq!(hits[0].kind, expected, "{kind:?}");
@@ -125,7 +137,7 @@ fn keepout_kinds_map_to_named_blockers_and_clear_poses_are_empty() {
     assert!(
         evaluate_drag(
             &snapshot,
-            &component("dragged", rect(45.0, 25.0, 55.0, 35.0), (0.5, 1.5))
+            &drag_rect("dragged", 45.0, 25.0, 55.0, 35.0, (0.5, 1.5))
         )
         .is_empty()
     );
@@ -144,7 +156,7 @@ fn keepout_kinds_map_to_named_blockers_and_clear_poses_are_empty() {
     assert!(
         evaluate_drag(
             &snapshot,
-            &component("dragged", rect(45.0, 25.0, 55.0, 35.0), (0.5, 1.5))
+            &drag_rect("dragged", 45.0, 25.0, 55.0, 35.0, (0.5, 1.5))
         )
         .iter()
         .all(|hit| hit.blocker_id != "m9")
@@ -164,7 +176,7 @@ fn z_disjoint_and_self_or_pair_poses_produce_no_hits() {
         assert!(
             evaluate_drag(
                 &snapshot,
-                &component("dragged", rect(45.0, 25.0, 55.0, 35.0), (0.5, 1.5))
+                &drag_rect("dragged", 45.0, 25.0, 55.0, 35.0, (0.5, 1.5))
             )
             .is_empty(),
             "{z:?}"
@@ -180,7 +192,7 @@ fn z_disjoint_and_self_or_pair_poses_produce_no_hits() {
     assert!(
         evaluate_drag(
             &snapshot,
-            &component("p1", rect(45.0, 25.0, 55.0, 35.0), (0.5, 1.5))
+            &drag_rect("p1", 45.0, 25.0, 55.0, 35.0, (0.5, 1.5))
         )
         .is_empty()
     );
@@ -221,10 +233,12 @@ fn circle_deficits_are_exact_and_courtyard_shortfalls_stay_amber() {
     snapshot.keepouts = vec![housing];
     let hits = evaluate_drag(
         &snapshot,
-        &DragTarget::Mount {
-            mount: boss("m1", v(54.0, 30.0), 4.0),
-            collection: MechanicalMountCollection::Suspension,
-        },
+        &drag_mount(
+            "m1",
+            v(54.0, 30.0),
+            4.0,
+            MechanicalMountCollection::Suspension,
+        ),
     );
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].kind, LiveBlockerKind::Switch);
@@ -232,10 +246,12 @@ fn circle_deficits_are_exact_and_courtyard_shortfalls_stay_amber() {
     assert_point(hits[0].marker_pose.at, v(52.5, 30.0));
     let hits = evaluate_drag(
         &snapshot,
-        &DragTarget::Mount {
-            mount: boss("m1", v(55.25, 30.0), 4.0),
-            collection: MechanicalMountCollection::Suspension,
-        },
+        &drag_mount(
+            "m1",
+            v(55.25, 30.0),
+            4.0,
+            MechanicalMountCollection::Suspension,
+        ),
     );
     assert_eq!(hits.len(), 1);
     assert_close(hits[0].deficit_mm, 0.25);
@@ -243,10 +259,12 @@ fn circle_deficits_are_exact_and_courtyard_shortfalls_stay_amber() {
     assert!(
         evaluate_drag(
             &snapshot,
-            &DragTarget::Mount {
-                mount: boss("m1", v(56.0, 30.0), 4.0),
-                collection: MechanicalMountCollection::Suspension,
-            }
+            &drag_mount(
+                "m1",
+                v(56.0, 30.0),
+                4.0,
+                MechanicalMountCollection::Suspension
+            ),
         )
         .is_empty()
     );
@@ -296,7 +314,7 @@ fn walls_corners_and_holes_report_case_wall_hits() {
     snapshot.holes = vec![rect(40.0, 20.0, 50.0, 30.0)];
     let hits = evaluate_drag(
         &snapshot,
-        &component("dragged", rect(45.0, 23.0, 55.0, 28.0), (0.5, 1.5)),
+        &drag_rect("dragged", 45.0, 23.0, 55.0, 28.0, (0.5, 1.5)),
     );
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].kind, LiveBlockerKind::CaseWall);
@@ -307,36 +325,29 @@ fn walls_corners_and_holes_report_case_wall_hits() {
     // Boss edge 1.5 mm inside the outer wall clears the placement setback
     // (0.5): the boss radius already carries the radial wall, so no
     // further wall margin is owed (previously double-counted as amber).
-    assert!(
-        evaluate_drag(
+    for (x, expected) in [
+        (96.0, None),
+        (97.2, Some((-0.3, true))),
+        (99.0, Some((1.5, false))),
+    ] {
+        let hits = evaluate_drag(
             &snapshot,
-            &DragTarget::Mount {
-                mount: boss("m1", v(96.0, 30.0), 5.0),
-                collection: MechanicalMountCollection::Suspension,
-            },
-        )
-        .is_empty()
-    );
-    let hits = evaluate_drag(
-        &snapshot,
-        &DragTarget::Mount {
-            mount: boss("m1", v(97.2, 30.0), 5.0),
-            collection: MechanicalMountCollection::Suspension,
-        },
-    );
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].kind, LiveBlockerKind::CaseWall);
-    assert_close(hits[0].deficit_mm, -0.3);
-    assert!(hits[0].near);
-    let hits = evaluate_drag(
-        &snapshot,
-        &DragTarget::Mount {
-            mount: boss("m1", v(99.0, 30.0), 5.0),
-            collection: MechanicalMountCollection::Suspension,
-        },
-    );
-    assert_eq!(hits.len(), 1);
-    assert!(hits[0].deficit_mm > 0.0 && !hits[0].near);
+            &drag_mount("m1", v(x, 30.0), 5.0, MechanicalMountCollection::Suspension),
+        );
+        match expected {
+            None => assert!(hits.is_empty(), "x={x}: {hits:?}"),
+            Some((deficit, near)) => {
+                assert_eq!(hits.len(), 1, "x={x}");
+                assert_eq!(hits[0].kind, LiveBlockerKind::CaseWall);
+                assert_eq!(hits[0].near, near);
+                if near {
+                    assert_close(hits[0].deficit_mm, deficit);
+                } else {
+                    assert!(hits[0].deficit_mm > 0.0);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -351,10 +362,7 @@ fn siblings_cover_mounts_supports_tracks_and_tabs() {
     {
         let hits = evaluate_drag(
             &snapshot,
-            &DragTarget::Mount {
-                mount: boss("m1", at, 5.0),
-                collection: MechanicalMountCollection::Closure,
-            },
+            &drag_mount("m1", at, 5.0, MechanicalMountCollection::Closure),
         );
         assert_eq!(hits.len(), 1, "{at:?}");
         assert_eq!(hits[0].kind, LiveBlockerKind::SiblingMount);
@@ -676,6 +684,15 @@ fn inputs_for(
     }
 }
 
+fn snapshot_for(
+    document: &ProjectDoc,
+    contours: &[Contour],
+    assembly: &MechanicalAssembly,
+) -> LiveClearanceSnapshot {
+    let config = document.mechanical.as_ref().expect("config");
+    build_live_snapshot(document, &inputs_for(document, config, contours), assembly)
+}
+
 #[test]
 fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() {
     let contours = vec![rectangle(0.0, 0.0, 100.0, 60.0)];
@@ -700,13 +717,9 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
             json!({}),
         )],
     );
-    document.mechanical = Some(config.clone());
+    document.mechanical = Some(config);
     let assembly = crate::mechanical::resolve(&document, &contours);
-    let snapshot = build_live_snapshot(
-        &document,
-        &inputs_for(&document, &config, &contours),
-        &assembly,
-    );
+    let snapshot = snapshot_for(&document, &contours, &assembly);
     for kind in [
         KeepoutKind::SwitchHousing,
         KeepoutKind::HotswapSocket,
@@ -720,10 +733,12 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
     }
     let hits = evaluate_drag(
         &snapshot,
-        &DragTarget::Mount {
-            mount: boss("mx", v(20.0, 23.0), 5.0),
-            collection: MechanicalMountCollection::Suspension,
-        },
+        &drag_mount(
+            "mx",
+            v(20.0, 23.0),
+            5.0,
+            MechanicalMountCollection::Suspension,
+        ),
     );
     assert!(
         hits.iter()
@@ -732,7 +747,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
     );
     let hits = evaluate_drag(
         &snapshot,
-        &component("dragged", rect(65.0, 40.0, 75.0, 50.0), (-4.0, -2.0)),
+        &drag_rect("dragged", 65.0, 40.0, 75.0, 50.0, (-4.0, -2.0)),
     );
     assert!(
         hits.iter().any(|hit| hit.kind == LiveBlockerKind::Battery),
@@ -740,7 +755,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
     );
     let hits = evaluate_drag(
         &snapshot,
-        &component("dragged", rect(0.5, 0.5, 2.5, 2.0), (2.0, 3.0)),
+        &drag_rect("dragged", 0.5, 0.5, 2.5, 2.0, (2.0, 3.0)),
     );
     assert!(
         hits.iter()
@@ -750,10 +765,12 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
     assert!(
         evaluate_drag(
             &snapshot,
-            &DragTarget::Mount {
-                mount: boss("mx", v(90.0, 10.0), 5.0),
-                collection: MechanicalMountCollection::Suspension,
-            }
+            &drag_mount(
+                "mx",
+                v(90.0, 10.0),
+                5.0,
+                MechanicalMountCollection::Suspension
+            ),
         )
         .is_empty()
     );
@@ -771,19 +788,15 @@ fn flipped_half_snapshot_evaluates_in_the_mirrored_frame() {
             json!({}),
         )],
     );
-    document.mechanical = Some(config.clone());
+    document.mechanical = Some(config);
     let mut flipped = document.clone();
     crate::mechanical::inputs::mirror_parts(&mut flipped.parts, &document, "board");
-    let flipped_contours = crate::mechanical::inputs::mirror_contours(contours.clone());
+    let flipped_contours = crate::mechanical::inputs::mirror_contours(contours);
     let assembly = crate::mechanical::resolve(&flipped, &flipped_contours);
-    let snapshot = build_live_snapshot(
-        &flipped,
-        &inputs_for(&flipped, &config, &flipped_contours),
-        &assembly,
-    );
+    let snapshot = snapshot_for(&flipped, &flipped_contours, &assembly);
     let hits = evaluate_drag(
         &snapshot,
-        &component("dragged", rect(-24.0, 16.0, -16.0, 24.0), (-4.0, -1.0)),
+        &drag_rect("dragged", -24.0, 16.0, -16.0, 24.0, (-4.0, -1.0)),
     );
     assert!(
         hits.iter()
@@ -792,7 +805,7 @@ fn flipped_half_snapshot_evaluates_in_the_mirrored_frame() {
     );
     let hits = evaluate_drag(
         &snapshot,
-        &component("dragged", rect(16.0, 16.0, 24.0, 24.0), (-4.0, -1.0)),
+        &drag_rect("dragged", 16.0, 16.0, 24.0, 24.0, (-4.0, -1.0)),
     );
     assert!(
         hits.iter().all(|hit| hit.kind != LiveBlockerKind::Switch),
@@ -868,18 +881,13 @@ fn parity_gasket_red_hits_are_compiler_flagged() {
     // generation-blocked base never compiles its gasket shells, so its
     // bottom contours would still be the pre-envelope frame.
     let base_document = pinned_document(baseline.anchor - 20.0 / 240.0);
-    let base_config = base_document.mechanical.clone().expect("config");
     let base_assembly = crate::mechanical::resolve(&base_document, &contours);
     assert!(
         !base_assembly.generation_blocked,
         "snapshot base must compile: {:?}",
         base_assembly.diagnostics
     );
-    let snapshot = build_live_snapshot(
-        &base_document,
-        &inputs_for(&base_document, &base_config, &contours),
-        &base_assembly,
-    );
+    let snapshot = snapshot_for(&base_document, &contours, &base_assembly);
     let step = 1.0 / 240.0;
     let mut red_count = 0;
     let mut clear_unflagged = false;
@@ -932,70 +940,77 @@ fn parity_gasket_red_hits_are_compiler_flagged() {
     );
 }
 
-/// Parity (§5.1): sweeping a suspension mount in 1 mm steps across a
-/// sibling mount and the battery envelope, every red live hit must be
-/// flagged by the full compiler for the same pose.
-#[test]
-fn parity_mount_red_hits_are_compiler_flagged() {
-    let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
-    let make_document = |x: f64| {
-        let mut config = rigid_configuration("board");
-        config.mounts = vec![boss("m1", v(x, 20.0), 5.0), boss("m2", v(40.0, 20.0), 5.0)];
-        config.battery = Some(MechanicalBattery {
-            cable_width: Some(2.0),
-            size: Vec3 {
-                x: 24.0,
-                y: 16.0,
-                z: 5.0,
-            },
-            at: v(60.0, 20.0),
-            cable_exit: v(74.0, 20.0),
-            preset: None,
-        });
-        let mut document = switch_document(Vec::new(), Vec::new());
-        document.mechanical = Some(config);
-        document
-    };
+fn assert_mount_sweep_parity(
+    contours: &[Contour],
+    make_document: impl Fn(Vec2) -> ProjectDoc,
+    baseline_at: Vec2,
+    poses: impl IntoIterator<Item = Vec2>,
+    min_red: usize,
+    min_clear: usize,
+) {
     let flagged =
         |assembly: &MechanicalAssembly| assembly.generation_blocked || case_error(assembly);
-    let base_document = make_document(10.0);
-    let base_config = base_document.mechanical.clone().expect("config");
-    let base_assembly = crate::mechanical::resolve(&base_document, &contours);
+    let base_document = make_document(baseline_at);
+    let base_assembly = crate::mechanical::resolve(&base_document, contours);
     assert!(
         !flagged(&base_assembly),
         "baseline must be clean: {:?}",
         base_assembly.diagnostics
     );
-    let snapshot = build_live_snapshot(
-        &base_document,
-        &inputs_for(&base_document, &base_config, &contours),
-        &base_assembly,
-    );
-    let mut red_count = 0;
-    let mut clear_count = 0;
-    for step in 3..=77 {
-        let x = f64::from(step);
-        let assembly = crate::mechanical::resolve(&make_document(x), &contours);
+    let snapshot = snapshot_for(&base_document, contours, &base_assembly);
+    let (mut red_count, mut clear_count) = (0, 0);
+    for at in poses {
+        let assembly = crate::mechanical::resolve(&make_document(at), contours);
         let hits = evaluate_drag(
             &snapshot,
-            &DragTarget::Mount {
-                mount: boss("m1", v(x, 20.0), 5.0),
-                collection: MechanicalMountCollection::Suspension,
-            },
+            &drag_mount("m1", at, 5.0, MechanicalMountCollection::Suspension),
         );
         if hits.iter().any(|hit| hit.deficit_mm > 0.0) {
             red_count += 1;
             assert!(
                 flagged(&assembly),
-                "x={x}: red {hits:?} but compiler clean (diagnostics={:?})",
+                "at={at:?}: red {hits:?} but compiler clean (diagnostics={:?})",
                 assembly.diagnostics
             );
         } else {
             clear_count += 1;
         }
     }
-    assert!(red_count >= 5, "red_count={red_count}");
-    assert!(clear_count >= 5, "clear_count={clear_count}");
+    assert!(red_count >= min_red, "red_count={red_count}");
+    assert!(clear_count >= min_clear, "clear_count={clear_count}");
+}
+
+/// Parity (§5.1): sweeping a suspension mount in 1 mm steps across a
+/// sibling mount and the battery envelope, every red live hit must be
+/// flagged by the full compiler for the same pose.
+#[test]
+fn parity_mount_red_hits_are_compiler_flagged() {
+    let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
+    assert_mount_sweep_parity(
+        &contours,
+        |at| {
+            let mut config = rigid_configuration("board");
+            config.mounts = vec![boss("m1", at, 5.0), boss("m2", v(40.0, 20.0), 5.0)];
+            config.battery = Some(MechanicalBattery {
+                cable_width: Some(2.0),
+                size: Vec3 {
+                    x: 24.0,
+                    y: 16.0,
+                    z: 5.0,
+                },
+                at: v(60.0, 20.0),
+                cable_exit: v(74.0, 20.0),
+                preset: None,
+            });
+            let mut document = switch_document(Vec::new(), Vec::new());
+            document.mechanical = Some(config);
+            document
+        },
+        v(10.0, 20.0),
+        (3..=77).map(|x| v(f64::from(x), 20.0)),
+        5,
+        5,
+    );
 }
 
 #[test]
@@ -1008,14 +1023,10 @@ fn gasket_pad_polygon_matches_compiled_pad_and_upper_band() {
     config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
     config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
     let mut document = switch_document(Vec::new(), Vec::new());
-    document.mechanical = Some(config.clone());
+    document.mechanical = Some(config);
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let snapshot = build_live_snapshot(
-        &document,
-        &inputs_for(&document, &config, &contours),
-        &assembly,
-    );
+    let snapshot = snapshot_for(&document, &contours, &assembly);
     // `env.pad_inner` recovered from the compiled pads (top-edge anchor
     // at y=40 seats its pad at y=40.75).
     assert_close(snapshot.gasket_pad_inner_offset(), 0.75);
@@ -1025,13 +1036,7 @@ fn gasket_pad_polygon_matches_compiled_pad_and_upper_band() {
         .find(|s| s.normal.y > 0.9)
         .expect("top-edge support");
     let live = support_points(&snapshot, support).expect("pad footprint");
-    let compiled = assembly
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == format!("gasket:{}:lower", support.id))
-        .expect("compiled lower pad")
-        .contours[0]
+    let compiled = body(&assembly, &format!("gasket:{}:lower", support.id)).contours[0]
         .points
         .clone();
     assert_eq!(live, compiled);
@@ -1043,12 +1048,7 @@ fn gasket_pad_polygon_matches_compiled_pad_and_upper_band() {
     assert_close(z_max, 6.7);
     // Walls are the compiled gasket envelope (bottom body contours), far
     // outside the naive wall+clearance frame.
-    let bottom = assembly
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == "bottom")
-        .expect("bottom body");
+    let bottom = body(&assembly, "bottom");
     assert_eq!(snapshot.outer, bottom.contours);
     let (min, _) = points_bounds(&snapshot.outer[0].points);
     assert!(min.x < -5.0, "envelope outer offset, got {min:?}");
@@ -1063,64 +1063,29 @@ fn gasket_pad_polygon_matches_compiled_pad_and_upper_band() {
         );
     }
 }
+
 /// Parity: sweeping a mount into the case wall and around the corner,
 /// every red live hit must be flagged by the full compiler for the
 /// same pose (amber exempt).
 #[test]
 fn parity_wall_and_corner_red_hits_are_compiler_flagged() {
     let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
-    let make_document = |at: Vec2| {
-        let mut config = rigid_configuration("board");
-        config.mounts = vec![boss("m1", at, 5.0)];
-        let mut document = switch_document(Vec::new(), Vec::new());
-        document.mechanical = Some(config);
-        document
-    };
-    let flagged =
-        |assembly: &MechanicalAssembly| assembly.generation_blocked || case_error(assembly);
-    let base_document = make_document(v(10.0, 20.0));
-    let base_config = base_document.mechanical.clone().expect("config");
-    let base_assembly = crate::mechanical::resolve(&base_document, &contours);
-    assert!(
-        !flagged(&base_assembly),
-        "baseline must be clean: {:?}",
-        base_assembly.diagnostics
-    );
-    let snapshot = build_live_snapshot(
-        &base_document,
-        &inputs_for(&base_document, &base_config, &contours),
-        &base_assembly,
-    );
     let mut poses: Vec<Vec2> = (70..=86).map(|x| v(f64::from(x), 20.0)).collect();
     poses.extend((0..=12).map(|t| v(72.0 + f64::from(t), 32.0 + f64::from(t))));
-    let mut red_count = 0;
-    let mut clear_count = 0;
-    for at in poses {
-        let assembly = crate::mechanical::resolve(&make_document(at), &contours);
-        let hits = evaluate_drag(
-            &snapshot,
-            &DragTarget::Mount {
-                mount: boss("m1", at, 5.0),
-                collection: MechanicalMountCollection::Suspension,
-            },
-        );
-        if hits.iter().any(|hit| hit.deficit_mm > 0.0) {
-            red_count += 1;
-            assert!(
-                flagged(&assembly),
-                "at={at:?}: red {hits:?} but compiler clean ({:?})",
-                assembly
-                    .diagnostics
-                    .iter()
-                    .map(|d| d.id.clone())
-                    .collect::<Vec<_>>()
-            );
-        } else {
-            clear_count += 1;
-        }
-    }
-    assert!(red_count >= 3, "red_count={red_count}");
-    assert!(clear_count >= 3, "clear_count={clear_count}");
+    assert_mount_sweep_parity(
+        &contours,
+        |at| {
+            let mut config = rigid_configuration("board");
+            config.mounts = vec![boss("m1", at, 5.0)];
+            let mut document = switch_document(Vec::new(), Vec::new());
+            document.mechanical = Some(config);
+            document
+        },
+        v(10.0, 20.0),
+        poses,
+        3,
+        3,
+    );
 }
 #[test]
 fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
@@ -1144,19 +1109,21 @@ fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
         document
     };
     let base_document = make_document(None);
-    let base_config = base_document.mechanical.clone().expect("config");
-    assert!(base_config.closure_mounts.is_none());
+    assert!(
+        base_document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .closure_mounts
+            .is_none()
+    );
     let assembly = crate::mechanical::resolve(&base_document, &contours);
     assert!(
         assembly.suggested_mounts.len() >= 2,
         "{:?}",
         assembly.suggested_mounts
     );
-    let snapshot = build_live_snapshot(
-        &base_document,
-        &inputs_for(&base_document, &base_config, &contours),
-        &assembly,
-    );
+    let snapshot = snapshot_for(&base_document, &contours, &assembly);
     for mount in &assembly.suggested_mounts {
         assert!(
             snapshot
@@ -1252,63 +1219,63 @@ fn signed_gap_never_clears_overlapping_aligned_rectangles() {
 
 #[test]
 fn evaluate_drag_ignoring_skips_co_dragged_siblings() {
-    let mut snapshot = base_snapshot();
-    snapshot.keepouts = vec![keepout(
+    let mut component_snapshot = base_snapshot();
+    component_snapshot.keepouts = vec![keepout(
         "p2",
         KeepoutKind::ComponentBody,
         rect(48.0, 27.0, 60.0, 40.0),
         (0.0, 2.0),
     )];
-    let target = component("p1", rect(45.0, 25.0, 55.0, 35.0), (0.5, 1.5));
-    assert!(
-        evaluate_drag(&snapshot, &target)
-            .iter()
-            .any(|hit| hit.blocker_id == "p2")
-    );
-    assert!(
-        snapshot
-            .evaluate_drag_ignoring(&target, &["p2".into()])
-            .is_empty()
-    );
-
-    let mut snapshot = base_snapshot();
-    snapshot.mounts = vec![(
+    let mut mount_snapshot = base_snapshot();
+    mount_snapshot.mounts = vec![(
         boss("m2", v(50.0, 30.0), 5.0),
         MechanicalMountCollection::Suspension,
     )];
-    let target = DragTarget::Mount {
-        mount: boss("m1", v(54.0, 30.0), 5.0),
-        collection: MechanicalMountCollection::Suspension,
-    };
-    assert!(
-        evaluate_drag(&snapshot, &target)
-            .iter()
-            .any(|hit| hit.blocker_id == "m2")
-    );
-    assert!(
-        snapshot
-            .evaluate_drag_ignoring(&target, &["m2".into()])
-            .is_empty()
-    );
+    let mut support_snapshot = base_snapshot();
+    support_snapshot.supports = vec![support("s2", v(50.0, 30.0))];
 
-    let mut snapshot = base_snapshot();
-    snapshot.supports = vec![support("s2", v(50.0, 30.0))];
-    let target = DragTarget::GasketSupport {
-        support: support("s1", v(51.0, 32.0)),
-    };
-    assert!(
-        evaluate_drag(&snapshot, &target)
-            .iter()
-            .any(|hit| hit.blocker_id == "s2")
-    );
-    assert!(
-        snapshot
-            .evaluate_drag_ignoring(&target, &["s2".into()])
-            .is_empty()
-    );
-    assert!(
-        !snapshot
-            .evaluate_drag_ignoring(&target, &["nope".into()])
-            .is_empty()
-    );
+    for (snapshot, target, id) in [
+        (
+            component_snapshot,
+            drag_rect("p1", 45.0, 25.0, 55.0, 35.0, (0.5, 1.5)),
+            "p2",
+        ),
+        (
+            mount_snapshot,
+            drag_mount(
+                "m1",
+                v(54.0, 30.0),
+                5.0,
+                MechanicalMountCollection::Suspension,
+            ),
+            "m2",
+        ),
+        (
+            support_snapshot,
+            DragTarget::GasketSupport {
+                support: support("s1", v(51.0, 32.0)),
+            },
+            "s2",
+        ),
+    ] {
+        assert!(
+            evaluate_drag(&snapshot, &target)
+                .iter()
+                .any(|hit| hit.blocker_id == id),
+            "{id}"
+        );
+        assert!(
+            snapshot
+                .evaluate_drag_ignoring(&target, &[id.into()])
+                .is_empty(),
+            "{id}"
+        );
+        if id == "s2" {
+            assert!(
+                !snapshot
+                    .evaluate_drag_ignoring(&target, &["nope".into()])
+                    .is_empty()
+            );
+        }
+    }
 }

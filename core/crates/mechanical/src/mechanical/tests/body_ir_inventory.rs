@@ -1,19 +1,12 @@
 use crate::mechanical::resolve;
 use crate::model::*;
-use crate::test_support::{configuration, definition, part_at, rectangle, switch_document};
+use crate::test_support::{
+    configuration, definition, part_at, rectangle, rectangle_gasket_fixture, switch_document,
+    two_piece_spec,
+};
 
 fn base_pcb() -> Vec<Contour> {
     vec![rectangle(0.0, 0.0, 90.0, 40.0)]
-}
-
-fn two_piece_spec(lip: Option<AlignmentLipSpec>, blocker: Option<BlockerSpec>) -> TwoPieceSpec {
-    TwoPieceSpec {
-        bezel_top_height: 8.0,
-        bezel_margin: 4.0,
-        parting_seam_z: None,
-        lip,
-        blocker,
-    }
 }
 
 fn alignment_lip() -> AlignmentLipSpec {
@@ -50,12 +43,7 @@ fn gasket_doc(
     two_piece: Option<TwoPieceSpec>,
     sheet_middle: bool,
 ) -> (ProjectDoc, Vec<Contour>) {
-    let input: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
-    ))
-    .unwrap();
-    let mut doc: ProjectDoc = serde_json::from_value(input["document"].clone()).unwrap();
-    let contours: Vec<Contour> = serde_json::from_value(input["contours"].clone()).unwrap();
+    let (mut doc, contours) = rectangle_gasket_fixture();
     let cfg = doc.mechanical.as_mut().unwrap();
     cfg.architecture = Some(EnclosureArchitecture::Gasket {
         style,
@@ -252,7 +240,7 @@ fn inventory_production_bodies_emitting_empty_ops() {
                 GasketCarrier::Plate,
                 PlateMode::Plated,
                 Some(CaseClosureSpec::Screws { hardware_id: None }),
-                Some(two_piece_spec(Some(alignment_lip()), None)),
+                Some(two_piece_spec(4.0, Some(alignment_lip()), None)),
                 false,
             );
             ("gasket-with-lip", d, c)
@@ -271,7 +259,7 @@ fn inventory_production_bodies_emitting_empty_ops() {
         {
             let (d, c) = doc_with(|cfg| {
                 cfg.architecture = Some(EnclosureArchitecture::TwoPiece {
-                    spec: two_piece_spec(None, None),
+                    spec: two_piece_spec(4.0, None, None),
                 });
             });
             ("two-piece-no-lip", d, c)
@@ -279,7 +267,7 @@ fn inventory_production_bodies_emitting_empty_ops() {
         {
             let (d, c) = doc_with(|cfg| {
                 cfg.architecture = Some(EnclosureArchitecture::TwoPiece {
-                    spec: two_piece_spec(Some(alignment_lip()), None),
+                    spec: two_piece_spec(4.0, Some(alignment_lip()), None),
                 });
             });
             ("two-piece-with-lip", d, c)
@@ -287,7 +275,7 @@ fn inventory_production_bodies_emitting_empty_ops() {
         {
             let (d, c) = doc_with(|cfg| {
                 cfg.architecture = Some(EnclosureArchitecture::TopMount {
-                    two_piece: two_piece_spec(None, None),
+                    two_piece: two_piece_spec(4.0, None, None),
                 });
             });
             ("top-mount", d, c)
@@ -295,7 +283,7 @@ fn inventory_production_bodies_emitting_empty_ops() {
         {
             let (d, c) = doc_with(|cfg| {
                 cfg.architecture = Some(EnclosureArchitecture::BottomMount {
-                    two_piece: two_piece_spec(None, None),
+                    two_piece: two_piece_spec(4.0, None, None),
                 });
             });
             ("bottom-mount", d, c)
@@ -303,7 +291,7 @@ fn inventory_production_bodies_emitting_empty_ops() {
         {
             let (d, c) = doc_with(|cfg| {
                 cfg.architecture = Some(EnclosureArchitecture::IntegratedPlate {
-                    two_piece: two_piece_spec(None, None),
+                    two_piece: two_piece_spec(4.0, None, None),
                 });
             });
             ("integrated-plate", d, c)

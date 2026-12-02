@@ -1,23 +1,19 @@
 use super::*;
+use crate::geometry2d::point_ring_distance;
 use crate::test_support::{
-    configuration, definition, part_at, part_full, rectangle, switch_document,
+    assert_close, assert_prepares, body, catalogue_definition, configuration, definition, part_at,
+    part_full, rect_points, rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,
 };
 
 #[test]
 fn union_retains_enclosed_voids_and_degenerate_rings_create_no_tracks() {
-    let rect = |x0, y0, x1, y1| {
-        crate::geometry2d::rect_corners(Vec2 { x: x0, y: y0 }, Vec2 { x: x1, y: y1 }).to_vec()
-    };
-    let base = Contour {
-        points: rect(0., 0., 2., 10.),
-        hole: false,
-    };
+    let base = rectangle(0., 0., 2., 10.);
     let out = union(
         &[base],
         &[
-            rect(8., 0., 10., 10.),
-            rect(1., 0., 9., 2.),
-            rect(1., 8., 9., 10.),
+            rect_points(8., 0., 10., 10.),
+            rect_points(1., 0., 9., 2.),
+            rect_points(1., 8., 9., 10.),
         ],
     );
     assert_eq!(out.len(), 2);
@@ -36,16 +32,6 @@ fn union_retains_enclosed_voids_and_degenerate_rings_create_no_tracks() {
             .is_empty()
         );
     }
-}
-
-fn rectangle_gasket_fixture() -> (ProjectDoc, Vec<Contour>) {
-    let input: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
-    ))
-    .unwrap();
-    let document: ProjectDoc = serde_json::from_value(input["document"].clone()).unwrap();
-    let contours: Vec<Contour> = serde_json::from_value(input["contours"].clone()).unwrap();
-    (document, contours)
 }
 
 #[test]
@@ -80,8 +66,7 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                 .any(|d| d.id == "mechanical:gasket-style-fallback"),
             "style {style:?} emitted fallback warning"
         );
-        crate::case::prepare(&assembly.case)
-            .unwrap_or_else(|e| panic!("style {style:?} failed case::prepare: {e}"));
+        assert_prepares(&assembly);
 
         let gasket_bodies: Vec<_> = assembly
             .case
@@ -160,12 +145,7 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                         .iter()
                         .any(|m| m.material.as_deref() == Some("Silicone O-ring"))
                 );
-                let bottom = assembly
-                    .case
-                    .bodies
-                    .iter()
-                    .find(|b| b.body.id == "bottom")
-                    .unwrap();
+                let bottom = body(&assembly, "bottom");
                 assert!(
                         bottom
                             .body
@@ -208,12 +188,7 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                         .iter()
                         .all(|m| m.material.as_deref() == Some("Leaf-spring gasket pad"))
                 );
-                let plate = assembly
-                    .case
-                    .bodies
-                    .iter()
-                    .find(|b| b.body.id == "plate")
-                    .unwrap();
+                let plate = body(&assembly, "plate");
                 assert!(
                     plate
                         .body
@@ -237,20 +212,12 @@ fn poron_strip_honours_two_piece_bezel_top_height() {
         closure: None,
         two_piece: Some(TwoPieceSpec {
             bezel_top_height: 15.0,
-            bezel_margin: 3.0,
-            parting_seam_z: None,
-            lip: None,
-            blocker: None,
+            ..two_piece_spec(3.0, None, None)
         }),
     });
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let top = assembly
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == "top-case")
-        .unwrap();
+    let top = body(&assembly, "top-case");
     // `bezel_top_height` is measured from `pcb_top = 0.0` (M2).
     assert!(top.body.z.unwrap() + top.body.thickness >= 15.0 - 1e-9);
 }
@@ -258,55 +225,51 @@ fn poron_strip_honours_two_piece_bezel_top_height() {
 #[test]
 fn triangular_and_concave_l_shaped_outlines_generate_gaskets_without_four_side_error() {
     let (base_doc, _) = rectangle_gasket_fixture();
-    let mut triangle_doc = base_doc.clone();
-    triangle_doc.parts.clear();
-    triangle_doc.layouts.clear();
-    let triangle_contours = vec![Contour {
-        hole: false,
-        points: vec![
-            Vec2 { x: 0., y: 0. },
-            Vec2 { x: 160., y: 0. },
-            Vec2 { x: 80., y: 140. },
-        ],
-    }];
-    let tri_assembly = crate::mechanical::resolve(&triangle_doc, &triangle_contours);
-    assert!(
-        !tri_assembly.generation_blocked,
-        "triangle blocked: {:?}",
-        tri_assembly.diagnostics
-    );
-    assert!(
-        !tri_assembly
-            .diagnostics
-            .iter()
-            .any(|d| d.id.starts_with("gasket-coverage:"))
-    );
-    crate::case::prepare(&tri_assembly.case).unwrap();
-
-    let l_contours = vec![Contour {
-        hole: false,
-        points: vec![
-            Vec2 { x: 0., y: 0. },
-            Vec2 { x: 180., y: 0. },
-            Vec2 { x: 180., y: 70. },
-            Vec2 { x: 90., y: 70. },
-            Vec2 { x: 90., y: 140. },
-            Vec2 { x: 0., y: 140. },
-        ],
-    }];
-    let l_assembly = crate::mechanical::resolve(&triangle_doc, &l_contours);
-    assert!(
-        !l_assembly.generation_blocked,
-        "L-shape blocked: {:?}",
-        l_assembly.diagnostics
-    );
-    assert!(
-        !l_assembly
-            .diagnostics
-            .iter()
-            .any(|d| d.id.starts_with("gasket-coverage:"))
-    );
-    crate::case::prepare(&l_assembly.case).unwrap();
+    let mut doc = base_doc;
+    doc.parts.clear();
+    doc.layouts.clear();
+    let cases = [
+        (
+            "triangle",
+            vec![Contour {
+                hole: false,
+                points: vec![
+                    Vec2 { x: 0., y: 0. },
+                    Vec2 { x: 160., y: 0. },
+                    Vec2 { x: 80., y: 140. },
+                ],
+            }],
+        ),
+        (
+            "L-shape",
+            vec![Contour {
+                hole: false,
+                points: vec![
+                    Vec2 { x: 0., y: 0. },
+                    Vec2 { x: 180., y: 0. },
+                    Vec2 { x: 180., y: 70. },
+                    Vec2 { x: 90., y: 70. },
+                    Vec2 { x: 90., y: 140. },
+                    Vec2 { x: 0., y: 140. },
+                ],
+            }],
+        ),
+    ];
+    for (label, contours) in cases {
+        let assembly = crate::mechanical::resolve(&doc, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{label} blocked: {:?}",
+            assembly.diagnostics
+        );
+        assert!(
+            !assembly
+                .diagnostics
+                .iter()
+                .any(|d| d.id.starts_with("gasket-coverage:"))
+        );
+        assert_prepares(&assembly);
+    }
 }
 
 fn cherish_compression() -> GasketCompressionSpec {
@@ -332,25 +295,12 @@ fn cherish_magnets() -> CaseClosureSpec {
     }
 }
 
-fn gasket_tab_catalogue_definition() -> PartDefinition {
-    crate::generators::catalogue()
-        .unwrap()
-        .into_iter()
-        .find(|entry| {
-            entry
-                .generator
-                .as_ref()
-                .is_some_and(|generator| generator.source == "boardstudio/gasket_tab")
-        })
-        .unwrap()
-}
-
 /// Cherish-75-style floating-PCB board: double-wing tabs on opposing long
 /// edges plus five internal flex slots.
 fn cherish_document(plate_mode: PlateMode) -> (ProjectDoc, Vec<Contour>) {
     let mut switch = definition("switch", "switch", None);
     switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
-    let mut tab = gasket_tab_catalogue_definition();
+    let mut tab = catalogue_definition("boardstudio/gasket_tab");
     tab.generator
         .as_mut()
         .unwrap()
@@ -408,34 +358,21 @@ fn cherish_document(plate_mode: PlateMode) -> (ProjectDoc, Vec<Contour>) {
     (doc, vec![rectangle(0.0, 0.0, 120.0, 60.0)])
 }
 
-fn case_body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
-    assembly
-        .case
-        .bodies
+fn step_rabbet(shell: &CaseIR) -> (f64, f64, f64) {
+    shell
+        .body
+        .ops
         .iter()
-        .find(|entry| entry.body.id == id)
-        .unwrap()
-}
-
-#[track_caller]
-fn assert_z(actual: Option<f64>, expected: f64) {
-    let actual = actual.unwrap();
-    assert!(
-        (actual - expected).abs() < 1e-9,
-        "expected z {expected}, got {actual}"
-    );
-}
-
-fn min_point_to_rings(point: Vec2, rings: &[Contour]) -> f64 {
-    rings
-        .iter()
-        .flat_map(|ring| {
-            ring.points.iter().enumerate().map(|(index, a)| {
-                let b = ring.points[(index + 1) % ring.points.len()];
-                crate::geometry2d::point_segment_distance(point, *a, b)
-            })
+        .find_map(|op| match op {
+            BodyOp::StepRabbet {
+                z_min,
+                z_max,
+                inset,
+                ..
+            } => Some((*z_min, *z_max, *inset)),
+            _ => None,
         })
-        .fold(f64::INFINITY, f64::min)
+        .expect("StepRabbet op")
 }
 
 #[test]
@@ -476,25 +413,25 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
         assert_eq!(lowers.len(), 4, "{plate_mode:?} lower pads");
         assert_eq!(lowers.len(), uppers.len(), "{plate_mode:?} pad pairs");
         for pad in &lowers {
-            assert_z(pad.body.z, -3.3);
-            assert!((pad.body.thickness - 1.7).abs() < 1e-9);
+            assert_close(pad.body.z.unwrap(), -3.3);
+            assert_close(pad.body.thickness, 1.7);
             assert_eq!(pad.body.explosion_group, Some(ExplosionGroup::LowerGasket));
         }
         for pad in &uppers {
-            assert_z(pad.body.z, 0.0);
-            assert!((pad.body.thickness - 1.7).abs() < 1e-9);
+            assert_close(pad.body.z.unwrap(), 0.0);
+            assert_close(pad.body.thickness, 1.7);
             assert_eq!(pad.body.explosion_group, Some(ExplosionGroup::UpperGasket));
         }
         let lower_seat = lowers[0].body.z.unwrap();
         let upper_seat = uppers[0].body.z.unwrap() + uppers[0].body.thickness;
-        assert!((upper_seat - lower_seat - 5.0).abs() < 1e-9);
+        assert_close(upper_seat - lower_seat, 5.0);
 
         // Magnetic closure lowers to exact shells: opposed blind pockets
         // plus the interlocking 3.0 mm alignment step.
-        let bottom = case_body(&assembly, "bottom");
-        let top = case_body(&assembly, "top-case");
-        assert_z(top.body.z, 1.7);
-        assert!((top.body.z.unwrap() + top.body.thickness - bezel_top).abs() < 1e-9);
+        let bottom = body(&assembly, "bottom");
+        let top = body(&assembly, "top-case");
+        assert_close(top.body.z.unwrap(), 1.7);
+        assert_close(top.body.z.unwrap() + top.body.thickness, bezel_top);
         let lower_pockets: Vec<_> = bottom
                 .body
                 .ops
@@ -512,9 +449,9 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
             else {
                 unreachable!()
             };
-            assert!((radius * 2. - 3.1).abs() < 1e-9);
-            assert!((*z_min - -0.4).abs() < 1e-9);
-            assert!((*z_max - 1.7).abs() < 1e-9);
+            assert_close(radius * 2., 3.1);
+            assert_close(*z_min, -0.4);
+            assert_close(*z_max, 1.7);
         }
         assert!(top.body.ops.iter().any(|op| matches!(
             op,
@@ -523,33 +460,13 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
                 && (*z_min - 1.7).abs() < 1e-9
                 && (*z_max - 3.8).abs() < 1e-9
         )));
-        let (bottom_step, top_step) = (
-            bottom.body.ops.iter().find_map(|op| match op {
-                BodyOp::StepRabbet {
-                    z_min,
-                    z_max,
-                    inset,
-                    ..
-                } => Some((*z_min, *z_max, *inset)),
-                _ => None,
-            }),
-            top.body.ops.iter().find_map(|op| match op {
-                BodyOp::StepRabbet {
-                    z_min,
-                    z_max,
-                    inset,
-                    ..
-                } => Some((*z_min, *z_max, *inset)),
-                _ => None,
-            }),
-        );
-        let (bottom_step, top_step) = (bottom_step.unwrap(), top_step.unwrap());
-        assert!((bottom_step.0 - 1.7).abs() < 1e-9);
-        assert!((bottom_step.1 - 4.7).abs() < 1e-9);
-        assert!((bottom_step.2 - 1.0).abs() < 1e-9);
-        assert!((top_step.0 - 1.7).abs() < 1e-9);
-        assert!((top_step.1 - 4.85).abs() < 1e-9);
-        assert!((top_step.2 - -1.2).abs() < 1e-9);
+        let (bottom_step, top_step) = (step_rabbet(bottom), step_rabbet(top));
+        assert_close(bottom_step.0, 1.7);
+        assert_close(bottom_step.1, 4.7);
+        assert_close(bottom_step.2, 1.0);
+        assert_close(top_step.0, 1.7);
+        assert_close(top_step.1, 4.85);
+        assert_close(top_step.2, -1.2);
 
         // Floor hard stops bottom out at full downward travel.
         let stops: Vec<_> = bottom
@@ -565,7 +482,7 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
             .collect();
         assert!(!stops.is_empty(), "hard-stop bosses");
         for z_top in stops {
-            assert!((z_top - -1.85).abs() < 1e-9);
+            assert_close(z_top, -1.85);
         }
 
         // The optional switch plate floats on the switches: it never
@@ -594,7 +511,9 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
             let mut gap = f64::INFINITY;
             for ring in plates[0].contours.iter().filter(|ring| !ring.hole) {
                 for point in &ring.points {
-                    gap = gap.min(min_point_to_rings(*point, &holes));
+                    for hole in &holes {
+                        gap = gap.min(point_ring_distance(*point, &hole.points));
+                    }
                 }
             }
             assert!(gap >= 1.0 - 1e-6, "floating plate gap {gap}");
@@ -602,7 +521,7 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
             assert!(assembly.plate_contours.is_empty());
             assert!(assembly.nominal_plate_contours.is_empty());
         }
-        crate::case::prepare(&assembly.case).unwrap();
+        assert_prepares(&assembly);
     }
 }
 
@@ -636,33 +555,22 @@ fn cherish_floating_pcb_gasket_resolves_with_default_acoustic_foam() {
             assembly.stack.iter().any(|layer| layer.id == "plate-foam"),
             plate_mode == PlateMode::Plated
         );
-        crate::case::prepare(&assembly.case).unwrap();
+        assert_prepares(&assembly);
     }
 }
 
 #[test]
 fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
-    let mut switch = definition("switch", "switch", None);
-    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
-    let mut doc = switch_document(
-        vec![
-            part_at("a", "switch", 30.0, 30.0),
-            part_at("b", "switch", 60.0, 30.0),
-            part_at("c", "switch", 90.0, 30.0),
-        ],
-        vec![switch],
+    let (mut doc, contours) = switched_board();
+    gasket_configured(
+        &mut doc,
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        None,
+        Some(CaseClosureSpec::Screws { hardware_id: None }),
+        None,
     );
-    let mut config = configuration("board");
-    config.architecture = Some(EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
-        two_piece: None,
-    });
-    doc.mechanical = Some(config);
-    let contours = vec![rectangle(0.0, 0.0, 120.0, 60.0)];
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -676,7 +584,7 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
             .all(|finding| finding.severity != Severity::Error)
     );
     // Plate tabs seat at +1.80 / +6.70 around the switch plate.
-    let lower = case_body(&assembly, "bottom");
+    let lower = body(&assembly, "bottom");
     let pads: Vec<_> = assembly
         .case
         .bodies
@@ -686,15 +594,15 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
     assert!(!pads.is_empty());
     for pad in &pads {
         if pad.body.id.ends_with(":lower") {
-            assert_z(pad.body.z, 1.8);
+            assert_close(pad.body.z.unwrap(), 1.8);
             assert_eq!(pad.body.explosion_group, Some(ExplosionGroup::LowerGasket));
         } else if pad.body.id.ends_with(":upper") {
-            assert_z(pad.body.z, 5.0);
+            assert_close(pad.body.z.unwrap(), 5.0);
             assert_eq!(pad.body.explosion_group, Some(ExplosionGroup::UpperGasket));
         } else {
             panic!("unexpected pad body {}", pad.body.id);
         }
-        assert!((pad.body.thickness - 1.7).abs() < 1e-9);
+        assert_close(pad.body.thickness, 1.7);
     }
     // Outboard bottom-entry screws with blind upper receivers.
     let features = lower.body.features.clone().unwrap_or_default();
@@ -702,7 +610,7 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
         feature,
         CaseFeature::RoundSeat { id, .. } if id.starts_with("bore:")
     )));
-    let top = case_body(&assembly, "top-case");
+    let top = body(&assembly, "top-case");
     let top_features = top.body.features.clone().unwrap_or_default();
     assert!(top_features.iter().any(|feature| matches!(
         feature,
@@ -715,7 +623,7 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
             .iter()
             .any(|hardware| hardware.id.starts_with("screw:"))
     );
-    crate::case::prepare(&assembly.case).unwrap();
+    assert_prepares(&assembly);
 }
 
 fn switched_board() -> (ProjectDoc, Vec<Contour>) {
@@ -778,12 +686,12 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
         assembly.diagnostics
     );
     // Shells split at the authored seam while pad seats stay solved.
-    let bottom = case_body(&assembly, "bottom");
-    let top = case_body(&assembly, "top-case");
+    let bottom = body(&assembly, "bottom");
+    let top = body(&assembly, "top-case");
     let wall_top =
         bottom.body.z.unwrap() + bottom.body.thickness + bottom.body.wall_height.unwrap();
-    assert!((wall_top - 5.0).abs() < 1e-9);
-    assert_z(top.body.z, 5.0);
+    assert_close(wall_top, 5.0);
+    assert_close(top.body.z.unwrap(), 5.0);
     for pad in assembly
         .case
         .bodies
@@ -791,9 +699,9 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
         .filter(|entry| entry.body.role == Some(BodyRole::GasketElement))
     {
         if pad.body.id.ends_with(":lower") {
-            assert_z(pad.body.z, 1.8);
+            assert_close(pad.body.z.unwrap(), 1.8);
         } else if pad.body.id.ends_with(":upper") {
-            assert_z(pad.body.z, 5.0);
+            assert_close(pad.body.z.unwrap(), 5.0);
         }
     }
     // The split pad pockets void across the seam in the upper shell.
@@ -805,7 +713,7 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
             .any(|opening| opening.z <= 5.0 && opening.z + opening.height >= 6.7 - 1e-9),
         "upper shell voids the split pockets"
     );
-    crate::case::prepare(&assembly.case).unwrap();
+    assert_prepares(&assembly);
 
     // A seam outside the pad sandwich would unload the preload: reject it.
     for seam in [0.0, 7.0] {
@@ -861,7 +769,7 @@ fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
             lip: None,
             blocker: Some(BlockerSpec {
                 gap_mm: 1.0,
-                blocked_regions: vec![rectangle(51.0, 21.0, 75.0, 39.0).points],
+                blocked_regions: vec![rect_points(51.0, 21.0, 75.0, 39.0)],
             }),
         }),
     );
@@ -871,10 +779,10 @@ fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
         "blocked: {:?}",
         assembly.diagnostics
     );
-    let bottom = case_body(&assembly, "bottom");
-    assert!((bottom.body.wall_thickness.unwrap() - 4.0).abs() < 1e-9);
+    let bottom = body(&assembly, "bottom");
+    assert_close(bottom.body.wall_thickness.unwrap(), 4.0);
     // The blocked middle switch stays solid while its neighbors open.
-    let top = case_body(&assembly, "top-case");
+    let top = body(&assembly, "top-case");
     assert!(crate::geometry2d::inside_outline(
         Vec2 { x: 60.0, y: 30.0 },
         &top.contours
@@ -885,7 +793,7 @@ fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
             "key window stays open above {open:?}"
         );
     }
-    crate::case::prepare(&assembly.case).unwrap();
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -919,35 +827,15 @@ fn gasket_alignment_lip_lowers_to_stepped_exact_shells() {
     );
     // The upper gasket seat doubles as the default parting plane.
     let seam = 5.0 + 2.0 * (1.0 - 0.15);
-    let bottom = case_body(&assembly, "bottom");
-    let tongue = bottom.body.ops.iter().find_map(|op| match op {
-        BodyOp::StepRabbet {
-            z_min,
-            z_max,
-            inset,
-            ..
-        } => Some((*z_min, *z_max, *inset)),
-        _ => None,
-    });
-    let (z_min, z_max, inset) = tongue.unwrap();
-    assert!((z_min - seam).abs() < 1e-9);
-    assert!((z_max - seam - 0.8).abs() < 1e-9);
-    assert!((inset - 1.0).abs() < 1e-9);
-    let top = case_body(&assembly, "top-case");
-    let rabbet = top.body.ops.iter().find_map(|op| match op {
-        BodyOp::StepRabbet {
-            z_min,
-            z_max,
-            inset,
-            ..
-        } => Some((*z_min, *z_max, *inset)),
-        _ => None,
-    });
-    let (z_min, z_max, inset) = rabbet.unwrap();
-    assert!((z_min - seam).abs() < 1e-9);
-    assert!((z_max - seam - 0.95).abs() < 1e-9);
-    assert!((inset - -1.2).abs() < 1e-9);
-    crate::case::prepare(&assembly.case).unwrap();
+    let (z_min, z_max, inset) = step_rabbet(body(&assembly, "bottom"));
+    assert_close(z_min, seam);
+    assert_close(z_max, seam + 0.8);
+    assert_close(inset, 1.0);
+    let (z_min, z_max, inset) = step_rabbet(body(&assembly, "top-case"));
+    assert_close(z_min, seam);
+    assert_close(z_max, seam + 0.95);
+    assert_close(inset, -1.2);
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -960,10 +848,7 @@ fn plateless_validates_switch_and_stabilizer_retention() {
     );
     let mut config = configuration("board");
     let mut stab_profile = crate::test_support::profile("switch");
-    stab_profile.cutouts = vec![
-        crate::geometry2d::rect_corners(Vec2 { x: -3.0, y: -1.5 }, Vec2 { x: 3.0, y: 1.5 })
-            .to_vec(),
-    ];
+    stab_profile.cutouts = vec![rect_points(-3.0, -1.5, 3.0, 1.5)];
     config.stabilizers = Some(vec![MechanicalStabilizerOverride {
         profile: Some(stab_profile),
         part_id: "a".into(),
@@ -1105,14 +990,14 @@ fn magnet_closure_honors_per_half_minimum_and_blind_roofs() {
         6
     );
     // Every pocket keeps a 1.0 mm blind roof below the bezel top.
-    let top = case_body(&assembly, "top-case");
+    let top = body(&assembly, "top-case");
     let bezel_top = top.body.z.unwrap() + top.body.thickness;
     for op in top.body.ops.iter() {
         if let BodyOp::SubtractCylinder { z_max, .. } = op {
             assert!(*z_max <= bezel_top - 1.0 + 1e-9);
         }
     }
-    crate::case::prepare(&assembly.case).unwrap();
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -1134,7 +1019,7 @@ fn screw_lands_clear_the_swept_tab_envelope() {
         assembly.diagnostics
     );
     // Closure rails stay outside the swept PCB + tab + lateral envelope.
-    let bottom = case_body(&assembly, "bottom");
+    let bottom = body(&assembly, "bottom");
     let lands: Vec<_> = bottom
         .body
         .features
@@ -1148,13 +1033,17 @@ fn screw_lands_clear_the_swept_tab_envelope() {
     assert!(!lands.is_empty());
     for land in lands {
         for point in land {
+            let dist = contours
+                .iter()
+                .map(|ring| point_ring_distance(*point, &ring.points))
+                .fold(f64::INFINITY, f64::min);
             assert!(
-                min_point_to_rings(*point, &contours) >= 0.5 - 1e-6,
+                dist >= 0.5 - 1e-6,
                 "closure land intrudes into the swept envelope"
             );
         }
     }
-    crate::case::prepare(&assembly.case).unwrap();
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -1212,12 +1101,12 @@ fn split_floating_pcb_gasket_synthesizes_tabs_and_magnets_per_half() {
         .filter(|entry| entry.body.role == Some(BodyRole::GasketElement))
     {
         if pad.body.id.ends_with(":lower") {
-            assert_z(pad.body.z, -3.3);
+            assert_close(pad.body.z.unwrap(), -3.3);
         } else if pad.body.id.ends_with(":upper") {
-            assert_z(pad.body.z, 0.0);
+            assert_close(pad.body.z.unwrap(), 0.0);
         }
     }
-    crate::case::prepare(&assembly.case).unwrap();
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -1230,7 +1119,7 @@ fn switching_gasket_carrier_pcb_to_plate_and_back_preserves_saved_pcb_tab_suppor
         operation: Operation::Add,
     });
     doc.boards[0].outline_ids.push("base-perimeter".into());
-    let tab = gasket_tab_catalogue_definition();
+    let tab = catalogue_definition("boardstudio/gasket_tab");
     for (id, reference, x, y, rotation) in [
         ("gasket-tab/1", "GT1", 60., 60., 0.),
         ("gasket-tab/2", "GT2", 120., 30., 270.),

@@ -1,51 +1,14 @@
 use super::*;
+use crate::geometry2d::points_bounds;
 use crate::mechanical::resolve;
 use crate::test_support::{
-    configuration, definition, part_at, part_full, rectangle, switch_document,
+    assert_prepares, body, body_by_role, body_in, catalogue_definition, configuration, definition,
+    framed_sandwich_layers, part_at, part_full, rect_points, rectangle, rectangle_gasket_fixture,
+    switch_document, two_piece_spec,
 };
 
 const DISPLAY_X: f64 = 50.0;
 const DISPLAY_Y: f64 = 35.0;
-
-fn catalogue_definition(source: &str) -> PartDefinition {
-    crate::generators::catalogue()
-        .unwrap()
-        .into_iter()
-        .find(|entry| {
-            entry
-                .generator
-                .as_ref()
-                .is_some_and(|generator| generator.source == source)
-        })
-        .unwrap_or_else(|| panic!("catalogue is missing generator {source}"))
-}
-
-fn two_piece_spec() -> TwoPieceSpec {
-    TwoPieceSpec {
-        bezel_top_height: 8.0,
-        bezel_margin: 2.0,
-        parting_seam_z: None,
-        lip: None,
-        blocker: None,
-    }
-}
-
-fn framed_sandwich_layers() -> Vec<StackLayerSpec> {
-    [
-        ("base", "Base", StackLayerKind::ClosedPlate, 3.0),
-        ("mid", "Mid frame", StackLayerKind::OpenMidFrame, 8.1),
-        ("plate", "Switch plate", StackLayerKind::SwitchPlate, 1.5),
-        ("bezel", "Top bezel", StackLayerKind::OpenMidFrame, 3.0),
-    ]
-    .map(|(id, name, kind, thickness)| StackLayerSpec {
-        id: id.into(),
-        name: name.into(),
-        kind,
-        thickness,
-        inset: None,
-    })
-    .to_vec()
-}
 
 fn display_document(source: &str) -> (ProjectDoc, PartDefinition) {
     let definition = catalogue_definition(source);
@@ -71,23 +34,10 @@ fn ring_points(ring: &ExactRing) -> Vec<Vec2> {
     let mut points = vec![ring.start];
     for segment in &ring.segments {
         points.push(match *segment {
-            RingSegment::Line { end } => end,
-            RingSegment::Arc { end, .. } => end,
+            RingSegment::Line { end } | RingSegment::Arc { end, .. } => end,
         });
     }
     points
-}
-
-fn bounds(points: &[Vec2]) -> (Vec2, Vec2) {
-    let min = Vec2 {
-        x: points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min),
-        y: points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min),
-    };
-    let max = Vec2 {
-        x: points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max),
-        y: points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max),
-    };
-    (min, max)
 }
 
 /// Tagged cuts on a body across both representations (legacy openings and
@@ -98,7 +48,7 @@ fn cuts(body: &CaseIR) -> Vec<Cut> {
         for (index, opening) in openings.iter().enumerate() {
             let key = format!("opening:{index}");
             if let Some(semantic) = body.body.feature_semantics.get(&key) {
-                let (min, max) = bounds(&opening.points);
+                let (min, max) = points_bounds(&opening.points);
                 out.push(Cut {
                     semantic: *semantic,
                     min,
@@ -118,7 +68,7 @@ fn cuts(body: &CaseIR) -> Vec<Cut> {
             ..
         } = op
         {
-            let (min, max) = bounds(&ring_points(ring));
+            let (min, max) = points_bounds(&ring_points(ring));
             out.push(Cut {
                 semantic: *semantic,
                 min,
@@ -135,6 +85,7 @@ fn close(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() < 0.01
 }
 
+#[track_caller]
 fn assert_has_cut(
     body: &CaseIR,
     semantic: FeatureSemantic,
@@ -169,86 +120,53 @@ fn assert_has_cut(
     );
 }
 
-fn find_body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
-    assembly
-        .case
-        .bodies
-        .iter()
-        .find(|body| body.body.id == id)
-        .unwrap_or_else(|| panic!("expected body '{id}' in compiled assembly"))
-}
-
-fn find_top_shell(assembly: &MechanicalAssembly) -> &CaseIR {
-    assembly
-        .case
-        .bodies
-        .iter()
-        .find(|body| body.body.effective_role() == BodyRole::TopCase)
-        .expect("expected a TopCase body in compiled assembly")
-}
-
-fn local_bounds(points: &[Vec2]) -> ((f64, f64), (f64, f64)) {
-    let (min, max) = bounds(points);
-    ((min.x, min.y), (max.x, max.y))
-}
-
 #[test]
 fn displays_cut_plate_window_and_recess_on_gasket_top_mount_and_sandwich() {
+    let outline = vec![rectangle(0.0, 0.0, 100.0, 70.0)];
+    let (base_gasket_doc, gasket_contours) = rectangle_gasket_fixture();
     for source in ["ceoloide/display_nice_view", "ceoloide/display_ssd1306"] {
-        let outline = vec![rectangle(0.0, 0.0, 100.0, 70.0)];
+        let (base_doc, definition) = display_document(source);
+
         // 2-piece Gasket resolves from the rectangle fixture, which carries
         // the internal-gasket settings a bare test configuration lacks.
-        let gasket_input: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
-        ))
-        .unwrap();
-        let mut gasket_doc: ProjectDoc =
-            serde_json::from_value(gasket_input["document"].clone()).unwrap();
-        let gasket_contours: Vec<Contour> =
-            serde_json::from_value(gasket_input["contours"].clone()).unwrap();
-
-        let mut cases: Vec<(&str, ProjectDoc, Vec<Contour>)> = Vec::new();
-        let mut top_mount_doc = {
-            let (document, _) = display_document(source);
-            document
-        };
-        let mut sandwich_doc = {
-            let (document, _) = display_document(source);
-            document
-        };
-        let (_, definition) = display_document(source);
+        let mut gasket_doc = base_gasket_doc.clone();
         gasket_doc.definitions.push(definition.clone());
         gasket_doc
             .parts
             .push(part_at("display", &definition.id, DISPLAY_X, DISPLAY_Y));
         gasket_doc.boards[0].part_ids.push("display".into());
-        let mut gasket_cfg = gasket_doc.mechanical.clone().unwrap();
-        gasket_cfg.architecture = Some(EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: None,
-            two_piece: Some(two_piece_spec()),
-        });
-        gasket_doc.mechanical = Some(gasket_cfg);
-        cases.push(("gasket", gasket_doc, gasket_contours));
+        gasket_doc.mechanical.as_mut().unwrap().architecture =
+            Some(EnclosureArchitecture::Gasket {
+                style: GasketStyle::PoronStrip,
+                carrier: GasketCarrier::Plate,
+                plate_mode: PlateMode::Plated,
+                compression: None,
+                closure: None,
+                two_piece: Some(two_piece_spec(2.0, None, None)),
+            });
 
-        let mut top_mount_cfg = configuration("board");
-        top_mount_cfg.mount = MechanicalMount::Rigid;
-        top_mount_cfg.architecture = Some(EnclosureArchitecture::TopMount {
-            two_piece: two_piece_spec(),
-        });
-        top_mount_doc.mechanical = Some(top_mount_cfg);
-        cases.push(("top-mount", top_mount_doc, outline.clone()));
-
-        let mut sandwich_cfg = configuration("board");
-        sandwich_cfg.mount = MechanicalMount::Rigid;
-        sandwich_cfg.architecture = Some(EnclosureArchitecture::Sandwich {
-            layers: framed_sandwich_layers(),
-        });
-        sandwich_doc.mechanical = Some(sandwich_cfg);
-        cases.push(("sandwich", sandwich_doc, outline.clone()));
+        let mut cases = vec![("gasket", gasket_doc, gasket_contours.clone())];
+        for (name, architecture) in [
+            (
+                "top-mount",
+                EnclosureArchitecture::TopMount {
+                    two_piece: two_piece_spec(2.0, None, None),
+                },
+            ),
+            (
+                "sandwich",
+                EnclosureArchitecture::Sandwich {
+                    layers: framed_sandwich_layers(),
+                },
+            ),
+        ] {
+            let mut doc = base_doc.clone();
+            let mut cfg = configuration("board");
+            cfg.mount = MechanicalMount::Rigid;
+            cfg.architecture = Some(architecture);
+            doc.mechanical = Some(cfg);
+            cases.push((name, doc, outline.clone()));
+        }
 
         for (name, document, contours) in &cases {
             let assembly = resolve(document, contours);
@@ -266,30 +184,30 @@ fn displays_cut_plate_window_and_recess_on_gasket_top_mount_and_sandwich() {
                 assembly.diagnostics
             );
             let iface = &definition.top_interfaces[0];
-            let ((bmin_x, bmin_y), (bmax_x, bmax_y)) = local_bounds(&iface.body);
+            let (bmin, bmax) = points_bounds(&iface.body);
             let aperture = iface.aperture.as_deref().unwrap_or(&iface.body);
-            let ((amin_x, amin_y), (amax_x, amax_y)) = local_bounds(aperture);
+            let (amin, amax) = points_bounds(aperture);
             let recess = iface.recess.as_ref().unwrap();
 
-            let plate = find_body(&assembly, "plate");
+            let plate = body(&assembly, "plate");
             let clearance = document.mechanical.as_ref().unwrap().clearance.max(0.15);
             let (plate_z, plate_top) = body_z_span(plate).unwrap();
             assert_has_cut(
                 plate,
                 FeatureSemantic::DisplayWindow,
                 (
-                    DISPLAY_X + bmin_x - clearance,
-                    DISPLAY_Y + bmin_y - clearance,
+                    DISPLAY_X + bmin.x - clearance,
+                    DISPLAY_Y + bmin.y - clearance,
                 ),
                 (
-                    DISPLAY_X + bmax_x + clearance,
-                    DISPLAY_Y + bmax_y + clearance,
+                    DISPLAY_X + bmax.x + clearance,
+                    DISPLAY_Y + bmax.y + clearance,
                 ),
                 plate_z,
                 plate_top - plate_z,
             );
 
-            let top = find_top_shell(&assembly);
+            let top = body_by_role(&assembly, BodyRole::TopCase);
             // B2: framed top shells must bridge real solid roof stock over the display.
             let center = Vec2 {
                 x: DISPLAY_X,
@@ -315,8 +233,8 @@ fn displays_cut_plate_window_and_recess_on_gasket_top_mount_and_sandwich() {
             assert_has_cut(
                 top,
                 FeatureSemantic::DisplayWindow,
-                (DISPLAY_X + amin_x, DISPLAY_Y + amin_y),
-                (DISPLAY_X + amax_x, DISPLAY_Y + amax_y),
+                (DISPLAY_X + amin.x, DISPLAY_Y + amin.y),
+                (DISPLAY_X + amax.x, DISPLAY_Y + amax.y),
                 roof_lo,
                 roof_hi - roof_lo,
             );
@@ -325,19 +243,18 @@ fn displays_cut_plate_window_and_recess_on_gasket_top_mount_and_sandwich() {
                 top,
                 FeatureSemantic::DisplayWindow,
                 (
-                    DISPLAY_X + amin_x - recess.ledge_width_mm,
-                    DISPLAY_Y + amin_y - recess.ledge_width_mm,
+                    DISPLAY_X + amin.x - recess.ledge_width_mm,
+                    DISPLAY_Y + amin.y - recess.ledge_width_mm,
                 ),
                 (
-                    DISPLAY_X + amax_x + recess.ledge_width_mm,
-                    DISPLAY_Y + amax_y + recess.ledge_width_mm,
+                    DISPLAY_X + amax.x + recess.ledge_width_mm,
+                    DISPLAY_Y + amax.y + recess.ledge_width_mm,
                 ),
                 roof_lo,
                 pocket_top - roof_lo,
             );
 
-            crate::case::prepare(&assembly.case)
-                .unwrap_or_else(|error| panic!("{source} on {name} failed prepare: {error}"));
+            assert_prepares(&assembly);
         }
     }
 }
@@ -355,7 +272,7 @@ fn reset_switch_front_cuts_top_access_hole_and_back_cuts_bottom_pinhole() {
     let mut config = configuration("board");
     config.mount = MechanicalMount::Rigid;
     config.architecture = Some(EnclosureArchitecture::TopMount {
-        two_piece: two_piece_spec(),
+        two_piece: two_piece_spec(2.0, None, None),
     });
     document.mechanical = Some(config);
     let outline = vec![rectangle(0.0, 0.0, 100.0, 70.0)];
@@ -369,10 +286,10 @@ fn reset_switch_front_cuts_top_access_hole_and_back_cuts_bottom_pinhole() {
     let iface = &definition.top_interfaces[0];
     assert!(iface.recess.is_none());
     let aperture = iface.aperture.as_deref().unwrap_or(&iface.body);
-    let ((amin_x, amin_y), (amax_x, amax_y)) = local_bounds(aperture);
+    let (amin, amax) = points_bounds(aperture);
 
     // Front reset: plate cutout plus an AccessHole window through the top shell.
-    let plate = find_body(&assembly, "plate");
+    let plate = body(&assembly, "plate");
     assert!(
         cuts(plate)
             .iter()
@@ -390,14 +307,14 @@ fn reset_switch_front_cuts_top_access_hole_and_back_cuts_bottom_pinhole() {
         }),
         "plate must not clear the back reset body"
     );
-    let top = find_top_shell(&assembly);
+    let top = body_by_role(&assembly, BodyRole::TopCase);
     let (shell_lo, shell_hi) = roof_band(top).unwrap();
     let (roof_lo, roof_hi) = ((shell_hi - 2.0).max(shell_lo), shell_hi);
     assert_has_cut(
         top,
         FeatureSemantic::AccessHole,
-        (30.0 + amin_x, 35.0 + amin_y),
-        (30.0 + amax_x, 35.0 + amax_y),
+        (30.0 + amin.x, 35.0 + amin.y),
+        (30.0 + amax.x, 35.0 + amax.y),
         roof_lo,
         roof_hi - roof_lo,
     );
@@ -409,18 +326,18 @@ fn reset_switch_front_cuts_top_access_hole_and_back_cuts_bottom_pinhole() {
     );
 
     // Back reset: pinhole through the bottom floor, nothing above.
-    let bottom = find_body(&assembly, "bottom");
+    let bottom = body(&assembly, "bottom");
     let floor_z = bottom.body.z.unwrap();
     assert_has_cut(
         bottom,
         FeatureSemantic::AccessHole,
-        (70.0 + amin_x, 35.0 + amin_y),
-        (70.0 + amax_x, 35.0 + amax_y),
+        (70.0 + amin.x, 35.0 + amin.y),
+        (70.0 + amax.x, 35.0 + amax.y),
         floor_z,
         bottom.body.thickness,
     );
 
-    crate::case::prepare(&assembly.case).expect("reset assembly must prepare");
+    assert_prepares(&assembly);
 }
 
 #[test]
@@ -440,7 +357,7 @@ fn stacked_pin_header_display_warns_when_proud_of_enclosure() {
             let mut config = configuration("board");
             config.mount = MechanicalMount::Rigid;
             config.architecture = Some(EnclosureArchitecture::TopMount {
-                two_piece: two_piece_spec(),
+                two_piece: two_piece_spec(2.0, None, None),
             });
             document.mechanical = Some(config);
             resolve(&document, &outline)
@@ -550,33 +467,17 @@ fn stacked_socket_chain_is_cycle_safe_and_stays_on_board() {
         .collect();
     let part = |id: &str| document.parts.iter().find(|part| part.id == id).unwrap();
     let board_id = &document.boards[0].id;
-    assert!(
-        crate::mechanical::clearance::part_z_offset_mm(
-            &document,
-            board_id,
-            part("first"),
-            &definitions
-        )
-        .is_err()
-    );
-    assert!(
-        crate::mechanical::clearance::part_z_offset_mm(
-            &document,
-            board_id,
-            part("second"),
-            &definitions
-        )
-        .is_err()
-    );
-    assert!(
-        crate::mechanical::clearance::part_z_offset_mm(
-            &document,
-            board_id,
-            part("orphan"),
-            &definitions
-        )
-        .is_err()
-    );
+    for id in ["first", "second", "orphan"] {
+        assert!(
+            crate::mechanical::clearance::part_z_offset_mm(
+                &document,
+                board_id,
+                part(id),
+                &definitions,
+            )
+            .is_err()
+        );
+    }
     let mut custom = part_at("custom", "mcu", 10.0, 10.0);
     custom.set_socket_kind(Some(SocketKind::Custom { height_mm: 3.5 }));
     assert!(
@@ -591,15 +492,6 @@ fn stacked_socket_chain_is_cycle_safe_and_stays_on_board() {
             .abs()
             < 1e-9
     );
-}
-
-fn rect_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
-    vec![
-        Vec2 { x: x0, y: y0 },
-        Vec2 { x: x1, y: y0 },
-        Vec2 { x: x1, y: y1 },
-        Vec2 { x: x0, y: y1 },
-    ]
 }
 
 fn test_iface(id: &str, face: TopInterfaceFace, recess: bool) -> TopInterface {
@@ -675,13 +567,6 @@ fn legacy_bodies() -> Vec<CaseIR> {
     ]
 }
 
-fn body_by_id<'a>(bodies: &'a [CaseIR], id: &str) -> &'a CaseIR {
-    bodies
-        .iter()
-        .find(|body| body.body.id == id)
-        .unwrap_or_else(|| panic!("expected body '{id}'"))
-}
-
 #[test]
 fn face_selects_physical_shell_and_id_or_recess_selects_semantic() {
     let config = configuration("board");
@@ -711,26 +596,28 @@ fn face_selects_physical_shell_and_id_or_recess_selects_semantic() {
                 diagnostics.is_empty(),
                 "side {side:?} face {face:?}: {diagnostics:?}"
             );
-            let plate = body_by_id(&bodies, "plate");
-            let top = body_by_id(&bodies, "top-case");
-            let bottom = body_by_id(&bodies, "bottom");
+            let plate = body_in(&bodies, "plate");
+            let top = body_in(&bodies, "top-case");
+            let bottom = body_in(&bodies, "bottom");
             if expect_top {
-                assert_has_cut(
-                    plate,
-                    semantic,
-                    (50.0 - 7.0 - 0.2, 35.0 - 5.0 - 0.2),
-                    (50.0 + 7.0 + 0.2, 35.0 + 5.0 + 0.2),
-                    3.5,
-                    1.5,
-                );
-                assert_has_cut(
-                    top,
-                    semantic,
-                    (50.0 - 5.0, 35.0 - 3.0),
-                    (50.0 + 5.0, 35.0 + 3.0),
-                    5.0,
-                    3.0,
-                );
+                for (target, min, max, z, h) in [
+                    (
+                        plate,
+                        (50.0 - 7.0 - 0.2, 35.0 - 5.0 - 0.2),
+                        (50.0 + 7.0 + 0.2, 35.0 + 5.0 + 0.2),
+                        3.5,
+                        1.5,
+                    ),
+                    (
+                        top,
+                        (50.0 - 5.0, 35.0 - 3.0),
+                        (50.0 + 5.0, 35.0 + 3.0),
+                        5.0,
+                        3.0,
+                    ),
+                ] {
+                    assert_has_cut(target, semantic, min, max, z, h);
+                }
                 assert!(
                     bottom.body.openings.is_none(),
                     "side {side:?} face {face:?} must not cut the floor"
@@ -814,30 +701,38 @@ fn generator_fallback_resolves_live_registry_interfaces() {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     // Real F-Base numbers through the fallback: body 14x36, aperture
     // 10.8x25.3, recess depth 1.5 / ledge 1.0.
-    assert_has_cut(
-        body_by_id(&bodies, "plate"),
-        FeatureSemantic::DisplayWindow,
-        (DISPLAY_X - 7.0 - 0.2, DISPLAY_Y - 18.0 - 0.2),
-        (DISPLAY_X + 7.0 + 0.2, DISPLAY_Y + 18.0 + 0.2),
-        3.5,
-        1.5,
-    );
-    assert_has_cut(
-        body_by_id(&bodies, "top-case"),
-        FeatureSemantic::DisplayWindow,
-        (DISPLAY_X - 5.4, DISPLAY_Y - 13.4),
-        (DISPLAY_X + 5.4, DISPLAY_Y + 11.9),
-        5.0,
-        3.0,
-    );
-    assert_has_cut(
-        body_by_id(&bodies, "top-case"),
-        FeatureSemantic::DisplayWindow,
-        (DISPLAY_X - 6.4, DISPLAY_Y - 14.4),
-        (DISPLAY_X + 6.4, DISPLAY_Y + 12.9),
-        5.0,
-        1.5,
-    );
+    for (id, min, max, z, h) in [
+        (
+            "plate",
+            (DISPLAY_X - 7.0 - 0.2, DISPLAY_Y - 18.0 - 0.2),
+            (DISPLAY_X + 7.0 + 0.2, DISPLAY_Y + 18.0 + 0.2),
+            3.5,
+            1.5,
+        ),
+        (
+            "top-case",
+            (DISPLAY_X - 5.4, DISPLAY_Y - 13.4),
+            (DISPLAY_X + 5.4, DISPLAY_Y + 11.9),
+            5.0,
+            3.0,
+        ),
+        (
+            "top-case",
+            (DISPLAY_X - 6.4, DISPLAY_Y - 14.4),
+            (DISPLAY_X + 6.4, DISPLAY_Y + 12.9),
+            5.0,
+            1.5,
+        ),
+    ] {
+        assert_has_cut(
+            body_in(&bodies, id),
+            FeatureSemantic::DisplayWindow,
+            min,
+            max,
+            z,
+            h,
+        );
+    }
 }
 
 #[test]
@@ -871,30 +766,38 @@ fn bodies_with_ops_receive_tagged_subtract_prisms() {
         );
     }
     // Plate cutout, window aperture, and recess pocket all land as tagged ops.
-    assert_has_cut(
-        body_by_id(&bodies, "plate"),
-        FeatureSemantic::DisplayWindow,
-        (50.0 - 7.0 - 0.2, 35.0 - 5.0 - 0.2),
-        (50.0 + 7.0 + 0.2, 35.0 + 5.0 + 0.2),
-        3.5,
-        1.5,
-    );
-    assert_has_cut(
-        body_by_id(&bodies, "top-case"),
-        FeatureSemantic::DisplayWindow,
-        (50.0 - 5.0, 35.0 - 3.0),
-        (50.0 + 5.0, 35.0 + 3.0),
-        5.0,
-        3.0,
-    );
-    assert_has_cut(
-        body_by_id(&bodies, "top-case"),
-        FeatureSemantic::DisplayWindow,
-        (50.0 - 6.0, 35.0 - 4.0),
-        (50.0 + 6.0, 35.0 + 4.0),
-        5.0,
-        1.5,
-    );
+    for (id, min, max, z, h) in [
+        (
+            "plate",
+            (50.0 - 7.0 - 0.2, 35.0 - 5.0 - 0.2),
+            (50.0 + 7.0 + 0.2, 35.0 + 5.0 + 0.2),
+            3.5,
+            1.5,
+        ),
+        (
+            "top-case",
+            (50.0 - 5.0, 35.0 - 3.0),
+            (50.0 + 5.0, 35.0 + 3.0),
+            5.0,
+            3.0,
+        ),
+        (
+            "top-case",
+            (50.0 - 6.0, 35.0 - 4.0),
+            (50.0 + 6.0, 35.0 + 4.0),
+            5.0,
+            1.5,
+        ),
+    ] {
+        assert_has_cut(
+            body_in(&bodies, id),
+            FeatureSemantic::DisplayWindow,
+            min,
+            max,
+            z,
+            h,
+        );
+    }
     let mut ids = std::collections::HashSet::new();
     for body in &bodies {
         for op in &body.body.ops {
