@@ -388,7 +388,7 @@ fn aabb_encloses(outer_min: Vec2, outer_max: Vec2, inner_min: Vec2, inner_max: V
 }
 
 /// Whether two AABBs overlap when both are grown by `eps`.
-fn aabbs_overlap(a_min: Vec2, a_max: Vec2, b_min: Vec2, b_max: Vec2, eps: f64) -> bool {
+pub fn aabbs_overlap(a_min: Vec2, a_max: Vec2, b_min: Vec2, b_max: Vec2, eps: f64) -> bool {
     a_min.x <= b_max.x + eps
         && b_min.x <= a_max.x + eps
         && a_min.y <= b_max.y + eps
@@ -404,11 +404,40 @@ fn point_near_aabb(point: Vec2, a_min: Vec2, a_max: Vec2, eps: f64) -> bool {
 }
 
 /// Minimum distance from `point` to any edge of `ring` (`INFINITY` when empty).
-fn point_ring_distance(point: Vec2, ring: &[Vec2]) -> f64 {
+pub fn point_ring_distance(point: Vec2, ring: &[Vec2]) -> f64 {
     let mut best = f64::INFINITY;
     for (index, &a) in ring.iter().enumerate() {
         let b = ring[(index + 1) % ring.len()];
         best = best.min(point_segment_distance(point, a, b));
+    }
+    best
+}
+
+/// Closest point on segment `from`-`to` to `point`.
+pub fn closest_point_on_segment(point: Vec2, from: Vec2, to: Vec2) -> Vec2 {
+    let edge = sub(to, from);
+    let length_sq = edge.x * edge.x + edge.y * edge.y;
+    if length_sq <= 0.0 {
+        return from;
+    }
+    let t =
+        (((point.x - from.x) * edge.x + (point.y - from.y) * edge.y) / length_sq).clamp(0.0, 1.0);
+    add(from, scale(edge, t))
+}
+
+/// Closest point on a closed `ring` to `point`, with its distance.
+pub fn closest_point_on_ring(ring: &[Vec2], point: Vec2) -> (Vec2, f64) {
+    let mut best = (point, f64::INFINITY);
+    for (from, to) in ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .take(ring.len())
+    {
+        let candidate = closest_point_on_segment(point, *from, *to);
+        let gap = distance(point, candidate);
+        if gap < best.1 {
+            best = (candidate, gap);
+        }
     }
     best
 }

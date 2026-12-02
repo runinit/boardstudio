@@ -3,7 +3,8 @@
 //! horizontal side-panel fastener cross-bores (Wave 6B).
 use super::CompileContext;
 use super::exact_lowering::{
-    MountShellSpan, lower_legacy_features_to_ops, lower_mounts_to_ops, op_id, unique_op_id_in_ops,
+    MountShellSpan, extrude_op, lower_legacy_features_to_ops, lower_mounts_to_ops, op_id,
+    unique_op_id_in_ops,
 };
 use crate::case::offset_polygon;
 use crate::mechanical::datums::shell_stock_bands;
@@ -80,10 +81,6 @@ fn shell_index(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {
     bodies
         .iter()
         .position(|shell| shell.body.effective_role() == role)
-}
-
-fn unique_op_id(body: &CaseBody, base: &str) -> String {
-    unique_op_id_in_ops(&body.ops, base)
 }
 
 /// Lower a legacy housing shell (`BottomCase` / `TopCase`) into self-consistent
@@ -172,17 +169,13 @@ fn stock_extrusions(
         .into_iter()
         .enumerate()
     {
-        ops.push(BodyOp::Extrude {
-            id: format!("sculpt:slab:{i}"),
-            outer: ExactRing::from_polygon(&outer),
-            holes: holes
-                .iter()
-                .map(|hole| ExactRing::from_polygon(hole))
-                .collect(),
-            z_min: slab_z_min,
-            z_max: slab_z_max,
-            semantic: None,
-        });
+        ops.push(extrude_op(
+            format!("sculpt:slab:{i}"),
+            &outer,
+            &holes,
+            slab_z_min,
+            slab_z_max,
+        ));
         if wall_z_max > wall_z_min {
             let wall = shell.body.wall_thickness.unwrap_or(0.0);
             if !wall.is_finite() || wall <= 0.0 {
@@ -192,26 +185,21 @@ fn stock_extrusions(
                 ));
             }
             let raw_inner = offset_polygon(&outer, -wall, &shell.body.id)?;
-            let inner_polys = if let Some(radius) = shell.body.cavity_corner_radius {
+            let mut inner_polys = if let Some(radius) = shell.body.cavity_corner_radius {
                 crate::case::fillet_profile(&outer, &raw_inner, &outer, radius, false)
                     .map(|(_, holes)| holes)
                     .unwrap_or(raw_inner)
             } else {
                 raw_inner
             };
-            let mut inner: Vec<ExactRing> = inner_polys
-                .iter()
-                .map(|ring| ExactRing::from_polygon(ring))
-                .collect();
-            inner.extend(holes.iter().map(|hole| ExactRing::from_polygon(hole)));
-            ops.push(BodyOp::Extrude {
-                id: format!("sculpt:wall:{i}"),
-                outer: ExactRing::from_polygon(&outer),
-                holes: inner,
-                z_min: wall_z_min,
-                z_max: wall_z_max,
-                semantic: None,
-            });
+            inner_polys.extend(holes);
+            ops.push(extrude_op(
+                format!("sculpt:wall:{i}"),
+                &outer,
+                &inner_polys,
+                wall_z_min,
+                wall_z_max,
+            ));
         }
     }
     Ok(ops)

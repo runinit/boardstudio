@@ -142,7 +142,7 @@ pub(super) fn apply_typing_wedge(
             }
         }
         for ext in cone_extensions {
-            let ext_id = unique_op_id(body_ref, op_id(&ext));
+            let ext_id = unique_op_id_in_ops(&body_ref.ops, op_id(&ext));
             if let BodyOp::SubtractCylinder {
                 at,
                 radius,
@@ -188,7 +188,7 @@ pub(super) fn apply_typing_wedge(
         y: -sin,
         z: -cos,
     };
-    let id = unique_op_id(body, "typing-wedge");
+    let id = unique_op_id_in_ops(&body.ops, "typing-wedge");
     body.ops.push(BodyOp::ClipPlane {
         id,
         origin,

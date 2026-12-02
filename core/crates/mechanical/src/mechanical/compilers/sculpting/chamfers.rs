@@ -130,7 +130,7 @@ fn chamfer_shell_top(
             Vec3 { x: h, y: 0.0, z: h },
         ),
     ] {
-        let id = unique_op_id(body, &format!("chamfer:top:{edge}"));
+        let id = unique_op_id_in_ops(&body.ops, &format!("chamfer:top:{edge}"));
         body.ops.push(BodyOp::ClipPlane {
             id,
             origin,
@@ -224,7 +224,7 @@ fn chamfer_shell_bottom(
     }
     let body = &mut shell.body;
     for (edge, origin, normal) in planes {
-        let id = unique_op_id(body, &format!("chamfer:bottom:{edge}"));
+        let id = unique_op_id_in_ops(&body.ops, &format!("chamfer:bottom:{edge}"));
         body.ops.push(BodyOp::ClipPlane {
             id,
             origin,
@@ -312,7 +312,7 @@ pub(super) fn apply_cherry_lip(
         z: angle.cos(),
     };
     let body = &mut shell.body;
-    let id = unique_op_id(body, "cherry-lip");
+    let id = unique_op_id_in_ops(&body.ops, "cherry-lip");
     body.ops.push(BodyOp::ClipPlane {
         id,
         origin,

@@ -18,7 +18,7 @@ use crate::mechanical::{
 use crate::model::*;
 
 pub(super) use super::exact_lowering::{
-    MountShellSpan, lower_legacy_features_to_ops, lower_mounts_to_ops,
+    MountShellSpan, lower_legacy_features_to_ops, lower_mounts_to_ops, profile_extrusions,
 };
 
 pub(super) struct TwoPieceCompiler {
@@ -800,7 +800,7 @@ fn build_shells(
                     .map_err(geometry_error)?;
                 bottom_ops.extend(
                     profile_extrusions(
-                        land,
+                        &land,
                         &format!("perimeter-land:{}", mount.id),
                         d.floor_z,
                         d.plate_bottom,
@@ -875,34 +875,6 @@ fn add_openings(
     }
 }
 
-fn profile_extrusions(
-    contours: Vec<Contour>,
-    id: &str,
-    z_min: f64,
-    z_max: f64,
-) -> Result<Vec<BodyOp>, String> {
-    if z_max <= z_min {
-        return Ok(Vec::new());
-    }
-    // Contours here are already-booleaned outlines, so cleaned grouping
-    // replaces the dummy-body `case::prepare` re-validation.
-    Ok(crate::case::group_outer_and_holes(&contours, id)?
-        .into_iter()
-        .enumerate()
-        .map(|(i, (outer, holes))| BodyOp::Extrude {
-            id: format!("{id}:{i}"),
-            outer: ExactRing::from_polygon(&outer),
-            holes: holes
-                .iter()
-                .map(|hole| ExactRing::from_polygon(hole))
-                .collect(),
-            z_min,
-            z_max,
-            semantic: None,
-        })
-        .collect())
-}
-
 fn shell_ops(
     ctx: &CompileContext<'_>,
     shells: &[CaseIR],
@@ -918,12 +890,7 @@ fn shell_ops(
     let d = ctx.datums;
     let seam = top.body.z.unwrap_or(d.parting_seam_z);
     let lip_height = lip.map_or(0.0, |lip| lip.height);
-    let mut bottom_ops = profile_extrusions(
-        outer.to_vec(),
-        "bottom-stock",
-        d.bottom_z,
-        seam + lip_height,
-    )?;
+    let mut bottom_ops = profile_extrusions(outer, "bottom-stock", d.bottom_z, seam + lip_height)?;
     let cavity = if let Some(radius) = bottom.body.cavity_corner_radius {
         outer
             .iter()
@@ -962,19 +929,19 @@ fn shell_ops(
 
     let mut top_ops = if mode == PlateMount::Integrated {
         let mut ops = profile_extrusions(
-            difference(outer, &cavity)?,
+            &difference(outer, &cavity)?,
             "lower-bezel",
             seam,
             d.plate_bottom,
         )?;
         ops.extend(profile_extrusions(
-            difference(outer, cutouts)?,
+            &difference(outer, cutouts)?,
             "integrated-plate",
             d.plate_bottom,
             d.plate_top,
         )?);
         ops.extend(profile_extrusions(
-            top.contours.clone(),
+            &top.contours,
             "upper-bezel",
             d.plate_top,
             top_z,
@@ -983,9 +950,9 @@ fn shell_ops(
     } else {
         let ledge_z = seam + top.body.wall_height.unwrap_or(0.0);
         let mut ops =
-            profile_extrusions(frame_profile(outer, &cavity), "lower-skirt", seam, ledge_z)?;
+            profile_extrusions(&frame_profile(outer, &cavity), "lower-skirt", seam, ledge_z)?;
         ops.extend(profile_extrusions(
-            top.contours.clone(),
+            &top.contours,
             "top-bezel",
             ledge_z,
             top_z,

@@ -8,11 +8,13 @@
 use super::super::datums::body_z_span;
 use super::super::joints::{JointKind, JointSpec};
 use super::super::plate_case_ir;
-use super::super::ports::{AutoPort, daughterboard_port_interface};
+use super::super::ports::{
+    AutoPort, THROUGH_WALL as PORT_THROUGH_WALL, daughterboard_port_interface,
+    is_walled_enclosure_body, straddled_bodies,
+};
 use super::{CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut};
-use crate::geometry2d::{add, contour_bounds, distance, inside_outline, scale, sub};
+use crate::geometry2d::{add, centered_rect, contour_bounds, inside_outline};
 use crate::model::*;
-use boardstudio_contracts::polygon_contains;
 
 const FASTENER_HOLE_DIAMETER: f64 = 2.2;
 const WEIGHT_FASTENER_INSET: f64 = 4.0;
@@ -20,9 +22,6 @@ const DB_STANDOFF_BOSS_DIAMETER: f64 = 5.0;
 const DB_UNIFIED_HOLE_SPACING_X: f64 = 24.0;
 const DB_UNIFIED_HOLE_SPACING_Y: f64 = 12.0;
 const DB_CUSTOM_CORNER_INSET: f64 = 3.0;
-/// Corridor overrun past the anchor and the outer wall face. Must match the
-/// private `THROUGH_WALL` in `super::super::ports` so split/widen math agrees.
-const PORT_THROUGH_WALL: f64 = 0.05;
 
 pub(in crate::mechanical) fn compile_attachments(
     ctx: &CompileContext<'_>,
@@ -98,63 +97,10 @@ fn finite_offset(offset: Vec2) -> bool {
     offset.x.is_finite() && offset.y.is_finite()
 }
 
-/// Counter-clockwise rectangle ring centered at (`cx`, `cy`).
-fn rect_points(cx: f64, cy: f64, width: f64, depth: f64) -> Vec<Vec2> {
-    let (hx, hy) = (width / 2.0, depth / 2.0);
-    vec![
-        Vec2 {
-            x: cx - hx,
-            y: cy - hy,
-        },
-        Vec2 {
-            x: cx + hx,
-            y: cy - hy,
-        },
-        Vec2 {
-            x: cx + hx,
-            y: cy + hy,
-        },
-        Vec2 {
-            x: cx - hx,
-            y: cy + hy,
-        },
-    ]
-}
-
 fn body_index_by_role(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {
     bodies
         .iter()
         .position(|body| body.body.effective_role() == role)
-}
-
-/// Start-edge anchors of a 4-point port corridor, mirroring Stage 3's
-/// `straddled_bodies` derivation: the corridor must start inside one wall ring
-/// for the split to reach that body.
-fn corridor_anchors(port: &CaseOpening) -> Option<[Vec2; 3]> {
-    let [start, end, _, other_start] = port.points.as_slice() else {
-        return None;
-    };
-    let length = distance(*start, *end);
-    if !length.is_finite()
-        || length <= 1e-9
-        || !port.z.is_finite()
-        || !port.height.is_finite()
-        || port.height <= 0.0
-    {
-        return None;
-    }
-    let outward = scale(sub(*end, *start), 1.0 / length);
-    let first = add(*start, scale(outward, PORT_THROUGH_WALL));
-    let last = add(*other_start, scale(outward, PORT_THROUGH_WALL));
-    let mid = scale(add(first, last), 0.5);
-    Some([first, mid, last])
-}
-
-fn is_walled_enclosure_body(body: &CaseIR) -> bool {
-    matches!(
-        body.body.effective_role(),
-        BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
-    )
 }
 
 fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame: &FrameGeometry) {
@@ -177,8 +123,8 @@ fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame:
             );
             continue;
         }
-        let cx = frame.centroid.x + spec.offset.x;
-        let cy = frame.centroid.y + spec.offset.y;
+        let center = add(frame.centroid, spec.offset);
+        let (cx, cy) = (center.x, center.y);
         // Preserve a minimum 0.8 mm structural roof/floor behind weight pockets so
         // exposed weights never punch a through-hole and recessed weights sit in
         // real bottom material rather than floating in empty cavity air (H2).
@@ -202,7 +148,13 @@ fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame:
             ctx.datums.floor_z - pocket_depth
         };
         let body_id = format!("weight:{}", spec.id);
-        let points = rect_points(cx, cy, spec.width, spec.depth);
+        let points: Vec<Vec2> = centered_rect(Vec2 {
+            x: spec.width,
+            y: spec.depth,
+        })
+        .into_iter()
+        .map(|p| add(center, p))
+        .collect();
         let mut body = plate_case_ir(
             ctx.document.revision,
             body_id.clone(),
@@ -348,8 +300,7 @@ fn compile_flat_badge(
     spec: &BadgeSpec,
     body_id: &str,
 ) {
-    let cx = frame.centroid.x + spec.offset.x;
-    let cy = frame.centroid.y + spec.offset.y;
+    let center = add(frame.centroid, spec.offset);
     let host_role = if spec.side == AttachmentSide::Top {
         BodyRole::TopCase
     } else {
@@ -381,7 +332,13 @@ fn compile_flat_badge(
             vec![body_id.to_owned()],
         );
     }
-    let points = rect_points(cx, cy, spec.width, spec.height);
+    let points: Vec<Vec2> = centered_rect(Vec2 {
+        x: spec.width,
+        y: spec.height,
+    })
+    .into_iter()
+    .map(|p| add(center, p))
+    .collect();
     let mut body = plate_case_ir(
         ctx.document.revision,
         body_id.to_owned(),
@@ -415,6 +372,138 @@ fn compile_flat_badge(
     }
 }
 
+struct WallFrame {
+    length: f64,
+    height: f64,
+    corner: Vec3,
+    center: Vec3,
+    x_axis: Vec3,
+    y_axis: Vec3,
+    z_axis: Vec3,
+}
+
+/// Right-handed (`x × y = z`) local frame on a vertical enclosure wall with
+/// `+Z` pointing outward and `+Y` pointing upward (`+Z` in world space).
+fn wall_frame(
+    side: AttachmentSide,
+    frame: &FrameGeometry,
+    bottom_z: f64,
+    enclosure_top: f64,
+) -> Option<WallFrame> {
+    let height = enclosure_top - bottom_z;
+    let wall_mid_z = (bottom_z + enclosure_top) / 2.0;
+    let span_x = frame.hi.x - frame.lo.x;
+    let span_y = frame.hi.y - frame.lo.y;
+    let (length, corner, center, x_axis, z_axis) = match side {
+        AttachmentSide::Rear => (
+            span_x,
+            Vec3 {
+                x: frame.hi.x,
+                y: frame.hi.y,
+                z: bottom_z,
+            },
+            Vec3 {
+                x: frame.centroid.x,
+                y: frame.hi.y,
+                z: wall_mid_z,
+            },
+            Vec3 {
+                x: -1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+        ),
+        AttachmentSide::Front => (
+            span_x,
+            Vec3 {
+                x: frame.lo.x,
+                y: frame.lo.y,
+                z: bottom_z,
+            },
+            Vec3 {
+                x: frame.centroid.x,
+                y: frame.lo.y,
+                z: wall_mid_z,
+            },
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: -1.0,
+                z: 0.0,
+            },
+        ),
+        AttachmentSide::Right => (
+            span_y,
+            Vec3 {
+                x: frame.hi.x,
+                y: frame.lo.y,
+                z: bottom_z,
+            },
+            Vec3 {
+                x: frame.hi.x,
+                y: frame.centroid.y,
+                z: wall_mid_z,
+            },
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        ),
+        AttachmentSide::Left => (
+            span_y,
+            Vec3 {
+                x: frame.lo.x,
+                y: frame.hi.y,
+                z: bottom_z,
+            },
+            Vec3 {
+                x: frame.lo.x,
+                y: frame.centroid.y,
+                z: wall_mid_z,
+            },
+            Vec3 {
+                x: 0.0,
+                y: -1.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: -1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        ),
+        AttachmentSide::Top | AttachmentSide::Bottom => return None,
+    };
+    Some(WallFrame {
+        length,
+        height,
+        corner,
+        center,
+        x_axis,
+        y_axis: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        },
+        z_axis,
+    })
+}
+
 /// Badges mounted flush against a vertical outer wall in a local frame.
 ///
 /// The local rect is centered on the wall-face anchor with local `+Z` along the
@@ -428,107 +517,23 @@ fn compile_wall_badge(
     side: AttachmentSide,
 ) {
     let enclosure_top = ctx.datums.enclosure_top_for_config(ctx.config);
-    let wall_mid_z = (ctx.datums.bottom_z + enclosure_top) / 2.0;
-    // Each basis below is right-handed (`x × y = z`) with local `+Z` outward.
-    let (face, x_axis, y_axis, z_axis) = match side {
-        AttachmentSide::Rear => (
-            Vec3 {
-                x: frame.centroid.x + spec.offset.x,
-                y: frame.hi.y,
-                z: wall_mid_z + spec.offset.y,
-            },
-            Vec3 {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-            },
-            Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: -1.0,
-            },
-            Vec3 {
-                x: 0.0,
-                y: 1.0,
-                z: 0.0,
-            },
-        ),
-        AttachmentSide::Front => (
-            Vec3 {
-                x: frame.centroid.x + spec.offset.x,
-                y: frame.lo.y,
-                z: wall_mid_z + spec.offset.y,
-            },
-            Vec3 {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-            },
-            Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: 1.0,
-            },
-            Vec3 {
-                x: 0.0,
-                y: -1.0,
-                z: 0.0,
-            },
-        ),
-        AttachmentSide::Right => (
-            Vec3 {
-                x: frame.hi.x,
-                y: frame.centroid.y + spec.offset.x,
-                z: wall_mid_z + spec.offset.y,
-            },
-            Vec3 {
-                x: 0.0,
-                y: 1.0,
-                z: 0.0,
-            },
-            Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: 1.0,
-            },
-            Vec3 {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-            },
-        ),
-        _ => (
-            Vec3 {
-                x: frame.lo.x,
-                y: frame.centroid.y + spec.offset.x,
-                z: wall_mid_z + spec.offset.y,
-            },
-            Vec3 {
-                x: 0.0,
-                y: 1.0,
-                z: 0.0,
-            },
-            Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: -1.0,
-            },
-            Vec3 {
-                x: -1.0,
-                y: 0.0,
-                z: 0.0,
-            },
-        ),
+    let Some(wall) = wall_frame(side, frame, ctx.datums.bottom_z, enclosure_top) else {
+        return;
+    };
+    let face = Vec3 {
+        x: wall.center.x + wall.x_axis.x.abs() * spec.offset.x,
+        y: wall.center.y + wall.x_axis.y.abs() * spec.offset.x,
+        z: wall.center.z + spec.offset.y,
     };
     let pose = Pose3 {
         origin: Vec3 {
-            x: face.x - z_axis.x * spec.thickness,
-            y: face.y - z_axis.y * spec.thickness,
-            z: face.z - z_axis.z * spec.thickness,
+            x: face.x - wall.z_axis.x * spec.thickness,
+            y: face.y - wall.z_axis.y * spec.thickness,
+            z: face.z - wall.z_axis.z * spec.thickness,
         },
-        x_axis,
-        y_axis,
-        z_axis,
+        x_axis: wall.x_axis,
+        y_axis: wall.y_axis,
+        z_axis: wall.z_axis,
     };
     if pose.validate().is_err() {
         push_issue(
@@ -553,7 +558,11 @@ fn compile_wall_badge(
         Some(0.0),
         spec.thickness,
         vec![Contour {
-            points: rect_points(0.0, 0.0, spec.width, spec.height),
+            points: centered_rect(Vec2 {
+                x: spec.width,
+                y: spec.height,
+            })
+            .to_vec(),
             hole: false,
         }],
     );
@@ -819,18 +828,12 @@ fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
             );
             continue;
         }
-        let opening = ctx
+        let port = ctx
             .auto_openings
             .iter()
-            .find(|port| port.part_id == spec.port_id)
-            .map(|port| &port.opening)
-            .or_else(|| {
-                out.extra_ports
-                    .iter()
-                    .find(|port| port.part_id == spec.port_id)
-                    .map(|port| &port.opening)
-            });
-        let Some(opening) = opening else {
+            .chain(out.extra_ports.iter())
+            .find(|port| port.part_id == spec.port_id);
+        let Some(port) = port else {
             push_issue(
                 out,
                 "port-insert-unknown-port",
@@ -843,23 +846,7 @@ fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
             );
             continue;
         };
-        let straddles = corridor_anchors(opening).is_some_and(|anchors| {
-            let top = opening.z + opening.height;
-            out.bodies
-                .iter()
-                .filter(|body| {
-                    is_walled_enclosure_body(body)
-                        && body_z_span(body).is_some_and(|(lo, hi)| top > lo && opening.z < hi)
-                        && body.contours.iter().any(|ring| {
-                            !ring.hole
-                                && anchors
-                                    .iter()
-                                    .all(|anchor| polygon_contains(&ring.points, *anchor))
-                        })
-                })
-                .count()
-                >= 2
-        });
+        let straddles = straddled_bodies(&out.bodies, &port.opening, port.max_reach).len() >= 2;
         if !straddles {
             push_issue(
                 out,
@@ -914,154 +901,51 @@ fn compile_side_panels(
             continue;
         }
         // Panels are built in body-local `[0..length] x [0..height]` space and
-        // posed onto the housing side; every basis below is right-handed
-        // (`x × y = z`) with local `+Z` along the outward face normal.
-        let (length, height, origin, x_axis, y_axis, z_axis) = match spec.side {
-            AttachmentSide::Rear => (
-                frame.hi.x - frame.lo.x - 2.0 * spec.inset,
-                enclosure_top - ctx.datums.bottom_z - 2.0 * spec.inset,
-                Vec3 {
-                    x: frame.hi.x - spec.inset,
-                    y: frame.hi.y,
-                    z: ctx.datums.bottom_z + spec.inset,
-                },
-                Vec3 {
-                    x: -1.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 1.0,
-                    z: 0.0,
-                },
-            ),
-            AttachmentSide::Front => (
-                frame.hi.x - frame.lo.x - 2.0 * spec.inset,
-                enclosure_top - ctx.datums.bottom_z - 2.0 * spec.inset,
-                Vec3 {
-                    x: frame.lo.x + spec.inset,
-                    y: frame.lo.y,
-                    z: ctx.datums.bottom_z + spec.inset,
-                },
-                Vec3 {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: -1.0,
-                    z: 0.0,
-                },
-            ),
-            AttachmentSide::Right => (
-                frame.hi.y - frame.lo.y - 2.0 * spec.inset,
-                enclosure_top - ctx.datums.bottom_z - 2.0 * spec.inset,
-                Vec3 {
-                    x: frame.hi.x,
-                    y: frame.lo.y + spec.inset,
-                    z: ctx.datums.bottom_z + spec.inset,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 1.0,
-                    z: 0.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0,
-                },
-                Vec3 {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-            ),
-            AttachmentSide::Left => (
-                frame.hi.y - frame.lo.y - 2.0 * spec.inset,
-                enclosure_top - ctx.datums.bottom_z - 2.0 * spec.inset,
-                Vec3 {
-                    x: frame.lo.x,
-                    y: frame.hi.y - spec.inset,
-                    z: ctx.datums.bottom_z + spec.inset,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: -1.0,
-                    z: 0.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0,
-                },
-                Vec3 {
-                    x: -1.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-            ),
-            AttachmentSide::Top => (
-                frame.hi.x - frame.lo.x - 2.0 * spec.inset,
-                frame.hi.y - frame.lo.y - 2.0 * spec.inset,
-                Vec3 {
-                    x: frame.lo.x + spec.inset,
-                    y: frame.lo.y + spec.inset,
-                    z: enclosure_top,
-                },
-                Vec3 {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 1.0,
-                    z: 0.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0,
-                },
-            ),
-            AttachmentSide::Bottom => (
-                frame.hi.x - frame.lo.x - 2.0 * spec.inset,
-                frame.hi.y - frame.lo.y - 2.0 * spec.inset,
-                Vec3 {
-                    x: frame.lo.x + spec.inset,
-                    y: frame.lo.y + spec.inset,
-                    z: ctx.datums.bottom_z - spec.thickness,
-                },
-                Vec3 {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 1.0,
-                    z: 0.0,
-                },
-                Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0,
-                },
-            ),
-        };
+        // posed onto the housing side.
+        let (length, height, origin, x_axis, y_axis, z_axis) =
+            if let Some(wall) = wall_frame(spec.side, frame, ctx.datums.bottom_z, enclosure_top) {
+                (
+                    wall.length - 2.0 * spec.inset,
+                    wall.height - 2.0 * spec.inset,
+                    Vec3 {
+                        x: wall.corner.x + wall.x_axis.x * spec.inset,
+                        y: wall.corner.y + wall.x_axis.y * spec.inset,
+                        z: wall.corner.z + spec.inset,
+                    },
+                    wall.x_axis,
+                    wall.y_axis,
+                    wall.z_axis,
+                )
+            } else {
+                (
+                    frame.hi.x - frame.lo.x - 2.0 * spec.inset,
+                    frame.hi.y - frame.lo.y - 2.0 * spec.inset,
+                    Vec3 {
+                        x: frame.lo.x + spec.inset,
+                        y: frame.lo.y + spec.inset,
+                        z: if spec.side == AttachmentSide::Top {
+                            enclosure_top
+                        } else {
+                            ctx.datums.bottom_z - spec.thickness
+                        },
+                    },
+                    Vec3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    Vec3 {
+                        x: 0.0,
+                        y: 1.0,
+                        z: 0.0,
+                    },
+                    Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 1.0,
+                    },
+                )
+            };
         if ![length, height].iter().all(|v| positive_finite(*v)) {
             push_issue(
                 out,

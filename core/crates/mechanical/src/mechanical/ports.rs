@@ -13,10 +13,11 @@ use crate::geometry2d::{add, distance, points_bounds, scale, sub};
 use crate::mechanical_checks::minimum_web;
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 const MAX_REACH: f64 = 18.0;
-const THROUGH_WALL: f64 = 0.05;
+pub(super) const THROUGH_WALL: f64 = 0.05;
 
 fn source(definition: &PartDefinition) -> Option<&str> {
     definition
@@ -34,7 +35,7 @@ pub(super) fn is_controller(definition: &PartDefinition) -> bool {
 }
 
 struct PortSpec<'a> {
-    label: &'a str,
+    label: Cow<'a, str>,
     at: Vec2,
     out: Vec2,
     width: f64,
@@ -131,11 +132,24 @@ fn specs<'a>(
             .iter()
             .map(|interface| {
                 let out = validate_interface(interface)?;
-                Ok(interface_spec(part, definition, interface, out))
+                Ok(interface_spec(
+                    part,
+                    definition,
+                    interface,
+                    Cow::Borrowed(interface.label.as_str()),
+                    out,
+                ))
             })
             .collect();
     }
-    legacy_spec(part, definition).into_iter().map(Ok).collect()
+    registry_port_interfaces(part, definition)
+        .into_iter()
+        .map(|mut interface| {
+            let out = validate_interface(&interface)?;
+            let label = Cow::Owned(std::mem::take(&mut interface.label));
+            Ok(interface_spec(part, definition, &interface, label, out))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -152,7 +166,8 @@ fn spec<'a>(part: &Part, definition: &'a PartDefinition) -> Option<PortSpec<'a>>
 fn interface_spec<'a>(
     part: &Part,
     definition: &PartDefinition,
-    interface: &'a PortInterface,
+    interface: &PortInterface,
+    label: Cow<'a, str>,
     out: Vec2,
 ) -> PortSpec<'a> {
     let mut at = interface.at;
@@ -164,7 +179,7 @@ fn interface_spec<'a>(
         };
     }
     PortSpec {
-        label: interface.label.as_str(),
+        label,
         at,
         out,
         width: interface.width,
@@ -181,46 +196,18 @@ fn trrs_stagger(part: &Part, definition: &PartDefinition) -> bool {
         && !part.generator_flag(definition, "symmetric", false)
 }
 
-/// Legacy generator-source table for definitions that predate `port_interfaces`.
-fn legacy_spec<'a>(part: &Part, definition: &'a PartDefinition) -> Option<PortSpec<'a>> {
-    let name = source(definition)?;
-    // Anchors follow the USB drawing edge, TRRS barrel, and actuator tips.
-    // KiCad generator Y is inverted in BoardStudio's footprint coordinates.
-    // Width and height include plug or fingertip access.
-    let (label, x, y, dx, dy, width, bottom, height) = match name {
-        "mcu_nice_nano" => ("USB-C", -0.127, 18.034, 0., 1., 10., 1.5, 4.5),
-        "mcu_supermini_nrf52840" => ("USB-C", -0.127, 17.20, 0., 1., 10., 1.5, 4.5),
-        // The shared ProMicro source supplies the board edge. Unlike its USB-C
-        // callers it does not declare a standalone connector drawing.
-        "mcu_promicro" => ("USB", 0., 16.51, 0., 1., 9., 1.5, 4.5),
-        "trrs_pj320a" => (
-            "TRRS",
-            if trrs_stagger(part, definition) {
-                1.15
-            } else {
-                0.
-            },
-            2.,
-            0.,
-            1.,
-            6.5,
-            0.,
-            6.5,
-        ),
-        "power_switch_smd_side" => ("Power switch", 2.845, 0., 1., 0., 7., 0., 2.5),
-        "reset_switch_smd_side" => ("Reset switch", 0., 2.75, 0., 1., 4., 0., 2.2),
-        _ => return None,
+/// Registry fallback for saved definitions that predate `port_interfaces`.
+fn registry_port_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortInterface> {
+    let Some(generator) = definition.generator.as_ref() else {
+        return Vec::new();
     };
-    Some(PortSpec {
-        label,
-        at: Vec2 { x, y },
-        out: Vec2 { x: dx, y: dy },
-        width,
-        bottom,
-        height,
-        corner_radius: 0.0,
-        max_reach: MAX_REACH,
-    })
+    if let Some(overrides) = &part.generator_parameters {
+        let mut parameters = generator.parameters.clone();
+        parameters.extend(overrides.clone());
+        boardstudio_footprints::registry::port_interfaces(&generator.source, &parameters)
+    } else {
+        boardstudio_footprints::registry::port_interfaces(&generator.source, &generator.parameters)
+    }
 }
 
 /// Supported access interfaces on this board, including disabled or currently
@@ -228,7 +215,7 @@ fn legacy_spec<'a>(part: &Part, definition: &'a PartDefinition) -> Option<PortSp
 pub fn auto_port_candidates<'a>(
     document: &'a ProjectDoc,
     board_id: &str,
-) -> impl Iterator<Item = (&'a Part, &'a str)> + use<'a> {
+) -> impl Iterator<Item = (&'a Part, Cow<'a, str>)> + use<'a> {
     port_parts(document, board_id).filter_map(|(part, _, spec)| Some((part, spec.ok()?.label)))
 }
 
@@ -529,27 +516,41 @@ pub(super) fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInte
     }
 }
 
-/// Extends a 4-point port opening polygon so its outer edge crosses `contours`
-/// within `max_reach`. Returns `false` if the polygon is malformed or the wall
-/// is unreachable within `max_reach`.
-fn fit_port_to_contours(points: &mut [Vec2], contours: &[Contour], max_reach: f64) -> bool {
-    let [start, end, other_end, other_start] = points else {
-        return false;
+pub(super) fn is_walled_enclosure_body(body: &CaseIR) -> bool {
+    matches!(
+        body.body.effective_role(),
+        BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
+    )
+}
+
+fn corridor_anchors(points: &[Vec2]) -> Option<(Vec2, [Vec2; 3])> {
+    let [start, end, _, other_start] = points else {
+        return None;
     };
     let length = distance(*start, *end);
     if !length.is_finite() || length <= 1e-9 {
-        return false;
+        return None;
     }
     let out = scale(sub(*end, *start), 1.0 / length);
     let first = add(*start, scale(out, THROUGH_WALL));
     let last = add(*other_start, scale(out, THROUGH_WALL));
     let mid = scale(add(first, last), 0.5);
-    let Some(reach) = wall_reach([first, mid, last], out, contours, max_reach) else {
+    Some((out, [first, mid, last]))
+}
+
+/// Extends a 4-point port opening polygon so its outer edge crosses `contours`
+/// within `max_reach`. Returns `false` if the polygon is malformed or the wall
+/// is unreachable within `max_reach`.
+fn fit_port_to_contours(points: &mut [Vec2], contours: &[Contour], max_reach: f64) -> bool {
+    let Some((out, anchors)) = corridor_anchors(points) else {
+        return false;
+    };
+    let Some(reach) = wall_reach(anchors, out, contours, max_reach) else {
         return false;
     };
     let through = scale(out, reach + THROUGH_WALL);
-    *end = add(first, through);
-    *other_end = add(last, through);
+    points[1] = add(anchors[0], through);
+    points[2] = add(anchors[2], through);
     true
 }
 
@@ -559,36 +560,23 @@ fn fit_port_to_contours(points: &mut [Vec2], contours: &[Contour], max_reach: f6
 /// the port's Z span overlaps the body's span, and the port corridor crosses
 /// the body's outer wall within `max_reach`. Returns body indices with their
 /// exact `[overlap_lo, overlap_hi]`.
-fn straddled_bodies(
+pub(super) fn straddled_bodies(
     bodies: &[CaseIR],
     port: &CaseOpening,
     max_reach: f64,
 ) -> Vec<(usize, f64, f64)> {
-    let [start, end, _, other_start] = port.points.as_slice() else {
-        return Vec::new();
-    };
-    let length = distance(*start, *end);
-    if !length.is_finite()
-        || length <= 1e-9
-        || !port.z.is_finite()
-        || !port.height.is_finite()
-        || port.height <= 0.0
-    {
+    if !port.z.is_finite() || !port.height.is_finite() || port.height <= 0.0 {
         return Vec::new();
     }
-    let out = scale(sub(*end, *start), 1.0 / length);
-    let first = add(*start, scale(out, THROUGH_WALL));
-    let last = add(*other_start, scale(out, THROUGH_WALL));
-    let mid = scale(add(first, last), 0.5);
+    let Some((out, anchors)) = corridor_anchors(&port.points) else {
+        return Vec::new();
+    };
     let top = port.z + port.height;
     bodies
         .iter()
         .enumerate()
         .filter_map(|(index, body)| {
-            if !matches!(
-                body.body.role,
-                Some(BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer)
-            ) {
+            if !is_walled_enclosure_body(body) {
                 return None;
             }
             let (body_lo, body_hi) = body_z_span(body)?;
@@ -597,7 +585,7 @@ fn straddled_bodies(
             if overlap_hi <= overlap_lo {
                 return None;
             }
-            wall_reach([first, mid, last], out, &body.contours, max_reach)?;
+            wall_reach(anchors, out, &body.contours, max_reach)?;
             Some((index, overlap_lo, overlap_hi))
         })
         .collect()

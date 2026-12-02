@@ -3,7 +3,7 @@ use super::lowering::{
 };
 use super::*;
 use crate::geometry2d::*;
-use crate::mechanical::keepouts::{KeepoutKind, edge_distance, mount_radius, mount_z_band};
+use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use boardstudio_contracts::polygon_contains;
 
 /// Z-overlap epsilon, matching `Keepout::intersects_z_range`.
@@ -29,37 +29,6 @@ pub(super) fn centroid(points: &[Vec2]) -> Vec2 {
     } else {
         scale(sum, 1.0 / points.len() as f64)
     }
-}
-
-fn closest_on_segment(point: Vec2, from: Vec2, to: Vec2) -> Vec2 {
-    let edge = Vec2 {
-        x: to.x - from.x,
-        y: to.y - from.y,
-    };
-    let length_sq = edge.x * edge.x + edge.y * edge.y;
-    if length_sq <= 0.0 {
-        return from;
-    }
-    let t =
-        (((point.x - from.x) * edge.x + (point.y - from.y) * edge.y) / length_sq).clamp(0.0, 1.0);
-    add(from, scale(edge, t))
-}
-
-/// Closest point on a closed ring to `point`, with its distance.
-fn closest_on_ring(ring: &[Vec2], point: Vec2) -> (Vec2, f64) {
-    let mut best = (point, f64::INFINITY);
-    for (from, to) in ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .take(ring.len())
-    {
-        let candidate = closest_on_segment(point, *from, *to);
-        let gap = distance(point, candidate);
-        if gap < best.1 {
-            best = (candidate, gap);
-        }
-    }
-    best
 }
 
 /// Signed gap between two footprints plus a marker anchor: positive when
@@ -92,7 +61,7 @@ pub(super) fn signed_gap(
         return (gap, marker);
     }
     if let Some((at, radius)) = a_circle {
-        let (closest, to_boundary) = closest_on_ring(b_points, at);
+        let (closest, to_boundary) = closest_point_on_ring(b_points, at);
         let gap = if polygon_contains(b_points, at) {
             -(to_boundary + radius)
         } else {
@@ -101,7 +70,7 @@ pub(super) fn signed_gap(
         return (gap, closest);
     }
     if let Some((at, radius)) = b_circle {
-        let (closest, to_boundary) = closest_on_ring(a_points, at);
+        let (closest, to_boundary) = closest_point_on_ring(a_points, at);
         let gap = if polygon_contains(a_points, at) {
             -(to_boundary + radius)
         } else {
@@ -112,14 +81,14 @@ pub(super) fn signed_gap(
     let mut closest_pair = (centroid(a_points), centroid(b_points));
     let mut ring_gap = f64::INFINITY;
     for vertex in a_points {
-        let (closest, gap) = closest_on_ring(b_points, *vertex);
+        let (closest, gap) = closest_point_on_ring(b_points, *vertex);
         if gap < ring_gap {
             ring_gap = gap;
             closest_pair = (*vertex, closest);
         }
     }
     for vertex in b_points {
-        let (closest, gap) = closest_on_ring(a_points, *vertex);
+        let (closest, gap) = closest_point_on_ring(a_points, *vertex);
         if gap < ring_gap {
             ring_gap = gap;
             closest_pair = (closest, *vertex);
@@ -153,7 +122,7 @@ pub(super) fn signed_gap(
     let mut deepest = marker;
     for (vertices, ring) in [(&inside_a, b_points), (&inside_b, a_points)] {
         for vertex in vertices {
-            let depth = edge_distance(ring, *vertex);
+            let depth = point_ring_distance(*vertex, ring);
             if depth > 1e-9 && depth < penetration {
                 penetration = depth;
                 deepest = *vertex;
@@ -166,7 +135,7 @@ pub(super) fn signed_gap(
         for (points, ring) in [(a_points, b_points), (b_points, a_points)] {
             let centre = centroid(points);
             if polygon_contains(ring, centre) {
-                let depth = edge_distance(ring, centre);
+                let depth = point_ring_distance(centre, ring);
                 if depth > 1e-9 && depth < penetration {
                     penetration = depth;
                     deepest = centre;
@@ -248,11 +217,7 @@ fn check_keepouts(
             } else {
                 shape.required
             };
-            let (shape_min, shape_max) = shape.bounds;
-            let (entry_min, entry_max) = entry.bounds;
-            let dx = (shape_min.x - entry_max.x).max(entry_min.x - shape_max.x);
-            let dy = (shape_min.y - entry_max.y).max(entry_min.y - shape_max.y);
-            if dx.max(dy) > required && dx.hypot(dy) > required {
+            if bounds_min_distance(shape.bounds, entry.bounds) > required {
                 continue;
             }
             let (gap, marker) =
@@ -294,7 +259,7 @@ fn wall_crossing(shape: &LoweredShape, contours: &[Contour]) -> Option<(f64, Vec
             let outside = contours
                 .iter()
                 .filter(|contour| !contour.hole)
-                .map(|contour| edge_distance(&contour.points, *vertex))
+                .map(|contour| point_ring_distance(*vertex, &contour.points))
                 .fold(f64::INFINITY, f64::min);
             if outside.is_finite() && outside >= penetration {
                 penetration = outside;
@@ -332,7 +297,7 @@ fn wall_crossing(shape: &LoweredShape, contours: &[Contour]) -> Option<(f64, Vec
                     contours
                         .iter()
                         .filter(|contour| !contour.hole)
-                        .map(|contour| edge_distance(&contour.points, *vertex))
+                        .map(|contour| point_ring_distance(*vertex, &contour.points))
                         .fold(f64::INFINITY, f64::min)
                 })
                 .fold(f64::INFINITY, f64::min);
@@ -350,20 +315,20 @@ fn wall_margin(shape: &LoweredShape, outer: &[Contour]) -> (f64, Vec2) {
     let mut marker = centroid(&shape.points);
     for contour in outer.iter().filter(|contour| !contour.hole) {
         let (gap, at) = if let Some((center, radius)) = shape.circle {
-            let (closest, to_wall) = closest_on_ring(&contour.points, center);
+            let (closest, to_wall) = closest_point_on_ring(&contour.points, center);
             (to_wall - radius, closest)
         } else {
             let mut ring_gap = f64::INFINITY;
             let mut ring_at = marker;
             for vertex in &shape.points {
-                let (closest, gap) = closest_on_ring(&contour.points, *vertex);
+                let (closest, gap) = closest_point_on_ring(&contour.points, *vertex);
                 if gap < ring_gap {
                     ring_gap = gap;
                     ring_at = closest;
                 }
             }
             for vertex in &contour.points {
-                let (closest, gap) = closest_on_ring(&shape.points, *vertex);
+                let (closest, gap) = closest_point_on_ring(&shape.points, *vertex);
                 if gap < ring_gap {
                     ring_gap = gap;
                     ring_at = closest;

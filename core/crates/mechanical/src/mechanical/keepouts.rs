@@ -441,11 +441,7 @@ impl Keepout {
 }
 
 pub(crate) fn edge_distance(points: &[Vec2], at: Vec2) -> f64 {
-    points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(&from, &to)| crate::geometry2d::point_segment_distance(at, from, to))
-        .fold(f64::INFINITY, f64::min)
+    crate::geometry2d::point_ring_distance(at, points)
 }
 
 pub(super) fn component_band(part: &Part, definition: &PartDefinition) -> Band {
