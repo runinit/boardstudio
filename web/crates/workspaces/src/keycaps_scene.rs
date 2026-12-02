@@ -1,6 +1,7 @@
 //! Accepted-snapshot projection and physical 2D scene for the Keycaps workspace.
 use crate::keycap_support::{is_supported_key, keycap_size};
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
+use boardstudio_model::keycaps::{classify_key_role, resolve_keycap_colors};
 use boardstudio_model::model::{
     Board, Contour, KeyBinding, KeycapBoardSettings, KeycapMatrixSettings, Part, PartDefinition,
     PartKind, Pose2, ProjectDoc, Vec2,
@@ -31,6 +32,8 @@ pub struct KeycapsKey {
     pub pose: Pose2,
     pub size: Vec2,
     pub color: Rc<str>,
+    /// Legend ink resolved from the key's role palette, readable on `color`.
+    pub legend_color: Rc<str>,
     pub legend: Rc<str>,
     pub legend_source: LegendSource,
     pub binding_label: Rc<str>,
@@ -113,6 +116,7 @@ pub(crate) fn use_board_key_selection(
     let document = PtrArc(snapshot.document.clone());
     let board_id = board_id.to_owned();
     let supported_ids = use_memo(use_reactive((&document, &board_id), |(doc, board_id)| {
+        let doc = boardstudio_application::resolved_document(&doc);
         let ids: HashSet<_> = doc
             .boards
             .iter()
@@ -134,7 +138,8 @@ pub(crate) fn use_board_key_selection(
             return supported_ids.contains(key_id);
         }
         // A commit may reach the runtime before the workspace renders its new index.
-        let doc = &snapshot.document;
+        let resolved = boardstudio_application::resolved_document(&snapshot.document);
+        let doc: &ProjectDoc = &resolved;
         doc.boards
             .iter()
             .find(|board| board.id == scope.board_id)
@@ -159,7 +164,8 @@ pub fn project(
     {
         return None;
     }
-    let doc = &snapshot.document;
+    let resolved = boardstudio_application::resolved_document(&snapshot.document);
+    let doc: &ProjectDoc = &resolved;
     let board = doc.boards.iter().find(|b| b.id == active_board_id)?;
     let board_settings = doc
         .keycaps
@@ -187,16 +193,26 @@ pub fn project(
                 || (binding_label.clone(), LegendSource::Binding),
                 |l| (l.to_owned(), LegendSource::Explicit),
             );
-            let color = s
-                .and_then(|s| s.color.as_deref())
-                .unwrap_or(&board_settings.color);
+            let role = classify_key_role(
+                saved_bindings.and_then(|bindings| bindings.get(&p.id)),
+                hardware_bindings
+                    .and_then(|bindings| bindings.get(&p.id))
+                    .map(String::as_str),
+            );
+            let colors = resolve_keycap_colors(
+                &board_settings.color,
+                &board_settings.legend_color,
+                s.and_then(|s| s.color.as_deref()),
+                role,
+            );
             let pose = transforms.get(p.id.as_str()).copied().unwrap_or(p.pose);
             KeycapsKey {
                 id: Rc::from(p.id.as_str()),
                 reference: Rc::from(p.reference.as_str()),
                 pose,
                 size: keycap_size(p, def, s),
-                color: Rc::from(color),
+                color: Rc::from(colors.cap.as_str()),
+                legend_color: Rc::from(colors.legend.as_str()),
                 legend: Rc::from(legend.as_str()),
                 legend_source,
                 binding_label: Rc::from(binding_label.as_str()),
@@ -366,14 +382,22 @@ fn KeycapsKeyTile(
     let key = &key_item.view.keys[key_item.index];
     let id = key.id.clone();
     let (click_id, kb_id) = (id.clone(), id.clone());
-    let fg = foreground_color(&key.color);
+    let fg = key.legend_color.clone();
+    let pan_armed =
+        try_use_context::<boardstudio_web_ui_shared::canvas_surface::CanvasGestureHost>()
+            .map(|host| host.pan_armed);
     let font_size = (4.0_f64).min(13.0 / (key.legend.encode_utf16().count().max(1) as f64) * 1.3);
     rsx! {
         g {
             class: if selected { "cursor-pointer outline-none [&_rect]:stroke-primary [&_rect]:stroke-[0.8] [&_text]:pointer-events-none" } else { "cursor-pointer outline-none [&_rect]:stroke-border-strong [&_rect]:stroke-[0.2] hover:[&_rect]:stroke-primary hover:[&_rect]:stroke-[0.5] [&_text]:pointer-events-none" },
             transform: "translate({key.pose.at.x} {key.pose.at.y}) rotate({key.pose.rotation})",
             role: "button", tabindex: "0", "aria-pressed": selected, "aria-label": "Edit key {key.reference}",
-            onclick: move |e| { e.stop_propagation(); on_select_key.call(click_id.to_string()); },
+            onclick: move |e| {
+                e.stop_propagation();
+                // A drag that ends over a tile pans; it never selects.
+                if pan_armed.as_ref().is_some_and(|armed| armed()) { return; }
+                on_select_key.call(click_id.to_string());
+            },
             onkeydown: move |e: KeyboardEvent| {
                 let k = e.data().key().to_string();
                 if k == "Enter" || k == " " { e.prevent_default(); e.stop_propagation(); on_select_key.call(kb_id.to_string()); }
@@ -426,25 +450,6 @@ pub fn KeycapsKeyList(
             }
             if no_matches { p { role: "status", "No matching keys." } }
         }
-    }
-}
-
-fn foreground_color(color: &str) -> &'static str {
-    let Some(rgb) = color
-        .strip_prefix('#')
-        .and_then(|h| u32::from_str_radix(h, 16).ok())
-    else {
-        return "#ffffff";
-    };
-    let (r, g, b) = (
-        ((rgb >> 16) & 255) as f64,
-        ((rgb >> 8) & 255) as f64,
-        (rgb & 255) as f64,
-    );
-    if r * 0.299 + g * 0.587 + b * 0.114 > 150.0 {
-        "#182331"
-    } else {
-        "#ffffff"
     }
 }
 

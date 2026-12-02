@@ -298,6 +298,8 @@ pub struct MechanicalAssembly {
     pub dfm_quick_fixes: Vec<DfmQuickFix>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pcb_mount_requirements: Vec<PcbMountRequirement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<MechanicalBattery>,
     pub diagnostics: Vec<Finding>,
     #[serde(default)]
     pub generation_blocked: bool,
@@ -325,6 +327,10 @@ pub struct MechanicalBattery {
     pub size: Vec3,
     pub at: Vec2,
     pub cable_exit: Vec2,
+    /// The [`BATTERY_PRESETS`](crate::model::BATTERY_PRESETS) id this size came
+    /// from; `None` is a custom size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

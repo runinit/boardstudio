@@ -3,8 +3,8 @@
 use crate::case_gesture_math::{MountMoveConstraints, mount_radius};
 use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
 use boardstudio_model::model::{
-    BodyRole, CaseKind, MechanicalAssembly, MechanicalConfiguration, MechanicalGasketSupport,
-    MechanicalMount, Mount,
+    BodyRole, CaseKind, MechanicalAssembly, MechanicalBattery, MechanicalConfiguration,
+    MechanicalGasketSupport, MechanicalMount, Mount,
 };
 use boardstudio_web_runtime::case_generation_lifecycle::CadScene;
 
@@ -27,7 +27,10 @@ pub struct ViewerHandle {
 pub enum ViewerHandleTarget {
     Gasket { support_id: String },
     Mount { owner: Collection, mount_id: String },
+    Battery,
 }
+
+const BATTERY_HANDLE_ID: &str = "case-battery";
 
 pub(super) fn project_handles(
     scene: &CadScene,
@@ -64,8 +67,75 @@ pub(super) fn project_handles(
                 .unwrap_or(fallback_body);
             append_mounts(&mut handles, scene, body, mounts, z, collection);
         }
+        if let Some(battery) = &configuration.battery
+            && battery_constraints(scene).is_some()
+        {
+            handles.push(battery_handle(battery, battery_handle_z(assembly)));
+        }
     }
     handles
+}
+
+/// Just above the battery layer's top, where the cell sits in the stack.
+fn battery_handle_z(assembly: &MechanicalAssembly) -> f64 {
+    assembly
+        .stack
+        .iter()
+        .find(|layer| layer.id == "battery")
+        .map_or(0.0, |layer| layer.z + layer.thickness)
+        + 0.7
+}
+
+/// One handle at the cell center spanning its long edge, so the bar reads the
+/// cell's extent while it moves.
+fn battery_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
+    let (tangent_x, tangent_y, length) = if battery.size.x >= battery.size.y {
+        (1.0, 0.0, battery.size.x)
+    } else {
+        (0.0, 1.0, battery.size.y)
+    };
+    ViewerHandle {
+        id: BATTERY_HANDLE_ID.to_owned(),
+        x: battery.at.x as f32,
+        y: battery.at.y as f32,
+        z: z as f32,
+        tangent_x,
+        tangent_y,
+        normal_x: -tangent_y,
+        normal_y: tangent_x,
+        length: length as f32,
+        invalid: false,
+        target: ViewerHandleTarget::Battery,
+    }
+}
+
+pub(super) fn battery_handles(
+    original_handles: &[ViewerHandle],
+    battery: &MechanicalBattery,
+    invalid: bool,
+) -> Vec<ViewerHandle> {
+    let mut result = original_handles.to_vec();
+    for handle in &mut result {
+        if handle.target == ViewerHandleTarget::Battery {
+            handle.x = battery.at.x as f32;
+            handle.y = battery.at.y as f32;
+            handle.invalid = invalid;
+        }
+    }
+    result
+}
+
+/// The battery rests on the bottom case, so its drag respects that body's outline
+/// and openings, read the same way mount drags read theirs.
+pub(super) fn battery_constraints(scene: &CadScene) -> Option<MountMoveConstraints> {
+    let body = scene
+        .mechanical
+        .as_ref()?
+        .part_descriptors
+        .iter()
+        .find(|descriptor| descriptor.role == BodyRole::BottomCase)
+        .map_or("bottom", |descriptor| descriptor.id.as_str());
+    mount_constraints(scene, body)
 }
 
 fn gasket_handle_z(assembly: &MechanicalAssembly) -> f64 {
@@ -271,7 +341,7 @@ pub(super) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<Mount
 }
 
 /// Project the typed Case handle onto the shared geometry-only viewport
-/// handle: gaskets are edit group 0, mounts edit group 1.
+/// handle: gaskets are edit group 0, mounts edit group 1, the battery group 2.
 pub(super) fn viewport_handle(
     handle: &ViewerHandle,
 ) -> boardstudio_web_ui_shared::viewport_3d::ViewportHandle {
@@ -289,6 +359,7 @@ pub(super) fn viewport_handle(
         edit_group: match handle.target {
             ViewerHandleTarget::Gasket { .. } => 0,
             ViewerHandleTarget::Mount { .. } => 1,
+            ViewerHandleTarget::Battery => 2,
         },
     }
 }
@@ -375,6 +446,47 @@ mod tests {
                 },
                 closure
             ]
+        );
+    }
+
+    #[test]
+    fn battery_handle_sits_above_the_battery_layer_and_follows_the_draft() {
+        let mut assembly = empty_assembly();
+        assert!((battery_handle_z(&assembly) - 0.7).abs() < 1e-9);
+        assembly.stack = vec![boardstudio_model::model::MechanicalStackLayer {
+            id: "battery".into(),
+            z: -7.6,
+            thickness: 6.0,
+        }];
+        let z = battery_handle_z(&assembly);
+        assert!((z - (-0.9)).abs() < 1e-9);
+        let mut battery = MechanicalBattery {
+            cable_width: None,
+            size: boardstudio_model::model::Vec3 {
+                x: 20.0,
+                y: 34.0,
+                z: 6.0,
+            },
+            at: Vec2 { x: 10.0, y: 5.0 },
+            cable_exit: Vec2 { x: 10.0, y: 24.0 },
+            preset: None,
+        };
+        let handle = battery_handle(&battery, z);
+        assert_eq!(handle.target, ViewerHandleTarget::Battery);
+        assert_eq!(viewport_handle(&handle).edit_group, 2);
+        assert_eq!(
+            (handle.x, handle.y, handle.length, handle.tangent_y),
+            (10.0, 5.0, 34.0, 1.0)
+        );
+        battery.at = Vec2 { x: 12.0, y: 7.0 };
+        assert_eq!(
+            battery_handles(std::slice::from_ref(&handle), &battery, true),
+            [ViewerHandle {
+                x: 12.0,
+                y: 7.0,
+                invalid: true,
+                ..handle
+            }]
         );
     }
 

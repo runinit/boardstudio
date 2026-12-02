@@ -196,6 +196,25 @@ impl EnclosureDatums {
         occupied_floor_z: f64,
         battery_height: f64,
     ) -> Self {
+        Self::solve_with_occupied_and_battery_top(
+            config,
+            nominal_floor_z,
+            occupied_floor_z,
+            -config.pcb_thickness,
+            battery_height,
+        )
+    }
+
+    /// Solves canonical vertical datums with an explicit battery top Z ceiling
+    /// (`pcb_bottom` when the cell sits in a clear underside pocket, or below
+    /// overlapping switch sockets/pins when stacked deeper in the cavity).
+    pub(super) fn solve_with_occupied_and_battery_top(
+        config: &MechanicalConfiguration,
+        nominal_floor_z: f64,
+        occupied_floor_z: f64,
+        battery_top_z: f64,
+        battery_height: f64,
+    ) -> Self {
         let pcb_top = 0.0;
         let pcb_bottom = -config.pcb_thickness;
         let plate_bottom = config.plate_to_pcb;
@@ -205,7 +224,7 @@ impl EnclosureDatums {
         let bottom_foam_thickness = config.bottom_foam_thickness;
         let bottom_foam_z = pcb_bottom - bottom_foam_thickness;
         let battery_z = if config.battery.is_some() {
-            pcb_bottom - battery_height
+            battery_top_z.min(pcb_bottom) - battery_height
         } else {
             bottom_foam_z - battery_height
         };
@@ -541,6 +560,7 @@ mod tests {
                 z: 6.0,
             },
             cable_width: None,
+            preset: None,
         });
         let datums = EnclosureDatums::solve(&config, -4.0, 6.0);
         assert!(datums.is_valid());

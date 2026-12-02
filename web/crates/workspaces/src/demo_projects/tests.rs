@@ -760,3 +760,236 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
         }
     }
 }
+
+/// Enabling the Case battery auto-places a clear envelope on every demo and
+/// regenerates enclosure bodies with a floor deep enough for the cell.
+#[test]
+fn demo_battery_toggle_regenerates_a_deeper_case() {
+    use boardstudio_core_mechanical::mechanical::inputs::{
+        effective_document_with_contours, effective_inputs,
+    };
+    use boardstudio_model::model::Severity;
+    let target = MechanicalTarget::Board {
+        board_id: "demo-board".into(),
+    };
+    for demo in DEMO_PROJECTS {
+        let name = demo.name;
+        let mut builder = DemoBuilder::open(demo.document()).expect("open demo");
+        let accepted = CoreEngine::new()
+            .open(demo.document())
+            .expect("reopen demo")
+            .scene
+            .board_contours;
+        let case = |doc: &ProjectDoc| {
+            let (effective, contours) =
+                effective_document_with_contours(doc, &target, &accepted).expect("effective");
+            CoreEngine::resolve_mechanical(&effective, &contours)
+        };
+        let floor = |assembly: &boardstudio_model::model::MechanicalAssembly| {
+            assembly
+                .stack
+                .iter()
+                .map(|layer| layer.z)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let before = case(&demo.document());
+        let (doc, _) = builder
+            .commit(EditOperation::ApplyMechanicalEdit {
+                edit: Box::new(MechanicalEdit {
+                    target: target.clone(),
+                    change: MechanicalChange::SetBatteryEnabled(true),
+                    mounting_hole: None,
+                }),
+            })
+            .expect("enable battery");
+        let battery = effective_inputs(&doc, &accepted, &target)
+            .expect("inputs")
+            .configuration
+            .battery
+            .expect("battery envelope");
+        let after = case(&doc);
+        let errors: Vec<_> = after
+            .diagnostics
+            .iter()
+            .filter(|finding| finding.severity == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty() && !after.generation_blocked,
+            "{name} battery {battery:?} must resolve cleanly: {errors:?}"
+        );
+        assert!(
+            after.case.bodies.iter().any(|entry| entry.body.id != "pcb"),
+            "{name} must regenerate enclosure bodies"
+        );
+        assert!(
+            floor(&after) < floor(&before),
+            "{name} floor must drop for the battery: {} -> {}",
+            floor(&before),
+            floor(&after)
+        );
+    }
+}
+
+/// Every battery preset either resolves cleanly on each demo or fails only with
+/// battery findings, in which case Auto-place explains that nothing fits.
+///
+/// Recorded outcomes (`--nocapture` prints them): Studio 60 fits every preset;
+/// Split 42 and Macro 12 fit all presets except `YDL546280` (62 × 80 mm),
+/// stacking wider cells beneath hotswap sockets / switch pins and deepening the
+/// case cavity accordingly.
+#[test]
+fn demo_battery_presets_fit_or_explain() {
+    use boardstudio_core_mechanical::mechanical::inputs::effective_document_with_contours;
+    use boardstudio_model::model::{BATTERY_PRESETS, Severity};
+    let target = MechanicalTarget::Board {
+        board_id: "demo-board".into(),
+    };
+    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: None,
+        }),
+    };
+    for demo in DEMO_PROJECTS {
+        let name = demo.name;
+        let accepted = CoreEngine::new()
+            .open(demo.document())
+            .expect("reopen demo")
+            .scene
+            .board_contours;
+        for preset in BATTERY_PRESETS {
+            let mut builder = DemoBuilder::open(demo.document()).expect("open demo");
+            builder
+                .commit(change(MechanicalChange::SetBatteryEnabled(true)))
+                .expect("enable battery");
+            let (doc, _) = builder
+                .commit(change(MechanicalChange::SetBatteryPreset(Some(
+                    preset.id.into(),
+                ))))
+                .expect("a preset is always selectable");
+            let (effective, contours) =
+                effective_document_with_contours(&doc, &target, &accepted).expect("effective");
+            let assembly = CoreEngine::resolve_mechanical(&effective, &contours);
+            let errors: Vec<String> = assembly
+                .diagnostics
+                .into_iter()
+                .filter(|finding| finding.severity == Severity::Error)
+                .map(|finding| finding.id)
+                .collect();
+            if errors.is_empty() {
+                assert!(
+                    assembly.battery.is_some(),
+                    "{name} {} must publish resolved battery geometry for 3D rendering",
+                    preset.id
+                );
+                println!("{name} {}: fits", preset.id);
+                continue;
+            }
+            println!("{name} {}: {errors:?}", preset.id);
+            assert!(
+                errors.iter().all(|id| id.contains("battery")),
+                "{name} {} reports non-battery errors: {errors:?}",
+                preset.id
+            );
+            let refused = builder
+                .commit(change(MechanicalChange::AutoPlaceBattery))
+                .expect_err("auto-place must explain a misfit");
+            assert!(
+                format!("{refused:?}").contains("No clear underside fits"),
+                "{name} {}: {refused:?}",
+                preset.id
+            );
+        }
+    }
+}
+
+#[test]
+fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_error() {
+    use boardstudio_core_mechanical::mechanical::inputs::effective_document_with_contours;
+    use boardstudio_model::model::{ManufacturingProcessProfile, Severity};
+    let target = MechanicalTarget::Board {
+        board_id: "demo-board".into(),
+    };
+    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: None,
+        }),
+    };
+    let doc = split42("Split 42");
+    let accepted = CoreEngine::new()
+        .open(doc.clone())
+        .expect("open Split 42")
+        .scene
+        .board_contours;
+    let floor = |assembly: &boardstudio_model::model::MechanicalAssembly| {
+        assembly
+            .stack
+            .iter()
+            .map(|layer| layer.z)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut builder = DemoBuilder::open(doc).expect("open Split 42");
+    builder
+        .commit(change(MechanicalChange::SetBatteryEnabled(true)))
+        .expect("enable battery");
+    let (thin_doc, _) = builder
+        .commit(change(MechanicalChange::SetBatteryPreset(Some(
+            "301230".into(),
+        ))))
+        .expect("301230");
+    let (thin_eff, contours) =
+        effective_document_with_contours(&thin_doc, &target, &accepted).expect("effective");
+    let thin = CoreEngine::resolve_mechanical(&thin_eff, &contours);
+    assert!(!thin.generation_blocked, "{:?}", thin.diagnostics);
+    assert!(thin.battery.is_some());
+
+    // 503450 (5.0 x 34 x 50 mm) is wider than the MCU bay, so it stacks below
+    // the Kailh hotswap sockets inside a split half and drops the case floor.
+    let (wide_doc, _) = builder
+        .commit(change(MechanicalChange::SetBatteryPreset(Some(
+            "503450".into(),
+        ))))
+        .expect("503450");
+    let (wide_eff, contours) =
+        effective_document_with_contours(&wide_doc, &target, &accepted).expect("effective");
+    let wide = CoreEngine::resolve_mechanical(&wide_eff, &contours);
+    assert!(!wide.generation_blocked, "{:?}", wide.diagnostics);
+    assert!(wide.battery.is_some());
+    assert!(
+        floor(&wide) < floor(&thin),
+        "503450 below hotswap sockets must drop the floor below 301230: {} vs {}",
+        floor(&wide),
+        floor(&thin)
+    );
+
+    // Oversized YDL546280 under CNC metal must report only battery containment
+    // errors, never a spurious cascade `dfm:web:bottom` on an un-fitted port.
+    builder
+        .commit(change(MechanicalChange::SetManufacturingPreset {
+            part_id: "bottom".into(),
+            profile: ManufacturingProcessProfile::JlcCncMetal,
+        }))
+        .expect("cnc preset");
+    let (oversized_doc, _) = builder
+        .commit(change(MechanicalChange::SetBatteryPreset(Some(
+            "YDL546280".into(),
+        ))))
+        .expect("YDL546280");
+    let (ov_eff, contours) =
+        effective_document_with_contours(&oversized_doc, &target, &accepted).expect("effective");
+    let ov = CoreEngine::resolve_mechanical(&ov_eff, &contours);
+    let errors: Vec<String> = ov
+        .diagnostics
+        .iter()
+        .filter(|f| f.severity == Severity::Error)
+        .map(|f| f.id.clone())
+        .collect();
+    assert!(!errors.is_empty());
+    assert!(
+        errors.iter().all(|id| id.contains("battery")),
+        "oversized CNC battery must not emit spurious cascade DFM errors: {errors:?}"
+    );
+}

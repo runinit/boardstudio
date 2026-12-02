@@ -1,7 +1,7 @@
 //! Default configurations and application of one typed mechanical change.
 use super::super::change::{
     MechanicalChange, MechanicalCriticalFitTextField, MechanicalDimension,
-    MechanicalHardwareTextField, MechanicalMountCollection,
+    MechanicalHardwareTextField, MechanicalMountCollection, MechanicalTarget,
 };
 use super::super::inferred_switch_family;
 use super::validation::{
@@ -136,10 +136,11 @@ pub(super) fn apply_change(
     change: &MechanicalChange,
     document: &mut ProjectDoc,
     board_contours: &[BoardContours],
-    board_id: &str,
+    target: &MechanicalTarget,
     identity_floor: IdentityFloor,
     changed: &mut Vec<String>,
 ) -> Result<(), String> {
+    let board_id = &super::target_board_id(document, target)?;
     let previous = configuration.clone();
     // Each domain owns its variants; exactly one handles the change. Anything
     // else is a lifecycle change, which the staged apply routes elsewhere.
@@ -150,6 +151,7 @@ pub(super) fn apply_change(
         change,
         &mut *document,
         board_contours,
+        target,
         board_id,
         changed,
     )?
@@ -287,6 +289,9 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::SetPartSocket { .. }
         | MechanicalChange::SetPartStackedOn { .. }
         | MechanicalChange::SetBatteryEnabled(_)
+        | MechanicalChange::SetBatteryPreset(_)
+        | MechanicalChange::SetBatteryPlacement { .. }
+        | MechanicalChange::AutoPlaceBattery
         | MechanicalChange::SetClosureInsertPreset(_)
         | MechanicalChange::SetClosureDrive(_)
         | MechanicalChange::SetClosureInstallation(_)

@@ -202,6 +202,7 @@ fn battery_edges_crossing_a_notch_or_enclosing_a_hole_are_reported() {
         },
         cable_exit: Vec2 { x: 15., y: 14. },
         cable_width: Some(1.),
+        preset: None,
     });
     doc.mechanical = Some(configuration);
     let outer = rectangle(0., 0., 20., 20.);

@@ -123,11 +123,12 @@ pub(super) fn apply_automatic_battery(
     document: &ProjectDoc,
     effective_config: &mut MechanicalConfiguration,
     contours: &[Contour],
+    base: Option<&[Contour]>,
     keepouts: &mut KeepoutMap,
     diagnostics: &mut Vec<Finding>,
 ) {
     if effective_config.battery.is_none() && inputs::wants_wireless_battery(document) {
-        effective_config.battery = placement::battery(effective_config, contours, keepouts);
+        effective_config.battery = placement::battery(effective_config, contours, base, keepouts);
         if let Some(battery) = &effective_config.battery {
             keepouts.add_battery(battery, effective_config.clearance);
         } else {

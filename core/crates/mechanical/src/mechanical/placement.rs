@@ -2,7 +2,7 @@
 
 use super::gasket::ring_edges;
 use super::keepouts::{Keepout, KeepoutKind, KeepoutMap, edge_distance};
-use super::part_geometry::battery_keepout;
+use super::part_geometry::{battery_keepout, mount_hits_battery_access};
 use crate::geometry2d::{contour_bounds, distance, points_bounds, polygon_within_contours};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
@@ -28,35 +28,101 @@ fn grid(contours: &[Contour], inset: f64) -> impl Iterator<Item = Vec2> + '_ {
         })
 }
 
+/// A battery size to fit, searched outward from `near` (the outline center when
+/// `None`) so a refit stays close to where the user put the cell.
+pub(crate) struct BatteryFit {
+    pub(crate) size: Vec3,
+    pub(crate) cable_width: Option<f64>,
+    pub(crate) near: Option<Vec2>,
+}
+
+/// The automatic reference cell: 30 × 20 × 6 mm, else 25 × 15 × 5 mm.
 pub(super) fn battery(
     config: &MechanicalConfiguration,
     contours: &[Contour],
+    base: Option<&[Contour]>,
     map: &KeepoutMap,
+) -> Option<MechanicalBattery> {
+    [(30., 20., 6.), (25., 15., 5.)]
+        .into_iter()
+        .find_map(|(x, y, z)| {
+            let fit = BatteryFit {
+                size: Vec3 { x, y, z },
+                cable_width: Some(2.),
+                near: None,
+            };
+            battery_fit(config, contours, base, map, &fit)
+        })
+}
+
+/// The first clear spot for `fit` in either orientation, with its cable exit a
+/// short stub past one edge. A spot is clear when the cell and cable envelope stay
+/// inside the outline, off every keepout in the battery's z band, and off every
+/// stored mount (the same test resolution applies). A PCB with gasket tabs or
+/// flex slots also keeps the cell inside its `base` outline, so the cell never
+/// claims a tab lobe that the tab's support pocket needs.
+pub(super) fn battery_fit(
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    base: Option<&[Contour]>,
+    map: &KeepoutMap,
+    fit: &BatteryFit,
 ) -> Option<MechanicalBattery> {
     let (min, max) = contour_bounds(contours);
     let center = Vec2 {
         x: (min.x + max.x) / 2.,
         y: (min.y + max.y) / 2.,
     };
+    let near = fit.near.unwrap_or(center);
     let margin = config.clearance.max(0.5);
     let pcb_bottom = map.pcb_bottom();
-    let fits = |battery: &MechanicalBattery| {
+    let mounts: Vec<&Mount> = config
+        .mounts
+        .iter()
+        .chain(config.closure_mounts.iter().flatten())
+        .collect();
+    // On a tabbed PCB, gasket tab pockets extend `ROOT_OVERLAP` (0.6 mm) inward
+    // across the base outline edge; keep the battery's keepout clear of that
+    // root band so auto-placed cells never trigger `gasket-fit` conflicts.
+    let base_margin = margin.max(config.clearance + 0.65);
+    let fits = |battery: &MechanicalBattery, allow_below_switches: bool| {
         let points = battery_keepout(battery, margin);
         let bounds = points_bounds(&points);
-        !map.overlaps_in_z_range(&points, bounds, pcb_bottom - battery.size.z, pcb_bottom)
+        let top = if allow_below_switches {
+            map.battery_ceiling_z(&points, bounds, config.clearance)
+        } else {
+            pcb_bottom
+        };
+        !map.overlaps_in_z_range(&points, bounds, top - battery.size.z, top)
             && polygon_within_contours(&points, contours)
+            && base.is_none_or(|base| {
+                polygon_within_contours(&battery_keepout(battery, base_margin), base)
+            })
+            && !mounts
+                .iter()
+                .any(|mount| mount_hits_battery_access(&points, mount))
     };
-    for (long, short, z) in [(30., 20., 6.), (25., 15., 5.)] {
-        let mut positions: Vec<_> = grid(contours, short / 2. + margin)
-            .chain(std::iter::once(center))
-            .collect();
-        positions.sort_by(|a, b| {
-            distance(*a, center)
-                .total_cmp(&distance(*b, center))
-                .then(a.x.total_cmp(&b.x))
-                .then(a.y.total_cmp(&b.y))
-        });
-        for at in positions {
+    let Vec3 {
+        x: long,
+        y: short,
+        z,
+    } = fit.size;
+    let mut positions: Vec<_> = grid(contours, long.min(short) / 2. + margin)
+        .chain([center, near])
+        .collect();
+    positions.sort_by(|a, b| {
+        distance(*a, near)
+            .total_cmp(&distance(*b, near))
+            .then(a.x.total_cmp(&b.x))
+            .then(a.y.total_cmp(&b.y))
+    });
+    // Pass 1 prefers a flush-under-PCB pocket clear of switch sockets/pins so
+    // the case stays shallow; Pass 2 stacks below switch sockets/pins (while
+    // still avoiding mounts, stabilizers, ports, modules, and backside parts)
+    // so wider cells fit inside populated hotswap/soldered boards by deepening
+    // the cavity.
+    for allow_below_switches in [false, true] {
+        for &at in &positions {
             for (x, y) in [(long, short), (short, long)] {
                 // Route toward the nearest controller when possible. The exit is a
                 // short clear length of cable past the cell, reserved with the pack.
@@ -96,9 +162,10 @@ pub(super) fn battery(
                         at,
                         cable_exit,
                         size: Vec3 { x, y, z },
-                        cable_width: Some(2.),
+                        cable_width: fit.cable_width,
+                        preset: None,
                     };
-                    if fits(&battery) {
+                    if fits(&battery, allow_below_switches) {
                         return Some(battery);
                     }
                 }

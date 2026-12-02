@@ -80,6 +80,7 @@ fn keepout_entries_have_finite_z_extents() {
             z: 6.0,
         },
         cable_width: None,
+        preset: None,
     });
     config.mounts.push(Mount {
         id: "boss".into(),
@@ -186,15 +187,31 @@ fn mounts_and_batteries_avoid_only_obstacles_in_their_z_slice() {
         .mounts_in_z_range(2.2, 3.0, 1, "boss-", z_range)
         .is_empty()
     };
-    for (z, height, kind, mount_range, fits) in [
+    for (z, height, kind, mount_range, fits_mount, fits_battery) in [
         (
             4.0,
             4.0,
             KeepoutKind::PortAccessCorridor,
             (-6.0, -1.6),
             true,
+            true,
         ),
-        (-3.6, 2.0, KeepoutKind::HotswapSocket, (-6.0, -1.6), false),
+        (
+            -3.6,
+            2.0,
+            KeepoutKind::HotswapSocket,
+            (-6.0, -1.6),
+            false,
+            true,
+        ),
+        (
+            -12.0,
+            10.4,
+            KeepoutKind::ComponentBody,
+            (-6.0, -1.6),
+            false,
+            false,
+        ),
     ] {
         map.add_volume(
             "obstacle",
@@ -207,13 +224,24 @@ fn mounts_and_batteries_avoid_only_obstacles_in_their_z_slice() {
             &config,
         );
         let (lo, hi) = mount_range;
-        assert_eq!(searches_yield_mounts(&map, mount_range), fits);
-        assert_eq!(battery(&config, &contours, &map).is_some(), fits);
+        assert_eq!(searches_yield_mounts(&map, mount_range), fits_mount);
+        let placed = battery(&config, &contours, None, &map);
+        assert_eq!(placed.is_some(), fits_battery);
+        if kind == KeepoutKind::HotswapSocket {
+            let cell = placed.expect("battery stacks below hotswap sockets");
+            let env = crate::mechanical::part_geometry::battery_keepout(&cell, config.clearance);
+            assert!(
+                map.battery_ceiling_z(&env, points_bounds(&env), config.clearance)
+                    <= -3.6 - config.clearance + 1e-9
+            );
+        }
         assert_eq!(
             map.overlaps_in_z_range(points, points_bounds(points), lo, hi),
-            !fits
+            !fits_mount
         );
-        assert!(map.clear_circle_in_z_range(at, 2.0, lo, hi, &[KeepoutKind::HotswapSocket]));
+        if kind == KeepoutKind::HotswapSocket {
+            assert!(map.clear_circle_in_z_range(at, 2.0, lo, hi, &[KeepoutKind::HotswapSocket]));
+        }
     }
     // The lower socket and a port ending at Z=8 both clear a boss starting at Z=8.
     assert!(searches_yield_mounts(&map, (8.0, 12.0)));
@@ -377,7 +405,7 @@ fn battery_search_uses_a_clear_void_when_the_center_is_occupied() {
         .len(),
         1
     );
-    let battery = crate::mechanical::placement::battery(config, &pcb, &map).unwrap();
+    let battery = crate::mechanical::placement::battery(config, &pcb, None, &map).unwrap();
     assert!((battery.at.x - 45.).abs() >= 18.);
     let inputs = crate::mechanical::effective_inputs(
         &doc,
@@ -694,14 +722,19 @@ fn automatic_battery_uses_free_underside_between_dense_switches() {
     let solder_switch = generator_definition("mx", "ceoloide/switch_mx", json!({"hotswap": false}));
     let mut full_doc = configured(dense_solder, vec![solder_switch]);
     full_doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    let full_config = full_doc.mechanical.as_ref().unwrap();
     let full_map = occupy(&full_doc);
+    let stacked = crate::mechanical::placement::battery(full_config, &pcb, None, &full_map)
+        .expect("dense switch board stacks battery beneath switch pins");
+    let stacked_env =
+        crate::mechanical::part_geometry::battery_keepout(&stacked, full_config.clearance);
     assert!(
-        crate::mechanical::placement::battery(
-            full_doc.mechanical.as_ref().unwrap(),
-            &pcb,
-            &full_map
-        )
-        .is_none()
+        full_map.battery_ceiling_z(
+            &stacked_env,
+            points_bounds(&stacked_env),
+            full_config.clearance
+        ) < -full_config.pcb_thickness - 2.0,
+        "stacked battery must drop below soldered switch pins"
     );
 
     for hotswap in [false, true] {
@@ -731,7 +764,7 @@ fn automatic_battery_uses_free_underside_between_dense_switches() {
         doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
         let config = doc.mechanical.as_ref().unwrap();
         let map = occupy(&doc);
-        let battery = crate::mechanical::placement::battery(config, &pcb, &map).unwrap();
+        let battery = crate::mechanical::placement::battery(config, &pcb, None, &map).unwrap();
         let envelope =
             crate::mechanical::part_geometry::battery_keepout(&battery, config.clearance);
         assert!(map.entries().iter().any(|entry| {

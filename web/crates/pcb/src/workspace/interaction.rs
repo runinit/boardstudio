@@ -221,7 +221,7 @@ pub(super) fn part_pointer_down(
             return;
         };
         let client = (f64::from(request.client_x), f64::from(request.client_y));
-        if (gesture_host.space_down)() {
+        if (gesture_host.pan_armed)() {
             (gesture_host.begin_pan)(
                 request.pointer_id as i32,
                 client,
@@ -345,7 +345,7 @@ pub(super) fn empty_hit(
     use_callback(move |event: PointerEvent| {
         if event.trigger_button() != Some(MouseButton::Primary)
             || (gesture_host.is_busy)()
-            || (gesture_host.space_down)()
+            || (gesture_host.pan_armed)()
         {
             return;
         }

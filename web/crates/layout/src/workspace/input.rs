@@ -20,6 +20,9 @@ pub struct LayoutInput {
 pub fn use_layout_input() -> LayoutInput {
     let interaction = crate::canvas_interaction::use_layout_interaction();
     use_context_provider(|| interaction);
+    use_context_provider(|| {
+        boardstudio_web_ui_shared::canvas_surface::PanUiSignal(interaction.pan_ui())
+    });
     let input = LayoutInput {
         keyboard: use_hook(|| CopyValue::new(None)),
         cancel_placement: use_hook(|| CopyValue::new(None)),
@@ -60,7 +63,11 @@ impl LayoutInput {
             )
             .is_some()
         });
-        let code = CanvasKey::new(&event.key().to_string(), &event.code().to_string());
+        let mut code = CanvasKey::new(&event.key().to_string(), &event.code().to_string());
+        let modifiers = event.modifiers();
+        if code == CanvasKey::PanTool && (modifiers.ctrl() || modifiers.meta() || modifiers.alt()) {
+            code = CanvasKey::Other;
+        }
         let canvas = layout
             || (canvas
                 && (code == CanvasKey::Escape

@@ -112,6 +112,16 @@ pub enum MechanicalChange {
     InitializeClosures,
     Disable,
     SetBatteryEnabled(bool),
+    /// Sizes the battery from a preset and refits it near its current spot;
+    /// `None` keeps the size as a custom one.
+    SetBatteryPreset(Option<String>),
+    /// Moves the cell and its cable exit together (one drag commit).
+    SetBatteryPlacement {
+        at: Vec2,
+        cable_exit: Vec2,
+    },
+    /// Refits the current size on the nearest clear underside.
+    AutoPlaceBattery,
     SetClosureInsertPreset(String),
     SetClosureDrive(ScrewDrive),
     SetClosureInstallation(InsertInstallation),

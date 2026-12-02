@@ -7,6 +7,7 @@ use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{Pad, PartDefinition, Side, Vec2};
 use boardstudio_web_ui_model::PtrRc;
 use boardstudio_web_ui_shared::canvas_layers::{LayerPanel, LayerToggleButton};
+use boardstudio_web_ui_shared::local_pan_zoom::PanZoomSvg;
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -372,12 +373,10 @@ pub fn PartsPreviewPanel(
             if let Some(notice) = definition.envelope_notice.as_deref().filter(|notice| !notice.is_empty()) {
                 div { role: "status", Callout { variant: CalloutVariant::Warning, "{notice}" } }
             }
-            svg {
-                class: "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px] [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:flex-1 [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:h-[180px]",
-                view_box: "{content.view_box}",
-                preserve_aspect_ratio: "xMidYMid meet",
-                role: "img",
-                "aria-label": "{definition.name} footprint preview",
+            PanZoomSvg {
+                class: "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px] [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:flex-1 [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:h-[180px]".to_owned(),
+                view_box: content.view_box.clone(),
+                aria_label: format!("{} footprint preview", definition.name),
                 g { transform: "scale(1,-1)",
                     for (part_index, member) in content.members.iter().enumerate() {
                         { let part_hidden = hidden.contains(&format!("part:{part_index}"));

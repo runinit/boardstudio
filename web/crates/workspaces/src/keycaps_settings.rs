@@ -2,6 +2,7 @@
 use super::keycaps_scene::{KeycapsKey, KeycapsView};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_model::keycaps::COLORWAY_PRESETS;
 use boardstudio_model::model::{
     EditOperation, KeycapBoardChange, KeycapBoardSettings, KeycapKeyChange, KeycapKeySettings,
     KeycapMatrixChange, KeycapMatrixSettings, KeycapMount, KeycapProfile, ProjectDoc, Vec2,
@@ -19,64 +20,6 @@ use boardstudio_web_ui_shared::ui::{
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
-
-struct ColorwayPreset {
-    name: &'static str,
-    cap: &'static str,
-    legend: &'static str,
-    chips: [&'static str; 4],
-}
-
-const COLORWAY_PRESETS: [ColorwayPreset; 8] = [
-    ColorwayPreset {
-        name: "Graphite Lab",
-        cap: "#252a32",
-        legend: "#edf1f7",
-        chips: ["#252a32", "#3a414d", "#8e5aa5", "#edf1f7"],
-    },
-    ColorwayPreset {
-        name: "Botanical Teal",
-        cap: "#397568",
-        legend: "#f5f7f6",
-        chips: ["#397568", "#599184", "#d8e4df", "#1e2a28"],
-    },
-    ColorwayPreset {
-        name: "Dolch Dark",
-        cap: "#2d3035",
-        legend: "#e6e8ec",
-        chips: ["#2d3035", "#5a5f66", "#b89660", "#e6e8ec"],
-    },
-    ColorwayPreset {
-        name: "Terminal",
-        cap: "#1d2420",
-        legend: "#7fd696",
-        chips: ["#1d2420", "#2f4739", "#5ca874", "#9ee6b2"],
-    },
-    ColorwayPreset {
-        name: "Porcelain",
-        cap: "#ece8df",
-        legend: "#182331",
-        chips: ["#ece8df", "#d4cfc4", "#55718f", "#182331"],
-    },
-    ColorwayPreset {
-        name: "Orchid Dusk",
-        cap: "#3d2f45",
-        legend: "#f3e8f8",
-        chips: ["#3d2f45", "#694a78", "#c27ba0", "#f3e8f8"],
-    },
-    ColorwayPreset {
-        name: "Red Clay",
-        cap: "#8c4a3c",
-        legend: "#f7efe8",
-        chips: ["#e6d4c3", "#8c4a3c", "#4f6d5c", "#262322"],
-    },
-    ColorwayPreset {
-        name: "North Coast",
-        cap: "#29445c",
-        legend: "#f0f5fa",
-        chips: ["#dce6ef", "#6286a3", "#d69d52", "#29445c"],
-    },
-];
 
 pub const PROFILES: [KeycapProfile; 8] = [
     KeycapProfile::Cherry,
@@ -168,21 +111,26 @@ impl KeycapsSettingsActions {
             else {
                 return Resolution::Retire("This keycap board no longer exists.".into());
             };
-            if matrix_ids.iter().any(|id| {
-                !document.matrices.iter().any(|matrix| {
-                    matrix.id == *id
-                        && (matrix.board_id.as_deref() == Some(board.id.as_str())
-                            || matrix
-                                .part_ids
-                                .iter()
-                                .any(|part| board.part_ids.contains(part)))
+            let canonical_ids = matrix_ids
+                .iter()
+                .filter(|id| {
+                    document.matrices.iter().any(|matrix| {
+                        matrix.id == **id
+                            && (matrix.board_id.as_deref() == Some(board.id.as_str())
+                                || matrix
+                                    .part_ids
+                                    .iter()
+                                    .any(|part| board.part_ids.contains(part)))
+                    })
                 })
-            }) {
+                .cloned()
+                .collect::<Vec<_>>();
+            if canonical_ids.is_empty() {
                 return Resolution::Retire(
                     "A keycap matrix no longer belongs to this board.".into(),
                 );
             }
-            let changed = matrix_ids
+            let changed = canonical_ids
                 .iter()
                 .filter(|id| {
                     document
@@ -682,6 +630,7 @@ mod tests {
                 },
                 size: Vec2 { x: 18.0, y: 18.0 },
                 color: Rc::from("#ffffff"),
+                legend_color: Rc::from("#182331"),
                 legend: Rc::from("A"),
                 legend_source: crate::keycaps_scene::LegendSource::Binding,
                 binding_label: Rc::from("A"),

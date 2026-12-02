@@ -599,7 +599,7 @@ fn CaseViewportStage(
                     scene: displayed_scene,
                     preview: preview.clone(),
                     toolbar_extra,
-                    edit_labels: vec!["Edit gaskets", "Edit mounts"],
+                    edit_labels: vec!["Edit gaskets", "Edit mounts", "Edit battery"],
                     edit_mode: Some(edit_mode),
                     handle_source: exact_scene.clone(),
                     handles: handles.iter().map(crate::case_handles::viewport_handle).collect(),

@@ -636,12 +636,18 @@ pub(super) fn resolve_battery_space(
         .iter()
         .all(|v| v.is_finite())
             || !crate::geometry2d::polygon_within_contours(&envelope, contours)
-            || !inside_outline(battery.cable_exit, contours)
         {
             resolver.issue(
                 "battery-containment",
                 Severity::Error,
-                "Battery envelope or cable exit lies outside the assembly outline.",
+                "Battery envelope lies outside the assembly outline.",
+                vec!["battery".into()],
+            );
+        } else if !inside_outline(battery.cable_exit, contours) {
+            resolver.issue(
+                "battery-exit-containment",
+                Severity::Error,
+                "Battery cable exit lies outside the assembly outline.",
                 vec!["battery".into()],
             );
         }
@@ -668,10 +674,7 @@ pub(super) fn resolve_battery_space(
                 .iter()
                 .chain(config.closure_mounts.iter().flatten())
             {
-                let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.;
-                if boardstudio_contracts::polygon_contains(&access, mount.at)
-                    || super::keepouts::edge_distance(&access, mount.at) < radius
-                {
+                if mount_hits_battery_access(&access, mount) {
                     resolver.issue(
                         &format!("battery-mount:{}", mount.id),
                         Severity::Error,
@@ -744,7 +747,47 @@ fn battery_access_envelope(
     convex_envelope(access_points)
 }
 
-pub(super) fn battery_keepout(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
+/// Whether a mount's boss (or hole) reaches into a battery access polygon.
+pub(super) fn mount_hits_battery_access(access: &[Vec2], mount: &Mount) -> bool {
+    let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.;
+    boardstudio_contracts::polygon_contains(access, mount.at)
+        || super::keepouts::edge_distance(access, mount.at) < radius
+}
+
+/// The cable exit for `battery` resized to `size`, kept on the same cell edge.
+///
+/// An exit past one edge keeps its stub length beyond that edge and its offset
+/// along it (clamped to the new edge); an exit inside the cell is left alone.
+pub fn resized_battery_exit(battery: &MechanicalBattery, size: Vec3) -> Vec2 {
+    let offset = Vec2 {
+        x: battery.cable_exit.x - battery.at.x,
+        y: battery.cable_exit.y - battery.at.y,
+    };
+    let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
+    let (beyond_x, beyond_y) = (offset.x.abs() - hx, offset.y.abs() - hy);
+    if beyond_x <= 0.0 && beyond_y <= 0.0 {
+        return battery.cable_exit;
+    }
+    let (nx, ny) = (size.x / 2.0, size.y / 2.0);
+    let exit = if beyond_x >= beyond_y {
+        Vec2 {
+            x: offset.x.signum() * (nx + beyond_x),
+            y: offset.y.clamp(-ny, ny),
+        }
+    } else {
+        Vec2 {
+            x: offset.x.clamp(-nx, nx),
+            y: offset.y.signum() * (ny + beyond_y),
+        }
+    };
+    Vec2 {
+        x: battery.at.x + exit.x,
+        y: battery.at.y + exit.y,
+    }
+}
+
+/// The battery's cell-and-cable keepout polygon, `margin` mm clear of the cell.
+pub fn battery_keepout(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
     let envelope = battery_envelope(battery, margin);
     battery_access_envelope(
         battery,

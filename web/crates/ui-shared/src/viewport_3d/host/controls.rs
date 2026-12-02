@@ -516,6 +516,7 @@ fn viewer_control_icon(label: &str) -> Element {
         "Edit mounts" => {
             "M10 2v4M10 14v4M2 10h4M14 10h4M15 10a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"
         }
+        "Edit battery" => "M2 6h14v8H2zM16 8h2v4h-2M5 9v2M8 9v2",
         "View controls" => "M2 5h16M2 10h16M2 15h16M6 3v4M14 8v4M8 13v4",
         _ => "m10 2 7 4v8l-7 4-7-4V6ZM3 6l7 4 7-4M10 10v8",
     };

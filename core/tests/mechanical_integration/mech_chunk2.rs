@@ -786,6 +786,7 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     },
                     at: Vec2::default(),
                     cable_exit: Vec2 { x: 16.0, y: 0.0 },
+                    preset: None,
                 });
                 // An authored closure must pass through the frame wall on sheet cases.
                 config.wall_thickness = if mount_style == Gasket { 2.0 } else { 8.0 };

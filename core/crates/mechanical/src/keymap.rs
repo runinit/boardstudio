@@ -4,6 +4,27 @@ pub use boardstudio_model::keymap::*;
 use std::collections::BTreeMap;
 
 pub fn apply_edit(doc: &mut ProjectDoc, change: &KeymapChange) -> Result<Vec<String>, String> {
+    let (map, targets) = edit(doc, change)?;
+    doc.keymap = Some(map);
+    Ok(targets)
+}
+
+/// Applies `change` to the canonical keymap, validating key and encoder identity
+/// against `resolved` so derived mirror halves are addressable.
+pub fn apply_edit_resolved(
+    doc: &mut ProjectDoc,
+    resolved: &ProjectDoc,
+    change: &KeymapChange,
+) -> Result<Vec<String>, String> {
+    let (map, targets) = edit(resolved, change)?;
+    doc.keymap = Some(map);
+    Ok(targets)
+}
+
+fn edit(
+    doc: &ProjectDoc,
+    change: &KeymapChange,
+) -> Result<(KeymapConfiguration, Vec<String>), String> {
     let mut map = doc.keymap.clone().unwrap_or_default();
     let targets = match change {
         KeymapChange::EditMacro { macro_id, change } => {
@@ -140,8 +161,7 @@ pub fn apply_edit(doc: &mut ProjectDoc, change: &KeymapChange) -> Result<Vec<Str
         }
     };
     validate(&map)?;
-    doc.keymap = Some(map);
-    Ok(targets)
+    Ok((map, targets))
 }
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ pub mod inspector_primitives;
 pub mod keyboard;
 pub mod layer_dock;
 pub mod layout_camera;
+pub mod local_pan_zoom;
 pub mod model_asset_import;
 pub mod notifications;
 pub mod objects_tree;

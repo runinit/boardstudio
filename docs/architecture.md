@@ -124,7 +124,8 @@ worker-host browser tests run there through the page binary's `test-support`
 seams); everything else proves itself natively, with
 `runtime::test_support` fixtures bridging the two worlds.
 
-See [development commands](../README.md), [product purpose](../PRODUCT.md),
+See [case generation pipeline](architecture-case-generation.md),
+[development commands](../README.md), [product purpose](../PRODUCT.md),
 [design system](../DESIGN.md), [domain terminology](../GLOSSARY.md) and
 [coding standards](../CODING_STANDARDS.md). The [documentation
 index](README.md) separates current references from design, research and

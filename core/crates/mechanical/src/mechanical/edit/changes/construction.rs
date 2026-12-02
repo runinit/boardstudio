@@ -1,7 +1,10 @@
 //! Case-body construction, battery, process and profile-engagement changes.
 use super::*;
 use crate::mechanical::gasket::{canonical_tab_sites, outer_rings};
+use crate::mechanical::inputs::fit_battery;
 use crate::mechanical::material_is_valid;
+use crate::mechanical::placement::BatteryFit;
+use crate::mechanical::resized_battery_exit;
 use std::collections::BTreeSet;
 
 /// Applies one change in this domain, or `None` when another domain owns it.
@@ -10,6 +13,7 @@ pub(super) fn try_apply(
     change: &MechanicalChange,
     document: &mut ProjectDoc,
     board_contours: &[BoardContours],
+    target: &MechanicalTarget,
     board_id: &str,
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
@@ -28,22 +32,80 @@ pub(super) fn try_apply(
                 if configuration.battery.is_some() {
                     return Err("A battery envelope is already configured.".into());
                 }
-                configuration.battery = Some(MechanicalBattery {
-                    cable_width: Some(2.0),
-                    size: Vec3 {
-                        x: 30.0,
-                        y: 20.0,
-                        z: 6.0,
-                    },
-                    at: Vec2 { x: 0.0, y: 0.0 },
-                    cable_exit: Vec2 { x: 0.0, y: 0.0 },
-                });
+                let battery = crate::mechanical::inputs::manual_battery(
+                    document,
+                    board_contours,
+                    target,
+                    configuration,
+                )?;
+                configuration.battery_height = battery.size.z;
+                configuration.battery = Some(battery);
             } else {
                 if configuration.battery.is_none() {
                     return Err("There is no battery envelope to remove.".into());
                 }
                 configuration.battery = None;
+                configuration.battery_height = 0.0;
             }
+        }
+        MechanicalChange::SetBatteryPreset(preset) => {
+            let mut battery = configuration
+                .battery
+                .clone()
+                .ok_or("Add a battery envelope before choosing its size.")?;
+            if let Some(id) = preset {
+                let preset =
+                    battery_preset(id).ok_or_else(|| format!("Unknown battery size {id:?}."))?;
+                let fit = BatteryFit {
+                    size: preset.size,
+                    cable_width: battery.cable_width,
+                    near: Some(battery.at),
+                };
+                // A size that fits nowhere stays where it was, resized in place, so
+                // the user can still drag it; resolution reports the conflict.
+                battery = fit_battery(document, board_contours, target, configuration, &fit)?
+                    .unwrap_or_else(|| MechanicalBattery {
+                        cable_exit: resized_battery_exit(&battery, preset.size),
+                        size: preset.size,
+                        ..battery
+                    });
+            }
+            battery.preset = preset.clone();
+            configuration.battery_height = battery.size.z;
+            configuration.battery = Some(battery);
+        }
+        MechanicalChange::SetBatteryPlacement { at, cable_exit } => {
+            for value in [at.x, at.y, cable_exit.x, cable_exit.y] {
+                validate_dimension(MechanicalDimension::BatteryPositionX, value)?;
+            }
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("The battery envelope was removed before this move.")?;
+            battery.at = *at;
+            battery.cable_exit = *cable_exit;
+        }
+        MechanicalChange::AutoPlaceBattery => {
+            let battery = configuration
+                .battery
+                .clone()
+                .ok_or("Add a battery envelope before auto-placing it.")?;
+            let fit = BatteryFit {
+                size: battery.size,
+                cable_width: battery.cable_width,
+                near: Some(battery.at),
+            };
+            let placed = fit_battery(document, board_contours, target, configuration, &fit)?
+                .ok_or_else(|| {
+                    format!(
+                        "No clear underside fits a {} × {} mm battery on this board.",
+                        battery.size.x, battery.size.y
+                    )
+                })?;
+            configuration.battery = Some(MechanicalBattery {
+                preset: battery.preset,
+                ..placed
+            });
         }
         MechanicalChange::SetMethod(method) => configuration.method = method.clone(),
         MechanicalChange::SetBottomStyle(style) => {

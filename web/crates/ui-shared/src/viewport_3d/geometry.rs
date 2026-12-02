@@ -13,10 +13,11 @@ mod glyph;
 mod keycap;
 mod legend;
 
+use boardstudio_model::keycaps::resolve_keycap_colors;
 use keycap::{
     procedural_keycap_color, procedural_keycap_shape, push_keycap_mesh, push_tapered_prism,
 };
-use legend::{keycap_legend_mesh, legend_color};
+use legend::{key_role, keycap_legend_mesh, legend_color};
 pub(super) use legend::{legacy_key_bindings, procedural_legend};
 
 pub(super) fn board_packet(
@@ -428,9 +429,19 @@ pub(super) fn procedural_layout_bodies_filtered(
                     .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
                 let bw = (cap.x as f32 - 0.9).max(6.0);
                 let bd = (cap.y as f32 - 0.9).max(6.0);
-                let cap_color = key_settings
-                    .and_then(|s| s.color.as_deref())
-                    .or(board_keycap_settings.map(|s| s.color.as_str()))
+                // Same role palette as the 2D Keycaps view and the CAD `KeycapSpec`.
+                let role_colors = board_keycap_settings.map(|board| {
+                    resolve_keycap_colors(
+                        &board.color,
+                        &board.legend_color,
+                        key_settings.and_then(|s| s.color.as_deref()),
+                        key_role(document, board_id, &part.id),
+                    )
+                });
+                let cap_color = role_colors
+                    .as_ref()
+                    .map(|colors| colors.cap.as_str())
+                    .or(key_settings.and_then(|s| s.color.as_deref()))
                     .unwrap_or(default_keycap_color);
                 let mut mesh = (Vec::with_capacity(324), Vec::with_capacity(324));
                 let top = push_keycap_mesh(
@@ -450,7 +461,7 @@ pub(super) fn procedural_layout_bodies_filtered(
                 if let Some(legend) = procedural_legend(document, board_id, &part.id, key_settings)
                 {
                     let ink = legend_color(
-                        board_keycap_settings.map(|s| s.legend_color.as_str()),
+                        role_colors.as_ref().map(|colors| colors.legend.as_str()),
                         cap_color,
                     );
                     let mut marking =
@@ -1520,5 +1531,75 @@ mod tests {
             max_z(&sa),
             max_z(&choc)
         );
+    }
+    #[test]
+    fn procedural_keycaps_use_the_role_palette_shared_with_2d_and_cad() {
+        use boardstudio_model::keycaps::{COLORWAY_PRESETS, KeycapKeyRole, classify_key_role};
+        use boardstudio_model::keymap::KeyBinding;
+        use boardstudio_model::model::{KeycapBoardSettings, KeycapConfiguration};
+        use boardstudio_web_runtime::test_support::TestDoc;
+
+        let preset = &COLORWAY_PRESETS[0];
+        let doc = TestDoc::new("roles")
+            .board("board-1", &["home", "tab", "alpha"])
+            .part("home", 0.0, 0.0)
+            .part("tab", 20.0, 0.0)
+            .part("alpha", 40.0, 0.0)
+            .with(|doc| {
+                let mut config = KeycapConfiguration::default();
+                config.boards.insert(
+                    "board-1".into(),
+                    KeycapBoardSettings {
+                        color: preset.cap.into(),
+                        legend_color: preset.legend.into(),
+                        ..Default::default()
+                    },
+                );
+                doc.keycaps = Some(config);
+                let map = doc.keymap.get_or_insert_with(Default::default);
+                for (id, code) in [("home", "F"), ("tab", "TAB"), ("alpha", "Q")] {
+                    map.layers[0].bindings.insert(
+                        id.into(),
+                        KeyBinding::KeyPress {
+                            keycode: code.into(),
+                        },
+                    );
+                }
+            })
+            .build();
+        let none = BTreeSet::new();
+        let bodies = procedural_layout_bodies_filtered(
+            &doc, None, false, "board-1", 1.6, "light", &none, &none,
+        );
+        let color = |prefix: &str, part: &str| {
+            bodies
+                .iter()
+                .find(|body| body.id == format!("{prefix}{part}"))
+                .and_then(|body| body.color.clone())
+                .unwrap_or_default()
+        };
+        for (part, role, (cap, legend)) in [
+            ("home", KeycapKeyRole::Homing, preset.homing),
+            ("tab", KeycapKeyRole::Function, preset.function),
+            (
+                "alpha",
+                KeycapKeyRole::Standard,
+                (preset.cap, preset.legend),
+            ),
+        ] {
+            assert_eq!(
+                classify_key_role(
+                    doc.keymap.as_ref().unwrap().layers[0].bindings.get(part),
+                    None
+                ),
+                role
+            );
+            assert_eq!(color(PROCEDURAL_KEYCAP_PREFIX, part), cap, "{part} cap");
+            assert_eq!(
+                color(PROCEDURAL_LEGEND_PREFIX, part),
+                legend,
+                "{part} legend"
+            );
+        }
     }
 }

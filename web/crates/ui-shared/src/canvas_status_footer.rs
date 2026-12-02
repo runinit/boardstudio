@@ -104,6 +104,7 @@ impl StatusFooter {
                 on_zoom_reset: Some(actions.zoom_reset),
                 on_fit_board: Some(actions.fit_board),
                 on_fit_selection: Some(actions.fit_selection),
+                on_toggle_pan: actions.toggle_pan,
             }
         }
     }
@@ -304,9 +305,34 @@ pub struct CanvasBottomDockProps {
     pub on_fit_board: Option<EventHandler<()>>,
     #[props(default)]
     pub on_fit_selection: Option<EventHandler<()>>,
+    /// Shows the 2D Pan tool toggle (`H`) when provided.
+    #[props(default)]
+    pub on_toggle_pan: Option<EventHandler<()>>,
     /// Optional 3D viewport control bridge (falls back to context in 3D mode).
     #[props(default)]
     pub viewport_3d: Option<Viewport3dControlBridge>,
+}
+
+/// Pan tool toggle. It reads the narrow pan signal itself so toggling the tool
+/// repaints only this button, never the workspace that rendered the dock.
+#[component]
+fn PanToggle(on_toggle: EventHandler<()>) -> Element {
+    let pressed = try_use_context::<crate::canvas_surface::PanUiSignal>()
+        .is_some_and(|pan| pan.0.read().tool);
+    rsx! {
+        button {
+            class: "dock-ctrl",
+            r#type: "button",
+            aria_label: "Pan canvas",
+            aria_pressed: pressed,
+            title: "Pan (H, or hold Space / middle-drag)",
+            onkeydown: crate::keyboard::stop_space_pan,
+            onclick: move |_| on_toggle.call(()),
+            svg { class: "dock-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                path { d: "M18 11V6a2 2 0 0 0-4 0v5m0-1V4a2 2 0 0 0-4 0v7m0-5a2 2 0 0 0-4 0v8l-1.6-1.6a2 2 0 0 0-2.8 2.8L8 21h8a4 4 0 0 0 4-4v-6a2 2 0 0 0-4 0" }
+            }
+        }
+    }
 }
 
 /// Single unified bottom canvas dock: accordion Findings/Anchor status on the left,
@@ -363,7 +389,9 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
     let on_fit_board = props.on_fit_board.or(using_3d_bridge.then_some(bridge_fit));
     let zoom_disabled = using_3d_bridge && !bridge_active;
     let fit_board_disabled = !props.board_available || zoom_disabled;
+    let on_toggle_pan = props.on_toggle_pan.filter(|_| !using_3d_bridge);
     let has_right_controls = show_switch
+        || on_toggle_pan.is_some()
         || on_zoom_out.is_some()
         || on_zoom_in.is_some()
         || on_fit_board.is_some()
@@ -516,8 +544,14 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                             }
                         }
                     }
-                    if on_fit_board.is_some() || props.on_fit_selection.is_some() {
+                    if let Some(toggle) = on_toggle_pan {
                         if show_switch || on_zoom_out.is_some() || on_zoom_in.is_some() {
+                            span { class: "ctrl-sep", aria_hidden: "true" }
+                        }
+                        PanToggle { on_toggle: toggle }
+                    }
+                    if on_fit_board.is_some() || props.on_fit_selection.is_some() {
+                        if show_switch || on_toggle_pan.is_some() || on_zoom_out.is_some() || on_zoom_in.is_some() {
                             span { class: "ctrl-sep", aria_hidden: "true" }
                         }
                         if let Some(fit_board) = on_fit_board {

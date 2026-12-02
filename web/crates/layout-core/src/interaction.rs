@@ -90,6 +90,8 @@ pub enum GestureSeed {
         scope: Scope,
         generation: u64,
         start_camera: Vec2,
+        /// Middle-button pan: admitted without Space or the Pan tool.
+        direct: bool,
     },
     PartDrag {
         scope: Scope,
@@ -263,6 +265,8 @@ impl State {
 pub struct CanvasInteraction {
     state: State,
     pub space_down: bool,
+    /// The sticky Pan (hand) tool: primary-button drags pan until toggled off.
+    pub pan_tool: bool,
     pub control_down: bool,
 }
 
@@ -297,6 +301,7 @@ pub enum CanvasEvent {
     Blur,
     ScopeChanged,
     WorkspaceChanged,
+    TogglePanTool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -304,6 +309,8 @@ pub enum CanvasKey {
     Space,
     Control,
     Escape,
+    /// `H`: toggle the Pan tool.
+    PanTool,
     Other,
 }
 
@@ -314,6 +321,7 @@ impl CanvasKey {
             "Escape" => Self::Escape,
             " " => Self::Space,
             _ if code == "Space" => Self::Space,
+            "h" | "H" => Self::PanTool,
             _ => Self::Other,
         }
     }
@@ -456,7 +464,10 @@ impl CanvasInteraction {
                     let Some(seed) = seed else {
                         return Vec::new();
                     };
-                    if seed.mode() == CanvasMode::Panning && !self.space_down {
+                    let direct = matches!(seed, GestureSeed::Pan { direct: true, .. });
+                    if seed.mode() == CanvasMode::Panning
+                        && !(self.space_down || self.pan_tool || direct)
+                    {
                         return Vec::new();
                     }
                     let quick_offset =
@@ -480,6 +491,7 @@ impl CanvasInteraction {
                             scope,
                             generation,
                             start_camera,
+                            ..
                         } => State::Panning(ActivePan {
                             pointer_id: id,
                             scope,
@@ -622,10 +634,18 @@ impl CanvasInteraction {
                     }
                     effects
                 }
+                CanvasKey::PanTool if canvas && !typing && !prevented => {
+                    self.pan_tool = !self.pan_tool;
+                    vec![PreventDefault, ModifiersChanged]
+                }
                 CanvasKey::Escape if canvas && !typing && !prevented && self.mode().is_some() => {
                     let mut effects = self.cancel();
                     effects.push(PreventDefault);
                     effects
+                }
+                CanvasKey::Escape if canvas && !typing && !prevented && self.pan_tool => {
+                    self.pan_tool = false;
+                    vec![PreventDefault, ModifiersChanged]
                 }
                 _ => Vec::new(),
             },
@@ -642,15 +662,28 @@ impl CanvasInteraction {
                 }
             }
             CanvasEvent::ScopeChanged => self.cancel(),
-            CanvasEvent::Blur | CanvasEvent::WorkspaceChanged => {
-                let mut effects = self.cancel();
-                if std::mem::take(&mut self.space_down) | std::mem::take(&mut self.control_down) {
-                    effects.push(ModifiersChanged);
-                }
-                effects
+            CanvasEvent::TogglePanTool => {
+                self.pan_tool = !self.pan_tool;
+                vec![ModifiersChanged]
             }
+            CanvasEvent::Blur => self.release_modifiers(false),
+            CanvasEvent::WorkspaceChanged => self.release_modifiers(true),
             _ => Vec::new(),
         }
+    }
+
+    /// Drops held modifiers and any gesture; the sticky Pan tool survives focus
+    /// loss and resets only when the workspace changes.
+    fn release_modifiers(&mut self, reset_pan_tool: bool) -> Vec<InteractionEffect> {
+        let mut effects = self.cancel();
+        let reset_tool = reset_pan_tool && std::mem::take(&mut self.pan_tool);
+        if std::mem::take(&mut self.space_down)
+            | std::mem::take(&mut self.control_down)
+            | reset_tool
+        {
+            effects.push(InteractionEffect::ModifiersChanged);
+        }
+        effects
     }
 
     fn cancel(&mut self) -> Vec<InteractionEffect> {
@@ -797,6 +830,7 @@ mod tests {
                 scope: scope(),
                 generation,
                 start_camera: pt(7.0, 8.0),
+                direct: false,
             },
             DraggingParts => GestureSeed::PartDrag {
                 scope: scope(),
@@ -993,6 +1027,60 @@ mod tests {
             c.handle(CanvasEvent::Blur);
             assert!(!c.quick_offset());
         }
+    }
+
+    #[test]
+    fn pan_tool_and_direct_pan_admit_pans_without_space() {
+        let mut c = CanvasInteraction::default();
+        let direct = |direct| {
+            let Some(GestureSeed::Pan {
+                scope,
+                generation,
+                start_camera,
+                ..
+            }) = seed_for(Panning, 1)
+            else {
+                unreachable!()
+            };
+            Some(GestureSeed::Pan {
+                scope,
+                generation,
+                start_camera,
+                direct,
+            })
+        };
+        // Neither Space, the tool nor the middle button: no pan.
+        is!(c, dn(1, false, direct(false)));
+        assert_eq!(c.mode(), None);
+        // Middle-button pans need no modifier.
+        is!(c, dn(1, false, direct(true)), CapturePointer(1));
+        is!(c, up(1, None), ReleasePointer(1), FinishPan);
+
+        // H toggles the sticky tool, which admits primary-button pans.
+        let hotkey = |typing| kd(CanvasKey::PanTool, false, true, typing, false);
+        is!(c, hotkey(true));
+        assert!(!c.pan_tool);
+        is!(c, hotkey(false), PreventDefault, ModifiersChanged);
+        is!(c, dn(2, false, direct(false)), CapturePointer(2));
+        // Releasing Space mid-pan never drops the active pan.
+        c.handle(key(CanvasKey::Space));
+        is!(c, CanvasEvent::KeyUp(CanvasKey::Space), ModifiersChanged);
+        assert_eq!(c.mode(), Some(Panning));
+        is!(c, up(2, None), ReleasePointer(2), FinishPan);
+
+        // Blur keeps the tool, Escape and a workspace change drop it.
+        c.handle(CanvasEvent::Blur);
+        assert!(c.pan_tool);
+        is!(
+            c,
+            kd(CanvasKey::Escape, false, true, false, false),
+            PreventDefault,
+            ModifiersChanged
+        );
+        assert!(!c.pan_tool);
+        is!(c, CanvasEvent::TogglePanTool, ModifiersChanged);
+        is!(c, CanvasEvent::WorkspaceChanged, ModifiersChanged);
+        assert!(!c.pan_tool);
     }
 
     #[test]

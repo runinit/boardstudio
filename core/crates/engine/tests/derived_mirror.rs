@@ -425,3 +425,82 @@ fn mixed_lifecycle_history_and_two_board_unlink_preserve_geometry() {
         );
     }
 }
+
+#[test]
+fn keymap_and_keycap_edits_address_linked_mirror_keys_without_unlocking_geometry() {
+    use boardstudio_core_engine::model::{KeyBinding, KeycapKeyChange, KeymapChange};
+
+    let mut doc = document();
+    doc.keymap = Some(Default::default());
+    let mut engine = CoreEngine::new();
+    let (canonical, _) = accepted(engine.open(doc));
+    let target = "4/pair/part/switch";
+    let edit = |engine: &mut CoreEngine, revision, operation| {
+        engine.commit_edit(EditCommand {
+            base_revision: revision,
+            transaction_id: "edit".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![target.into()],
+            operation,
+        })
+    };
+
+    let (canonical, _) = accepted(edit(
+        &mut engine,
+        canonical.revision,
+        EditOperation::EditKeymap {
+            change: KeymapChange::Binding {
+                layer_id: "base".into(),
+                key_id: target.into(),
+                binding: KeyBinding::KeyPress {
+                    keycode: "Y".into(),
+                },
+            },
+        },
+    ));
+    assert!(
+        canonical.keymap.as_ref().unwrap().layers[0]
+            .bindings
+            .contains_key(target)
+    );
+    let (canonical, _) = accepted(edit(
+        &mut engine,
+        canonical.revision,
+        EditOperation::SetKeyBinding {
+            board_id: "destination".into(),
+            key_id: target.into(),
+            binding: "&kp U".into(),
+        },
+    ));
+    let (canonical, _) = accepted(edit(
+        &mut engine,
+        canonical.revision,
+        EditOperation::SetKeycapKey {
+            key_id: target.into(),
+            change: KeycapKeyChange::Legend {
+                value: Some("Y".into()),
+            },
+        },
+    ));
+    assert_eq!(canonical.parts.len(), 1, "mirror stays derived");
+    assert!(
+        canonical
+            .keycaps
+            .as_ref()
+            .unwrap()
+            .keys
+            .contains_key(target)
+    );
+
+    let refusal = move_part(&mut engine, canonical.revision, target, 3.0);
+    assert!(matches!(refusal, Err(message) if message.contains("is linked")));
+    let unknown = edit(
+        &mut engine,
+        canonical.revision,
+        EditOperation::SetKeycapKey {
+            key_id: "4/pair/part/missing".into(),
+            change: KeycapKeyChange::Legend { value: None },
+        },
+    );
+    assert!(matches!(unknown, Err(message) if message.contains("Unknown key")));
+}

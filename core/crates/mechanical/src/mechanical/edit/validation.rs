@@ -289,15 +289,31 @@ fn classify_dimension(field: MechanicalDimension) -> DimensionAction {
         ClosureSeatLeadDepth => DimensionAction::Closure(|h| &mut h.seat_lead_depth),
         ClosureSeatLeadDiameter => DimensionAction::Closure(|h| &mut h.seat_lead_diameter),
         ClosureBearingThickness => DimensionAction::Closure(|h| &mut h.bearing_thickness),
-        BatteryWidth => DimensionAction::Battery(|b, v| b.size.x = v),
-        BatteryDepth => DimensionAction::Battery(|b, v| b.size.y = v),
-        BatteryHeight => DimensionAction::Battery(|b, v| b.size.z = v),
+        // A resized cell becomes a custom size and keeps its exit on the same edge.
+        BatteryWidth => DimensionAction::Battery(|b, v| resize_battery(b, Vec3 { x: v, ..b.size })),
+        BatteryDepth => DimensionAction::Battery(|b, v| resize_battery(b, Vec3 { y: v, ..b.size })),
+        BatteryHeight => {
+            DimensionAction::Battery(|b, v| resize_battery(b, Vec3 { z: v, ..b.size }))
+        }
         BatteryCableWidth => DimensionAction::Battery(|b, v| b.cable_width = Some(v)),
-        BatteryPositionX => DimensionAction::Battery(|b, v| b.at.x = v),
-        BatteryPositionY => DimensionAction::Battery(|b, v| b.at.y = v),
+        // Moving the cell carries its cable exit along.
+        BatteryPositionX => DimensionAction::Battery(|b, v| {
+            b.cable_exit.x += v - b.at.x;
+            b.at.x = v;
+        }),
+        BatteryPositionY => DimensionAction::Battery(|b, v| {
+            b.cable_exit.y += v - b.at.y;
+            b.at.y = v;
+        }),
         BatteryCableExitX => DimensionAction::Battery(|b, v| b.cable_exit.x = v),
         BatteryCableExitY => DimensionAction::Battery(|b, v| b.cable_exit.y = v),
     }
+}
+
+fn resize_battery(battery: &mut MechanicalBattery, size: Vec3) {
+    battery.cable_exit = crate::mechanical::resized_battery_exit(battery, size);
+    battery.size = size;
+    battery.preset = None;
 }
 
 pub(super) fn dimension_skips_process_normalization(field: MechanicalDimension) -> bool {

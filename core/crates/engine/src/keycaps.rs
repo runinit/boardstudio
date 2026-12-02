@@ -4,7 +4,7 @@ use crate::geometry2d::{polygon_distance, ring_distance as edge_distance, segmen
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 mod edits;
-pub(crate) use edits::apply_edit;
+pub(crate) use edits::{apply_edit, apply_key_edit};
 
 fn mount_for_family(family: MechanicalSwitchFamily) -> Option<KeycapMount> {
     match family {
@@ -232,13 +232,22 @@ pub(crate) fn project(
                 .or(def.keycap)
                 .unwrap_or(Vec2 { x: 18.2, y: 18.2 })
         };
-        let color = key.color.unwrap_or_else(|| defaults.color.clone());
+        let typed = doc
+            .keymap
+            .as_ref()
+            .and_then(|map| map.layers.first())
+            .and_then(|layer| layer.bindings.get(&part.id));
+        let role = boardstudio_model::keycaps::classify_key_role(
+            typed,
+            bindings.and_then(|b| b.get(&part.id)).map(String::as_str),
+        );
+        let colors = boardstudio_model::keycaps::resolve_keycap_colors(
+            &defaults.color,
+            &defaults.legend_color,
+            key.color.as_deref(),
+            role,
+        );
         let legend = key.legend.unwrap_or_else(|| {
-            let typed = doc
-                .keymap
-                .as_ref()
-                .and_then(|map| map.layers.first())
-                .and_then(|layer| layer.bindings.get(&part.id));
             if let Some(binding) = typed {
                 return match binding {
                     KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode } => {
@@ -269,7 +278,7 @@ pub(crate) fn project(
             || !(12.0..=150.0).contains(&size.y)
         {
             Some("Keycap dimensions must be 12–150 mm")
-        } else if !color_valid(&color) {
+        } else if !color_valid(&colors.cap) {
             Some("Keycap color must be #RRGGBB")
         } else if legend.chars().count() > 12 || legend.chars().any(|c| c.is_control()) {
             Some("Keycap legends must contain at most 12 printable characters")
@@ -371,8 +380,8 @@ pub(crate) fn project(
             },
             travel,
             legend,
-            color,
-            legend_color: defaults.legend_color.clone(),
+            color: colors.cap,
+            legend_color: colors.legend,
         });
     }
     if cases.is_some_and(|cases| cases.revision != doc.revision) {

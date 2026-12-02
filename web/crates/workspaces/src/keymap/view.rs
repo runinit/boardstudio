@@ -43,7 +43,9 @@ pub fn project(
     {
         return None;
     }
-    let doc = &snapshot.document;
+    // Mirrored halves exist only in the resolved document.
+    let resolved = boardstudio_application::resolved_document(&snapshot.document);
+    let doc: &boardstudio_model::model::ProjectDoc = &resolved;
     let board = doc.boards.iter().find(|b| b.id == board_id)?;
     let saved_map = doc.keymap.as_ref().filter(|k| !k.layers.is_empty());
     let saved_layers = saved_map.map_or(&[][..], |m| m.layers.as_slice());

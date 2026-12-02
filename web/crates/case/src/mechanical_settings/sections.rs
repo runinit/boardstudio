@@ -1,4 +1,5 @@
 use super::*;
+use boardstudio_model::model::{BATTERY_PRESETS, Vec3};
 
 #[component]
 pub(super) fn DiagnosticsSection(
@@ -416,6 +417,22 @@ fn FoamAllowancesBody(config: Rc<MechanicalConfiguration>, send: Sender) -> Elem
     }
 }
 
+/// Custom first, then each preset as "503450 · 1000 mAh (5.0 × 34 × 50 mm)".
+fn battery_size_options() -> Vec<(Option<String>, String)> {
+    std::iter::once((None, "Custom".to_owned()))
+        .chain(BATTERY_PRESETS.iter().map(|preset| {
+            let Vec3 { x, y, z } = preset.size;
+            (
+                Some(preset.id.to_owned()),
+                format!(
+                    "{} · {} mAh ({z:.1} × {y} × {x} mm)",
+                    preset.id, preset.capacity_mah
+                ),
+            )
+        }))
+        .collect()
+}
+
 #[component]
 fn BatteryBody(
     config: Rc<MechanicalConfiguration>,
@@ -427,6 +444,9 @@ fn BatteryBody(
         Fields { editable,
             ToggleField { label: "Include a battery envelope", checked: config.battery.is_some(), disabled_reason: wireless_battery, on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
             if let Some(battery) = config.battery.clone() {
+                SelectField::<Option<String>> { label: "Battery size", value: battery.preset.clone(), options: battery_size_options(),
+                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryPreset(v)) }
+                Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AutoPlaceBattery), "Auto-place" }
                 for (label, field, value) in [
                     ("Width", MechanicalDimension::BatteryWidth, battery.size.x),
                     ("Depth", MechanicalDimension::BatteryDepth, battery.size.y),

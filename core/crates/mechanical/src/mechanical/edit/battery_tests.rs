@@ -1,0 +1,511 @@
+//! The manual battery toggle places a clear envelope and regenerates a deeper case.
+use super::*;
+use crate::geometry2d::polygon_within_contours;
+use crate::mechanical::change::{MechanicalChange, MechanicalDimension};
+use crate::mechanical::inputs::effective_document;
+use crate::mechanical::part_geometry::battery_keepout;
+use crate::mechanical::{effective_inputs, resolve};
+use crate::model::{HardwareTransport, MechanicalConstructionOwnership, Severity, Vec2};
+use crate::test_support::*;
+use serde_json::json;
+
+fn rect(id: &str, x: f64, y: f64, width: f64, height: f64) -> OutlineFeature {
+    OutlineFeature::Rect {
+        anchor_part_id: None,
+        id: id.into(),
+        center: Vec2 { x, y },
+        size: Vec2 {
+            x: width,
+            y: height,
+        },
+        radius: 0.0,
+        rotation: None,
+        operation: Operation::Add,
+    }
+}
+
+fn mx() -> PartDefinition {
+    let mut definition = generator_definition("mx", "ceoloide/switch_mx", json!({"hotswap": true}));
+    definition.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+    definition
+}
+
+/// A board whose outline islands never cover the origin, with one hotswap switch
+/// at each island's center so the old origin-pinned envelope could fit nowhere.
+fn outlined(islands: &[(f64, f64)], mechanical: Option<MechanicalConfiguration>) -> ProjectDoc {
+    let mut document = ProjectDoc::empty("doc", "Fixture");
+    let mut outline_ids = Vec::new();
+    for (index, (x, y)) in islands.iter().enumerate() {
+        let id = format!("outline-{index}");
+        document.outline.push(rect(&id, *x, *y, 80.0, 60.0));
+        outline_ids.push(id);
+        document
+            .parts
+            .push(part_at(&format!("key-{index}"), "mx", *x, *y));
+    }
+    let part_ids = document.parts.iter().map(|part| part.id.clone()).collect();
+    document.boards.push(board("board", part_ids, 1.6));
+    document.boards[0].outline_ids = outline_ids;
+    document.definitions.push(mx());
+    document.mechanical = mechanical;
+    document
+}
+
+fn enable_battery(document: &mut ProjectDoc, target: MechanicalTarget) -> MechanicalBattery {
+    apply(
+        document,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetBatteryEnabled(true),
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )
+    .unwrap();
+    effective_inputs(document, &[], &target)
+        .unwrap()
+        .configuration
+        .battery
+        .expect("the toggle adds a battery envelope")
+}
+
+fn resolved(
+    document: &ProjectDoc,
+    target: &MechanicalTarget,
+) -> (MechanicalAssembly, Vec<Contour>) {
+    let (effective, contours) = effective_document(document, target).unwrap();
+    (resolve(&effective, &contours), contours)
+}
+
+fn floor(assembly: &MechanicalAssembly) -> f64 {
+    assembly
+        .stack
+        .iter()
+        .map(|layer| layer.z)
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Adds a battery and checks the clean regenerated case is deeper than before.
+fn assert_battery_regenerates_case(mut document: ProjectDoc, target: MechanicalTarget) {
+    let (before, contours) = resolved(&document, &target);
+    let battery = enable_battery(&mut document, target.clone());
+
+    assert!(
+        polygon_within_contours(&battery_keepout(&battery, 0.4), &contours),
+        "the envelope {battery:?} must sit inside the board outline"
+    );
+    assert_eq!(battery.size.z, 6.0);
+    let (after, _) = resolved(&document, &target);
+    let errors = after
+        .diagnostics
+        .iter()
+        .filter(|finding| finding.severity == Severity::Error)
+        .collect::<Vec<_>>();
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert!(!after.generation_blocked);
+    assert!(
+        after.case.bodies.iter().any(|body| body.body.id != "pcb"),
+        "the enclosure bodies regenerate"
+    );
+    let layer = after
+        .stack
+        .iter()
+        .find(|layer| layer.id == "battery")
+        .expect("a battery layer");
+    assert_eq!(layer.thickness, 6.0);
+    assert!(
+        floor(&after) <= -1.6 - 6.0 + 1e-9 && floor(&after) < floor(&before),
+        "the case floor drops below the battery: {} -> {}",
+        floor(&before),
+        floor(&after)
+    );
+}
+
+fn board_target() -> MechanicalTarget {
+    MechanicalTarget::Board {
+        board_id: "board".into(),
+    }
+}
+
+#[test]
+fn a_battery_on_a_board_away_from_the_origin_lands_inside_its_outline() {
+    let mut configuration = edit_configuration();
+    configuration.closure_mounts = None;
+    assert_battery_regenerates_case(
+        outlined(&[(120.0, 90.0)], Some(configuration)),
+        board_target(),
+    );
+}
+
+#[test]
+fn an_automatic_case_battery_lands_inside_one_split_half() {
+    // Split 42 style: two islands with the origin in the gap between them.
+    assert_battery_regenerates_case(outlined(&[(-60.0, 0.0), (60.0, 0.0)], None), board_target());
+}
+
+#[test]
+fn a_flipped_half_places_its_battery_in_its_own_mirrored_outline() {
+    let mut document = outlined(&[(80.0, 0.0)], None);
+    let mut half = instance(
+        "right",
+        "board",
+        MechanicalConstructionOwnership::Local,
+        Some(edit_configuration()),
+    );
+    half.flipped = true;
+    document.hardware = Some(hardware(vec![half], None, HardwareTransport::Wired));
+    let target = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    assert_battery_regenerates_case(document.clone(), target.clone());
+    assert!(enable_battery(&mut document, target).at.x < 0.0);
+}
+
+#[test]
+fn a_board_without_a_clear_underside_keeps_the_reference_envelope_at_its_center() {
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 24.0, 24.0)];
+    let battery = enable_battery(&mut document, board_target());
+    assert_eq!(battery.at, Vec2 { x: 120.0, y: 90.0 });
+    assert_eq!(battery.size.x * battery.size.y, 600.0);
+}
+
+fn edit(
+    document: &mut ProjectDoc,
+    target: &MechanicalTarget,
+    change: MechanicalChange,
+) -> Result<MechanicalBattery, String> {
+    apply(
+        document,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )?;
+    Ok(effective_inputs(document, &[], target)?
+        .configuration
+        .battery
+        .expect("the battery envelope stays configured"))
+}
+
+fn battery_errors(document: &ProjectDoc, target: &MechanicalTarget) -> Vec<String> {
+    resolved(document, target)
+        .0
+        .diagnostics
+        .into_iter()
+        .filter(|finding| finding.severity == Severity::Error && finding.id.contains("battery"))
+        .map(|finding| finding.id)
+        .collect()
+}
+
+fn set(field: MechanicalDimension, value: f64) -> MechanicalChange {
+    MechanicalChange::SetDimension { field, value }
+}
+
+#[test]
+fn moving_the_battery_carries_its_cable_exit_and_still_resolves() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let before = enable_battery(&mut document, target.clone());
+    let offset = |b: &MechanicalBattery| (b.cable_exit.x - b.at.x, b.cable_exit.y - b.at.y);
+    edit(
+        &mut document,
+        &target,
+        set(MechanicalDimension::BatteryPositionX, before.at.x + 3.0),
+    )
+    .unwrap();
+    let moved = edit(
+        &mut document,
+        &target,
+        set(MechanicalDimension::BatteryPositionY, before.at.y - 2.0),
+    )
+    .unwrap();
+    assert_eq!(
+        moved.at,
+        Vec2 {
+            x: before.at.x + 3.0,
+            y: before.at.y - 2.0
+        }
+    );
+    let (dx, dy) = offset(&before);
+    let (mx, my) = offset(&moved);
+    assert!((dx - mx).abs() < 1e-9 && (dy - my).abs() < 1e-9);
+    assert!(battery_errors(&document, &target).is_empty());
+}
+
+#[test]
+fn resizing_keeps_the_exit_on_the_same_edge_and_clears_the_preset() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    enable_battery(&mut document, target.clone());
+    let sized = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPreset(Some("302025".into())),
+    )
+    .unwrap();
+    assert_eq!(sized.preset.as_deref(), Some("302025"));
+    let edge = |b: &MechanicalBattery| {
+        let (dx, dy) = (b.cable_exit.x - b.at.x, b.cable_exit.y - b.at.y);
+        let beyond = (dx.abs() - b.size.x / 2.0).max(dy.abs() - b.size.y / 2.0);
+        (
+            (
+                dx.abs() - b.size.x / 2.0 > dy.abs() - b.size.y / 2.0,
+                dx.signum(),
+                dy.signum(),
+            ),
+            beyond,
+        )
+    };
+    let (side, stub) = edge(&sized);
+    assert!(stub > 0.0, "the fitted exit sits past an edge");
+    let wider = edit(
+        &mut document,
+        &target,
+        set(MechanicalDimension::BatteryWidth, sized.size.x + 6.0),
+    )
+    .unwrap();
+    let deeper = edit(
+        &mut document,
+        &target,
+        set(MechanicalDimension::BatteryDepth, sized.size.y + 4.0),
+    )
+    .unwrap();
+    for resized in [&wider, &deeper] {
+        let (resized_side, resized_stub) = edge(resized);
+        assert_eq!(resized_side.0, side.0, "{resized:?}");
+        assert_eq!(
+            if side.0 {
+                resized_side.1
+            } else {
+                resized_side.2
+            },
+            if side.0 { side.1 } else { side.2 }
+        );
+        assert!((resized_stub - stub).abs() < 1e-9);
+        assert_eq!(resized.preset, None);
+    }
+}
+
+#[test]
+fn a_preset_sets_size_and_depth_and_resolves_on_a_large_island() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    enable_battery(&mut document, target.clone());
+    let battery = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPreset(Some("503450".into())),
+    )
+    .unwrap();
+    assert_eq!(battery.size.z, 5.0);
+    assert_eq!(battery.size.x * battery.size.y, 50.0 * 34.0);
+    let (after, contours) = resolved(&document, &target);
+    assert!(polygon_within_contours(
+        &battery_keepout(&battery, 0.4),
+        &contours
+    ));
+    assert!(battery_errors(&document, &target).is_empty());
+    let layer = after
+        .stack
+        .iter()
+        .find(|layer| layer.id == "battery")
+        .unwrap();
+    assert_eq!(layer.thickness, 5.0);
+    // Custom keeps the size and clears the preset.
+    let custom = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPreset(None),
+    )
+    .unwrap();
+    assert_eq!((custom.size, custom.preset), (battery.size, None));
+    assert!(
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::SetBatteryPreset(Some("nope".into()))
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn auto_place_moves_a_saved_origin_battery_into_one_split_half() {
+    let target = board_target();
+    let mut configuration = edit_configuration();
+    configuration.closure_mounts = None;
+    configuration.battery_height = 6.0;
+    configuration.battery = Some(MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        at: Vec2 { x: 0.0, y: 0.0 },
+        cable_exit: Vec2 { x: 0.0, y: 0.0 },
+        preset: None,
+    });
+    let mut document = outlined(&[(-60.0, 0.0), (60.0, 0.0)], Some(configuration));
+    assert!(
+        battery_errors(&document, &target)
+            .iter()
+            .any(|id| id.ends_with("battery-containment"))
+    );
+    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    assert!(placed.at.x.abs() > 20.0, "{placed:?} lands in a half");
+    let (_, contours) = resolved(&document, &target);
+    assert!(polygon_within_contours(
+        &battery_keepout(&placed, 0.4),
+        &contours
+    ));
+    assert!(battery_errors(&document, &target).is_empty());
+}
+
+#[test]
+fn auto_place_reports_when_no_underside_fits() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    enable_battery(&mut document, target.clone());
+    let error = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPreset(Some("YDL546280".into())),
+    )
+    .and_then(|_| edit(&mut document, &target, MechanicalChange::AutoPlaceBattery))
+    .unwrap_err();
+    assert!(error.starts_with("No clear underside fits"), "{error}");
+}
+
+#[test]
+fn the_search_never_overlaps_a_stored_closure_mount() {
+    let target = board_target();
+    let mut configuration = edit_configuration();
+    configuration.closure_mounts = None;
+    let mut document = outlined(&[(120.0, 90.0)], Some(configuration.clone()));
+    let first = enable_battery(&mut document, target.clone());
+    let mount = Mount {
+        id: "closure-a".into(),
+        at: first.at,
+        kind: MountKind::Hole,
+        hole_diameter: 3.0,
+        boss_diameter: Some(6.0),
+        height: None,
+    };
+    configuration.closure_mounts = Some(vec![mount.clone()]);
+    let mut document = outlined(&[(120.0, 90.0)], Some(configuration));
+    let battery = enable_battery(&mut document, target.clone());
+    assert_ne!(battery.at, first.at);
+    assert!(
+        !crate::mechanical::part_geometry::mount_hits_battery_access(
+            &battery_keepout(&battery, 0.5),
+            &mount
+        )
+    );
+}
+
+#[test]
+fn placement_moves_cell_and_exit_atomically_and_rejects_bad_coordinates() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    enable_battery(&mut document, target.clone());
+    let at = Vec2 { x: 110.0, y: 85.0 };
+    let cable_exit = Vec2 { x: 127.0, y: 85.0 };
+    let placed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPlacement { at, cable_exit },
+    )
+    .unwrap();
+    assert_eq!((placed.at, placed.cable_exit), (at, cable_exit));
+    let invalid = MechanicalChange::SetBatteryPlacement {
+        at: Vec2 {
+            x: f64::NAN,
+            y: 0.0,
+        },
+        cable_exit,
+    };
+    assert!(edit(&mut document, &target, invalid).is_err());
+}
+
+#[test]
+fn disabling_battery_resets_battery_height_and_restores_shallow_floor() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    let (before, _) = resolved(&document, &target);
+    enable_battery(&mut document, target.clone());
+    let (with_battery, _) = resolved(&document, &target);
+    assert!(floor(&with_battery) < floor(&before));
+    apply(
+        &mut document,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetBatteryEnabled(false),
+            mounting_hole: None,
+        },
+    )
+    .unwrap();
+    let config = effective_inputs(&document, &[], &target)
+        .unwrap()
+        .configuration;
+    assert!(config.battery.is_none());
+    assert_eq!(config.battery_height, 0.0);
+    let (after, _) = resolved(&document, &target);
+    assert!(
+        (floor(&after) - floor(&before)).abs() < 1e-9,
+        "disabling battery must restore floor height: {} vs {}",
+        floor(&after),
+        floor(&before)
+    );
+}
+
+#[test]
+fn dense_hotswap_board_stacks_battery_below_sockets_and_deepens_case() {
+    let target = board_target();
+    let mut document = ProjectDoc::empty("dense", "Dense Hotswap");
+    document
+        .outline
+        .push(rect("outline-0", 50.0, 40.0, 80.0, 60.0));
+    for row in 0..3 {
+        for col in 0..4 {
+            document.parts.push(part_at(
+                &format!("key-{row}-{col}"),
+                "mx",
+                21.0 + col as f64 * 19.05,
+                21.0 + row as f64 * 19.05,
+            ));
+        }
+    }
+    let part_ids = document.parts.iter().map(|p| p.id.clone()).collect();
+    document.boards.push(board("board", part_ids, 1.6));
+    document.boards[0].outline_ids = vec!["outline-0".into()];
+    document.definitions.push(mx());
+
+    let battery = enable_battery(&mut document, target.clone());
+    let (after, _) = resolved(&document, &target);
+    assert!(!after.generation_blocked, "{:?}", after.diagnostics);
+    assert_eq!(after.battery, Some(battery.clone()));
+    let layer = after
+        .stack
+        .iter()
+        .find(|layer| layer.id == "battery")
+        .expect("battery stack layer");
+    // Stacked below 2.0 mm hotswap sockets + 0.4 mm clearance: top <= -4.0.
+    assert!(
+        layer.z + layer.thickness <= -1.6 - 2.0 - 0.4 + 1e-9,
+        "battery top must clear hotswap sockets: {layer:?}"
+    );
+    assert!(
+        floor(&after) <= layer.z + 1e-9,
+        "case floor must drop beneath the stacked battery: {} vs {layer:?}",
+        floor(&after)
+    );
+}

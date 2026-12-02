@@ -782,6 +782,7 @@ mod tests {
                 z: 3.0,
             },
             cable_width: None,
+            preset: None,
         });
         let blocked = super::super::resolve(&document, &contours);
         assert!(

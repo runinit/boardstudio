@@ -28,6 +28,7 @@ mod joints;
 mod keepouts;
 mod outline_prep;
 mod part_geometry;
+pub use part_geometry::{battery_keepout, resized_battery_exit};
 mod placement;
 pub use placement::ClosureProposalCache;
 mod ports;
@@ -426,13 +427,14 @@ impl<'a> MechanicalResolver<'a> {
         &mut self,
         component_volumes: &[(String, CaseOpening)],
         pcb_reference_contours: Vec<Contour>,
-        (pcb_bottom, battery_z, floor_z): (f64, f64, f64),
+        (pcb_bottom, battery_z, battery_height, floor_z): (f64, f64, f64, f64),
     ) {
         let config = self.config;
         let battery_envelope = config
             .battery
             .as_ref()
             .map(|battery| part_geometry::battery_keepout(battery, config.clearance));
+        let battery_top = battery_z + battery_height;
         for (part_id, volume) in component_volumes {
             if volume.z < floor_z - 1e-7 {
                 self.issue(
@@ -442,7 +444,7 @@ impl<'a> MechanicalResolver<'a> {
                     vec![part_id.clone(), "bottom".into()],
                 );
             }
-            if volume.z < pcb_bottom
+            if volume.z < battery_top.min(pcb_bottom)
                 && volume.z + volume.height > battery_z
                 && battery_envelope
                     .as_ref()
@@ -792,6 +794,7 @@ fn resolve_inner(
         document,
         &mut effective_config,
         contours,
+        base_board_contours,
         &mut keepouts,
         &mut result.diagnostics,
     );
@@ -807,16 +810,31 @@ fn resolve_inner(
     else {
         return (resolver.result, None);
     };
+    resolver.result.battery = resolver.config.battery.clone();
+    let battery_top_z =
+        resolver
+            .config
+            .battery
+            .as_ref()
+            .map_or(-resolver.config.pcb_thickness, |battery| {
+                let envelope = part_geometry::battery_keepout(battery, resolver.config.clearance);
+                let bounds = crate::geometry2d::points_bounds(&envelope);
+                keepouts.battery_ceiling_z(&envelope, bounds, resolver.config.clearance)
+            });
     let occupied_floor_z = component_volumes
         .iter()
         .map(|(_, volume)| volume.z)
         .fold(-resolver.config.pcb_thickness, f64::min);
-    let datums = datums::EnclosureDatums::solve_with_occupied(
+    let datums = datums::EnclosureDatums::solve_with_occupied_and_battery_top(
         resolver.config,
         floor_z,
         occupied_floor_z,
+        battery_top_z,
         battery_height,
     );
+    if resolver.config.battery.is_some() {
+        keepouts.set_battery_z_range(datums.battery_z, datums.battery_z + datums.battery_height);
+    }
     if !resolver.result.generation_blocked
         && !resolver
             .result
@@ -874,7 +892,12 @@ fn resolve_inner(
     resolver.check_component_clearances_and_pcb(
         &component_volumes,
         pcb_reference_contours,
-        (datums.pcb_bottom, datums.battery_z, datums.floor_z),
+        (
+            datums.pcb_bottom,
+            datums.battery_z,
+            datums.battery_height,
+            datums.floor_z,
+        ),
     );
     let suspension_bosses = resolver.collect_suspension_bosses(datums.pcb_bottom, datums.floor_z);
     let plate_contours = resolver.result.plate_contours.clone();

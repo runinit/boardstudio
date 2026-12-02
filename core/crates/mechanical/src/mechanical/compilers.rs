@@ -549,7 +549,12 @@ pub(super) fn build_base_enclosure(
             cnc_body_contours(config, revision, body_contours, cavity_corner_radius, out);
         let (openings, feature_semantics) =
             if (id == "bottom" && !integrated) || (id == "plate" && integrated) {
-                let (openings, semantics) = enclosure_openings(ctx, !sheet_bottom || integrated);
+                // Skip raw auto-port openings when an upstream error already
+                // blocked generation: Stage 3 port fitting and gasket shell
+                // generation will not run, so un-fitted port corridors would
+                // only emit spurious cascade DFM web errors on placeholder walls.
+                let (openings, semantics) =
+                    enclosure_openings(ctx, (!sheet_bottom || integrated) && !ctx.prior_blocked);
                 (Some(openings), semantics)
             } else {
                 (None, BTreeMap::new())

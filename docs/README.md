@@ -9,6 +9,7 @@ problems and completion conditions.
 | Area | Read when |
 | --- | --- |
 | [Architecture](architecture.md) | Locating ownership across Rust and browser providers |
+| [Case generation pipeline](architecture-case-generation.md) | End-to-end mechanical resolution, datums, battery stacking, compilers, DFM and 3D scene projection |
 | [Component onboarding](hardware/component-onboarding.md) | Changing footprints, hardware definitions or associated models |
 | [Assembly previews](features/assembly-preview.md) | Working on Parts samples, models or routed PCB references |
 | [Mechanical assemblies](features/mechanical-assemblies.md) | Working on the generated Case stack, manufacturing or exports |

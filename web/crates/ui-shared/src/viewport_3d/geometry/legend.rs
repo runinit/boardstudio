@@ -225,6 +225,24 @@ pub(in crate::viewport_3d) fn procedural_legend<'a>(
     (!legend.is_empty()).then_some(legend)
 }
 
+/// The palette role of a key, from its base-layer binding (typed first, then legacy).
+pub(super) fn key_role(
+    document: &ProjectDoc,
+    board_id: &str,
+    part_id: &str,
+) -> boardstudio_model::keycaps::KeycapKeyRole {
+    boardstudio_model::keycaps::classify_key_role(
+        document
+            .keymap
+            .as_ref()
+            .and_then(|map| map.layers.first())
+            .and_then(|layer| layer.bindings.get(part_id)),
+        legacy_key_bindings(document, board_id)
+            .and_then(|bindings| bindings.get(part_id))
+            .map(String::as_str),
+    )
+}
+
 pub(super) fn legend_color<'a>(configured: Option<&'a str>, cap_color: &str) -> &'a str {
     if let Some(color) = configured {
         return color;

@@ -4,55 +4,6 @@ use crate::model::*;
 /// Apply field edits to the current document, preserving unrelated configuration.
 pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec<String>, String> {
     match op {
-        EditOperation::SetKeyBinding {
-            board_id,
-            key_id,
-            binding,
-        } => {
-            let board = crate::apply::require_board(doc, board_id)?;
-            let part_id = key_id.strip_suffix("/push").unwrap_or(key_id);
-            if !board.part_ids.contains(&part_id.to_string())
-                || !doc.parts.iter().any(|part| part.id == part_id)
-            {
-                return Err(format!("Key {key_id} does not belong to board {board_id}"));
-            }
-            let hardware = doc.hardware.get_or_insert_with(Default::default);
-            let index = hardware
-                .boards
-                .iter()
-                .position(|board| board.board_id == *board_id)
-                .unwrap_or_else(|| {
-                    hardware.boards.push(ElectricalBoardConfiguration {
-                        board_id: board_id.clone(),
-                        ..Default::default()
-                    });
-                    hardware.boards.len() - 1
-                });
-            let board = &mut hardware.boards[index];
-            board.key_bindings.insert(key_id.clone(), binding.clone());
-            if let Some(map) = &mut doc.keymap {
-                let value = if let Some(code) = binding
-                    .strip_prefix("&kp ")
-                    .filter(|code| crate::keymap::keycode(code))
-                {
-                    KeyBinding::KeyPress {
-                        keycode: code.into(),
-                    }
-                } else if binding == "&trans" {
-                    KeyBinding::Transparent
-                } else if binding == "&none" {
-                    KeyBinding::None
-                } else {
-                    return Err("Use the structured Keymap editor for this behavior".into());
-                };
-                map.layers
-                    .first_mut()
-                    .ok_or("Keymap needs a base layer")?
-                    .bindings
-                    .insert(key_id.clone(), value);
-            }
-            Ok(vec![board_id.clone(), key_id.clone()])
-        }
         EditOperation::SetKeycapBoard { board_id, change } => {
             crate::apply::require_board(doc, board_id)?;
             match change {
@@ -127,8 +78,69 @@ pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec
             }
             Ok(ids)
         }
+        _ => unreachable!("only keymap edits enter this module"),
+    }
+}
+
+/// Per-key edits validate identity against `resolved` (mirror halves included) and
+/// write only to the canonical `doc`.
+pub(crate) fn apply_key_edit(
+    doc: &mut ProjectDoc,
+    resolved: &ProjectDoc,
+    op: &EditOperation,
+) -> Result<Vec<String>, String> {
+    match op {
+        EditOperation::SetKeyBinding {
+            board_id,
+            key_id,
+            binding,
+        } => {
+            let board = crate::apply::require_board(resolved, board_id)?;
+            let part_id = key_id.strip_suffix("/push").unwrap_or(key_id);
+            if !board.part_ids.contains(&part_id.to_string())
+                || !resolved.parts.iter().any(|part| part.id == part_id)
+            {
+                return Err(format!("Key {key_id} does not belong to board {board_id}"));
+            }
+            let hardware = doc.hardware.get_or_insert_with(Default::default);
+            let index = hardware
+                .boards
+                .iter()
+                .position(|board| board.board_id == *board_id)
+                .unwrap_or_else(|| {
+                    hardware.boards.push(ElectricalBoardConfiguration {
+                        board_id: board_id.clone(),
+                        ..Default::default()
+                    });
+                    hardware.boards.len() - 1
+                });
+            let board = &mut hardware.boards[index];
+            board.key_bindings.insert(key_id.clone(), binding.clone());
+            if let Some(map) = &mut doc.keymap {
+                let value = if let Some(code) = binding
+                    .strip_prefix("&kp ")
+                    .filter(|code| crate::keymap::keycode(code))
+                {
+                    KeyBinding::KeyPress {
+                        keycode: code.into(),
+                    }
+                } else if binding == "&trans" {
+                    KeyBinding::Transparent
+                } else if binding == "&none" {
+                    KeyBinding::None
+                } else {
+                    return Err("Use the structured Keymap editor for this behavior".into());
+                };
+                map.layers
+                    .first_mut()
+                    .ok_or("Keymap needs a base layer")?
+                    .bindings
+                    .insert(key_id.clone(), value);
+            }
+            Ok(vec![board_id.clone(), key_id.clone()])
+        }
         EditOperation::SetKeycapKey { key_id, change } => {
-            if !doc.parts.iter().any(|part| part.id == *key_id) {
+            if !resolved.parts.iter().any(|part| part.id == *key_id) {
                 return Err(format!("Unknown key {key_id}"));
             }
             match change {
@@ -169,6 +181,6 @@ pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec
             }
             Ok(vec![key_id.clone()])
         }
-        _ => unreachable!("only keymap edits enter this module"),
+        _ => unreachable!("only per-key keymap edits enter this function"),
     }
 }

@@ -12,6 +12,7 @@ fn key(id: &str, x: f64, y: f64, rotation: f64) -> KeycapsKey {
         },
         size: Vec2 { x: 10.0, y: 10.0 },
         color: "#fff".into(),
+        legend_color: "#000".into(),
         legend: "".into(),
         legend_source: LegendSource::Binding,
         binding_label: "".into(),

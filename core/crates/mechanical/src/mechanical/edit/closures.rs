@@ -25,6 +25,11 @@ pub(super) fn apply_settings(
     validate_supplied_template(edit.mounting_hole.as_deref())?;
     let configure_battery = matches!(
         change,
+        MechanicalChange::SetBatteryPreset(_)
+            | MechanicalChange::SetBatteryPlacement { .. }
+            | MechanicalChange::AutoPlaceBattery
+    ) || matches!(
+        change,
         MechanicalChange::SetDimension {
             field: MechanicalDimension::BatteryWidth
                 | MechanicalDimension::BatteryDepth
@@ -73,7 +78,7 @@ pub(super) fn apply_settings(
         change,
         &mut *doc,
         board_contours,
-        board_id,
+        &edit.target,
         identity_floor,
         &mut changed,
     )?;

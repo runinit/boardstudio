@@ -11,6 +11,7 @@ pub mod electrical_profiles;
 pub mod firmware;
 pub mod hardware;
 pub mod inputs;
+pub mod keycaps;
 pub mod keymap;
 pub mod matrix;
 pub mod mirrored_half;

@@ -358,6 +358,7 @@ fn cable_exit_regenerates_single_foam_envelope_without_mutation() {
         at: Vec2 { x: 20.0, y: 20.0 },
         cable_exit: Vec2 { x: 35.0, y: 20.0 },
         cable_width: Some(2.0),
+        preset: None,
     });
     doc.mechanical = Some(c);
     let outline = [rectangle(0.0, 0.0, 50.0, 50.0)];

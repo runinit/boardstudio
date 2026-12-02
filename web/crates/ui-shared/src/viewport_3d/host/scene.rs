@@ -403,9 +403,31 @@ fn project_case(
             }
         }
     }
+    let battery = case
+        .scene
+        .as_ref()
+        .and_then(|scene| scene.mechanical.as_ref())
+        .and_then(|assembly| assembly.battery.as_ref())
+        .or_else(|| {
+            document
+                .mechanical
+                .as_ref()
+                .filter(|config| config.board_id == board.id)
+                .and_then(|config| config.battery.as_ref())
+        });
+    if battery.is_some() && !layers.iter().any(|(id, _)| id == "battery") {
+        layers.push(("battery".into(), "Battery".into()));
+    }
     bodies.extend(base.bodies.iter().cloned());
     body_hashes.extend(base.body_hashes.iter().copied());
     layers.extend(base.layers.iter().cloned());
+    let battery_input = battery.map(|battery| {
+        json!({
+            "at": battery.at,
+            "size": battery.size,
+            "cableExit": battery.cable_exit,
+        })
+    });
     Ok(ProjectedScenePayload {
         warm_scene_key,
         input: json!({
@@ -418,6 +440,7 @@ fn project_case(
             "selectedLayer": "",
             "hidden": [],
             "mechanicalStack": stack,
+            "battery": battery_input,
         }),
         meshes: SceneMeshBuffers {
             bodies,
@@ -759,6 +782,10 @@ enum WarmSource {
         // buffers the payload is built from (a regenerated result must
         // miss even when it shares the recipe).
         prepared: Option<SameRc<boardstudio_model::model::PreparedCaseAssemblyIR>>,
+        // Pin the resolved mechanical assembly too so battery placement, stack
+        // Z, and layer changes invalidate warm scene reuse even if meshes stay
+        // unchanged.
+        mechanical: Option<SameRc<boardstudio_model::model::MechanicalAssembly>>,
         // The scene's snapshot token: payload identities survive a
         // scope-epoch rebind (same token, warm hit) but a token rebind
         // must miss even if a future rebind keeps payloads in place.
@@ -820,6 +847,11 @@ pub(super) fn warm_scene_key(
                 .scene
                 .as_ref()
                 .map(|scene| SameRc(Rc::downgrade(&scene.prepared)));
+            let mechanical = case
+                .scene
+                .as_ref()
+                .and_then(|scene| scene.mechanical.as_ref())
+                .map(|assembly| SameRc(Rc::downgrade(assembly)));
             let bodies = case.scene.as_ref().map_or_else(Vec::new, |scene| {
                 scene
                     .result
@@ -848,6 +880,7 @@ pub(super) fn warm_scene_key(
             WarmSource::Case {
                 fidelity: case.scene.as_ref().map(|scene| scene.fidelity),
                 prepared,
+                mechanical,
                 token: case.scene.as_ref().map(|scene| scene.token),
                 bodies,
                 preview,
@@ -1426,5 +1459,77 @@ mod tests {
         assert!(WARM_BASE_SCENE.with(|slot| slot.borrow().upgrade().is_some()));
         crate::viewport_3d::clear_warm_projection_cache();
         assert!(WARM_BASE_SCENE.with(|slot| slot.borrow().upgrade().is_none()));
+    }
+
+    #[test]
+    fn project_case_serializes_resolved_battery_and_invalidates_warm_key() {
+        let (_runtime, identity, draft) = draft_case();
+        let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
+        let battery = boardstudio_model::model::MechanicalBattery {
+            cable_width: Some(2.0),
+            size: boardstudio_model::model::Vec3 {
+                x: 30.0,
+                y: 12.0,
+                z: 3.0,
+            },
+            at: boardstudio_model::model::Vec2 { x: -34.0, y: 10.0 },
+            cable_exit: boardstudio_model::model::Vec2 { x: -17.0, y: 10.0 },
+            preset: Some("301230".into()),
+        };
+        let without_battery = Rc::new(CadScene {
+            fidelity: CaseSceneFidelity::Exact,
+            ..(*draft).clone()
+        });
+        let mut assembly =
+            serde_json::from_value::<boardstudio_model::model::MechanicalAssembly>(json!({
+                "revision": 1,
+                "case": { "revision": 1, "bodies": [] },
+                "stack": [{ "id": "battery", "z": -4.6, "thickness": 3.0 }],
+                "suggestedMounts": [],
+                "nominalPlateContours": [],
+                "plateContours": [],
+                "diagnostics": []
+            }))
+            .unwrap();
+        assembly.battery = Some(battery.clone());
+        let with_battery = Rc::new(CadScene {
+            fidelity: CaseSceneFidelity::Exact,
+            mechanical: Some(Rc::new(assembly)),
+            ..(*draft).clone()
+        });
+
+        let source_without = case_source(without_battery, None);
+        let source_with = case_source(with_battery, None);
+        let key_without =
+            warm_scene_key(&source_without, viewer, "dark", "pcb", None, None).unwrap();
+        let key_with = warm_scene_key(&source_with, viewer, "dark", "pcb", None, None).unwrap();
+        assert!(
+            key_without != key_with,
+            "adding a battery must invalidate the warm scene key"
+        );
+
+        let payload = project_source(
+            &source_with,
+            &identity,
+            "dark",
+            "pcb",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(payload.input["battery"]["at"]["x"], -34.0);
+        assert_eq!(payload.input["battery"]["size"]["z"], 3.0);
+        assert_eq!(payload.input["battery"]["cableExit"]["x"], -17.0);
+        assert!(
+            payload
+                .layers
+                .iter()
+                .any(|(id, label)| id == "battery" && label == "Battery"),
+            "battery layer must be marked available in projected Case layers: {:?}",
+            payload.layers
+        );
+        crate::viewport_3d::clear_warm_projection_cache();
     }
 }

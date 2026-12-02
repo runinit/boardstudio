@@ -9,9 +9,13 @@
 
 use super::CaseSelection;
 use crate::case_gesture_math::{
-    MountMoveConstraints, move_case_mount, move_gasket_support, supports_equal_positions,
+    MountMoveConstraints, move_battery, move_case_mount, move_gasket_support,
+    supports_equal_positions,
 };
-use crate::case_handles::{gasket_handles, mechanical_mounts, mount_constraints, mount_handles};
+use crate::case_handles::{
+    battery_constraints, battery_handles, gasket_handles, mechanical_mounts, mount_constraints,
+    mount_handles,
+};
 use crate::case_live_preview::{
     CaseLiveCapture, LiveCallout, LiveDragKind, LivePending, build_case_live_frame, capture_live,
     evaluate_live, guidance_text, is_case_pose_only_compatible, worst_callout,
@@ -24,7 +28,8 @@ use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
 use boardstudio_model::model::{
-    MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack, Mount, Vec2,
+    MechanicalBattery, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
+    Mount, Vec2,
 };
 use boardstudio_web_host::renderer_host::LivePreviewBuffers;
 use dioxus::prelude::*;
@@ -42,6 +47,12 @@ pub(super) enum CaseGestureDraft {
         mount_id: String,
         before: Vec<Mount>,
         pending: Vec<Mount>,
+        constraints: MountMoveConstraints,
+    },
+    /// The cell and its cable exit move together; no live capture runs.
+    Battery {
+        before: MechanicalBattery,
+        pending: MechanicalBattery,
         constraints: MountMoveConstraints,
     },
 }
@@ -72,6 +83,16 @@ impl CaseGestureDraft {
                     return true;
                 }
             }
+            Self::Battery {
+                before,
+                pending,
+                constraints,
+            } => {
+                if let Some(next) = move_battery(point, before, constraints) {
+                    *pending = next;
+                    return true;
+                }
+            }
         }
         false
     }
@@ -85,15 +106,17 @@ pub(super) fn retire_drag(gesture: &RefCell<CaseDrag>) -> Option<CaseGestureDraf
     gesture.borrow_mut().retire().0
 }
 
-fn pending_of(draft: &CaseGestureDraft) -> LivePending<'_> {
+/// The live-evaluated pending set; `None` for drafts without live preview.
+fn pending_of(draft: &CaseGestureDraft) -> Option<LivePending<'_>> {
     match draft {
-        CaseGestureDraft::Gasket { pending, .. } => LivePending::Gasket(pending),
+        CaseGestureDraft::Gasket { pending, .. } => Some(LivePending::Gasket(pending)),
         CaseGestureDraft::Mount {
             target, pending, ..
-        } => LivePending::Mount {
+        } => Some(LivePending::Mount {
             collection: *target,
             mounts: pending,
-        },
+        }),
+        CaseGestureDraft::Battery { .. } => None,
     }
 }
 
@@ -140,6 +163,7 @@ fn start_live_capture(
                 body_id: body,
             }
         }
+        CaseGestureDraft::Battery { .. } => return None,
     };
     capture_live(snapshot, scene, suspension, closure, &kind)
 }
@@ -187,12 +211,12 @@ pub(super) fn handle_case_gesture(
             };
             // Capture once at Start; every frame carries the proxy set
             // (fingerprint-reused by the renderer) and poses it by id.
-            let (capture, frame, start_callout) = if live_preview {
-                match start_live_capture(scene, settings, runtime, &draft) {
-                    Some(mut capture) => {
-                        let hits = evaluate_live(&capture, &pending_of(&draft));
-                        let frame =
-                            Rc::new(build_case_live_frame(&capture, &pending_of(&draft), &hits));
+            let battery = matches!(draft, CaseGestureDraft::Battery { .. });
+            let (capture, frame, start_callout) = if live_preview && !battery {
+                match start_live_capture(scene, settings, runtime, &draft).zip(pending_of(&draft)) {
+                    Some((mut capture, pending)) => {
+                        let hits = evaluate_live(&capture, &pending);
+                        let frame = Rc::new(build_case_live_frame(&capture, &pending, &hits));
                         capture.last_frame = Some(frame.clone());
                         let start_callout = worst_callout(Some(capture.part_references()), &hits);
                         (Some(capture), Some(frame), start_callout)
@@ -202,7 +226,7 @@ pub(super) fn handle_case_gesture(
             } else {
                 (None, None, None)
             };
-            let live_unavailable = live_preview && frame.is_none();
+            let live_unavailable = live_preview && !battery && frame.is_none();
             {
                 let mut gesture = gesture.borrow_mut();
                 gesture.draft = Some(draft);
@@ -215,6 +239,8 @@ pub(super) fn handle_case_gesture(
             feedback_field.set(None);
             message.set(Some(if live_unavailable {
                 "Live fit preview unavailable for this drag.".to_owned()
+            } else if battery {
+                "Drag the battery; release to save its position.".to_owned()
             } else if handle_id.starts_with("gasket-handle:") {
                 "Drag the gasket support; release to save its position.".to_owned()
             } else {
@@ -246,7 +272,8 @@ pub(super) fn handle_case_gesture(
                 let hits = if gate_ok {
                     capture
                         .as_ref()
-                        .map(|capture| evaluate_live(capture, &pending_of(draft)))
+                        .zip(pending_of(draft))
+                        .map(|(capture, pending)| evaluate_live(capture, &pending))
                         .unwrap_or_default()
                 } else {
                     Vec::new()
@@ -301,12 +328,20 @@ pub(super) fn handle_case_gesture(
                             "Release to save mount position.".to_owned()
                         },
                     ),
+                    CaseGestureDraft::Battery { pending, .. } => (
+                        battery_handles(handles, pending, invalid.is_some()),
+                        if valid {
+                            "Release to save the battery position; fit is checked after placement."
+                                .to_owned()
+                        } else {
+                            "Battery placement blocked by the case edge or openings.".to_owned()
+                        },
+                    ),
                 };
                 let update = if gate_ok {
-                    match capture.as_mut() {
-                        Some(capture) => {
-                            let frame =
-                                Rc::new(build_case_live_frame(capture, &pending_of(draft), &hits));
+                    match capture.as_mut().zip(pending_of(draft)) {
+                        Some((capture, pending)) => {
+                            let frame = Rc::new(build_case_live_frame(capture, &pending, &hits));
                             if capture
                                 .last_frame
                                 .as_ref()
@@ -389,6 +424,16 @@ pub(super) fn handle_case_gesture(
                             at: mount.at,
                         }
                     }),
+                CaseGestureDraft::Battery {
+                    before, pending, ..
+                } => ((pending.at.x - before.at.x).abs() > 1e-7
+                    || (pending.at.y - before.at.y).abs() > 1e-7)
+                    .then_some(
+                        mechanical_settings::MechanicalSettingsPatch::SetBatteryPlacement {
+                            at: pending.at,
+                            cable_exit: pending.cable_exit,
+                        },
+                    ),
             };
             if let Some(patch) = patch {
                 let field_id = patch.field_id();
@@ -446,6 +491,14 @@ fn start_drag(
         ViewerHandleTarget::Mount { owner, mount_id } => {
             let (body, mounts) = mechanical_mounts(settings?.configuration()?, *owner);
             (body, mount_id, mounts.to_vec(), *owner)
+        }
+        ViewerHandleTarget::Battery => {
+            let battery = settings?.configuration()?.battery.clone()?;
+            return Some(CaseGestureDraft::Battery {
+                pending: battery.clone(),
+                before: battery,
+                constraints: battery_constraints(scene)?,
+            });
         }
     };
     mounts.iter().find(|mount| mount.id == *mount_id)?;

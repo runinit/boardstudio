@@ -1033,7 +1033,9 @@ fn shell_ops(
                     seam,
                     d.plate_bottom,
                 ),
-                KeepoutKind::Stabilizer | KeepoutKind::ComponentBody if z_max > z_min => {
+                KeepoutKind::Stabilizer | KeepoutKind::ComponentBody | KeepoutKind::SwitchPin
+                    if z_max > z_min =>
+                {
                     (vec![keepout.points.clone()], z_min, z_max)
                 }
                 _ => continue,

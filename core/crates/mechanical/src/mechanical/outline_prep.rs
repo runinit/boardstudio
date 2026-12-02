@@ -14,10 +14,13 @@ pub(super) struct PlacementGeometry {
 
 /// Read-time settings use the same fixed interfaces as construction. This stops
 /// after ports and battery placement, before resolving any pair-linked gaskets.
+///
+/// `fit` searches one requested size; `None` tries the automatic reference cells.
 pub(super) fn preview_automatic_battery(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
     contours: &[Contour],
+    fit: Option<&placement::BatteryFit>,
 ) -> Option<MechanicalBattery> {
     if contours.is_empty() {
         return None;
@@ -31,10 +34,25 @@ pub(super) fn preview_automatic_battery(
         config,
         result: empty_assembly(document.revision, contours),
     };
-    let frame = resolver.resolve_frame_contours(contours);
     let board = resolver.validate_base_inputs(contours, incompatible_switches)?;
+    // Search the outline resolution validates against: the tabbed PCB outline,
+    // bounded by its base board outline.
+    let outline = gasket_board_outline(document, config, board, None)
+        .ok()
+        .flatten();
+    let (contours, base) = outline.as_ref().map_or((contours, None), |outline| {
+        let base = outline.base_board_contours.as_ref();
+        (
+            outline.board_contours.as_ref(),
+            (!base.is_empty()).then_some(base),
+        )
+    });
+    let frame = resolver.resolve_frame_contours(contours);
     let geometry = resolver.prepare_placement(board, contours, &frame);
-    placement::battery(config, contours, &geometry.keepouts)
+    match fit {
+        Some(fit) => placement::battery_fit(config, contours, base, &geometry.keepouts, fit),
+        None => placement::battery(config, contours, base, &geometry.keepouts),
+    }
 }
 
 pub(super) struct GasketBoardOutline<'a> {

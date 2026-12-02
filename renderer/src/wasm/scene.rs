@@ -615,7 +615,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 .mechanical_stack
                 .iter()
                 .find(|layer| layer.id == "battery")
-                .map_or(battery.size.z / 2.0, |layer| {
+                .map_or(-battery.size.z / 2.0, |layer| {
                     layer.z + layer.thickness / 2.0
                 })
                 + offset;
@@ -624,30 +624,84 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 &mut box_geometry,
                 Mat4::from_translation(Vec3::new(battery.at.x, battery.at.y, center_z)),
             );
+            let pouch_color = if input.selected_layer == "battery" {
+                board_selection_color(&input.theme)
+            } else {
+                [0.76, 0.43, 0.24, 1.0]
+            };
+            push_data(&mut output, "battery", box_geometry, pouch_color, 0.7, 0.02);
+            // The cable leaves the cell edge nearest its exit, behind a lighter
+            // pouch seal strip, and ends in a JST-PH-sized connector so the cell's
+            // orientation reads at a glance.
+            let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
+            let (dx, dy) = (
+                battery.cable_exit.x - battery.at.x,
+                battery.cable_exit.y - battery.at.y,
+            );
+            let along_x = dx.abs() * hy >= dy.abs() * hx;
+            let (sign, edge, seal_size, plug_size) = if along_x {
+                (
+                    dx.signum(),
+                    [
+                        battery.at.x + dx.signum() * hx,
+                        battery.at.y + dy.clamp(-hy, hy),
+                    ],
+                    [2.0, (battery.size.y - 1.0).max(0.5), battery.size.z + 0.2],
+                    [4.5, 6.0, 3.0],
+                )
+            } else {
+                (
+                    dy.signum(),
+                    [
+                        battery.at.x + dx.clamp(-hx, hx),
+                        battery.at.y + dy.signum() * hy,
+                    ],
+                    [(battery.size.x - 1.0).max(0.5), 2.0, battery.size.z + 0.2],
+                    [6.0, 4.5, 3.0],
+                )
+            };
+            let mut seal = box_data(seal_size);
+            let inset = sign * 1.0;
+            translate_mesh(
+                &mut seal,
+                Mat4::from_translation(if along_x {
+                    Vec3::new(battery.at.x + sign * hx - inset, battery.at.y, center_z)
+                } else {
+                    Vec3::new(battery.at.x, battery.at.y + sign * hy - inset, center_z)
+                }),
+            );
             push_data(
                 &mut output,
                 "battery",
-                box_geometry,
-                [0.76, 0.43, 0.24, 1.0],
-                0.7,
+                seal,
+                [0.9, 0.74, 0.56, 1.0],
+                0.6,
                 0.02,
             );
-            let cable = stroke_mesh(
-                &[
-                    [battery.at.x, battery.at.y],
-                    [battery.cable_exit.x, battery.cable_exit.y],
-                ],
-                0.45,
-                center_z,
-                [0.0, 0.0, 1.0],
-            )
-            .map_err(|error| JsValue::from_str(&error))?;
+            let exit = [battery.cable_exit.x, battery.cable_exit.y];
+            if (exit[0] - edge[0]).hypot(exit[1] - edge[1]) > 1e-3 {
+                let cable = stroke_mesh(&[edge, exit], 0.45, center_z, [0.0, 0.0, 1.0])
+                    .map_err(|error| JsValue::from_str(&error))?;
+                push_data(
+                    &mut output,
+                    "battery",
+                    cable,
+                    [0.81, 0.25, 0.22, 1.0],
+                    0.72,
+                    0.0,
+                );
+            }
+            let mut plug = box_data(plug_size);
+            translate_mesh(
+                &mut plug,
+                Mat4::from_translation(Vec3::new(exit[0], exit[1], center_z)),
+            );
             push_data(
                 &mut output,
                 "battery",
-                cable,
-                [0.81, 0.25, 0.22, 1.0],
-                0.72,
+                plug,
+                [0.93, 0.91, 0.86, 1.0],
+                0.55,
                 0.0,
             );
         }

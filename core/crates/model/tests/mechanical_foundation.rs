@@ -95,3 +95,24 @@ fn manufacturing_profiles_resolve_only_supported_method_material_pairs() {
         );
     }
 }
+
+#[test]
+fn a_battery_without_a_preset_loads_and_saves_without_the_key() {
+    use boardstudio_model::model::MechanicalBattery;
+    let stored = serde_json::json!({
+        "size": { "x": 30.0, "y": 20.0, "z": 6.0 },
+        "at": { "x": 0.0, "y": 0.0 },
+        "cableExit": { "x": 0.0, "y": 0.0 }
+    });
+    let mut battery: MechanicalBattery =
+        serde_json::from_value(stored.clone()).expect("a pre-preset battery loads");
+    assert_eq!(battery.preset, None);
+    assert_eq!(serde_json::to_value(&battery).expect("serializes"), stored);
+    battery.preset = Some("503450".into());
+    let saved = serde_json::to_value(&battery).expect("serializes");
+    assert_eq!(saved["preset"], "503450");
+    assert_eq!(
+        serde_json::from_value::<MechanicalBattery>(saved).expect("round-trips"),
+        battery
+    );
+}

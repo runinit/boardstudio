@@ -106,16 +106,30 @@ pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
         "keepCamera",
         "selectedLayer",
         "hidden",
+        "battery",
     ];
     let old_stack_empty = old["mechanicalStack"].as_array().is_some_and(Vec::is_empty);
     let next_stack_empty = next["mechanicalStack"]
         .as_array()
         .is_some_and(Vec::is_empty);
+    // The renderer builds battery meshes directly inside `setScene` from
+    // `input.battery` and the `"battery"` stack layer's Z; if the battery is
+    // present and its stack elevation/thickness changed, fall back to a full
+    // `setScene` so its meshes move to the updated Z.
+    fn battery_stack_layer(value: &Value) -> Option<&Value> {
+        value["mechanicalStack"]
+            .as_array()?
+            .iter()
+            .find(|layer| layer.get("id").and_then(Value::as_str) == Some("battery"))
+    }
+    let battery_elevation_matches = next.get("battery").is_none_or(Value::is_null)
+        || battery_stack_layer(old) == battery_stack_layer(next);
     next["kind"] == "assembly"
         && next["view"] == "assembled"
         && next["keepCamera"] == true
         && next["hidden"].as_array().is_some_and(Vec::is_empty)
         && (old_stack_empty || !next_stack_empty)
+        && battery_elevation_matches
         && [old, next].into_iter().all(|input| {
             input["mechanicalStack"].is_array()
                 && input.as_object().is_some_and(|fields| {
@@ -338,5 +352,36 @@ mod tests {
         let mut next = old.clone();
         next.bodies.insert(1, mesh("in-between"));
         assert!(BodyPatch::plan(&input, &old, &input, &next).is_none());
+    }
+
+    #[test]
+    fn battery_changes_or_elevation_shifts_require_a_complete_scene() {
+        let (mut input, old) = scene();
+        let battery = json!({
+            "at": {"x": 10.0, "y": 5.0},
+            "size": {"x": 30.0, "y": 20.0, "z": 5.0},
+            "cableExit": {"x": 27.0, "y": 5.0}
+        });
+        input["mechanicalStack"] = json!([
+            {"id": "pcb", "z": -1.6, "thickness": 1.6},
+            {"id": "battery", "z": -6.6, "thickness": 5.0}
+        ]);
+        input["battery"] = battery.clone();
+        // Unchanged battery and battery stack layer still allow incremental body patching.
+        assert!(BodyPatch::plan(&input, &old, &input, &old).is_some());
+
+        // Adding, moving, or removing the battery falls back to full setScene.
+        let mut removed = input.clone();
+        removed["battery"] = json!(null);
+        assert!(BodyPatch::plan(&input, &old, &removed, &old).is_none());
+
+        let mut moved = input.clone();
+        moved["battery"]["at"]["x"] = json!(15.0);
+        assert!(BodyPatch::plan(&input, &old, &moved, &old).is_none());
+
+        // Shifting the battery layer Z in mechanicalStack also forces full setScene.
+        let mut shifted_z = input.clone();
+        shifted_z["mechanicalStack"][1]["z"] = json!(-9.0);
+        assert!(BodyPatch::plan(&input, &old, &shifted_z, &old).is_none());
     }
 }

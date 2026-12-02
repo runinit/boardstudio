@@ -3,8 +3,10 @@
 //! The `case_viewer` gesture hook owns the mounted presentation; this module is the
 //! single production implementation of the pure placement math used on both targets
 //! and in native tests. No runtime, signals, or DOM here.
+use boardstudio_core_mechanical::mechanical::battery_keepout;
 use boardstudio_model::model::{
-    MechanicalGasketSupport, MechanicalGasketTrack, Mount, MountKind, Vec2, polygon_contains,
+    MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack, Mount, MountKind, Vec2,
+    polygon_contains,
 };
 use std::collections::BTreeMap;
 
@@ -173,6 +175,43 @@ pub fn move_case_mount(
     )
 }
 
+/// Move the battery cell to `point`, carrying its cable exit along, when the moved
+/// cell-and-cable keepout stays inside one outer contour and clear of openings.
+///
+/// Keepout interference (switch sockets, components) is checked by resolution
+/// after the commit, not here.
+pub fn move_battery(
+    point: Vec2,
+    battery: &MechanicalBattery,
+    constraints: &MountMoveConstraints,
+) -> Option<MechanicalBattery> {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return None;
+    }
+    let moved = MechanicalBattery {
+        at: point,
+        cable_exit: Vec2 {
+            x: battery.cable_exit.x + point.x - battery.at.x,
+            y: battery.cable_exit.y + point.y - battery.at.y,
+        },
+        ..battery.clone()
+    };
+    let keepout = battery_keepout(&moved, 0.0);
+    let overlaps = |polygon: &[Vec2]| {
+        polygon
+            .iter()
+            .any(|point| polygon_contains(&keepout, *point))
+            || keepout
+                .iter()
+                .any(|point| polygon_contains(polygon, *point))
+    };
+    let inside = constraints.outer.iter().any(|outer| {
+        keepout.iter().all(|point| polygon_contains(outer, *point))
+            && !outer.iter().any(|point| polygon_contains(&keepout, *point))
+    });
+    (inside && !constraints.holes.iter().any(|hole| overlaps(hole))).then_some(moved)
+}
+
 /// Mount keep-out radius from its kind and diameters.
 pub fn mount_radius(mount: &Mount) -> f64 {
     if mount.kind == MountKind::Boss {
@@ -283,6 +322,53 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    fn battery() -> MechanicalBattery {
+        MechanicalBattery {
+            cable_width: Some(2.0),
+            size: boardstudio_model::model::Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            },
+            at: Vec2 { x: 30.0, y: 30.0 },
+            cable_exit: Vec2 { x: 47.0, y: 30.0 },
+            preset: None,
+        }
+    }
+
+    #[test]
+    fn battery_move_carries_the_exit_and_rejects_the_edge_and_openings() {
+        let moved = move_battery(Vec2 { x: 50.0, y: 60.0 }, &battery(), &constraints())
+            .expect("an interior move is accepted");
+        assert_eq!(moved.at, Vec2 { x: 50.0, y: 60.0 });
+        assert_eq!(moved.cable_exit, Vec2 { x: 67.0, y: 60.0 });
+        assert_eq!(moved.size, battery().size);
+        // The cable exit would cross the right edge.
+        assert!(move_battery(Vec2 { x: 85.0, y: 50.0 }, &battery(), &constraints()).is_none());
+        assert!(
+            move_battery(
+                Vec2 {
+                    x: f64::NAN,
+                    y: 50.0
+                },
+                &battery(),
+                &constraints()
+            )
+            .is_none()
+        );
+        let opening = MountMoveConstraints {
+            outer: vec![outer()],
+            holes: vec![vec![
+                Vec2 { x: 45.0, y: 55.0 },
+                Vec2 { x: 55.0, y: 55.0 },
+                Vec2 { x: 55.0, y: 65.0 },
+                Vec2 { x: 45.0, y: 65.0 },
+            ]],
+        };
+        assert!(move_battery(Vec2 { x: 50.0, y: 60.0 }, &battery(), &opening).is_none());
+        assert!(move_battery(Vec2 { x: 30.0, y: 20.0 }, &battery(), &opening).is_some());
     }
 
     #[test]

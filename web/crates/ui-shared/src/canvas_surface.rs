@@ -103,12 +103,41 @@ pub struct RawCanvasHandlers {
 pub type MakeRawCanvasHandlersFn =
     Rc<dyn Fn(SvgRef, Scope, LayoutOwnerIdentity, CanvasBounds) -> RawCanvasHandlers>;
 
+/// What the canvas cursor and the dock Pan button show: the sticky tool, whether a
+/// primary-button drag would pan (tool or held Space), and an active pan drag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PanUi {
+    pub tool: bool,
+    pub armed: bool,
+    pub dragging: bool,
+}
+
+impl PanUi {
+    #[must_use]
+    pub const fn cursor(self) -> &'static str {
+        if self.dragging {
+            "grabbing"
+        } else if self.armed {
+            "grab"
+        } else {
+            "auto"
+        }
+    }
+}
+
+/// Narrow signal that only the SVG viewport and the dock Pan button read, so
+/// holding Space or toggling the tool never re-renders workspace scenes.
+#[derive(Clone, Copy)]
+pub struct PanUiSignal(pub Signal<PanUi>);
+
 /// Shared pan / part-drag gesture bridge provided by the shell's unified
 /// workbench keyboard/pointer controller so PCB, Keymap, and Keycaps drive
 /// pan and part-drag without depending on `boardstudio-web-layout`.
 #[derive(Clone)]
 pub struct CanvasGestureHost {
-    pub space_down: Rc<dyn Fn() -> bool>,
+    /// Whether a primary-button drag on the canvas pans: held Space or the Pan tool.
+    pub pan_armed: Rc<dyn Fn() -> bool>,
+    pub toggle_pan_tool: Rc<dyn Fn()>,
     pub is_busy: Rc<dyn Fn() -> bool>,
     pub version: Rc<dyn Fn() -> u64>,
     pub has_active_pan_or_drag: Rc<dyn Fn() -> bool>,
@@ -319,6 +348,8 @@ pub struct CameraActions {
     pub zoom_out: EventHandler<()>,
     pub zoom_in: EventHandler<()>,
     pub zoom_reset: EventHandler<()>,
+    /// Toggle the Pan tool; `None` for canvases without a pan gesture host.
+    pub toggle_pan: Option<EventHandler<()>>,
 }
 
 #[derive(Clone)]
@@ -683,6 +714,15 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             let mut zoom = zoom_fn;
             use_callback(move |_| zoom(None))
         },
+        toggle_pan: {
+            let host = gesture_host.cloned();
+            let toggle = use_callback(move |()| {
+                if let Some(host) = &host {
+                    (host.toggle_pan_tool)();
+                }
+            });
+            gesture_host.is_some().then_some(toggle)
+        },
     };
     let findings = finding_navigation::layout_findings_for_display(
         &snapshot.scene.findings,
@@ -805,9 +845,12 @@ fn ReactiveSvgViewport(
     let small_step = 9.525_f64;
     let large_step = small_step * 5.0;
     let h = handlers.0;
+    let cursor = try_use_context::<PanUiSignal>().map_or("auto", |pan| pan.0.read().cursor());
     rsx! {
         svg {
             class: "{class}",
+            style: "cursor: {cursor}",
+            onauxclick: |e: PointerEvent| e.prevent_default(),
             view_box: "{view_box}",
             preserve_aspect_ratio: "xMidYMid meet",
             tabindex: "0",
@@ -888,7 +931,24 @@ pub fn svg_canvas_viewport(
 
 #[cfg(test)]
 mod stage_tests {
-    use super::{StageLayerAttrs, StageMode, stage_layer_attrs};
+    use super::{PanUi, StageLayerAttrs, StageMode, stage_layer_attrs};
+
+    #[test]
+    fn pan_cursor_follows_armed_then_dragging() {
+        let ui = |armed, dragging| {
+            PanUi {
+                tool: armed,
+                armed,
+                dragging,
+            }
+            .cursor()
+        };
+        assert_eq!(ui(false, false), "auto");
+        assert_eq!(ui(true, false), "grab");
+        assert_eq!(ui(true, true), "grabbing");
+        // A middle-button drag shows grabbing even when nothing is armed.
+        assert_eq!(ui(false, true), "grabbing");
+    }
 
     #[test]
     fn stage_mode_and_attrs_are_mutually_exclusive() {

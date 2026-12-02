@@ -49,6 +49,7 @@ fn CanvasHost() -> Element {
                 scope: scope(),
                 generation: 0,
                 start_camera: Vec2::default(),
+                direct: false,
             },
             CanvasMode::DraggingParts => GestureSeed::PartDrag {
                 scope: scope(),

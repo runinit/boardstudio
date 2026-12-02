@@ -303,4 +303,7 @@ pub fn affects_outline(change: &MechanicalChange) -> bool {
 mod tests;
 
 #[cfg(test)]
+mod battery_tests;
+
+#[cfg(test)]
 mod identity_merge_tests;

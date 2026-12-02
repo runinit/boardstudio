@@ -19,6 +19,7 @@ pub(crate) enum KeepoutKind {
     SwitchCutout,
     SwitchHousing,
     HotswapSocket,
+    SwitchPin,
     KeycapEnvelope,
     Stabilizer,
     ComponentBody,
@@ -26,6 +27,14 @@ pub(crate) enum KeepoutKind {
     BatteryAndCable,
     PortAccessCorridor,
     ExistingHardware,
+}
+
+impl KeepoutKind {
+    /// Shallow switch underside features (hotswap sockets and trimmed switch
+    /// leads) that a deeper battery cavity can stack cleanly underneath.
+    pub(super) fn is_switch_underside(self) -> bool {
+        matches!(self, Self::HotswapSocket | Self::SwitchPin)
+    }
 }
 
 pub(crate) struct Keepout {
@@ -112,6 +121,34 @@ impl KeepoutMap {
         self.entries
             .iter()
             .any(|entry| entry.intersects_z_range(z_min, z_max) && entry.overlaps(points, bounds))
+    }
+
+    /// Highest Z at which a battery covering `points` can sit without hitting
+    /// switch underside features (hotswap sockets or trimmed through-hole
+    /// leads). Returns `pcb_bottom` when clear so thin cells keep the case
+    /// shallow; drops below overlapping switch sockets/pins with `clearance`
+    /// vertical air gap so larger packs sit in a deeper cavity beneath them.
+    pub(super) fn battery_ceiling_z(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        clearance: f64,
+    ) -> f64 {
+        let pcb_bottom = self.datums.pcb_bottom;
+        let lowest_switch = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.kind.is_switch_underside()
+                    && entry.z_range.0 < pcb_bottom - 1e-6
+                    && entry.overlaps(points, bounds)
+            })
+            .map(|entry| entry.z_range.0)
+            .reduce(f64::min);
+        match lowest_switch {
+            Some(z) => z - clearance.max(0.0),
+            None => pcb_bottom,
+        }
     }
 
     pub(super) fn add_with_z(
@@ -204,13 +241,28 @@ impl KeepoutMap {
     }
 
     pub(super) fn add_battery(&mut self, battery: &MechanicalBattery, clearance: f64) {
-        let top = self.datums.pcb_bottom;
+        let points = battery_keepout(battery, clearance);
+        let bounds = points_bounds(&points);
+        let top = self.battery_ceiling_z(&points, bounds, clearance);
         self.add_with_z(
             "battery",
             KeepoutKind::BatteryAndCable,
-            battery_keepout(battery, clearance),
+            points,
             (top - battery.size.z, top),
         );
+    }
+
+    /// Refreshes any pre-registered battery keepout to its settled vertical
+    /// band `(z_min, z_max)` after switch underside keepouts are collected.
+    pub(super) fn set_battery_z_range(&mut self, z_min: f64, z_max: f64) {
+        if !z_min.is_finite() || !z_max.is_finite() || z_min >= z_max {
+            return;
+        }
+        for entry in &mut self.entries {
+            if entry.kind == KeepoutKind::BatteryAndCable {
+                entry.z_range = (z_min, z_max);
+            }
+        }
     }
 
     pub(crate) fn from_configuration(config: &MechanicalConfiguration) -> Self {
@@ -500,9 +552,10 @@ pub(super) fn add_part(
             }
         } else {
             // Soldered switches expose through-hole pins and center bosses on the
-            // opposite PCB face, so battery routing must clear their pin span.
+            // opposite PCB face, so flush battery routing clears them and deeper
+            // batteries stack beneath their pin span.
             add(
-                KeepoutKind::ComponentBody,
+                KeepoutKind::SwitchPin,
                 on_part_side((pcb_bottom - UNSPECIFIED_UNDER_PCB_DEPTH, pcb_bottom)),
                 &centered_rect(Vec2 { x: 11.0, y: 11.0 }),
             );

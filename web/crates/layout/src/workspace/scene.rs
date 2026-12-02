@@ -353,9 +353,13 @@ fn LayoutSvgViewport(
     let small_step = canvas_grid.spacing_mm;
     let large_step = small_step * 5.0;
     let h = handlers.0;
+    let cursor = try_use_context::<boardstudio_web_ui_shared::canvas_surface::PanUiSignal>()
+        .map_or("auto", |pan| pan.0.read().cursor());
     rsx! {
         svg {
             class: "block h-full min-h-0 w-full flex-1 touch-none bg-canvas",
+            style: "cursor: {cursor}",
+            onauxclick: |e: PointerEvent| e.prevent_default(),
             view_box: "{view_box}",
             preserve_aspect_ratio: "xMidYMid meet",
             tabindex: "0",

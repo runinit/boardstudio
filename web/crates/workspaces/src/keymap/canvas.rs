@@ -1,6 +1,7 @@
 use super::view::KeymapView;
 use crate::keycaps_scene::DesignBoardOutline;
 use boardstudio_model::model::Contour;
+use boardstudio_web_ui_shared::canvas_surface::CanvasGestureHost;
 use dioxus::prelude::*;
 use std::{collections::BTreeSet, rc::Rc};
 
@@ -52,6 +53,7 @@ fn KeymapKeyTile(
     let keyboard_id = id.clone();
     let reference = &key.reference;
     let color = &key.color;
+    let pan_armed = try_use_context::<CanvasGestureHost>().map(|host| host.pan_armed);
     let pose = key.pose;
     let size = key.size;
     let binding = key.binding_title.as_ref();
@@ -70,6 +72,10 @@ fn KeymapKeyTile(
             "aria-label": "Edit key {reference}, binding {binding}, key ID {id}",
             onclick: move |event| {
                 event.stop_propagation();
+                // A drag that ends over a tile pans; it never selects.
+                if pan_armed.as_ref().is_some_and(|armed| armed()) {
+                    return;
+                }
                 on_select_key.call(click_id.to_string());
             },
             onkeydown: move |event: KeyboardEvent| {

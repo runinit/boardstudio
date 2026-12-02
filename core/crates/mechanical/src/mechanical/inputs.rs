@@ -662,6 +662,111 @@ fn preview_battery(
     flipped: bool,
     instance_id: Option<&str>,
 ) {
+    if let Some(battery) = placed_battery(
+        document,
+        configuration,
+        contours,
+        flipped,
+        instance_id,
+        None,
+    ) {
+        configuration.battery_height = battery.size.z;
+        configuration.battery = Some(battery);
+    }
+}
+
+/// The envelope a manual battery toggle adds to `target`.
+///
+/// It runs the same clear-underside search the automatic wireless battery uses, so
+/// the new envelope lands inside the board outline away from keepouts. When nothing
+/// fits, the reference envelope sits at the outline's center (the origin without an
+/// outline) for the user to adjust, and resolution reports the conflict.
+pub(super) fn manual_battery(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    target: &MechanicalTarget,
+    configuration: &MechanicalConfiguration,
+) -> Result<MechanicalBattery, String> {
+    let contours = battery_search_contours(document, board_contours, target)?;
+    if let Some(battery) = search_battery(document, target, configuration, &contours, None)? {
+        return Ok(battery);
+    }
+    let at = if contours.iter().any(|contour| !contour.hole) {
+        let (min, max) = crate::geometry2d::contour_bounds(&contours);
+        Vec2 {
+            x: (min.x + max.x) / 2.0,
+            y: (min.y + max.y) / 2.0,
+        }
+    } else {
+        Vec2 { x: 0.0, y: 0.0 }
+    };
+    Ok(MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        at,
+        cable_exit: at,
+        preset: None,
+    })
+}
+
+/// The nearest clear spot for one battery size on `target`, or `None` when no
+/// clear underside fits it. The configuration's own battery is ignored.
+pub(super) fn fit_battery(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    target: &MechanicalTarget,
+    configuration: &MechanicalConfiguration,
+    fit: &super::placement::BatteryFit,
+) -> Result<Option<MechanicalBattery>, String> {
+    let contours = battery_search_contours(document, board_contours, target)?;
+    search_battery(document, target, configuration, &contours, Some(fit))
+}
+
+/// The contours resolution validates the battery against, so the search and the
+/// `battery-*` diagnostics read the same outline.
+fn battery_search_contours(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    target: &MechanicalTarget,
+) -> Result<Vec<Contour>, String> {
+    effective_document_with_contours(document, target, board_contours).map(|(_, contours)| contours)
+}
+
+fn search_battery(
+    document: &ProjectDoc,
+    target: &MechanicalTarget,
+    configuration: &MechanicalConfiguration,
+    contours: &[Contour],
+    fit: Option<&super::placement::BatteryFit>,
+) -> Result<Option<MechanicalBattery>, String> {
+    let (_, instance) = super::edit::resolve_target(document, target)?;
+    // Mirrored halves' parts are derived, so the search must see them materialized.
+    let resolved = boardstudio_core_kernel::outline_edit::resolved_doc(document);
+    let mut probe = configuration.clone();
+    probe.battery = None;
+    probe.battery_height = 0.0;
+    Ok(placed_battery(
+        &resolved,
+        &probe,
+        contours,
+        instance.is_some_and(|instance| instance.flipped),
+        instance.map(|instance| instance.id.as_str()),
+        fit,
+    ))
+}
+
+fn placed_battery(
+    document: &ProjectDoc,
+    configuration: &MechanicalConfiguration,
+    contours: &[Contour],
+    flipped: bool,
+    instance_id: Option<&str>,
+    fit: Option<&super::placement::BatteryFit>,
+) -> Option<MechanicalBattery> {
     let mut projected = document.clone();
     projected.physical_instance_id = instance_id.map(str::to_owned);
     projected.mechanical = Some(configuration.clone());
@@ -672,12 +777,19 @@ fn preview_battery(
                 reference.enabled = false;
             }
         }
+        projected.mirrored_pairs.clear();
+    } else {
+        // Match `effective_document_with_contours`: preserve `SameBoardLayout`
+        // mirror pairs so `gasket_board_outline` keeps the split axis instead of
+        // bridging split halves into one contour during battery search.
+        projected.mirrored_pairs.retain(|pair| {
+            matches!(
+                pair.destination,
+                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(_)
+            )
+        });
     }
-    projected.mirrored_pairs.clear();
-    if let Some(battery) = super::preview_automatic_battery(&projected, configuration, contours) {
-        configuration.battery_height = battery.size.z;
-        configuration.battery = Some(battery);
-    }
+    super::preview_automatic_battery(&projected, configuration, contours, fit)
 }
 
 fn defaults_for_board(

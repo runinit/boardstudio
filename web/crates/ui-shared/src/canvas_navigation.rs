@@ -55,9 +55,39 @@ impl CanvasNavigationState {
         }
     }
 
-    /// Finish a pan gesture by applying its accumulated camera delta and
-    /// releasing the captured pointer. The active pan payload lives in
+    /// Apply a pan gesture's accumulated camera delta without ending it, so the
+    /// canvas follows the pointer while it drags. The active pan payload lives in
     /// `CanvasInteraction`; navigation only applies the camera math here.
+    pub fn step_pan(
+        &self,
+        runtime: &Rc<boardstudio_web_runtime::runtime::Runtime>,
+        svg: &Rc<RefCell<Option<SvgElement>>>,
+        start_camera: Vec2,
+        origin_px: (f64, f64),
+        client_px: (f64, f64),
+        view_box: (f64, f64),
+    ) {
+        let Some(element) = svg.borrow().clone() else {
+            return;
+        };
+        let handle = dom::Element::from(element);
+        if let Some((_, _, width, height)) = dom::client_rect(&handle)
+            && width > 0.0
+            && height > 0.0
+        {
+            let scale = (width / view_box.0).min(height / view_box.1);
+            if let Some(center) = Self::pan_center(
+                start_camera,
+                (client_px.0 - origin_px.0, client_px.1 - origin_px.1),
+                scale,
+            ) {
+                let camera = runtime.model().camera;
+                let _ = runtime.set_camera(center, camera.zoom);
+            }
+        }
+    }
+
+    /// Finish a pan gesture: apply its final camera delta and release the pointer.
     #[allow(clippy::too_many_arguments)]
     pub fn finish_pan(
         &self,
@@ -69,23 +99,9 @@ impl CanvasNavigationState {
         view_box: (f64, f64),
         pointer_id: i32,
     ) {
+        self.step_pan(runtime, svg, start_camera, origin_px, client_px, view_box);
         if let Some(element) = svg.borrow().as_ref() {
-            let handle = dom::Element::from(element.clone());
-            if let Some((_, _, width, height)) = dom::client_rect(&handle)
-                && width > 0.0
-                && height > 0.0
-            {
-                let scale = (width / view_box.0).min(height / view_box.1);
-                if let Some(center) = Self::pan_center(
-                    start_camera,
-                    (client_px.0 - origin_px.0, client_px.1 - origin_px.1),
-                    scale,
-                ) {
-                    let camera = runtime.model().camera;
-                    let _ = runtime.set_camera(center, camera.zoom);
-                }
-            }
-            dom::release_pointer(&handle, pointer_id);
+            dom::release_pointer(&dom::Element::from(element.clone()), pointer_id);
         }
     }
 

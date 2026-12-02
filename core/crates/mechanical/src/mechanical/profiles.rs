@@ -360,6 +360,7 @@ pub(super) fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalA
         part_descriptors: vec![],
         dfm_quick_fixes: vec![],
         pcb_mount_requirements: vec![],
+        battery: None,
         diagnostics: vec![],
         generation_blocked: false,
     }

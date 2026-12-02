@@ -12,6 +12,7 @@ pub use boardstudio_web_layout_core::interaction::{
 use boardstudio_web_layout_core::outline_snapping;
 use boardstudio_web_ui_model::selection::ScopedDrag;
 use boardstudio_web_ui_model::transform_feedback::FeedbackDelta;
+use boardstudio_web_ui_shared::canvas_surface::PanUi;
 use boardstudio_web_ui_shared::dom;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
@@ -91,6 +92,7 @@ pub struct LayoutInteraction {
     canceled_outline_drag: Signal<Option<ActiveOutlineDrag>>,
     gesture: Signal<Option<PointerGesture>>,
     control: Signal<bool>,
+    pan_ui: Signal<PanUi>,
     version: Signal<u64>,
 }
 
@@ -103,6 +105,7 @@ pub fn use_layout_interaction() -> LayoutInteraction {
         canceled_outline_drag: use_signal(|| None),
         gesture: use_signal(|| None),
         control: use_signal(|| false),
+        pan_ui: use_signal(PanUi::default),
         version: use_signal(|| 0),
     }
 }
@@ -143,6 +146,17 @@ impl LayoutInteraction {
 
     pub fn space_down(self) -> bool {
         self.state.peek().space_down
+    }
+
+    /// Whether a primary-button drag pans: held Space or the sticky Pan tool.
+    pub fn pan_armed(self) -> bool {
+        let state = self.state.peek();
+        state.space_down || state.pan_tool
+    }
+
+    /// The narrow pan signal read by the SVG cursor and the dock Pan button.
+    pub fn pan_ui(self) -> Signal<PanUi> {
+        self.pan_ui
     }
 
     pub fn control_down(self) -> bool {
@@ -337,7 +351,7 @@ impl LayoutInteraction {
 
     pub fn handle(mut self, event: CanvasEvent) -> Vec<InteractionEffect> {
         let previous = self.current();
-        let (effects, control, active_drag, active_rail, active_outline) = {
+        let (effects, control, pan_ui, active_drag, active_rail, active_outline) = {
             let mut state = self.state.write();
             let active_drag = active_scoped_drag(&state);
             let active_rail = state.rail_drag();
@@ -346,6 +360,11 @@ impl LayoutInteraction {
             (
                 effects,
                 state.control_down,
+                PanUi {
+                    tool: state.pan_tool,
+                    armed: state.space_down || state.pan_tool,
+                    dragging: state.pan().is_some(),
+                },
                 active_drag,
                 active_rail,
                 active_outline,
@@ -353,6 +372,9 @@ impl LayoutInteraction {
         };
         if *self.control.peek() != control {
             self.control.set(control);
+        }
+        if *self.pan_ui.peek() != pan_ui {
+            self.pan_ui.set(pan_ui);
         }
         if previous.is_some() && self.current().is_none() {
             self.version += 1;

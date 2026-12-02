@@ -160,7 +160,10 @@ pub(crate) fn make_canvas_gesture_host(
 ) -> CanvasGestureHost {
     let runtime = store.runtime();
     CanvasGestureHost {
-        space_down: Rc::new(move || interaction.space_down()),
+        pan_armed: Rc::new(move || interaction.pan_armed()),
+        toggle_pan_tool: Rc::new(move || {
+            input.dispatch(CanvasEvent::TogglePanTool);
+        }),
         is_busy: Rc::new(move || interaction.current().is_some()),
         version: Rc::new(move || interaction.version()),
         has_active_pan_or_drag: Rc::new(move || {
@@ -174,6 +177,7 @@ pub(crate) fn make_canvas_gesture_host(
                     scope,
                     generation,
                     start_camera,
+                    direct: false,
                 };
                 capture_canvas_drag(interaction, pointer_id, client, false, seed, &runtime, svg)
             }
@@ -312,13 +316,14 @@ impl CanvasSurface {
                 .is_some_and(|p| p != sample.pointer_id())
     }
 
-    fn pan(&self, p: &PointerSample) -> bool {
+    fn pan(&self, p: &PointerSample, direct: bool) -> bool {
         let start_camera = self.runtime.with_model(|m| m.camera.center);
         let (scope, generation) = (self.scope.clone(), self.scope.scope_epoch);
         let seed = GestureSeed::Pan {
             scope,
             generation,
             start_camera,
+            direct,
         };
         capture_canvas_drag(
             self.interaction,
@@ -545,10 +550,10 @@ impl CanvasSurface {
             }
             return;
         }
-        if mode.is_none() && self.interaction.space_down() {
+        if mode.is_none() && self.interaction.pan_armed() {
             if is_part && ready {
                 prevent_and_focus(ev, &self.svg);
-                self.pan(&ptr);
+                self.pan(&ptr, false);
             }
             return;
         }
@@ -671,6 +676,19 @@ impl CanvasAdapter {
             self.place_pointer(m, &ptr, false);
             return;
         }
+        if let Some(LiveGesture::Pan(pan)) = s.live_gesture(ptr.pointer_id()) {
+            // The canvas follows the pointer while the pan drags.
+            let (_, _, w, h) = s.live_view_rect();
+            self.navigation.step_pan(
+                &s.runtime,
+                &s.svg,
+                pan.start_camera,
+                pan.origin_px,
+                client_point(&ptr),
+                (w, h),
+            );
+            return;
+        }
         if let (Some(LiveGesture::Parts(cur)), Some((pt, sc))) =
             (s.live_gesture(ptr.pointer_id()), s.world_scaled(&ptr))
             && (cur.active || self.begin_part_drag(&cur, &ptr, sc))
@@ -790,19 +808,23 @@ impl CanvasAdapter {
         // No native pointerdown listener prevents default, so the synthetic
         // flag covers every prevention this handler can observe.
         let ptr = PointerSample::from_event(&event);
-        if !event.default_action_enabled() || ptr.button() != 0 {
+        // Primary pans with Space or the Pan tool; the middle button always pans.
+        let middle = ptr.button() == 1;
+        if !event.default_action_enabled() || !(ptr.button() == 0 || middle) {
             return;
         }
         let s = &self.surface;
         s.interaction.sync_control(ptr.ctrl_key());
         let no_g = s.runtime.with_model(|m| m.gesture.is_none());
-        let idle =
-            s.interaction.current().is_none() && s.scope_ok() && no_g && s.interaction.space_down();
+        let idle = s.interaction.current().is_none()
+            && s.scope_ok()
+            && no_g
+            && (middle || s.interaction.pan_armed());
         let ws = (s.workspace)();
         if ws != Workspace::Layout {
             if matches!(ws, Workspace::Pcb | Workspace::Keymap | Workspace::Keycaps)
                 && idle
-                && s.pan(&ptr)
+                && s.pan(&ptr, middle)
             {
                 event.prevent_default();
             }
@@ -810,6 +832,12 @@ impl CanvasAdapter {
         }
         let id = ptr.pointer_id();
         if s.interaction.pointer().is_some_and(|o| o != id) {
+            return;
+        }
+        if middle {
+            if owner_ok(&s.runtime, s.workspace, &s.owner) && idle && s.pan(&ptr, true) {
+                event.prevent_default();
+            }
             return;
         }
         match s.interaction.current() {
@@ -824,7 +852,7 @@ impl CanvasAdapter {
                 }
             }
             None if owner_ok(&s.runtime, s.workspace, &s.owner) && idle => {
-                let _ = s.pan(&ptr);
+                let _ = s.pan(&ptr, false);
             }
             None => return,
         }

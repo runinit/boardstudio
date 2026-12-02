@@ -33,6 +33,8 @@ pub use boardstudio_contracts::{polygon_contains, polygon_signed_area};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[path = "model/battery_presets.rs"]
+mod battery_presets;
 #[path = "model/components.rs"]
 mod components;
 #[path = "model/document.rs"]
@@ -46,6 +48,7 @@ mod mechanical;
 #[path = "model/protocol.rs"]
 mod protocol;
 
+pub use self::battery_presets::*;
 pub use self::components::*;
 pub use self::document::*;
 pub use self::enclosure::*;
