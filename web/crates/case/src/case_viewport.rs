@@ -282,7 +282,7 @@ pub(crate) fn use_case_scenes(
             crate::case_draft_preview::build_draft_case_scene(
                 &snapshot,
                 &owner.scope,
-                assembly,
+                Rc::clone(assembly),
                 contours,
             )
         }

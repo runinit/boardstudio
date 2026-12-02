@@ -230,22 +230,7 @@ pub fn PartsLibraryPanel(
         let no_matches =
             visible_assemblies.is_empty() && groups.iter().all(|(_, _, rows)| rows.is_empty());
 
-        let selected_within_limit = selected_id.is_none_or(|id| {
-            let mut rem = row_limit.saturating_sub(visible_assemblies.len());
-            groups.iter().any(|(_, _, rows)| {
-                let take = rows.len().min(rem);
-                rem -= take;
-                rows[..take]
-                    .iter()
-                    .any(|(row_id, _, _)| row_id.as_ref() == id.as_str())
-            })
-        });
-        let effective_limit = if selected_within_limit {
-            row_limit
-        } else {
-            usize::MAX
-        };
-        let mut remaining_rows = effective_limit.saturating_sub(visible_assemblies.len());
+        let mut remaining_rows = row_limit.saturating_sub(visible_assemblies.len());
         let list = rsx! {
             div { class: "od-catalog-list",
                 if !visible_assemblies.is_empty() {
@@ -284,7 +269,12 @@ pub fn PartsLibraryPanel(
                     {
                         let visible = rows.len().min(remaining_rows);
                         remaining_rows -= visible;
-                        (visible > 0).then(|| rsx! {
+                        let selected_extra = selected_id.and_then(|sel| {
+                            rows[visible..]
+                                .iter()
+                                .find(|(id, _, _)| id.as_ref() == sel.as_str())
+                        });
+                        (visible > 0 || selected_extra.is_some()).then(|| rsx! {
                             div { key: "{label}", class: "od-catalog-group", role: "group", aria_label: "{label}",
                                 SectionHeading { title: (*label).to_owned() }
                                 for (id, name, spec) in &rows[..visible] {
@@ -296,6 +286,18 @@ pub fn PartsLibraryPanel(
                                         sprite_prefix: sprite_prefix.clone(),
                                         category: *group_category,
                                         selected: active_assembly.is_none() && selected_id.map(String::as_str) == Some(id.as_ref()),
+                                        on_select: on_select_entry,
+                                    }
+                                }
+                                if let Some((id, name, spec)) = selected_extra {
+                                    CatalogRowItem {
+                                        key: "{id}",
+                                        id: id.clone(),
+                                        label: name.clone(),
+                                        spec: spec.clone(),
+                                        sprite_prefix: sprite_prefix.clone(),
+                                        category: *group_category,
+                                        selected: active_assembly.is_none(),
                                         on_select: on_select_entry,
                                     }
                                 }

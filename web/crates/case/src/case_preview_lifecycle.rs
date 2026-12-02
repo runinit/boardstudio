@@ -55,8 +55,6 @@ pub(crate) fn use_native_case_preview_port<R: CasePreviewPort + 'static>(
                 // Yield past first paint so rapid tab switches past Case cancel
                 // before kicking off mechanical preview preparation.
                 boardstudio_web_runtime::platform::yield_for_paint().await;
-                #[cfg(target_arch = "wasm32")]
-                boardstudio_web_runtime::platform::sleep(25).await;
                 // Detached browser futures may first poll after the owner unmounted
                 // or its source was replaced. Such work must not acquire a new lease.
                 if !active.get() {

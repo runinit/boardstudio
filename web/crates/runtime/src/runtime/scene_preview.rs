@@ -117,10 +117,6 @@ impl Runtime {
                 }
             }
         }
-        let _pending_guard = PendingOwnerGuard {
-            state: &self.previews.native_model_delivery,
-            owner: &preview.owner,
-        };
         let guarded = preview.clone();
         let source_is_current =
             self.weak_guard(move |runtime| runtime.native_preview_snapshot_is_current(&guarded));
@@ -144,6 +140,10 @@ impl Runtime {
         .await?
         else {
             return Ok(());
+        };
+        let _pending_guard = PendingOwnerGuard {
+            state: &self.previews.native_model_delivery,
+            owner: &preview.owner,
         };
         let results = batch
             .deliver_board_models(
@@ -275,14 +275,18 @@ async fn load_verified_model_asset(
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    let verified = VerifiedModelBytes::verify(bytes.clone(), &sha256)?;
+    let to_cache = cache_packaged.then(|| bytes.clone());
+    let verified = VerifiedModelBytes::verify_async(bytes, &sha256).await?;
+    if !is_current() {
+        return Err("Model asset request became stale after verification".into());
+    }
     let verified = if packaged {
         verified.with_packaged_source()
     } else {
         verified
     };
-    if cache_packaged {
-        runtime.storage.assets.borrow_mut().insert(sha256, bytes);
+    if let Some(raw) = to_cache {
+        runtime.storage.assets.borrow_mut().insert(sha256, raw);
     }
     Ok(Some(verified))
 }
@@ -414,12 +418,6 @@ impl Runtime {
             return Ok(());
         }
         let slot = &self.previews.native_case_preview;
-        let generation = slot.generation();
-        crate::platform::yield_for_paint().await;
-        if self.native_case_preview_key().as_ref() != Some(&key) || slot.generation() != generation
-        {
-            return Err("The accepted Case preview source changed before preparation".into());
-        }
         let accepted = self
             .accepted_snapshot()
             .ok_or("No accepted Case preview source")?;

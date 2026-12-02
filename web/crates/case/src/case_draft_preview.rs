@@ -16,7 +16,7 @@ use std::rc::Rc;
 pub(crate) fn build_draft_case_scene(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
-    assembly: &MechanicalAssembly,
+    assembly: Rc<MechanicalAssembly>,
     contours: &[Contour],
 ) -> Option<Rc<CadScene>> {
     if assembly.case.bodies.is_empty() {
@@ -43,7 +43,7 @@ pub(crate) fn build_draft_case_scene(
             bodies: Vec::new(),
         }),
         physical_fingerprint: None,
-        mechanical: Some(Rc::new(assembly.clone())),
+        mechanical: Some(assembly),
         fidelity: CaseSceneFidelity::Draft,
         contours: contours.to_vec().into(),
     }))
@@ -277,7 +277,9 @@ mod tests {
                 instance_id: None,
             };
             let assembly = CoreEngine::resolve_mechanical(&snapshot.document, &contours);
-            let draft = build_draft_case_scene(&snapshot, &scope, &assembly, &contours).unwrap();
+            let draft =
+                build_draft_case_scene(&snapshot, &scope, Rc::new(assembly.clone()), &contours)
+                    .unwrap();
             assert!(draft.is_draft());
             assert_eq!(draft.scope, scope);
             assert_eq!(draft.token, snapshot.token);

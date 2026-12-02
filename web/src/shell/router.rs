@@ -56,6 +56,35 @@ pub(crate) fn Editor() -> Element {
 fn WorkspaceRouter() -> Element {
     let store = use_app_store();
     let runtime = store.runtime();
+    let prewarm_task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
+    use_effect({
+        let runtime = runtime.clone();
+        let workspace = store.workspace;
+        move || {
+            let _ = workspace();
+            if let Some(prev) = prewarm_task.take() {
+                prev.cancel();
+            }
+            if runtime.has_prewarmed_mechanical_worker() {
+                return;
+            }
+            let runtime = runtime.clone();
+            prewarm_task.set(Some(spawn(async move {
+                boardstudio_web_runtime::platform::yield_for_paint().await;
+                #[cfg(target_arch = "wasm32")]
+                boardstudio_web_runtime::platform::sleep(250).await;
+                runtime.prewarm_mechanical_worker();
+            })));
+        }
+    });
+    use_drop({
+        let prewarm_task = prewarm_task.clone();
+        move || {
+            if let Some(prev) = prewarm_task.take() {
+                prev.cancel();
+            }
+        }
+    });
     let adapter = use_context::<SelectionAdapter>();
     let created_request = use_context::<Signal<Option<SetupGuideRequest>>>();
     let requested_workspace_panel = use_context::<RequestedWorkspacePanel>().0;

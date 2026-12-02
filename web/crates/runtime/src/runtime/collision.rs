@@ -320,7 +320,7 @@ impl Runtime {
             .load_document_asset(sha)
             .await?
             .ok_or("original vendor STEP bytes are unavailable")?;
-        VerifiedModelBytes::verify(bytes, sha)
+        VerifiedModelBytes::verify_async(bytes, sha).await
     }
 
     async fn load_collision_evidence(

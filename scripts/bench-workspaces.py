@@ -23,18 +23,86 @@ KEY = 'svg g[role="button"][aria-label^="Edit key "]'
 NET = '[aria-label="Board nets"] button'
 VIEW_3D = '[title="3D view"]'
 VIEW_2D = '[title="2D view"]'
+TAB_READY = {
+    "Layout": "#stage-2d svg",
+    "PCB": "#stage-2d svg defs g, #stage-2d svg",
+    "Keymap": f"#stage-2d svg {KEY}, #stage-2d svg",
+    "Keycaps": f"#stage-2d svg {KEY}, #stage-2d svg",
+    "Case": CASE_CANVAS,
+    "Parts": 'svg[role="img"][aria-label$=" footprint preview"], #stage-2d svg, [role="status"]',
+}
+
+INSTALL_LOAF_OBSERVER = """
+if (!window.__benchLoaf) {
+    const state = window.__benchLoaf = {kind: 'none', entries: []};
+    const supported = PerformanceObserver.supportedEntryTypes || [];
+    const kind = supported.includes('long-animation-frame')
+        ? 'long-animation-frame'
+        : (supported.includes('longtask') ? 'longtask' : null);
+    if (kind) {
+        state.kind = kind;
+        const obs = new PerformanceObserver(list => {
+            for (const entry of list.getEntries()) {
+                state.entries.push({
+                    startTime: entry.startTime,
+                    duration: entry.duration,
+                    blockingDuration: typeof entry.blockingDuration === 'number'
+                        ? entry.blockingDuration
+                        : Math.max(0, entry.duration - 50),
+                });
+            }
+        });
+        obs.observe({type: kind, buffered: true});
+    }
+}
+return window.__benchLoaf.kind;
+"""
 
 # A paint opportunity follows the first frame that observes the expected state.
 # Keep all timing in the page clock so WebDriver round-trip time is excluded.
 MEASURE = """
-const [selector, ready, enter3D, targetState, done] = arguments;
+const [selector, ready, contentReady, enter3D, targetState, done] = arguments;
 const pick = selector => [...document.querySelectorAll(selector)]
     .find(el => el.getClientRects().length && !el.disabled && !el.closest('[inert]'));
 const start = performance.now();
 let toggled = false;
 let target;
+let activeMatchMs = null;
+let activePaintMs = null;
+let contentMatchMs = null;
 const click = target => target.dispatchEvent(new MouseEvent(
     'click', {bubbles: true, cancelable: true, view: window}));
+function summarizeLoaf(endTime) {
+    const entries = (window.__benchLoaf?.entries || [])
+        .filter(e => e.startTime + e.duration >= start && e.startTime <= endTime);
+    let maxLoafMs = 0;
+    let totalBlockingMs = 0;
+    for (const e of entries) {
+        if (e.duration > maxLoafMs) maxLoafMs = e.duration;
+        totalBlockingMs += e.blockingDuration;
+    }
+    return {maxLoafMs, totalBlockingMs};
+}
+function finish(contentEl, endTime) {
+    const count = Number(contentEl?.dataset.sceneSubmissions || 0);
+    const loaf = summarizeLoaf(endTime);
+    const probeStart = performance.now();
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+        const postReadyInputMs = performance.now() - probeStart;
+        done({
+            ms: activePaintMs ?? (endTime - start),
+            raf1Ms: activeMatchMs ?? (endTime - start),
+            afterMatchMs: (activePaintMs ?? (endTime - start)) - (activeMatchMs ?? (endTime - start)),
+            contentMs: contentReady ? (endTime - start) : (activePaintMs ?? (endTime - start)),
+            postReadyInputMs,
+            maxLoafMs: loaf.maxLoafMs,
+            totalBlockingMs: loaf.totalBlockingMs,
+            sceneSubmissions: count,
+        });
+    };
+    channel.port2.postMessage(null);
+}
 function poll() {
     if (enter3D && !toggled && !document.querySelector('#stage-3d')) {
         const toggle = pick('[title="3D view"]');
@@ -43,21 +111,33 @@ function poll() {
             click(toggle);
         }
     }
-    const result = targetState ? (target?.matches(ready) ? target : null) : pick(ready);
-    const count = Number(result?.dataset.sceneSubmissions || 0);
-    if (result) {
-        const raf1Ms = performance.now() - start;
-        requestAnimationFrame(() => {
-            const totalMs = performance.now() - start;
-            done({
-                ms: totalMs,
-                raf1Ms,
-                afterMatchMs: totalMs - raf1Ms,
-                sceneSubmissions: count,
+    if (activeMatchMs === null) {
+        const result = targetState ? (target?.matches(ready) ? target : null) : pick(ready);
+        if (result) {
+            activeMatchMs = performance.now() - start;
+            requestAnimationFrame(() => {
+                activePaintMs = performance.now() - start;
+                if (!contentReady) {
+                    finish(result, performance.now());
+                }
             });
-        });
-    } else if (performance.now() - start > 45000) {
-        done({error: 'Timed out waiting for ' + ready});
+        }
+    }
+    if (contentReady && activeMatchMs !== null && contentMatchMs === null) {
+        const contentEl = pick(contentReady);
+        if (contentEl) {
+            contentMatchMs = performance.now() - start;
+            requestAnimationFrame(() => {
+                finish(contentEl, performance.now());
+            });
+            return;
+        }
+    }
+    if (activeMatchMs !== null && !contentReady) {
+        return;
+    }
+    if (performance.now() - start > 45000) {
+        done({error: 'Timed out waiting for ' + (activeMatchMs === null ? ready : contentReady)});
     } else {
         requestAnimationFrame(poll);
     }
@@ -111,11 +191,31 @@ def active(name):
     return f'{tab(name)}[aria-current="page"]'
 
 
-def measure(browser, selector, ready, *, enter_3d=False, target_state=False):
-    result = browser.execute_async(MEASURE, selector, ready, enter_3d, target_state, timeout=50)
+def measure(browser, selector, ready, *, content_ready=None, enter_3d=False, target_state=False):
+    result = browser.execute_async(MEASURE, selector, ready, content_ready, enter_3d, target_state, timeout=50)
     if "error" in result:
         raise RuntimeError(result["error"])
     return result
+
+
+def settle_with_loaf(browser, settle_ms):
+    if settle_ms <= 0:
+        return {}
+    start_ms = browser.execute_sync("return performance.now();")
+    time.sleep(settle_ms / 1000.0)
+    return browser.execute_sync("""
+        const start = arguments[0];
+        const end = performance.now();
+        const entries = (window.__benchLoaf?.entries || [])
+            .filter(e => e.startTime + e.duration >= start && e.startTime <= end);
+        let maxLoafMs = 0;
+        let totalBlockingMs = 0;
+        for (const e of entries) {
+            if (e.duration > maxLoafMs) maxLoafMs = e.duration;
+            totalBlockingMs += e.blockingDuration;
+        }
+        return {settleMaxLoafMs: maxLoafMs, settleTotalBlockingMs: totalBlockingMs};
+    """, start_ms)
 
 
 def pan(browser):
@@ -149,6 +249,7 @@ def pan(browser):
 
 def run(browser, url, *, demo_name="Split 42", settle_ms=0, include_open=False):
     browser.get(url + "/boardstudio/")
+    browser.execute_sync(INSTALL_LOAF_OBSERVER)
     demo = 'button[aria-controls="library-demo-tray"]'
     measure(browser, None, demo)
     if not browser.execute_sync(
@@ -177,9 +278,15 @@ def run(browser, url, *, demo_name="Split 42", settle_ms=0, include_open=False):
 
     for cycle in ("cold tabs", "warm tabs"):
         for previous, following in zip(TABS, (*TABS[1:], TABS[0])):
-            if settle_ms > 0:
-                time.sleep(settle_ms / 1000.0)
-            record(cycle, f"{previous} → {following}", measure(browser, tab(following), active(following)))
+            settle_stats = settle_with_loaf(browser, settle_ms)
+            res = measure(
+                browser,
+                tab(following),
+                active(following),
+                content_ready=TAB_READY.get(following),
+            )
+            res.update(settle_stats)
+            record(cycle, f"{previous} → {following}", res)
 
     # The demo leaves profiles unassigned. Select a real mesh workload for the
     # 3D roundtrip after measuring the untouched demo's tab cycle.
@@ -266,19 +373,21 @@ def main():
             results = run_all()
     print(json.dumps(results, ensure_ascii=False))
     if len(demos) > 1:
-        print("\n| Demo | Phase | Action | ms | raf1 | afterMatch | Scene submissions |")
-        print("| --- | --- | --- | ---: | ---: | ---: | ---: |")
+        print("\n| Demo | Phase | Action | ms | contentMs | postInputMs | maxLoafMs | totalBlockingMs | Scene submissions |")
+        print("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
     else:
-        print("\n| Phase | Action | ms | raf1 | afterMatch | Scene submissions |")
-        print("| --- | --- | ---: | ---: | ---: | ---: |")
+        print("\n| Phase | Action | ms | contentMs | postInputMs | maxLoafMs | totalBlockingMs | Scene submissions |")
+        print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
     for row in results:
-        raf1 = f'{row["raf1Ms"]:.2f}' if "raf1Ms" in row else "—"
-        after = f'{row["afterMatchMs"]:.2f}' if "afterMatchMs" in row else "—"
+        content = f'{row["contentMs"]:.2f}' if "contentMs" in row else "—"
+        probe = f'{row["postReadyInputMs"]:.2f}' if "postReadyInputMs" in row else "—"
+        loaf = f'{row["maxLoafMs"]:.2f}' if "maxLoafMs" in row else "—"
+        tbt = f'{row["totalBlockingMs"]:.2f}' if "totalBlockingMs" in row else "—"
         subs = row["sceneSubmissions"] or "—"
         if len(demos) > 1:
-            print(f'| {row["demo"]} | {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {raf1} | {after} | {subs} |')
+            print(f'| {row["demo"]} | {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {content} | {probe} | {loaf} | {tbt} | {subs} |')
         else:
-            print(f'| {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {raf1} | {after} | {subs} |')
+            print(f'| {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {content} | {probe} | {loaf} | {tbt} | {subs} |')
 
 
 def benchmark(handler, *, demo_name="Split 42", settle_ms=0, chrome_args=(), include_open=False):

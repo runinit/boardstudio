@@ -24,19 +24,125 @@ async fn imported_parts_json() -> Result<Rc<String>, String> {
     Ok(IMPORTED_JSON.with(|cache| cache.get_or_init(|| Rc::new(BUNDLED.to_owned())).clone()))
 }
 
+/// In-flight single-threaded fetch state so simultaneous callers share one request.
+#[cfg(target_arch = "wasm32")]
+struct InFlightJson {
+    result: Option<Result<Rc<String>, String>>,
+    aborted: bool,
+    waiters: Vec<std::task::Waker>,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static IMPORTED_JSON_IN_FLIGHT: RefCell<Option<Rc<RefCell<InFlightJson>>>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(target_arch = "wasm32")]
+struct FlightResetOnDrop(Option<Rc<RefCell<InFlightJson>>>);
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for FlightResetOnDrop {
+    fn drop(&mut self) {
+        let Some(flight) = self.0.take() else {
+            return;
+        };
+        IMPORTED_JSON_IN_FLIGHT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(current, &flight))
+            {
+                *slot = None;
+            }
+        });
+        let waiters = {
+            let mut state = flight.borrow_mut();
+            state.aborted = true;
+            std::mem::take(&mut state.waiters)
+        };
+        for waker in waiters {
+            waker.wake();
+        }
+    }
+}
+
 /// Fetch the staged `assets/imported-parts.min.json` once per page load through the
-/// `host::dom` facade; every call after the first reuses the cached text.
+/// `host::dom` facade; concurrent in-flight and later calls reuse the single fetch/cache.
 #[cfg(target_arch = "wasm32")]
 async fn imported_parts_json() -> Result<Rc<String>, String> {
     use boardstudio_web_host::dom;
-    if let Some(cached) = IMPORTED_JSON.with(|cache| cache.get().cloned()) {
-        return Ok(cached);
+    use std::future::poll_fn;
+    use std::task::Poll;
+
+    loop {
+        if let Some(cached) = IMPORTED_JSON.with(|cache| cache.get().cloned()) {
+            return Ok(cached);
+        }
+        if let Some(existing) = IMPORTED_JSON_IN_FLIGHT.with(|slot| slot.borrow().clone()) {
+            let result = poll_fn(|cx| {
+                let mut state = existing.borrow_mut();
+                if let Some(result) = state.result.clone() {
+                    Poll::Ready(Some(result))
+                } else if state.aborted {
+                    Poll::Ready(None)
+                } else {
+                    if !state
+                        .waiters
+                        .iter()
+                        .any(|waker| waker.will_wake(cx.waker()))
+                    {
+                        state.waiters.push(cx.waker().clone());
+                    }
+                    Poll::Pending
+                }
+            })
+            .await;
+            if let Some(result) = result {
+                return result;
+            }
+            continue;
+        }
+
+        let flight = Rc::new(RefCell::new(InFlightJson {
+            result: None,
+            aborted: false,
+            waiters: Vec::new(),
+        }));
+        IMPORTED_JSON_IN_FLIGHT.with(|slot| {
+            *slot.borrow_mut() = Some(flight.clone());
+        });
+        let mut guard = FlightResetOnDrop(Some(flight.clone()));
+
+        let outcome = async {
+            let url = dom::resource_url("assets/imported-parts.min.json")?;
+            let bytes = dom::fetch_bytes(&url).await?;
+            let text = String::from_utf8(bytes)
+                .map_err(|error| format!("Imported component definitions are invalid: {error}"))?;
+            Ok(IMPORTED_JSON.with(|cache| cache.get_or_init(|| Rc::new(text)).clone()))
+        }
+        .await;
+
+        let waiters = {
+            let mut state = flight.borrow_mut();
+            state.result = Some(outcome.clone());
+            std::mem::take(&mut state.waiters)
+        };
+        IMPORTED_JSON_IN_FLIGHT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(current, &flight))
+            {
+                *slot = None;
+            }
+        });
+        guard.0 = None;
+        for waker in waiters {
+            waker.wake();
+        }
+        return outcome;
     }
-    let url = dom::resource_url("assets/imported-parts.min.json")?;
-    let bytes = dom::fetch_bytes(&url).await?;
-    let text = String::from_utf8(bytes)
-        .map_err(|error| format!("Imported component definitions are invalid: {error}"))?;
-    Ok(IMPORTED_JSON.with(|cache| cache.get_or_init(|| Rc::new(text)).clone()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

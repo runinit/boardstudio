@@ -117,8 +117,39 @@ impl<W: MechanicalWorkerPort> WorkerLane<W> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl Runtime {
+    pub fn has_prewarmed_mechanical_worker(&self) -> bool {
+        false
+    }
+
+    pub fn prewarm_mechanical_worker(&self) {}
+}
+
 #[cfg(target_arch = "wasm32")]
 impl Runtime {
+    pub fn has_prewarmed_mechanical_worker(&self) -> bool {
+        self.mechanical_worker.worker.borrow().is_some()
+    }
+
+    /// Boot and park the mechanical worker in the background once the active
+    /// workspace settles so the first Case visit avoids cold WASM startup.
+    pub fn prewarm_mechanical_worker(&self) {
+        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
+            return;
+        }
+        let mut slot = self.mechanical_worker.worker.borrow_mut();
+        if slot.is_some() {
+            return;
+        }
+        if let Ok(worker) = MechanicalWorker::new() {
+            *slot = Some(WorkerSlot {
+                in_flight_epoch: None,
+                worker: Rc::new(worker),
+            });
+        }
+    }
+
     /// Resolve the current accepted Case settings without running the resolver on the page.
     pub async fn request_accepted_mechanical_settings(
         self: &Rc<Self>,

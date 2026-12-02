@@ -275,6 +275,11 @@ pub fn random_uuid() -> Option<String> {
     None
 }
 
+/// Native builds verify hashes synchronously via caller fallbacks.
+pub async fn subtle_sha256_hex(_bytes: &[u8]) -> Option<String> {
+    None
+}
+
 /// Percent-encode one URI path segment (`encodeURIComponent` semantics):
 /// `A-Za-z0-9 - _ . ! ~ * ' ( )` pass through, every other UTF-8 byte
 /// becomes uppercase `%XX`.

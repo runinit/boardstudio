@@ -606,6 +606,42 @@ pub fn random_uuid() -> Option<String> {
     random_uuid.call0(&crypto).ok()?.as_string()
 }
 
+/// Async hardware-backed `crypto.subtle.digest("SHA-256", bytes)` hex digest,
+/// returning `None` outside secure contexts so callers can fall back cleanly.
+pub async fn subtle_sha256_hex(bytes: &[u8]) -> Option<String> {
+    use wasm_bindgen::JsValue;
+    use wasm_bindgen_futures::JsFuture;
+
+    let crypto = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("crypto")).ok()?;
+    let subtle = js_sys::Reflect::get(&crypto, &JsValue::from_str("subtle")).ok()?;
+    let digest_fn = js_sys::Reflect::get(&subtle, &JsValue::from_str("digest"))
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    // Copy into a JS-owned Uint8Array before `.await` so WASM linear-memory growth
+    // cannot invalidate a view while the promise settles.
+    let copy = js_sys::Uint8Array::new_with_length(u32::try_from(bytes.len()).ok()?);
+    copy.copy_from(bytes);
+    let promise: js_sys::Promise = digest_fn
+        .call2(&subtle, &JsValue::from_str("SHA-256"), &copy)
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let buffer = JsFuture::from(promise).await.ok()?;
+    let out = js_sys::Uint8Array::new(&buffer);
+    if out.length() != 32 {
+        return None;
+    }
+    let mut raw = [0u8; 32];
+    out.copy_to(&mut raw);
+    let mut hex = String::with_capacity(64);
+    for byte in raw {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Some(hex)
+}
+
 /// Percent-encode one URI path segment (`encodeURIComponent` semantics).
 pub fn encode_uri_component(segment: &str) -> String {
     js_sys::encode_uri_component(segment)

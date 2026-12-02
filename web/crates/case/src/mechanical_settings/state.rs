@@ -409,8 +409,6 @@ fn use_accepted_resolution(
         let runtime = runtime.clone();
         task.set(Some(spawn(async move {
             boardstudio_web_runtime::platform::yield_for_paint().await;
-            #[cfg(target_arch = "wasm32")]
-            boardstudio_web_runtime::platform::sleep(25).await;
             if *workspace.peek() != Workspace::Case || runtime.scope().as_ref() != Some(&key.scope)
             {
                 return;

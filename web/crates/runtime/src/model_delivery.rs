@@ -529,6 +529,28 @@ impl VerifiedModelBytes {
         })
     }
 
+    pub async fn verify_async(bytes: Vec<u8>, expected_sha256: &str) -> Result<Self, String> {
+        if bytes.is_empty() || bytes.len() > MAX_MODEL_BYTES {
+            return Err("Model file must be between 1 byte and 32 MiB".into());
+        }
+        let actual = if bytes.len() >= 64 * 1024 {
+            match boardstudio_web_host::dom::subtle_sha256_hex(&bytes).await {
+                Some(hex) => hex,
+                None => sha256_hex(&bytes),
+            }
+        } else {
+            sha256_hex(&bytes)
+        };
+        if actual != expected_sha256 {
+            return Err("Model asset failed SHA-256 verification".into());
+        }
+        Ok(Self {
+            bytes: Rc::from(bytes),
+            sha256: actual,
+            packaged: false,
+        })
+    }
+
     pub(crate) fn with_packaged_source(mut self) -> Self {
         self.packaged = true;
         self

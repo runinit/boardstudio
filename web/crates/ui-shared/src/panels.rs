@@ -216,8 +216,8 @@ pub fn DockLayout(
         PanelSide::Objects => objects.take(),
         PanelSide::Inspector => inspector.take(),
     };
-    let mut objects_slot = objects;
-    let mut inspector_slot = inspector;
+    let objects_slot = objects;
+    let inspector_slot = inspector;
     let first_tab = panel_tabs.tabs[0];
     let second_tab = panel_tabs.tabs[1];
     let first_disabled = match first_tab.side {
@@ -228,14 +228,37 @@ pub fn DockLayout(
         PanelSide::Objects => objects_slot.is_none(),
         PanelSide::Inspector => inspector_slot.is_none(),
     };
+    let mounted_sides = use_hook(|| Rc::new(Cell::new((false, false))));
+    let mut visible_objects = None;
+    let mut visible_inspector = None;
+    let need_objects =
+        objects_slot.is_some() && !guide_active && open && (split || shown == PanelSide::Objects);
+    let need_inspector = inspector_slot.is_some()
+        && !guide_active
+        && open
+        && (split || shown == PanelSide::Inspector);
+    let (was_objects, was_inspector) = mounted_sides.get();
+    let mount_objects = objects_slot.is_some() && (was_objects || need_objects);
+    let mount_inspector = inspector_slot.is_some() && (was_inspector || need_inspector);
+    mounted_sides.set((mount_objects, mount_inspector));
+    if mount_objects {
+        visible_objects = objects_slot;
+    }
+    if mount_inspector {
+        visible_inspector = inspector_slot;
+    }
     let ordered_columns = [
         (
             first_tab.side,
-            slot_content(first_tab.side, &mut objects_slot, &mut inspector_slot),
+            slot_content(first_tab.side, &mut visible_objects, &mut visible_inspector),
         ),
         (
             second_tab.side,
-            slot_content(second_tab.side, &mut objects_slot, &mut inspector_slot),
+            slot_content(
+                second_tab.side,
+                &mut visible_objects,
+                &mut visible_inspector,
+            ),
         ),
     ];
     let single_panel = first_disabled || second_disabled;
@@ -734,5 +757,70 @@ mod tests {
             panels,
         );
         assert_eq!(panels.peek(), Some(PanelSide::Inspector));
+    }
+
+    #[test]
+    fn inactive_tab_mounts_lazily_and_preserves_draft_after_visit() {
+        let signals = Rc::new(Cell::new(None));
+        let mounted = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(0));
+
+        #[component]
+        fn LazyDraftOwner(mounted: Rc<Cell<usize>>, dropped: Rc<Cell<usize>>) -> Element {
+            use_hook(|| mounted.set(mounted.get() + 1));
+            use_drop(move || dropped.set(dropped.get() + 1));
+            rsx! { input { value: "lazy-draft" } }
+        }
+
+        fn fixture(
+            (signals, mounted, dropped): (
+                Rc<Cell<Option<CompactPanelState>>>,
+                Rc<Cell<usize>>,
+                Rc<Cell<usize>>,
+            ),
+        ) -> Element {
+            let state = CompactPanelState {
+                active: use_signal(|| Some(PanelSide::Objects)),
+            };
+            signals.set(Some(state));
+            use_context_provider(|| state);
+            rsx! {
+                DockLayout {
+                    objects: Some(rsx! { div { "Objects" } }),
+                    inspector: Some(rsx! { LazyDraftOwner { mounted, dropped } }),
+                    div { "Canvas" }
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(
+            fixture,
+            (signals.clone(), mounted.clone(), dropped.clone()),
+        );
+        dom.rebuild_in_place();
+        assert_eq!(
+            mounted.get(),
+            0,
+            "inactive tab must not mount on initial render"
+        );
+        assert_eq!(dropped.get(), 0);
+
+        let state = signals.get().expect("panel fixture signals");
+        select_panel(state, Some(PanelSide::Inspector));
+        dom.render_immediate_to_vec();
+        assert_eq!(mounted.get(), 1, "inspector should mount on first visit");
+        assert_eq!(dropped.get(), 0);
+
+        select_panel(state, Some(PanelSide::Objects));
+        dom.render_immediate_to_vec();
+        assert_eq!(mounted.get(), 1);
+        assert_eq!(
+            dropped.get(),
+            0,
+            "switching back must preserve mounted draft owner"
+        );
+
+        drop(dom);
+        assert_eq!(dropped.get(), 1);
     }
 }
