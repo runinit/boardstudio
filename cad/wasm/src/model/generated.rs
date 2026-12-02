@@ -6,33 +6,6 @@ use serde::Serialize;
 
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
 
-#[wasm_bindgen]
-pub fn build_case(input: JsValue) -> Result<JsValue, JsValue> {
-    let ir: PreparedCaseIR = deserialize(input)?;
-    case_result_to_js(build_case_data(ir).map_err(js_error)?)
-}
-
-fn build_case_data(ir: PreparedCaseIR) -> Result<CaseResultData, String> {
-    let entry = cache::body(&ir, "", true, &mut |_| Ok(()))?;
-    let step = boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
-        id: &ir.body.id,
-        name: &ir.body.name,
-        model: entry.exact_model()?,
-    }])?;
-    let mesh = entry
-        .mesh
-        .as_ref()
-        .ok_or("Exact case has no mesh")?
-        .as_ref()
-        .clone();
-    Ok(CaseResultData {
-        revision: ir.revision,
-        step,
-        mesh,
-        bodies: None,
-    })
-}
-
 #[path = "generated/cache.rs"]
 mod cache;
 
@@ -60,37 +33,12 @@ fn export_stl_body_data(
     ir: &PreparedCaseIR,
     options: ExportMeshOptions,
 ) -> Result<(Vec<u8>, StlVerificationReport), String> {
-    let model = cache::stl_model(ir)?;
+    let model = cache::manufacturing_model(ir)?;
     boardstudio_cad::export_stl_with_report(&model, options)
         .map_err(|error| format!("Case body '{}': {error}", ir.body.id))
 }
 
-#[wasm_bindgen]
-pub fn preview_body(
-    input: JsValue,
-    key: String,
-    progress: js_sys::Function,
-    allow_fast_preview: Option<bool>,
-) -> Result<JsValue, JsValue> {
-    let ir: PreparedCaseIR = deserialize(input)?;
-    let (mesh, exact) =
-        preview_body_data(&ir, &key, allow_fast_preview.unwrap_or(false), |phase| {
-            progress
-                .call1(&JsValue::NULL, &JsValue::from_str(phase))
-                .map(|_| ())
-                .map_err(|_| "Progress callback failed".to_string())
-        })
-        .map_err(js_error)?;
-    let result = mesh_to_js(&mesh)?;
-    Reflect::set(
-        &result,
-        &JsValue::from_str("exact"),
-        &JsValue::from_bool(exact),
-    )?;
-    Ok(result)
-}
-
-/// String variant of [`preview_body`]: the worker passes already-serialized JSON.
+/// Preview one case body from an already-serialized `PreparedCaseIR` JSON string.
 #[wasm_bindgen]
 pub fn preview_body_json(
     input_json: &str,
@@ -118,8 +66,8 @@ pub fn preview_body_json(
 
 /// Warm the exact-model cache (model AND mesh) for one body without
 /// transferring the mesh. `Exact`/`ExportStep` pre-warming calls this
-/// instead of `preview_body` so no discarded `Float32Array` is allocated,
-/// while `export_cached_assembly` still hits fully warm entries.
+/// instead of `preview_body_json` so no discarded `Float32Array` is allocated,
+/// while `export_cached_assembly_json` still hits fully warm entries.
 #[wasm_bindgen]
 pub fn warm_exact_body_json(input_json: &str, key: String) -> Result<JsValue, JsValue> {
     let ir: PreparedCaseIR = deserialize_json(input_json)?;
@@ -144,17 +92,6 @@ fn preview_body_data(
         .cloned()
         .map(|mesh| (mesh, entry.model.is_some()))
         .ok_or_else(|| "Case preview has no mesh".into())
-}
-
-#[wasm_bindgen]
-pub fn build_assembly(input: JsValue) -> Result<JsValue, JsValue> {
-    let ir: PreparedCaseAssemblyIR = deserialize(input)?;
-    case_result_to_js(build_assembly_data(ir).map_err(js_error)?)
-}
-
-fn build_assembly_data(ir: PreparedCaseAssemblyIR) -> Result<CaseResultData, String> {
-    let keys = vec![String::new(); ir.bodies.len()];
-    full_assembly_data(&ir, &keys)
 }
 
 fn assembly_entries(
@@ -257,7 +194,7 @@ fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, 
     let models = ir
         .bodies
         .iter()
-        .map(cache::step_model)
+        .map(cache::manufacturing_model)
         .collect::<Result<Vec<_>, _>>()?;
     let bodies = ir
         .bodies
@@ -274,26 +211,7 @@ fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, 
     Ok((ir.revision, boardstudio_cad::export_step_bodies(&bodies)?))
 }
 
-#[wasm_bindgen]
-pub fn export_cached_assembly(input: JsValue, keys: JsValue) -> Result<JsValue, JsValue> {
-    let step_only = Reflect::get(&input, &JsValue::from_str("stepOnly"))?
-        .as_bool()
-        .unwrap_or(false);
-    let ir: PreparedCaseAssemblyIR = deserialize(input)?;
-    let keys: Vec<String> = deserialize(keys)?;
-    if !step_only {
-        return case_result_to_js(full_assembly_data(&ir, &keys).map_err(js_error)?);
-    }
-    let (revision, step) = step_only_data(&ir, &keys).map_err(js_error)?;
-    let result = Object::new();
-    set(&result, "revision", &JsValue::from_f64(revision as f64))?;
-    set(&result, "step", &Uint8Array::from(step.as_slice()))?;
-    Ok(result.into())
-}
-
-/// String variant of [`export_cached_assembly`]: both payloads arrive as
-/// JSON and `step_only` as a direct parameter (no `serde_json::Value` DOM
-/// round trip on either side of the boundary).
+/// Export a prepared case assembly from already-serialized JSON payloads.
 #[wasm_bindgen]
 pub fn export_cached_assembly_json(
     input_json: &str,

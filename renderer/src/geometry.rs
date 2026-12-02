@@ -1012,7 +1012,7 @@ pub(crate) fn board_mesh(
     Ok(mesh)
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn surface_mesh(
     points: &[[f32; 2]],
     z: f32,

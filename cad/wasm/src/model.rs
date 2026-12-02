@@ -9,8 +9,7 @@ mod vendor_step;
 
 pub use collision::query_collision_mesh_pair;
 pub use generated::{
-    analyze_generated_body, build_assembly, build_case, export_cached_assembly,
-    export_cached_assembly_json, export_stl_body, preview_body, preview_body_json,
+    analyze_generated_body, export_cached_assembly_json, export_stl_body, preview_body_json,
     warm_exact_body_json,
 };
 pub use keycaps::build_keycaps;

@@ -25,8 +25,8 @@ use crate::{
     },
     is_stale_scene_revision,
     math::{
-        aabb_corners, camera_pan_delta, component_model_transform, is_board_body, is_print_layer,
-        live_pose_matrices, pcb_model_transform, physical_pcb_transform, ray_intersects_aabb,
+        aabb_corners, camera_pan_delta, is_board_body, is_print_layer, live_pose_matrices,
+        pcb_model_transform, physical_pcb_transform, ray_intersects_aabb,
     },
 };
 // Keep stack helpers private while exercising the same source in native tests.
@@ -113,16 +113,12 @@ impl Drop for PerfSpan {
 #[serde(rename_all = "camelCase", default)]
 struct SceneInput {
     revision: u64,
-    kind: String,
     theme: String,
     board_style: String,
     view: String,
     selected_layer: String,
     keep_camera: bool,
     hidden: Vec<String>,
-    case_mesh: Option<MeshInput>,
-    component_previews: Vec<ComponentInput>,
-    board_thickness: f32,
     board: Option<BoardInput>,
     models: Vec<LoadedModelInput>,
     bodies: Vec<BodyInput>,
@@ -232,25 +228,6 @@ struct Vec3Input {
 struct PoseInput {
     at: Vec2Input,
     rotation: f32,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct ModelTransformInput {
-    offset: Vec3Input,
-    rotation: Vec3Input,
-    scale: Vec3Input,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct ComponentInput {
-    id: String,
-    reference: String,
-    pose: PoseInput,
-    side: String,
-    model: ModelTransformInput,
-    mesh: MeshInput,
 }
 
 #[derive(Default, Deserialize)]
