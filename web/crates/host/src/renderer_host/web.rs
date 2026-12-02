@@ -18,6 +18,12 @@ use boardstudio_application::Scope;
 use canvas::{Listener, release_context, release_renderer};
 use js_sys::{Array, Function, Object, Reflect};
 pub use module::{RendererModule, cached_renderer_module, renderer_module, renderer_module_js};
+
+/// Preload the packaged renderer JS/WASM module into the shared cache without
+/// creating a canvas or WebGL2 context.
+pub async fn prewarm_renderer_module() {
+    let _ = renderer_module().await;
+}
 use packets::{LiveProxyIdentity, clear_live_proxies};
 use serde_json::Value;
 use std::{

@@ -1,7 +1,7 @@
 //! Project-level context installation, Setup Guide composition, and exhaustive 7-arm
 //! workspace router.
 use super::actions::use_workbench_actions;
-use boardstudio_application::{Lifecycle, Scope};
+use boardstudio_application::{AcceptedSnapshot, Lifecycle, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core::model::{HardwareTopology, HardwareTransport};
 use boardstudio_web_case::workspace::{
     CaseGuideBasicsPanel, CaseGuideFullSettingsPanel, CaseWorkspace, use_case_workspace_state,
@@ -53,12 +53,104 @@ pub(crate) fn Editor() -> Element {
     rsx! { WorkspaceRouter {} }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IdlePrefetchKey {
+    session_epoch: SessionEpoch,
+    revision: u64,
+    document_id: String,
+    board_id: String,
+    instance_id: Option<String>,
+}
+
+impl IdlePrefetchKey {
+    fn from_scope(session_epoch: SessionEpoch, revision: u64, case_scope: &Scope) -> Self {
+        Self {
+            session_epoch,
+            revision,
+            document_id: case_scope.document_id.clone(),
+            board_id: case_scope.board_id.clone(),
+            instance_id: case_scope.instance_id.clone(),
+        }
+    }
+}
+
+fn should_skip_idle_prefetch(
+    prefetched: Option<&IdlePrefetchKey>,
+    key: &IdlePrefetchKey,
+    runtime_cached: bool,
+) -> bool {
+    prefetched == Some(key) || runtime_cached
+}
+
+fn resolve_idle_prefetch_target(
+    runtime: &boardstudio_web_runtime::runtime::Runtime,
+    token: SnapshotToken,
+    session_epoch: SessionEpoch,
+    revision: u64,
+    scope: &Scope,
+    instance_selection: boardstudio_web_ui_model::state::InstanceSelection,
+) -> Option<(AcceptedSnapshot, Scope, IdlePrefetchKey)> {
+    let accepted = runtime.with_model(|model| {
+        if model.lifecycle == Lifecycle::Closed
+            || model.gesture.is_some()
+            || model.display_preview.is_some()
+        {
+            return None;
+        }
+        model
+            .accepted
+            .as_ref()
+            .filter(|accepted| {
+                accepted.token == token
+                    && accepted.session_epoch == session_epoch
+                    && accepted.document.revision == revision
+            })
+            .cloned()
+    })?;
+    let target_instance = boardstudio_web_ui_model::instance_selection::resolve(
+        &accepted.document,
+        accepted.session_epoch,
+        &scope.board_id,
+        instance_selection.0.peek().as_ref(),
+    )
+    .map(str::to_owned);
+    let case_scope = Scope {
+        instance_id: target_instance,
+        ..scope.clone()
+    };
+    let key = IdlePrefetchKey::from_scope(
+        accepted.session_epoch,
+        accepted.document.revision,
+        &case_scope,
+    );
+    Some((accepted, case_scope, key))
+}
+
+fn idle_prefetch_still_live(
+    runtime: &boardstudio_web_runtime::runtime::Runtime,
+    workspace: Signal<Workspace>,
+    accepted: &AcceptedSnapshot,
+) -> bool {
+    *(workspace.peek()) != Workspace::Case
+        && runtime.with_model(|model| {
+            model.lifecycle != Lifecycle::Closed
+                && model.gesture.is_none()
+                && model.display_preview.is_none()
+                && model.accepted.as_ref().is_some_and(|live| {
+                    live.token == accepted.token
+                        && live.session_epoch == accepted.session_epoch
+                        && live.document.revision == accepted.document.revision
+                })
+        })
+}
+
 #[component]
 fn WorkspaceRouter() -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:workspace_switch");
     let store = use_app_store();
     let runtime = store.runtime();
     let prewarm_task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
+    let prefetched_key = use_hook(|| Rc::new(RefCell::new(None::<IdlePrefetchKey>)));
     use_effect({
         let runtime = runtime.clone();
         let workspace = store.workspace;
@@ -66,6 +158,7 @@ fn WorkspaceRouter() -> Element {
         let scope_signal = store.scope;
         let instance_selection = store.instance_selection;
         let prewarm_task = prewarm_task.clone();
+        let prefetched_key = prefetched_key.clone();
         move || {
             let active_workspace = workspace();
             let meta = snapshot_meta();
@@ -79,73 +172,80 @@ fn WorkspaceRouter() -> Element {
             let (Some(meta), Some(scope)) = (meta, scope) else {
                 return;
             };
-            if runtime.with_model(|model| {
-                model.lifecycle == Lifecycle::Closed
-                    || model.gesture.is_some()
-                    || model.display_preview.is_some()
-            }) {
+            let Some((initial_accepted, initial_case_scope, initial_key)) =
+                resolve_idle_prefetch_target(
+                    &runtime,
+                    meta.token,
+                    meta.session_epoch,
+                    meta.revision,
+                    &scope,
+                    instance_selection,
+                )
+            else {
+                return;
+            };
+            let initial_cached = runtime
+                .has_cached_case_prefetch(&initial_accepted, &initial_case_scope)
+                && boardstudio_web_host::renderer_host::cached_renderer_module().is_some();
+            if should_skip_idle_prefetch(
+                prefetched_key.borrow().as_ref(),
+                &initial_key,
+                initial_cached,
+            ) {
+                *prefetched_key.borrow_mut() = Some(initial_key);
                 return;
             }
             let runtime = runtime.clone();
+            let prefetched_key = prefetched_key.clone();
             prewarm_task.set(Some(spawn(async move {
                 boardstudio_web_runtime::platform::yield_for_paint().await;
                 #[cfg(target_arch = "wasm32")]
-                boardstudio_web_runtime::platform::sleep(250).await;
+                boardstudio_web_runtime::platform::sleep(80).await;
                 if *(workspace.peek()) == Workspace::Case
                     || runtime.scope().as_ref() != Some(&scope)
                 {
                     return;
                 }
-                let accepted = runtime.with_model(|model| {
-                    if model.lifecycle == Lifecycle::Closed
-                        || model.gesture.is_some()
-                        || model.display_preview.is_some()
-                    {
-                        return None;
-                    }
-                    model
-                        .accepted
-                        .as_ref()
-                        .filter(|accepted| {
-                            accepted.token == meta.token
-                                && accepted.session_epoch == meta.session_epoch
-                                && accepted.document.revision == meta.revision
-                        })
-                        .cloned()
-                });
-                let Some(accepted) = accepted else {
+                let Some((accepted, case_scope, key)) = resolve_idle_prefetch_target(
+                    &runtime,
+                    meta.token,
+                    meta.session_epoch,
+                    meta.revision,
+                    &scope,
+                    instance_selection,
+                ) else {
                     return;
                 };
+                let runtime_cached = runtime.has_cached_case_prefetch(&accepted, &case_scope)
+                    && boardstudio_web_host::renderer_host::cached_renderer_module().is_some();
+                if should_skip_idle_prefetch(prefetched_key.borrow().as_ref(), &key, runtime_cached)
+                {
+                    *prefetched_key.borrow_mut() = Some(key);
+                    return;
+                }
                 runtime.prewarm_mechanical_worker();
-                let target_instance = boardstudio_web_ui_model::instance_selection::resolve(
-                    &accepted.document,
-                    accepted.session_epoch,
-                    &scope.board_id,
-                    instance_selection.0.peek().as_ref(),
-                )
-                .map(str::to_owned);
-                let case_scope = Scope {
-                    instance_id: target_instance,
-                    ..scope.clone()
-                };
                 runtime
                     .prefetch_accepted_mechanical_settings(accepted.clone(), case_scope.clone())
                     .await;
-                let still_live = *(workspace.peek()) != Workspace::Case
-                    && runtime.with_model(|model| {
-                        model.lifecycle != Lifecycle::Closed
-                            && model.gesture.is_none()
-                            && model.display_preview.is_none()
-                            && model.accepted.as_ref().is_some_and(|live| {
-                                live.token == accepted.token
-                                    && live.session_epoch == accepted.session_epoch
-                                    && live.document.revision == accepted.document.revision
-                            })
-                    });
-                if !still_live {
+                if !idle_prefetch_still_live(&runtime, workspace, &accepted) {
                     return;
                 }
-                runtime.prefetch_pcb_preview(accepted, case_scope).await;
+                runtime
+                    .prefetch_pcb_preview(accepted.clone(), case_scope.clone())
+                    .await;
+                if !idle_prefetch_still_live(&runtime, workspace, &accepted) {
+                    return;
+                }
+                boardstudio_web_host::renderer_host::prewarm_renderer_module().await;
+                if idle_prefetch_still_live(&runtime, workspace, &accepted)
+                    && boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached(
+                        &accepted,
+                        &case_scope,
+                    )
+                    .is_some()
+                {
+                    *prefetched_key.borrow_mut() = Some(key);
+                }
             })));
         }
     });
@@ -325,5 +425,48 @@ fn PcbRoute(guide: ChromeGuideSlots) -> Element {
             toolbar_shelf_open,
             guide,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_scope(
+        session_epoch: SessionEpoch,
+        scope_epoch: u64,
+        board_id: &str,
+        instance_id: Option<&str>,
+    ) -> Scope {
+        Scope {
+            session_epoch,
+            scope_epoch,
+            document_id: "doc-1".into(),
+            board_id: board_id.into(),
+            instance_id: instance_id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn idle_prefetch_key_deduplicates_across_scope_epochs_only() {
+        let base = test_scope(SessionEpoch(1), 0, "board-a", Some("left"));
+        let key = IdlePrefetchKey::from_scope(SessionEpoch(1), 4, &base);
+        let revisited = test_scope(SessionEpoch(1), 9, "board-a", Some("left"));
+        let revisited_key = IdlePrefetchKey::from_scope(SessionEpoch(1), 4, &revisited);
+        assert!(should_skip_idle_prefetch(Some(&key), &revisited_key, false));
+
+        let next_revision = IdlePrefetchKey::from_scope(SessionEpoch(1), 5, &base);
+        let next_epoch = IdlePrefetchKey::from_scope(SessionEpoch(2), 4, &base);
+        let other_half = IdlePrefetchKey::from_scope(
+            SessionEpoch(1),
+            4,
+            &test_scope(SessionEpoch(1), 0, "board-a", Some("right")),
+        );
+        for changed in [next_revision, next_epoch, other_half] {
+            assert!(!should_skip_idle_prefetch(Some(&key), &changed, false));
+            assert!(should_skip_idle_prefetch(Some(&key), &changed, true));
+        }
+        assert!(!should_skip_idle_prefetch(None, &key, false));
+        assert!(should_skip_idle_prefetch(None, &key, true));
     }
 }
