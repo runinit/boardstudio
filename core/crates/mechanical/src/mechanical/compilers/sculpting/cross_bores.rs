@@ -413,7 +413,7 @@ pub(super) fn apply_side_panel_cross_bores(
         let body = &mut shell.body;
         for (k, along) in chosen.into_iter().enumerate() {
             let origin = make_origin(along);
-            let id = unique_op_id(body, &format!("crossbore:{}:{k}", spec.id));
+            let id = unique_op_id_in_ops(&body.ops, &format!("crossbore:{}:{k}", spec.id));
             body.ops.push(BodyOp::CrossBore {
                 id,
                 origin,

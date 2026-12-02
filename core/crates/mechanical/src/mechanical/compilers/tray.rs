@@ -2,7 +2,7 @@
 use super::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, add_tray_plate_driver_holes,
     apply_opening_allowance, build_base_enclosure, emit_suspension_and_closure_joints,
-    emit_tray_monolithic_joints, emit_tray_stack_joints, push_spacer_bodies, raise_tray_rim,
+    emit_tray_monolithic_joints, push_spacer_bodies, raise_tray_rim,
 };
 use crate::mechanical::joints::JointKind;
 
@@ -30,7 +30,7 @@ impl ArchitectureCompiler for TrayCompiler {
         if sheet_bottom {
             push_spacer_bodies(ctx, &mut out);
         }
-        if integrated {
+        if integrated || has_middle_frame {
             emit_suspension_and_closure_joints(
                 ctx,
                 JointKind::TrayStandoff,
@@ -38,8 +38,6 @@ impl ArchitectureCompiler for TrayCompiler {
                 has_middle_frame,
                 &mut out,
             );
-        } else if has_middle_frame {
-            emit_tray_stack_joints(ctx, &mut out);
         } else {
             emit_tray_monolithic_joints(ctx, &mut out);
         }

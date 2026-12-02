@@ -1,7 +1,10 @@
 //! Clearance of vertically swept moving bodies against finalized case material.
 use super::*;
 use crate::geometry::BooleanOverlayRule::{self, Difference, Intersect, Union};
-use crate::geometry2d::{convex_hull, polygon_path, regular_polygon};
+use crate::geometry2d::{
+    aabbs_overlap, contour_bounds, convex_hull, iter_bounds, points_bounds, polygon_path,
+    regular_polygon,
+};
 use boardstudio_contracts::Vec3;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -54,14 +57,7 @@ fn profile_bounds(profile: &[FloatPath]) -> Option<(Vec2, Vec2)> {
         .map(|&[x, y]| Vec2 { x, y })
         .peekable();
     points.peek()?;
-    Some(crate::geometry2d::iter_bounds(points))
-}
-
-fn bounds_overlap(a: Option<(Vec2, Vec2)>, b: Option<(Vec2, Vec2)>) -> bool {
-    let (Some((a_min, a_max)), Some((b_min, b_max))) = (a, b) else {
-        return false;
-    };
-    a_min.x <= b_max.x && a_max.x >= b_min.x && a_min.y <= b_max.y && a_max.y >= b_min.y
+    Some(iter_bounds(points))
 }
 
 fn offset_convex_rectangle(ring: &FloatPath, tolerance: f64) -> Option<FloatPath> {
@@ -129,14 +125,14 @@ fn profile_is_clean(profile: &[FloatPath]) -> bool {
         return true;
     }
     for (index, ring) in profile.iter().enumerate() {
-        let Some((lo, hi)) = paths_bounds_2d(std::slice::from_ref(ring)) else {
+        let Some((lo, hi)) = profile_bounds(std::slice::from_ref(ring)) else {
             continue;
         };
         for other in &profile[index + 1..] {
-            let Some((olo, ohi)) = paths_bounds_2d(std::slice::from_ref(other)) else {
+            let Some((olo, ohi)) = profile_bounds(std::slice::from_ref(other)) else {
                 continue;
             };
-            if lo[0] <= ohi[0] && olo[0] <= hi[0] && lo[1] <= ohi[1] && olo[1] <= hi[1] {
+            if aabbs_overlap(lo, hi, olo, ohi, 0.0) {
                 return false;
             }
         }
@@ -714,21 +710,6 @@ fn sections(body: &PreparedCaseIR) -> Vec<Section> {
     }
 }
 
-/// AABB of float paths in XY, for pruning disjoint boolean operands.
-fn paths_bounds_2d(paths: &[FloatPath]) -> Option<([f64; 2], [f64; 2])> {
-    let mut points = paths.iter().flatten();
-    let first = *points.next()?;
-    let mut lo = first;
-    let mut hi = first;
-    for &point in points {
-        lo[0] = lo[0].min(point[0]);
-        lo[1] = lo[1].min(point[1]);
-        hi[0] = hi[0].max(point[0]);
-        hi[1] = hi[1].max(point[1]);
-    }
-    Some((lo, hi))
-}
-
 fn bands(
     sections: &[Section],
     clipper: &mut crate::geometry::OutlineClipper,
@@ -853,8 +834,8 @@ fn section_material<'a>(
                     continue;
                 }
                 if let (Some((lo, hi)), Some((slo, shi))) =
-                    (paths_bounds_2d(&profile), paths_bounds_2d(&section.profile))
-                    && (shi[0] <= lo[0] || slo[0] >= hi[0] || shi[1] <= lo[1] || slo[1] >= hi[1])
+                    (profile_bounds(&profile), profile_bounds(&section.profile))
+                    && (shi.x <= lo.x || slo.x >= hi.x || shi.y <= lo.y || slo.y >= hi.y)
                 {
                     // Subtracting a disjoint cutter is a no-op; skipping it also
                     // avoids reordering the accumulated profile through the overlay.
@@ -1268,10 +1249,9 @@ fn check_case(
                 continue;
             }
             let (world_z, world_profile) = world_band(&body.body, band, &material);
-            let world_bounds = profile_bounds(&world_profile);
-            if world_bounds.is_none() {
+            let Some((wmin, wmax)) = profile_bounds(&world_profile) else {
                 continue;
-            }
+            };
             let candidates: Vec<(usize, ZRange)> = moving
                 .iter()
                 .enumerate()
@@ -1279,7 +1259,9 @@ fn check_case(
                     let overlap = world_z.overlap(part.swept);
                     (overlap.has_depth()
                         && !(part.keycap && role != BodyRole::TopCase)
-                        && bounds_overlap(world_bounds, part.bounds))
+                        && part
+                            .bounds
+                            .is_some_and(|(pmin, pmax)| aabbs_overlap(wmin, wmax, pmin, pmax, 0.0)))
                     .then_some((idx, overlap))
                 })
                 .collect();
@@ -1403,20 +1385,6 @@ impl crate::mechanical::MechanicalResolver<'_> {
     }
 }
 
-/// Bounds of `Vec2` contour points for AABB pruning.
-fn points_bounds_vec(points: &[Vec2]) -> Option<([f64; 2], [f64; 2])> {
-    let first = points.first()?;
-    let mut lo = [first.x, first.y];
-    let mut hi = lo;
-    for point in &points[1..] {
-        lo[0] = lo[0].min(point.x);
-        lo[1] = lo[1].min(point.y);
-        hi[0] = hi[0].max(point.x);
-        hi[1] = hi[1].max(point.y);
-    }
-    Some((lo, hi))
-}
-
 /// Analytic radial expansion for regular circular hard-stop discs: every
 /// vertex sits on one circle (within 1%), so scaling about the centroid by
 /// `(r + margin / cos(pi / n)) / r` advances edges by exactly `margin`,
@@ -1493,16 +1461,11 @@ pub(super) fn clear_foam(
         let high = foam.body.z.unwrap_or(0.) + foam.body.thickness + travel;
         // AABB of the foam body once: supports whose expanded exclusion cannot
         // touch it are skipped without an overlay.
-        let foam_bounds: Option<([f64; 2], [f64; 2])> = foam
+        let foam_bounds = foam
             .contours
             .iter()
-            .flat_map(|contour| points_bounds_vec(&contour.points))
-            .reduce(|(lo, hi), (olo, ohi)| {
-                (
-                    [lo[0].min(olo[0]), lo[1].min(olo[1])],
-                    [hi[0].max(ohi[0]), hi[1].max(ohi[1])],
-                )
-            });
+            .any(|contour| !contour.points.is_empty())
+            .then(|| contour_bounds(&foam.contours));
         let mut exclusions = Vec::new();
         for (points, bottom, top) in &supports {
             if high > *bottom && low < *top {
@@ -1517,12 +1480,10 @@ pub(super) fn clear_foam(
                 };
                 match analytic {
                     Some(expanded) => {
-                        let overlaps = match (foam_bounds, points_bounds_vec(&expanded)) {
-                            (Some((flo, fhi)), Some((lo, hi))) => {
-                                lo[0] <= fhi[0]
-                                    && flo[0] <= hi[0]
-                                    && lo[1] <= fhi[1]
-                                    && flo[1] <= hi[1]
+                        let overlaps = match foam_bounds {
+                            Some((flo, fhi)) if !expanded.is_empty() => {
+                                let (lo, hi) = points_bounds(&expanded);
+                                aabbs_overlap(lo, hi, flo, fhi, 0.0)
                             }
                             _ => true,
                         };

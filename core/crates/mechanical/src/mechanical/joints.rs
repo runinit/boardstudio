@@ -18,46 +18,6 @@ pub(super) enum JointKind {
 /// tapped hole) and the exterior face it must not break through.
 pub(super) const MIN_BLIND_ROOF_MM: f64 = 1.5;
 
-/// Seat semantics whose bores terminate blind inside the receiver stock.
-pub(super) fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
-    matches!(
-        semantic,
-        FeatureSemantic::HeatSetInsert
-            | FeatureSemantic::HeatSetInsertLead
-            | FeatureSemantic::TappedHole
-    )
-}
-
-/// XY centers of blind-receiver seat features, used to suppress the matching
-/// full-height mount drills during exact-shell and layered lowering.
-pub(super) fn blind_seat_points(
-    features: &[CaseFeature],
-    semantics: &BTreeMap<String, FeatureSemantic>,
-) -> Vec<Vec2> {
-    features
-        .iter()
-        .filter_map(|feature| {
-            let (id, at) = match feature {
-                CaseFeature::RoundSeat { id, at, .. } | CaseFeature::ConicalSeat { id, at, .. } => {
-                    (id, at)
-                }
-                CaseFeature::SupportPrism { .. } => return None,
-            };
-            semantics
-                .get(id)
-                .copied()
-                .filter(|semantic| is_blind_receiver_semantic(*semantic))
-                .map(|_| *at)
-        })
-        .collect()
-}
-
-pub(super) fn near_blind_seat(at: Vec2, seats: &[Vec2]) -> bool {
-    seats
-        .iter()
-        .any(|seat| (seat.x - at.x).abs() < 1e-9 && (seat.y - at.y).abs() < 1e-9)
-}
-
 /// Bounded blind-receiver bore: entry plane, seat interval, and the solid roof
 /// left to the exterior face on the blind side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -394,19 +354,20 @@ pub(super) fn compile_joints(
                 // upward screws enter from `z_lo`, top-entry screws from `z_hi`.
                 let entry_z = if enters_from_top { z_hi } else { z_lo };
                 let requested = hw.seat_depth.min(span).max(0.0);
-                let solved = if is_blind_receiver_semantic(semantic) {
-                    let (stock_lo, stock_hi) = receiver.map_or((z_lo, z_hi), receiver_stock);
-                    Some(BlindReceiver::solve(
-                        &joint.id,
-                        entry_z,
-                        !enters_from_top,
-                        stock_lo,
-                        stock_hi,
-                        requested,
-                    ))
-                } else {
-                    None
-                };
+                let solved =
+                    if super::compilers::exact_lowering::is_blind_receiver_semantic(semantic) {
+                        let (stock_lo, stock_hi) = receiver.map_or((z_lo, z_hi), receiver_stock);
+                        Some(BlindReceiver::solve(
+                            &joint.id,
+                            entry_z,
+                            !enters_from_top,
+                            stock_lo,
+                            stock_hi,
+                            requested,
+                        ))
+                    } else {
+                        None
+                    };
                 let solved_seat = match solved {
                     Some(Ok(bore)) => {
                         if bore.seat_depth < requested {

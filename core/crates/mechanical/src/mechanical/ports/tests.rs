@@ -69,19 +69,141 @@ fn insert_spec() -> PortInsertSpec {
 
 #[test]
 fn legacy_fallback_resolves_known_sources_without_metadata() {
-    let nano = definition(
-        "nano",
-        "controller",
-        Some(("ceoloide/mcu_nice_nano", json!({}))),
-    );
     let plain = definition("resistor", "passive", None);
     let part = part_at("mcu", "nano", 13.0, 31.0);
-    let resolved = spec(&part, &nano).unwrap();
-    assert_eq!(resolved.label, "USB-C");
-    assert_close(resolved.at.x, -0.127);
-    assert_close(resolved.at.y, 18.034);
-    assert_eq!(resolved.max_reach, MAX_REACH);
     assert!(spec(&part, &plain).is_none());
+
+    // Saved v9 definitions omit `port_interfaces` and fall back to the footprints
+    // registry. Pin every registry port source and its per-source geometry/corner
+    // radius (notably `ceoloide/reset_switch_smd_side` exiting +Y at y=2.75 vs
+    // `infused-kim/switch_reset` exiting +X at x=2.1).
+    for (source, params, label, at, out, width, bottom, height, corner_radius) in [
+        (
+            "ceoloide/mcu_nice_nano",
+            json!({}),
+            "USB-C",
+            (-0.127, 18.034),
+            (0.0, 1.0),
+            10.0,
+            1.5,
+            4.5,
+            1.5,
+        ),
+        (
+            "ceoloide/mcu_supermini_nrf52840",
+            json!({}),
+            "USB-C",
+            (-0.127, 17.20),
+            (0.0, 1.0),
+            10.0,
+            1.5,
+            4.5,
+            1.5,
+        ),
+        (
+            "ceoloide/mcu_promicro",
+            json!({}),
+            "USB",
+            (0.0, 16.51),
+            (0.0, 1.0),
+            9.0,
+            1.5,
+            4.5,
+            1.2,
+        ),
+        (
+            "ceoloide/trrs_pj320a",
+            json!({}),
+            "TRRS",
+            (0.0, 2.0),
+            (0.0, 1.0),
+            6.5,
+            0.0,
+            6.5,
+            3.25,
+        ),
+        (
+            "ceoloide/trrs_pj320a",
+            json!({"reversible": true}),
+            "TRRS",
+            (1.15, 2.0),
+            (0.0, 1.0),
+            6.5,
+            0.0,
+            6.5,
+            3.25,
+        ),
+        (
+            "ceoloide/trrs_pj320a",
+            json!({"reversible": true, "symmetric": true}),
+            "TRRS",
+            (0.0, 2.0),
+            (0.0, 1.0),
+            6.5,
+            0.0,
+            6.5,
+            3.25,
+        ),
+        (
+            "ceoloide/power_switch_smd_side",
+            json!({}),
+            "Power switch",
+            (2.845, 0.0),
+            (1.0, 0.0),
+            7.0,
+            0.0,
+            2.5,
+            0.5,
+        ),
+        (
+            "ceoloide/reset_switch_smd_side",
+            json!({}),
+            "Reset switch",
+            (0.0, 2.75),
+            (0.0, 1.0),
+            4.0,
+            0.0,
+            2.2,
+            0.5,
+        ),
+        (
+            "infused-kim/switch_power",
+            json!({}),
+            "Power switch",
+            (2.845, 0.0),
+            (1.0, 0.0),
+            7.0,
+            0.0,
+            2.5,
+            0.5,
+        ),
+        (
+            "infused-kim/switch_reset",
+            json!({}),
+            "Reset switch",
+            (2.1, 0.0),
+            (1.0, 0.0),
+            4.0,
+            0.0,
+            2.2,
+            0.5,
+        ),
+    ] {
+        let def = definition("part-def", "connector", Some((source, params)));
+        assert!(def.port_interfaces.is_empty());
+        let part = part_at("part", "part-def", 13.0, 31.0);
+        let resolved = spec(&part, &def).unwrap_or_else(|| panic!("missing fallback for {source}"));
+        assert_eq!(resolved.label, label, "{source}");
+        assert_close(resolved.at.x, at.0);
+        assert_close(resolved.at.y, at.1);
+        assert_close(resolved.out.x, out.0);
+        assert_close(resolved.out.y, out.1);
+        assert_close(resolved.width, width);
+        assert_close(resolved.bottom, bottom);
+        assert_close(resolved.height, height);
+        assert_close(resolved.corner_radius, corner_radius);
+        assert_eq!(resolved.max_reach, MAX_REACH);
+    }
 }
 
 #[test]

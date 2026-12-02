@@ -795,6 +795,21 @@ fn suspension_joint(
     }
 }
 
+fn push_suspension_joints(
+    ctx: &CompileContext<'_>,
+    suspension_kind: JointKind,
+    out: &mut CompiledEnclosure,
+) {
+    for mount in ctx.suspension_bosses {
+        out.joints.push(suspension_joint(
+            mount,
+            suspension_kind,
+            ctx.datums,
+            ctx.config,
+        ));
+    }
+}
+
 pub(super) fn emit_suspension_and_closure_joints(
     ctx: &CompileContext<'_>,
     suspension_kind: JointKind,
@@ -803,25 +818,25 @@ pub(super) fn emit_suspension_and_closure_joints(
     out: &mut CompiledEnclosure,
 ) {
     let closures = ctx.config.closure_mounts.iter().flatten();
+    let mut pass_through = Vec::new();
+    if !integrated {
+        pass_through.push("plate".to_string());
+        if has_middle_frame {
+            pass_through.push("middle-frame".to_string());
+        }
+    }
+    for mount in closures.clone() {
+        out.joints.push(closure_joint(
+            mount,
+            ctx.datums,
+            ctx.config.clearance,
+            "bottom",
+            pass_through.clone(),
+            true,
+        ));
+    }
+    push_suspension_joints(ctx, suspension_kind, out);
     if integrated {
-        for mount in closures.clone() {
-            out.joints.push(closure_joint(
-                mount,
-                ctx.datums,
-                ctx.config.clearance,
-                "bottom",
-                Vec::new(),
-                true,
-            ));
-        }
-        for mount in ctx.suspension_bosses {
-            out.joints.push(suspension_joint(
-                mount,
-                suspension_kind,
-                ctx.datums,
-                ctx.config,
-            ));
-        }
         for mount in closures {
             out.joints.push(closure_joint(
                 mount,
@@ -830,29 +845,6 @@ pub(super) fn emit_suspension_and_closure_joints(
                 "plate",
                 Vec::new(),
                 false,
-            ));
-        }
-    } else {
-        let mut pass_through = vec!["plate".to_string()];
-        if has_middle_frame {
-            pass_through.push("middle-frame".to_string());
-        }
-        for mount in closures {
-            out.joints.push(closure_joint(
-                mount,
-                ctx.datums,
-                ctx.config.clearance,
-                "bottom",
-                pass_through.clone(),
-                true,
-            ));
-        }
-        for mount in ctx.suspension_bosses {
-            out.joints.push(suspension_joint(
-                mount,
-                suspension_kind,
-                ctx.datums,
-                ctx.config,
             ));
         }
     }
@@ -875,37 +867,7 @@ pub(super) fn emit_tray_monolithic_joints(ctx: &CompileContext<'_>, out: &mut Co
             vec!["bottom".into()],
         );
     }
-    for mount in ctx.suspension_bosses {
-        out.joints.push(suspension_joint(
-            mount,
-            JointKind::TrayStandoff,
-            ctx.datums,
-            ctx.config,
-        ));
-    }
-}
-
-/// Stacked-tray (sheet + middle-frame) joints: fastens the plate, middle frame,
-/// and sheet bottom together.
-pub(super) fn emit_tray_stack_joints(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
-    for mount in ctx.config.closure_mounts.iter().flatten() {
-        out.joints.push(closure_joint(
-            mount,
-            ctx.datums,
-            ctx.config.clearance,
-            "bottom",
-            vec!["plate".to_string(), "middle-frame".to_string()],
-            true,
-        ));
-    }
-    for mount in ctx.suspension_bosses {
-        out.joints.push(suspension_joint(
-            mount,
-            JointKind::TrayStandoff,
-            ctx.datums,
-            ctx.config,
-        ));
-    }
+    push_suspension_joints(ctx, JointKind::TrayStandoff, out);
 }
 
 /// Raises the monolithic tray perimeter wall from the plate underside to the

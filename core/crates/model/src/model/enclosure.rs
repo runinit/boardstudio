@@ -517,42 +517,50 @@ impl EnclosureArchitecture {
     }
 }
 
+fn validate_unique_ids<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+    label: &str,
+) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for id in ids {
+        if id.trim().is_empty() || !seen.insert(id) {
+            return Err(format!("{label} ids must be non-empty and unique."));
+        }
+    }
+    Ok(())
+}
+
 impl ModularAttachments {
     pub fn validate(&self) -> Result<(), String> {
-        let mut weight_ids = std::collections::BTreeSet::new();
+        validate_unique_ids(self.weights.iter().map(|w| w.id.as_str()), "Weight bay")?;
         for weight in &self.weights {
-            if weight.id.trim().is_empty() || !weight_ids.insert(weight.id.as_str()) {
-                return Err("Weight bay ids must be non-empty and unique.".into());
-            }
             require_finite_positive(weight.width, "Weight width")?;
             require_finite_positive(weight.depth, "Weight depth")?;
             require_finite_positive(weight.thickness, "Weight thickness")?;
             require_finite_vec2(weight.offset, "Weight offset")?;
         }
-        let mut badge_ids = std::collections::BTreeSet::new();
+        validate_unique_ids(self.badges.iter().map(|b| b.id.as_str()), "Badge")?;
         for badge in &self.badges {
-            if badge.id.trim().is_empty() || !badge_ids.insert(badge.id.as_str()) {
-                return Err("Badge ids must be non-empty and unique.".into());
-            }
             require_finite_positive(badge.width, "Badge width")?;
             require_finite_positive(badge.height, "Badge height")?;
             require_finite_positive(badge.thickness, "Badge thickness")?;
             require_finite_vec2(badge.offset, "Badge offset")?;
         }
+        validate_unique_ids(
+            self.daughterboard.iter().map(|db| db.id.as_str()),
+            "Daughterboard",
+        )?;
         if let Some(db) = &self.daughterboard {
-            if db.id.trim().is_empty() {
-                return Err("Daughterboard id must not be empty.".into());
-            }
             require_finite_positive(db.width, "Daughterboard width")?;
             require_finite_positive(db.depth, "Daughterboard depth")?;
             require_finite_positive(db.thickness, "Daughterboard thickness")?;
             require_finite_vec2(db.offset, "Daughterboard offset")?;
         }
-        let mut insert_ids = std::collections::BTreeSet::new();
+        validate_unique_ids(
+            self.port_inserts.iter().map(|i| i.id.as_str()),
+            "Port insert",
+        )?;
         for insert in &self.port_inserts {
-            if insert.id.trim().is_empty() || !insert_ids.insert(insert.id.as_str()) {
-                return Err("Port insert ids must be non-empty and unique.".into());
-            }
             if insert.port_id.trim().is_empty() {
                 return Err("Port insert port_id must not be empty.".into());
             }
@@ -560,11 +568,8 @@ impl ModularAttachments {
             require_finite_positive(insert.height, "Port insert height")?;
             require_finite_positive(insert.depth, "Port insert depth")?;
         }
-        let mut panel_ids = std::collections::BTreeSet::new();
+        validate_unique_ids(self.side_panels.iter().map(|p| p.id.as_str()), "Side panel")?;
         for panel in &self.side_panels {
-            if panel.id.trim().is_empty() || !panel_ids.insert(panel.id.as_str()) {
-                return Err("Side panel ids must be non-empty and unique.".into());
-            }
             require_finite_positive(panel.thickness, "Side panel thickness")?;
             require_finite_nonnegative(panel.inset, "Side panel inset")?;
         }

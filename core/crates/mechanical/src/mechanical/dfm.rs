@@ -2,7 +2,10 @@
 
 use super::default_material;
 use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
-use crate::geometry2d::{cross, distance, point_segment_distance, points_bounds, ring_distance};
+use crate::geometry2d::{
+    bounds_min_distance, cross, distance, point_ring_distance, point_segment_distance,
+    points_bounds, ring_distance,
+};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 
@@ -209,13 +212,13 @@ impl BodyCheck<'_> {
                 self.contour_hole(&feature, hole);
                 let mut web = ring_distance(hole, &region.outer);
                 for (j, other) in region.holes.iter().enumerate().skip(i + 1) {
-                    if aabb_min_distance(hole_bounds[i], hole_bounds[j]) >= web {
+                    if bounds_min_distance(hole_bounds[i], hole_bounds[j]) >= web {
                         continue;
                     }
                     web = web.min(ring_distance(hole, other));
                 }
                 for (k, cavity) in region.cavities.iter().enumerate() {
-                    if aabb_min_distance(hole_bounds[i], cavity_bounds[k]) >= web {
+                    if bounds_min_distance(hole_bounds[i], cavity_bounds[k]) >= web {
                         continue;
                     }
                     let gap = ring_distance(hole, cavity);
@@ -534,33 +537,6 @@ fn remaining_stock(base: f64, top: f64, low: f64, high: f64) -> Option<f64> {
         (false, true) => Some(low - base),
         (false, false) => Some((low - base).min(top - high)),
     }
-}
-
-/// Lower bound on the distance between two polygons from their AABBs.
-fn aabb_min_distance(a: (Vec2, Vec2), b: (Vec2, Vec2)) -> f64 {
-    let dx = if a.1.x < b.0.x {
-        b.0.x - a.1.x
-    } else if b.1.x < a.0.x {
-        a.0.x - b.1.x
-    } else {
-        0.0
-    };
-    let dy = if a.1.y < b.0.y {
-        b.0.y - a.1.y
-    } else if b.1.y < a.0.y {
-        a.0.y - b.1.y
-    } else {
-        0.0
-    };
-    (dx * dx + dy * dy).sqrt()
-}
-
-fn point_ring_distance(point: Vec2, ring: &[Vec2]) -> f64 {
-    ring.iter()
-        .zip(ring.iter().cycle().skip(1))
-        .take(ring.len())
-        .map(|(&a, &b)| point_segment_distance(point, a, b))
-        .fold(f64::INFINITY, f64::min)
 }
 
 fn narrow_dimension(points: &[Vec2]) -> f64 {

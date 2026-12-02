@@ -1,7 +1,84 @@
 //! Exact-shell lowering shared by the two-piece, sculpting, and joint compilers.
-use crate::mechanical::joints::{blind_seat_points, near_blind_seat};
 use crate::model::*;
 use std::collections::BTreeMap;
+
+/// Seat semantics whose bores terminate blind inside the receiver stock.
+pub(in crate::mechanical) fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
+    matches!(
+        semantic,
+        FeatureSemantic::HeatSetInsert
+            | FeatureSemantic::HeatSetInsertLead
+            | FeatureSemantic::TappedHole
+    )
+}
+
+/// XY centers of blind-receiver seat features, used to suppress the matching
+/// full-height mount drills during exact-shell and layered lowering.
+pub(super) fn blind_seat_points(
+    features: &[CaseFeature],
+    semantics: &BTreeMap<String, FeatureSemantic>,
+) -> Vec<Vec2> {
+    features
+        .iter()
+        .filter_map(|feature| {
+            let (id, at) = match feature {
+                CaseFeature::RoundSeat { id, at, .. } | CaseFeature::ConicalSeat { id, at, .. } => {
+                    (id, at)
+                }
+                CaseFeature::SupportPrism { .. } => return None,
+            };
+            semantics
+                .get(id)
+                .copied()
+                .filter(|semantic| is_blind_receiver_semantic(*semantic))
+                .map(|_| *at)
+        })
+        .collect()
+}
+
+pub(super) fn near_blind_seat(at: Vec2, seats: &[Vec2]) -> bool {
+    seats
+        .iter()
+        .any(|seat| (seat.x - at.x).abs() < 1e-9 && (seat.y - at.y).abs() < 1e-9)
+}
+
+pub(super) fn extrude_op(
+    id: String,
+    outer: &[Vec2],
+    holes: &[Vec<Vec2>],
+    z_min: f64,
+    z_max: f64,
+) -> BodyOp {
+    BodyOp::Extrude {
+        id,
+        outer: ExactRing::from_polygon(outer),
+        holes: holes
+            .iter()
+            .map(|hole| ExactRing::from_polygon(hole))
+            .collect(),
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+pub(super) fn profile_extrusions(
+    contours: &[Contour],
+    id: &str,
+    z_min: f64,
+    z_max: f64,
+) -> Result<Vec<BodyOp>, String> {
+    if z_max <= z_min {
+        return Ok(Vec::new());
+    }
+    // Contours here are already-booleaned outlines, so cleaned grouping
+    // replaces the dummy-body `case::prepare` re-validation.
+    Ok(crate::case::group_outer_and_holes(contours, id)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, (outer, holes))| extrude_op(format!("{id}:{i}"), &outer, &holes, z_min, z_max))
+        .collect())
+}
 
 /// Shell Z-band parameters needed to place mount bosses and through-drills.
 #[derive(Clone, Copy)]
