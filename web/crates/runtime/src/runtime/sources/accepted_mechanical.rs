@@ -784,15 +784,8 @@ mod tests {
 
         // Stale pending requests for the old project are still discarded, while the
         // idle worker stays warm across close (`None`) and open (`Some(2)`).
-        let (tx, mut rx) = oneshot::channel();
-        assert!(lane.enqueue_mechanical(
-            true,
-            MechanicalRequestJob {
-                accepted,
-                scope,
-                reply: tx,
-            },
-        ));
+        let (job, mut rx) = mech_job(&accepted, &scope);
+        assert!(lane.enqueue_mechanical(true, job));
         lane.retire_other_project(None);
         assert!(rx.try_recv().is_err());
         assert!(lane.pending.borrow_mut().pop_next().is_none());
@@ -855,68 +848,61 @@ mod tests {
         }
     }
 
+    fn mech_job(
+        accepted: &AcceptedSnapshot,
+        scope: &Scope,
+    ) -> (MechanicalRequestJob, oneshot::Receiver<Resolution>) {
+        let (reply, rx) = oneshot::channel();
+        (
+            MechanicalRequestJob {
+                accepted: accepted.clone(),
+                scope: scope.clone(),
+                reply,
+            },
+            rx,
+        )
+    }
+
+    fn preview_job(
+        accepted: &AcceptedSnapshot,
+        board_id: &str,
+        caller: Option<PreviewPcbCaller>,
+    ) -> (PreviewPcbJob, oneshot::Receiver<PreviewPcbResult>) {
+        let (reply, rx) = oneshot::channel();
+        (
+            PreviewPcbJob {
+                accepted: accepted.clone(),
+                request: preview_request_for(accepted, board_id),
+                cache_key: None,
+                caller,
+                is_current: None,
+                reply,
+            },
+            rx,
+        )
+    }
+
     #[test]
     fn foreground_requests_preempt_background_prefetch_and_never_get_overwritten() {
         let (_, accepted, scope) = opened_session();
         let lane = WorkerLane::<FakeWorker>::default();
 
         // Background mechanical prefetch is superseded by foreground mechanical.
-        let (bg_mech_tx, mut bg_mech_rx) = oneshot::channel();
-        assert!(lane.enqueue_mechanical(
-            false,
-            MechanicalRequestJob {
-                accepted: accepted.clone(),
-                scope: scope.clone(),
-                reply: bg_mech_tx,
-            },
-        ));
-        let (fg_mech_tx, _fg_mech_rx) = oneshot::channel();
-        assert!(lane.enqueue_mechanical(
-            true,
-            MechanicalRequestJob {
-                accepted: accepted.clone(),
-                scope: scope.clone(),
-                reply: fg_mech_tx,
-            },
-        ));
+        let (bg_job, mut bg_mech_rx) = mech_job(&accepted, &scope);
+        assert!(lane.enqueue_mechanical(false, bg_job));
+        let (fg_job, _fg_mech_rx) = mech_job(&accepted, &scope);
+        assert!(lane.enqueue_mechanical(true, fg_job));
         assert!(bg_mech_rx.try_recv().is_err());
         assert!(lane.has_foreground());
 
         // Background prefetches never overwrite or queue behind pending foreground work.
-        let (bg_mech_tx2, _bg_mech_rx2) = oneshot::channel();
-        assert!(!lane.enqueue_mechanical(
-            false,
-            MechanicalRequestJob {
-                accepted: accepted.clone(),
-                scope: scope.clone(),
-                reply: bg_mech_tx2,
-            },
-        ));
-        let (bg_pcb_tx, _bg_pcb_rx) = oneshot::channel();
-        assert!(!lane.enqueue_preview_pcb(
-            false,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: preview_request_for(&accepted, &scope.board_id),
-                cache_key: None,
-                caller: None,
-                is_current: None,
-                reply: bg_pcb_tx,
-            },
-        ));
+        assert!(!lane.enqueue_mechanical(false, mech_job(&accepted, &scope).0));
+        assert!(!lane.enqueue_preview_pcb(false, preview_job(&accepted, &scope.board_id, None).0));
 
         // Foreground PreviewPcb coexists with foreground Mechanical without clobbering it.
-        let (fg_pcb_tx, _fg_pcb_rx) = oneshot::channel();
         assert!(lane.enqueue_preview_pcb(
             true,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: preview_request_for(&accepted, &scope.board_id),
-                cache_key: None,
-                caller: Some(PreviewPcbCaller::Case),
-                is_current: None,
-                reply: fg_pcb_tx,
-            },
+            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case)).0,
         ));
         assert!(matches!(
             lane.pending.borrow_mut().pop_next(),
@@ -936,42 +922,12 @@ mod tests {
 
         // Foreground work also skips background enqueue while in_flight_foreground is true.
         lane.in_flight_foreground.set(true);
-        let (bg_pcb_tx2, _bg_pcb_rx2) = oneshot::channel();
-        assert!(!lane.enqueue_preview_pcb(
-            false,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: preview_request_for(&accepted, &scope.board_id),
-                cache_key: None,
-                caller: None,
-                is_current: None,
-                reply: bg_pcb_tx2,
-            },
-        ));
+        assert!(!lane.enqueue_preview_pcb(false, preview_job(&accepted, &scope.board_id, None).0));
         lane.in_flight_foreground.set(false);
 
         // Background PreviewPcb yields to a later foreground Mechanical request.
-        let (bg_pcb_tx3, _bg_pcb_rx3) = oneshot::channel();
-        assert!(lane.enqueue_preview_pcb(
-            false,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: preview_request_for(&accepted, &scope.board_id),
-                cache_key: None,
-                caller: None,
-                is_current: None,
-                reply: bg_pcb_tx3,
-            },
-        ));
-        let (fg_mech_tx2, _fg_mech_rx2) = oneshot::channel();
-        assert!(lane.enqueue_mechanical(
-            true,
-            MechanicalRequestJob {
-                accepted: accepted.clone(),
-                scope: scope.clone(),
-                reply: fg_mech_tx2,
-            },
-        ));
+        assert!(lane.enqueue_preview_pcb(false, preview_job(&accepted, &scope.board_id, None).0));
+        assert!(lane.enqueue_mechanical(true, mech_job(&accepted, &scope).0));
         assert!(matches!(
             lane.pending.borrow_mut().pop_next(),
             Some(WorkerJob::Mechanical {
@@ -993,66 +949,33 @@ mod tests {
         let (_, accepted, scope) = opened_session();
         let lane = WorkerLane::<FakeWorker>::default();
 
-        // First verify background slots stay across same-epoch retire and drop on close/switch.
-        let (bg_mech_tx, mut bg_mech_rx) = oneshot::channel();
-        let (bg_pcb_tx, mut bg_pcb_rx) = oneshot::channel();
-        assert!(lane.enqueue_mechanical(
-            false,
-            MechanicalRequestJob {
-                accepted: accepted.clone(),
-                scope: scope.clone(),
-                reply: bg_mech_tx,
-            },
-        ));
-        assert!(lane.enqueue_preview_pcb(
-            false,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: preview_request_for(&accepted, &scope.board_id),
-                cache_key: None,
-                caller: None,
-                is_current: None,
-                reply: bg_pcb_tx,
-            },
-        ));
-        lane.retire_other_project(Some(accepted.session_epoch));
-        assert!(lane.pending.borrow().background_mechanical.is_some());
-        assert!(lane.pending.borrow().background_preview_pcb.is_some());
-        lane.retire_other_project(None);
-        assert!(lane.pending.borrow_mut().pop_next().is_none());
-        assert!(bg_mech_rx.try_recv().is_err());
-        assert!(bg_pcb_rx.try_recv().is_err());
+        for (foreground, caller, other_epoch) in [
+            (false, None, None),
+            (
+                true,
+                Some(PreviewPcbCaller::Layout),
+                Some(SessionEpoch(accepted.session_epoch.0 + 1)),
+            ),
+        ] {
+            let (mech, mut mech_rx) = mech_job(&accepted, &scope);
+            let (pcb, mut pcb_rx) = preview_job(&accepted, &scope.board_id, caller);
+            assert!(lane.enqueue_mechanical(foreground, mech));
+            assert!(lane.enqueue_preview_pcb(foreground, pcb));
 
-        // Next verify foreground slots behave identically on same-epoch vs other-epoch retire.
-        let (fg_mech_tx, mut fg_mech_rx) = oneshot::channel();
-        let (fg_pcb_tx, mut fg_pcb_rx) = oneshot::channel();
-        assert!(lane.enqueue_mechanical(
-            true,
-            MechanicalRequestJob {
-                accepted: accepted.clone(),
-                scope: scope.clone(),
-                reply: fg_mech_tx,
-            },
-        ));
-        assert!(lane.enqueue_preview_pcb(
-            true,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: preview_request_for(&accepted, &scope.board_id),
-                cache_key: None,
-                caller: Some(PreviewPcbCaller::Layout),
-                is_current: None,
-                reply: fg_pcb_tx,
-            },
-        ));
-        lane.retire_other_project(Some(accepted.session_epoch));
-        assert!(lane.has_foreground());
+            lane.retire_other_project(Some(accepted.session_epoch));
+            if foreground {
+                assert!(lane.has_foreground());
+            } else {
+                assert!(lane.pending.borrow().background_mechanical.is_some());
+                assert!(lane.pending.borrow().background_preview_pcb.is_some());
+            }
 
-        lane.retire_other_project(Some(SessionEpoch(accepted.session_epoch.0 + 1)));
-        assert!(!lane.has_foreground());
-        assert!(lane.pending.borrow_mut().pop_next().is_none());
-        assert!(fg_mech_rx.try_recv().is_err());
-        assert!(fg_pcb_rx.try_recv().is_err());
+            lane.retire_other_project(other_epoch);
+            assert!(!lane.has_foreground());
+            assert!(lane.pending.borrow_mut().pop_next().is_none());
+            assert!(mech_rx.try_recv().is_err());
+            assert!(pcb_rx.try_recv().is_err());
+        }
     }
 
     #[test]
@@ -1147,59 +1070,37 @@ mod tests {
     fn concurrent_foreground_preview_pcb_requests_dedupe_per_caller_and_prune_stale() {
         let (_, accepted, scope) = opened_session();
         let lane = WorkerLane::<FakeWorker>::default();
-        let (layout1_tx, mut layout1_rx) = oneshot::channel();
-        let (layout2_tx, mut layout2_rx) = oneshot::channel();
-        let (case_tx, mut case_rx) = oneshot::channel();
-        let mut layout1_request = preview_request_for(&accepted, &scope.board_id);
-        layout1_request.snapshot_token = "layout-nudge-1".into();
-        let mut layout2_request = preview_request_for(&accepted, &scope.board_id);
-        layout2_request.snapshot_token = "layout-nudge-2".into();
-        let mut case_request = preview_request_for(&accepted, &scope.board_id);
-        case_request.snapshot_token = "case-preview".into();
-        let case_live = Rc::new(Cell::new(true));
+        let (mut layout1_job, mut layout1_rx) =
+            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Layout));
+        layout1_job.request.snapshot_token = "layout-nudge-1".into();
+        layout1_job.cache_key = Some([1; 32]);
+        layout1_job.is_current = Some(Rc::new(|| true));
 
-        assert!(lane.enqueue_preview_pcb(
-            true,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: layout1_request,
-                cache_key: Some([1; 32]),
-                caller: Some(PreviewPcbCaller::Layout),
-                is_current: Some(Rc::new(|| true)),
-                reply: layout1_tx,
-            },
-        ));
-        assert!(lane.enqueue_preview_pcb(
-            true,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: case_request,
-                cache_key: Some([2; 32]),
-                caller: Some(PreviewPcbCaller::Case),
-                is_current: Some({
-                    let case_live = case_live.clone();
-                    Rc::new(move || case_live.get())
-                }),
-                reply: case_tx,
-            },
-        ));
+        let (mut layout2_job, mut layout2_rx) =
+            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Layout));
+        layout2_job.request.snapshot_token = "layout-nudge-2".into();
+        layout2_job.cache_key = Some([3; 32]);
+        layout2_job.is_current = Some(Rc::new(|| true));
+
+        let case_live = Rc::new(Cell::new(true));
+        let (mut case_job, mut case_rx) =
+            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case));
+        case_job.request.snapshot_token = "case-preview".into();
+        case_job.cache_key = Some([2; 32]);
+        case_job.is_current = Some({
+            let case_live = case_live.clone();
+            Rc::new(move || case_live.get())
+        });
+
+        assert!(lane.enqueue_preview_pcb(true, layout1_job));
+        assert!(lane.enqueue_preview_pcb(true, case_job));
         // Distinct callers coexist without superseding each other.
         assert!(matches!(layout1_rx.try_recv(), Ok(None)));
         assert!(matches!(case_rx.try_recv(), Ok(None)));
 
         // A second Layout request supersedes the queued Layout nudge while
         // preserving the live Case request.
-        assert!(lane.enqueue_preview_pcb(
-            true,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: layout2_request,
-                cache_key: Some([3; 32]),
-                caller: Some(PreviewPcbCaller::Layout),
-                is_current: Some(Rc::new(|| true)),
-                reply: layout2_tx,
-            },
-        ));
+        assert!(lane.enqueue_preview_pcb(true, layout2_job));
         assert!(layout1_rx.try_recv().is_err());
         assert!(matches!(layout2_rx.try_recv(), Ok(None)));
         assert!(matches!(case_rx.try_recv(), Ok(None)));
@@ -1230,19 +1131,10 @@ mod tests {
     fn canceled_background_preview_pcb_is_observable_before_dispatch_and_retains_cache_key() {
         let (_, accepted, scope) = opened_session();
         let lane = WorkerLane::<FakeWorker>::default();
-        let (bg_tx, bg_rx) = oneshot::channel();
+        let (mut bg_job, bg_rx) = preview_job(&accepted, &scope.board_id, None);
         let cache_key = [7_u8; 32];
-        assert!(lane.enqueue_preview_pcb(
-            false,
-            PreviewPcbJob {
-                accepted: accepted.clone(),
-                request: preview_request_for(&accepted, &scope.board_id),
-                cache_key: Some(cache_key),
-                caller: None,
-                is_current: None,
-                reply: bg_tx,
-            },
-        ));
+        bg_job.cache_key = Some(cache_key);
+        assert!(lane.enqueue_preview_pcb(false, bg_job));
         drop(bg_rx);
         let popped = lane.pending.borrow_mut().pop_next();
         assert!(matches!(

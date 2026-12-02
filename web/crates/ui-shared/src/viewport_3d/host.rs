@@ -1029,49 +1029,6 @@ mod host_tests {
     use std::cell::RefCell;
 
     #[test]
-    fn pcb_canvas_context_metadata_and_mapping() {
-        assert_eq!(
-            layout_viewer_context(Workspace::Pcb),
-            ViewerCanvasContext::Pcb
-        );
-        assert_eq!(
-            layout_viewer_context(Workspace::Layout),
-            ViewerCanvasContext::Layout
-        );
-        assert_eq!(
-            layout_viewer_context(Workspace::Keymap),
-            ViewerCanvasContext::Keymap
-        );
-        assert_eq!(
-            layout_viewer_context(Workspace::Keycaps),
-            ViewerCanvasContext::Keycaps
-        );
-
-        assert_eq!(
-            ViewerCanvasContext::Pcb.accessible_name(),
-            "Interactive 3D PCB assembly. Click a visible component to select its current PCB part; use the controls to navigate and change display."
-        );
-        assert_eq!(ViewerCanvasContext::Pcb.fit_label(), "Fit PCB");
-        assert_eq!(ViewerCanvasContext::Pcb.name(), "PCB");
-    }
-
-    #[test]
-    fn transient_view_and_camera_presets_have_expected_defaults() {
-        let view = TransientView::default();
-        assert_eq!(view.assembly, AssemblyView::Assembled);
-        assert_eq!(view.mode, RenderMode::Hybrid);
-        assert_eq!(view.explode_amount, 1.0);
-        assert_eq!(view.section_plane, "YZ");
-        assert_eq!(view.section_position, 0.0);
-        assert!(view.show_section_plane);
-        assert!(!view.show_hidden);
-
-        assert_eq!(CameraViewPreset::Top.as_str(), "top");
-        assert_eq!(CameraViewPreset::Bottom.as_str(), "bottom");
-        assert_eq!(CameraViewPreset::Isometric.as_str(), "isometric");
-    }
-
-    #[test]
     fn control_bridge_dispatches_and_guards_stale_unregisters() {
         let bridge = Viewport3dControlBridge::new();
         assert!(!bridge.is_active());

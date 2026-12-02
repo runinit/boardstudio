@@ -97,7 +97,7 @@ use sections::ManufacturingFindings;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use state::SETTINGS_RESOLVES;
 #[cfg(test)]
-use state::{is_reviewed_link, plan_patch};
+use state::plan_patch;
 
 #[component]
 pub fn MechanicalSettings(

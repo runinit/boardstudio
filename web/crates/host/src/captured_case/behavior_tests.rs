@@ -108,29 +108,7 @@ fn preparation_refuses_boards_that_are_not_ready_or_beyond_the_cad_integer_range
 
 #[test]
 fn incomplete_board_prepares_auto_case_with_capture_only_contours() {
-    let mut document = ProjectDoc::empty("doc", "Fixture");
-    let mut board = board_json();
-    board["partIds"] = serde_json::json!(["switch"]);
-    document.boards.push(serde_json::from_value(board).unwrap());
-    document.definitions.push(serde_json::from_value(serde_json::json!({
-        "id": "switch-def", "name": "Switch", "kind": "switch", "pads": [],
-        "courtyard": [{"x": -8., "y": -8.}, {"x": 8., "y": -8.}, {"x": 8., "y": 8.}, {"x": -8., "y": 8.}],
-    })).unwrap());
-    document.parts.push(
-        serde_json::from_value(serde_json::json!({
-            "id": "switch", "definitionId": "switch-def", "reference": "SW1", "side": "front",
-            "pose": {"at": {"x": 25., "y": 30.}, "rotation": 0.},
-        }))
-        .unwrap(),
-    );
-    let opened = CoreEngine::new().open(document).unwrap();
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(opened.document),
-        scene: Arc::new(opened.scene),
-    };
-    let scope = scope("board", None);
+    let (snapshot, scope) = super::tests::cache_fixture();
     assert!(!snapshot.scene.readiness.pcb);
     let accepted_contours = &snapshot.scene.board_contours;
     assert!(

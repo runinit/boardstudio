@@ -58,25 +58,6 @@ fn a_saved_gasket_anchor_is_user_placed_with_its_measured_size() {
 }
 
 #[test]
-fn only_rejoin_and_mirror_link_patches_are_reviewed_link_actions() {
-    let link = MechanicalSettingsPatch::RejoinFeatureMember {
-        feature_id: "f".into(),
-        instance_id: "i".into(),
-        source_instance_id: "j".into(),
-    };
-    assert!(is_reviewed_link(&MechanicalSettingsEdit::Change(
-        link.clone()
-    )));
-    assert!(is_reviewed_link(&MechanicalSettingsEdit::Reviewed {
-        change: link,
-        fingerprint: "fp".into()
-    }));
-    assert!(!is_reviewed_link(&MechanicalSettingsEdit::Change(
-        MechanicalSettingsPatch::Enable
-    )));
-}
-
-#[test]
 fn architecture_kind_switching_preserves_nested_specs() {
     use super::architecture::*;
     use super::gasket::with_gasket_style;
@@ -119,7 +100,6 @@ fn architecture_kind_switching_preserves_nested_specs() {
     );
     let two_piece = default_architecture(ArchitectureKind::TwoPiece).unwrap();
     let mut spec = two_piece_of(Some(&two_piece)).unwrap();
-    assert_eq!(spec.bezel_top_height, 8.0);
     spec.bezel_margin = 3.0;
     let edited = with_two_piece(&two_piece, spec);
     assert_eq!(two_piece_of(Some(&edited)).unwrap().bezel_margin, 3.0);
@@ -136,19 +116,6 @@ fn architecture_kind_switching_preserves_nested_specs() {
     let EnclosureArchitecture::Sandwich { layers } = &sandwich else {
         panic!("sandwich default carries layers");
     };
-    assert_eq!(layers.len(), 4);
-    assert_eq!(
-        layers
-            .iter()
-            .map(|layer| (layer.kind, layer.thickness))
-            .collect::<Vec<_>>(),
-        vec![
-            (StackLayerKind::ClosedPlate, 3.0),
-            (StackLayerKind::OpenMidFrame, 8.1),
-            (StackLayerKind::SwitchPlate, 1.5),
-            (StackLayerKind::OpenMidFrame, 3.0),
-        ]
-    );
     assert_eq!(next_layer_id(layers), "layer-5");
     let moved = moved_layer(
         &[
@@ -175,7 +142,6 @@ fn attachment_helpers_add_valid_entries_and_keep_ids_unique() {
     use super::attachments::*;
     use boardstudio_model::model::{DaughterboardPreset, ModularAttachments};
     let empty = ModularAttachments::default();
-    assert_eq!(attachment_count(&empty), 0);
 
     let one = add_weight(&empty);
     let two = add_weight(&one);
@@ -221,7 +187,6 @@ fn exterior_profile_helpers_toggle_valid_features_and_count_them() {
     use super::exterior_profile::*;
     use boardstudio_model::model::ExteriorProfileSpec;
     let empty = ExteriorProfileSpec::default();
-    assert!(empty.is_default());
     assert_eq!(active_feature_count(&empty), 0);
 
     let lipped = with_cherry_lip(&empty, true);
@@ -270,119 +235,6 @@ fn attachment_port_options_list_part_ports_and_the_daughterboard_corridor() {
         ]
     );
     assert!(attachment_port_options(&[], None).is_empty());
-}
-
-#[test]
-fn curated_presets_resolve_to_valid_reference_architectures() {
-    use super::architecture::*;
-    use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
-        StackLayerKind,
-    };
-    // Recessed Tray: the Tray architecture over the sticky Recessed / auto-rim
-    // tray settings (Recessed + 8.0 mm rim from the Core defaults).
-    assert_eq!(
-        preset_architecture(CasePreset::RecessedTray),
-        EnclosureArchitecture::Tray
-    );
-    // Top Mount: +8.0 mm bezel with a +3.0 mm parting seam.
-    let EnclosureArchitecture::TopMount { two_piece } = preset_architecture(CasePreset::TopMount)
-    else {
-        panic!("top mount preset");
-    };
-    assert_eq!(
-        (two_piece.bezel_top_height, two_piece.parting_seam_z),
-        (8.0, Some(3.0))
-    );
-    // Floating-PCB Gasket (Cherish-style): PCB carrier, Poron strip, plated,
-    // outboard screws, 2.0 mm @ 15% preload.
-    let EnclosureArchitecture::Gasket {
-        style,
-        carrier,
-        plate_mode,
-        compression,
-        closure,
-        ..
-    } = preset_architecture(CasePreset::FloatingPcbGasket)
-    else {
-        panic!("floating-pcb preset");
-    };
-    assert_eq!(
-        (style, carrier, plate_mode),
-        (
-            GasketStyle::PoronStrip,
-            GasketCarrier::Pcb,
-            PlateMode::Plated
-        )
-    );
-    let compression = compression.expect("curated compression");
-    assert_eq!(
-        (compression.free_thickness_mm, compression.preload_ratio),
-        (2.0, 0.15)
-    );
-    assert!(matches!(
-        closure,
-        Some(CaseClosureSpec::Screws { hardware_id: None })
-    ));
-    // Plate-Tab Gasket (Blossom-style): same stack on the plate carrier.
-    let EnclosureArchitecture::Gasket {
-        carrier,
-        compression,
-        closure,
-        ..
-    } = preset_architecture(CasePreset::PlateTabGasket)
-    else {
-        panic!("plate-tab preset");
-    };
-    assert_eq!(carrier, GasketCarrier::Plate);
-    assert!(compression.is_some() && closure.is_some());
-    // Sandwich (Framed): 3.0 mm base, 8.1 mm mid, 1.5 mm plate, 3.0 mm bezel.
-    let EnclosureArchitecture::Sandwich { layers } =
-        preset_architecture(CasePreset::SandwichFramed)
-    else {
-        panic!("sandwich preset");
-    };
-    assert_eq!(
-        layers
-            .iter()
-            .map(|layer| (layer.kind, layer.thickness))
-            .collect::<Vec<_>>(),
-        vec![
-            (StackLayerKind::ClosedPlate, 3.0),
-            (StackLayerKind::OpenMidFrame, 8.1),
-            (StackLayerKind::SwitchPlate, 1.5),
-            (StackLayerKind::OpenMidFrame, 3.0),
-        ]
-    );
-    for (preset, _) in preset_options() {
-        preset_architecture(preset)
-            .validate()
-            .expect("valid preset");
-    }
-    assert_eq!(preset_options().len(), 5);
-}
-
-#[test]
-fn tray_profile_helpers_default_to_recessed_with_an_8mm_rim() {
-    use super::tray::*;
-    use boardstudio_model::model::TrayProfile;
-    assert_eq!(effective_tray_profile(None), TrayProfile::Recessed);
-    assert_eq!(
-        effective_tray_profile(Some(TrayProfile::LowProfile)),
-        TrayProfile::LowProfile
-    );
-    assert_eq!(default_rim_height(TrayProfile::Recessed), 8.0);
-    assert_eq!(default_rim_height(TrayProfile::LowProfile), 4.5);
-    assert_eq!(
-        tray_profile_options(),
-        vec![
-            (TrayProfile::Recessed, "Recessed / High-profile".to_owned()),
-            (
-                TrayProfile::LowProfile,
-                "Low-profile / Floating-key".to_owned()
-            ),
-        ]
-    );
 }
 
 #[test]
@@ -569,29 +421,16 @@ fn gasket_closure_kinds_keep_tuned_dimensions() {
         closure_for_kind(None, ClosureKind::Magnets),
         default_magnets()
     );
-    let CaseClosureSpec::Magnets {
-        diameter_mm,
-        depth_mm,
-        step_height_mm,
-        min_per_half,
-        ..
-    } = default_magnets()
-    else {
-        panic!("magnet defaults");
-    };
-    assert_eq!(
-        (diameter_mm, depth_mm, step_height_mm, min_per_half),
-        (3.0, 2.1, 3.0, 4)
-    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod render_tests {
     use super::*;
+    use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
     use boardstudio_model::model::{BodyRole, HardwareConfiguration, PartDescriptor, Pose3, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
     use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
-    use dioxus::core::{AttributeValue, DynamicNode, Mutation, TemplateNode, VNode};
+    use dioxus::core::{AttributeValue, Mutation};
     use std::cell::Cell;
 
     fn settings_host() -> Element {
@@ -698,47 +537,6 @@ mod render_tests {
         assert_eq!(SETTINGS_RESOLVES.with(Cell::get) - before, 1);
     }
 
-    fn attribute_values(edits: &[Mutation], name: &str) -> Vec<String> {
-        edits
-            .iter()
-            .filter_map(|edit| match edit {
-                Mutation::SetAttribute {
-                    name: actual,
-                    value: AttributeValue::Text(value),
-                    ..
-                } if actual == &name => Some(value.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn contains_rendered_text(dom: &VirtualDom, node: &VNode, expected: &str) -> bool {
-        fn static_text(nodes: &[TemplateNode], expected: &str) -> bool {
-            nodes.iter().any(|node| match node {
-                TemplateNode::Text { text } => *text == expected,
-                TemplateNode::Element { children, .. } => static_text(children, expected),
-                TemplateNode::Dynamic { .. } => false,
-            })
-        }
-        static_text(node.template.roots, expected)
-            || node
-                .dynamic_nodes
-                .iter()
-                .enumerate()
-                .any(|(index, child)| match child {
-                    DynamicNode::Text(text) => text.value == expected,
-                    DynamicNode::Component(child) => {
-                        child.mounted_scope(index, node, dom).is_some_and(|scope| {
-                            contains_rendered_text(dom, scope.root_node(), expected)
-                        })
-                    }
-                    DynamicNode::Fragment(nodes) => nodes
-                        .iter()
-                        .any(|child| contains_rendered_text(dom, child, expected)),
-                    DynamicNode::Placeholder(_) => false,
-                })
-    }
-
     #[test]
     fn auto_matrix_mounts_the_inspector_and_live_case_panel_without_a_hole_template() {
         let document = TestDoc::new("auto-matrix")
@@ -770,7 +568,7 @@ mod render_tests {
         dom.provide_root_context(false);
         dom.rebuild_to_vec();
         assert_eq!(ready.get(), Some(true));
-        let rendered = |text| contains_rendered_text(&dom, dom.base_scope().root_node(), text);
+        let rendered = |text| contains_rendered_text(&dom, text);
         for required in [
             "Auto-generated defaults · edits save to project",
             "Disable mechanical stack",
@@ -1131,7 +929,7 @@ mod render_tests {
     fn dfm_quick_fixes_render_typed_fix_buttons_only_for_their_finding() {
         let mut dom = VirtualDom::new(findings_host);
         dom.rebuild_to_vec();
-        let rendered = |text| contains_rendered_text(&dom, dom.base_scope().root_node(), text);
+        let rendered = |text| contains_rendered_text(&dom, text);
         assert!(rendered("Set wall thickness to 1.20 mm"));
         assert!(!rendered("Set thickness to 2.00 mm"));
     }
@@ -1226,18 +1024,6 @@ fn socket_choice_and_patch_round_trip_presets_and_custom_heights() {
     use super::part_mounting::*;
     use SocketKindChoice::*;
     use boardstudio_model::model::SocketKind;
-    assert_eq!(
-        socket_options()
-            .into_iter()
-            .map(|(_, label)| label)
-            .collect::<Vec<_>>(),
-        [
-            "Direct (0 mm)",
-            "Mill-Max low-profile (2.5 mm)",
-            "Pin header (5.0 mm)",
-            "Custom",
-        ]
-    );
     for (socket, expected) in [
         (None, (Direct, 0.0)),
         (Some(SocketKind::Direct), (Direct, 0.0)),

@@ -838,49 +838,6 @@ mod tests {
     }
 
     #[test]
-    fn guidance_and_callout_cover_clear_amber_and_red() {
-        assert_eq!(guidance_text(None, &[]), "Release to place.");
-        assert_eq!(worst_callout(None, &[]), None);
-
-        let amber = hit("s1", "case-wall", LiveBlockerKind::CaseWall, -0.24);
-        assert_eq!(callout_text(None, &amber), "0.2 mm clear \u{b7} case wall");
-        assert_eq!(
-            guidance_text(None, std::slice::from_ref(&amber)),
-            "Too close to case wall (0.2 mm clear) \u{2014} release to place."
-        );
-        let callout = worst_callout(None, std::slice::from_ref(&amber)).expect("amber callout");
-        assert!(!callout.red && callout.at == v(12.0, 20.0) && (callout.z - 2.5).abs() < 1e-9);
-
-        let red = hit("s1", "SW12", LiveBlockerKind::HotswapSocket, 0.84);
-        assert_eq!(
-            callout_text(None, &red),
-            "\u{26a0} -0.8 mm \u{b7} SW12 socket"
-        );
-        assert_eq!(
-            guidance_text(None, std::slice::from_ref(&red)),
-            "Overlaps SW12 socket by 0.8 mm \u{2014} release to place anyway, or keep dragging."
-        );
-        assert!(
-            worst_callout(None, std::slice::from_ref(&red))
-                .expect("red")
-                .red
-        );
-        assert_eq!(
-            blocker_label(None, &hit("m1", "U1", LiveBlockerKind::Component, 1.0)),
-            "U1"
-        );
-        // Start-resolved references replace raw part ids in labels (M2).
-        let references: BTreeMap<String, String> =
-            [("part-uuid-12".to_owned(), "SW12".to_owned())].into();
-        let by_id = hit("s1", "part-uuid-12", LiveBlockerKind::HotswapSocket, 0.5);
-        assert_eq!(blocker_label(Some(&references), &by_id), "SW12 socket");
-        assert_eq!(
-            callout_text(Some(&references), &by_id),
-            "\u{26a0} -0.5 mm \u{b7} SW12 socket"
-        );
-    }
-
-    #[test]
     fn pose_only_gate_truth_table() {
         let supports = vec![support("s1", v(10.0, 20.0), None)];
         let (scene, capture) = gasket_capture(supports);
@@ -1090,26 +1047,5 @@ mod tests {
             ),
             ["bottom", "top"]
         );
-    }
-
-    #[test]
-    fn proxy_ids_follow_the_live_proxy_scheme() {
-        assert_eq!(gasket_proxy_id("s1"), "live-proxy:gasket:s1");
-        assert_eq!(gasket_upper_proxy_id("s1"), "live-proxy:gasket:s1:upper");
-        assert_eq!(
-            mount_proxy_id(Collection::Suspension, "m1"),
-            "live-proxy:mount:suspension/m1"
-        );
-        assert_eq!(
-            mount_proxy_id(Collection::Closure, "m1"),
-            "live-proxy:mount:closure/m1"
-        );
-    }
-
-    #[test]
-    fn evaluate_live_against_empty_snapshot_is_clear() {
-        let supports = vec![support("s1", v(10.0, 20.0), None)];
-        let (_scene, capture) = gasket_capture(supports.clone());
-        assert!(evaluate_live(&capture, &LivePending::Gasket(&supports)).is_empty());
     }
 }

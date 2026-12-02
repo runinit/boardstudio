@@ -982,12 +982,160 @@ fn exact_scene(owner: &CaseGenerationOwner, scene: &CadScene) -> bool {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod test_support {
+    use dioxus::core::{
+        AttributeValue, DynamicNode, Mutation, ScopeId, TemplateAttribute, TemplateNode, VNode,
+        VirtualDom,
+    };
+
+    pub(crate) fn component(
+        dom: &VirtualDom,
+        node: &VNode,
+        name: &str,
+    ) -> Option<(Option<String>, ScopeId)> {
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(index, child)| match child {
+                DynamicNode::Component(child) => {
+                    let scope = child.mounted_scope(index, node, dom)?;
+                    if child.name.rsplit("::").next() == Some(name) {
+                        Some((node.key.clone(), scope.id()))
+                    } else {
+                        component(dom, scope.root_node(), name)
+                    }
+                }
+                DynamicNode::Fragment(nodes) => {
+                    nodes.iter().find_map(|node| component(dom, node, name))
+                }
+                _ => None,
+            })
+    }
+
+    pub(crate) fn publishes_text(dom: &mut VirtualDom, expected: &str) -> bool {
+        dom.render_immediate_to_vec()
+            .edits
+            .iter()
+            .any(|change| match change {
+                Mutation::CreateTextNode { value, .. } | Mutation::SetText { value, .. } => {
+                    value == expected
+                }
+                _ => false,
+            })
+    }
+
+    pub(crate) fn attribute_values(edits: &[Mutation], name: &str) -> Vec<String> {
+        edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name: actual,
+                    value: AttributeValue::Text(value),
+                    ..
+                } if actual == &name => Some(value.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn element_attr(
+        node: &VNode,
+        attrs: &[TemplateAttribute],
+        name: &str,
+    ) -> Option<String> {
+        attrs.iter().find_map(|attr| match attr {
+            TemplateAttribute::Static {
+                name: actual,
+                value,
+                ..
+            } if *actual == name => Some((*value).to_owned()),
+            TemplateAttribute::Dynamic { id } => {
+                node.dynamic_attrs.get(*id)?.iter().find_map(|attr| {
+                    (attr.name == name).then(|| match &attr.value {
+                        AttributeValue::Text(value) => Some(value.clone()),
+                        _ => None,
+                    })?
+                })
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn visit_rendered_texts(
+        dom: &VirtualDom,
+        node: &VNode,
+        roots: &[TemplateNode],
+        visit: &mut impl FnMut(&str) -> bool,
+    ) -> bool {
+        for root in roots {
+            match root {
+                TemplateNode::Element { children, .. } => {
+                    if visit_rendered_texts(dom, node, children, visit) {
+                        return true;
+                    }
+                }
+                TemplateNode::Text { text } => {
+                    if visit(text) {
+                        return true;
+                    }
+                }
+                TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                    DynamicNode::Text(text) => {
+                        if visit(&text.value) {
+                            return true;
+                        }
+                    }
+                    DynamicNode::Fragment(nodes) => {
+                        for child in nodes {
+                            if visit_rendered_texts(dom, child, child.template.roots, visit) {
+                                return true;
+                            }
+                        }
+                    }
+                    DynamicNode::Component(child) => {
+                        if let Some(scope) = child.mounted_scope(*id, node, dom) {
+                            let root = scope.root_node();
+                            if visit_rendered_texts(dom, root, root.template.roots, visit) {
+                                return true;
+                            }
+                        }
+                    }
+                    DynamicNode::Placeholder(_) => {}
+                },
+            }
+        }
+        false
+    }
+
+    pub(crate) fn collect_texts(
+        dom: &VirtualDom,
+        node: &VNode,
+        roots: &[TemplateNode],
+        out: &mut Vec<String>,
+    ) {
+        visit_rendered_texts(dom, node, roots, &mut |text| {
+            out.push(text.to_owned());
+            false
+        });
+    }
+
+    pub(crate) fn contains_rendered_text(dom: &VirtualDom, expected: &str) -> bool {
+        let root = dom.base_scope().root_node();
+        visit_rendered_texts(dom, root, root.template.roots, &mut |text| text == expected)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use super::test_support::{collect_texts, component, element_attr, publishes_text};
     use super::*;
-    use crate::case_preview::{accept_native_preview, capture_native_preview};
+    use crate::case_preview::{
+        NativePreviewSnapshot, accept_native_preview, capture_native_preview,
+    };
     use crate::model_delivery::{ModelDeliveryRows, ModelFailure};
     use crate::selection::SelectionAdapter;
     use crate::{ResolvedAppearance, WorkspaceState, use_test_case_generation_state};
+    use boardstudio_application::{AcceptedSnapshot, Scope};
     use boardstudio_model::model::{
         PcbModel, PcbPreview, Pose2, PreparedCaseAssemblyIR, Side, Vec2, Vec3,
     };
@@ -996,10 +1144,23 @@ mod tests {
         Workspace,
         store::{NativeCasePreviewSlice, PreviewSlices, PtrRc, use_app_store_test_provider},
     };
-    use dioxus::core::{
-        AttributeValue, DynamicNode, Mutation, ScopeId, TemplateAttribute, TemplateNode, VirtualDom,
-    };
+    use dioxus::core::{DynamicNode, TemplateAttribute, TemplateNode, VirtualDom};
     use std::cell::Cell;
+
+    fn use_panel_host_contexts() -> PreviewSlices {
+        let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+        let workspace = use_signal(|| Workspace::Case);
+        use_context_provider(|| WorkspaceState(workspace));
+        use_context_provider(|| store.instance_selection);
+        let selected = use_signal(|| None);
+        let anchor = use_signal(|| None);
+        use_context_provider(|| SelectionAdapter::new(selected, anchor));
+        let appearance = use_memo(|| "dark");
+        use_context_provider(|| ResolvedAppearance(appearance));
+        use_test_case_generation_state();
+        crate::workspace::use_case_workspace_state();
+        store.previews
+    }
 
     fn use_test_case_actions(
         automatic_generation: Signal<AutomaticCaseGeneration>,
@@ -1032,18 +1193,7 @@ mod tests {
 
     #[component]
     fn PreviewHost(slices: PtrRc<Cell<Option<PreviewSlices>>>) -> Element {
-        let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-        slices.0.set(Some(store.previews));
-        let workspace = use_signal(|| Workspace::Case);
-        use_context_provider(|| WorkspaceState(workspace));
-        use_context_provider(|| store.instance_selection);
-        let selected = use_signal(|| None);
-        let anchor = use_signal(|| None);
-        use_context_provider(|| SelectionAdapter::new(selected, anchor));
-        let appearance = use_memo(|| "dark");
-        use_context_provider(|| ResolvedAppearance(appearance));
-        use_test_case_generation_state();
-        crate::workspace::use_case_workspace_state();
+        slices.0.set(Some(use_panel_host_contexts()));
         let automatic_generation = use_signal(AutomaticCaseGeneration::new);
         let actions = use_test_case_actions(automatic_generation, None, false, false);
         rsx! {
@@ -1052,57 +1202,6 @@ mod tests {
                 show_inline_controls: false,
             }
         }
-    }
-
-    fn component(dom: &VirtualDom, node: &VNode, name: &str) -> Option<(Option<String>, ScopeId)> {
-        node.dynamic_nodes
-            .iter()
-            .enumerate()
-            .find_map(|(index, child)| match child {
-                DynamicNode::Component(child) => {
-                    let scope = child.mounted_scope(index, node, dom)?;
-                    if child.name.rsplit("::").next() == Some(name) {
-                        Some((node.key.clone(), scope.id()))
-                    } else {
-                        component(dom, scope.root_node(), name)
-                    }
-                }
-                DynamicNode::Fragment(nodes) => {
-                    nodes.iter().find_map(|node| component(dom, node, name))
-                }
-                _ => None,
-            })
-    }
-
-    fn publishes_text(dom: &mut VirtualDom, expected: &str) -> bool {
-        dom.render_immediate_to_vec()
-            .edits
-            .iter()
-            .any(|change| match change {
-                Mutation::CreateTextNode { value, .. } | Mutation::SetText { value, .. } => {
-                    value == expected
-                }
-                _ => false,
-            })
-    }
-
-    fn element_attr(node: &VNode, attrs: &[TemplateAttribute], name: &str) -> Option<String> {
-        attrs.iter().find_map(|attr| match attr {
-            TemplateAttribute::Static {
-                name: actual,
-                value,
-                ..
-            } if *actual == name => Some((*value).to_owned()),
-            TemplateAttribute::Dynamic { id } => {
-                node.dynamic_attrs.get(*id)?.iter().find_map(|attr| {
-                    (attr.name == name).then(|| match &attr.value {
-                        AttributeValue::Text(value) => Some(value.clone()),
-                        _ => None,
-                    })?
-                })
-            }
-            _ => None,
-        })
     }
 
     /// Markers for one template node's rendered children, flattening `if`/`for`
@@ -1136,63 +1235,54 @@ mod tests {
         }
     }
 
-    /// Markers for the direct children of `section[aria-label="Case assembly"]`.
-    fn section_markers(dom: &VirtualDom, node: &VNode, tpl: &TemplateNode) -> Option<Vec<String>> {
-        match tpl {
-            TemplateNode::Element {
-                tag,
-                attrs,
-                children,
-                ..
-            } => {
-                if *tag == "section"
-                    && element_attr(node, attrs, "aria-label").as_deref() == Some("Case assembly")
-                {
-                    return Some(
-                        children
-                            .iter()
-                            .flat_map(|child| root_markers(node, child))
-                            .collect(),
-                    );
-                }
-                children
-                    .iter()
-                    .find_map(|child| section_markers(dom, node, child))
+    fn find_in_vnode<T>(
+        dom: &VirtualDom,
+        node: &VNode,
+        roots: &[TemplateNode],
+        visit: &mut impl FnMut(&VNode, &str, &[TemplateAttribute], &[TemplateNode]) -> Option<T>,
+    ) -> Option<T> {
+        for root in roots {
+            let found = match root {
+                TemplateNode::Element {
+                    tag,
+                    attrs,
+                    children,
+                    ..
+                } => visit(node, tag, attrs, children)
+                    .or_else(|| find_in_vnode(dom, node, children, visit)),
+                TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                    DynamicNode::Component(child) => {
+                        child.mounted_scope(*id, node, dom).and_then(|scope| {
+                            let root = scope.root_node();
+                            find_in_vnode(dom, root, root.template.roots, visit)
+                        })
+                    }
+                    DynamicNode::Fragment(nodes) => nodes
+                        .iter()
+                        .find_map(|child| find_in_vnode(dom, child, child.template.roots, visit)),
+                    _ => None,
+                },
+                TemplateNode::Text { .. } => None,
+            };
+            if found.is_some() {
+                return found;
             }
-            TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
-                DynamicNode::Component(child) => {
-                    let scope = child.mounted_scope(*id, node, dom)?;
-                    flow_markers(dom, scope.root_node())
-                }
-                DynamicNode::Fragment(nodes) => {
-                    nodes.iter().find_map(|node| flow_markers(dom, node))
-                }
-                _ => None,
-            },
-            TemplateNode::Text { .. } => None,
         }
+        None
     }
 
+    /// Markers for the direct children of `section[aria-label="Case assembly"]`.
     fn flow_markers(dom: &VirtualDom, node: &VNode) -> Option<Vec<String>> {
-        node.template
-            .roots
-            .iter()
-            .find_map(|root| section_markers(dom, node, root))
-            .or_else(|| {
-                node.dynamic_nodes
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, child)| match child {
-                        DynamicNode::Component(child) => {
-                            let scope = child.mounted_scope(index, node, dom)?;
-                            flow_markers(dom, scope.root_node())
-                        }
-                        DynamicNode::Fragment(nodes) => {
-                            nodes.iter().find_map(|node| flow_markers(dom, node))
-                        }
-                        _ => None,
-                    })
-            })
+        find_in_vnode(
+            dom,
+            node,
+            node.template.roots,
+            &mut |n, tag, attrs, children| {
+                (tag == "section"
+                    && element_attr(n, attrs, "aria-label").as_deref() == Some("Case assembly"))
+                .then(|| children.iter().flat_map(|c| root_markers(n, c)).collect())
+            },
+        )
     }
 
     /// Markers for the in-flow children only; the transient overlay is absolute.
@@ -1209,35 +1299,6 @@ mod tests {
         role: Option<String>,
         live: Option<String>,
         texts: Vec<String>,
-    }
-
-    fn collect_texts(
-        dom: &VirtualDom,
-        node: &VNode,
-        roots: &[TemplateNode],
-        out: &mut Vec<String>,
-    ) {
-        for root in roots {
-            match root {
-                TemplateNode::Element { children, .. } => collect_texts(dom, node, children, out),
-                TemplateNode::Text { text } => out.push((*text).to_owned()),
-                TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
-                    DynamicNode::Text(text) => out.push(text.value.clone()),
-                    DynamicNode::Fragment(nodes) => {
-                        for node in nodes {
-                            collect_texts(dom, node, node.template.roots, out);
-                        }
-                    }
-                    DynamicNode::Component(child) => {
-                        if let Some(scope) = child.mounted_scope(*id, node, dom) {
-                            let root = scope.root_node();
-                            collect_texts(dom, root, root.template.roots, out);
-                        }
-                    }
-                    DynamicNode::Placeholder(_) => {}
-                },
-            }
-        }
     }
 
     fn collect_banners(
@@ -1303,58 +1364,30 @@ mod tests {
         mode: Option<String>,
     }
 
-    fn status_line(dom: &VirtualDom, node: &VNode, roots: &[TemplateNode]) -> Option<StatusLine> {
-        for root in roots {
-            match root {
-                TemplateNode::Element {
-                    tag,
-                    attrs,
-                    children,
-                    ..
-                } => {
-                    let class = element_attr(node, attrs, "class").unwrap_or_default();
-                    if *tag == "p" && class.contains("order-[9]") {
-                        return Some(StatusLine {
-                            class,
-                            role: element_attr(node, attrs, "role"),
-                            live: element_attr(node, attrs, "aria-live"),
-                            mode: element_attr(node, attrs, "data-cad-preview-mode"),
-                        });
-                    }
-                    if let Some(found) = status_line(dom, node, children) {
-                        return Some(found);
-                    }
-                }
-                TemplateNode::Dynamic { id } => {
-                    let found = match &node.dynamic_nodes[*id] {
-                        DynamicNode::Component(child) => {
-                            child.mounted_scope(*id, node, dom).and_then(|scope| {
-                                status_line(
-                                    dom,
-                                    scope.root_node(),
-                                    scope.root_node().template.roots,
-                                )
-                            })
-                        }
-                        DynamicNode::Fragment(nodes) => nodes
-                            .iter()
-                            .find_map(|node| status_line(dom, node, node.template.roots)),
-                        _ => None,
-                    };
-                    if found.is_some() {
-                        return found;
-                    }
-                }
-                TemplateNode::Text { .. } => {}
-            }
-        }
-        None
+    fn status_line(dom: &VirtualDom, node: &VNode) -> Option<StatusLine> {
+        find_in_vnode(dom, node, node.template.roots, &mut |n, tag, attrs, _| {
+            let class = element_attr(n, attrs, "class").unwrap_or_default();
+            (tag == "p" && class.contains("order-[9]")).then(|| StatusLine {
+                class,
+                role: element_attr(n, attrs, "role"),
+                live: element_attr(n, attrs, "aria-live"),
+                mode: element_attr(n, attrs, "data-cad-preview-mode"),
+            })
+        })
     }
 
-    #[test]
-    fn pending_preview_toggle_keeps_transient_status_in_the_absolute_overlay() {
+    struct MountedPreviewHost {
+        runtime: Rc<Runtime>,
+        dom: VirtualDom,
+        slices: PreviewSlices,
+        preview: Rc<NativePreviewSnapshot>,
+        snapshot: AcceptedSnapshot,
+        scope: Scope,
+    }
+
+    fn mount_preview_host(doc_id: &str, models: Vec<PcbModel>) -> MountedPreviewHost {
         let runtime = new_native_runtime();
-        let document = TestDoc::new("case-pending-overlay")
+        let document = TestDoc::new(doc_id)
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
             .build();
@@ -1362,14 +1395,14 @@ mod tests {
         let snapshot = runtime.model().accepted.unwrap();
         let scope = runtime.scope().unwrap();
         let revision = snapshot.document.revision;
-        let capture = capture_native_preview(&snapshot, &scope, 1, "overlay-test".into()).unwrap();
+        let capture = capture_native_preview(&snapshot, &scope, 1, doc_id.into()).unwrap();
         let preview = PcbPreview {
             revision,
             thickness: 1.6,
             contours: capture.contours.clone(),
             surfaces: vec![],
             holes: vec![],
-            models: vec![],
+            models,
             diagnostics: vec![],
         };
         let preview = Rc::new(accept_native_preview(capture, preview).unwrap());
@@ -1382,8 +1415,28 @@ mod tests {
         );
         dom.provide_root_context(runtime.clone());
         dom.rebuild_to_vec();
+        // Drive one store signal at a time so a different preview notification
+        // cannot hide a missing subscription in CasePanelBody.
         runtime.unsubscribe();
-        let mut slices = slices.0.get().unwrap();
+        let slices = slices.0.get().unwrap();
+        MountedPreviewHost {
+            runtime,
+            dom,
+            slices,
+            preview,
+            snapshot,
+            scope,
+        }
+    }
+
+    #[test]
+    fn pending_preview_toggle_keeps_transient_status_in_the_absolute_overlay() {
+        let MountedPreviewHost {
+            mut dom,
+            mut slices,
+            preview,
+            ..
+        } = mount_preview_host("case-pending-overlay", vec![]);
 
         slices.native_case_preview.set(NativeCasePreviewSlice {
             snapshot: Some(PtrRc(preview.clone())),
@@ -1406,7 +1459,7 @@ mod tests {
             1,
             "only the persistent status line stays in flow: {baseline:?}"
         );
-        let status = status_line(&dom, root, root.template.roots).expect("persistent status line");
+        let status = status_line(&dom, root).expect("persistent status line");
         assert!(
             status.class.contains("h-7"),
             "fixed single-line height: {}",
@@ -1493,23 +1546,16 @@ mod tests {
 
     #[test]
     fn panel_updates_preview_delivery_and_scene_without_remounting_the_viewport() {
-        let runtime = new_native_runtime();
-        let document = TestDoc::new("case-preview")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
-            .build();
-        runtime.open_project(document).unwrap();
-        let snapshot = runtime.model().accepted.unwrap();
-        let scope = runtime.scope().unwrap();
-        let revision = snapshot.document.revision;
-        let capture = capture_native_preview(&snapshot, &scope, 1, "panel-test".into()).unwrap();
-        let preview = PcbPreview {
-            revision,
-            thickness: 1.6,
-            contours: capture.contours.clone(),
-            surfaces: vec![],
-            holes: vec![],
-            models: vec![PcbModel {
+        let MountedPreviewHost {
+            runtime,
+            mut dom,
+            mut slices,
+            preview,
+            snapshot,
+            scope,
+        } = mount_preview_host(
+            "case-preview",
+            vec![PcbModel {
                 id: "model".into(),
                 reference: "J1".into(),
                 path: "connector.step".into(),
@@ -1526,22 +1572,8 @@ mod tests {
                     z: 1.,
                 },
             }],
-            diagnostics: vec![],
-        };
-        let preview = Rc::new(accept_native_preview(capture, preview).unwrap());
-        let slices = PtrRc(Rc::new(Cell::new(None)));
-        let mut dom = VirtualDom::new_with_props(
-            PreviewHost,
-            PreviewHostProps {
-                slices: slices.clone(),
-            },
         );
-        dom.provide_root_context(runtime.clone());
-        dom.rebuild_to_vec();
-        // Drive one store signal at a time so a different preview notification
-        // cannot hide a missing subscription in CasePanelBody.
-        runtime.unsubscribe();
-        let mut slices = slices.0.get().unwrap();
+        let revision = snapshot.document.revision;
 
         let reason = "The PCB source no longer matches its saved digest.";
         slices.native_case_preview.set(NativeCasePreviewSlice {
@@ -1697,17 +1729,7 @@ mod tests {
         busy_cell: PtrRc<Cell<Option<Signal<bool>>>>,
         observer_renders: PtrRc<Cell<usize>>,
     ) -> Element {
-        let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-        let workspace = use_signal(|| Workspace::Case);
-        use_context_provider(|| WorkspaceState(workspace));
-        use_context_provider(|| store.instance_selection);
-        let selected = use_signal(|| None);
-        let anchor = use_signal(|| None);
-        use_context_provider(|| SelectionAdapter::new(selected, anchor));
-        let appearance = use_memo(|| "dark");
-        use_context_provider(|| ResolvedAppearance(appearance));
-        use_test_case_generation_state();
-        crate::workspace::use_case_workspace_state();
+        use_panel_host_contexts();
         let runtime = use_context::<Rc<Runtime>>();
         let snapshot = runtime.model().accepted.unwrap();
         let scope = runtime.scope().unwrap();

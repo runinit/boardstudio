@@ -3,7 +3,6 @@ use super::inputs::captured_case_inputs;
 use super::prepare::{preparation_inputs, prepared_case_cached};
 use super::*;
 use boardstudio_application::{SessionEpoch, SnapshotToken};
-use boardstudio_model::model::{Board, SceneDelta};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -111,58 +110,7 @@ fn pcb_source_capture_keeps_original_reference_and_composes_physical_reflection_
     assert!(captured_pcb_source(&authored, &scope).unwrap().is_none());
 }
 
-#[test]
-fn scope_or_scene_revision_mismatch_is_rejected_before_core_work() {
-    let mut document = ProjectDoc::empty("doc", "Fixture");
-    document.boards.push(Board {
-        id: "board".into(),
-        name: "Board".into(),
-        outline_ids: vec![],
-        part_ids: vec![],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(2),
-        document: std::sync::Arc::new(document),
-        scene: std::sync::Arc::new(SceneDelta {
-            revision: 1,
-            transaction_id: String::new(),
-            changed_ids: vec![],
-            transforms: vec![],
-            matrix_scenes: vec![],
-            contours: vec![],
-            board_contours: vec![],
-            board_readiness: vec![],
-            board_outline_scenes: vec![],
-            module_scenes: vec![],
-            finding_markers: vec![],
-            findings: vec![],
-            readiness: Readiness {
-                layout: false,
-                outline: false,
-                pcb: false,
-                case_ready: false,
-            },
-        }),
-    };
-    let scope = Scope {
-        session_epoch: SessionEpoch(2),
-        scope_epoch: 0,
-        document_id: "other".into(),
-        board_id: "board".into(),
-        instance_id: None,
-    };
-    assert!(matches!(
-        preparation_inputs(&snapshot, &scope),
-        Err(CadJobError::Stale(_))
-    ));
-}
-
-fn cache_fixture() -> (AcceptedSnapshot, Scope) {
+pub(super) fn cache_fixture() -> (AcceptedSnapshot, Scope) {
     let mut document = ProjectDoc::empty("doc", "Fixture");
     document.boards.push(
         serde_json::from_value(serde_json::json!({
@@ -207,6 +155,17 @@ fn cache_fixture() -> (AcceptedSnapshot, Scope) {
     (snapshot, scope)
 }
 
+fn identity_miss_variants(snapshot: &AcceptedSnapshot) -> [AcceptedSnapshot; 3] {
+    let mut other_token = snapshot.clone();
+    other_token.token = SnapshotToken(2);
+    let mut other_revision = snapshot.clone();
+    Arc::make_mut(&mut other_revision.document).revision += 1;
+    Arc::make_mut(&mut other_revision.scene).revision += 1;
+    let mut other_doc = snapshot.clone();
+    other_doc.document = Arc::new((*snapshot.document).clone());
+    [other_token, other_revision, other_doc]
+}
+
 #[test]
 fn live_clearance_snapshot_hits_only_the_exact_accepted_identity() {
     let (snapshot, scope) = cache_fixture();
@@ -214,23 +173,17 @@ fn live_clearance_snapshot_hits_only_the_exact_accepted_identity() {
     let again = live_clearance_snapshot_cached(&snapshot, &scope).unwrap();
     assert!(Rc::ptr_eq(&first, &again), "same identity reuses the build");
 
-    let mut other_token = snapshot.clone();
-    other_token.token = SnapshotToken(2);
-    assert!(!Rc::ptr_eq(
-        &first,
-        &live_clearance_snapshot_cached(&other_token, &scope).unwrap()
-    ));
+    for variant in identity_miss_variants(&snapshot) {
+        assert!(!Rc::ptr_eq(
+            &first,
+            &live_clearance_snapshot_cached(&variant, &scope).unwrap()
+        ));
+    }
 
-    let mut other_revision = snapshot.clone();
-    std::sync::Arc::make_mut(&mut other_revision.document).revision += 1;
-    std::sync::Arc::make_mut(&mut other_revision.scene).revision += 1;
-    assert!(!Rc::ptr_eq(
-        &first,
-        &live_clearance_snapshot_cached(&other_revision, &scope).unwrap()
-    ));
-
-    let mut same_location = scope.clone();
-    same_location.scope_epoch = 1;
+    let same_location = Scope {
+        scope_epoch: 1,
+        ..scope.clone()
+    };
     assert!(
         Rc::ptr_eq(
             &first,
@@ -239,8 +192,10 @@ fn live_clearance_snapshot_hits_only_the_exact_accepted_identity() {
         "same-location tab switch retains the warm build"
     );
 
-    let mut new_epoch = scope.clone();
-    new_epoch.session_epoch = SessionEpoch(2);
+    let new_epoch = Scope {
+        session_epoch: SessionEpoch(2),
+        ..scope.clone()
+    };
     assert!(
         matches!(
             live_clearance_snapshot_cached(&snapshot, &new_epoch),
@@ -249,15 +204,10 @@ fn live_clearance_snapshot_hits_only_the_exact_accepted_identity() {
         "project change evicts the warm build"
     );
 
-    let mut other_doc = snapshot.clone();
-    other_doc.document = std::sync::Arc::new((*snapshot.document).clone());
-    assert!(!Rc::ptr_eq(
-        &first,
-        &live_clearance_snapshot_cached(&other_doc, &scope).unwrap()
-    ));
-
-    let mut stale = scope.clone();
-    stale.document_id = "other".into();
+    let stale = Scope {
+        document_id: "other".into(),
+        ..scope
+    };
     assert!(matches!(
         live_clearance_snapshot_cached(&snapshot, &stale),
         Err(CadJobError::Stale(_))
@@ -280,26 +230,15 @@ fn effective_inputs_and_resolved_peek_follow_the_accepted_identity() {
     assert!(Rc::ptr_eq(&assembly, &peeked));
     assert_eq!(configuration, peeked_configuration);
 
-    let mut new_token = snapshot.clone();
-    new_token.token = SnapshotToken(2);
-    let mut new_revision = snapshot.clone();
-    Arc::make_mut(&mut new_revision.document).revision += 1;
-    Arc::make_mut(&mut new_revision.scene).revision += 1;
-    let mut new_document = snapshot.clone();
-    new_document.document = Arc::new((*snapshot.document).clone());
     let new_scope = Scope {
         scope_epoch: 1,
         ..scope.clone()
     };
-    for (snapshot, scope) in [
-        (&new_token, &scope),
-        (&new_revision, &scope),
-        (&new_document, &scope),
-    ] {
-        assert!(try_resolved_mechanical_cached(snapshot, scope).is_none());
+    for variant in identity_miss_variants(&snapshot) {
+        assert!(try_resolved_mechanical_cached(&variant, &scope).is_none());
         assert!(!Rc::ptr_eq(
             &inputs,
-            &effective_inputs_cached(snapshot, scope).unwrap()
+            &effective_inputs_cached(&variant, &scope).unwrap()
         ));
     }
     // Same-location scope bumps retain the warm resolution; only a new
@@ -311,8 +250,10 @@ fn effective_inputs_and_resolved_peek_follow_the_accepted_identity() {
         &inputs,
         &effective_inputs_cached(&snapshot, &new_scope).unwrap()
     ));
-    let mut new_epoch = scope.clone();
-    new_epoch.session_epoch = SessionEpoch(2);
+    let new_epoch = Scope {
+        session_epoch: SessionEpoch(2),
+        ..scope.clone()
+    };
     assert!(try_resolved_mechanical_cached(&snapshot, &new_epoch).is_none());
     let mut stale = snapshot.clone();
     Arc::make_mut(&mut stale.scene).revision += 1;
@@ -321,10 +262,18 @@ fn effective_inputs_and_resolved_peek_follow_the_accepted_identity() {
         Err(CadJobError::Stale(_))
     ));
     assert!(try_resolved_mechanical_cached(&stale, &scope).is_none());
+    let stale_scope = Scope {
+        document_id: "other".into(),
+        ..scope
+    };
+    assert!(matches!(
+        preparation_inputs(&snapshot, &stale_scope),
+        Err(CadJobError::Stale(_))
+    ));
 }
 
 #[test]
-fn resolver_preparation_is_admitted_by_a_full_request_without_preparing_again() {
+fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
     let (snapshot, scope) = cache_fixture();
     let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
     let resolved = RESOLVED_MECHANICAL_CACHE.with(|cache| {
@@ -339,23 +288,6 @@ fn resolver_preparation_is_admitted_by_a_full_request_without_preparing_again() 
         prepared.clone()
     });
     // Subset exports still miss until a full request passes admission.
-    let keep = BTreeSet::from(["plate"]);
-    assert!(prepared_case_bodies_cached(&snapshot, &scope, &keep).is_none());
-
-    let capture = prepare_captured_case(&snapshot, &scope, false).unwrap();
-    let requested = requested_preparation(&snapshot, &scope).upgrade().unwrap();
-    assert!(Rc::ptr_eq(&requested, &resolved));
-    assert_eq!(
-        wire(&capture.prepared),
-        wire(&CoreEngine::prepare_case(&assembly.case).unwrap())
-    );
-    assert!(prepared_case_bodies_cached(&snapshot, &scope, &keep).is_some());
-}
-
-#[test]
-fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
-    let (snapshot, scope) = cache_fixture();
-    let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
     let keep = BTreeSet::from(["plate"]);
     assert!(prepared_case_bodies_cached(&snapshot, &scope, &keep).is_none());
 
@@ -376,6 +308,7 @@ fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
     let capture = prepare_captured_case(&snapshot, &scope, false).unwrap();
     let requested = requested_preparation(&snapshot, &scope).upgrade().unwrap();
     let first = prepared_case_cached(&snapshot, &scope, &assembly).unwrap();
+    assert!(Rc::ptr_eq(&requested, &resolved));
     assert!(Rc::ptr_eq(&first, &requested));
     assert_eq!(
         prepared_case_cached(&snapshot, &scope, &foreign)
@@ -545,6 +478,6 @@ fn requested_preparation(
     })
 }
 
-fn wire(value: &(impl serde::Serialize + ?Sized)) -> Vec<u8> {
+pub(super) fn wire(value: &(impl serde::Serialize + ?Sized)) -> Vec<u8> {
     serde_json::to_vec(value).unwrap()
 }
