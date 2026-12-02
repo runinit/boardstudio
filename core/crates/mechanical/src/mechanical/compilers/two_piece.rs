@@ -17,7 +17,9 @@ use crate::mechanical::{
 };
 use crate::model::*;
 
-pub(super) use super::exact_lowering::lower_legacy_features_to_ops;
+pub(super) use super::exact_lowering::{
+    MountShellSpan, lower_legacy_features_to_ops, lower_mounts_to_ops,
+};
 
 pub(super) struct TwoPieceCompiler {
     pub(super) spec: TwoPieceSpec,
@@ -1106,47 +1108,15 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
             continue;
         };
         let body = &mut shell.body;
-        let base = body.z.unwrap_or(0.0);
-        let top = base + body.thickness + body.wall_height.unwrap_or(0.0);
-        // Blind receivers terminate in bounded seat bores; skip their mount drills
-        // so bores never punch through the far exterior face. Boss unions stay.
-        let blind_seats = joints::blind_seat_points(
+        let span = MountShellSpan::from_body(body);
+        let mounts = body.mounts.take().unwrap_or_default();
+        lower_mounts_to_ops(
+            span,
+            &mounts,
             body.features.as_deref().unwrap_or(&[]),
             &body.feature_semantics,
+            &mut ops,
         );
-        for mount in body.mounts.take().into_iter().flatten() {
-            let mut drill_top = top;
-            if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
-                // Lid bosses hang from the roof slab (`wall_z_max - height`, matching
-                // `sculpting::ensure_ops_shell`); tray bosses rise from the floor slab.
-                let is_lid = body.kind == CaseKind::Lid;
-                let boss_base = if is_lid {
-                    base + body.wall_height.unwrap_or(0.0) - height
-                } else {
-                    base + body.thickness
-                };
-                drill_top = drill_top.max(boss_base + height);
-                ops.push(BodyOp::UnionCylinder {
-                    id: format!("boss:{}", mount.id),
-                    at: mount.at,
-                    radius: diameter / 2.0,
-                    z_min: boss_base,
-                    z_max: boss_base + height,
-                    semantic: None,
-                });
-            }
-            if joints::near_blind_seat(mount.at, &blind_seats) {
-                continue;
-            }
-            ops.push(BodyOp::SubtractCylinder {
-                id: format!("hole:{}", mount.id),
-                at: mount.at,
-                radius: mount.hole_diameter / 2.0,
-                z_min: base,
-                z_max: drill_top,
-                semantic: None,
-            });
-        }
         let features = body
             .features
             .take()

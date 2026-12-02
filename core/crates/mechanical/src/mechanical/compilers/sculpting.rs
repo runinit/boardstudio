@@ -2,10 +2,11 @@
 //! underside weights, exterior top/bottom chamfers, front cherry lips, and
 //! horizontal side-panel fastener cross-bores (Wave 6B).
 use super::CompileContext;
-use super::exact_lowering::lower_legacy_features_to_ops;
+use super::exact_lowering::{
+    MountShellSpan, lower_legacy_features_to_ops, lower_mounts_to_ops, op_id, unique_op_id_in_ops,
+};
 use crate::case::offset_polygon;
 use crate::mechanical::datums::shell_stock_bands;
-use crate::mechanical::joints::{blind_seat_points, near_blind_seat};
 use crate::model::*;
 
 mod chamfers;
@@ -81,32 +82,8 @@ fn shell_index(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {
         .position(|shell| shell.body.effective_role() == role)
 }
 
-fn op_id(op: &BodyOp) -> &str {
-    match op {
-        BodyOp::Extrude { id, .. }
-        | BodyOp::UnionPrism { id, .. }
-        | BodyOp::SubtractPrism { id, .. }
-        | BodyOp::UnionCylinder { id, .. }
-        | BodyOp::SubtractCylinder { id, .. }
-        | BodyOp::SubtractCone { id, .. }
-        | BodyOp::StepRabbet { id, .. }
-        | BodyOp::ClipPlane { id, .. }
-        | BodyOp::CrossBore { id, .. } => id,
-    }
-}
-
 fn unique_op_id(body: &CaseBody, base: &str) -> String {
-    if !body.ops.iter().any(|op| op_id(op) == base) {
-        return base.to_string();
-    }
-    let mut counter = 2;
-    loop {
-        let candidate = format!("{base}:{counter}");
-        if !body.ops.iter().any(|op| op_id(op) == candidate) {
-            return candidate;
-        }
-        counter += 1;
-    }
+    unique_op_id_in_ops(&body.ops, base)
 }
 
 /// Lower a legacy housing shell (`BottomCase` / `TopCase`) into self-consistent
@@ -131,55 +108,16 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
             shell.body.id
         ));
     };
-    let base = slab_z_min.min(wall_z_min);
-    let total_top = slab_z_max.max(wall_z_max);
-    let is_lid = shell.body.kind == CaseKind::Lid;
     let mut ops = stock_extrusions(shell, slab_z_min, slab_z_max, wall_z_min, wall_z_max)?;
-    // Blind receivers terminate in bounded seat bores; skip their mount drills
-    // so bores never punch through the far exterior face. Boss unions stay.
-    let blind_seats = blind_seat_points(
+    let span = MountShellSpan::from_body(&shell.body);
+    let mounts = shell.body.mounts.take();
+    lower_mounts_to_ops(
+        span,
+        mounts.as_deref().unwrap_or(&[]),
         shell.body.features.as_deref().unwrap_or(&[]),
         &shell.body.feature_semantics,
+        &mut ops,
     );
-    let mounts = shell
-        .body
-        .mounts
-        .take()
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    for mount in &mounts {
-        let mut hole_low = base;
-        let mut hole_high = total_top;
-        if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
-            let boss_z = if is_lid {
-                wall_z_max - height
-            } else {
-                slab_z_max
-            };
-            hole_low = hole_low.min(boss_z);
-            hole_high = hole_high.max(boss_z + height);
-            ops.push(BodyOp::UnionCylinder {
-                id: format!("boss:{}", mount.id),
-                at: mount.at,
-                radius: diameter / 2.0,
-                z_min: boss_z,
-                z_max: boss_z + height,
-                semantic: None,
-            });
-        }
-        if near_blind_seat(mount.at, &blind_seats) {
-            continue;
-        }
-        ops.push(BodyOp::SubtractCylinder {
-            id: format!("hole:{}", mount.id),
-            at: mount.at,
-            radius: mount.hole_diameter / 2.0,
-            z_min: hole_low,
-            z_max: hole_high,
-            semantic: None,
-        });
-    }
     let features = shell
         .body
         .features
@@ -192,7 +130,7 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
         lower_legacy_features_to_ops(&features, &mut shell.body.feature_semantics, &mut ops)
     {
         // Callers keep the legacy shell on error, so restore it intact.
-        shell.body.mounts = Some(mounts);
+        shell.body.mounts = mounts;
         shell.body.features = Some(features);
         shell.body.feature_semantics = saved_semantics;
         return Err(message);

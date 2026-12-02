@@ -10,7 +10,7 @@ use crate::model::*;
 use std::collections::BTreeMap;
 
 pub(super) mod attachments;
-mod exact_lowering;
+pub(super) mod exact_lowering;
 mod gasket;
 mod mounts;
 mod rigid;
