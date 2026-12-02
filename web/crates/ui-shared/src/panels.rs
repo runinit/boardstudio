@@ -772,13 +772,13 @@ mod tests {
             rsx! { input { value: "lazy-draft" } }
         }
 
-        fn fixture(
-            (signals, mounted, dropped): (
-                Rc<Cell<Option<CompactPanelState>>>,
-                Rc<Cell<usize>>,
-                Rc<Cell<usize>>,
-            ),
-        ) -> Element {
+        type LazyFixture = (
+            Rc<Cell<Option<CompactPanelState>>>,
+            Rc<Cell<usize>>,
+            Rc<Cell<usize>>,
+        );
+
+        fn fixture((signals, mounted, dropped): LazyFixture) -> Element {
             let state = CompactPanelState {
                 active: use_signal(|| Some(PanelSide::Objects)),
             };

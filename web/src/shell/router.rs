@@ -60,6 +60,7 @@ fn WorkspaceRouter() -> Element {
     use_effect({
         let runtime = runtime.clone();
         let workspace = store.workspace;
+        let prewarm_task = prewarm_task.clone();
         move || {
             let _ = workspace();
             if let Some(prev) = prewarm_task.take() {
