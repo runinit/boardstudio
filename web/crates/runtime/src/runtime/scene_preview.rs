@@ -684,15 +684,20 @@ mod tests {
             ..Default::default()
         });
         block_on(open_document(&runtime, doc));
+        // Prepare Layout at board scope (`instance_id: None`), then switch to
+        // the unflipped `left` physical instance: `last_pcb_preview` must
+        // survive the intra-project scope switch and be reused by Case.
+        let layout_scope = runtime.scope().unwrap();
+        let accepted = runtime.accepted_snapshot().unwrap();
+        let revision = accepted.document.revision;
+        block_on(runtime.prepare_layout_preview(layout_scope, accepted.token, revision)).unwrap();
+        let cache = &runtime.previews.last_pcb_preview;
+        let (layout_key, layout_pcb) = cache.borrow().clone().unwrap();
         runtime
             .navigate(board_id.clone(), Some("left".into()))
             .unwrap();
+        assert_eq!(cache.borrow().as_ref().unwrap().0, layout_key);
         let scope = runtime.scope().unwrap();
-        let accepted = runtime.accepted_snapshot().unwrap();
-        let revision = accepted.document.revision;
-        block_on(runtime.prepare_layout_preview(scope.clone(), accepted.token, revision)).unwrap();
-        let cache = &runtime.previews.last_pcb_preview;
-        let (layout_key, layout_pcb) = cache.borrow().clone().unwrap();
         block_on(runtime.prepare_native_case_preview(scope.clone(), accepted.token, revision))
             .unwrap();
         assert_eq!(cache.borrow().as_ref().unwrap().0, layout_key);
@@ -759,7 +764,7 @@ mod tests {
         );
 
         runtime.navigate(board_id, Some("right".into())).unwrap();
-        assert!(cache.borrow().is_none());
+        assert!(cache.borrow().is_some());
         assert!(runtime.layout_source_generation().is_none());
         let scope = runtime.scope().unwrap();
         block_on(runtime.prepare_layout_preview(

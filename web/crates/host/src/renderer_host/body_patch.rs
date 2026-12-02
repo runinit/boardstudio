@@ -8,6 +8,7 @@ use std::{
 pub(super) struct BodyPatch<'a> {
     pub upserts: Vec<(&'a SceneMeshEntry, Option<u64>)>,
     pub removals: Vec<&'a str>,
+    pub pcb_z_shift: Option<f32>,
 }
 
 impl<'a> BodyPatch<'a> {
@@ -75,14 +76,26 @@ impl<'a> BodyPatch<'a> {
             .map(|body| body.id.as_str())
             .filter(|id| !seen.contains(id))
             .collect();
-        Some(Self { upserts, removals })
+        let old_stack_empty = old_input["mechanicalStack"]
+            .as_array()
+            .is_some_and(Vec::is_empty);
+        let next_stack_empty = input["mechanicalStack"]
+            .as_array()
+            .is_some_and(Vec::is_empty);
+        let pcb_z_shift =
+            (old_stack_empty && !next_stack_empty).then_some(-(base.preview.thickness as f32));
+        Some(Self {
+            upserts,
+            removals,
+            pcb_z_shift,
+        })
     }
 }
 
 pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
     // Runtime display and selection use setState. These authored fields
     // instead change the objects built by setScene. Stack updates are safe
-    // within the same PCB frame (stack presence controls its base transform).
+    // within the same PCB frame, and `[] -> [..]` shifts the PCB via `pcbZShift`.
     const FIELDS: &[&str] = &[
         "kind",
         "theme",
@@ -92,14 +105,15 @@ pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
         "selectedLayer",
         "hidden",
     ];
+    let old_stack_empty = old["mechanicalStack"].as_array().is_some_and(Vec::is_empty);
+    let next_stack_empty = next["mechanicalStack"]
+        .as_array()
+        .is_some_and(Vec::is_empty);
     next["kind"] == "assembly"
         && next["view"] == "assembled"
         && next["keepCamera"] == true
         && next["hidden"].as_array().is_some_and(Vec::is_empty)
-        && old["mechanicalStack"].as_array().is_some_and(Vec::is_empty)
-            == next["mechanicalStack"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
+        && (old_stack_empty || !next_stack_empty)
         && [old, next].into_iter().all(|input| {
             input["mechanicalStack"].is_array()
                 && input.as_object().is_some_and(|fields| {
@@ -204,6 +218,7 @@ mod tests {
         next.bodies.push(mesh("add"));
 
         let patch = BodyPatch::plan(&input, &old, &next_input, &next).unwrap();
+        assert_eq!(patch.pcb_z_shift, None);
         assert_eq!(patch.removals, ["remove"]);
         assert_eq!(
             patch
@@ -212,6 +227,27 @@ mod tests {
                 .map(|(body, _)| body.id.as_str())
                 .collect::<Vec<_>>(),
             ["top", "lines", "add"]
+        );
+    }
+
+    #[test]
+    fn empty_to_populated_mechanical_stack_admits_patch_with_pcb_z_shift() {
+        let (mut old_input, mut old) = scene();
+        old_input["mechanicalStack"] = json!([]);
+        old.bodies.clear();
+        old.body_hashes.clear();
+        let (next_input, next) = scene();
+
+        let patch = BodyPatch::plan(&old_input, &old, &next_input, &next).unwrap();
+        assert_eq!(patch.pcb_z_shift, Some(-1.6));
+        assert!(patch.removals.is_empty());
+        assert_eq!(
+            patch
+                .upserts
+                .iter()
+                .map(|(body, _)| body.id.as_str())
+                .collect::<Vec<_>>(),
+            ["remove", "top", "stable", "lines"]
         );
     }
 

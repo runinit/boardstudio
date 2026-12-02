@@ -158,6 +158,14 @@ pub(super) fn body_patch_packet(
         &json_to_js(&input["mechanicalStack"])?,
     )
     .map_err(js_error)?;
+    if let Some(pcb_z_shift) = delta.pcb_z_shift {
+        Reflect::set(
+            &packet,
+            &"pcbZShift".into(),
+            &JsValue::from_f64(pcb_z_shift as f64),
+        )
+        .map_err(js_error)?;
+    }
     for key in ["theme", "view", "selectedLayer"] {
         if let Some(value) = input[key].as_str() {
             Reflect::set(&packet, &key.into(), &value.into()).map_err(js_error)?;

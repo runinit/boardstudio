@@ -153,17 +153,7 @@ pub fn publish_mechanical_resolution(
     resolution: MechanicalResolution,
 ) -> Result<(Rc<MechanicalAssembly>, MechanicalConfiguration), CadJobError> {
     let revision = snapshot.document.revision;
-    if resolution.assembly.revision != revision
-        || resolution.assembly.case.revision != revision
-        || resolution
-            .prepared
-            .as_ref()
-            .and_then(|prepared| prepared.as_ref().ok())
-            .is_some_and(|prepared| {
-                prepared.revision != revision
-                    || prepared.bodies.iter().any(|body| body.revision != revision)
-            })
-    {
+    if resolution.assembly.revision != revision || resolution.assembly.case.revision != revision {
         return Err(CadJobError::Stale(
             "worker resolved another mechanical revision".into(),
         ));
@@ -191,7 +181,6 @@ pub fn publish_mechanical_resolution(
         (peer_scope, Rc::new(inputs))
     });
     let assembly = Rc::new(resolution.assembly);
-    let carried = resolution.prepared.map(|prepared| prepared.map(Rc::new));
     RESOLVED_MECHANICAL_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache.retain(|entry| entry.identity.is_alive());
@@ -202,7 +191,7 @@ pub fn publish_mechanical_resolution(
             identity: CacheIdentity::new(snapshot, scope),
             assembly: assembly.clone(),
             configuration: configuration.clone(),
-            preparation: CasePreparation::AwaitingFullRequest(carried),
+            preparation: CasePreparation::AwaitingFullRequest,
             inputs,
             counterpart_inputs,
         });

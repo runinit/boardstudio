@@ -433,13 +433,14 @@ impl PreviewState {
             } else if scope_changed {
                 // Intra-project scope switch (e.g. Split 42 Layout/Keycaps <-> Case):
                 // cancel any pending prepare for the previous scope, but retain a
-                // completed NativePreviewSnapshot + delivered models so returning to
-                // Case is immediate with zero preview_pcb/STEP rework.
+                // completed NativePreviewSnapshot + delivered models and the
+                // content-fingerprinted `last_pcb_preview` so switching between
+                // Layout (`instance_id: None`) and an unflipped Case half reuses
+                // the cached `PcbPreview` with zero `preview_pcb` rework.
                 if !native_has_published && self.native_case_preview.is_stale(|_| false) {
                     self.cancel_native_case_preview(workers);
                     previews_changed = true;
                 }
-                self.last_pcb_preview.borrow_mut().take();
             } else {
                 let need_pcb_fingerprint = self.native_case_preview_fingerprint.get().is_some()
                     || self.last_pcb_preview.borrow().is_some();
