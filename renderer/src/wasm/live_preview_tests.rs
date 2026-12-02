@@ -860,3 +860,104 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
     assert!(plate.lines.is_none() && plate.edges.is_some());
     renderer.dispose();
 }
+
+#[wasm_bindgen_test]
+fn pcb_z_shift_patch_moves_models_and_module_bodies_with_the_board() {
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    let mut renderer = Renderer::new(canvas).unwrap();
+    let packet = Function::new_no_args(
+        "const mesh = { positions: new Float32Array([0,0,0, 2,0,0, 0,2,1]) };
+         const stack = [{id:'pcb',z:0,thickness:1.6},{id:'plate',z:3,thickness:1}];
+         const scene = (revision, mechanicalStack, bodies) => ({
+            revision, kind: 'assembly', view: 'assembled', keepCamera: true,
+            mechanicalStack, bodies,
+            board: {
+                thickness: 1.6,
+                contours: [{points:[{x:0,y:0},{x:10,y:0},{x:10,y:10},{x:0,y:10}]}],
+                models: [{id:'socket',reference:'U1',scale:{x:1,y:1,z:1},
+                    pose:{at:{x:2,y:3},rotation:90}}],
+            },
+            models: [{id:'socket', mesh, lines: new Float32Array([0,0,0, 2,0,0])}],
+            moduleBodies: [{id:'mcu', z: 1.6, thickness: 1,
+                contours: [{points:[{x:4,y:4},{x:8,y:4},{x:8,y:8},{x:4,y:8}]}]}],
+         });
+         return {
+            empty: scene(1, [], []),
+            patch: {revision: 2, view: 'assembled', mechanicalStack: stack,
+                upsertBodies: [{id:'plate', mesh}]},
+            full: scene(3, stack, [{id:'plate', mesh}]),
+         };",
+    )
+    .call0(&JsValue::NULL)
+    .unwrap();
+    let get = |field: &str| Reflect::get(&packet, &field.into()).unwrap();
+    let placed = ["pcb", "pcb-selection", "U1", "mcu"];
+    // First rendered vertex of each board-placed object, in world space.
+    let world_vertices = |renderer: &Renderer| {
+        placed
+            .iter()
+            .map(|id| {
+                let item = renderer.objects.iter().find(|o| o.id == *id).unwrap();
+                assert!(item.pcb_placed, "{id}");
+                (item.world_transform() * item.triangles[0][0].extend(1.)).truncate()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(renderer.set_scene(get("empty")).unwrap());
+    renderer.state.mode = "hybrid".into();
+    renderer.apply_state();
+    let before = world_vertices(&renderer);
+
+    assert!(renderer.patch_bodies(get("patch")).unwrap());
+    let patched = world_vertices(&renderer);
+    for ((id, before), after) in placed.iter().zip(&before).zip(&patched) {
+        assert_eq!((after.x, after.y), (before.x, before.y), "{id}");
+        assert!(
+            (after.z - (before.z - 1.6)).abs() < 1e-5,
+            "{id}: {before:?} -> {after:?}"
+        );
+    }
+    for item in renderer.objects.iter().filter(|o| o.pcb_placed) {
+        // Edges, CAD lines and the mesh share the shifted placement.
+        let transform = item.object.geometry.transformation();
+        assert_eq!(transform.w.z, item.world_transform().w.z, "{}", item.id);
+        if let Some(edges) = &item.edges {
+            assert_eq!(edges.geometry.transformation(), transform, "{}", item.id);
+        }
+        if let Some(lines) = &item.lines {
+            assert_eq!(lines.geometry.transformation, transform, "{}", item.id);
+        }
+    }
+    assert!(
+        renderer
+            .objects
+            .iter()
+            .find(|o| o.id == "U1")
+            .is_some_and(|o| o.edges.is_none() && o.lines.is_some())
+    );
+    assert!(
+        renderer
+            .objects
+            .iter()
+            .find(|o| o.id == "mcu")
+            .is_some_and(|o| o.edges.is_some())
+    );
+
+    // The patched placement equals a full rebuild with the populated stack.
+    assert!(renderer.set_scene(get("full")).unwrap());
+    let rebuilt = world_vertices(&renderer);
+    for ((id, patched), rebuilt) in placed.iter().zip(&patched).zip(&rebuilt) {
+        assert!(
+            (*patched - *rebuilt).magnitude() < 1e-5,
+            "{id}: {patched:?} vs {rebuilt:?}"
+        );
+    }
+    renderer.dispose();
+}

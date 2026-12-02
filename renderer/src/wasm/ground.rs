@@ -264,21 +264,25 @@ impl GroundStage {
             low.z <= cap && high.x >= x && low.x < x + width && high.y >= y && low.y < y + height
         }) {
             let pose = object.world_transform();
-            if pose == Mat4::identity() {
+            // Translation-only poses (board-placed models under `pcb_transform`)
+            // keep the retained-footprint and coverage-proof fast path.
+            if super::scene::is_pure_translation(pose) {
+                let offset = pose.w.truncate();
                 let mut footprint = object.shadow_footprint.borrow_mut();
                 if object.triangles.len() > MIN_COVERAGE_TRIANGLES
                     && object.finite_shadow_vertices
                     && !footprint
                         .as_ref()
-                        .is_some_and(|entry| entry.matches(raster))
+                        .is_some_and(|entry| entry.matches(raster, offset))
                 {
-                    dense_misses.push((object, bounds));
+                    dense_misses.push((object, offset, bounds));
                     continue;
                 }
                 raster.accumulate_mesh(
                     &mut self.shadow_grid,
                     &mut self.shadow_scratch,
                     &object.triangles,
+                    offset,
                     bounds,
                     &mut footprint,
                 );
@@ -292,13 +296,14 @@ impl GroundStage {
                 );
             }
         }
-        dense_misses.sort_unstable_by(|a, b| a.1.0.z.total_cmp(&b.1.0.z));
-        for (object, bounds) in dense_misses {
+        dense_misses.sort_unstable_by(|a, b| a.2.0.z.total_cmp(&b.2.0.z));
+        for (object, offset, bounds) in dense_misses {
             if !raster.covered(&self.shadow_grid, bounds, object.triangles.len()) {
                 raster.accumulate_mesh(
                     &mut self.shadow_grid,
                     &mut self.shadow_scratch,
                     &object.triangles,
+                    offset,
                     bounds,
                     &mut object.shadow_footprint.borrow_mut(),
                 );

@@ -9,12 +9,14 @@ import importlib
 import json
 import os
 from pathlib import Path
+import statistics
 import time
 
 import browser_tools
 
 SITE = Path(__file__).resolve().parents[1] / "web/target/site"
 TABS = ("Layout", "PCB", "Keymap", "Keycaps", "Case", "Parts")
+TAB_PHASES = ("cold tabs", "warm tabs")
 DEMOS = ("Split 42", "Studio 60", "Macro 12")
 CANVAS = 'canvas[data-renderer-state="active"][data-render-submissions]'
 DESIGN_CANVAS = f'#stage-3d {CANVAS}'
@@ -34,15 +36,15 @@ TAB_READY = {
 
 INSTALL_LOAF_OBSERVER = """
 if (!window.__benchLoaf) {
-    const state = window.__benchLoaf = {kind: 'none', entries: []};
+    const state = window.__benchLoaf = {kind: 'none', entries: [], drain: () => {}};
     const supported = PerformanceObserver.supportedEntryTypes || [];
     const kind = supported.includes('long-animation-frame')
         ? 'long-animation-frame'
         : (supported.includes('longtask') ? 'longtask' : null);
     if (kind) {
         state.kind = kind;
-        const obs = new PerformanceObserver(list => {
-            for (const entry of list.getEntries()) {
+        const push = entries => {
+            for (const entry of entries) {
                 state.entries.push({
                     startTime: entry.startTime,
                     duration: entry.duration,
@@ -51,8 +53,12 @@ if (!window.__benchLoaf) {
                         : Math.max(0, entry.duration - 50),
                 });
             }
-        });
+        };
+        const obs = new PerformanceObserver(list => push(list.getEntries()));
         obs.observe({type: kind, buffered: true});
+        // Entries of a frame that already ended but whose observer callback
+        // has not run yet are only reachable through takeRecords().
+        state.drain = () => push(obs.takeRecords());
     }
 }
 return window.__benchLoaf.kind;
@@ -83,22 +89,33 @@ function summarizeLoaf(endTime) {
     }
     return {maxLoafMs, totalBlockingMs};
 }
+// All latencies are fixed at `endTime` (inside the presenting rAF). The frame
+// containing that rAF is reported as a LoAF only after it ends, so the LoAF
+// summary waits for the next frame boundary and drains pending records first;
+// the window still ends at `endTime`, excluding later frames.
 function finish(contentEl, endTime) {
     const count = Number(contentEl?.dataset.sceneSubmissions || 0);
-    const loaf = summarizeLoaf(endTime);
     const probeStart = performance.now();
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {
         const postReadyInputMs = performance.now() - probeStart;
-        done({
-            ms: activePaintMs ?? (endTime - start),
-            raf1Ms: activeMatchMs ?? (endTime - start),
-            afterMatchMs: (activePaintMs ?? (endTime - start)) - (activeMatchMs ?? (endTime - start)),
-            contentMs: contentReady ? (endTime - start) : (activePaintMs ?? (endTime - start)),
-            postReadyInputMs,
-            maxLoafMs: loaf.maxLoafMs,
-            totalBlockingMs: loaf.totalBlockingMs,
-            sceneSubmissions: count,
+        requestAnimationFrame(() => {
+            const after = new MessageChannel();
+            after.port1.onmessage = () => {
+                window.__benchLoaf?.drain();
+                const loaf = summarizeLoaf(endTime);
+                done({
+                    ms: activePaintMs ?? (endTime - start),
+                    raf1Ms: activeMatchMs ?? (endTime - start),
+                    afterMatchMs: (activePaintMs ?? (endTime - start)) - (activeMatchMs ?? (endTime - start)),
+                    contentMs: contentReady ? (endTime - start) : (activePaintMs ?? (endTime - start)),
+                    postReadyInputMs,
+                    maxLoafMs: loaf.maxLoafMs,
+                    totalBlockingMs: loaf.totalBlockingMs,
+                    sceneSubmissions: count,
+                });
+            };
+            after.port2.postMessage(null);
         });
     };
     channel.port2.postMessage(null);
@@ -206,6 +223,7 @@ def settle_with_loaf(browser, settle_ms):
     return browser.execute_sync("""
         const start = arguments[0];
         const end = performance.now();
+        window.__benchLoaf?.drain();
         const entries = (window.__benchLoaf?.entries || [])
             .filter(e => e.startTime + e.duration >= start && e.startTime <= end);
         let maxLoafMs = 0;
@@ -267,25 +285,28 @@ def run(browser, url, *, demo_name="Split 42", settle_ms=0, include_open=False):
     if name != demo_name:
         raise RuntimeError(f"{demo_name} demo card is missing")
     opened = measure(browser, '[data-bench-demo="target"] button', active("Layout"))
+    # Settle windows follow the measured action, so `settle*` columns report
+    # the work that action deferred past its paint, and every switch starts
+    # from the same settled (or, at 0 ms, back-to-back) state.
+    opened.update(settle_with_loaf(browser, settle_ms))
 
     results = []
 
     def record(phase, action, result):
-        results.append({"phase": phase, "action": action, **result})
+        results.append({"phase": phase, "action": action, "settleMs": settle_ms, **result})
 
     if include_open:
         record("open", f"Library → {demo_name}", opened)
 
-    for cycle in ("cold tabs", "warm tabs"):
+    for cycle in TAB_PHASES:
         for previous, following in zip(TABS, (*TABS[1:], TABS[0])):
-            settle_stats = settle_with_loaf(browser, settle_ms)
             res = measure(
                 browser,
                 tab(following),
                 active(following),
                 content_ready=TAB_READY.get(following),
             )
-            res.update(settle_stats)
+            res.update(settle_with_loaf(browser, settle_ms))
             record(cycle, f"{previous} → {following}", res)
 
     # The demo leaves profiles unassigned. Select a real mesh workload for the
@@ -328,15 +349,81 @@ def run(browser, url, *, demo_name="Split 42", settle_ms=0, include_open=False):
     return results
 
 
+def add_adjacent_sums(rows):
+    """Add `adjMs`: a tab switch's `ms` plus the next consecutive switch's `ms`.
+
+    Work deferred past one switch's paint lands in the next switch, so a fix
+    that only moves work shows up here even when its own row gets faster.
+    """
+    tabs = [row for row in rows if row["phase"] in TAB_PHASES]
+    for row, following in zip(tabs, tabs[1:]):
+        if row.get("demo") == following.get("demo"):
+            row["adjMs"] = row["ms"] + following["ms"]
+
+
+NUMERIC = ("raf1Ms", "ms", "contentMs", "adjMs", "postReadyInputMs", "maxLoafMs",
+           "totalBlockingMs", "settleMaxLoafMs", "settleTotalBlockingMs", "sceneSubmissions")
+
+
+def median_rows(runs):
+    """Median of each numeric field per (demo, phase, action) across runs."""
+    groups = {}
+    for rows in runs:
+        for row in rows:
+            key = (row.get("demo"), row["phase"], row["action"])
+            groups.setdefault(key, []).append(row)
+    medians = []
+    for (demo, phase, action), rows in groups.items():
+        row = {"phase": phase, "action": action, "runs": len(rows)}
+        if demo is not None:
+            row["demo"] = demo
+        for field in NUMERIC:
+            values = [entry[field] for entry in rows if entry.get(field) is not None]
+            if values:
+                row[field] = statistics.median(values)
+        medians.append(row)
+    return medians
+
+
+def print_table(rows, *, with_demo, repeats, settle_ms):
+    columns = [("raf1Ms", "raf1Ms"), ("ms", "ms (raf2)"), ("contentMs", "contentMs"),
+               ("adjMs", "adjMs"), ("postReadyInputMs", "postInputMs"), ("maxLoafMs", "maxLoafMs"),
+               ("totalBlockingMs", "totalBlockingMs"), ("settleMaxLoafMs", "settleMaxLoafMs"),
+               ("settleTotalBlockingMs", "settleTotalBlockingMs"), ("sceneSubmissions", "Scene submissions")]
+    head = (["Demo"] if with_demo else []) + ["Phase", "Action"] + [title for _, title in columns]
+    align = (["---"] if with_demo else []) + ["---", "---"] + ["---:"] * len(columns)
+    if repeats > 1:
+        print(f"\nMedians over {repeats} runs.")
+    if settle_ms > 0:
+        print(f"Each action is followed by a {settle_ms} ms settle; settle* columns report work it deferred past its paint.")
+    else:
+        print("Back-to-back switches (--settle-ms 0): a row can include the previous switch's deferred work; compare adjMs.")
+    print("adjMs = this tab switch + the next one; spillover past raf2 raises it even when this row's ms drops.")
+    print("\n| " + " | ".join(head) + " |")
+    print("| " + " | ".join(align) + " |")
+    for row in rows:
+        cells = ([row["demo"]] if with_demo else []) + [row["phase"], row["action"]]
+        for field, _ in columns:
+            value = row.get(field)
+            if field == "sceneSubmissions":
+                cells.append(f"{value:g}" if value else "—")
+            else:
+                cells.append("—" if value is None else f"{value:.2f}")
+        print("| " + " | ".join(cells) + " |")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, default=SITE, help="packaged site directory")
     parser.add_argument("--demo", action="append", help="demo keyboard name to benchmark (repeatable; default: Split 42)")
     parser.add_argument("--all-demos", action="store_true", help="benchmark Split 42, Studio 60, and Macro 12")
-    parser.add_argument("--settle-ms", type=int, default=0, help="milliseconds to settle between tab clicks (default: 0)")
+    parser.add_argument("--settle-ms", type=int, default=0, help="milliseconds to settle after each measured tab switch (default: 0)")
+    parser.add_argument("--repeats", type=int, default=1, help="fresh-browser runs per demo; >1 prints per-row medians (default: 1)")
     parser.add_argument("--disable-gpu-rasterization", action="store_true", help="launch Chrome with --disable-gpu-rasterization (CPU 2D Skia)")
     parser.add_argument("--include-open", action="store_true", help="include initial demo open latency row")
     args = parser.parse_args()
+    if args.repeats < 1:
+        parser.error("--repeats must be at least 1")
     site = args.site.resolve()
     if not (site / "site-subpath/boardstudio/index.html").is_file():
         parser.error(f"packaged site missing under {site}; run python3 scripts/check.py build first")
@@ -345,24 +432,30 @@ def main():
     handler = importlib.import_module("serve-web").handler_for(site)
 
     def run_all():
-        all_results = []
-        for demo_name in demos:
-            rows = benchmark(
-                handler,
-                demo_name=demo_name,
-                settle_ms=args.settle_ms,
-                chrome_args=chrome_args,
-                include_open=args.include_open,
-            )
-            if len(demos) > 1:
+        runs = []
+        for run_index in range(args.repeats):
+            all_results = []
+            for demo_name in demos:
+                rows = benchmark(
+                    handler,
+                    demo_name=demo_name,
+                    settle_ms=args.settle_ms,
+                    chrome_args=chrome_args,
+                    include_open=args.include_open,
+                )
                 for row in rows:
-                    row["demo"] = demo_name
-            all_results.extend(rows)
-        return all_results
+                    if len(demos) > 1:
+                        row["demo"] = demo_name
+                    if args.repeats > 1:
+                        row["run"] = run_index + 1
+                all_results.extend(rows)
+            add_adjacent_sums(all_results)
+            runs.append(all_results)
+        return runs
 
     # Holding the lock in this process also bounds the server and driver lifetime.
     if "BOARDSTUDIO_BUILD_LOCK_FD" in os.environ:
-        results = run_all()
+        runs = run_all()
     else:
         shallow = Path.home() / ".cache/tmp"
         shallow.mkdir(parents=True, exist_ok=True)
@@ -370,24 +463,10 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
             os.environ["BOARDSTUDIO_BUILD_LOCK_FD"] = str(lock.fileno())
             os.environ["TMPDIR"] = str(shallow)
-            results = run_all()
-    print(json.dumps(results, ensure_ascii=False))
-    if len(demos) > 1:
-        print("\n| Demo | Phase | Action | ms | contentMs | postInputMs | maxLoafMs | totalBlockingMs | Scene submissions |")
-        print("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
-    else:
-        print("\n| Phase | Action | ms | contentMs | postInputMs | maxLoafMs | totalBlockingMs | Scene submissions |")
-        print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
-    for row in results:
-        content = f'{row["contentMs"]:.2f}' if "contentMs" in row else "—"
-        probe = f'{row["postReadyInputMs"]:.2f}' if "postReadyInputMs" in row else "—"
-        loaf = f'{row["maxLoafMs"]:.2f}' if "maxLoafMs" in row else "—"
-        tbt = f'{row["totalBlockingMs"]:.2f}' if "totalBlockingMs" in row else "—"
-        subs = row["sceneSubmissions"] or "—"
-        if len(demos) > 1:
-            print(f'| {row["demo"]} | {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {content} | {probe} | {loaf} | {tbt} | {subs} |')
-        else:
-            print(f'| {row["phase"]} | {row["action"]} | {row["ms"]:.2f} | {content} | {probe} | {loaf} | {tbt} | {subs} |')
+            runs = run_all()
+    print(json.dumps([row for rows in runs for row in rows], ensure_ascii=False))
+    rows = runs[0] if args.repeats == 1 else median_rows(runs)
+    print_table(rows, with_demo=len(demos) > 1, repeats=args.repeats, settle_ms=args.settle_ms)
 
 
 def benchmark(handler, *, demo_name="Split 42", settle_ms=0, chrome_args=(), include_open=False):

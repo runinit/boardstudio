@@ -82,6 +82,8 @@ impl<'a> BodyPatch<'a> {
         let next_stack_empty = input["mechanicalStack"]
             .as_array()
             .is_some_and(Vec::is_empty);
+        // The renderer places the board, print layers, models and module
+        // bodies under one PCB transform, so the shift moves all of them.
         let pcb_z_shift =
             (old_stack_empty && !next_stack_empty).then_some(-(base.preview.thickness as f32));
         Some(Self {
@@ -237,9 +239,28 @@ mod tests {
         old.bodies.clear();
         old.body_hashes.clear();
         let (next_input, next) = scene();
+        // Loaded component models stay in the static base: the renderer keeps
+        // them board-local under the PCB transform, so `pcbZShift` moves them
+        // with the board (Case base packets carry no module bodies).
+        assert!(!next.models.is_empty());
+        assert!(
+            !next
+                .base_scene
+                .as_ref()
+                .unwrap()
+                .preview()
+                .models
+                .is_empty()
+        );
 
         let patch = BodyPatch::plan(&old_input, &old, &next_input, &next).unwrap();
         assert_eq!(patch.pcb_z_shift, Some(-1.6));
+        assert!(
+            patch
+                .upserts
+                .iter()
+                .all(|(body, _)| next.models.iter().all(|model| model.id != body.id))
+        );
         assert!(patch.removals.is_empty());
         assert_eq!(
             patch

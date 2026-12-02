@@ -24,14 +24,15 @@ pub(super) fn prepared_case_cached(
             }) else {
                 return CoreEngine::prepare_case(&assembly.case).map(Rc::new);
             };
-            match &mut entry.preparation {
-                CasePreparation::Requested(prepared) => prepared.clone(),
+            let prepared = match &entry.preparation {
+                CasePreparation::Requested(prepared) => return prepared.clone(),
+                CasePreparation::Resolved(prepared) => Ok(prepared.clone()),
                 CasePreparation::AwaitingFullRequest => {
-                    let prepared = CoreEngine::prepare_case(&assembly.case).map(Rc::new);
-                    entry.preparation = CasePreparation::Requested(prepared.clone());
-                    prepared
+                    CoreEngine::prepare_case(&assembly.case).map(Rc::new)
                 }
-            }
+            };
+            entry.preparation = CasePreparation::Requested(prepared.clone());
+            prepared
         })
         .map_err(CadJobError::Blocked)
 }

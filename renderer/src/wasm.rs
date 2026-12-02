@@ -317,8 +317,9 @@ struct BodyPlacement {
 #[derive(PartialEq, Eq)]
 struct ModelPlacement {
     row_id: String,
-    // Exact matrix bits for the positions, inverse-transpose normals and
-    // lines already baked into this object.
+    // Exact matrix bits for the board-local positions, inverse-transpose
+    // normals and lines already baked into this object (the board placement
+    // stays in `base_transform`).
     transform: [[u32; 4]; 4],
     color: [u8; 4],
 }
@@ -329,6 +330,9 @@ struct SceneObject {
     body: Option<BodyPlacement>,
     explode: f32,
     base_transform: Mat4,
+    /// Placed by the accepted board's `pcb_transform` (board, print layers,
+    /// selection stroke, models, module bodies); `pcbZShift` moves these.
+    pcb_placed: bool,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     colors: Option<Vec<Srgba>>,
@@ -506,6 +510,7 @@ struct RenderObject {
     /// Accepted board/object placement kept off the vertex buffer so Z-shifts
     /// and board-local mesh caches stay invariant to placement changes.
     base_transform: Mat4,
+    pcb_placed: bool,
     /// Local pose, kept separate from exploded/state transforms so retained
     /// interactive objects can move without rebuilding their mesh.
     pose: Mat4,
@@ -1545,6 +1550,8 @@ fn batch_surfaces(objects: &mut Vec<SceneObject>) {
         if is_print_layer(&item.groups)
             && let Some(target) = result.iter_mut().find(|o| {
                 o.groups == item.groups
+                    && o.base_transform == item.base_transform
+                    && o.pcb_placed == item.pcb_placed
                     && o.color == item.color
                     && o.colors.is_none()
                     && item.colors.is_none()

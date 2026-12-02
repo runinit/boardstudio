@@ -97,6 +97,9 @@ pub(super) enum CasePreparation {
     // Subset exports see a cache miss until a full request has passed the
     // host's admission checks and prepared CAD on demand.
     AwaitingFullRequest,
+    // The resolver already prepared this assembly's case; a full request
+    // admits it without preparing again. Subset exports still miss.
+    Resolved(Rc<PreparedCaseAssemblyIR>),
     Requested(Result<Rc<PreparedCaseAssemblyIR>, String>),
 }
 

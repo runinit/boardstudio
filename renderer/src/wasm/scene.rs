@@ -525,6 +525,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             );
             if let Some(obj) = output.objects.last_mut() {
                 obj.base_transform = pcb_transform;
+                obj.pcb_placed = true;
             }
             output.board_base = Some(BoardBaseContext {
                 pcb_transform,
@@ -546,6 +547,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 object.normals = layer.normals;
                 object.indices = layer.indices;
                 object.base_transform = pcb_transform;
+                object.pcb_placed = true;
                 output.objects.push(object);
             }
             let selection_color = board_selection_color(&input.theme);
@@ -560,9 +562,13 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 );
                 if let Some(obj) = output.objects.last_mut() {
                     obj.base_transform = pcb_transform;
+                    obj.pcb_placed = true;
                 }
             }
         }
+        // Models and module bodies keep board-local vertices under the shared
+        // `pcb_transform`, so a `pcbZShift` body patch moves their meshes,
+        // edges, lines and pick rays in lockstep with the board.
         for loaded in input.models {
             if hidden("Models") || hidden(&loaded.id) {
                 continue;
@@ -590,14 +596,13 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 } else {
                     [0.70, 0.73, 0.77, 1.0]
                 };
-                let row_transform = pcb_transform * model_transform;
                 let mut object = if loaded.retain {
                     empty_object(&model.reference, color, 0.55, 0.12)
                 } else {
                     mesh_object(
                         &model.reference,
                         loaded.mesh,
-                        row_transform,
+                        model_transform,
                         color,
                         0.55,
                         0.12,
@@ -606,8 +611,10 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 if !loaded.retain
                     && let Some(lines) = loaded.lines
                 {
-                    push_transformed_lines(&mut object.lines, lines, row_transform)?;
+                    push_transformed_lines(&mut object.lines, lines, model_transform)?;
                 }
+                object.base_transform = pcb_transform;
+                object.pcb_placed = true;
                 object.groups = vec!["Models".into(), loaded.id.clone()];
                 if keycap {
                     object.groups.push("Keycaps".into());
@@ -618,7 +625,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                         return Err("Cannot retain a batched model".into());
                     }
                 } else {
-                    let cols: [[f32; 4]; 4] = row_transform.into();
+                    let cols: [[f32; 4]; 4] = model_transform.into();
                     let c = object.color;
                     object.model = Some(ModelPlacement {
                         row_id: loaded.id,
@@ -638,14 +645,20 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             if mesh.positions.is_empty() {
                 continue;
             }
-            let transform = pcb_transform * Mat4::from_translation(Vec3::new(0.0, 0.0, body.z));
-            transform_mesh(&mut mesh, transform);
+            translate_mesh(
+                &mut mesh,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, body.z)),
+            );
             let color = if input.selected_layer == body.id {
                 board_selection_color(&input.theme)
             } else {
                 [0.28, 0.49, 0.40, 1.0]
             };
             push_data(&mut output, &body.id, mesh, color, 0.72, 0.0);
+            if let Some(obj) = output.objects.last_mut() {
+                obj.base_transform = pcb_transform;
+                obj.pcb_placed = true;
+            }
         }
         for body in input.bodies {
             if let Some(object) = build_body_object_with_ranks(
@@ -1023,6 +1036,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
         body: None,
         explode: 0.0,
         base_transform: Mat4::identity(),
+        pcb_placed: false,
         lines: Vec::new(),
         positions: Vec::new(),
         normals: Vec::new(),
@@ -1107,7 +1121,7 @@ fn translate_mesh(mesh: &mut MeshData, transform: Mat4) {
 }
 
 /// Upper 3x3 is identity: no rotation, scale or shear.
-fn is_pure_translation(transform: Mat4) -> bool {
+pub(super) fn is_pure_translation(transform: Mat4) -> bool {
     let cols: [[f32; 4]; 4] = transform.into();
     cols[0][0] == 1.0
         && cols[0][1] == 0.0
@@ -1118,26 +1132,6 @@ fn is_pure_translation(transform: Mat4) -> bool {
         && cols[2][0] == 0.0
         && cols[2][1] == 0.0
         && cols[2][2] == 1.0
-}
-
-fn transform_mesh(mesh: &mut MeshData, transform: Mat4) {
-    if transform == Mat4::identity() {
-        return;
-    }
-    if is_pure_translation(transform) {
-        translate_mesh(mesh, transform);
-        return;
-    }
-    translate_mesh(mesh, transform);
-    let normal_matrix = transform
-        .invert()
-        .unwrap_or_else(Mat4::identity)
-        .transpose();
-    for normal in &mut mesh.normals {
-        let transformed = normal_matrix * Vec4::new(normal[0], normal[1], normal[2], 0.0);
-        let transformed = transformed.truncate().normalize();
-        *normal = [transformed.x, transformed.y, transformed.z];
-    }
 }
 
 fn box_data(size: [f32; 3]) -> MeshData {

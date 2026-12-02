@@ -32,12 +32,13 @@ pub(crate) struct ShadowRaster {
 /// Owned by the uploaded mesh. Replacing its geometry drops this footprint.
 pub(crate) struct ShadowFootprint {
     raster: ShadowRaster,
+    offset: Vec3,
     pixels: Vec<f32>,
 }
 
 impl ShadowFootprint {
-    pub(crate) fn matches(&self, raster: ShadowRaster) -> bool {
-        self.raster == raster
+    pub(crate) fn matches(&self, raster: ShadowRaster, offset: Vec3) -> bool {
+        self.raster == raster && self.offset == offset
     }
 }
 
@@ -71,7 +72,8 @@ impl ShadowRaster {
         (range(low.x, high.x, x, w), range(low.y, high.y, y, h))
     }
 
-    /// Bounds must enclose finite, unposed vertices. The rounded additions and
+    /// Bounds must enclose finite vertices after any translation-only pose
+    /// (rounded `p + offset` is monotone in `p`). The rounded additions and
     /// positive multiply in average_height are monotone in each operand, and
     /// coverage decreases with height. Test the unblurred maximum directly.
     pub(crate) fn covered(
@@ -112,14 +114,17 @@ impl ShadowRaster {
         })
     }
 
-    /// Cache dense, unposed geometry when its projected footprint costs less
-    /// to retain and merge than walking the triangle soup. Scratch rows use
-    /// the original raster coordinates to keep the pixel-center arithmetic exact.
+    /// Cache dense geometry under a translation-only pose (`offset`, zero when
+    /// unposed) when its projected footprint costs less to retain and merge
+    /// than walking the triangle soup. `bounds` are the translated bounds.
+    /// Scratch rows use the original raster coordinates to keep the
+    /// pixel-center arithmetic exact.
     pub(crate) fn accumulate_mesh(
         &self,
         grid: &mut [f32],
         scratch: &mut [f32],
         triangles: &[[Vec3; 3]],
+        offset: Vec3,
         bounds: (Vec3, Vec3),
         cached: &mut Option<ShadowFootprint>,
     ) {
@@ -128,22 +133,27 @@ impl ShadowRaster {
         if area == 0 {
             return;
         }
+        let posed = || triangles.iter().map(move |t| t.map(|p| p + offset));
         if triangles.len() <= area {
-            self.accumulate(grid, triangles.iter().copied());
+            self.accumulate(grid, posed());
             return;
         }
         let row_range = |row| row * self.size + cols.start..row * self.size + cols.end;
-        if cached.as_ref().is_none_or(|entry| !entry.matches(*self)) {
+        if cached
+            .as_ref()
+            .is_none_or(|entry| !entry.matches(*self, offset))
+        {
             for row in rows.clone() {
                 scratch[row_range(row)].fill(0.);
             }
-            self.accumulate(scratch, triangles.iter().copied());
+            self.accumulate(scratch, posed());
             let mut pixels = Vec::with_capacity(area);
             for row in rows.clone() {
                 pixels.extend_from_slice(&scratch[row_range(row)]);
             }
             *cached = Some(ShadowFootprint {
                 raster: *self,
+                offset,
                 pixels,
             });
         }
@@ -396,13 +406,51 @@ mod tests {
             let mut grid = vec![0.; size * size];
             let mut scratch = vec![9.; size * size];
             raster.accumulate(&mut grid, [edited].into_iter());
-            raster.accumulate_mesh(&mut grid, &mut scratch, &dense, bounds, &mut cached);
+            raster.accumulate_mesh(
+                &mut grid,
+                &mut scratch,
+                &dense,
+                Vec3::new(0., 0., 0.),
+                bounds,
+                &mut cached,
+            );
             assert!(cached.is_some());
             assert_eq!(grid, expected);
             assert_eq!(
                 finish_shadow(&mut grid, &mut scratch, size),
                 finish_shadow(&mut expected, &mut vec![0.; size * size], size)
             );
+        }
+    }
+
+    #[test]
+    fn translated_footprints_match_posed_triangles_and_invalidate_on_new_offsets() {
+        // Board-placed models keep board-local vertices under a translation
+        // (`pcb_transform`); their retained footprint must equal rasterizing
+        // the translated soup and refresh when the translation changes.
+        let tri = [[-3., -2., 1.], [3., -2., 1.], [0., 3., 2.]].map(Vec3::from);
+        let dense: Vec<_> = std::iter::repeat_n(tri, 400).collect();
+        let local = (Vec3::new(-3., -2., 1.), Vec3::new(3., 3., 2.));
+        let raster = ShadowRaster::new(-2., [-8., -8., 16., 16.], 16);
+        let mut cached = None;
+        for offset in [
+            Vec3::new(0., 0., -1.6),
+            Vec3::new(0., 0., -1.6),
+            Vec3::new(1.5, -0.5, -3.2),
+        ] {
+            let mut expected = vec![0.; 16 * 16];
+            raster.accumulate(&mut expected, dense.iter().map(|t| t.map(|p| p + offset)));
+            let mut grid = vec![0.; 16 * 16];
+            raster.accumulate_mesh(
+                &mut grid,
+                &mut vec![7.; 16 * 16],
+                &dense,
+                offset,
+                (local.0 + offset, local.1 + offset),
+                &mut cached,
+            );
+            assert!(cached.as_ref().is_some_and(|c| c.matches(raster, offset)));
+            assert_eq!(grid, expected);
         }
     }
 
@@ -442,6 +490,7 @@ mod tests {
                     &mut grid,
                     &mut vec![0.; size * size],
                     &dense,
+                    Vec3::new(0., 0., 0.),
                     bounds,
                     &mut None,
                 );

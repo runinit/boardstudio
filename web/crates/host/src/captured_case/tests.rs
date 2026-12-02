@@ -324,6 +324,35 @@ fn effective_inputs_and_resolved_peek_follow_the_accepted_identity() {
 }
 
 #[test]
+fn resolver_preparation_is_admitted_by_a_full_request_without_preparing_again() {
+    let (snapshot, scope) = cache_fixture();
+    let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
+    let resolved = RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        let entry = cache
+            .iter()
+            .find(|entry| entry.identity.matches(&snapshot, &scope))
+            .unwrap();
+        let CasePreparation::Resolved(prepared) = &entry.preparation else {
+            panic!("expected the resolver's preparation");
+        };
+        prepared.clone()
+    });
+    // Subset exports still miss until a full request passes admission.
+    let keep = BTreeSet::from(["plate"]);
+    assert!(prepared_case_bodies_cached(&snapshot, &scope, &keep).is_none());
+
+    let capture = prepare_captured_case(&snapshot, &scope, false).unwrap();
+    let requested = requested_preparation(&snapshot, &scope).upgrade().unwrap();
+    assert!(Rc::ptr_eq(&requested, &resolved));
+    assert_eq!(
+        wire(&capture.prepared),
+        wire(&CoreEngine::prepare_case(&assembly.case).unwrap())
+    );
+    assert!(prepared_case_bodies_cached(&snapshot, &scope, &keep).is_some());
+}
+
+#[test]
 fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
     let (snapshot, scope) = cache_fixture();
     let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();

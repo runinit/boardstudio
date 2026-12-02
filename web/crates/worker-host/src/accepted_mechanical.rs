@@ -63,6 +63,10 @@ pub struct MechanicalResolution {
     pub assembly: MechanicalAssembly,
     pub inputs: Option<MechanicalInputs>,
     pub counterpart_inputs: Option<(String, MechanicalInputs)>,
+    /// `case::prepare(&assembly.case)` from the resolver's own finalization
+    /// pass, so CAD generation does not prepare the same case again on the page.
+    #[serde(default)]
+    pub prepared: Option<PreparedCaseAssemblyIR>,
 }
 
 impl MechanicalRequest<'_> {
@@ -93,7 +97,9 @@ impl MechanicalRequest<'_> {
                 })
                 .map_or(&[], |entry| entry.contours.as_slice())
         });
-        let (mut assembly, _prepared) = resolve_accepted(
+        // Finalization prepares `assembly.case` and nothing after it edits the
+        // case IR, so this is exactly the CAD preparation for the assembly.
+        let (mut assembly, prepared) = resolve_accepted(
             project_document(effective).geometry(),
             contours,
             accepted_outline,
@@ -121,6 +127,7 @@ impl MechanicalRequest<'_> {
             assembly,
             inputs,
             counterpart_inputs,
+            prepared,
         }
     }
 
@@ -288,6 +295,21 @@ mod tests {
             physical_contours: None,
         };
         serde_json::to_vec(&request).unwrap()
+    }
+
+    #[test]
+    fn resolution_carries_the_preparation_of_its_case_over_the_wire() {
+        let document = sandwich_document("doc-a");
+        let (bytes, _) = resolve_frame_with_cache(&mut None, &frame_bytes(1, &document)).unwrap();
+        let resolution: MechanicalResolution = serde_json::from_slice(&bytes).unwrap();
+        let prepared = resolution
+            .prepared
+            .expect("the worker returns its preparation");
+        assert!(!prepared.bodies.is_empty());
+        assert_eq!(
+            prepared,
+            boardstudio_core_kernel::case::prepare(&resolution.assembly.case).unwrap()
+        );
     }
 
     #[test]

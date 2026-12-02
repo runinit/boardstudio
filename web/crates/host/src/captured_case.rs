@@ -191,7 +191,11 @@ pub fn publish_mechanical_resolution(
             identity: CacheIdentity::new(snapshot, scope),
             assembly: assembly.clone(),
             configuration: configuration.clone(),
-            preparation: CasePreparation::AwaitingFullRequest,
+            preparation: resolution
+                .prepared
+                .map_or(CasePreparation::AwaitingFullRequest, |prepared| {
+                    CasePreparation::Resolved(Rc::new(prepared))
+                }),
             inputs,
             counterpart_inputs,
         });

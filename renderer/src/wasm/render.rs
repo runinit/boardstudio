@@ -185,9 +185,7 @@ impl Renderer {
             (pcb_z_delta != 0.0).then(|| Mat4::from_translation(Vec3::new(0.0, 0.0, pcb_z_delta)));
         for object in &mut self.objects {
             if let Some(delta) = pcb_shift_matrix
-                && (is_board_body(&object.id, &object.groups)
-                    || is_print_layer(&object.groups)
-                    || object.id == "pcb-selection")
+                && object.pcb_placed
             {
                 object.base_transform = object.base_transform * delta;
             }
@@ -768,6 +766,7 @@ impl Renderer {
             edges_pending,
             object: Gm::new(Mesh::new(&self.context, &cpu_mesh), material),
             base_transform: item.base_transform,
+            pcb_placed: item.pcb_placed,
             pose: Mat4::identity(),
             handle_length: None,
             base_color: cpu_material.albedo,
@@ -809,6 +808,7 @@ fn accepted_placement(mut old: RenderObject, item: SceneObject) -> RenderObject 
     old.body = item.body;
     old.model = item.model;
     old.base_transform = item.base_transform;
+    old.pcb_placed = item.pcb_placed;
     // A new scene is the accepted placement; live poses never carry over.
     old.pose = Mat4::identity();
     old
