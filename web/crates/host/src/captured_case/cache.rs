@@ -94,9 +94,9 @@ pub(super) struct ResolvedMechanicalCacheEntry {
 }
 
 pub(super) enum CasePreparation {
-    // Finalization may supply CAD early. Subset exports see a cache miss
-    // until a full request has passed the host's admission checks.
-    AwaitingFullRequest(Option<Result<Rc<PreparedCaseAssemblyIR>, String>>),
+    // Subset exports see a cache miss until a full request has passed the
+    // host's admission checks and prepared CAD on demand.
+    AwaitingFullRequest,
     Requested(Result<Rc<PreparedCaseAssemblyIR>, String>),
 }
 

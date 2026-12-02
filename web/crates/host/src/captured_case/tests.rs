@@ -327,7 +327,6 @@ fn effective_inputs_and_resolved_peek_follow_the_accepted_identity() {
 fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
     let (snapshot, scope) = cache_fixture();
     let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
-    let carried = carried_preparation(&snapshot, &scope).upgrade().unwrap();
     let keep = BTreeSet::from(["plate"]);
     assert!(prepared_case_bodies_cached(&snapshot, &scope, &keep).is_none());
 
@@ -346,8 +345,9 @@ fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
     ));
 
     let capture = prepare_captured_case(&snapshot, &scope, false).unwrap();
+    let requested = requested_preparation(&snapshot, &scope).upgrade().unwrap();
     let first = prepared_case_cached(&snapshot, &scope, &assembly).unwrap();
-    assert!(Rc::ptr_eq(&first, &carried));
+    assert!(Rc::ptr_eq(&first, &requested));
     assert_eq!(
         prepared_case_cached(&snapshot, &scope, &foreign)
             .unwrap()
@@ -461,12 +461,10 @@ fn carried_preparation_follows_physical_scope_and_cache_eviction() {
         ..board_scope.clone()
     };
     let (board, _) = resolved_mechanical_cached(&snapshot, &board_scope).unwrap();
-    let board_carried = carried_preparation(&snapshot, &board_scope);
     let (instance, _) = resolved_mechanical_cached(&snapshot, &instance_scope).unwrap();
-    let instance_carried = carried_preparation(&snapshot, &instance_scope);
     assert!(!Rc::ptr_eq(&board, &instance));
-    assert!(!std::rc::Weak::ptr_eq(&board_carried, &instance_carried));
     let flipped = prepare_captured_case(&snapshot, &instance_scope, false).unwrap();
+    let instance_prepared = requested_preparation(&snapshot, &instance_scope);
     assert_eq!(flipped.identity.instance_id.as_deref(), Some("right"));
     assert_eq!(
         wire(&flipped.prepared),
@@ -481,11 +479,12 @@ fn carried_preparation_follows_physical_scope_and_cache_eviction() {
         scope_epoch: 2,
         ..board_scope.clone()
     };
-    let board_again = carried_preparation(&snapshot, &return_scope);
-    assert!(std::rc::Weak::ptr_eq(&board_carried, &board_again));
     assert!(
         prepared_case_bodies_cached(&snapshot, &return_scope, &BTreeSet::from(["plate"])).is_none()
     );
+    prepare_captured_case(&snapshot, &return_scope, false).unwrap();
+    let board_prepared = requested_preparation(&snapshot, &return_scope);
+    assert!(!std::rc::Weak::ptr_eq(&board_prepared, &instance_prepared));
 
     // Keep the accepted document and both assemblies alive. The oldest
     // cached preparation must still be released when the entry is evicted.
@@ -494,13 +493,13 @@ fn carried_preparation_follows_physical_scope_and_cache_eviction() {
         another.token = SnapshotToken(token);
         resolved_mechanical_cached(&another, &board_scope).unwrap();
     }
-    assert!(board_carried.upgrade().is_none());
-    assert!(instance_carried.upgrade().is_some());
+    assert!(board_prepared.upgrade().is_none());
+    assert!(instance_prepared.upgrade().is_some());
     clear_captured_case_caches();
-    assert!(instance_carried.upgrade().is_none());
+    assert!(instance_prepared.upgrade().is_none());
 }
 
-fn carried_preparation(
+fn requested_preparation(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> std::rc::Weak<PreparedCaseAssemblyIR> {
@@ -510,10 +509,10 @@ fn carried_preparation(
             .iter()
             .find(|entry| entry.identity.matches(snapshot, scope))
             .unwrap();
-        let CasePreparation::AwaitingFullRequest(Some(Ok(carried))) = &entry.preparation else {
-            panic!("expected unclaimed preparation");
+        let CasePreparation::Requested(Ok(prepared)) = &entry.preparation else {
+            panic!("expected requested preparation");
         };
-        Rc::downgrade(carried)
+        Rc::downgrade(prepared)
     })
 }
 

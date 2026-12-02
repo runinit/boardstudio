@@ -228,7 +228,7 @@ fn blocked_case_preparation_preserves_the_assembly_diagnostics() {
             .unwrap();
         assert!(matches!(
             entry.preparation,
-            CasePreparation::AwaitingFullRequest(None)
+            CasePreparation::AwaitingFullRequest
         ));
     });
 }

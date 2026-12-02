@@ -1,6 +1,5 @@
 //! The accepted mechanical resolver shared by the page's explicit APIs and the worker.
 
-use boardstudio_core_kernel::case;
 use boardstudio_core_mechanical::mechanical::{
     ClosureProposalCache, MechanicalInputs, MechanicalTarget, effective_inputs,
     inputs::effective_document_with_contours, resolve_accepted,
@@ -62,7 +61,6 @@ impl MechanicalOutline<'_> {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct MechanicalResolution {
     pub assembly: MechanicalAssembly,
-    pub prepared: Option<Result<PreparedCaseAssemblyIR, String>>,
     pub inputs: Option<MechanicalInputs>,
     pub counterpart_inputs: Option<(String, MechanicalInputs)>,
 }
@@ -95,7 +93,7 @@ impl MechanicalRequest<'_> {
                 })
                 .map_or(&[], |entry| entry.contours.as_slice())
         });
-        let (mut assembly, prepared) = resolve_accepted(
+        let (mut assembly, _prepared) = resolve_accepted(
             project_document(effective).geometry(),
             contours,
             accepted_outline,
@@ -119,15 +117,8 @@ impl MechanicalRequest<'_> {
             );
         }
         let counterpart_inputs = self.counterpart_inputs();
-        let prepared = (!assembly.generation_blocked
-            && !assembly
-                .diagnostics
-                .iter()
-                .any(|finding| finding.severity == Severity::Error))
-        .then(|| prepared.map_or_else(|| case::prepare(&assembly.case), Ok));
         MechanicalResolution {
             assembly,
-            prepared,
             inputs,
             counterpart_inputs,
         }

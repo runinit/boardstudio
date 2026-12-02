@@ -15,7 +15,6 @@ pub(super) fn prepared_case_cached(
     scope: &Scope,
     assembly: &MechanicalAssembly,
 ) -> Result<Rc<PreparedCaseAssemblyIR>, CadJobError> {
-    let missing = || Err("Accepted mechanical CAD preparation is unavailable".to_owned());
     RESOLVED_MECHANICAL_CACHE
         .with(|cache| {
             let mut cache = cache.borrow_mut();
@@ -27,8 +26,8 @@ pub(super) fn prepared_case_cached(
             };
             match &mut entry.preparation {
                 CasePreparation::Requested(prepared) => prepared.clone(),
-                CasePreparation::AwaitingFullRequest(carried) => {
-                    let prepared = carried.take().unwrap_or_else(missing);
+                CasePreparation::AwaitingFullRequest => {
+                    let prepared = CoreEngine::prepare_case(&assembly.case).map(Rc::new);
                     entry.preparation = CasePreparation::Requested(prepared.clone());
                     prepared
                 }
