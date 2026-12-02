@@ -70,20 +70,26 @@ pub(crate) fn parked_scene_hit(
     !disposed && !lost && parked_key == Some(key)
 }
 
-/// Warm-pool readiness for a Case location hit. Mirrors `Canvas::has_case_scene`
-/// (the acquire path): the parked canvas must be keyed and its Case scope must
-/// be the same location. Pure over the borrowed pool fields so native unit
-/// tests cover the wasm `has_parked_case_scene` query.
+/// Warm-pool readiness for a retained Case scene while its updated PCB is still
+/// being prepared. Mirrors `Canvas::defer_case_scene` (the acquire/start path):
+/// only a ready parked Case canvas for the same location skips `submit_scene`
+/// and `resize()` when the incoming projection has `!scene.pcb_ready`.
+/// When `scene.pcb_ready` is true and the scene changed (no exact `scene_key`
+/// hit), mounting must still take the cold-mount paint debounce rather than
+/// uploading the changed scene synchronously on the click frame.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn parked_case_hit(
     parked_key: Option<&str>,
     parked_scope: Option<&Scope>,
+    parked_pcb_ready: bool,
     scene: CaseCanvasScene<'_>,
     disposed: bool,
     lost: bool,
 ) -> bool {
     !disposed
         && !lost
+        && !scene.pcb_ready
+        && parked_pcb_ready
         && parked_key.is_some()
         && parked_scope.is_some_and(|scope| scope.same_location(scene.scope))
 }
@@ -532,23 +538,17 @@ mod tests {
     }
 
     #[test]
-    fn parked_case_hit_matches_keyed_same_location_canvases_only() {
+    fn parked_case_hit_matches_ready_retained_case_canvases_while_pcb_pending() {
         fn scene(scope: &Scope, pcb_ready: bool) -> CaseCanvasScene<'_> {
             CaseCanvasScene { scope, pcb_ready }
         }
         let parked = case_scope("board-1", None, 0);
-        // Exact location hits even while the new PCB is still being prepared:
-        // the parked context and GPU buffers are reused regardless.
+        // Retained ready Case scene matches while the new PCB is still pending
+        // (`!scene.pcb_ready`), mirroring `Canvas::defer_case_scene`.
         assert!(parked_case_hit(
             Some("warm:1"),
             Some(&parked),
-            scene(&parked, true),
-            false,
-            false
-        ));
-        assert!(parked_case_hit(
-            Some("warm:1"),
-            Some(&parked),
+            true,
             scene(&parked, false),
             false,
             false
@@ -558,7 +558,27 @@ mod tests {
         assert!(parked_case_hit(
             Some("warm:1"),
             Some(&parked),
-            scene(&revisit, true),
+            true,
+            scene(&revisit, false),
+            false,
+            false
+        ));
+        // A changed scene with `pcb_ready: true` (no exact `warm_scene_key` hit)
+        // or a parked draft (`parked_pcb_ready: false`) must NOT take the
+        // synchronous warm fast path because `start()` will run `submit_scene`.
+        assert!(!parked_case_hit(
+            Some("warm:1"),
+            Some(&parked),
+            true,
+            scene(&parked, true),
+            false,
+            false
+        ));
+        assert!(!parked_case_hit(
+            Some("warm:1"),
+            Some(&parked),
+            false,
+            scene(&parked, false),
             false,
             false
         ));
@@ -573,7 +593,14 @@ mod tests {
             (Some("warm:1"), &parked, false, true),
         ] {
             assert!(
-                !parked_case_hit(key, Some(&parked), scene(scope, true), disposed, lost),
+                !parked_case_hit(
+                    key,
+                    Some(&parked),
+                    true,
+                    scene(scope, false),
+                    disposed,
+                    lost
+                ),
                 "key={key:?} board={} disposed={disposed} lost={lost}",
                 scope.board_id,
             );
@@ -582,7 +609,8 @@ mod tests {
         assert!(!parked_case_hit(
             Some("warm:1"),
             None,
-            scene(&parked, true),
+            true,
+            scene(&parked, false),
             false,
             false
         ));

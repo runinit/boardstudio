@@ -197,6 +197,7 @@ impl Runtime {
             prefix: "layout-preview",
             label: "Layout",
             share_pcb_preview: true,
+            caller: super::scene_preview::PreviewPcbCaller::Layout,
         };
         let cap = capture.clone();
         if let Err((_, error)) = self

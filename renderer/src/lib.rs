@@ -14,6 +14,10 @@ mod wrl;
 #[path = "mechanical.rs"]
 mod mechanical;
 
+#[cfg(test)]
+#[path = "wasm/text.rs"]
+pub(crate) mod clip_bench_text;
+
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 

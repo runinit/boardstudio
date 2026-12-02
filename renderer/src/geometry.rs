@@ -393,23 +393,19 @@ impl SurfaceClipper {
                     Some(index) => index.contains(polygon, &ring.points),
                     None => triangle_fully_inside(polygon, &ring.points),
                 },
+                false,
                 possible_holes,
             );
         }
 
         let input_indices = mesh.indices.len();
-        // An empty iterator encodes proven outline containment for the whole surface.
-        let outlines = if surface_inside {
-            &[]
-        } else {
-            self.outlines.as_slice()
-        };
         self.clip_with(
             mesh,
             tessellator,
-            outlines.iter(),
+            self.outlines.iter(),
             |ring| ring,
             |ring, polygon| triangle_fully_inside(polygon, &ring.points),
+            surface_inside,
             possible_holes,
         )?;
         // An exterior-only surface earns no credit, and subdivision cannot count
@@ -445,16 +441,17 @@ impl SurfaceClipper {
     }
 
     // Specialize once per surface so the linear triangle loop never checks index state.
+    #[allow(clippy::too_many_arguments)]
     fn clip_with<'a, R: Copy>(
         &self,
         mesh: &mut MeshData,
         tessellator: &mut FillTessellator,
-        outlines: impl ExactSizeIterator<Item = R> + Clone,
+        outlines: impl Iterator<Item = R> + Clone,
         ring: impl Fn(R) -> &'a ClipRing,
         contains: impl Fn(R, &[[f32; 2]; 3]) -> bool,
+        surface_inside: bool,
         possible_holes: bool,
     ) -> Result<(), String> {
-        let surface_inside = outlines.len() == 0;
         let mut result = MeshData::default();
         let mut overlapping = Vec::new();
         let mut clip_rings = Vec::new();
@@ -1640,6 +1637,7 @@ mod tests {
                         clipper.outlines.iter(),
                         |ring| ring,
                         |ring, polygon| triangle_fully_inside(polygon, &ring.points),
+                        false,
                         true,
                     )
                     .unwrap();
@@ -1871,119 +1869,124 @@ mod tests {
         .unwrap();
         assert_eq!(feature_edges(&mesh).len(), 12);
     }
-}
 
-#[cfg(test)]
-#[path = "wasm/text.rs"]
-mod clip_bench_text;
-
-/// Native clipping workload with the Split 42 surface mix and drill count.
-/// Timing excludes fixture generation, clipper setup and input cloning.
-#[test]
-#[ignore = "manual release benchmark"]
-fn split_scale_clip_bench() {
-    use std::{hint::black_box, time::Instant};
-    let polygon = |x: f32, y: f32, radius: f32, segments| {
-        (0..segments)
-            .map(|segment| {
-                let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
-                [x + radius * angle.cos(), y + radius * angle.sin()]
-            })
-            .collect::<Vec<_>>()
-    };
-    let left = [[-170., -11.5], [-26., -11.5], [-26., 49.5], [-170., 49.5]];
-    let right = left.map(|[x, y]| [x + 210., y]);
-    let contours = [
-        BoardContour {
-            points: &left,
-            hole: false,
-        },
-        BoardContour {
-            points: &right,
-            hole: false,
-        },
-    ];
-    let center = |i: usize| {
-        [
-            left[0][0] + (i / 65) as f32 * 210. + 8. + (i % 13) as f32 * 10.,
-            -5. + (i % 65 / 13) as f32 * 11.,
-        ]
-    };
-    let holes = (0..129)
-        .map(|i| {
-            let [x, y] = center(i);
-            polygon(x, y, 0.75 + 0.1 * (i % 5) as f32, 24)
-        })
-        .collect::<Vec<_>>();
-    let mut meshes = Vec::new();
-    for i in 0..293 {
-        let [x, y] = center(i % 129);
-        let offset = if i < 230 { 0.0 } else { 2.2 };
-        meshes.push(surface_mesh(&polygon(x + offset, y, 1.6, 24), 1.6, [0., 0., 1.]).unwrap());
-    }
-    let mut stroke = StrokeTessellator::new();
-    for i in 0..164 {
-        let [x, y] = center(i % 129);
-        let offset = if i % 4 == 0 { 0.85 } else { 2.0 };
-        meshes.push(
-            stroke_mesh_with(
-                &mut stroke,
-                &[
-                    [x - 2.0, y + offset],
-                    [x + 2.0, y + offset],
-                    [x + 2.8, y + 2.0],
-                ],
-                0.18,
-                1.6,
-                [0., 0., 1.],
-            )
-            .unwrap(),
-        );
-    }
-    for i in 0..76 {
-        let [x, y] = center(i);
-        let offset = if i % 4 == 0 { 0.95 } else { 2.2 };
-        meshes.push(
-            clip_bench_text::text_mesh("R42", [x + 0.6, y + offset], 1.0, 45., false, 1.6).unwrap(),
-        );
-    }
-    let mut samples = Vec::new();
-    for i in 0..41 {
-        let clipper = SurfaceClipper::new(&contours, &holes);
-        let mut fill = FillTessellator::new();
-        let mut trial = meshes.clone();
-        let start = Instant::now();
-        for mesh in &mut trial {
-            clipper.clip_with_tessellator(mesh, &mut fill).unwrap();
-        }
-        let elapsed = start.elapsed().as_secs_f64() * 1000.;
-        if i != 0 {
-            samples.push(elapsed);
-        }
-        black_box(&trial);
-        if i == 0 {
-            let area: f64 = trial
-                .iter()
-                .flat_map(|m| {
-                    m.indices.as_chunks::<3>().0.iter().map(|t| {
-                        let p = t.map(|j| m.positions[j as usize].map(f64::from));
-                        let [a, b, c] = p;
-                        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
-                    })
+    /// Native clipping workload with the Split 42 surface mix and drill count.
+    /// Timing excludes fixture generation, clipper setup and input cloning.
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn split_scale_clip_bench() {
+        use std::{hint::black_box, time::Instant};
+        let polygon = |x: f32, y: f32, radius: f32, segments| {
+            (0..segments)
+                .map(|segment| {
+                    let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
+                    [x + radius * angle.cos(), y + radius * angle.sin()]
                 })
-                .sum();
-            println!(
-                "input triangles {}, output triangles {}, area {area:.9}",
-                meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>(),
-                trial.iter().map(|m| m.indices.len() / 3).sum::<usize>()
+                .collect::<Vec<_>>()
+        };
+        let left = [[-170., -11.5], [-26., -11.5], [-26., 49.5], [-170., 49.5]];
+        let right = left.map(|[x, y]| [x + 210., y]);
+        let contours = [
+            BoardContour {
+                points: &left,
+                hole: false,
+            },
+            BoardContour {
+                points: &right,
+                hole: false,
+            },
+        ];
+        let center = |i: usize| {
+            [
+                left[0][0] + (i / 65) as f32 * 210. + 8. + (i % 13) as f32 * 10.,
+                -5. + (i % 65 / 13) as f32 * 11.,
+            ]
+        };
+        let holes = (0..129)
+            .map(|i| {
+                let [x, y] = center(i);
+                polygon(x, y, 0.75 + 0.1 * (i % 5) as f32, 24)
+            })
+            .collect::<Vec<_>>();
+        let mut meshes = Vec::new();
+        for i in 0..293 {
+            let [x, y] = center(i % 129);
+            let offset = if i < 230 { 0.0 } else { 2.2 };
+            meshes.push(surface_mesh(&polygon(x + offset, y, 1.6, 24), 1.6, [0., 0., 1.]).unwrap());
+        }
+        let mut stroke = StrokeTessellator::new();
+        for i in 0..164 {
+            let [x, y] = center(i % 129);
+            let offset = if i % 4 == 0 { 0.85 } else { 2.0 };
+            meshes.push(
+                stroke_mesh_with(
+                    &mut stroke,
+                    &[
+                        [x - 2.0, y + offset],
+                        [x + 2.0, y + offset],
+                        [x + 2.8, y + 2.0],
+                    ],
+                    0.18,
+                    1.6,
+                    [0., 0., 1.],
+                )
+                .unwrap(),
             );
         }
+        for i in 0..76 {
+            let [x, y] = center(i);
+            let offset = if i % 4 == 0 { 0.95 } else { 2.2 };
+            meshes.push(
+                crate::clip_bench_text::text_mesh(
+                    "R42",
+                    [x + 0.6, y + offset],
+                    1.0,
+                    45.,
+                    false,
+                    1.6,
+                )
+                .unwrap(),
+            );
+        }
+        let mut samples = Vec::new();
+        for i in 0..41 {
+            let clipper = SurfaceClipper::new(&contours, &holes);
+            let mut fill = FillTessellator::new();
+            let mut trial = meshes.clone();
+            let start = Instant::now();
+            for mesh in &mut trial {
+                clipper.clip_with_tessellator(mesh, &mut fill).unwrap();
+            }
+            let elapsed = start.elapsed().as_secs_f64() * 1000.;
+            if i != 0 {
+                samples.push(elapsed);
+            }
+            black_box(&trial);
+            if i == 0 {
+                let area: f64 = trial
+                    .iter()
+                    .flat_map(|m| {
+                        m.indices.as_chunks::<3>().0.iter().map(|t| {
+                            let p = t.map(|j| m.positions[j as usize].map(f64::from));
+                            let [a, b, c] = p;
+                            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+                                * 0.5
+                        })
+                    })
+                    .sum();
+                println!(
+                    "input triangles {}, output triangles {}, area {area:.9}",
+                    meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>(),
+                    trial.iter().map(|m| m.indices.len() / 3).sum::<usize>()
+                );
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "clipper median {:.3} ms p95 {:.3} ms n={}",
+            (samples[19] + samples[20]) * 0.5,
+            samples[37],
+            samples.len()
+        );
     }
-    samples.sort_by(f64::total_cmp);
-    println!(
-        "clipper median {:.3} ms p95 {:.3} ms n={}",
-        (samples[19] + samples[20]) * 0.5,
-        samples[37],
-        samples.len()
-    );
 }

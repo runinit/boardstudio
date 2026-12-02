@@ -26,6 +26,8 @@ struct MechanicalRequestJob {
     reply: oneshot::Sender<Resolution>,
 }
 
+use super::super::scene_preview::PreviewPcbCaller;
+
 struct PreviewPcbJob {
     accepted: AcceptedSnapshot,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -33,7 +35,17 @@ struct PreviewPcbJob {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     cache_key: Option<[u8; 32]>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    caller: Option<PreviewPcbCaller>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    is_current: Option<Rc<dyn Fn() -> bool>>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     reply: oneshot::Sender<PreviewPcbResult>,
+}
+
+impl PreviewPcbJob {
+    fn is_still_current(&self) -> bool {
+        !self.reply.is_canceled() && self.is_current.as_ref().is_none_or(|check| check())
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -52,7 +64,9 @@ enum WorkerJob {
 struct PendingJobs {
     foreground_mechanical: Option<MechanicalRequestJob>,
     // Foreground PCB preview requests can arrive from both Layout and Case
-    // concurrently; keep a FIFO queue so one caller never supersedes another.
+    // concurrently; keep at most one latest-wins entry per caller so rapid
+    // edit bursts supersede stale jobs from the same caller without dropping
+    // the other caller's request.
     foreground_preview_pcb: VecDeque<PreviewPcbJob>,
     background_mechanical: Option<MechanicalRequestJob>,
     background_preview_pcb: Option<PreviewPcbJob>,
@@ -60,7 +74,11 @@ struct PendingJobs {
 
 impl PendingJobs {
     fn has_foreground(&self) -> bool {
-        self.foreground_mechanical.is_some() || !self.foreground_preview_pcb.is_empty()
+        self.foreground_mechanical.is_some()
+            || self
+                .foreground_preview_pcb
+                .iter()
+                .any(PreviewPcbJob::is_still_current)
     }
 
     fn retire_other_project(&mut self, epoch: Option<boardstudio_application::SessionEpoch>) {
@@ -91,8 +109,10 @@ impl PendingJobs {
     fn enqueue_preview_pcb(&mut self, foreground: bool, job: PreviewPcbJob) -> bool {
         if foreground {
             self.background_preview_pcb = None;
-            self.foreground_preview_pcb
-                .retain(|existing| !existing.reply.is_canceled());
+            let caller = job.caller;
+            self.foreground_preview_pcb.retain(|existing| {
+                existing.is_still_current() && (caller.is_none() || existing.caller != caller)
+            });
             self.foreground_preview_pcb.push_back(job);
             true
         } else if self.has_foreground() {
@@ -307,7 +327,7 @@ impl Runtime {
                         let _ = job.reply.send(result);
                     }
                     WorkerJob::PreviewPcb { foreground, job } => {
-                        if job.reply.is_canceled() {
+                        if !job.is_still_current() {
                             continue;
                         }
                         lane.in_flight_foreground.set(foreground);
@@ -384,8 +404,13 @@ impl Runtime {
         accepted: AcceptedSnapshot,
         request: PrepareExportRequest,
         cache_key: Option<[u8; 32]>,
+        caller: PreviewPcbCaller,
+        is_current: Rc<dyn Fn() -> bool>,
     ) -> PreviewPcbResult {
         self.ensure_preview_pcb_project_current(&accepted)?;
+        if !is_current() {
+            return Err("Accepted board preview source became stale".into());
+        }
         let (reply, receive) = oneshot::channel();
         let _ = self.mechanical_worker.enqueue_preview_pcb(
             true,
@@ -393,6 +418,8 @@ impl Runtime {
                 accepted,
                 request,
                 cache_key,
+                caller: Some(caller),
+                is_current: Some(is_current),
                 reply,
             },
         );
@@ -419,6 +446,8 @@ impl Runtime {
                 accepted,
                 request,
                 cache_key,
+                caller: None,
+                is_current: None,
                 reply,
             },
         ) {
@@ -535,6 +564,9 @@ impl Runtime {
         } else {
             self.ensure_accepted_mechanical_project_current(accepted)?;
         }
+        if !job.is_still_current() {
+            return Err("Accepted board preview source became stale".into());
+        }
         if let Some(cache_key) = job.cache_key
             && let Some(cached) = self.cached_pcb_preview(cache_key, request.expected_revision)
         {
@@ -554,7 +586,14 @@ impl Runtime {
             (worker, reply)
         };
         self.mechanical_worker.finish_worker(&worker, reply.is_ok());
-        self.ensure_preview_pcb_project_current(accepted)?;
+        if foreground {
+            self.ensure_preview_pcb_project_current(accepted)?;
+        } else {
+            self.ensure_accepted_mechanical_project_current(accepted)?;
+        }
+        if !job.is_still_current() {
+            return Err("Accepted board preview source became stale".into());
+        }
         let buffer = reply?;
         let preview: PcbPreview = {
             let _span = crate::perf::PerfSpan::new("bs:preview_pcb_decode");
@@ -848,6 +887,8 @@ mod tests {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
                 cache_key: None,
+                caller: None,
+                is_current: None,
                 reply: bg_pcb_tx,
             },
         ));
@@ -860,6 +901,8 @@ mod tests {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
                 cache_key: None,
+                caller: Some(PreviewPcbCaller::Case),
+                is_current: None,
                 reply: fg_pcb_tx,
             },
         ));
@@ -888,6 +931,8 @@ mod tests {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
                 cache_key: None,
+                caller: None,
+                is_current: None,
                 reply: bg_pcb_tx2,
             },
         ));
@@ -901,6 +946,8 @@ mod tests {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
                 cache_key: None,
+                caller: None,
+                is_current: None,
                 reply: bg_pcb_tx3,
             },
         ));
@@ -951,6 +998,8 @@ mod tests {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
                 cache_key: None,
+                caller: None,
+                is_current: None,
                 reply: bg_pcb_tx,
             },
         ));
@@ -979,6 +1028,8 @@ mod tests {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
                 cache_key: None,
+                caller: Some(PreviewPcbCaller::Layout),
+                is_current: None,
                 reply: fg_pcb_tx,
             },
         ));
@@ -1081,39 +1132,69 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_foreground_preview_pcb_requests_queue_in_fifo_order() {
+    fn concurrent_foreground_preview_pcb_requests_dedupe_per_caller_and_prune_stale() {
         let (_, accepted, scope) = opened_session();
         let lane = WorkerLane::<FakeWorker>::default();
-        let (first_tx, mut first_rx) = oneshot::channel();
-        let (second_tx, mut second_rx) = oneshot::channel();
-        let mut first_request = preview_request_for(&accepted, &scope.board_id);
-        first_request.snapshot_token = "layout-preview".into();
-        let mut second_request = preview_request_for(&accepted, &scope.board_id);
-        second_request.snapshot_token = "case-preview".into();
+        let (layout1_tx, mut layout1_rx) = oneshot::channel();
+        let (layout2_tx, mut layout2_rx) = oneshot::channel();
+        let (case_tx, mut case_rx) = oneshot::channel();
+        let mut layout1_request = preview_request_for(&accepted, &scope.board_id);
+        layout1_request.snapshot_token = "layout-nudge-1".into();
+        let mut layout2_request = preview_request_for(&accepted, &scope.board_id);
+        layout2_request.snapshot_token = "layout-nudge-2".into();
+        let mut case_request = preview_request_for(&accepted, &scope.board_id);
+        case_request.snapshot_token = "case-preview".into();
+        let case_live = Rc::new(Cell::new(true));
 
         assert!(lane.enqueue_preview_pcb(
             true,
             PreviewPcbJob {
                 accepted: accepted.clone(),
-                request: first_request,
+                request: layout1_request,
                 cache_key: Some([1; 32]),
-                reply: first_tx,
+                caller: Some(PreviewPcbCaller::Layout),
+                is_current: Some(Rc::new(|| true)),
+                reply: layout1_tx,
             },
         ));
         assert!(lane.enqueue_preview_pcb(
             true,
             PreviewPcbJob {
-                accepted,
-                request: second_request,
+                accepted: accepted.clone(),
+                request: case_request,
                 cache_key: Some([2; 32]),
-                reply: second_tx,
+                caller: Some(PreviewPcbCaller::Case),
+                is_current: Some({
+                    let case_live = case_live.clone();
+                    Rc::new(move || case_live.get())
+                }),
+                reply: case_tx,
             },
         ));
+        // Distinct callers coexist without superseding each other.
+        assert!(matches!(layout1_rx.try_recv(), Ok(None)));
+        assert!(matches!(case_rx.try_recv(), Ok(None)));
 
-        // Neither receiver should be dropped/superseded while both are live.
-        assert!(matches!(first_rx.try_recv(), Ok(None)));
-        assert!(matches!(second_rx.try_recv(), Ok(None)));
+        // A second Layout request supersedes the queued Layout nudge while
+        // preserving the live Case request.
+        assert!(lane.enqueue_preview_pcb(
+            true,
+            PreviewPcbJob {
+                accepted: accepted.clone(),
+                request: layout2_request,
+                cache_key: Some([3; 32]),
+                caller: Some(PreviewPcbCaller::Layout),
+                is_current: Some(Rc::new(|| true)),
+                reply: layout2_tx,
+            },
+        ));
+        assert!(layout1_rx.try_recv().is_err());
+        assert!(matches!(layout2_rx.try_recv(), Ok(None)));
+        assert!(matches!(case_rx.try_recv(), Ok(None)));
 
+        // Marking the Case lease stale makes `is_still_current()` false even
+        // while `case_rx` is still held alive by the awaiting future.
+        case_live.set(false);
         let first = lane.pending.borrow_mut().pop_next();
         let second = lane.pending.borrow_mut().pop_next();
         assert!(matches!(
@@ -1121,14 +1202,14 @@ mod tests {
             Some(WorkerJob::PreviewPcb {
                 foreground: true,
                 ref job
-            }) if job.request.snapshot_token == "layout-preview"
+            }) if job.request.snapshot_token == "case-preview" && !job.is_still_current()
         ));
         assert!(matches!(
             second,
             Some(WorkerJob::PreviewPcb {
                 foreground: true,
                 ref job
-            }) if job.request.snapshot_token == "case-preview"
+            }) if job.request.snapshot_token == "layout-nudge-2" && job.is_still_current()
         ));
         assert!(lane.pending.borrow_mut().pop_next().is_none());
     }
@@ -1145,6 +1226,8 @@ mod tests {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
                 cache_key: Some(cache_key),
+                caller: None,
+                is_current: None,
                 reply: bg_tx,
             },
         ));
@@ -1155,7 +1238,7 @@ mod tests {
             Some(WorkerJob::PreviewPcb {
                 foreground: false,
                 ref job
-            }) if job.reply.is_canceled() && job.cache_key == Some(cache_key)
+            }) if !job.is_still_current() && job.cache_key == Some(cache_key)
         ));
     }
 }

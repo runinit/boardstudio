@@ -163,6 +163,7 @@ pub fn CaseGuideFullSettingsPanel(
 
 #[component]
 pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_workspace_render");
     let store = use_app_store();
     let scope_slice = (store.scope)();
     let snapshot = store.accepted_snapshot();

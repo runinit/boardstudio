@@ -139,6 +139,7 @@ fn MechanicalSettingsBody(
     basics_only: bool,
     on_show_finding: Option<EventHandler<String>>,
 ) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_settings_body");
     let case_selection = try_use_context::<CaseSelection>();
     let identity = use_memo(use_reactive((&status.identity,), |(identity,)| identity));
     let send = Sender {
@@ -279,7 +280,10 @@ fn MechanicalSettingsBody(
             hydrated.set(true);
         });
     });
-    let show_secondary = hydrated() || state.resolution_settled;
+    // Always defer below-the-fold secondary inspector sections until after the
+    // first paint even when idle prefetch already pre-settled mechanical
+    // resolution, keeping the cold Case click frame under 50 ms.
+    let show_secondary = hydrated();
     let counterpart = source.pair_counterpart.clone();
     let unsaved_pcb_holes = scene.findings.iter().any(|finding| {
         finding

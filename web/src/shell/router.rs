@@ -53,6 +53,9 @@ pub(crate) fn Editor() -> Element {
     rsx! { WorkspaceRouter {} }
 }
 
+const INITIAL_IDLE_PREFETCH_DELAY_MS: u32 = 80;
+const EDIT_IDLE_PREFETCH_DELAY_MS: u32 = 800;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct IdlePrefetchKey {
     session_epoch: SessionEpoch,
@@ -70,6 +73,32 @@ impl IdlePrefetchKey {
             document_id: case_scope.document_id.clone(),
             board_id: case_scope.board_id.clone(),
             instance_id: case_scope.instance_id.clone(),
+        }
+    }
+
+    fn same_location(&self, other: &Self) -> bool {
+        self.session_epoch == other.session_epoch
+            && self.document_id == other.document_id
+            && self.board_id == other.board_id
+            && self.instance_id == other.instance_id
+    }
+}
+
+fn idle_prefetch_delay_ms(
+    initial_location: &mut Option<IdlePrefetchKey>,
+    next: &IdlePrefetchKey,
+) -> u32 {
+    match initial_location {
+        Some(initial) if initial.same_location(next) => {
+            if initial.revision == next.revision {
+                INITIAL_IDLE_PREFETCH_DELAY_MS
+            } else {
+                EDIT_IDLE_PREFETCH_DELAY_MS
+            }
+        }
+        _ => {
+            *initial_location = Some(next.clone());
+            INITIAL_IDLE_PREFETCH_DELAY_MS
         }
     }
 }
@@ -129,9 +158,11 @@ fn resolve_idle_prefetch_target(
 fn idle_prefetch_still_live(
     runtime: &boardstudio_web_runtime::runtime::Runtime,
     workspace: Signal<Workspace>,
+    assembly_3d: Assembly3dMode,
     accepted: &AcceptedSnapshot,
 ) -> bool {
     *(workspace.peek()) != Workspace::Case
+        && !*(assembly_3d.0.peek())
         && runtime.with_model(|model| {
             model.lifecycle != Lifecycle::Closed
                 && model.gesture.is_none()
@@ -149,8 +180,11 @@ fn WorkspaceRouter() -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:workspace_switch");
     let store = use_app_store();
     let runtime = store.runtime();
+    let assembly_3d = Assembly3dMode(use_signal(|| false));
+    use_context_provider(|| assembly_3d);
     let prewarm_task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
     let prefetched_key = use_hook(|| Rc::new(RefCell::new(None::<IdlePrefetchKey>)));
+    let initial_prefetch_location = use_hook(|| Rc::new(RefCell::new(None::<IdlePrefetchKey>)));
     use_effect({
         let runtime = runtime.clone();
         let workspace = store.workspace;
@@ -159,40 +193,37 @@ fn WorkspaceRouter() -> Element {
         let instance_selection = store.instance_selection;
         let prewarm_task = prewarm_task.clone();
         let prefetched_key = prefetched_key.clone();
+        let initial_prefetch_location = initial_prefetch_location.clone();
         move || {
             let active_workspace = workspace();
+            let in_assembly_3d = (assembly_3d.0)();
             let meta = snapshot_meta();
             let scope = scope_signal();
             if let Some(prev) = prewarm_task.take() {
                 prev.cancel();
             }
-            if active_workspace == Workspace::Case {
+            if active_workspace == Workspace::Case || in_assembly_3d {
                 return;
             }
             let (Some(meta), Some(scope)) = (meta, scope) else {
                 return;
             };
-            let Some((initial_accepted, initial_case_scope, initial_key)) =
-                resolve_idle_prefetch_target(
-                    &runtime,
-                    meta.token,
-                    meta.session_epoch,
-                    meta.revision,
-                    &scope,
-                    instance_selection,
-                )
-            else {
+            let Some((_, _, initial_key)) = resolve_idle_prefetch_target(
+                &runtime,
+                meta.token,
+                meta.session_epoch,
+                meta.revision,
+                &scope,
+                instance_selection,
+            ) else {
                 return;
             };
-            let initial_cached = runtime
-                .has_cached_case_prefetch(&initial_accepted, &initial_case_scope)
-                && boardstudio_web_host::renderer_host::cached_renderer_module().is_some();
-            if should_skip_idle_prefetch(
-                prefetched_key.borrow().as_ref(),
-                &initial_key,
-                initial_cached,
-            ) {
-                *prefetched_key.borrow_mut() = Some(initial_key);
+            let delay_ms =
+                idle_prefetch_delay_ms(&mut initial_prefetch_location.borrow_mut(), &initial_key);
+            // Only do the O(1) key comparison synchronously before paint; avoid
+            // calling `has_cached_case_prefetch` (which can compute
+            // `pcb_preview_fingerprint` on a cache miss) until after paint.
+            if should_skip_idle_prefetch(prefetched_key.borrow().as_ref(), &initial_key, false) {
                 return;
             }
             let runtime = runtime.clone();
@@ -200,8 +231,11 @@ fn WorkspaceRouter() -> Element {
             prewarm_task.set(Some(spawn(async move {
                 boardstudio_web_runtime::platform::yield_for_paint().await;
                 #[cfg(target_arch = "wasm32")]
-                boardstudio_web_runtime::platform::sleep(80).await;
+                boardstudio_web_runtime::platform::sleep(delay_ms).await;
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = delay_ms;
                 if *(workspace.peek()) == Workspace::Case
+                    || *(assembly_3d.0.peek())
                     || runtime.scope().as_ref() != Some(&scope)
                 {
                     return;
@@ -227,17 +261,17 @@ fn WorkspaceRouter() -> Element {
                 runtime
                     .prefetch_accepted_mechanical_settings(accepted.clone(), case_scope.clone())
                     .await;
-                if !idle_prefetch_still_live(&runtime, workspace, &accepted) {
+                if !idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted) {
                     return;
                 }
                 runtime
                     .prefetch_pcb_preview(accepted.clone(), case_scope.clone())
                     .await;
-                if !idle_prefetch_still_live(&runtime, workspace, &accepted) {
+                if !idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted) {
                     return;
                 }
                 boardstudio_web_host::renderer_host::prewarm_renderer_module().await;
-                if idle_prefetch_still_live(&runtime, workspace, &accepted)
+                if idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted)
                     && boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached(
                         &accepted,
                         &case_scope,
@@ -270,8 +304,6 @@ fn WorkspaceRouter() -> Element {
     use_context_provider(|| tree_cell_anchor.clone());
     let active_selection_kind = ActiveSelectionKind(use_signal(LayoutSelectionKind::default));
     use_context_provider(|| active_selection_kind);
-    let assembly_3d = Assembly3dMode(use_signal(|| false));
-    use_context_provider(|| assembly_3d);
     let guide_preferences =
         SetupGuidePreferencesSignal(use_signal(|| None::<SetupGuidePreferences>));
     use_context_provider(|| guide_preferences);
@@ -468,5 +500,55 @@ mod tests {
         }
         assert!(!should_skip_idle_prefetch(None, &key, false));
         assert!(should_skip_idle_prefetch(None, &key, true));
+    }
+
+    #[test]
+    fn idle_prefetch_uses_long_debounce_for_edits_and_short_for_open_or_scope_change() {
+        let base = test_scope(SessionEpoch(1), 0, "board-a", Some("left"));
+        let open_key = IdlePrefetchKey::from_scope(SessionEpoch(1), 1, &base);
+        let edit_key = IdlePrefetchKey::from_scope(SessionEpoch(1), 2, &base);
+        let edit_key_2 = IdlePrefetchKey::from_scope(SessionEpoch(1), 3, &base);
+        let other_half = IdlePrefetchKey::from_scope(
+            SessionEpoch(1),
+            3,
+            &test_scope(SessionEpoch(1), 1, "board-a", Some("right")),
+        );
+        let next_project = IdlePrefetchKey::from_scope(
+            SessionEpoch(2),
+            1,
+            &test_scope(SessionEpoch(2), 0, "board-a", Some("left")),
+        );
+        let mut initial = None;
+        assert_eq!(
+            idle_prefetch_delay_ms(&mut initial, &open_key),
+            INITIAL_IDLE_PREFETCH_DELAY_MS
+        );
+        // Tab switch at initial revision stays fast.
+        assert_eq!(
+            idle_prefetch_delay_ms(&mut initial, &open_key),
+            INITIAL_IDLE_PREFETCH_DELAY_MS
+        );
+        // Revision-only edits use the longer debounce, even across tab switches.
+        assert_eq!(
+            idle_prefetch_delay_ms(&mut initial, &edit_key),
+            EDIT_IDLE_PREFETCH_DELAY_MS
+        );
+        assert_eq!(
+            idle_prefetch_delay_ms(&mut initial, &edit_key),
+            EDIT_IDLE_PREFETCH_DELAY_MS
+        );
+        assert_eq!(
+            idle_prefetch_delay_ms(&mut initial, &edit_key_2),
+            EDIT_IDLE_PREFETCH_DELAY_MS
+        );
+        // Switching physical half or project resets to fast initial prefetch.
+        assert_eq!(
+            idle_prefetch_delay_ms(&mut initial, &other_half),
+            INITIAL_IDLE_PREFETCH_DELAY_MS
+        );
+        assert_eq!(
+            idle_prefetch_delay_ms(&mut initial, &next_project),
+            INITIAL_IDLE_PREFETCH_DELAY_MS
+        );
     }
 }

@@ -60,6 +60,29 @@ pub async fn renderer_module_js() -> Result<JsValue, String> {
             .and_then(JsCast::dyn_into::<Promise>)
             .map_err(js_error)?;
         *slot = Some(promise.clone());
+        let settle_promise = promise.clone();
+        // Attach settlement off the caller's future so cancelling
+        // `prewarm_renderer_module()` never misses marking the module ready
+        // (or clearing a failed promise for retry).
+        wasm_bindgen_futures::spawn_local(async move {
+            match JsFuture::from(settle_promise.clone()).await {
+                Ok(module) => {
+                    RENDERER_MODULE_READY.with(|ready| {
+                        *ready.borrow_mut() = Some(module);
+                    });
+                }
+                Err(_) => {
+                    RENDERER_MODULE.with(|cached| {
+                        let mut cached = cached.borrow_mut();
+                        if cached.as_ref().is_some_and(|existing| {
+                            Object::is(existing.as_ref(), settle_promise.as_ref())
+                        }) {
+                            cached.take();
+                        }
+                    });
+                }
+            }
+        });
         Ok::<_, String>(promise)
     })?;
     let result = JsFuture::from(promise.clone()).await.map_err(js_error);

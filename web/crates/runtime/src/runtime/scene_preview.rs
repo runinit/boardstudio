@@ -291,6 +291,13 @@ async fn load_verified_model_asset(
     Ok(Some(verified))
 }
 
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviewPcbCaller {
+    Layout,
+    Case,
+}
+
 pub(super) struct BoardPreviewTarget<'a> {
     pub(super) request: &'a BoardPreviewRequest,
     pub(super) scope: &'a Scope,
@@ -300,6 +307,8 @@ pub(super) struct BoardPreviewTarget<'a> {
     pub(super) prefix: &'a str,
     pub(super) label: &'a str,
     pub(super) share_pcb_preview: bool,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(super) caller: PreviewPcbCaller,
 }
 
 impl Runtime {
@@ -325,6 +334,7 @@ impl Runtime {
                         target.scope,
                         generation,
                         target.share_pcb_preview,
+                        target.caller,
                         is_current.clone(),
                     )
                     .await
@@ -480,6 +490,7 @@ impl Runtime {
                 .any(|instance| {
                     Some(&instance.id) == expected_scope.instance_id.as_ref() && instance.flipped
                 }),
+            caller: PreviewPcbCaller::Case,
         };
         let cap = capture.clone();
         match self
@@ -784,6 +795,7 @@ impl Runtime {
         scope: &Scope,
         source_generation: u64,
         share_pcb_preview: bool,
+        caller: PreviewPcbCaller,
         is_current: Rc<dyn Fn() -> bool>,
     ) -> Result<PcbPreview, String> {
         let (key, cached) = self.prepare_authored_preview(
@@ -800,7 +812,13 @@ impl Runtime {
             .accepted_snapshot()
             .ok_or_else(|| "Accepted board preview source became stale".to_owned())?;
         let preview = self
-            .resolve_pcb_preview_in_worker(accepted, request.clone(), key)
+            .resolve_pcb_preview_in_worker(
+                accepted,
+                request.clone(),
+                key,
+                caller,
+                is_current.clone(),
+            )
             .await?;
         if self.with_model(|model| model.lifecycle == Lifecycle::Closed) || !is_current() {
             return Err("Accepted board preview source became stale".into());

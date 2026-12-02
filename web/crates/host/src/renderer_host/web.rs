@@ -131,9 +131,9 @@ pub fn has_parked_scene(key: &str) -> bool {
     })
 }
 
-/// A parked Case canvas already holds the accepted scene for this location, so a
-/// mount with the same [`CaseCanvasScene`] reattaches it instantly instead of
-/// paying the cold-mount first-paint debounce. Disposed and context-lost
+/// A parked Case canvas already holds a ready scene for this location and the
+/// incoming projection has `!pcb_ready` (so `Canvas::defer_case_scene` retains
+/// it without calling `submit_scene` or `resize()`). Disposed and context-lost
 /// canvases are never warm hits.
 pub fn has_parked_case_scene(case_scene: CaseCanvasScene<'_>) -> bool {
     WARM_POOL.with(|pool| {
@@ -141,6 +141,7 @@ pub fn has_parked_case_scene(case_scene: CaseCanvasScene<'_>) -> bool {
             parked_case_hit(
                 canvas.scene_key.borrow().as_deref(),
                 canvas.case_scope.borrow().as_ref(),
+                canvas.case_pcb_ready.get(),
                 case_scene,
                 canvas.disposed.get(),
                 canvas.lost.get(),

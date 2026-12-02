@@ -765,33 +765,16 @@ impl Renderer {
         let _span = PerfSpan::new("bs:renderer_new");
         let options = Object::new();
         Reflect::set(&options, &JsValue::from_str("alpha"), &JsValue::TRUE)?;
-        // WebGL context attributes are fixed on first creation. Read the
-        // benchmark override before requesting a context for this canvas.
-        let aa_override = Reflect::get(&js_sys::global(), &JsValue::from_str("__bsRendererAaMode"))
-            .ok()
-            .and_then(|value| value.as_string());
-        let (antialias, supersample) = match aa_override.as_deref() {
-            Some("msaa_and_ssaa") => (true, true),
-            Some("msaa_only") => (true, false),
-            _ => (false, true),
-        };
-        Reflect::set(
-            &options,
-            &JsValue::from_str("antialias"),
-            &JsValue::from_bool(antialias),
-        )?;
+        Reflect::set(&options, &JsValue::from_str("antialias"), &JsValue::TRUE)?;
         Reflect::set(&options, &JsValue::from_str("depth"), &JsValue::TRUE)?;
         let gl = canvas
             .get_context_with_context_options("webgl2", options.as_ref())?
             .ok_or_else(|| JsValue::from_str("WebGL2 is unavailable"))?
             .dyn_into::<WebGl2RenderingContext>()
             .map_err(|_| JsValue::from_str("WebGL2 is unavailable"))?;
-        let max_texture_size = supersample
-            .then(|| {
-                gl.get_parameter(WebGl2RenderingContext::MAX_TEXTURE_SIZE)
-                    .ok()
-            })
-            .flatten()
+        let max_texture_size = gl
+            .get_parameter(WebGl2RenderingContext::MAX_TEXTURE_SIZE)
+            .ok()
             .and_then(|value| value.as_f64())
             .map(|size| size as u32);
         let low_level = three_d::context::Context::from_webgl2_context(gl.clone());
