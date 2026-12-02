@@ -53,7 +53,7 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
         .iter()
         .position(|object| object.groups.iter().any(|group| group == "stable"))
         .unwrap();
-    let triangles = renderer.objects[stable_slot].triangles.as_ptr();
+    let triangles = renderer.objects[stable_slot].triangles().as_ptr();
     renderer.objects[stable_slot].pose = Mat4::from_translation(Vec3::unit_z());
 
     for (base, retained) in [(0.0, "stable"), (1.0, "moving")] {
@@ -63,7 +63,10 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
                 .unwrap()
         );
         assert_eq!(renderer.revision, 1);
-        assert_eq!(renderer.objects[stable_slot].triangles.as_ptr(), triangles);
+        assert_eq!(
+            renderer.objects[stable_slot].triangles().as_ptr(),
+            triangles
+        );
         assert_eq!(renderer.objects[stable_slot].pose.w.z, 1.0);
     }
     assert!(!renderer.set_scene(packet(1, "stable")).unwrap());
@@ -81,7 +84,7 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
     assert_eq!(models[0].groups[1], "moving");
     let retained = models[1];
     assert_eq!(retained.groups[1], "stable");
-    assert_eq!(retained.triangles.as_ptr(), triangles);
+    assert_eq!(retained.triangles().as_ptr(), triangles);
     assert_eq!(retained.pose, Mat4::identity());
     assert!(retained.lines.is_some());
 
@@ -93,7 +96,7 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
                 (
                     object.id.clone(),
                     object.groups.clone(),
-                    object.triangles.clone(),
+                    object.triangles().to_vec(),
                     object.local_aabb,
                 )
             })
@@ -455,7 +458,7 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
     assert_ne!(proxy_albedo(&renderer), red);
     assert_eq!(albedo_of(&renderer, "left/sw"), base_left);
     assert!(renderer.live_highlights.is_empty());
-    let uploaded_ptr = renderer.proxies[0].triangles.as_ptr();
+    let uploaded_ptr = renderer.proxies[0].triangles().as_ptr();
 
     // Resending the identical mesh reuses the GPU upload (poses/tints only).
     let packet = frame(&[PROXY], 6.);
@@ -463,7 +466,7 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
     with_highlights(&packet, &[(PROXY, [1., 0., 0., 1.])]);
     renderer.set_live_preview(packet.into()).unwrap();
     assert_eq!(
-        renderer.proxies[0].triangles.as_ptr(),
+        renderer.proxies[0].triangles().as_ptr(),
         uploaded_ptr,
         "unchanged proxy mesh uploads once"
     );
@@ -738,17 +741,30 @@ fn body_identity_upload_matches_the_matrix_path() {
         .unwrap()
         .unwrap();
     let bits = |point: &Vec3| [point.x, point.y, point.z].map(f32::to_bits);
-    for (assembled, exploded) in assembled
-        .positions
+    for (assembled, exploded) in mesh_positions(&assembled.mesh)
         .iter()
         .chain(&assembled.lines)
-        .zip(exploded.positions.iter().chain(&exploded.lines))
+        .zip(mesh_positions(&exploded.mesh).iter().chain(&exploded.lines))
     {
         assert_eq!(bits(assembled), bits(&(*exploded + Vec3::new(0., 0., 12.))));
     }
     assert_eq!(
-        assembled.normals.iter().map(bits).collect::<Vec<_>>(),
-        exploded.normals.iter().map(bits).collect::<Vec<_>>(),
+        assembled
+            .mesh
+            .normals
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(bits)
+            .collect::<Vec<_>>(),
+        exploded
+            .mesh
+            .normals
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(bits)
+            .collect::<Vec<_>>(),
     );
 }
 
@@ -782,6 +798,7 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
             withLines: {revision: 12, upsertBodies: [{id:'plate', mesh,
                 lines:new Float32Array([0,0,2, 4,0,2])}]},
             withoutLines: {revision: 13, upsertBodies: [{id:'plate', mesh}]},
+            colorOnly: {revision: 14, upsertBodies: [{id:'plate', mesh, color:'#123456'}]},
             stale: {revision: 9, removeIds: ['plate']},
             invalid: {
                 revision: 11, removeIds: ['old'],
@@ -858,6 +875,11 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
     assert!(renderer.patch_bodies(get("withoutLines")).unwrap());
     let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
     assert!(plate.lines.is_none() && plate.edges.is_some());
+    let triangles = plate.triangles().as_ptr();
+    assert!(renderer.patch_bodies(get("colorOnly")).unwrap());
+    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert_eq!(plate.triangles().as_ptr(), triangles);
+    assert_eq!(plate.base_color, Srgba::new(0x12, 0x34, 0x56, 255));
     renderer.dispose();
 }
 
@@ -906,7 +928,7 @@ fn pcb_z_shift_patch_moves_models_and_module_bodies_with_the_board() {
             .map(|id| {
                 let item = renderer.objects.iter().find(|o| o.id == *id).unwrap();
                 assert!(item.pcb_placed, "{id}");
-                (item.world_transform() * item.triangles[0][0].extend(1.)).truncate()
+                (item.world_transform() * item.triangles()[0][0].extend(1.)).truncate()
             })
             .collect::<Vec<_>>()
     };
@@ -960,4 +982,31 @@ fn pcb_z_shift_patch_moves_models_and_module_bodies_with_the_board() {
         );
     }
     renderer.dispose();
+}
+#[wasm_bindgen_test]
+fn scene_packet_preserves_point_arrays_defaults_and_numeric_validation() {
+    let packet = Function::new_no_args(
+        "return {board: {
+            contours: [{points: [{x: 1.25, y: -0}, {x: -3, y: 4}]}],
+            surfaces: [{points: [{x: 12}, {y: 4}], layer: 'F.Cu'}],
+            holes: [[{x: 5, y: 6}], [], [{x: -7, y: 8}]]
+        }};",
+    )
+    .call0(&JsValue::NULL)
+    .unwrap();
+    let input: SceneInput = serde_wasm_bindgen::from_value(packet).unwrap();
+    let board = input.board.unwrap();
+    assert_eq!(board.contours[0].points, [[1.25, -0.0], [-3.0, 4.0]]);
+    assert_eq!(
+        board.contours[0].points[0][1].to_bits(),
+        (-0.0_f32).to_bits()
+    );
+    assert_eq!(board.surfaces[0].points, [[12.0, 0.0], [0.0, 4.0]]);
+    assert_eq!(board.holes, [vec![[5.0, 6.0]], vec![], vec![[-7.0, 8.0]]]);
+
+    let malformed =
+        Function::new_no_args("return {board: {surfaces: [{points: [{x: '12', y: 4}]}]}};")
+            .call0(&JsValue::NULL)
+            .unwrap();
+    assert!(serde_wasm_bindgen::from_value::<SceneInput>(malformed).is_err());
 }

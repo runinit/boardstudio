@@ -44,18 +44,20 @@ impl Renderer {
                         .iter()
                         .rposition(|&index| {
                             previous[index].as_ref().is_some_and(|old| {
-                                old.groups == item.groups && old.fingerprint == fingerprint
+                                old.groups == item.groups
+                                    && old.fingerprint.same_upload(fingerprint)
                             })
                         })
                         .map(|position| bucket.swap_remove(position))
                         .and_then(|index| previous[index].take())
                 });
-                if let Some(old) = reuse {
+                if let Some(mut old) = reuse {
+                    update_reused_material(&self.context, &mut old, &item, fingerprint);
                     accepted_placement(old, item)
                 } else {
                     let mut uploaded = self.upload(item, fingerprint);
-                    // Appearance-only resubmissions (fresh mesh, same geometry)
-                    // keep the already-extracted edges instead of rebuilding them.
+                    // A changed vertex buffer can still reuse feature edges
+                    // when its positions and topology match.
                     if uploaded.edges_pending
                         && let Some(bucket) = previous_by_id.get_mut(uploaded.id.as_str())
                     {
@@ -131,12 +133,14 @@ impl Renderer {
         for item in upserts {
             let fingerprint = mesh_fingerprint(&item);
             if let Some(&index) = body_index.get(item.id.as_str()) {
-                let full_match = {
+                let same_upload = {
                     let old = &self.objects[index];
-                    old.groups == item.groups && old.fingerprint == fingerprint
+                    old.groups == item.groups && old.fingerprint.same_upload(fingerprint)
                 };
-                if full_match {
-                    self.objects[index].body = item.body;
+                if same_upload {
+                    let old = &mut self.objects[index];
+                    update_reused_material(&self.context, old, &item, fingerprint);
+                    old.body = item.body;
                     continue;
                 }
                 // Same geometry, changed appearance: the fresh mesh upload
@@ -356,33 +360,17 @@ impl Renderer {
             contour.hole.hash(&mut hash);
             contour.points.len().hash(&mut hash);
             for point in &contour.points {
-                [point.x.to_bits(), point.y.to_bits()].hash(&mut hash);
+                point.map(f32::to_bits).hash(&mut hash);
             }
         }
         let fingerprint = hash.finish();
         if self.transient_board_fingerprint == Some(fingerprint) {
             return Ok(());
         }
-        let contours = outline
+        let mut contour_refs = outline
             .contours
             .iter()
-            .map(|contour| {
-                (
-                    contour
-                        .points
-                        .iter()
-                        .map(|p| [p.x, p.y])
-                        .collect::<Vec<_>>(),
-                    contour.hole,
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut contour_refs = contours
-            .iter()
-            .map(|(points, hole)| BoardContour {
-                points,
-                hole: *hole,
-            })
+            .map(ContourInput::as_board_contour)
             .collect::<Vec<_>>();
         if outline.keep_holes {
             crate::geometry::append_retained_drills(&mut contour_refs, &base.holes);
@@ -402,7 +390,8 @@ impl Renderer {
             0.78,
             0.0,
         );
-        for stroke in board_selection_meshes(&contours, base.thickness, base.pcb_transform)? {
+        for stroke in board_selection_meshes(&outline.contours, base.thickness, base.pcb_transform)?
+        {
             push_data(
                 &mut built,
                 "pcb-selection",
@@ -653,39 +642,41 @@ impl Renderer {
     }
 
     pub(super) fn upload(&self, item: SceneObject, fingerprint: MeshFingerprint) -> RenderObject {
-        let triangles: Vec<[Vec3; 3]> = item
-            .indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|t| {
-                [
-                    item.positions[t[0] as usize],
-                    item.positions[t[1] as usize],
-                    item.positions[t[2] as usize],
-                ]
-            })
-            .collect();
-        // AABB min/max can ignore NaN, so certify finiteness during the same walk.
+        let geometry = Mesh::new(&self.context, &item.mesh);
+        let print_layer = is_print_layer(&item.groups);
         let mut finite_shadow_vertices = true;
-        let (low, high) = bounds_of(
-            item.positions
-                .iter()
-                .copied()
-                .chain(item.lines.iter().copied())
-                .inspect(|point| {
-                    finite_shadow_vertices &=
-                        point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                }),
-        );
+        let (low, high) = if print_layer && item.cached_fingerprint.is_some() {
+            // Cached PCB print layers have no CAD lines and never cast
+            // shadows. Use the position bounds three-d just computed.
+            let bounds = geometry.aabb();
+            (bounds.min(), bounds.max())
+        } else {
+            // AABB min/max can ignore NaN, so certify finiteness during the same walk.
+            bounds_of(
+                mesh_positions(&item.mesh)
+                    .iter()
+                    .chain(&item.lines)
+                    .copied()
+                    .inspect(|point| {
+                        finite_shadow_vertices &=
+                            point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+                    }),
+            )
+        };
         let local_aabb = low.x.is_finite().then_some((low, high));
-        // Feature edges are skipped only where no display mode can show them:
-        // CAD `lines` already outline the object in every mode, and the
-        // Copper/Mask/Silkscreen and procedural keycap ink have no feature outlines.
-        // Eligible meshes defer edge extraction until a mode that displays edges.
-        let skip_feature_edges =
-            !item.lines.is_empty() || is_print_layer(&item.groups) || is_keycap_legend_id(&item.id);
-        let edges_pending = !skip_feature_edges && !triangles.is_empty();
+        // CAD lines already outline the object in every mode. Print layers
+        // and keycap ink have no feature outlines.
+        let (triangles, edges_pending) = if print_layer {
+            (
+                RenderTriangles::PickOnly(item.mesh.clone(), Default::default()),
+                false,
+            )
+        } else {
+            let triangles = mesh_triangles(&item.mesh);
+            let edges_pending =
+                !triangles.is_empty() && item.lines.is_empty() && !is_keycap_legend_id(&item.id);
+            (RenderTriangles::Ready(triangles), edges_pending)
+        };
         let lines = if item.lines.is_empty() {
             None
         } else {
@@ -709,45 +700,13 @@ impl Renderer {
                 },
             ))
         };
-        // Non-indexed triangle soups upload without an index buffer.
-        let sequential = item
-            .indices
-            .iter()
-            .enumerate()
-            .all(|(index, &value)| value as usize == index);
-        let indices = if sequential {
-            Indices::None
-        } else {
-            Indices::U32(item.indices)
-        };
-        let cpu_mesh = CpuMesh {
-            positions: Positions::F32(item.positions),
-            indices,
-            normals: Some(item.normals),
-            colors: item.colors,
-            ..CpuMesh::default()
-        };
-        let cpu_material = CpuMaterial {
-            albedo: if cpu_mesh.colors.is_some() {
-                Srgba::WHITE
-            } else {
-                item.color
-            },
-            roughness: item.roughness,
-            metallic: item.metallic,
-            ..CpuMaterial::default()
-        };
-        let physical = if item.color.a < 255 {
-            PhysicalMaterial::new_transparent(&self.context, &cpu_material)
-        } else {
-            PhysicalMaterial::new_opaque(&self.context, &cpu_material)
-        };
-        let mut material = SectionMaterial {
+        let physical = solid_material(&self.context, &item);
+        let base_color = physical.albedo;
+        let material = SectionMaterial {
             physical,
             section: None,
             depth_only: false,
         };
-        material.physical.render_states.cull = Cull::Back;
         RenderObject {
             id: item.id,
             groups: item.groups,
@@ -764,13 +723,47 @@ impl Renderer {
             lines,
             edges: None,
             edges_pending,
-            object: Gm::new(Mesh::new(&self.context, &cpu_mesh), material),
+            object: Gm::new(geometry, material),
             base_transform: item.base_transform,
             pcb_placed: item.pcb_placed,
             pose: Mat4::identity(),
             handle_length: None,
-            base_color: cpu_material.albedo,
+            base_color,
         }
+    }
+}
+
+fn solid_material(context: &three_d::core::Context, item: &SceneObject) -> PhysicalMaterial {
+    let cpu = CpuMaterial {
+        albedo: if item.mesh.colors.is_some() {
+            Srgba::WHITE
+        } else {
+            item.color
+        },
+        roughness: item.roughness,
+        metallic: item.metallic,
+        ..CpuMaterial::default()
+    };
+    let mut material = if item.color.a < 255 {
+        PhysicalMaterial::new_transparent(context, &cpu)
+    } else {
+        PhysicalMaterial::new_opaque(context, &cpu)
+    };
+    material.render_states.cull = Cull::Back;
+    material
+}
+
+fn update_reused_material(
+    context: &three_d::core::Context,
+    old: &mut RenderObject,
+    item: &SceneObject,
+    fingerprint: MeshFingerprint,
+) {
+    if old.fingerprint.material != fingerprint.material {
+        let material = solid_material(context, item);
+        old.base_color = material.albedo;
+        old.object.material.physical = material;
+        old.fingerprint = fingerprint;
     }
 }
 
@@ -850,7 +843,7 @@ fn ensure_edges(
         return;
     }
     item.edges_pending = false;
-    let edge_data = edge_mesh_from_triangles(&item.triangles);
+    let edge_data = edge_mesh_from_triangles(item.triangles());
     if edge_data.indices.is_empty() {
         return;
     }
@@ -914,10 +907,10 @@ fn shadow_casters<'a>(
 ) -> Vec<&'a RenderObject> {
     visible_scene_objects(objects, transient)
         .filter(|o| {
-            !o.triangles.is_empty()
-                && o.id != "pcb-selection"
+            o.id != "pcb-selection"
                 && !is_print_layer(&o.groups)
                 && !is_keycap_legend_id(&o.id)
+                && !o.triangles().is_empty()
         })
         .collect()
 }

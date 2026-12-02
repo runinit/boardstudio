@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod aa_size;
 mod assets;
 #[cfg(any(target_arch = "wasm32", test))]
 mod contact_shadow;

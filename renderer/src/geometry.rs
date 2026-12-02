@@ -13,9 +13,6 @@ use lyon_tessellation::{
 
 mod containment;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "wasm/aa.rs"]
-mod aa_tests;
 use containment::{EdgeIndex, Side};
 
 const MIN_INDEXED_EDGES: usize = 256;
@@ -621,7 +618,7 @@ impl HalfPlane {
         let b = b.map(f64::from);
         let dx = b[0] - origin[0];
         let dy = b[1] - origin[1];
-        let size = dx.abs().max(dy.abs());
+        let size = dx.hypot(dy);
         (size > 0.0 && size.is_finite()).then(|| Self {
             origin,
             normal: [-dy / size * winding, dx / size * winding],

@@ -1,24 +1,5 @@
 mod aa;
-mod ground {
-    include!("wasm/ground.rs");
-
-    impl GroundStage {
-        pub(super) fn prewarm(&self, context: &three_d::core::Context) -> Result<(), JsValue> {
-            cache_material_program(
-                context,
-                self.mesh.geometry.id(),
-                self.mesh.material.id(),
-                &[],
-                || {
-                    (
-                        self.mesh.geometry.vertex_shader_source(),
-                        self.mesh.material.fragment_shader_source(&[]),
-                    )
-                },
-            )
-        }
-    }
-}
+mod ground;
 mod render;
 mod scene;
 mod text;
@@ -53,6 +34,7 @@ include!("mechanical.rs");
 use js_sys::{Float32Array, Object, Reflect};
 use serde::Deserialize;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 use three_d::{
     AmbientLight, AxisAlignedBoundingBox, Blend, BlendEquationType, BlendMultiplierType, Camera,
@@ -81,12 +63,28 @@ export function bsRendererPerfMeasure(name, start) {
         p.measure(name, { start });
     } catch (_) {}
 }
+export function bsRendererPackPointRing(points) {
+    if (!Array.isArray(points)) return undefined;
+    const packed = new Float32Array(points.length * 2);
+    for (let i = 0; i < points.length; i++) {
+        const point = points[i];
+        if (point === null || typeof point !== "object" ||
+            Object.getPrototypeOf(point) !== Object.prototype) return undefined;
+        const {x, y} = point;
+        if (typeof x !== "number" || typeof y !== "number") return undefined;
+        packed[i * 2] = x;
+        packed[i * 2 + 1] = y;
+    }
+    return packed;
+}
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = bsRendererPerfNow)]
     fn perf_now() -> f64;
     #[wasm_bindgen(js_name = bsRendererPerfMeasure)]
     fn perf_measure(name: &str, start: f64);
+    #[wasm_bindgen(catch, js_name = bsRendererPackPointRing)]
+    fn pack_point_ring(points: &JsValue) -> Result<Option<Float32Array>, JsValue>;
 }
 
 struct PerfSpan {
@@ -197,6 +195,30 @@ struct Vec2Input {
     y: f32,
 }
 
+fn point_ring<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<[f32; 2]>, D::Error> {
+    let value: JsValue = serde_wasm_bindgen::preserve::deserialize(de)?;
+    // Packed on the JS side so an ordinary point array crosses as one buffer.
+    // Keep serde's defaults and type checks for other accepted representations.
+    if let Ok(Some(packed)) = pack_point_ring(&value) {
+        let mut points = vec![[0.0; 2]; packed.length() as usize / 2];
+        packed.copy_to(points.as_flattened_mut());
+        return Ok(points);
+    }
+    let points: Vec<Vec2Input> =
+        serde_wasm_bindgen::from_value(value).map_err(serde::de::Error::custom)?;
+    Ok(points.into_iter().map(|p| [p.x, p.y]).collect())
+}
+
+fn point_rings<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Vec<[f32; 2]>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Ring(#[serde(deserialize_with = "point_ring")] Vec<[f32; 2]>);
+
+    Ok(Vec::<Ring>::deserialize(de)?
+        .into_iter()
+        .map(|ring| ring.0)
+        .collect())
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Vec3Input {
@@ -234,8 +256,18 @@ struct ComponentInput {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct ContourInput {
-    points: Vec<Vec2Input>,
+    #[serde(deserialize_with = "point_ring")]
+    points: Vec<[f32; 2]>,
     hole: bool,
+}
+
+impl ContourInput {
+    fn as_board_contour(&self) -> BoardContour<'_> {
+        BoardContour {
+            points: &self.points,
+            hole: self.hole,
+        }
+    }
 }
 
 /// One live drag frame: a rigid pose per moved render-object id (sixteen
@@ -293,7 +325,8 @@ struct TransientBoardOutlineInput {
 #[serde(rename_all = "camelCase", default)]
 struct SurfaceInput {
     layer: String,
-    points: Vec<Vec2Input>,
+    #[serde(deserialize_with = "point_ring")]
+    points: Vec<[f32; 2]>,
     width: f32,
     filled: bool,
     text: String,
@@ -321,7 +354,8 @@ struct BoardInput {
     thickness: f32,
     contours: Vec<ContourInput>,
     surfaces: Vec<SurfaceInput>,
-    holes: Vec<Vec<Vec2Input>>,
+    #[serde(deserialize_with = "point_rings")]
+    holes: Vec<Vec<[f32; 2]>>,
     models: Vec<PcbModelInput>,
 }
 
@@ -372,12 +406,13 @@ struct ReferenceInput {
     elevation: f32,
 }
 
+#[derive(Clone)]
 struct BodyPlacement {
     name: String,
     explosion_group: Option<String>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ModelPlacement {
     row_id: String,
     // Exact matrix bits for the board-local positions, inverse-transpose
@@ -387,6 +422,7 @@ struct ModelPlacement {
     color: [u8; 4],
 }
 
+#[derive(Clone)]
 struct SceneObject {
     id: String,
     groups: Vec<String>,
@@ -396,16 +432,15 @@ struct SceneObject {
     /// Placed by the accepted board's `pcb_transform` (board, print layers,
     /// selection stroke, models, module bodies); `pcbZShift` moves these.
     pcb_placed: bool,
-    positions: Vec<Vec3>,
-    normals: Vec<Vec3>,
-    colors: Option<Vec<Srgba>>,
-    indices: Vec<u32>,
+    mesh: Rc<CpuMesh>,
     color: Srgba,
     roughness: f32,
     metallic: f32,
     lines: Vec<Vec3>,
     /// Forwarded `MeshInput.geometryHash`, skipping per-float re-hashing.
     geometry_hash: Option<u64>,
+    /// Fingerprint of the immutable mesh and material in the board cache.
+    cached_fingerprint: Option<MeshFingerprint>,
     model: Option<ModelPlacement>,
     retain_model: bool,
 }
@@ -560,7 +595,7 @@ struct RenderObject {
     fingerprint: MeshFingerprint,
     model: Option<ModelPlacement>,
     visible: bool,
-    triangles: Vec<[Vec3; 3]>,
+    triangles: RenderTriangles,
     /// Lazily built 64-triangle AABB chunks for objects over 500 triangles.
     pick_chunks: std::cell::OnceCell<Vec<PickChunk>>,
     shadow_footprint: std::cell::RefCell<Option<crate::contact_shadow::ShadowFootprint>>,
@@ -587,6 +622,22 @@ impl RenderObject {
     pub(super) fn world_transform(&self) -> Mat4 {
         self.pose * self.base_transform
     }
+
+    fn triangles(&self) -> &[[Vec3; 3]] {
+        match &self.triangles {
+            RenderTriangles::Ready(triangles) => triangles,
+            RenderTriangles::PickOnly(mesh, triangles) => {
+                triangles.get_or_init(|| mesh_triangles(mesh))
+            }
+        }
+    }
+}
+
+enum RenderTriangles {
+    Ready(Vec<[Vec3; 3]>),
+    /// Print layers never cast shadows or draw feature edges. Expand their
+    /// indexed triangles only if a pick ray enters their bounds.
+    PickOnly(Rc<CpuMesh>, std::cell::OnceCell<Vec<[Vec3; 3]>>),
 }
 
 struct SectionMaterial {
@@ -647,28 +698,6 @@ impl Material for SectionMaterial {
     }
 }
 
-fn cache_material_program(
-    context: &three_d::core::Context,
-    geometry: GeometryId,
-    material: EffectMaterialId,
-    lights: &[&dyn Light],
-    sources: impl FnOnce() -> (String, String),
-) -> Result<(), JsValue> {
-    // Match three-d 0.20's render_with_material cache key so prewarm and
-    // the real draw use the same program and reflected uniforms.
-    let mut key = geometry.0.to_le_bytes().to_vec();
-    key.extend(material.0.to_le_bytes());
-    key.extend(lights.iter().map(|light| light.id().0));
-    let mut programs = context.programs.write().unwrap();
-    if let std::collections::hash_map::Entry::Vacant(slot) = programs.entry(key) {
-        let (vertex, fragment) = sources();
-        let program = Program::from_source(context, &vertex, &fragment)
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        slot.insert(program);
-    }
-    Ok(())
-}
-
 #[wasm_bindgen]
 pub struct Renderer {
     context: three_d::core::Context,
@@ -691,7 +720,6 @@ pub struct Renderer {
     ground: GroundStage,
     supersample: Option<SupersamplePass>,
     max_texture_size: Option<u32>,
-    shaders_prewarmed: bool,
     width: u32,
     height: u32,
     target: Vec3,
@@ -737,16 +765,33 @@ impl Renderer {
         let _span = PerfSpan::new("bs:renderer_new");
         let options = Object::new();
         Reflect::set(&options, &JsValue::from_str("alpha"), &JsValue::TRUE)?;
-        Reflect::set(&options, &JsValue::from_str("antialias"), &JsValue::TRUE)?;
+        // WebGL context attributes are fixed on first creation. Read the
+        // benchmark override before requesting a context for this canvas.
+        let aa_override = Reflect::get(&js_sys::global(), &JsValue::from_str("__bsRendererAaMode"))
+            .ok()
+            .and_then(|value| value.as_string());
+        let (antialias, supersample) = match aa_override.as_deref() {
+            Some("msaa_and_ssaa") => (true, true),
+            Some("msaa_only") => (true, false),
+            _ => (false, true),
+        };
+        Reflect::set(
+            &options,
+            &JsValue::from_str("antialias"),
+            &JsValue::from_bool(antialias),
+        )?;
         Reflect::set(&options, &JsValue::from_str("depth"), &JsValue::TRUE)?;
         let gl = canvas
             .get_context_with_context_options("webgl2", options.as_ref())?
             .ok_or_else(|| JsValue::from_str("WebGL2 is unavailable"))?
             .dyn_into::<WebGl2RenderingContext>()
             .map_err(|_| JsValue::from_str("WebGL2 is unavailable"))?;
-        let max_texture_size = gl
-            .get_parameter(WebGl2RenderingContext::MAX_TEXTURE_SIZE)
-            .ok()
+        let max_texture_size = supersample
+            .then(|| {
+                gl.get_parameter(WebGl2RenderingContext::MAX_TEXTURE_SIZE)
+                    .ok()
+            })
+            .flatten()
             .and_then(|value| value.as_f64())
             .map(|size| size as u32);
         let low_level = three_d::context::Context::from_webgl2_context(gl.clone());
@@ -824,7 +869,6 @@ impl Renderer {
             ground,
             supersample: None,
             max_texture_size,
-            shaders_prewarmed: false,
             context,
             gl,
             objects: Vec::new(),
@@ -889,90 +933,6 @@ impl Renderer {
                 limit,
             );
         }
-    }
-
-    #[wasm_bindgen(js_name = prewarmShaders)]
-    pub fn prewarm_shaders(&mut self) -> Result<(), JsValue> {
-        let _span = PerfSpan::new("bs:prewarm_shaders");
-        if self.shaders_prewarmed {
-            return Ok(());
-        }
-        if self.gl.is_context_lost() {
-            return Err(JsValue::from_str("WebGL2 context is lost"));
-        }
-        // Enable parallel compilation where supported. three-d gathers link
-        // status and reflects uniforms synchronously when it creates a Program.
-        self.gl.get_extension("KHR_parallel_shader_compile")?;
-
-        let context = &self.context;
-        let square = &self.section_plane.geometry;
-        let material = &self.section_plane.material;
-        let meshes = [false, true].map(|colored| {
-            Mesh::new(
-                context,
-                &CpuMesh {
-                    positions: Positions::F32(Vec::new()),
-                    indices: Indices::None,
-                    normals: Some(Vec::new()),
-                    colors: colored.then(Vec::new),
-                    ..CpuMesh::default()
-                },
-            )
-        });
-        let depth = three_d::DepthMaterial::default();
-        for mesh in &meshes {
-            cache_material_program(context, mesh.id(), depth.id(), &[], || {
-                (
-                    mesh.vertex_shader_source(),
-                    depth.fragment_shader_source(&[]),
-                )
-            })?;
-        }
-        let mut shadow_light = DirectionalLight::new(
-            context,
-            self.light.intensity,
-            self.light.color,
-            self.light.direction,
-        );
-        // Obtain the shadowed shader variant using a tiny offscreen depth map.
-        // The real light and its dirty/desired keys belong to the visible scene.
-        let primary: [&dyn Light; 2] = if self.light.shadow_map().is_some() {
-            [&self.fill, &self.light]
-        } else {
-            shadow_light
-                .generate_shadow_map(1, [square])
-                .map_err(|error| JsValue::from_str(&error.to_string()))?;
-            [&self.light, &shadow_light]
-        };
-        for light in primary {
-            let lights: [&dyn Light; 4] = [light, &self.fill, &self.rim, &self.ambient];
-            // SectionMaterial shares GLSL across opaque and transparent
-            // objects. Their blend and depth-write states are set at draw time.
-            for mesh in meshes.iter().chain([square]) {
-                cache_material_program(context, mesh.id(), material.id(), &lights, || {
-                    (
-                        mesh.vertex_shader_source(),
-                        material.fragment_shader_source(&lights),
-                    )
-                })?;
-            }
-            cache_material_program(
-                context,
-                WORLD_LINES_GEOMETRY_ID,
-                material.id(),
-                &lights,
-                || {
-                    (
-                        self.line_vertex_shader.clone(),
-                        material.fragment_shader_source(&lights),
-                    )
-                },
-            )?;
-        }
-        self.ground.prewarm(context)?;
-        SupersamplePass::prewarm(context, square)?;
-        self.shaders_prewarmed = true;
-        Ok(())
     }
 
     #[wasm_bindgen(js_name = setScene)]
@@ -1084,7 +1044,7 @@ impl Renderer {
                 .contours
                 .iter()
                 .flat_map(|contour| &contour.points)
-                .any(|point| !point.x.is_finite() || !point.y.is_finite())
+                .any(|&[x, y]| !x.is_finite() || !y.is_finite())
         }) {
             return Err(JsValue::from_str(
                 "Live preview outline coordinates must be finite",
@@ -1570,9 +1530,6 @@ impl Renderer {
             if picked_handle && object.handle_length.is_none() {
                 break;
             }
-            if object.triangles.is_empty() {
-                continue;
-            }
             let offset =
                 exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
             // Fast path: identity transforms need no ray transform at all.
@@ -1594,17 +1551,18 @@ impl Renderer {
             {
                 continue;
             }
+            let triangles = object.triangles();
             // Large objects walk lazily built 64-triangle AABB chunks so most
             // of the soup is rejected without per-triangle tests.
-            if object.triangles.len() > 500 {
+            if triangles.len() > 500 {
                 let chunks = object
                     .pick_chunks
-                    .get_or_init(|| build_pick_chunks(&object.triangles));
+                    .get_or_init(|| build_pick_chunks(triangles));
                 for chunk in chunks {
                     if !ray_intersects_aabb(origin, direction, chunk.min, chunk.max, nearest) {
                         continue;
                     }
-                    for triangle in &object.triangles[chunk.start..chunk.end] {
+                    for triangle in &triangles[chunk.start..chunk.end] {
                         if let Some(distance) =
                             pick_triangle_distance(origin, direction, triangle, nearest)
                         {
@@ -1627,7 +1585,7 @@ impl Renderer {
                 }
                 continue;
             }
-            for triangle in &object.triangles {
+            for triangle in triangles {
                 if let Some(distance) = pick_triangle_distance(origin, direction, triangle, nearest)
                 {
                     let p = origin + direction * distance;
@@ -1741,69 +1699,85 @@ impl DisplayState {
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 struct MeshFingerprint {
     geometry: u64,
-    appearance: u64,
+    attributes: u64,
+    material: [u32; 3],
+}
+
+impl MeshFingerprint {
+    fn same_upload(self, other: Self) -> bool {
+        self.geometry == other.geometry && self.attributes == other.attributes
+    }
+}
+
+// Renderer-built meshes use F32 positions and U32 indices, or no index
+// buffer for triangle soups. Keep this convention at construction.
+fn mesh_positions(mesh: &CpuMesh) -> &[Vec3] {
+    let Positions::F32(positions) = &mesh.positions else {
+        unreachable!("scene mesh positions are F32");
+    };
+    positions
+}
+
+fn mesh_triangles(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
+    let positions = mesh_positions(mesh);
+    match &mesh.indices {
+        Indices::None => positions.as_chunks::<3>().0.to_vec(),
+        Indices::U32(indices) => indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|triangle| triangle.map(|index| positions[index as usize]))
+            .collect(),
+        _ => unreachable!("scene mesh indices are U32"),
+    }
 }
 
 fn mesh_fingerprint(object: &SceneObject) -> MeshFingerprint {
+    if let Some(fingerprint) = object.cached_fingerprint {
+        return fingerprint;
+    }
     let geometry = object.geometry_hash.unwrap_or_else(|| {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        object.positions.len().hash(&mut hash);
-        for p in &object.positions {
-            [p.x, p.y, p.z].map(f32::to_bits).hash(&mut hash);
+        hash_vectors(&mut hash, mesh_positions(&object.mesh));
+        if let Indices::U32(indices) = &object.mesh.indices {
+            indices.hash(&mut hash);
         }
-        object.indices.hash(&mut hash);
         hash.finish()
     });
 
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    object.normals.len().hash(&mut hash);
-    for p in object.normals.iter().chain(&object.lines) {
-        [p.x, p.y, p.z].map(f32::to_bits).hash(&mut hash);
-    }
-    object.roughness.to_bits().hash(&mut hash);
-    object.metallic.to_bits().hash(&mut hash);
-    if let Some(colors) = &object.colors {
+    hash_vectors(
+        &mut hash,
+        object.mesh.normals.as_deref().unwrap_or_default(),
+    );
+    hash_vectors(&mut hash, &object.lines);
+    object.mesh.colors.is_some().hash(&mut hash);
+    if let Some(colors) = &object.mesh.colors {
         for c in colors {
-            [c.r, c.g, c.b, c.a].hash(&mut hash);
+            hash.write(&[c.r, c.g, c.b, c.a]);
         }
     }
-    [
-        object.color.r,
-        object.color.g,
-        object.color.b,
-        object.color.a,
-    ]
-    .hash(&mut hash);
+    let c = object.color;
     MeshFingerprint {
         geometry,
-        appearance: hash.finish(),
+        attributes: hash.finish(),
+        material: [
+            u32::from_le_bytes([c.r, c.g, c.b, c.a]),
+            object.roughness.to_bits(),
+            object.metallic.to_bits(),
+        ],
     }
 }
-fn batch_surfaces(objects: &mut Vec<SceneObject>) {
-    let mut result: Vec<SceneObject> = Vec::new();
-    for item in objects.drain(..) {
-        if is_print_layer(&item.groups)
-            && let Some(target) = result.iter_mut().find(|o| {
-                o.groups == item.groups
-                    && o.base_transform == item.base_transform
-                    && o.pcb_placed == item.pcb_placed
-                    && o.color == item.color
-                    && o.colors.is_none()
-                    && item.colors.is_none()
-            })
-        {
-            let offset = target.positions.len() as u32;
-            target.positions.extend(item.positions);
-            target.normals.extend(item.normals);
-            target
-                .indices
-                .extend(item.indices.iter().map(|i| i + offset));
-            continue;
-        }
-        result.push(item);
+
+fn hash_vectors(hash: &mut impl Hasher, points: &[Vec3]) {
+    points.len().hash(hash);
+    for p in points {
+        // Group each XY pair into one hash write; length is recorded once.
+        hash.write_u64(u64::from(p.x.to_bits()) | (u64::from(p.y.to_bits()) << 32));
+        hash.write_u32(p.z.to_bits());
     }
-    *objects = result;
 }
+
 fn edge_mesh_from_triangles(triangles: &[[Vec3; 3]]) -> MeshData {
     let iter = triangles.iter().map(|tri| tri.map(|p| [p.x, p.y, p.z]));
     let edges = feature_edges_from_triangles(iter, triangles.len());

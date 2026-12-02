@@ -263,13 +263,14 @@ impl GroundStage {
         for (object, bounds) in posed.filter(|(_, (low, high))| {
             low.z <= cap && high.x >= x && low.x < x + width && high.y >= y && low.y < y + height
         }) {
+            let triangles = object.triangles();
             let pose = object.world_transform();
             // Translation-only poses (board-placed models under `pcb_transform`)
             // keep the retained-footprint and coverage-proof fast path.
             if super::scene::is_pure_translation(pose) {
                 let offset = pose.w.truncate();
                 let mut footprint = object.shadow_footprint.borrow_mut();
-                if object.triangles.len() > MIN_COVERAGE_TRIANGLES
+                if triangles.len() > MIN_COVERAGE_TRIANGLES
                     && object.finite_shadow_vertices
                     && !footprint
                         .as_ref()
@@ -281,7 +282,7 @@ impl GroundStage {
                 raster.accumulate_mesh(
                     &mut self.shadow_grid,
                     &mut self.shadow_scratch,
-                    &object.triangles,
+                    triangles,
                     offset,
                     bounds,
                     &mut footprint,
@@ -289,8 +290,7 @@ impl GroundStage {
             } else {
                 raster.accumulate(
                     &mut self.shadow_grid,
-                    object
-                        .triangles
+                    triangles
                         .iter()
                         .map(|triangle| triangle.map(|p| (pose * p.extend(1.0)).truncate())),
                 );
@@ -298,11 +298,12 @@ impl GroundStage {
         }
         dense_misses.sort_unstable_by(|a, b| a.2.0.z.total_cmp(&b.2.0.z));
         for (object, offset, bounds) in dense_misses {
-            if !raster.covered(&self.shadow_grid, bounds, object.triangles.len()) {
+            let triangles = object.triangles();
+            if !raster.covered(&self.shadow_grid, bounds, triangles.len()) {
                 raster.accumulate_mesh(
                     &mut self.shadow_grid,
                     &mut self.shadow_scratch,
-                    &object.triangles,
+                    triangles,
                     offset,
                     bounds,
                     &mut object.shadow_footprint.borrow_mut(),
