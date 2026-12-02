@@ -64,12 +64,11 @@ Reviewed by Claude Opus 5.5 (High) before execution.
 
 ---
 
-## Wave 3 — Structural Body-IR Unification (Sequential)
+## Wave 3 — Structural Body-IR Unification (Partial — Follow-Up Tracked)
 
-- [ ] Add `BodyOp::id()` in `contracts/rust/src/case.rs` (deduplicating `op_id` in `layered.rs` and `sculpting.rs`).
-- [ ] Add an inventory test over all demo boards & architectures listing bodies that still emit empty `ops`.
-- [ ] Lower remaining bodies to `BodyOp` (evaluating `pcb_source` plates and `gasket` fillets), then delete legacy dual branches (`LegacyCutDedup`, `motion::legacy_sections`, `joints.rs` legacy half, `cad/core` `build_regions`/`preview_regions`/`has_legacy_features`, and retired contract fields where fully lowered).
-- [ ] Full STEP/STL parity, `core/tests/fixtures/boundary`, `case-live` drag suite, `check.py`, and read-only review.
+- [x] Add `BodyOp::id()` in `contracts/rust/src/case.rs` (deduplicating `op_id` in `cad/core/src/layered.rs`, `core/crates/kernel/src/case/validate_ops.rs`, and `core/crates/mechanical/src/mechanical/compilers/exact_lowering.rs`).
+- [x] Add `body_ir_inventory.rs` test over all demo boards & architectures (13 populated vs 143 empty-`ops` bodies).
+- [ ] **Deferred follow-up:** Full `BodyOp` cutover requires migrating downstream readers in `core/crates/artifact` (`mechanical_plate.rs`), `core/crates/engine` (`keycaps.rs`), `web/crates/{runtime,case,workspaces}`, and `cad/core/tests/fixtures/*.prepared.json` before `build_regions`/`preview_regions`/`LegacyCutDedup`/`legacy_sections` can be deleted.
 
 ---
 
