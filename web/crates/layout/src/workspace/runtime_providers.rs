@@ -73,7 +73,7 @@ impl PartialEq for LayoutRuntimeBundle {
     fn eq(&self, other: &Self) -> bool {
         self.input == other.input
             && self.layout_state == other.layout_state
-            && self.tree_cell_anchor == other.tree_cell_anchor
+            && Rc::ptr_eq(&self.tree_cell_anchor, &other.tree_cell_anchor)
             && self.matrix_inspector == other.matrix_inspector
             && self.matrix_transform_inspector == other.matrix_transform_inspector
             && self.matrix_setup == other.matrix_setup
