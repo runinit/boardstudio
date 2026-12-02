@@ -54,6 +54,7 @@ pub(crate) fn Editor() -> Element {
 
 #[component]
 fn WorkspaceRouter() -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:workspace_switch");
     let store = use_app_store();
     let runtime = store.runtime();
     let prewarm_task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));

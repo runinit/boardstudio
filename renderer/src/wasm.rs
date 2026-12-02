@@ -840,8 +840,11 @@ impl Renderer {
 
     fn submit_scene(&mut self, value: JsValue, retain_models: bool) -> Result<bool, JsValue> {
         let _span = PerfSpan::new("bs:set_scene");
-        let input: SceneInput = serde_wasm_bindgen::from_value(value)
-            .map_err(|error| JsValue::from_str(&format!("Invalid 3D scene: {error}")))?;
+        let input: SceneInput = {
+            let _span = PerfSpan::new("bs:set_scene_deserialize");
+            serde_wasm_bindgen::from_value(value)
+                .map_err(|error| JsValue::from_str(&format!("Invalid 3D scene: {error}")))?
+        };
         if is_stale_scene_revision(self.revision, input.revision) {
             return Ok(false);
         }
@@ -849,7 +852,10 @@ impl Renderer {
         if !retain_models && requested != 0 {
             return Ok(false);
         }
-        let scene = build_scene(input)?;
+        let scene = {
+            let _span = PerfSpan::new("bs:build_scene");
+            build_scene(input)?
+        };
         if requested != 0
             && scene
                 .objects
@@ -860,6 +866,7 @@ impl Renderer {
         {
             return Ok(false);
         }
+        let _span = PerfSpan::new("bs:accept_scene");
         self.accept_scene(scene)
     }
 
@@ -1074,15 +1081,21 @@ impl Renderer {
         // Coalesced directional shadow pass: `patchBodies`/`setState` storms
         // only mark it dirty, so at most one 1024px depth render happens here
         // right before the first visible frame that needs it.
-        self.flush_directional_shadow();
-        if let Some(ss) = &self.supersample {
-            let mut ss_camera = self.camera.clone();
-            ss_camera.set_viewport(ss.viewport());
-            self.render_into(ss.render_target(), &ss_camera);
-            ss.blit_to_screen(&self.context);
-        } else {
-            let target = RenderTarget::screen(&self.context, self.width, self.height);
-            self.render_into(&target, &self.camera);
+        {
+            let _span = PerfSpan::new("bs:shadow_pass");
+            self.flush_directional_shadow();
+        }
+        {
+            let _span = PerfSpan::new("bs:draw_pass");
+            if let Some(ss) = &self.supersample {
+                let mut ss_camera = self.camera.clone();
+                ss_camera.set_viewport(ss.viewport());
+                self.render_into(ss.render_target(), &ss_camera);
+                ss.blit_to_screen(&self.context);
+            } else {
+                let target = RenderTarget::screen(&self.context, self.width, self.height);
+                self.render_into(&target, &self.camera);
+            }
         }
         Ok(())
     }

@@ -204,6 +204,7 @@ impl Runtime {
                 .map_err(|error| format!("{error:?}"))?;
             serde_json::to_vec(&source).map_err(|error| error.to_string())?
         };
+        let rtt_start = crate::perf::now();
         let (worker, reply) = {
             let _span = crate::perf::PerfSpan::new("bs:mech_rtt");
             let worker = self
@@ -212,6 +213,7 @@ impl Runtime {
             let reply = worker.resolve(bytes).await;
             (worker, reply)
         };
+        let rtt_end = crate::perf::now();
         self.mechanical_worker.finish_worker(&worker, reply.is_ok());
         // The worker handles one frame at a time. Reject superseded replies before
         // copying them into page WASM or decoding them. A still-current result
@@ -220,12 +222,46 @@ impl Runtime {
         let buffer = reply.inspect_err(|error| {
             self.alert(format!("Could not resolve the accepted Case: {error}"));
         })?;
-        let _decode_span = crate::perf::PerfSpan::new("bs:mech_decode");
-        let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
-        let resolution: MechanicalResolution = serde_json::from_slice(&bytes).map_err(|error| {
-            self.mechanical_worker.finish_worker(&worker, false);
-            format!("Invalid mechanical worker output: {error}")
-        })?;
+        let resolution: MechanicalResolution = {
+            let _decode_span = crate::perf::PerfSpan::new("bs:mech_decode");
+            let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
+            serde_json::from_slice(&bytes).map_err(|error| {
+                self.mechanical_worker.finish_worker(&worker, false);
+                format!("Invalid mechanical worker output: {error}")
+            })?
+        };
+        if let Some(timings) = resolution.worker_timings.as_ref()
+            && rtt_start >= 0.0
+            && rtt_end >= rtt_start
+        {
+            let mut cursor = rtt_start;
+            for (name, dur) in [
+                ("bs:mech_worker_parse_request", timings.parse_request_ms),
+                (
+                    "bs:mech_worker_effective_document",
+                    timings.effective_document_ms,
+                ),
+                (
+                    "bs:mech_worker_resolve_accepted",
+                    timings.resolve_accepted_ms,
+                ),
+                (
+                    "bs:mech_worker_effective_inputs",
+                    timings.effective_inputs_ms,
+                ),
+                (
+                    "bs:mech_worker_counterpart_inputs",
+                    timings.counterpart_inputs_ms,
+                ),
+            ] {
+                if dur >= 0.0 {
+                    let end = (cursor + dur).min(rtt_end);
+                    let clamped = (end - cursor).max(0.0);
+                    crate::perf::record_duration(name, cursor, clamped);
+                    cursor = end;
+                }
+            }
+        }
         publish_mechanical_resolution(accepted, scope, resolution)
             .map(|(assembly, _)| assembly)
             .map_err(|error| format!("{error:?}"))

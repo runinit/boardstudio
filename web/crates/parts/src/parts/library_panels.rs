@@ -121,6 +121,7 @@ pub fn PartsLibraryPanel(
     on_place_assembly: EventHandler<crate::objects::MatrixPlacementSource>,
     on_open_customize: EventHandler<()>,
 ) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:parts_library");
     let mut category = use_signal(|| CatalogCategory::All);
     let mut generation = use_context::<PartsSelectionGeneration>().0;
     let mut preview_activation = use_context::<PartsPreviewActivation>().0;

@@ -58,6 +58,16 @@ impl MechanicalOutline<'_> {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MechanicalTimings {
+    pub parse_request_ms: f64,
+    pub effective_document_ms: f64,
+    pub resolve_accepted_ms: f64,
+    pub effective_inputs_ms: f64,
+    pub counterpart_inputs_ms: f64,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct MechanicalResolution {
     pub assembly: MechanicalAssembly,
@@ -67,6 +77,8 @@ pub struct MechanicalResolution {
     /// pass, so CAD generation does not prepare the same case again on the page.
     #[serde(default)]
     pub prepared: Option<PreparedCaseAssemblyIR>,
+    #[serde(default)]
+    pub worker_timings: Option<MechanicalTimings>,
 }
 
 impl MechanicalRequest<'_> {
@@ -74,10 +86,18 @@ impl MechanicalRequest<'_> {
         mut self,
         proposals: &mut ClosureProposalCache,
     ) -> Result<MechanicalResolution, String> {
-        let (effective, _) =
-            effective_document_with_contours(&self.document, &self.target, &self.board_contours)?;
+        let effective_doc_start = crate::perf::now();
+        let (effective, _) = {
+            let _span = crate::perf::PerfSpan::new("bs:worker_effective_document");
+            effective_document_with_contours(&self.document, &self.target, &self.board_contours)?
+        };
+        let effective_document_ms = crate::perf::elapsed_ms(effective_doc_start);
         let outline = self.outline.take().map(MechanicalOutline::into_projection);
-        Ok(self.resolve(&effective, outline.as_ref(), proposals))
+        let mut resolution = self.resolve(&effective, outline.as_ref(), proposals);
+        if let Some(timings) = resolution.worker_timings.as_mut() {
+            timings.effective_document_ms = effective_document_ms;
+        }
+        Ok(resolution)
     }
 
     pub fn resolve(
@@ -99,13 +119,23 @@ impl MechanicalRequest<'_> {
         });
         // Finalization prepares `assembly.case` and nothing after it edits the
         // case IR, so this is exactly the CAD preparation for the assembly.
-        let (mut assembly, prepared) = resolve_accepted(
-            project_document(effective).geometry(),
-            contours,
-            accepted_outline,
-            proposals,
-        );
-        let inputs = effective_inputs(&self.document, &self.board_contours, &self.target).ok();
+        let resolve_start = crate::perf::now();
+        let (mut assembly, prepared) = {
+            let _span = crate::perf::PerfSpan::new("bs:worker_resolve_accepted");
+            resolve_accepted(
+                project_document(effective).geometry(),
+                contours,
+                accepted_outline,
+                proposals,
+            )
+        };
+        let resolve_accepted_ms = crate::perf::elapsed_ms(resolve_start);
+        let inputs_start = crate::perf::now();
+        let inputs = {
+            let _span = crate::perf::PerfSpan::new("bs:worker_effective_inputs");
+            effective_inputs(&self.document, &self.board_contours, &self.target).ok()
+        };
+        let effective_inputs_ms = crate::perf::elapsed_ms(inputs_start);
         if effective
             .hardware
             .as_ref()
@@ -122,12 +152,35 @@ impl MechanicalRequest<'_> {
                     .cloned(),
             );
         }
-        let counterpart_inputs = self.counterpart_inputs();
+        let counterpart_start = crate::perf::now();
+        let counterpart_inputs = {
+            let _span = crate::perf::PerfSpan::new("bs:worker_counterpart_inputs");
+            self.counterpart_inputs()
+        };
+        let counterpart_inputs_ms = crate::perf::elapsed_ms(counterpart_start);
+        #[cfg(target_arch = "wasm32")]
+        let worker_timings = Some(MechanicalTimings {
+            parse_request_ms: 0.0,
+            effective_document_ms: 0.0,
+            resolve_accepted_ms,
+            effective_inputs_ms,
+            counterpart_inputs_ms,
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let worker_timings = {
+            let _ = (
+                resolve_accepted_ms,
+                effective_inputs_ms,
+                counterpart_inputs_ms,
+            );
+            None
+        };
         MechanicalResolution {
             assembly,
             inputs,
             counterpart_inputs,
             prepared,
+            worker_timings,
         }
     }
 
@@ -162,8 +215,12 @@ fn resolve_frame_with_cache(
     cache: &mut Option<(u64, String, ClosureProposalCache)>,
     frame: &[u8],
 ) -> Result<(Vec<u8>, bool), String> {
-    let request: MechanicalRequest<'_> =
-        serde_json::from_slice(frame).map_err(|error| error.to_string())?;
+    let parse_start = crate::perf::now();
+    let request: MechanicalRequest<'_> = {
+        let _span = crate::perf::PerfSpan::new("bs:worker_parse_request");
+        serde_json::from_slice(frame).map_err(|error| error.to_string())?
+    };
+    let parse_request_ms = crate::perf::elapsed_ms(parse_start);
     let reset = cache.as_ref().is_some_and(|(epoch, id, _)| {
         *epoch != request.session_epoch || *id != request.document.id
     });
@@ -177,8 +234,16 @@ fn resolve_frame_with_cache(
             ClosureProposalCache::default(),
         )
     });
-    let resolution = request.resolve_frame(proposals)?;
-    let bytes = serde_json::to_vec(&resolution).map_err(|error| error.to_string())?;
+    let mut resolution = request.resolve_frame(proposals)?;
+    if let Some(timings) = resolution.worker_timings.as_mut() {
+        timings.parse_request_ms = parse_request_ms;
+    } else {
+        let _ = parse_request_ms;
+    }
+    let bytes = {
+        let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
+        serde_json::to_vec(&resolution).map_err(|error| error.to_string())?
+    };
     Ok((bytes, reset))
 }
 

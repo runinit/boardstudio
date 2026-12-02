@@ -154,6 +154,7 @@ fn render_layout_svg(
     focused_keycaps_finding: Option<FocusedFinding>,
     handlers: &CanvasEventHandlers,
 ) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:layout_scene");
     let bundle = input.bundle;
     let camera = input.camera;
     let bridge = match input

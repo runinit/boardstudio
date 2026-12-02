@@ -48,50 +48,110 @@ class BenchWorkspacesTests(unittest.TestCase):
             saved = json.loads(out.read_text())
             self.assertEqual(len(saved["traceEvents"]), 3)
 
-    def test_slice_trace_window_keeps_metadata_and_overlapping_events(self):
+    def test_trace_categories_and_slice_preserves_cpu_profile_events(self):
+        self.assertIn("disabled-by-default-v8.cpu_profiler", bench.TRACE_CATEGORIES)
         events = [
             {"ph": "M", "name": "thread_name", "ts": 0},
+            {"ph": "P", "name": "Profile", "ts": 50},
+            {"ph": "P", "name": "ProfileChunk", "ts": 200},
             {"ph": "X", "name": "before", "ts": 100, "dur": 50},
             {"ph": "R", "name": bench.TRACE_START_MARK, "ts": 1000},
             {"ph": "X", "name": "inside", "ts": 1100, "dur": 200},
             {"ph": "X", "name": "spanning_start", "ts": 900, "dur": 200},
+            {"ph": "P", "name": "ProfileChunk", "ts": 1500},
             {"ph": "R", "name": bench.TRACE_END_MARK, "ts": 2000},
+            {"ph": "P", "name": "ProfileChunk", "ts": 2200},
             {"ph": "X", "name": "after", "ts": 2500, "dur": 100},
         ]
         sliced = bench.slice_trace_window(events)
-        names = [e["name"] for e in sliced]
-        self.assertEqual(names, ["thread_name", bench.TRACE_START_MARK, "inside", "spanning_start", bench.TRACE_END_MARK])
+        names = [(e["name"], e["ts"]) for e in sliced]
+        self.assertEqual(
+            names,
+            [
+                ("thread_name", 0),
+                ("Profile", 50),
+                ("ProfileChunk", 200),
+                (bench.TRACE_START_MARK, 1000),
+                ("inside", 1100),
+                ("spanning_start", 900),
+                ("ProfileChunk", 1500),
+                (bench.TRACE_END_MARK, 2000),
+            ],
+        )
 
-    def test_median_rows_preserves_new_metrics_and_phases(self):
+    def test_median_rows_preserves_post_paint_unattributed_and_phase_objects(self):
+        def ph(s, c=1, end=10.0, after=False):
+            return {"sum": s, "count": c, "maxEndRelMs": end, "afterEnd": after}
+
         runs = [
             [{
                 "demo": "Split 42", "phase": "cold tabs", "action": "Keycaps → Case",
                 "raf1Ms": 10.0, "ms": 20.0, "contentMs": 500.0, "stableMs": 550.0,
-                "gpuWaitMs": 80.0, "maxLoafMs": 90.0, "totalBlockingMs": 40.0,
-                "phases": {"bs:preview_pcb": 60.0, "bs:mech_rtt": 120.0},
-                "settlePhases": {"bs:case_auto_gen": 10.0},
+                "unattributedMs": 80.0, "maxLoafMs": 90.0, "totalBlockingMs": 40.0,
+                "postPaintMaxLoafMs": 45.0, "postPaintTbtMs": 12.0, "postPaintUnattributedMs": 5.0,
+                "sceneSubmissions": 1, "stableSceneSubmissions": 2,
+                "phases": {"bs:preview_pcb": ph(60.0, 1, 55.0, False), "bs:mech_rtt": ph(120.0, 1, 510.0, True)},
+                "postPaintPhases": {"bs:case_viewport_build": ph(40.0, 2, 42.0, False)},
+                "settlePhases": {"bs:case_auto_gen": ph(10.0, 1, 15.0, False)},
             }],
             [{
                 "demo": "Split 42", "phase": "cold tabs", "action": "Keycaps → Case",
                 "raf1Ms": 14.0, "ms": 26.0, "contentMs": 520.0, "stableMs": 600.0,
-                "gpuWaitMs": 100.0, "maxLoafMs": 110.0, "totalBlockingMs": 60.0,
-                "phases": {"bs:preview_pcb": 70.0},
+                "unattributedMs": 100.0, "maxLoafMs": 110.0, "totalBlockingMs": 60.0,
+                "postPaintMaxLoafMs": 52.0, "postPaintTbtMs": 20.0, "postPaintUnattributedMs": 9.0,
+                "sceneSubmissions": 1, "stableSceneSubmissions": 3,
+                "phases": {"bs:preview_pcb": ph(70.0, 1, 65.0, True)},
+                "postPaintPhases": {"bs:case_viewport_build": ph(46.0, 1, 50.0, False)},
             }],
             [{
                 "demo": "Split 42", "phase": "cold tabs", "action": "Keycaps → Case",
                 "raf1Ms": 12.0, "ms": 22.0, "contentMs": 510.0, "stableMs": 580.0,
-                "gpuWaitMs": 90.0, "maxLoafMs": 100.0, "totalBlockingMs": 50.0,
-                "phases": {"bs:preview_pcb": 65.0, "bs:mech_rtt": 150.0},
-                "settlePhases": {"bs:case_auto_gen": 12.0},
+                "unattributedMs": 90.0, "maxLoafMs": 100.0, "totalBlockingMs": 50.0,
+                "postPaintMaxLoafMs": 48.0, "postPaintTbtMs": 15.0, "postPaintUnattributedMs": 7.0,
+                "sceneSubmissions": 2, "stableSceneSubmissions": 2,
+                "phases": {"bs:preview_pcb": ph(65.0, 2, 60.0, False), "bs:mech_rtt": ph(150.0, 1, 530.0, True)},
+                "postPaintPhases": {"bs:case_viewport_build": ph(42.0, 3, 45.0, True)},
+                "settlePhases": {"bs:case_auto_gen": ph(12.0, 1, 18.0, False)},
             }],
         ]
         medians = bench.median_rows(runs)
         self.assertEqual(len(medians), 1)
         row = medians[0]
         self.assertEqual(row["stableMs"], 580.0)
-        self.assertEqual(row["gpuWaitMs"], 90.0)
-        self.assertEqual(row["phases"], {"bs:mech_rtt": 120.0, "bs:preview_pcb": 65.0})
-        self.assertEqual(row["settlePhases"], {"bs:case_auto_gen": 10.0})
+        self.assertEqual(row["unattributedMs"], 90.0)
+        self.assertEqual(row["postPaintMaxLoafMs"], 48.0)
+        self.assertEqual(row["postPaintTbtMs"], 15.0)
+        self.assertEqual(row["postPaintUnattributedMs"], 7.0)
+        self.assertEqual(row["sceneSubmissions"], 1)
+        self.assertEqual(row["stableSceneSubmissions"], 2)
+        self.assertEqual(
+            row["phases"],
+            {
+                "bs:mech_rtt": ph(120.0, 1, 510.0, True),
+                "bs:preview_pcb": ph(65.0, 1, 60.0, False),
+            },
+        )
+        self.assertEqual(
+            row["postPaintPhases"],
+            {"bs:case_viewport_build": ph(42.0, 2, 45.0, False)},
+        )
+        self.assertEqual(row["settlePhases"], {"bs:case_auto_gen": ph(10.0, 1, 15.0, False)})
+
+    def test_measure_and_settle_scripts_include_post_paint_and_unattributed_fields(self):
+        for token in (
+            "postPaintMaxLoafMs",
+            "postPaintTbtMs",
+            "postPaintUnattributedMs",
+            "postPaintLoafScripts",
+            "postPaintPhases",
+            "stableSceneSubmissions",
+            "unattributedMs",
+            "settleUnattributedMs",
+            "maxEndRelMs",
+            "afterEnd",
+            "readSceneSubmissions",
+        ):
+            self.assertIn(token, bench.MEASURE + bench.SETTLE_SCRIPT)
 
 
 if __name__ == "__main__":

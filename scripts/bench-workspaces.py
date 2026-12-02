@@ -38,7 +38,10 @@ TAB_READY = {
     "Case": CASE_CANVAS,
     "Parts": 'svg[role="img"][aria-label$=" footprint preview"], #stage-2d svg, [role="status"]',
 }
-TRACE_CATEGORIES = "devtools.timeline,disabled-by-default-devtools.timeline.frame,gpu,cc,viz,blink.user_timing"
+TRACE_CATEGORIES = (
+    "devtools.timeline,disabled-by-default-devtools.timeline.frame,"
+    "disabled-by-default-v8.cpu_profiler,gpu,cc,viz,blink.user_timing"
+)
 TRACE_START_MARK = "__bench_trace_start"
 TRACE_END_MARK = "__bench_trace_end"
 
@@ -114,18 +117,25 @@ try {
 """
 
 # Shared JS helpers injected into MEASURE and settle_with_loaf:
-# - `computeGpuWaitMs(entry)`: estimates compositor/GPU/raster wait outside JS
-#   scripts for one LoAF entry:
-#     * If `scripts` is empty, the entire LoAF `duration` is non-script wait.
+# - `computeUnattributedMs(entry)`: computes non-script LoAF frame duration
+#   outside JS scripts for one LoAF entry (this includes browser style, layout,
+#   paint, compositor back-pressure, and GPU/SwiftShader raster wait):
+#     * If `scripts` is empty, the entire LoAF `duration` is unattributed.
 #     * Otherwise, sum:
-#       1) pre-render idle/wait before `renderStart`:
+#       1) pre-render non-script time before `renderStart`:
 #          `max(0, renderStart - lastPreRenderScriptEnd)` (when `renderStart > startTime`)
 #       2) post-script tail through `frameEnd = startTime + duration`:
 #          `max(0, frameEnd - max(renderStart || startTime, lastScriptEnd))`
-#   This excludes main-thread JS/WASM script execution while capturing both
-#   compositor back-pressure before render and GPU/SwiftShader raster stalls.
+# - Window attribution (avoids double-counting across [start, endTime],
+#   (endTime, stableAt], and (settleStart, settleEnd]):
+#     * Primary action window (`strictStart = false`): matches entries with
+#       `end >= windowStart && startTime <= windowEnd`; spans spilling past
+#       `windowEnd` are included here and flagged `afterEnd: true`.
+#     * Post-paint / settle windows (`strictStart = true`): match entries with
+#       `startTime > windowStart && startTime <= windowEnd`, so entries already
+#       attributed to an earlier window are never double-counted.
 LOAF_AND_PHASES_HELPERS = """
-function computeGpuWaitMs(e) {
+function computeUnattributedMs(e) {
     const scripts = Array.isArray(e.scripts) ? e.scripts : [];
     const frameEnd = e.startTime + e.duration;
     if (!scripts.length) return e.duration;
@@ -144,17 +154,21 @@ function computeGpuWaitMs(e) {
     const postScriptWait = Math.max(0, frameEnd - tailAnchor);
     return Math.min(e.duration, preRenderWait + postScriptWait);
 }
-function summarizeLoafWindow(windowStart, windowEnd) {
-    const entries = (window.__benchLoaf?.entries || [])
-        .filter(e => e.startTime + e.duration >= windowStart && e.startTime <= windowEnd);
+function summarizeLoafWindow(windowStart, windowEnd, strictStart = false) {
+    const entries = (window.__benchLoaf?.entries || []).filter(e => {
+        if (strictStart) {
+            return e.startTime > windowStart && e.startTime <= windowEnd;
+        }
+        return e.startTime + e.duration >= windowStart && e.startTime <= windowEnd;
+    });
     let maxLoafMs = 0;
     let totalBlockingMs = 0;
-    let gpuWaitMs = 0;
+    let unattributedMs = 0;
     const allScripts = [];
     for (const e of entries) {
         if (e.duration > maxLoafMs) maxLoafMs = e.duration;
         totalBlockingMs += e.blockingDuration;
-        gpuWaitMs += computeGpuWaitMs(e);
+        unattributedMs += computeUnattributedMs(e);
         for (const s of (e.scripts || [])) {
             if (s.duration >= 5) {
                 allScripts.push({
@@ -170,23 +184,38 @@ function summarizeLoafWindow(windowStart, windowEnd) {
     return {
         maxLoafMs,
         totalBlockingMs,
-        gpuWaitMs,
+        unattributedMs,
         loafScripts: allScripts.slice(0, 3),
     };
 }
-function summarizePhasesWindow(windowStart, windowEnd) {
+function summarizePhasesWindow(windowStart, windowEnd, strictStart = false) {
     const entries = (typeof performance.getEntriesByType === 'function')
         ? performance.getEntriesByType('measure')
         : [];
-    const totals = {};
+    const grouped = {};
     for (const e of entries) {
-        if (e.startTime + e.duration >= windowStart && e.startTime <= windowEnd) {
-            totals[e.name] = (totals[e.name] || 0) + e.duration;
+        const eEnd = e.startTime + e.duration;
+        const matches = strictStart
+            ? (e.startTime > windowStart && e.startTime <= windowEnd)
+            : (eEnd >= windowStart && e.startTime <= windowEnd);
+        if (!matches) continue;
+        let bucket = grouped[e.name];
+        if (!bucket) {
+            bucket = grouped[e.name] = {sum: 0, count: 0, maxEnd: -Infinity};
         }
+        bucket.sum += e.duration;
+        bucket.count += 1;
+        if (eEnd > bucket.maxEnd) bucket.maxEnd = eEnd;
     }
     const phases = {};
-    for (const key of Object.keys(totals).sort()) {
-        phases[key] = Math.round(totals[key] * 100) / 100;
+    for (const key of Object.keys(grouped).sort()) {
+        const b = grouped[key];
+        phases[key] = {
+            sum: Math.round(b.sum * 100) / 100,
+            count: b.count,
+            maxEndRelMs: Math.round((b.maxEnd - windowStart) * 100) / 100,
+            afterEnd: b.maxEnd > windowEnd,
+        };
     }
     return phases;
 }
@@ -213,8 +242,16 @@ const click = target => target.dispatchEvent(new MouseEvent(
 // After capturing `postReadyInputMs` and the `endTime` LoAF/phases snapshot,
 // we observe rAF spacing until 3 consecutive callbacks arrive < 20 ms apart
 // (capped at 2000 ms after `endTime`) to report `stableMs`.
+function readSceneSubmissions(fallbackEl, readySel, contentReadySel) {
+    const el = (contentReadySel ? pick(contentReadySel) : null)
+        || (readySel ? pick(readySel) : null)
+        || pick('canvas[data-renderer-state="active"][data-case-viewer-canvas]')
+        || pick('#stage-3d canvas[data-renderer-state="active"][data-render-submissions]')
+        || (fallbackEl && fallbackEl.isConnected ? fallbackEl : null);
+    return Number(el?.dataset?.sceneSubmissions || fallbackEl?.dataset?.sceneSubmissions || 0);
+}
 function finish(contentEl, endTime) {
-    const count = Number(contentEl?.dataset.sceneSubmissions || 0);
+    const count = readSceneSubmissions(contentEl, ready, contentReady);
     const probeStart = performance.now();
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {
@@ -224,11 +261,15 @@ function finish(contentEl, endTime) {
             const after = new MessageChannel();
             after.port1.onmessage = () => {
                 window.__benchLoaf?.drain();
-                const loaf = summarizeLoafWindow(start, endTime);
-                const phases = summarizePhasesWindow(start, endTime);
+                const loaf = summarizeLoafWindow(start, endTime, false);
+                const phases = summarizePhasesWindow(start, endTime, false);
                 let lastRaf = firstAfterEnd;
                 let streak = (firstAfterEnd - endTime) < 20 ? 1 : 0;
-                const emit = stableMs => {
+                const emit = (stableMs, stableAt) => {
+                    window.__benchLoaf?.drain();
+                    const postLoaf = summarizeLoafWindow(endTime, stableAt, true);
+                    const postPhases = summarizePhasesWindow(endTime, stableAt, true);
+                    const stableSceneSubmissions = readSceneSubmissions(contentEl, ready, contentReady);
                     const payload = {
                         ms: activePaintMs ?? (endTime - start),
                         raf1Ms: activeMatchMs ?? (endTime - start),
@@ -237,12 +278,18 @@ function finish(contentEl, endTime) {
                         postReadyInputMs,
                         maxLoafMs: loaf.maxLoafMs,
                         totalBlockingMs: loaf.totalBlockingMs,
-                        gpuWaitMs: loaf.gpuWaitMs,
+                        unattributedMs: loaf.unattributedMs,
                         stableMs,
+                        postPaintMaxLoafMs: postLoaf.maxLoafMs,
+                        postPaintTbtMs: postLoaf.totalBlockingMs,
+                        postPaintUnattributedMs: postLoaf.unattributedMs,
                         sceneSubmissions: count,
+                        stableSceneSubmissions,
                     };
                     if (loaf.loafScripts.length) payload.loafScripts = loaf.loafScripts;
                     if (Object.keys(phases).length) payload.phases = phases;
+                    if (postLoaf.loafScripts.length) payload.postPaintLoafScripts = postLoaf.loafScripts;
+                    if (Object.keys(postPhases).length) payload.postPaintPhases = postPhases;
                     done(payload);
                 };
                 function waitStable() {
@@ -254,9 +301,9 @@ function finish(contentEl, endTime) {
                     }
                     lastRaf = now;
                     if (streak >= 3) {
-                        emit(now - start);
+                        emit(now - start, now);
                     } else if (now - endTime >= 2000) {
-                        emit(null);
+                        emit(null, now);
                     } else {
                         requestAnimationFrame(waitStable);
                     }
@@ -322,12 +369,12 @@ SETTLE_SCRIPT = LOAF_AND_PHASES_HELPERS + """
 const start = arguments[0];
 const end = performance.now();
 window.__benchLoaf?.drain();
-const loaf = summarizeLoafWindow(start, end);
-const phases = summarizePhasesWindow(start, end);
+const loaf = summarizeLoafWindow(start, end, true);
+const phases = summarizePhasesWindow(start, end, true);
 const out = {
     settleMaxLoafMs: loaf.maxLoafMs,
     settleTotalBlockingMs: loaf.totalBlockingMs,
-    settleGpuWaitMs: loaf.gpuWaitMs,
+    settleUnattributedMs: loaf.unattributedMs,
 };
 if (Object.keys(phases).length) out.settlePhases = phases;
 return out;
@@ -429,11 +476,14 @@ def slice_trace_window(events: list[dict]) -> list[dict]:
         return events
     sliced = []
     for event in events:
-        if event.get("ph") == "M":
+        if event.get("ph") == "M" or event.get("name") == "Profile":
             sliced.append(event)
             continue
         ts = event.get("ts")
         if not isinstance(ts, (int, float)):
+            continue
+        if event.get("name") == "ProfileChunk" and ts <= t1:
+            sliced.append(event)
             continue
         dur = event.get("dur")
         end_ts = ts + dur if isinstance(dur, (int, float)) and dur > 0 else ts
@@ -653,14 +703,29 @@ def add_adjacent_sums(rows):
 
 NUMERIC = (
     "raf1Ms", "ms", "contentMs", "adjMs", "stableMs", "postReadyInputMs",
-    "maxLoafMs", "totalBlockingMs", "gpuWaitMs",
-    "settleMaxLoafMs", "settleTotalBlockingMs", "settleGpuWaitMs",
-    "sceneSubmissions",
+    "maxLoafMs", "totalBlockingMs", "unattributedMs",
+    "postPaintMaxLoafMs", "postPaintTbtMs", "postPaintUnattributedMs",
+    "settleMaxLoafMs", "settleTotalBlockingMs", "settleUnattributedMs",
+    "sceneSubmissions", "stableSceneSubmissions",
 )
 
 
+def median_phase_entry(entries, total_runs):
+    sums = [e["sum"] if isinstance(e, dict) else float(e or 0.0) for e in entries]
+    counts = [e["count"] if isinstance(e, dict) else (1 if e else 0) for e in entries]
+    max_ends = [e["maxEndRelMs"] if isinstance(e, dict) else 0.0 for e in entries]
+    after_count = sum(1 for e in entries if isinstance(e, dict) and e.get("afterEnd"))
+    med_count = statistics.median(counts)
+    return {
+        "sum": round(statistics.median(sums), 2),
+        "count": int(med_count) if float(med_count).is_integer() else round(med_count, 2),
+        "maxEndRelMs": round(statistics.median(max_ends), 2),
+        "afterEnd": after_count * 2 >= total_runs,
+    }
+
+
 def median_rows(runs):
-    """Median of each numeric field (and per-phase User Timing totals) per (demo, phase, action)."""
+    """Median of each numeric field (and per-phase User Timing summaries) per (demo, phase, action)."""
     groups = {}
     for rows in runs:
         for row in rows:
@@ -675,11 +740,11 @@ def median_rows(runs):
             values = [entry[field] for entry in rows if entry.get(field) is not None]
             if values:
                 row[field] = statistics.median(values)
-        for phase_field in ("phases", "settlePhases"):
+        for phase_field in ("phases", "postPaintPhases", "settlePhases"):
             all_keys = sorted({k for entry in rows for k in (entry.get(phase_field) or {})})
             if all_keys:
                 row[phase_field] = {
-                    k: round(statistics.median([(entry.get(phase_field) or {}).get(k, 0.0) for entry in rows]), 2)
+                    k: median_phase_entry([(entry.get(phase_field) or {}).get(k) for entry in rows], len(rows))
                     for k in all_keys
                 }
         medians.append(row)
@@ -696,27 +761,31 @@ def print_table(rows, *, with_demo, repeats, settle_ms):
         ("postReadyInputMs", "postInputMs"),
         ("maxLoafMs", "maxLoafMs"),
         ("totalBlockingMs", "totalBlockingMs"),
-        ("gpuWaitMs", "gpuWaitMs"),
+        ("unattributedMs", "unattributedMs"),
+        ("postPaintMaxLoafMs", "postMaxLoafMs"),
+        ("postPaintTbtMs", "postTbtMs"),
         ("settleMaxLoafMs", "settleMaxLoafMs"),
         ("settleTotalBlockingMs", "settleTotalBlockingMs"),
-        ("sceneSubmissions", "Scene submissions"),
+        ("sceneSubmissions", "Scene subs"),
+        ("stableSceneSubmissions", "Stable subs"),
     ]
     head = (["Demo"] if with_demo else []) + ["Phase", "Action"] + [title for _, title in columns]
     align = (["---"] if with_demo else []) + ["---", "---"] + ["---:"] * len(columns)
     if repeats > 1:
         print(f"\nMedians over {repeats} runs.")
     if settle_ms > 0:
-        print(f"Each action is followed by a {settle_ms} ms settle; settle* columns report work it deferred past its paint.")
+        print(f"Each action is followed by a {settle_ms} ms settle; settle* columns report work it deferred past stable.")
     else:
         print("Back-to-back switches (--settle-ms 0): a row can include the previous switch's deferred work; compare adjMs.")
     print("adjMs = this tab switch + the next one; spillover past raf2 raises it even when this row's ms drops.")
+    print("unattributedMs = non-script LoAF frame duration (style/layout/paint/GPU wait); post* = (endTime, stableMs] before settle.")
     print("\n| " + " | ".join(head) + " |")
     print("| " + " | ".join(align) + " |")
     for row in rows:
         cells = ([row["demo"]] if with_demo else []) + [row["phase"], row["action"]]
         for field, _ in columns:
             value = row.get(field)
-            if field == "sceneSubmissions":
+            if field in ("sceneSubmissions", "stableSceneSubmissions"):
                 cells.append(f"{value:g}" if value else "—")
             else:
                 cells.append("—" if value is None else f"{value:.2f}")

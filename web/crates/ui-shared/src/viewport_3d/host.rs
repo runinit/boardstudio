@@ -390,6 +390,8 @@ pub fn Viewport3D(
         );
         let projected = owner.next(view.identity).and_then(|identity| {
             let payload = warm_projection(key, |warm_scene_key| {
+                let _span =
+                    boardstudio_web_runtime::perf::PerfSpan::new("bs:viewport_project_scene");
                 project_source(
                     &source,
                     &identity,

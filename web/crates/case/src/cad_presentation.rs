@@ -733,6 +733,7 @@ fn CasePanelBody(
     show_inline_controls: bool,
     on_generate: Callback<()>,
 ) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_panel_build");
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
     // The store signal invalidates this render. The runtime read can also rebind

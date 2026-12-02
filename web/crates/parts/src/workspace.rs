@@ -110,6 +110,7 @@ fn PartsDockViewScope(preview_3d: Signal<bool>, children: Element) -> Element {
 
 #[component]
 pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:parts_mount");
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let state = use_context::<PartsWorkspaceState>();

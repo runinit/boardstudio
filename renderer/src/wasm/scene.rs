@@ -96,6 +96,7 @@ fn build_board_local_meshes(
     board_style: &str,
     theme: &str,
 ) -> Result<CachedBoardMeshes, JsValue> {
+    let _span = PerfSpan::new("bs:build_board_meshes");
     let board_body = board_body_mesh(
         contour_refs,
         board.thickness,

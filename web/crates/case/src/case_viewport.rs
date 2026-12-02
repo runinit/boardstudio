@@ -233,6 +233,7 @@ pub(crate) fn use_case_scenes(
     allow_draft_over_stale: bool,
     mechanical: Option<(&ScopedOwner, &Rc<MechanicalAssembly>)>,
 ) -> (Option<Rc<CadScene>>, Option<Rc<CadScene>>) {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_scene_build");
     let owner = runtime.with_model(|model| {
         let scope = scope?;
         model
@@ -309,6 +310,7 @@ fn CaseViewportStage(
     display: CaseDisplay,
     selected_reference: Option<String>,
 ) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_viewport_build");
     let runtime = use_context::<Rc<Runtime>>();
     let mechanical_settings =
         try_use_context::<mechanical_settings::MechanicalSettingsSlot>().map(|slot| slot.current());

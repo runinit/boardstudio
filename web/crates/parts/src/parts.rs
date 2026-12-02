@@ -622,6 +622,7 @@ pub fn PartsPreviewWorkspace(
     query: PartsQuery,
     selected: PartsSelection,
 ) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:parts_projection");
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
     let store = use_context::<GeneratorDraftStore>().0;
     let selection_generation = use_context::<PartsSelectionGeneration>().0;

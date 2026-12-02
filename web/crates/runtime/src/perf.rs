@@ -30,6 +30,34 @@ impl PerfSpan {
     }
 }
 
+/// Current `performance.now()` timestamp in milliseconds on WASM (`-1.0` on native).
+#[inline]
+pub fn now() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wasm::perf_now()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        -1.0
+    }
+}
+
+/// Record a `performance.measure(name, { start, end: start + duration_ms })` entry on WASM.
+#[inline]
+pub fn record_duration(name: &str, start: f64, duration_ms: f64) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if start >= 0.0 && duration_ms >= 0.0 {
+            wasm::perf_measure_range(name, start, start + duration_ms);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (name, start, duration_ms);
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 impl Drop for PerfSpan {
     #[inline]
@@ -55,11 +83,21 @@ export function bsPerfMeasure(name, start) {
         p.measure(name, { start });
     } catch (_) {}
 }
+export function bsPerfMeasureRange(name, start, end) {
+    if (!(start >= 0) || !(end >= start)) return;
+    const p = globalThis.performance;
+    if (!p || typeof p.measure !== 'function') return;
+    try {
+        p.measure(name, { start, end });
+    } catch (_) {}
+}
 "#)]
     extern "C" {
         #[wasm_bindgen(js_name = bsPerfNow)]
         pub(super) fn perf_now() -> f64;
         #[wasm_bindgen(js_name = bsPerfMeasure)]
         pub(super) fn perf_measure(name: &str, start: f64);
+        #[wasm_bindgen(js_name = bsPerfMeasureRange)]
+        pub(super) fn perf_measure_range(name: &str, start: f64, end: f64);
     }
 }

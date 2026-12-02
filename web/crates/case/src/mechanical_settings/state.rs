@@ -467,6 +467,7 @@ pub fn use_mechanical_settings(
     case_state: crate::workspace::CaseWorkspaceState,
     on_show_finding: EventHandler<String>,
 ) -> MechanicalSettingsState {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_settings_project");
     let store = use_app_store();
     let runtime = store.runtime();
     let workspace = store.workspace;

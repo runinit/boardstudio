@@ -107,6 +107,7 @@ fn LayoutWorkspaceBody(
     guide: ChromeGuideSlots,
     on_browse_parts: Option<EventHandler<()>>,
 ) -> Element {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:layout_mount");
     let store = use_app_store();
     let _ = store.snapshot_meta.read();
     let _ = store.document.read();

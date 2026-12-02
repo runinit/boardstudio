@@ -2,6 +2,8 @@
 //! Browser worker host services shared by the BoardStudio workers and page.
 
 pub mod offline;
+#[cfg(feature = "mechanical")]
+pub(crate) mod perf;
 
 #[cfg(feature = "cad")]
 pub mod cad_jobs;
