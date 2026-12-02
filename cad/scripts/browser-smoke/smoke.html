@@ -7,11 +7,9 @@
 // STEP import bounds, provenance and rejection, keycap preview/print meshes, and collision queries.
 import init, {
   analyze_generated_body,
-  build_case,
-  build_assembly,
   build_keycaps,
-  export_cached_assembly,
-  preview_body,
+  export_cached_assembly_json,
+  preview_body_json,
   query_collision_mesh_pair,
   read_step_model,
 } from '../../wasm/pkg/boardstudio_cad_wasm.js';
@@ -82,8 +80,8 @@ try {
   check('generated analysis refuses worker identity in backend options',
     rejection(() => analyze_generated_body(contract.preparedBody, { geometryIdentity: 'untrusted' })) !== null);
 
-  const built = build_case(plate(7, 0));
-  check('build_case keeps the revision', built.revision === 7, built.revision);
+  const built = export_cached_assembly_json(JSON.stringify({ revision: 7, bodies: [plate(7, 0)] }), JSON.stringify(['']), false);
+  check('export_cached_assembly_json keeps the revision', built.revision === 7, built.revision);
   check('STEP is a Uint8Array of ISO-10303-21 text', built.step instanceof Uint8Array && built.step.length > 1000
     && new TextDecoder().decode(built.step.slice(0, 13)) === 'ISO-10303-21;', built.step?.length);
   check('mesh buffers are equal-length Float32Arrays of whole triangles',
@@ -110,20 +108,20 @@ try {
   check('empty STEP rejects on size', /invalid file size/.test(await rejectionAsync(() => readVerifiedStep(new Uint8Array(0)))));
 
   const phases = [];
-  const previewMesh = preview_body(plate(9, 0), 'smoke-preview-key', (phase) => phases.push(phase));
-  check('preview_body reports progress and returns mesh buffers',
+  const previewMesh = preview_body_json(JSON.stringify(plate(9, 0)), 'smoke-preview-key', (phase) => phases.push(phase));
+  check('preview_body_json reports progress and returns mesh buffers',
     phases.length === 2 && previewMesh.positions instanceof Float32Array && previewMesh.positions.length > 0);
-  const stepOnly = export_cached_assembly({ revision: 9, stepOnly: true, bodies: [plate(9, 0)] }, ['smoke-preview-key']);
-  check('export_cached_assembly stepOnly returns STEP without mesh copy',
+  const stepOnly = export_cached_assembly_json(JSON.stringify({ revision: 9, bodies: [plate(9, 0)] }), JSON.stringify(['smoke-preview-key']), true);
+  check('export_cached_assembly_json stepOnly returns STEP without mesh copy',
     stepOnly.revision === 9 && stepOnly.step instanceof Uint8Array && stepOnly.step.length > 1000 && stepOnly.mesh === undefined);
 
-  const assembly = build_assembly({ revision: 9, bodies: [plate(9, 0), plate(9, 8)] });
-  check('build_assembly returns one STEP and per-body meshes', assembly.revision === 9 && assembly.step.length > 1000
+  const assembly = export_cached_assembly_json(JSON.stringify({ revision: 9, bodies: [plate(9, 0), plate(9, 8)] }), JSON.stringify(['', '']), false);
+  check('export_cached_assembly_json returns one STEP and per-body meshes', assembly.revision === 9 && assembly.step.length > 1000
     && assembly.bodies.length === 2 && assembly.bodies.every(body => body.positions instanceof Float32Array && body.positions.length > 0),
     assembly.bodies?.length);
   const { model: importedAssembly } = await readVerifiedStep(assembly.step);
   check('compound STEP imports back with the stacked height', near(importedAssembly.bounds.max, [20, 20, 10], 1e-4));
-  check('invalid input is rejected, not trapped', /Invalid CAD input/.test(rejection(() => build_case({ revision: 1 })) ?? ''));
+  check('invalid input is rejected, not trapped', /Invalid CAD input/.test(rejection(() => preview_body_json(JSON.stringify({ revision: 1 }), '', () => {})) ?? ''));
 
   const preview = build_keycaps({ revision: 5, specs: [spec] });
   check('keycap preview has cap and legend bodies and no STEP', preview.step.length === 0 && preview.bodies.length === 2

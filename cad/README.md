@@ -7,8 +7,9 @@ and mounts. The native offset engine uses `i_overlay` on a 0.001 mm coordinate
 grid and remains the source for contour cleanup, offsets, containment, and
 derived regions.
 
-The WASM module exports `build_case`, `build_assembly`, `preview_body`,
-`export_cached_assembly`, `build_keycaps` and `read_step_model`; the Rust worker
+The WASM module exports `preview_body_json`, `warm_exact_body_json`,
+`export_cached_assembly_json`, `export_stl_body`, `analyze_generated_body`,
+`build_keycaps` and `read_step_model`; the Rust worker
 in `web/crates/worker-host/src/cad_worker.rs` calls them through the generated `assets/cad-worker/entry.js`.
 `query_collision_mesh_pair` answers vendor mesh collision and clearance queries
 with `parry3d-f64`.

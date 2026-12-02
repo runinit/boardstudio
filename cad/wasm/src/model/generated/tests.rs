@@ -301,45 +301,6 @@ fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
 }
 
 #[test]
-fn generated_case_facade_preserves_holed_plate_analytic_material_and_step() {
-    let result = build_case_data(holed_plate())
-        .expect("existing prepared plate builds through exact facade");
-    assert_eq!(result.revision, 1);
-    assert!((mesh_volume(&result.mesh) - 14400.).abs() < 1e-5);
-    assert_eq!(result.mesh.positions.len(), result.mesh.normals.len());
-    let bounds: [[_; 3]; 2] = [
-        std::array::from_fn(|axis| {
-            result
-                .mesh
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| p[axis])
-                .fold(f32::INFINITY, f32::min)
-        }),
-        std::array::from_fn(|axis| {
-            result
-                .mesh
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| p[axis])
-                .fold(f32::NEG_INFINITY, f32::max)
-        }),
-    ];
-    assert_eq!(bounds, [[0., 0., 0.], [120., 80., 2.]]);
-    let step = String::from_utf8(result.step).unwrap();
-    assert_eq!(
-        step_products(&step),
-        [("holed-plate".into(), "holed-plate".into())]
-    );
-    assert_eq!(step.matches("MANIFOLD_SOLID_BREP(").count(), 1);
-    assert!(step.contains("MILLI"));
-}
-
-#[test]
 fn preview_reuses_geometry_across_revisions_and_body_identity() {
     let first = holed_plate();
     let mut renamed = first.clone();
@@ -382,8 +343,9 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
         .unwrap()
         .0;
     ir.bodies[1].body.pose = boardstudio_contracts::Pose3::translation(100., 0., 0.);
-    let (revision, cached_step) = step_only_data(&ir, &[String::new(), String::new()]).unwrap();
-    let result = build_assembly_data(ir).unwrap();
+    let empty_keys = [String::new(), String::new()];
+    let (revision, cached_step) = step_only_data(&ir, &empty_keys).unwrap();
+    let result = full_assembly_data(&ir, &empty_keys).unwrap();
     assert_eq!(result.revision, 42);
     assert_eq!(revision, result.revision);
     assert_eq!(cached_step, result.step);
@@ -506,7 +468,6 @@ fn warm_hits_share_geometry_without_rebuilding() {
     edited.body.clearance = -0.;
     edited.regions[0].outer[0].x = -0.;
     assert!(cache::same_geometry(&body, &edited));
-    assert_eq!(cache::geometry_hash(&body), cache::geometry_hash(&edited));
     let second = preview_body_data(&edited, scope, false, |phase| panic!("unexpected {phase}"))
         .unwrap()
         .0;
@@ -520,7 +481,6 @@ fn warm_hits_share_geometry_without_rebuilding() {
     let mut changed = body.clone();
     changed.body.thickness = 3.;
     assert!(!cache::same_geometry(&body, &changed));
-    assert_ne!(cache::geometry_hash(&body), cache::geometry_hash(&changed));
     let third = preview_body_data(&changed, scope, false, |_| Ok(()))
         .unwrap()
         .0;
@@ -571,7 +531,7 @@ fn unscoped_exact_consumers_prefer_exact_geometry_over_newer_preview_meshes() {
     mesh_only("b");
     assert!(std::rc::Rc::ptr_eq(
         model,
-        &cache::stl_model(&body).unwrap()
+        &cache::manufacturing_model(&body).unwrap()
     ));
 }
 

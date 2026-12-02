@@ -22,10 +22,7 @@ pub(crate) mod clip_bench_text;
 mod wasm;
 
 pub use assets::decode_stl;
-pub use math::{
-    component_model_transform, mat4_to_f64_cols, pcb_model_transform, physical_pcb_transform,
-    transform_point,
-};
+pub use math::{mat4_to_f64_cols, pcb_model_transform, physical_pcb_transform, transform_point};
 pub use wrl::decode_wrl;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -375,14 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn composes_kicad_component_and_pcb_model_transforms() {
-        let component =
-            component_model_transform([2.0, 3.0, 4.0], [20.0, 40.0, 70.0], [1.0, 2.0, 3.0], false);
-        let transformed = transform_point(component, [0.0, 0.0, 0.0]);
-        assert!((transformed[0] - 2.0).abs() < 0.0001);
-        assert!((transformed[1] + 3.0).abs() < 0.0001);
-        assert!((transformed[2] - 4.0).abs() < 0.0001);
-
+    fn composes_pcb_model_transforms() {
         let pcb = pcb_model_transform([10.0, 20.0, 1.6], 0.0, false, [0.0; 3], [0.0; 3], [1.0; 3]);
         assert_eq!(transform_point(pcb, [2.0, 3.0, 4.0]), [12.0, 23.0, 5.6]);
 

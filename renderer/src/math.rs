@@ -5,25 +5,6 @@ pub fn transform_point(transform: Mat4, point: [f32; 3]) -> [f32; 3] {
     [value.x, value.y, value.z]
 }
 
-pub fn component_model_transform(
-    offset: [f32; 3],
-    rotation: [f32; 3],
-    scale: [f32; 3],
-    back: bool,
-) -> Mat4 {
-    let side = if back {
-        Mat4::from_nonuniform_scale(-1.0, 1.0, -1.0)
-    } else {
-        Mat4::identity()
-    };
-    let local = Mat4::from_translation(Vec3::new(offset[0], -offset[1], offset[2]))
-        * Mat4::from_angle_z(Rad(rotation[2].to_radians()))
-        * Mat4::from_angle_y(Rad(-rotation[1].to_radians()))
-        * Mat4::from_angle_x(Rad(-rotation[0].to_radians()))
-        * Mat4::from_nonuniform_scale(scale[0], scale[1], scale[2]);
-    side * local
-}
-
 pub fn physical_pcb_transform(
     reference_pose_xy_deg: Option<([f32; 2], f32, f32)>,
     board_thickness: f32,
