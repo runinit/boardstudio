@@ -301,6 +301,50 @@ fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
 }
 
 #[test]
+fn generated_case_facade_preserves_holed_plate_analytic_material_and_step() {
+    let plate = holed_plate();
+    let assembly = PreparedCaseAssemblyIR {
+        revision: plate.revision,
+        bodies: vec![plate],
+    };
+    let result = full_assembly_data(&assembly, &[String::new()])
+        .expect("existing prepared plate builds through exact assembly facade");
+    assert_eq!(result.revision, 1);
+    assert!((mesh_volume(&result.mesh) - 14400.).abs() < 1e-5);
+    assert_eq!(result.mesh.positions.len(), result.mesh.normals.len());
+    let bounds: [[_; 3]; 2] = [
+        std::array::from_fn(|axis| {
+            result
+                .mesh
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[axis])
+                .fold(f32::INFINITY, f32::min)
+        }),
+        std::array::from_fn(|axis| {
+            result
+                .mesh
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[axis])
+                .fold(f32::NEG_INFINITY, f32::max)
+        }),
+    ];
+    assert_eq!(bounds, [[0., 0., 0.], [120., 80., 2.]]);
+    let step = String::from_utf8(result.step).unwrap();
+    assert_eq!(
+        step_products(&step),
+        [("holed-plate".into(), "holed-plate".into())]
+    );
+    assert_eq!(step.matches("MANIFOLD_SOLID_BREP(").count(), 1);
+    assert!(step.contains("MILLI"));
+}
+
+#[test]
 fn preview_reuses_geometry_across_revisions_and_body_identity() {
     let first = holed_plate();
     let mut renamed = first.clone();

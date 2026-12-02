@@ -18,27 +18,27 @@ Reviewed by Claude Opus 5.5 (High) before execution.
 
 ---
 
-## Wave 1 — Correctness Fix & Pure Deletions (3 Parallel Lanes)
+## Wave 1 — Correctness Fix & Pure Deletions (3 Parallel Lanes) — DONE
 
-- [ ] **Lane W1-A (`core/crates/mechanical/**`, `core/crates/model/**`)**
+- [x] **Lane W1-A (`core/crates/mechanical/**`, `core/crates/model/**`)**
   - **Bug fix (test-first):** Add a failing test for the lid-boss base placement bug in `core/crates/mechanical/src/mechanical/joints.rs` (`CaseKind::Lid` must hang bosses from the roof `wall_z_max - height`, matching `two_piece.rs` and `sculpting.rs`, not `base + thickness`).
-  - **Consolidation:** Unify the 3 copies of mount boss/drill `BodyOp` lowering (`compilers/two_piece.rs`, `compilers/sculpting.rs`, `joints.rs`) into `compilers/exact_lowering.rs`, preserving unique `boss:{id}:{n}` op IDs where `joints.rs` emits multiple bosses.
+  - **Consolidation:** Unify the 3 copies of mount boss/drill `BodyOp` lowering (`compilers/two_piece.rs`, `compilers/sculpting.rs`, `joints.rs`) into `compilers/exact_lowering.rs`, preserving unique op IDs (`boss:{id}`, then `:2`...) when multiple bosses share a mount/joint ID.
   - **Deletion:** Remove dead `GasketTabProfile` enum and its serde test from `core/crates/model/src/model/enclosure.rs` (keep `FlexSlotSpec`).
-  - **Gate:** `cargo nextest run -p boardstudio-model -p boardstudio-mechanical`.
+  - **Gate:** `cargo nextest run -p boardstudio-model -p boardstudio-core-mechanical`.
 
-- [ ] **Lane W1-B (`cad/wasm/**`, `cad/scripts/**`, `cad/README.md`, `renderer/**`)**
+- [x] **Lane W1-B (`cad/wasm/**`, `cad/scripts/**`, `cad/README.md`, `renderer/**`)**
   - **CAD cache simplification:** Delete 626-LOC `GeometryHasher` and `geometry_hash` from `cad/wasm/src/model/generated/cache.rs`; scan the <=64-entry cache by `scope ==` and `same_geometry` (with optional lightweight scalar prefilter if helpful). Replace 127-LOC `estimated_ir_bytes` with a ~15-line rough top-level capacity estimate. Simplify `stl_model`/`step_model` wrappers.
   - **CAD WASM dead exports:** Delete unused `JsValue` exports (`build_case`, `preview_body`, `build_assembly`, `export_cached_assembly`) in `cad/wasm/src/model/generated.rs`, update `cad/scripts/browser-smoke/smoke.html` and `cad/README.md` to use the `_json` twins, and remove Rust tests that only cover the removed exports (`build_assembly_data` in `generated/tests.rs`).
   - **Renderer dead scene kinds:** Delete unused `"case"` and `"bodyPatch"` branches in `renderer/src/wasm/scene.rs` (keep `bodies` for `"assembly"`), delete `case_mesh`, `component_previews`, `ComponentInput`, `ModelTransformInput` in `renderer/src/wasm.rs`, delete `component_model_transform` in `renderer/src/math.rs` and its test in `renderer/src/lib.rs`, and gate test-only `surface_mesh` in `renderer/src/geometry.rs` under `#[cfg(test)]`.
   - **Gate:** `cargo nextest run -p boardstudio-renderer`, `cargo check --manifest-path cad/Cargo.toml --workspace --tests`, and `cargo test --manifest-path cad/Cargo.toml -p boardstudio-cad-wasm`.
 
-- [ ] **Lane W1-C (`web/crates/worker-host/**`, `web/crates/runtime/**`, `web/crates/ui-shared/**`)**
+- [x] **Lane W1-C (`web/crates/worker-host/**`, `web/crates/runtime/**`, `web/crates/ui-shared/**`)**
   - **Worker-host dead fallback:** Delete unused untagged `MechanicalRequest` fallback in `web/crates/worker-host/src/accepted_mechanical.rs` and the legacy half of its round-trip test.
   - **Runtime + ui-shared dead variant:** Delete never-constructed `CaseSceneFidelity::FastPreview` (`web/crates/runtime/src/case_generation_lifecycle.rs`) and its references/test in `web/crates/ui-shared/src/viewport_3d/host/scene.rs`.
   - **Runtime worker RPC dedup:** Extract shared `call_worker_json<Req, Resp>` in `web/crates/runtime/src/runtime/sources/accepted_mechanical.rs` (~55–65 LOC saved), keeping per-caller preview deduplication intact.
-  - **Gate:** `cargo nextest run -p boardstudio-worker-host -p boardstudio-runtime -p boardstudio-ui-shared`.
+  - **Gate:** `cargo nextest run -p boardstudio-web-worker-host -p boardstudio-web-runtime -p boardstudio-web-ui-shared`.
 
-- [ ] **Wave 1 Merge, Full `check.py`, and Read-Only Review**
+- [x] **Wave 1 Merge, Full `check.py`, and Read-Only Review** (0 Blocker / 0 High / 1 Medium ported to `full_assembly_data`)
 
 ---
 
@@ -48,12 +48,13 @@ Reviewed by Claude Opus 5.5 (High) before execution.
   - Widen `kernel::geometry2d::point_ring_distance` (and reuse `bounds_min_distance`, `points_bounds`, `point_segment_distance`) in `dfm.rs`, `live_interference/geometry.rs`, `gasket/internal/motion.rs`, and `compilers/attachments.rs`.
   - Replace hardcoded `ports::legacy_spec` with `boardstudio_footprints::registry::port_interfaces` fallback (pinning any per-source differences like `reset_switch_smd_side` in a test first).
   - Collapse boilerplate: `resolve_magnet_closures` vs `resolve_closures` (`gasket/internal/planning.rs`), `AttachmentSide` frame matrices + corridor anchor dedup (`compilers/attachments.rs` + `ports.rs`), `emit_tray_stack_joints` (`compilers.rs`), `profile_extrusions` vs `stock_extrusions` (`two_piece.rs`/`sculpting.rs`), `ModularAttachments::validate` (`enclosure.rs`).
+  - Wave 1 Low follow-ups: move `blind_seat_points`/`near_blind_seat` into `exact_lowering.rs` to break the `joints <-> exact_lowering` cycle, and remove the one-line `sculpting.rs::unique_op_id` pass-through wrapper.
 
 - [ ] **Lane W2-B (`web/crates/case/**`, `web/crates/ui-shared/**`)**
   - Move `draft_mesh.rs` from `ui-shared/src/viewport_3d/` into `web/crates/case/`, remove pass-through re-exports in `ui-shared/src/viewport_3d/live_preview.rs`, and demote unused `pub` items (`triangulate_simple_polygon`, `BOSS_PROXY_SEGMENTS`).
   - Extract `field_commit` helper in `web/crates/case/src/mechanical_settings/attachments.rs` (+ `architecture.rs` / `exterior_profile.rs`).
   - Deduplicate `CaseBuildControls` and simplify `CasePanelBody` prop-bag in `web/crates/case/src/cad_presentation.rs`.
-  - Tighten `ui-shared/src/viewport_3d/bridge.rs` (`top_queries`) and `host/scene.rs` (`Layout` vs `ProceduralLayout`).
+  - Tighten `ui-shared/src/viewport_3d/bridge.rs` (`top_queries`) and `host/scene.rs` (`Layout` vs `ProceduralLayout`, plus drop dead `"kind": "assembly"` payload field no longer read by `renderer`).
 
 - [ ] **Lane W2-C (`cad/core/**`)**
   - Deduplicate 2D region boolean algebra (`merge_regions`, `union`, `difference`, `intersection`) and `StepRabbet` offset loop splitting between `cad/core/src/layered/preview.rs` and `cad/core/src/layered/contours/mod.rs` using a thin generic `RingOps` trait (preserving preview's `None` defer-to-exact semantics with zero lineage cost).
