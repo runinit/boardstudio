@@ -186,18 +186,20 @@ impl Viewport3dControlBridge {
         }
     }
 
+    fn top_queries(&self) -> Option<Viewport3dQueries> {
+        self.slot
+            .borrow()
+            .entries
+            .last()
+            .map(|(_, entry)| entry.clone())
+    }
+
     /// Project world-mm points into canvas-local CSS pixels. Returns `visible: false`
     /// points when no 3D viewport is mounted.
     #[must_use]
     pub fn project_points(&self, points: &[[f32; 3]]) -> Vec<ProjectedPoint> {
-        let query = self
-            .slot
-            .borrow()
-            .entries
-            .last()
-            .map(|(_, entry)| entry.project_points.clone());
-        if let Some(query) = query {
-            query(points)
+        if let Some(queries) = self.top_queries() {
+            (queries.project_points)(points)
         } else {
             vec![
                 ProjectedPoint {
@@ -213,25 +215,15 @@ impl Viewport3dControlBridge {
     /// Current canvas size in CSS pixels, or `(0.0, 0.0)` when unmounted.
     #[must_use]
     pub fn canvas_css_size(&self) -> (f64, f64) {
-        let query = self
-            .slot
-            .borrow()
-            .entries
-            .last()
-            .map(|(_, entry)| entry.canvas_css_size.clone());
-        query.map_or((0.0, 0.0), |query| query())
+        self.top_queries()
+            .map_or((0.0, 0.0), |queries| (queries.canvas_css_size)())
     }
 
     /// Hit-test the 3D scene at client CSS coordinates `(client_x, client_y)`.
     #[must_use]
     pub fn pick_at_client(&self, client_x: f64, client_y: f64) -> Option<String> {
-        let query = self
-            .slot
-            .borrow()
-            .entries
-            .last()
-            .map(|(_, entry)| entry.pick_at_client.clone());
-        query.and_then(|query| query(client_x, client_y))
+        self.top_queries()
+            .and_then(|queries| (queries.pick_at_client)(client_x, client_y))
     }
 
     /// Intersect the camera ray at client CSS coordinates `(client_x, client_y)`
@@ -243,29 +235,17 @@ impl Viewport3dControlBridge {
         client_y: f64,
         z: f32,
     ) -> Option<[f32; 3]> {
-        let query = self
-            .slot
-            .borrow()
-            .entries
-            .last()
-            .map(|(_, entry)| entry.point_on_plane_at_client.clone());
-        query.and_then(|query| query(client_x, client_y, z))
+        self.top_queries()
+            .and_then(|queries| (queries.point_on_plane_at_client)(client_x, client_y, z))
     }
 
     /// Dispatch a camera command to the active 3D viewport; returns `false` when unmounted.
     pub fn dispatch(&self, command: Viewport3dCommand) -> bool {
-        let dispatcher = self
-            .slot
-            .borrow()
-            .entries
-            .last()
-            .map(|(_, entry)| entry.dispatch.clone());
-        if let Some(dispatch) = dispatcher {
-            dispatch(command);
-            true
-        } else {
-            false
-        }
+        let Some(queries) = self.top_queries() else {
+            return false;
+        };
+        (queries.dispatch)(command);
+        true
     }
 
     pub fn fit(&self) -> bool {

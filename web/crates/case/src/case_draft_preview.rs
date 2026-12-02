@@ -1,6 +1,9 @@
 //! Viewport-local geometry for the interval before accepted exact CAD is ready.
 
 use crate::case_generation_lifecycle::CaseSceneFidelity;
+use crate::draft_mesh::{
+    extruded_polygon_mesh, hollow_rim_mesh, is_strict_inset, sloped_prism_mesh,
+};
 use crate::runtime::CadScene;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{
@@ -8,9 +11,6 @@ use boardstudio_model::model::{
     PreparedCaseAssemblyIR, Vec2, polygon_contains, polygon_signed_area,
 };
 use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult};
-use boardstudio_web_ui_shared::viewport_3d::live_preview::{
-    extruded_polygon_mesh, hollow_rim_mesh, is_strict_inset, sloped_prism_mesh,
-};
 use std::rc::Rc;
 
 pub(crate) fn build_draft_case_scene(

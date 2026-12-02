@@ -197,6 +197,69 @@ fn commit_attachments(send: Sender, next: ModularAttachments) {
     send.send(MechanicalSettingsPatch::SetAttachments(next));
 }
 
+fn commit_target<T, V: 'static>(
+    send: Sender,
+    attachments: &ModularAttachments,
+    mut select: impl FnMut(&mut ModularAttachments) -> Option<&mut T> + 'static,
+    mut apply: impl FnMut(&mut T, V) + 'static,
+) -> impl FnMut(V) + 'static {
+    let attachments = attachments.clone();
+    move |value| {
+        let mut next = attachments.clone();
+        if let Some(entry) = select(&mut next) {
+            apply(entry, value);
+        }
+        commit_attachments(send, next);
+    }
+}
+
+fn field_commit<T, V: 'static>(
+    send: Sender,
+    attachments: &ModularAttachments,
+    id: &str,
+    mut items: impl FnMut(&mut ModularAttachments) -> &mut Vec<T> + 'static,
+    mut item_id: impl FnMut(&T) -> &str + 'static,
+    apply: impl FnMut(&mut T, V) + 'static,
+) -> impl FnMut(V) + 'static {
+    let id = id.to_owned();
+    commit_target(
+        send,
+        attachments,
+        move |next| items(next).iter_mut().find(|entry| item_id(entry) == id),
+        apply,
+    )
+}
+
+#[component]
+fn OffsetXYFields(
+    offset: boardstudio_model::model::Vec2,
+    on_x: EventHandler<f64>,
+    on_y: EventHandler<f64>,
+) -> Element {
+    rsx! {
+        div { class: "od-field-row",
+            NumericField {
+                label: "Offset X",
+                unit: "mm",
+                value: offset.x,
+                min: -100.0,
+                max: 100.0,
+                step: 0.5,
+                on_commit: move |value| on_x.call(value),
+            }
+            NumericField {
+                label: "Offset Y",
+                unit: "mm",
+                value: offset.y,
+                min: -100.0,
+                max: 100.0,
+                step: 0.5,
+                on_commit: move |value| on_y.call(value),
+            }
+        }
+    }
+}
+
 /// Collapsed modular-attachments card. `port_options` carries the `(port_id,
 /// label)` pairs a new insert can wrap: automatic part ports plus the
 /// daughterboard USB-C corridor when a bay is configured.
@@ -221,16 +284,7 @@ pub(crate) fn AttachmentsSection(
                         TextCommitField {
                             label: "Name",
                             value: weight.name.clone(),
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), weight.id.clone());
-                                move |name| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.weights.iter_mut().find(|entry| entry.id == id) {
-                                        entry.name = name;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &weight.id, |a| &mut a.weights, |e| &e.id, |e, name| e.name = name),
                         }
                         NumericField {
                             label: "Width",
@@ -239,16 +293,7 @@ pub(crate) fn AttachmentsSection(
                             min: 1.0,
                             max: 200.0,
                             step: 0.5,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), weight.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.weights.iter_mut().find(|entry| entry.id == id) {
-                                        entry.width = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &weight.id, |a| &mut a.weights, |e| &e.id, |e, value| e.width = value),
                         }
                         NumericField {
                             label: "Depth",
@@ -257,16 +302,7 @@ pub(crate) fn AttachmentsSection(
                             min: 1.0,
                             max: 200.0,
                             step: 0.5,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), weight.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.weights.iter_mut().find(|entry| entry.id == id) {
-                                        entry.depth = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &weight.id, |a| &mut a.weights, |e| &e.id, |e, value| e.depth = value),
                         }
                         NumericField {
                             label: "Thickness",
@@ -275,68 +311,17 @@ pub(crate) fn AttachmentsSection(
                             min: 0.5,
                             max: 20.0,
                             step: 0.1,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), weight.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.weights.iter_mut().find(|entry| entry.id == id) {
-                                        entry.thickness = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &weight.id, |a| &mut a.weights, |e| &e.id, |e, value| e.thickness = value),
                         }
-                        div { class: "od-field-row",
-                            NumericField {
-                                label: "Offset X",
-                                unit: "mm",
-                                value: weight.offset.x,
-                                min: -100.0,
-                                max: 100.0,
-                                step: 0.5,
-                                on_commit: {
-                                    let (attachments, id) = (attachments.clone(), weight.id.clone());
-                                    move |value| {
-                                        let mut next = attachments.clone();
-                                        if let Some(entry) = next.weights.iter_mut().find(|entry| entry.id == id) {
-                                            entry.offset.x = value;
-                                        }
-                                        commit_attachments(send, next);
-                                    }
-                                },
-                            }
-                            NumericField {
-                                label: "Offset Y",
-                                unit: "mm",
-                                value: weight.offset.y,
-                                min: -100.0,
-                                max: 100.0,
-                                step: 0.5,
-                                on_commit: {
-                                    let (attachments, id) = (attachments.clone(), weight.id.clone());
-                                    move |value| {
-                                        let mut next = attachments.clone();
-                                        if let Some(entry) = next.weights.iter_mut().find(|entry| entry.id == id) {
-                                            entry.offset.y = value;
-                                        }
-                                        commit_attachments(send, next);
-                                    }
-                                },
-                            }
+                        OffsetXYFields {
+                            offset: weight.offset,
+                            on_x: field_commit(send, &attachments, &weight.id, |a| &mut a.weights, |e| &e.id, |e, value| e.offset.x = value),
+                            on_y: field_commit(send, &attachments, &weight.id, |a| &mut a.weights, |e| &e.id, |e, value| e.offset.y = value),
                         }
                         ToggleField {
                             label: "Exposed underside",
                             checked: weight.exposed,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), weight.id.clone());
-                                move |exposed| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.weights.iter_mut().find(|entry| entry.id == id) {
-                                        entry.exposed = exposed;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &weight.id, |a| &mut a.weights, |e| &e.id, |e, exposed| e.exposed = exposed),
                         }
                         Button {
                             variant: ButtonVariant::Ghost,
@@ -366,31 +351,13 @@ pub(crate) fn AttachmentsSection(
                         TextCommitField {
                             label: "Name",
                             value: badge.name.clone(),
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), badge.id.clone());
-                                move |name| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.badges.iter_mut().find(|entry| entry.id == id) {
-                                        entry.name = name;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &badge.id, |a| &mut a.badges, |e| &e.id, |e, name| e.name = name),
                         }
                         SelectField::<AttachmentSide> {
                             label: "Side",
                             value: badge.side,
                             options: side_options(),
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), badge.id.clone());
-                                move |side| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.badges.iter_mut().find(|entry| entry.id == id) {
-                                        entry.side = side;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &badge.id, |a| &mut a.badges, |e| &e.id, |e, side| e.side = side),
                         }
                         NumericField {
                             label: "Width",
@@ -399,16 +366,7 @@ pub(crate) fn AttachmentsSection(
                             min: 1.0,
                             max: 200.0,
                             step: 0.5,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), badge.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.badges.iter_mut().find(|entry| entry.id == id) {
-                                        entry.width = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &badge.id, |a| &mut a.badges, |e| &e.id, |e, value| e.width = value),
                         }
                         NumericField {
                             label: "Height",
@@ -417,16 +375,7 @@ pub(crate) fn AttachmentsSection(
                             min: 1.0,
                             max: 200.0,
                             step: 0.5,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), badge.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.badges.iter_mut().find(|entry| entry.id == id) {
-                                        entry.height = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &badge.id, |a| &mut a.badges, |e| &e.id, |e, value| e.height = value),
                         }
                         NumericField {
                             label: "Thickness",
@@ -435,54 +384,12 @@ pub(crate) fn AttachmentsSection(
                             min: 0.2,
                             max: 10.0,
                             step: 0.1,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), badge.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.badges.iter_mut().find(|entry| entry.id == id) {
-                                        entry.thickness = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &badge.id, |a| &mut a.badges, |e| &e.id, |e, value| e.thickness = value),
                         }
-                        div { class: "od-field-row",
-                            NumericField {
-                                label: "Offset X",
-                                unit: "mm",
-                                value: badge.offset.x,
-                                min: -100.0,
-                                max: 100.0,
-                                step: 0.5,
-                                on_commit: {
-                                    let (attachments, id) = (attachments.clone(), badge.id.clone());
-                                    move |value| {
-                                        let mut next = attachments.clone();
-                                        if let Some(entry) = next.badges.iter_mut().find(|entry| entry.id == id) {
-                                            entry.offset.x = value;
-                                        }
-                                        commit_attachments(send, next);
-                                    }
-                                },
-                            }
-                            NumericField {
-                                label: "Offset Y",
-                                unit: "mm",
-                                value: badge.offset.y,
-                                min: -100.0,
-                                max: 100.0,
-                                step: 0.5,
-                                on_commit: {
-                                    let (attachments, id) = (attachments.clone(), badge.id.clone());
-                                    move |value| {
-                                        let mut next = attachments.clone();
-                                        if let Some(entry) = next.badges.iter_mut().find(|entry| entry.id == id) {
-                                            entry.offset.y = value;
-                                        }
-                                        commit_attachments(send, next);
-                                    }
-                                },
-                            }
+                        OffsetXYFields {
+                            offset: badge.offset,
+                            on_x: field_commit(send, &attachments, &badge.id, |a| &mut a.badges, |e| &e.id, |e, value| e.offset.x = value),
+                            on_y: field_commit(send, &attachments, &badge.id, |a| &mut a.badges, |e| &e.id, |e, value| e.offset.y = value),
                         }
                         Button {
                             variant: ButtonVariant::Ghost,
@@ -523,16 +430,7 @@ pub(crate) fn AttachmentsSection(
                         min: 1.0,
                         max: 200.0,
                         step: 0.5,
-                        on_commit: {
-                            let attachments = attachments.clone();
-                            move |value| {
-                                let mut next = attachments.clone();
-                                if let Some(entry) = next.daughterboard.as_mut() {
-                                    entry.width = value;
-                                }
-                                commit_attachments(send, next);
-                            }
-                        },
+                        on_commit: commit_target(send, &attachments, |a| a.daughterboard.as_mut(), |e, value| e.width = value),
                     }
                     NumericField {
                         label: "Depth",
@@ -541,16 +439,7 @@ pub(crate) fn AttachmentsSection(
                         min: 1.0,
                         max: 200.0,
                         step: 0.5,
-                        on_commit: {
-                            let attachments = attachments.clone();
-                            move |value| {
-                                let mut next = attachments.clone();
-                                if let Some(entry) = next.daughterboard.as_mut() {
-                                    entry.depth = value;
-                                }
-                                commit_attachments(send, next);
-                            }
-                        },
+                        on_commit: commit_target(send, &attachments, |a| a.daughterboard.as_mut(), |e, value| e.depth = value),
                     }
                     NumericField {
                         label: "Thickness",
@@ -559,54 +448,12 @@ pub(crate) fn AttachmentsSection(
                         min: 0.2,
                         max: 10.0,
                         step: 0.1,
-                        on_commit: {
-                            let attachments = attachments.clone();
-                            move |value| {
-                                let mut next = attachments.clone();
-                                if let Some(entry) = next.daughterboard.as_mut() {
-                                    entry.thickness = value;
-                                }
-                                commit_attachments(send, next);
-                            }
-                        },
+                        on_commit: commit_target(send, &attachments, |a| a.daughterboard.as_mut(), |e, value| e.thickness = value),
                     }
-                    div { class: "od-field-row",
-                        NumericField {
-                            label: "Offset X",
-                            unit: "mm",
-                            value: spec.offset.x,
-                            min: -100.0,
-                            max: 100.0,
-                            step: 0.5,
-                            on_commit: {
-                                let attachments = attachments.clone();
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.daughterboard.as_mut() {
-                                        entry.offset.x = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
-                        }
-                        NumericField {
-                            label: "Offset Y",
-                            unit: "mm",
-                            value: spec.offset.y,
-                            min: -100.0,
-                            max: 100.0,
-                            step: 0.5,
-                            on_commit: {
-                                let attachments = attachments.clone();
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.daughterboard.as_mut() {
-                                        entry.offset.y = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
-                        }
+                    OffsetXYFields {
+                        offset: spec.offset,
+                        on_x: commit_target(send, &attachments, |a| a.daughterboard.as_mut(), |e, value| e.offset.x = value),
+                        on_y: commit_target(send, &attachments, |a| a.daughterboard.as_mut(), |e, value| e.offset.y = value),
                     }
                 }
 
@@ -619,16 +466,7 @@ pub(crate) fn AttachmentsSection(
                             value: insert.port_id.clone(),
                             placeholder: "Select a port",
                             options: port_options.clone(),
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), insert.id.clone());
-                                move |port_id| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.port_inserts.iter_mut().find(|entry| entry.id == id) {
-                                        entry.port_id = port_id;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &insert.id, |a| &mut a.port_inserts, |e| &e.id, |e, port_id| e.port_id = port_id),
                         }
                         NumericField {
                             label: "Width",
@@ -637,16 +475,7 @@ pub(crate) fn AttachmentsSection(
                             min: 1.0,
                             max: 60.0,
                             step: 0.1,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), insert.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.port_inserts.iter_mut().find(|entry| entry.id == id) {
-                                        entry.width = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &insert.id, |a| &mut a.port_inserts, |e| &e.id, |e, value| e.width = value),
                         }
                         NumericField {
                             label: "Height",
@@ -655,16 +484,7 @@ pub(crate) fn AttachmentsSection(
                             min: 1.0,
                             max: 30.0,
                             step: 0.1,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), insert.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.port_inserts.iter_mut().find(|entry| entry.id == id) {
-                                        entry.height = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &insert.id, |a| &mut a.port_inserts, |e| &e.id, |e, value| e.height = value),
                         }
                         NumericField {
                             label: "Depth",
@@ -673,16 +493,7 @@ pub(crate) fn AttachmentsSection(
                             min: 0.5,
                             max: 30.0,
                             step: 0.1,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), insert.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.port_inserts.iter_mut().find(|entry| entry.id == id) {
-                                        entry.depth = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &insert.id, |a| &mut a.port_inserts, |e| &e.id, |e, value| e.depth = value),
                         }
                         Button {
                             variant: ButtonVariant::Ghost,
@@ -717,31 +528,13 @@ pub(crate) fn AttachmentsSection(
                         TextCommitField {
                             label: "Name",
                             value: panel.name.clone(),
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), panel.id.clone());
-                                move |name| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.side_panels.iter_mut().find(|entry| entry.id == id) {
-                                        entry.name = name;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &panel.id, |a| &mut a.side_panels, |e| &e.id, |e, name| e.name = name),
                         }
                         SelectField::<AttachmentSide> {
                             label: "Side",
                             value: panel.side,
                             options: side_options(),
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), panel.id.clone());
-                                move |side| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.side_panels.iter_mut().find(|entry| entry.id == id) {
-                                        entry.side = side;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &panel.id, |a| &mut a.side_panels, |e| &e.id, |e, side| e.side = side),
                         }
                         NumericField {
                             label: "Thickness",
@@ -750,16 +543,7 @@ pub(crate) fn AttachmentsSection(
                             min: 0.2,
                             max: 10.0,
                             step: 0.1,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), panel.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.side_panels.iter_mut().find(|entry| entry.id == id) {
-                                        entry.thickness = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &panel.id, |a| &mut a.side_panels, |e| &e.id, |e, value| e.thickness = value),
                         }
                         NumericField {
                             label: "Inset",
@@ -768,16 +552,7 @@ pub(crate) fn AttachmentsSection(
                             min: 0.0,
                             max: 40.0,
                             step: 0.1,
-                            on_commit: {
-                                let (attachments, id) = (attachments.clone(), panel.id.clone());
-                                move |value| {
-                                    let mut next = attachments.clone();
-                                    if let Some(entry) = next.side_panels.iter_mut().find(|entry| entry.id == id) {
-                                        entry.inset = value;
-                                    }
-                                    commit_attachments(send, next);
-                                }
-                            },
+                            on_commit: field_commit(send, &attachments, &panel.id, |a| &mut a.side_panels, |e| &e.id, |e, value| e.inset = value),
                         }
                         Button {
                             variant: ButtonVariant::Ghost,

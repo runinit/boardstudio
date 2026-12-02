@@ -15,6 +15,40 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
+#[allow(clippy::too_many_arguments)]
+fn append_layout_bodies(
+    bodies: &mut Vec<SceneMeshEntry>,
+    layers: &mut Vec<(String, String)>,
+    document: &ProjectDoc,
+    transforms: &[Transform],
+    module_scenes: &[boardstudio_model::model::ResolvedModule],
+    transient_preview: bool,
+    board_id: &str,
+    thickness: f64,
+    theme: &str,
+    delivered_parts: &BTreeSet<&str>,
+    keycaps_preview: Option<&KeycapsCadPreview>,
+) -> Vec<Value> {
+    bodies.extend(procedural_layout_bodies_filtered(
+        document,
+        Some(transforms),
+        transient_preview,
+        board_id,
+        thickness,
+        theme,
+        delivered_parts,
+        &cad_keycap_parts(keycaps_preview),
+    ));
+    let module_bodies = layout_module_bodies(module_scenes, document, board_id, thickness);
+    layers.extend(module_bodies.iter().map(|body| {
+        (
+            body["id"].as_str().unwrap_or_default().to_owned(),
+            body["name"].as_str().unwrap_or_default().to_owned(),
+        )
+    }));
+    module_bodies
+}
+
 /// Project `source` into a renderer payload. The payload is independent of the
 /// renderer sequence (`stamp_scene` stamps `revision` and `board.revision` at
 /// submit time), so a warm cached payload can be resubmitted under any identity.
@@ -56,16 +90,19 @@ pub(super) fn project_source(
             // Placeholders are keyed by Part ID: a model delivered for one mirrored
             // half never hides the other half's placeholder.
             let delivered_parts = layout_delivered_parts(preview, model_rows);
-            bodies.extend(procedural_layout_bodies_filtered(
+            module_bodies = append_layout_bodies(
+                &mut bodies,
+                &mut layers,
                 &preview.resolved_document,
-                Some(&preview.transforms),
+                &preview.transforms,
+                &preview.module_scenes,
                 false,
                 &identity.scope.board_id,
                 preview.preview.thickness,
                 theme,
                 &delivered_parts,
-                &cad_keycap_parts(keycaps_preview),
-            ));
+                keycaps_preview,
+            );
             // Name each delivered model after its Part so renderer picks and
             // selection highlights address one half, not a shared reference.
             layout_models = preview
@@ -80,18 +117,6 @@ pub(super) fn project_source(
                     ..model.clone()
                 })
                 .collect();
-            module_bodies = layout_module_bodies(
-                &preview.module_scenes,
-                &preview.resolved_document,
-                &identity.scope.board_id,
-                preview.preview.thickness,
-            );
-            layers.extend(module_bodies.iter().map(|body| {
-                (
-                    body["id"].as_str().unwrap_or_default().to_owned(),
-                    body["name"].as_str().unwrap_or_default().to_owned(),
-                )
-            }));
             layout_document = Some(preview.resolved_document.as_ref());
             (
                 preview.preview.thickness,
@@ -102,28 +127,19 @@ pub(super) fn project_source(
         ViewportSource::ProceduralLayout(procedural) => {
             // Same board-local -> world placement the canonical preview captures.
             reference = enabled_board_reference(&procedural.document, &identity.scope.board_id);
-            bodies.extend(procedural_layout_bodies_filtered(
+            module_bodies = append_layout_bodies(
+                &mut bodies,
+                &mut layers,
                 &procedural.document,
-                Some(&procedural.scene.transforms),
+                &procedural.scene.transforms,
+                &procedural.scene.module_scenes,
                 procedural.transient_preview,
                 &identity.scope.board_id,
                 procedural.thickness,
                 theme,
                 &BTreeSet::new(),
-                &cad_keycap_parts(keycaps_preview),
-            ));
-            module_bodies = layout_module_bodies(
-                &procedural.scene.module_scenes,
-                &procedural.document,
-                &identity.scope.board_id,
-                procedural.thickness,
+                keycaps_preview,
             );
-            layers.extend(module_bodies.iter().map(|body| {
-                (
-                    body["id"].as_str().unwrap_or_default().to_owned(),
-                    body["name"].as_str().unwrap_or_default().to_owned(),
-                )
-            }));
             (procedural.thickness, &procedural.contours, None)
         }
         ViewportSource::Parts(preview, _) => {
@@ -142,6 +158,7 @@ pub(super) fn project_source(
     }
     let input = json!({
         "revision": 0,
+        // Retained until `host::renderer_host::body_patch::authored_scene_matches` drops `"kind"`.
         "kind": "assembly",
         "theme": theme,
         "boardStyle": board_style,
@@ -432,6 +449,7 @@ fn project_case(
         warm_scene_key,
         input: json!({
             "revision": 0,
+            // Retained until `host::renderer_host::body_patch::authored_scene_matches` drops `"kind"`.
             "kind": "assembly",
             "theme": theme,
             "boardStyle": board_style,

@@ -30,6 +30,7 @@ pub mod case_gesture_math;
 mod case_handles;
 mod case_live_preview;
 pub mod closure_clearance;
+mod draft_mesh;
 pub mod mechanical_pair;
 pub mod mechanical_projection;
 pub mod mechanical_rules;

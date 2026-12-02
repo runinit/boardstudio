@@ -84,12 +84,6 @@ pub fn push_live_pose(buffers: &mut LivePreviewBuffers, id: &str, matrix: [f32; 
     buffers.matrices.extend_from_slice(&matrix);
 }
 
-/// Draft-mesh builders (triangulation, extrusion, proxies), factored out into
-/// [`super::draft_mesh`]; re-exported here so existing paths keep resolving.
-pub use super::draft_mesh::{
-    BOSS_PROXY_SEGMENTS, boss_cylinder_proxy, extruded_polygon_mesh, hollow_rim_mesh,
-    is_strict_inset, oriented_box_proxy, sloped_prism_mesh, triangulate_simple_polygon,
-};
 /// The accepted canonical Layout scene a live frame is posed against.
 pub(super) struct LiveBaseline<'a> {
     /// Resolved document the canonical scene was projected from.

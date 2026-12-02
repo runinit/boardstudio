@@ -12,6 +12,7 @@
 //! sits on the Move path.
 
 use crate::case_gesture_math::mount_radius;
+use crate::draft_mesh::{boss_cylinder_proxy, oriented_box_proxy};
 use crate::mechanical_settings::MechanicalMountCollection as Collection;
 use crate::runtime::CadScene;
 use boardstudio_application::{Scope, SnapshotToken};
@@ -26,8 +27,7 @@ use boardstudio_web_host::renderer_host::{
     HighlightSeverity, LiveHighlight, LivePreviewBuffers, LiveProxy, SceneMeshEntry,
 };
 use boardstudio_web_ui_shared::viewport_3d::live_preview::{
-    boss_cylinder_proxy, live_translation_matrix, oriented_box_proxy, push_live_pose,
-    rigid_2d_delta_matrix,
+    live_translation_matrix, push_live_pose, rigid_2d_delta_matrix,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},

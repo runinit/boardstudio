@@ -1,10 +1,5 @@
 //! Draft-mesh builders for the pre-exact Case scene and live drag proxies.
-//!
-//! Triangulation, extrusion and proxy geometry factored out of
-//! [`super::live_preview`], which keeps the rigid-pose drag deltas and the
-//! canonical-scene compatibility gates. Re-exported through `live_preview` so
-//! existing `viewport_3d::live_preview::…` paths keep resolving.
-use boardstudio_model::model::{Pose3, Vec2, Vec3, polygon_contains};
+use boardstudio_model::model::{Pose3, Vec2, Vec3, polygon_contains, polygon_signed_area};
 use boardstudio_web_host::renderer_host::SceneMeshEntry;
 use std::collections::VecDeque;
 fn finite_point(point: Vec2) -> bool {
@@ -69,10 +64,7 @@ fn ccw_indices(ring: &[Vec2]) -> Vec<usize> {
             indices.push(i);
         }
     }
-    let area: f64 = ring[1..]
-        .windows(2)
-        .map(|edge| turn(ring[0], edge[0], edge[1]))
-        .sum();
+    let area = polygon_signed_area(ring);
     if !area.is_finite() || area == 0.0 {
         return Vec::new();
     }
@@ -170,10 +162,7 @@ fn validate_draft_ring(ring: &[Vec2]) -> Option<(Vec<Vec2>, Vec<DraftEdge>, Draf
     if n < 3 {
         return None;
     }
-    let area: f64 = clean[1..]
-        .windows(2)
-        .map(|edge| turn(clean[0], edge[0], edge[1]))
-        .sum();
+    let area = polygon_signed_area(&clean);
     if !area.is_finite() || area == 0.0 {
         return None;
     }
@@ -257,7 +246,7 @@ fn cross_edges_touch(a_edges: &[DraftEdge], b_edges: &[DraftEdge]) -> bool {
 }
 
 /// Whether two draft rings bound a valid rim with one strictly interior hole.
-pub fn is_strict_inset(outer: &[Vec2], inset: &[Vec2]) -> bool {
+pub(crate) fn is_strict_inset(outer: &[Vec2], inset: &[Vec2]) -> bool {
     // Sweep AABB-filtered `f64` edges for self-contact and outer-boundary
     // crossings without allocating arbitrary-precision rationals on draft frames.
     let Some((outer_clean, outer_edges, outer_bounds)) = validate_draft_ring(outer) else {
@@ -284,7 +273,7 @@ pub fn is_strict_inset(outer: &[Vec2], inset: &[Vec2]) -> bool {
 
 /// Triangulate a simple ring with CCW output, using the original vertex indices.
 /// An untriangulable ring returns no indices. The solid builder can then use its bounds.
-pub fn triangulate_simple_polygon(ring: &[Vec2]) -> Vec<[usize; 3]> {
+fn triangulate_simple_polygon(ring: &[Vec2]) -> Vec<[usize; 3]> {
     let vertices = remove_collinear_and_tiny(ring, ccw_indices(ring));
     let n = vertices.len();
     if n < 3 {
@@ -496,7 +485,7 @@ fn solid_prism(
 }
 
 /// Flat-capped solid over a polygon in local body coordinates.
-pub fn extruded_polygon_mesh(
+pub(crate) fn extruded_polygon_mesh(
     ring: &[Vec2],
     z_min: f64,
     z_max: f64,
@@ -506,7 +495,7 @@ pub fn extruded_polygon_mesh(
 }
 
 /// Flat top over the bottom plane (origin, normal), evaluated before applying the pose.
-pub fn sloped_prism_mesh(
+pub(crate) fn sloped_prism_mesh(
     ring: &[Vec2],
     z_top: f64,
     (origin, normal): (Vec3, Vec3),
@@ -525,7 +514,7 @@ pub fn sloped_prism_mesh(
 
 /// Extrude a wall between two nested simple rings. Bridge the cavity into
 /// the cap outline for ear clipping, keeping the bridge out of the walls.
-pub fn hollow_rim_mesh(
+pub(crate) fn hollow_rim_mesh(
     outer: &[Vec2],
     inner: &[Vec2],
     z_min: f64,
@@ -614,9 +603,9 @@ fn proxy_entry(
 /// Oriented box proxy (`length` along `tangent`, `width` along its CCW normal)
 /// centred at `center` over `z` — the gasket-pad stand-in. Geometry is
 /// authored in place at the gesture-start pose; frames pose it thereafter
-/// with [`rigid_2d_delta_matrix`]. `None` for non-finite/degenerate input.
+/// with `rigid_2d_delta_matrix`. `None` for non-finite/degenerate input.
 #[must_use]
-pub fn oriented_box_proxy(
+pub(crate) fn oriented_box_proxy(
     id: &str,
     center: Vec2,
     tangent: Vec2,
@@ -670,14 +659,14 @@ pub fn oriented_box_proxy(
 }
 
 /// Sides of the boss-cylinder proxy, matching the compiler's mount tessellation.
-pub const BOSS_PROXY_SEGMENTS: usize = 32;
+const BOSS_PROXY_SEGMENTS: usize = 32;
 
 /// Boss-cylinder proxy (32-gon) centred at `center` over `z` — the mount /
 /// tray-standoff stand-in. `hole_radius` adds screw-hole ring line loops on
 /// both caps (visual only; the proxy cap stays solid). Authored in place at
-/// the gesture-start pose; pose thereafter with [`live_translation_matrix`].
+/// the gesture-start pose; pose thereafter with `live_translation_matrix`.
 #[must_use]
-pub fn boss_cylinder_proxy(
+pub(crate) fn boss_cylinder_proxy(
     id: &str,
     center: Vec2,
     radius: f64,

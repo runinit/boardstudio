@@ -314,6 +314,38 @@ fn commit_two_piece(
     )));
 }
 
+fn two_piece_commit<V: 'static>(
+    send: Sender,
+    architecture: &Option<EnclosureArchitecture>,
+    mut apply: impl FnMut(&mut TwoPieceSpec, V) + 'static,
+) -> impl FnMut(V) + 'static {
+    let architecture = architecture.clone();
+    move |value| commit_two_piece(send, architecture.clone(), |spec| apply(spec, value))
+}
+
+fn commit_layers(send: Sender, arch: &EnclosureArchitecture, layers: Vec<StackLayerSpec>) {
+    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
+        with_stack_layers(arch, layers),
+    )));
+}
+
+fn layer_field_commit<V: 'static>(
+    send: Sender,
+    arch: &EnclosureArchitecture,
+    layers: &[StackLayerSpec],
+    id: &str,
+    mut apply: impl FnMut(&mut StackLayerSpec, V) + 'static,
+) -> impl FnMut(V) + 'static {
+    let (arch, layers, id) = (arch.clone(), layers.to_vec(), id.to_owned());
+    move |value| {
+        let mut next = layers.clone();
+        if let Some(entry) = next.iter_mut().find(|entry| entry.id == id) {
+            apply(entry, value);
+        }
+        commit_layers(send, &arch, next);
+    }
+}
+
 /// Architecture kind selector with the curated presets and the nested tray,
 /// gasket, two-piece, and sandwich editors. Rendered inside the Construction
 /// fields so the surrounding fieldset owns editability.
@@ -363,42 +395,33 @@ pub(crate) fn ArchitectureSection(
                     GasketSection { architecture: arch, send }
                 }
             }
-        if two_piece_of(architecture.as_ref()).is_some() {
+        if let Some(two_piece) = two_piece_of(architecture.as_ref()) {
             NumericField {
                 label: "Bezel top height",
                 unit: "mm",
-                value: two_piece_of(architecture.as_ref()).map(|spec| spec.bezel_top_height).unwrap_or(0.0),
+                value: two_piece.bezel_top_height,
                 min: 0.0,
                 max: 25.0,
                 step: 0.5,
-                on_commit: {
-                    let architecture = architecture.clone();
-                    move |value| commit_two_piece(send, architecture.clone(), |spec| spec.bezel_top_height = value)
-                },
+                on_commit: two_piece_commit(send, &architecture, |spec, value| spec.bezel_top_height = value),
             }
             NumericField {
                 label: "Bezel margin",
                 unit: "mm",
-                value: two_piece_of(architecture.as_ref()).map(|spec| spec.bezel_margin).unwrap_or(0.0),
+                value: two_piece.bezel_margin,
                 min: 0.0,
                 max: 10.0,
                 step: 0.1,
-                on_commit: {
-                    let architecture = architecture.clone();
-                    move |value| commit_two_piece(send, architecture.clone(), |spec| spec.bezel_margin = value)
-                },
+                on_commit: two_piece_commit(send, &architecture, |spec, value| spec.bezel_margin = value),
             }
             ToggleField {
                 label: "Custom parting seam",
-                checked: two_piece_of(architecture.as_ref()).and_then(|spec| spec.parting_seam_z).is_some(),
-                on_commit: {
-                    let architecture = architecture.clone();
-                    move |enabled: bool| commit_two_piece(send, architecture.clone(), |spec| {
-                        spec.parting_seam_z = enabled.then_some(3.5);
-                    })
-                },
+                checked: two_piece.parting_seam_z.is_some(),
+                on_commit: two_piece_commit(send, &architecture, |spec, enabled: bool| {
+                    spec.parting_seam_z = enabled.then_some(3.5);
+                }),
             }
-            if let Some(seam) = two_piece_of(architecture.as_ref()).and_then(|spec| spec.parting_seam_z) {
+            if let Some(seam) = two_piece.parting_seam_z {
                 NumericField {
                     label: "Parting seam Z",
                     unit: "mm",
@@ -406,25 +429,19 @@ pub(crate) fn ArchitectureSection(
                     min: -20.0,
                     max: 20.0,
                     step: 0.1,
-                    on_commit: {
-                        let architecture = architecture.clone();
-                        move |value| commit_two_piece(send, architecture.clone(), |spec| {
-                            spec.parting_seam_z = Some(value);
-                        })
-                    },
+                    on_commit: two_piece_commit(send, &architecture, |spec, value| {
+                        spec.parting_seam_z = Some(value);
+                    }),
                 }
             }
             ToggleField {
                 label: "Alignment lip",
-                checked: two_piece_of(architecture.as_ref()).and_then(|spec| spec.lip).is_some(),
-                on_commit: {
-                    let architecture = architecture.clone();
-                    move |enabled: bool| commit_two_piece(send, architecture.clone(), |spec| {
-                        spec.lip = enabled.then(default_lip);
-                    })
-                },
+                checked: two_piece.lip.is_some(),
+                on_commit: two_piece_commit(send, &architecture, |spec, enabled: bool| {
+                    spec.lip = enabled.then(default_lip);
+                }),
             }
-            if let Some(lip) = two_piece_of(architecture.as_ref()).and_then(|spec| spec.lip) {
+            if let Some(lip) = two_piece.lip {
                 NumericField {
                     label: "Lip width",
                     unit: "mm",
@@ -432,14 +449,11 @@ pub(crate) fn ArchitectureSection(
                     min: 0.2,
                     max: 10.0,
                     step: 0.1,
-                    on_commit: {
-                        let architecture = architecture.clone();
-                        move |value| commit_two_piece(send, architecture.clone(), |spec| {
-                            if let Some(lip) = spec.lip.as_mut() {
-                                lip.width = value;
-                            }
-                        })
-                    },
+                    on_commit: two_piece_commit(send, &architecture, |spec, value| {
+                        if let Some(lip) = spec.lip.as_mut() {
+                            lip.width = value;
+                        }
+                    }),
                 }
                 NumericField {
                     label: "Lip height",
@@ -448,27 +462,21 @@ pub(crate) fn ArchitectureSection(
                     min: 0.2,
                     max: 10.0,
                     step: 0.1,
-                    on_commit: {
-                        let architecture = architecture.clone();
-                        move |value| commit_two_piece(send, architecture.clone(), |spec| {
-                            if let Some(lip) = spec.lip.as_mut() {
-                                lip.height = value;
-                            }
-                        })
-                    },
+                    on_commit: two_piece_commit(send, &architecture, |spec, value| {
+                        if let Some(lip) = spec.lip.as_mut() {
+                            lip.height = value;
+                        }
+                    }),
                 }
             }
             ToggleField {
                 label: "Blocker",
-                checked: two_piece_of(architecture.as_ref()).and_then(|spec| spec.blocker).is_some(),
-                on_commit: {
-                    let architecture = architecture.clone();
-                    move |enabled: bool| commit_two_piece(send, architecture.clone(), |spec| {
-                        spec.blocker = enabled.then(default_blocker);
-                    })
-                },
+                checked: two_piece.blocker.is_some(),
+                on_commit: two_piece_commit(send, &architecture, |spec, enabled: bool| {
+                    spec.blocker = enabled.then(default_blocker);
+                }),
             }
-            if let Some(blocker) = two_piece_of(architecture.as_ref()).and_then(|spec| spec.blocker) {
+            if let Some(blocker) = two_piece.blocker {
                 NumericField {
                     label: "Blocker gap",
                     unit: "mm",
@@ -476,14 +484,11 @@ pub(crate) fn ArchitectureSection(
                     min: 0.0,
                     max: 5.0,
                     step: 0.1,
-                    on_commit: {
-                        let architecture = architecture.clone();
-                        move |value| commit_two_piece(send, architecture.clone(), |spec| {
-                            if let Some(blocker) = spec.blocker.as_mut() {
-                                blocker.gap_mm = value;
-                            }
-                        })
-                    },
+                    on_commit: two_piece_commit(send, &architecture, |spec, value| {
+                        if let Some(blocker) = spec.blocker.as_mut() {
+                            blocker.gap_mm = value;
+                        }
+                    }),
                 }
             }
         }
@@ -496,18 +501,7 @@ pub(crate) fn ArchitectureSection(
                             label: "Layer kind",
                             value: layer.kind,
                             options: layer_kind_options(),
-                            on_commit: {
-                                let (arch, layers, id) = (arch.clone(), layers.clone(), layer.id.clone());
-                                move |kind| {
-                                    let mut next = layers.clone();
-                                    if let Some(entry) = next.iter_mut().find(|entry| entry.id == id) {
-                                        entry.kind = kind;
-                                    }
-                                    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                                        with_stack_layers(&arch, next),
-                                    )));
-                                }
-                            },
+                            on_commit: layer_field_commit(send, &arch, layers, &layer.id, |entry, kind| entry.kind = kind),
                         }
                         NumericField {
                             label: "Thickness",
@@ -516,18 +510,7 @@ pub(crate) fn ArchitectureSection(
                             min: 0.1,
                             max: 30.0,
                             step: 0.1,
-                            on_commit: {
-                                let (arch, layers, id) = (arch.clone(), layers.clone(), layer.id.clone());
-                                move |value| {
-                                    let mut next = layers.clone();
-                                    if let Some(entry) = next.iter_mut().find(|entry| entry.id == id) {
-                                        entry.thickness = value;
-                                    }
-                                    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                                        with_stack_layers(&arch, next),
-                                    )));
-                                }
-                            },
+                            on_commit: layer_field_commit(send, &arch, layers, &layer.id, |entry, value| entry.thickness = value),
                         }
                         div { class: "od-field-row",
                             if index > 0 {
@@ -537,11 +520,7 @@ pub(crate) fn ArchitectureSection(
                                     aria_label: "Move layer {index + 1} up",
                                     onclick: {
                                         let (arch, layers) = (arch.clone(), layers.clone());
-                                        move |_| {
-                                            send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                                                with_stack_layers(&arch, moved_layer(&layers, index, true)),
-                                            )));
-                                        }
+                                        move |_| commit_layers(send, &arch, moved_layer(&layers, index, true))
                                     },
                                     "Up"
                                 }
@@ -553,11 +532,7 @@ pub(crate) fn ArchitectureSection(
                                     aria_label: "Move layer {index + 1} down",
                                     onclick: {
                                         let (arch, layers) = (arch.clone(), layers.clone());
-                                        move |_| {
-                                            send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                                                with_stack_layers(&arch, moved_layer(&layers, index, false)),
-                                            )));
-                                        }
+                                        move |_| commit_layers(send, &arch, moved_layer(&layers, index, false))
                                     },
                                     "Down"
                                 }
@@ -570,14 +545,8 @@ pub(crate) fn ArchitectureSection(
                                 onclick: {
                                     let (arch, layers, id) = (arch.clone(), layers.clone(), layer.id.clone());
                                     move |_| {
-                                        let next: Vec<_> = layers
-                                        .iter()
-                                        .filter(|entry| entry.id != id)
-                                        .cloned()
-                                        .collect();
-                                        send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                                            with_stack_layers(&arch, next),
-                                        )));
+                                        let next = layers.iter().filter(|entry| entry.id != id).cloned().collect();
+                                        commit_layers(send, &arch, next);
                                     }
                                 },
                                 "Remove"
@@ -592,9 +561,7 @@ pub(crate) fn ArchitectureSection(
                         move |_| {
                             let mut next = layers.clone();
                             next.push(default_stack_layer(next_layer_id(&next)));
-                            send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                                with_stack_layers(&arch, next),
-                            )));
+                            commit_layers(send, &arch, next);
                         }
                     },
                     "Add layer"

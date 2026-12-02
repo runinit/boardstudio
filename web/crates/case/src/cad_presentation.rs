@@ -439,15 +439,6 @@ pub(crate) fn use_case_toolbar_parts(
     let Some(actions) = actions else {
         return (rsx! {}, None, false);
     };
-    let live_preview_id = format!("case-live-preview-{}", dioxus::core::current_scope_id().0);
-    let on_toggle = actions.on_toggle_live_preview;
-    let on_generate = actions.on_generate;
-    let on_cancel = actions.on_cancel;
-    let checked = if actions.generation_enabled {
-        CheckboxState::Checked
-    } else {
-        CheckboxState::Unchecked
-    };
     let has_generated_bodies = actions
         .current_scene
         .as_ref()
@@ -461,35 +452,7 @@ pub(crate) fn use_case_toolbar_parts(
             CaseDisplayShelf { has_generated_bodies }
         },
         Some("build") => rsx! {
-            div { class: "lane-custom",
-                FieldLabel { class: "flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11", html_for: live_preview_id.clone(),
-                    Checkbox {
-                        id: live_preview_id.clone(),
-                        aria_label: "Live preview",
-                        checked: Some(checked),
-                        on_checked_change: move |state: CheckboxState| on_toggle.call(state),
-                    }
-                    span { "Live preview" }
-                }
-            }
-            span { class: "layout-toolbar-sep", "aria-hidden": "true" }
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                disabled: !actions.generation_ready || actions.generation_busy,
-                onclick: move |_| on_generate.call(()),
-                "Update preview"
-            }
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                disabled: !actions.generation_busy,
-                onclick: move |_| on_cancel.call(()),
-                "Cancel"
-            }
-            if let Some(exports) = actions.mechanical_exports {
-                MechanicalExportButtons { exports, export_current: actions.export_current, on_export: actions.on_export }
-            }
+            CaseBuildControls { actions: actions.clone(), shelf: true }
         },
         Some("camera") => {
             if let Some(bridge) = bridge {
@@ -575,12 +538,8 @@ fn MechanicalExportButtons(
     }
 }
 
-/// Inline build strip shown only when the Setup Guide covers the main stage toolbar.
 #[component]
-pub fn CaseToolbar() -> Element {
-    let Some(actions) = use_case_actions() else {
-        return rsx! {};
-    };
+fn CaseBuildControls(actions: CaseActions, #[props(default)] shelf: bool) -> Element {
     let live_preview_id = format!("case-live-preview-{}", dioxus::core::current_scope_id().0);
     let on_toggle = actions.on_toggle_live_preview;
     let on_generate = actions.on_generate;
@@ -590,34 +549,58 @@ pub fn CaseToolbar() -> Element {
     } else {
         CheckboxState::Unchecked
     };
+    let label_class = if shelf {
+        "flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11"
+    } else {
+        "mx-1.5 flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11"
+    };
+    let toggle = rsx! {
+        FieldLabel { class: label_class, html_for: live_preview_id.clone(),
+            Checkbox {
+                id: live_preview_id,
+                aria_label: "Live preview",
+                checked: Some(checked),
+                on_checked_change: move |state: CheckboxState| on_toggle.call(state),
+            }
+            span { "Live preview" }
+        }
+    };
+    rsx! {
+        if shelf {
+            div { class: "lane-custom", {toggle} }
+            span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+        } else {
+            {toggle}
+        }
+        button {
+            r#type: "button",
+            class: "layout-toolbar-control",
+            disabled: !actions.generation_ready || actions.generation_busy,
+            onclick: move |_| on_generate.call(()),
+            "Update preview"
+        }
+        button {
+            r#type: "button",
+            class: "layout-toolbar-control",
+            disabled: !actions.generation_busy,
+            onclick: move |_| on_cancel.call(()),
+            "Cancel"
+        }
+        if let Some(exports) = actions.mechanical_exports {
+            MechanicalExportButtons { exports, export_current: actions.export_current, on_export: actions.on_export }
+        }
+    }
+}
+
+/// Inline build strip shown only when the Setup Guide covers the main stage toolbar.
+#[component]
+pub fn CaseToolbar() -> Element {
+    let Some(actions) = use_case_actions() else {
+        return rsx! {};
+    };
     rsx! {
         div { class: "flex min-w-0 flex-1 flex-nowrap items-center gap-2", "data-workspace-toolbar": "case",
-            FieldLabel { class: "mx-1.5 flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11", html_for: live_preview_id.clone(),
-                Checkbox {
-                    id: live_preview_id.clone(),
-                    aria_label: "Live preview",
-                    checked: Some(checked),
-                    on_checked_change: move |state: CheckboxState| on_toggle.call(state),
-                }
-                span { "Live preview" }
-            }
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                disabled: !actions.generation_ready || actions.generation_busy,
-                onclick: move |_| on_generate.call(()),
-                "Update preview"
-            }
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                disabled: !actions.generation_busy,
-                onclick: move |_| on_cancel.call(()),
-                "Cancel"
-            }
-            if let Some(exports) = actions.mechanical_exports {
-                MechanicalExportButtons { exports, export_current: actions.export_current, on_export: actions.on_export }
-            }
+            CaseBuildControls { actions }
         }
     }
 }
@@ -662,14 +645,8 @@ pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
     };
     rsx! {
         CasePanelBody {
-            automatic_generation: actions.automatic_generation,
-            generation_owner: actions.generation_owner.clone(),
-            generation_ready: actions.generation_ready,
-            has_reusable_result: actions.has_reusable_result,
-            generation_busy: actions.generation_busy,
-            title: actions.title.clone(),
+            actions,
             show_inline_controls,
-            on_generate: actions.on_generate,
         }
     }
 }
@@ -723,17 +700,18 @@ fn start_automatic_generation(
 /// below (which lives in the panel, never in `CaseToolbar`, so the shared
 /// `CaseActions` signals never double-dispatch) never runs conditionally.
 #[component]
-fn CasePanelBody(
-    automatic_generation: Signal<AutomaticCaseGeneration>,
-    generation_owner: Option<CaseGenerationOwner>,
-    generation_ready: bool,
-    has_reusable_result: bool,
-    generation_busy: bool,
-    title: String,
-    show_inline_controls: bool,
-    on_generate: Callback<()>,
-) -> Element {
+fn CasePanelBody(actions: CaseActions, show_inline_controls: bool) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_panel_build");
+    let CaseActions {
+        automatic_generation,
+        generation_owner,
+        generation_ready,
+        has_reusable_result,
+        generation_busy,
+        title,
+        on_generate,
+        ..
+    } = actions;
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
     // The store signal invalidates this render. The runtime read can also rebind
@@ -1005,6 +983,35 @@ mod tests {
     };
     use std::cell::Cell;
 
+    fn use_test_case_actions(
+        automatic_generation: Signal<AutomaticCaseGeneration>,
+        generation_owner: Option<CaseGenerationOwner>,
+        generation_ready: bool,
+        generation_busy: bool,
+    ) -> CaseActions {
+        let on_generate = use_callback(|()| {});
+        let on_cancel = use_callback(|()| {});
+        let on_export = use_callback(|_| {});
+        let on_toggle_live_preview = use_callback(|_| {});
+        CaseActions {
+            automatic_generation,
+            generation_owner,
+            generation_ready,
+            generation_busy,
+            saved: true,
+            generation_enabled: false,
+            has_reusable_result: false,
+            mechanical_exports: None,
+            export_current: false,
+            current_scene: None,
+            title: "Case".to_owned(),
+            on_generate,
+            on_cancel,
+            on_export,
+            on_toggle_live_preview,
+        }
+    }
+
     #[component]
     fn PreviewHost(slices: PtrRc<Cell<Option<PreviewSlices>>>) -> Element {
         let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
@@ -1020,17 +1027,11 @@ mod tests {
         use_test_case_generation_state();
         crate::workspace::use_case_workspace_state();
         let automatic_generation = use_signal(AutomaticCaseGeneration::new);
-        let on_generate = use_callback(|()| {});
+        let actions = use_test_case_actions(automatic_generation, None, false, false);
         rsx! {
             CasePanelBody {
-                automatic_generation,
-                generation_owner: None,
-                generation_ready: false,
-                has_reusable_result: false,
-                generation_busy: false,
-                title: "Case".to_owned(),
+                actions,
                 show_inline_controls: false,
-                on_generate,
             }
         }
     }
@@ -1706,21 +1707,15 @@ mod tests {
         });
         let busy = use_signal(|| false);
         busy_cell.0.set(Some(busy));
-        let on_generate = use_callback(|()| {});
+        let actions = use_test_case_actions(automatic_generation, Some(owner), true, busy());
         rsx! {
             AutomaticGenerationObserver {
                 automatic_generation,
                 renders: observer_renders,
             }
             CasePanelBody {
-                automatic_generation,
-                generation_owner: Some(owner),
-                generation_ready: true,
-                has_reusable_result: false,
-                generation_busy: busy(),
-                title: "Case".to_owned(),
+                actions,
                 show_inline_controls: false,
-                on_generate,
             }
         }
     }

@@ -69,6 +69,19 @@ fn commit_profile(send: Sender, next: ExteriorProfileSpec) {
     send.send(MechanicalSettingsPatch::SetExteriorProfile(next));
 }
 
+fn profile_commit<V: 'static>(
+    send: Sender,
+    profile: &ExteriorProfileSpec,
+    mut apply: impl FnMut(&mut ExteriorProfileSpec, V) + 'static,
+) -> impl FnMut(V) + 'static {
+    let profile = profile.clone();
+    move |value| {
+        let mut next = profile.clone();
+        apply(&mut next, value);
+        commit_profile(send, next);
+    }
+}
+
 /// Collapsed exterior-profile card over the accepted sculpting specification.
 #[component]
 pub(crate) fn ExteriorProfileSection(
@@ -130,14 +143,7 @@ pub(crate) fn ExteriorProfileSection(
                         min: 1.0,
                         max: 40.0,
                         step: 0.5,
-                        on_commit: {
-                            let profile = profile.clone();
-                            move |value| {
-                                let mut next = profile.clone();
-                                next.front_chin_height_mm = Some(value);
-                                commit_profile(send, next);
-                            }
-                        },
+                        on_commit: profile_commit(send, &profile, |next, value| next.front_chin_height_mm = Some(value)),
                     }
                 }
                 div { class: "od-field-row",
@@ -148,14 +154,7 @@ pub(crate) fn ExteriorProfileSection(
                         min: 0.0,
                         max: 5.0,
                         step: 0.1,
-                        on_commit: {
-                            let profile = profile.clone();
-                            move |value| {
-                                let mut next = profile.clone();
-                                next.top_chamfer_mm = value;
-                                commit_profile(send, next);
-                            }
-                        },
+                        on_commit: profile_commit(send, &profile, |next, value| next.top_chamfer_mm = value),
                     }
                     NumericField {
                         label: "Bottom chamfer",
@@ -164,14 +163,7 @@ pub(crate) fn ExteriorProfileSection(
                         min: 0.0,
                         max: 5.0,
                         step: 0.1,
-                        on_commit: {
-                            let profile = profile.clone();
-                            move |value| {
-                                let mut next = profile.clone();
-                                next.bottom_chamfer_mm = value;
-                                commit_profile(send, next);
-                            }
-                        },
+                        on_commit: profile_commit(send, &profile, |next, value| next.bottom_chamfer_mm = value),
                     }
                 }
                 ToggleField {
@@ -190,16 +182,11 @@ pub(crate) fn ExteriorProfileSection(
                         min: 0.5,
                         max: 10.0,
                         step: 0.1,
-                        on_commit: {
-                            let profile = profile.clone();
-                            move |value| {
-                                let mut next = profile.clone();
-                                if let Some(entry) = next.cherry_lip.as_mut() {
-                                    entry.height_mm = value;
-                                }
-                                commit_profile(send, next);
+                        on_commit: profile_commit(send, &profile, |next, value| {
+                            if let Some(entry) = next.cherry_lip.as_mut() {
+                                entry.height_mm = value;
                             }
-                        },
+                        }),
                     }
                     div { class: "od-field-row",
                         NumericField {
@@ -209,16 +196,11 @@ pub(crate) fn ExteriorProfileSection(
                             min: 0.5,
                             max: 10.0,
                             step: 0.1,
-                            on_commit: {
-                                let profile = profile.clone();
-                                move |value| {
-                                    let mut next = profile.clone();
-                                    if let Some(entry) = next.cherry_lip.as_mut() {
-                                        entry.depth_mm = value;
-                                    }
-                                    commit_profile(send, next);
+                            on_commit: profile_commit(send, &profile, |next, value| {
+                                if let Some(entry) = next.cherry_lip.as_mut() {
+                                    entry.depth_mm = value;
                                 }
-                            },
+                            }),
                         }
                         NumericField {
                             label: "Lip angle",
@@ -227,16 +209,11 @@ pub(crate) fn ExteriorProfileSection(
                             min: 5.0,
                             max: 80.0,
                             step: 1.0,
-                            on_commit: {
-                                let profile = profile.clone();
-                                move |value| {
-                                    let mut next = profile.clone();
-                                    if let Some(entry) = next.cherry_lip.as_mut() {
-                                        entry.angle_deg = value;
-                                    }
-                                    commit_profile(send, next);
+                            on_commit: profile_commit(send, &profile, |next, value| {
+                                if let Some(entry) = next.cherry_lip.as_mut() {
+                                    entry.angle_deg = value;
                                 }
-                            },
+                            }),
                         }
                     }
                 }
