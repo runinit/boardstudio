@@ -54,6 +54,10 @@ impl<R> Region<R> {
 pub(super) trait RingOps: Clone + Sized {
     type Error;
 
+    /// Fast preview path uses `difference_region(ar, &cut.outer)` so holes
+    /// disjoint from the cutter skip Cavalier `Not` booleans.
+    const SUBTRACT_VIA_DIFFERENCE: bool = false;
+
     fn bounds_disjoint(&self, other: &Self) -> bool;
     fn same_path(&self, other: &Self) -> bool;
     fn ccw(self) -> Self;
@@ -289,12 +293,16 @@ pub(super) fn subtract_profile<R: RingOps>(
                 remaining.push(ar.clone());
                 continue;
             }
-            let (pos, neg, _) = ar.outer.boolean_pair(&cut.outer, BooleanOp::Not)?;
-            let mut next = R::assemble_regions(pos, neg)?;
-            for h in &ar.holes {
-                next = difference_profile(&next, h)?;
+            if R::SUBTRACT_VIA_DIFFERENCE {
+                remaining.extend(difference_region(ar, &cut.outer)?);
+            } else {
+                let (pos, neg, _) = ar.outer.boolean_pair(&cut.outer, BooleanOp::Not)?;
+                let mut next = R::assemble_regions(pos, neg)?;
+                for h in &ar.holes {
+                    next = difference_profile(&next, h)?;
+                }
+                remaining.extend(next);
             }
-            remaining.extend(next);
         }
         for island in &cut.holes {
             for ar in &previous {

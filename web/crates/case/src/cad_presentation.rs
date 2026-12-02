@@ -645,7 +645,7 @@ pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
     };
     rsx! {
         CasePanelBody {
-            actions,
+            actions: CasePanelBodyActions(actions),
             show_inline_controls,
         }
     }
@@ -696,11 +696,29 @@ fn start_automatic_generation(
     }
 }
 
+/// Narrow props wrapper so `CasePanelBody` only re-renders when the fields it
+/// actually reads change (ignoring `saved`, `generation_enabled`,
+/// `mechanical_exports`, `export_current`, and `current_scene`).
+#[derive(Clone)]
+struct CasePanelBodyActions(CaseActions);
+
+impl PartialEq for CasePanelBodyActions {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.automatic_generation == other.0.automatic_generation
+            && self.0.generation_owner == other.0.generation_owner
+            && self.0.generation_ready == other.0.generation_ready
+            && self.0.has_reusable_result == other.0.has_reusable_result
+            && self.0.generation_busy == other.0.generation_busy
+            && self.0.title == other.0.title
+            && self.0.on_generate == other.0.on_generate
+    }
+}
+
 /// Mounted only while case actions resolve, so the automatic-generation effect
 /// below (which lives in the panel, never in `CaseToolbar`, so the shared
 /// `CaseActions` signals never double-dispatch) never runs conditionally.
 #[component]
-fn CasePanelBody(actions: CaseActions, show_inline_controls: bool) -> Element {
+fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_panel_build");
     let CaseActions {
         automatic_generation,
@@ -711,7 +729,7 @@ fn CasePanelBody(actions: CaseActions, show_inline_controls: bool) -> Element {
         title,
         on_generate,
         ..
-    } = actions;
+    } = actions.0;
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
     // The store signal invalidates this render. The runtime read can also rebind
@@ -1030,7 +1048,7 @@ mod tests {
         let actions = use_test_case_actions(automatic_generation, None, false, false);
         rsx! {
             CasePanelBody {
-                actions,
+                actions: CasePanelBodyActions(actions),
                 show_inline_controls: false,
             }
         }
@@ -1714,7 +1732,7 @@ mod tests {
                 renders: observer_renders,
             }
             CasePanelBody {
-                actions,
+                actions: CasePanelBodyActions(actions),
                 show_inline_controls: false,
             }
         }

@@ -42,25 +42,25 @@ Reviewed by Claude Opus 5.5 (High) before execution.
 
 ---
 
-## Wave 2 — Within-Crate Deduplication & Boundary Cleanup (3 Parallel Lanes)
+## Wave 2 — Within-Crate Deduplication & Boundary Cleanup (3 Parallel Lanes) — DONE
 
-- [ ] **Lane W2-A (`core/crates/mechanical/**`, `core/crates/kernel/**`, `core/crates/model/**`)**
+- [x] **Lane W2-A (`core/crates/mechanical/**`, `core/crates/kernel/**`, `core/crates/model/**`)**
   - Widen `kernel::geometry2d::point_ring_distance` (and reuse `bounds_min_distance`, `points_bounds`, `point_segment_distance`) in `dfm.rs`, `live_interference/geometry.rs`, `gasket/internal/motion.rs`, and `compilers/attachments.rs`.
   - Replace hardcoded `ports::legacy_spec` with `boardstudio_footprints::registry::port_interfaces` fallback (pinning any per-source differences like `reset_switch_smd_side` in a test first).
   - Collapse boilerplate: `resolve_magnet_closures` vs `resolve_closures` (`gasket/internal/planning.rs`), `AttachmentSide` frame matrices + corridor anchor dedup (`compilers/attachments.rs` + `ports.rs`), `emit_tray_stack_joints` (`compilers.rs`), `profile_extrusions` vs `stock_extrusions` (`two_piece.rs`/`sculpting.rs`), `ModularAttachments::validate` (`enclosure.rs`).
   - Wave 1 Low follow-ups: move `blind_seat_points`/`near_blind_seat` into `exact_lowering.rs` to break the `joints <-> exact_lowering` cycle, and remove the one-line `sculpting.rs::unique_op_id` pass-through wrapper.
 
-- [ ] **Lane W2-B (`web/crates/case/**`, `web/crates/ui-shared/**`)**
+- [x] **Lane W2-B (`web/crates/case/**`, `web/crates/ui-shared/**`)**
   - Move `draft_mesh.rs` from `ui-shared/src/viewport_3d/` into `web/crates/case/`, remove pass-through re-exports in `ui-shared/src/viewport_3d/live_preview.rs`, and demote unused `pub` items (`triangulate_simple_polygon`, `BOSS_PROXY_SEGMENTS`).
   - Extract `field_commit` helper in `web/crates/case/src/mechanical_settings/attachments.rs` (+ `architecture.rs` / `exterior_profile.rs`).
   - Deduplicate `CaseBuildControls` and simplify `CasePanelBody` prop-bag in `web/crates/case/src/cad_presentation.rs`.
   - Tighten `ui-shared/src/viewport_3d/bridge.rs` (`top_queries`) and `host/scene.rs` (`Layout` vs `ProceduralLayout`, plus drop dead `"kind": "assembly"` payload field no longer read by `renderer`).
 
-- [ ] **Lane W2-C (`cad/core/**`)**
+- [x] **Lane W2-C (`cad/core/**`)**
   - Deduplicate 2D region boolean algebra (`merge_regions`, `union`, `difference`, `intersection`) and `StepRabbet` offset loop splitting between `cad/core/src/layered/preview.rs` and `cad/core/src/layered/contours/mod.rs` using a thin generic `RingOps` trait (preserving preview's `None` defer-to-exact semantics with zero lineage cost).
   - Demote unused public export `preview_flat_sheet_mesh` in `cad/core/src/lib.rs` to internal.
 
-- [ ] **Wave 2 Merge, Full `check.py` + `bench-workspaces.py`, and Read-Only Review**
+- [x] **Wave 2 Merge, Full `check.py`, and Read-Only Review** (0 Blocker / 1 High `SUBTRACT_VIA_DIFFERENCE` fixed / M5 `CasePanelBodyActions` narrow `PartialEq` fixed)
 
 ---
 

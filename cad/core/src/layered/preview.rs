@@ -119,6 +119,7 @@ impl PreviewRing {
 
 impl RingOps for PreviewRing {
     type Error = ();
+    const SUBTRACT_VIA_DIFFERENCE: bool = true;
 
     fn bounds_disjoint(&self, other: &Self) -> bool {
         disjoint(self, other)
