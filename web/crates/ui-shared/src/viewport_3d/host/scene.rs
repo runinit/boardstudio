@@ -772,9 +772,9 @@ pub(super) fn warm_models(model_rows: Option<&ModelDeliveryRows>) -> Vec<WarmMod
 #[derive(Clone, PartialEq)]
 enum WarmSource {
     Case {
-        /// `FastPreview` and `Exact` both stay warm so an unedited return
-        /// skips reprojection; only `Draft` stays unkeyed. The fidelity pins
-        /// which output phase the bodies below came from.
+        /// `Exact` scenes stay warm so an unedited return skips reprojection;
+        /// only `Draft` stays unkeyed. `fidelity` pins whether the scene
+        /// came from completed worker output or preview-only Case data.
         fidelity: Option<CaseSceneFidelity>,
         // Content identities, not the `CadScene` allocation: scope-epoch
         // rebinds re-wrap the same payloads in a fresh `Rc`. `prepared`
@@ -1222,54 +1222,6 @@ mod tests {
         })
         .unwrap();
         let warm = warm_projection(key, |_| panic!("exact Case remount reprojected")).unwrap();
-        assert!(Rc::ptr_eq(&first, &warm));
-        crate::viewport_3d::clear_warm_projection_cache();
-    }
-
-    #[test]
-    fn fast_preview_case_stays_warm_with_own_key() {
-        // `FastPreview` worker output stays warm like `Exact` (only `Draft`
-        // is unkeyed), but the fidelity pins the output phase so a preview
-        // payload can never satisfy an exact remount.
-        let (_runtime, identity, draft) = draft_case();
-        let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
-        let fast_source = case_source(
-            Rc::new(CadScene {
-                fidelity: CaseSceneFidelity::FastPreview,
-                ..(*draft).clone()
-            }),
-            None,
-        );
-        let exact_source = case_source(
-            Rc::new(CadScene {
-                fidelity: CaseSceneFidelity::Exact,
-                ..(*draft).clone()
-            }),
-            None,
-        );
-        let fast_key = warm_scene_key(&fast_source, viewer, "dark", "pcb", None, None).unwrap();
-        let exact_key = warm_scene_key(&exact_source, viewer, "dark", "pcb", None, None).unwrap();
-        assert!(
-            fast_key != exact_key,
-            "FastPreview and Exact must key apart"
-        );
-        let first = warm_projection(Some(fast_key.clone()), |key| {
-            project_source(
-                &fast_source,
-                &identity,
-                "dark",
-                "pcb",
-                None,
-                None,
-                None,
-                key,
-            )
-        })
-        .unwrap();
-        let warm = warm_projection(Some(fast_key), |_| {
-            panic!("FastPreview Case remount reprojected")
-        })
-        .unwrap();
         assert!(Rc::ptr_eq(&first, &warm));
         crate::viewport_3d::clear_warm_projection_cache();
     }

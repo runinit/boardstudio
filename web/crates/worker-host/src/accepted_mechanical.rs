@@ -218,12 +218,7 @@ impl MechanicalRequest<'_> {
 
 #[cfg(any(target_arch = "wasm32", test))]
 fn parse_worker_frame(frame: &[u8]) -> Result<MechanicalWorkerFrame<'_>, String> {
-    match serde_json::from_slice::<MechanicalWorkerFrame<'_>>(frame) {
-        Ok(parsed) => Ok(parsed),
-        Err(tagged_error) => serde_json::from_slice::<MechanicalRequest<'_>>(frame)
-            .map(MechanicalWorkerFrame::Mechanical)
-            .map_err(|_| tagged_error.to_string()),
-    }
+    serde_json::from_slice(frame).map_err(|error| error.to_string())
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -392,7 +387,7 @@ mod tests {
             outline: None,
             physical_contours: None,
         };
-        serde_json::to_vec(&request).unwrap()
+        serde_json::to_vec(&MechanicalWorkerFrame::Mechanical(request)).unwrap()
     }
 
     #[test]
@@ -453,17 +448,13 @@ mod tests {
     #[test]
     fn tagged_mechanical_and_preview_pcb_frames_round_trip() {
         let document = sandwich_document("doc-a");
-        let legacy_bytes = frame_bytes(1, &document);
-        let legacy_request: MechanicalRequest<'_> = serde_json::from_slice(&legacy_bytes).unwrap();
-        let tagged_mech_bytes =
-            serde_json::to_vec(&MechanicalWorkerFrame::Mechanical(legacy_request)).unwrap();
+        let tagged_mech_bytes = frame_bytes(1, &document);
 
         let mut cache = None;
-        let (legacy_reply, _) = resolve_frame_with_cache(&mut None, &legacy_bytes).unwrap();
         let (tagged_reply, reset) =
             resolve_frame_with_cache(&mut cache, &tagged_mech_bytes).unwrap();
         assert!(!reset);
-        assert_eq!(legacy_reply, tagged_reply);
+        let _: MechanicalResolution = serde_json::from_slice(&tagged_reply).unwrap();
         assert!(
             cache
                 .as_ref()

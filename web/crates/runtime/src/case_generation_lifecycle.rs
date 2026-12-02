@@ -53,15 +53,11 @@ thread_local! {
 /// `Draft` is the locally triangulated placeholder built before accepted exact
 /// CAD arrives; `Exact` is completed worker output (which may still carry
 /// fast 2.5D preview bodies alongside exact ones — see
-/// [`CadScene::is_fast_preview`]); `FastPreview` names the worker
-/// fast-preview phase vocabulary for a future fast assembly stage and is not
-/// constructed yet. Every completed-output gate (rebind, warm display,
-/// collision, handles, export) keys on [`CaseSceneFidelity::Exact`] exactly
-/// as the old `exact: bool` did, so introducing the enum changes no behavior.
+/// [`CadScene::is_fast_preview`]). Every completed-output gate (rebind, warm
+/// display, collision, handles, export) keys on [`CaseSceneFidelity::Exact`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaseSceneFidelity {
     Draft,
-    FastPreview,
     Exact,
 }
 

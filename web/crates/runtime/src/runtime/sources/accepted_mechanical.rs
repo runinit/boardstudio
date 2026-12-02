@@ -459,6 +459,50 @@ impl Runtime {
             .map_err(|_| "PCB preview prefetch was superseded".to_owned())?
     }
 
+    async fn call_worker_json<Resp: serde::de::DeserializeOwned>(
+        &self,
+        session_epoch: boardstudio_application::SessionEpoch,
+        (encode_span, rtt_span, decode_span): (&'static str, &'static str, &'static str),
+        decode_error: &'static str,
+        alert_on_reply_error: Option<&'static str>,
+        encode: impl FnOnce() -> Result<Vec<u8>, String>,
+        ensure_current: impl Fn() -> Result<(), String>,
+    ) -> Result<(Resp, f64, f64), String> {
+        let bytes = {
+            let _span = crate::perf::PerfSpan::new(encode_span);
+            encode()?
+        };
+        let rtt_start = crate::perf::now();
+        let (worker, reply) = {
+            let _span = crate::perf::PerfSpan::new(rtt_span);
+            let worker = self
+                .mechanical_worker
+                .acquire_worker(session_epoch, MechanicalWorker::new)?;
+            let reply = worker.resolve(bytes).await;
+            (worker, reply)
+        };
+        let rtt_end = crate::perf::now();
+        self.mechanical_worker.finish_worker(&worker, reply.is_ok());
+        // The worker handles one frame at a time. Reject superseded replies before
+        // copying them into page WASM or decoding them. A still-current result
+        // can also satisfy Export if the Case component unmounted in the meantime.
+        ensure_current()?;
+        let buffer = reply.inspect_err(|error| {
+            if let Some(prefix) = alert_on_reply_error {
+                self.alert(format!("{prefix}: {error}"));
+            }
+        })?;
+        let response = {
+            let _span = crate::perf::PerfSpan::new(decode_span);
+            let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
+            serde_json::from_slice(&bytes).map_err(|error| {
+                self.mechanical_worker.finish_worker(&worker, false);
+                format!("{decode_error}: {error}")
+            })?
+        };
+        Ok((response, rtt_start, rtt_end))
+    }
+
     async fn resolve_mechanical_in_worker(
         &self,
         request: &MechanicalRequestJob,
@@ -476,45 +520,23 @@ impl Runtime {
         if let Some((assembly, _)) = try_resolved_mechanical_cached(accepted, scope) {
             return Ok(assembly);
         }
-        let bytes = {
-            let _span = crate::perf::PerfSpan::new("bs:mech_encode");
-            let captured = captured_case_inputs_cached(accepted, scope)
-                .map_err(|error| format!("{error:?}"))?;
-            let source = mechanical_request(accepted, scope, &captured)
-                .map_err(|error| format!("{error:?}"))?;
-            let frame = MechanicalWorkerFrame::Mechanical(source);
-            serde_json::to_vec(&frame).map_err(|error| error.to_string())?
-        };
-        let rtt_start = crate::perf::now();
-        let (worker, reply) = {
-            let _span = crate::perf::PerfSpan::new("bs:mech_rtt");
-            let worker = self
-                .mechanical_worker
-                .acquire_worker(accepted.session_epoch, MechanicalWorker::new)?;
-            let reply = worker.resolve(bytes).await;
-            (worker, reply)
-        };
-        let rtt_end = crate::perf::now();
-        self.mechanical_worker.finish_worker(&worker, reply.is_ok());
-        // The worker handles one frame at a time. Reject superseded replies before
-        // copying them into page WASM or decoding them. A still-current result
-        // can also satisfy Export if the Case component unmounted in the meantime.
-        ensure_current()?;
-        let buffer = if foreground {
-            reply.inspect_err(|error| {
-                self.alert(format!("Could not resolve the accepted Case: {error}"));
-            })?
-        } else {
-            reply?
-        };
-        let resolution: MechanicalResolution = {
-            let _decode_span = crate::perf::PerfSpan::new("bs:mech_decode");
-            let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
-            serde_json::from_slice(&bytes).map_err(|error| {
-                self.mechanical_worker.finish_worker(&worker, false);
-                format!("Invalid mechanical worker output: {error}")
-            })?
-        };
+        let (resolution, rtt_start, rtt_end): (MechanicalResolution, f64, f64) = self
+            .call_worker_json(
+                accepted.session_epoch,
+                ("bs:mech_encode", "bs:mech_rtt", "bs:mech_decode"),
+                "Invalid mechanical worker output",
+                foreground.then_some("Could not resolve the accepted Case"),
+                || {
+                    let captured = captured_case_inputs_cached(accepted, scope)
+                        .map_err(|error| format!("{error:?}"))?;
+                    let source = mechanical_request(accepted, scope, &captured)
+                        .map_err(|error| format!("{error:?}"))?;
+                    serde_json::to_vec(&MechanicalWorkerFrame::Mechanical(source))
+                        .map_err(|error| error.to_string())
+                },
+                ensure_current,
+            )
+            .await?;
         if let Some(timings) = resolution.worker_timings.as_ref()
             && rtt_start >= 0.0
             && rtt_end >= rtt_start
@@ -559,50 +581,40 @@ impl Runtime {
     ) -> PreviewPcbResult {
         let accepted = &job.accepted;
         let request = &job.request;
-        if foreground {
-            self.ensure_preview_pcb_project_current(accepted)?;
-        } else {
-            self.ensure_accepted_mechanical_project_current(accepted)?;
-        }
-        if !job.is_still_current() {
-            return Err("Accepted board preview source became stale".into());
-        }
+        let ensure_current = || {
+            if foreground {
+                self.ensure_preview_pcb_project_current(accepted)?;
+            } else {
+                self.ensure_accepted_mechanical_project_current(accepted)?;
+            }
+            if !job.is_still_current() {
+                return Err("Accepted board preview source became stale".into());
+            }
+            Ok(())
+        };
+        ensure_current()?;
         if let Some(cache_key) = job.cache_key
             && let Some(cached) = self.cached_pcb_preview(cache_key, request.expected_revision)
         {
             return Ok(cached);
         }
-        let bytes = {
-            let _span = crate::perf::PerfSpan::new("bs:preview_pcb_encode");
-            let frame = MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(request));
-            serde_json::to_vec(&frame).map_err(|error| error.to_string())?
-        };
-        let (worker, reply) = {
-            let _span = crate::perf::PerfSpan::new("bs:preview_pcb_worker_rtt");
-            let worker = self
-                .mechanical_worker
-                .acquire_worker(accepted.session_epoch, MechanicalWorker::new)?;
-            let reply = worker.resolve(bytes).await;
-            (worker, reply)
-        };
-        self.mechanical_worker.finish_worker(&worker, reply.is_ok());
-        if foreground {
-            self.ensure_preview_pcb_project_current(accepted)?;
-        } else {
-            self.ensure_accepted_mechanical_project_current(accepted)?;
-        }
-        if !job.is_still_current() {
-            return Err("Accepted board preview source became stale".into());
-        }
-        let buffer = reply?;
-        let preview: PcbPreview = {
-            let _span = crate::perf::PerfSpan::new("bs:preview_pcb_decode");
-            let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
-            serde_json::from_slice(&bytes).map_err(|error| {
-                self.mechanical_worker.finish_worker(&worker, false);
-                format!("Invalid mechanical worker PCB preview output: {error}")
-            })?
-        };
+        let (preview, _, _): (PcbPreview, f64, f64) = self
+            .call_worker_json(
+                accepted.session_epoch,
+                (
+                    "bs:preview_pcb_encode",
+                    "bs:preview_pcb_worker_rtt",
+                    "bs:preview_pcb_decode",
+                ),
+                "Invalid mechanical worker PCB preview output",
+                None,
+                || {
+                    serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(request)))
+                        .map_err(|error| error.to_string())
+                },
+                ensure_current,
+            )
+            .await?;
         if preview.revision != request.expected_revision {
             return Err("Core returned a board preview for another revision".into());
         }
