@@ -12,8 +12,8 @@ use containment::{EdgeIndex, Side};
 const MIN_INDEXED_EDGES: usize = 256;
 const MIN_CLIPPED_TRIANGLES: usize = 2_048;
 const CONTAINMENT_TOLERANCE: f32 = 0.00001;
-const MIN_SURFACE_TRIANGLES: usize = 12;
 const MIN_SURFACE_TRIANGLES_WITH_INDEX: usize = 16;
+const HOLE_GRID_DIM: usize = 16;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MeshData {
@@ -108,9 +108,124 @@ fn tessellate_contours_with(
     Ok(buffers)
 }
 
+struct HoleGrid {
+    bounds: [f32; 4],
+    inv_cell_x: f32,
+    inv_cell_y: f32,
+    cells: Box<[Vec<usize>]>,
+}
+
+impl HoleGrid {
+    fn new(holes: &[ClipRing]) -> Option<Self> {
+        if holes.is_empty() {
+            return None;
+        }
+        let mut grid_bounds = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for hole in holes {
+            if !hole.bounds.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            grid_bounds[0] = grid_bounds[0].min(hole.bounds[0]);
+            grid_bounds[1] = grid_bounds[1].min(hole.bounds[1]);
+            grid_bounds[2] = grid_bounds[2].max(hole.bounds[2]);
+            grid_bounds[3] = grid_bounds[3].max(hole.bounds[3]);
+        }
+        let width = (grid_bounds[2] - grid_bounds[0]).max(f32::EPSILON);
+        let height = (grid_bounds[3] - grid_bounds[1]).max(f32::EPSILON);
+        let inv_cell_x = HOLE_GRID_DIM as f32 / width;
+        let inv_cell_y = HOLE_GRID_DIM as f32 / height;
+        let mut grid = Self {
+            bounds: grid_bounds,
+            inv_cell_x,
+            inv_cell_y,
+            cells: vec![Vec::new(); HOLE_GRID_DIM * HOLE_GRID_DIM].into_boxed_slice(),
+        };
+        for (idx, hole) in holes.iter().enumerate() {
+            let (cx0, cx1, cy0, cy1) = grid.clamped_range(hole.bounds);
+            for cy in cy0..=cy1 {
+                let row = cy * HOLE_GRID_DIM;
+                for cx in cx0..=cx1 {
+                    grid.cells[row + cx].push(idx);
+                }
+            }
+        }
+        Some(grid)
+    }
+
+    #[inline]
+    fn clamped_range(&self, bbox: [f32; 4]) -> (usize, usize, usize, usize) {
+        let max_cell = HOLE_GRID_DIM - 1;
+        let cx0 = (((bbox[0] - self.bounds[0]) * self.inv_cell_x).floor() as isize)
+            .clamp(0, max_cell as isize) as usize;
+        let cx1 = (((bbox[2] - self.bounds[0]) * self.inv_cell_x).floor() as isize)
+            .clamp(0, max_cell as isize) as usize;
+        let cy0 = (((bbox[1] - self.bounds[1]) * self.inv_cell_y).floor() as isize)
+            .clamp(0, max_cell as isize) as usize;
+        let cy1 = (((bbox[3] - self.bounds[1]) * self.inv_cell_y).floor() as isize)
+            .clamp(0, max_cell as isize) as usize;
+        (cx0, cx1, cy0, cy1)
+    }
+
+    #[inline]
+    fn any_overlap(&self, bbox: [f32; 4], holes: &[ClipRing]) -> bool {
+        if !overlap(bbox, self.bounds) {
+            return false;
+        }
+        let (cx0, cx1, cy0, cy1) = self.clamped_range(bbox);
+        for cy in cy0..=cy1 {
+            let row = cy * HOLE_GRID_DIM;
+            for cx in cx0..=cx1 {
+                for &idx in &self.cells[row + cx] {
+                    if overlap(bbox, holes[idx].bounds) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn collect_overlapping(&self, bbox: [f32; 4], holes: &[ClipRing], out: &mut Vec<usize>) {
+        out.clear();
+        if !overlap(bbox, self.bounds) {
+            return;
+        }
+        let (cx0, cx1, cy0, cy1) = self.clamped_range(bbox);
+        for cy in cy0..=cy1 {
+            let row = cy * HOLE_GRID_DIM;
+            for cx in cx0..=cx1 {
+                for &idx in &self.cells[row + cx] {
+                    if overlap(bbox, holes[idx].bounds) && !out.contains(&idx) {
+                        out.push(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hole_key(points: &[[f32; 2]]) -> Vec<[u32; 2]> {
+    points
+        .iter()
+        .map(|&[x, y]| {
+            [
+                (if x == 0.0 { 0.0 } else { x }).to_bits(),
+                (if y == 0.0 { 0.0 } else { y }).to_bits(),
+            ]
+        })
+        .collect()
+}
+
 pub(crate) struct SurfaceClipper {
     outlines: Vec<ClipRing>,
     holes: Vec<ClipRing>,
+    hole_grid: Option<HoleGrid>,
     promotion: Option<IndexPromotion>,
 }
 
@@ -141,33 +256,72 @@ impl SurfaceClipper {
             .filter(|c| !c.hole)
             .map(|c| ring(c.points))
             .collect();
-        let mut voids = contours
-            .iter()
-            .filter(|c| c.hole)
-            .map(|c| c.points.to_vec())
-            .collect::<Vec<_>>();
+        let contour_holes = contours.iter().filter(|c| c.hole).count();
+        let mut seen = std::collections::HashSet::with_capacity_and_hasher(
+            contour_holes + holes.len(),
+            FxBuildHasher,
+        );
+        let mut deduped_holes = Vec::with_capacity(contour_holes + holes.len());
+        for contour in contours.iter().filter(|c| c.hole) {
+            seen.insert(hole_key(contour.points));
+            deduped_holes.push(ring(contour.points));
+        }
         for hole in holes {
-            if !voids.contains(hole) {
-                voids.push(hole.clone());
+            if seen.insert(hole_key(hole)) {
+                deduped_holes.push(ring(hole));
             }
         }
+        let hole_grid = HoleGrid::new(&deduped_holes);
         Self {
             promotion: outlines
                 .iter()
                 .any(|ring| ring.points.len() >= MIN_INDEXED_EDGES)
                 .then(IndexPromotion::default),
             outlines,
-            holes: voids.iter().map(|p| ring(p)).collect(),
+            holes: deduped_holes,
+            hole_grid,
         }
     }
 
+    #[inline]
+    fn has_hole_overlap(&self, bbox: [f32; 4]) -> bool {
+        match &self.hole_grid {
+            Some(grid) => grid.any_overlap(bbox, &self.holes),
+            None => self.holes.iter().any(|r| overlap(bbox, r.bounds)),
+        }
+    }
+
+    #[inline]
+    fn collect_overlapping_holes(&self, bbox: [f32; 4], out: &mut Vec<usize>) {
+        match &self.hole_grid {
+            Some(grid) => grid.collect_overlapping(bbox, &self.holes, out),
+            None => {
+                out.clear();
+                for (idx, r) in self.holes.iter().enumerate() {
+                    if overlap(bbox, r.bounds) {
+                        out.push(idx);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn clip(&self, mesh: &mut MeshData) -> Result<(), String> {
+        self.clip_with_tessellator(mesh, &mut FillTessellator::new())
+    }
+
+    pub(crate) fn clip_with_tessellator(
+        &self,
+        mesh: &mut MeshData,
+        tessellator: &mut FillTessellator,
+    ) -> Result<(), String> {
         let promotion = self.promotion.as_ref();
         // Require more triangles to amortize a scan of an index-eligible outline.
         let min_surface_triangles = if promotion.is_some() {
             MIN_SURFACE_TRIANGLES_WITH_INDEX
         } else {
-            MIN_SURFACE_TRIANGLES
+            1
         };
         if mesh.indices.len() >= 3 * min_surface_triangles && self.try_expand_surface(mesh) {
             // Preserve promotion credit and defer building the index until a surface needs it.
@@ -182,6 +336,7 @@ impl SurfaceClipper {
         {
             return self.clip_with(
                 mesh,
+                tessellator,
                 self.outlines.iter().zip(indexes.iter()),
                 |(ring, _)| ring,
                 |(ring, index), polygon| match index {
@@ -194,6 +349,7 @@ impl SurfaceClipper {
         let input_indices = mesh.indices.len();
         self.clip_with(
             mesh,
+            tessellator,
             self.outlines.iter(),
             |ring| ring,
             |ring, polygon| triangle_fully_inside(polygon, &ring.points),
@@ -238,7 +394,7 @@ impl SurfaceClipper {
             return false;
         };
         if outline.points.len() < 3
-            || self.holes.iter().any(|r| overlap(bbox, r.bounds))
+            || self.has_hole_overlap(bbox)
             || !outline_contains_surface(bbox, &outline.points, mesh)
         {
             return false;
@@ -280,6 +436,7 @@ impl SurfaceClipper {
     fn clip_with<'a, R: Copy>(
         &self,
         mesh: &mut MeshData,
+        tessellator: &mut FillTessellator,
         outlines: impl Iterator<Item = R> + Clone,
         ring: impl Fn(R) -> &'a ClipRing,
         contains: impl Fn(R, &[[f32; 2]; 3]) -> bool,
@@ -292,11 +449,10 @@ impl SurfaceClipper {
             return Ok(());
         }
         let mut result = MeshData::default();
-        let mut tessellator = FillTessellator::new();
         // Scratch buffers reused across triangles so clipping allocates only
         // for triangles that actually need a boolean operation.
         let mut overlapping: Vec<R> = Vec::new();
-        let mut hole_shapes: Vec<Vec<[f32; 2]>> = Vec::new();
+        let mut hole_indices: Vec<usize> = Vec::new();
         for triangle in mesh.indices.as_chunks::<3>().0.iter() {
             let positions =
                 [triangle[0], triangle[1], triangle[2]].map(|i| mesh.positions[i as usize]);
@@ -307,7 +463,7 @@ impl SurfaceClipper {
             if overlapping.is_empty() {
                 continue;
             }
-            let hole_overlap = self.holes.iter().any(|r| overlap(bbox, r.bounds));
+            let hole_overlap = self.has_hole_overlap(bbox);
             // Surface-level AABB fast path: a triangle strictly inside one
             // outline with zero overlapping holes needs no boolean at all.
             if !hole_overlap
@@ -324,17 +480,12 @@ impl SurfaceClipper {
                 result.indices.extend([start, start + 1, start + 2]);
                 continue;
             }
-            hole_shapes.clear();
+            hole_indices.clear();
             if hole_overlap {
-                hole_shapes.extend(
-                    self.holes
-                        .iter()
-                        .filter(|r| overlap(bbox, r.bounds))
-                        .map(|r| r.points.clone()),
-                );
+                self.collect_overlapping_holes(bbox, &mut hole_indices);
             }
             let fully_inside = overlapping.iter().any(|&r| contains(r, &polygon));
-            if fully_inside && hole_shapes.is_empty() {
+            if fully_inside && hole_indices.is_empty() {
                 let start = result.positions.len() as u32;
                 for index in triangle {
                     result.positions.push(mesh.positions[*index as usize]);
@@ -356,8 +507,17 @@ impl SurfaceClipper {
                     FillRule::EvenOdd,
                 )
             };
-            if !hole_shapes.is_empty() {
-                shapes = shapes.overlay(&hole_shapes, OverlayRule::Difference, FillRule::EvenOdd);
+            // Subtract each overlapping hole sequentially so overlapping holes
+            // never toggle back to solid under `FillRule::EvenOdd`.
+            for &idx in &hole_indices {
+                shapes = shapes.overlay(
+                    &self.holes[idx].points,
+                    OverlayRule::Difference,
+                    FillRule::EvenOdd,
+                );
+                if shapes.is_empty() {
+                    break;
+                }
             }
             let normal = mesh.normals[triangle[0] as usize];
             for shape in shapes {
@@ -370,7 +530,7 @@ impl SurfaceClipper {
                     })
                     .collect::<Vec<_>>();
                 let buffers = tessellate_contours_with(
-                    &mut tessellator,
+                    tessellator,
                     &contours,
                     lyon_tessellation::FillRule::EvenOdd,
                     "PCB surface clipping",
@@ -642,7 +802,17 @@ pub(crate) fn board_mesh(
     Ok(mesh)
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn surface_mesh(
+    points: &[[f32; 2]],
+    z: f32,
+    normal: [f32; 3],
+) -> Result<MeshData, String> {
+    surface_mesh_with(&mut FillTessellator::new(), points, z, normal)
+}
+
+pub(crate) fn surface_mesh_with(
+    tessellator: &mut FillTessellator,
     points: &[[f32; 2]],
     z: f32,
     normal: [f32; 3],
@@ -654,13 +824,28 @@ pub(crate) fn surface_mesh(
         points,
         hole: false,
     }];
-    let buffers = tessellate_contours(&contours, FillRule::EvenOdd, "PCB surface tessellation")?;
+    let buffers = tessellate_contours_with(
+        tessellator,
+        &contours,
+        FillRule::EvenOdd,
+        "PCB surface tessellation",
+    )?;
     let mut mesh = MeshData::default();
     append_layer(&mut mesh, &buffers, z, normal);
     Ok(mesh)
 }
 
 pub(crate) fn stroke_mesh(
+    points: &[[f32; 2]],
+    width: f32,
+    z: f32,
+    normal: [f32; 3],
+) -> Result<MeshData, String> {
+    stroke_mesh_with(&mut StrokeTessellator::new(), points, width, z, normal)
+}
+
+pub(crate) fn stroke_mesh_with(
+    tessellator: &mut StrokeTessellator,
     points: &[[f32; 2]],
     width: f32,
     z: f32,
@@ -677,7 +862,7 @@ pub(crate) fn stroke_mesh(
     path.end(false);
     let path = path.build();
     let mut buffers: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
-    StrokeTessellator::new()
+    tessellator
         .tessellate_path(
             &path,
             &StrokeOptions::default().with_line_width(width.max(0.01)),
@@ -1233,6 +1418,7 @@ mod tests {
             clipper
                 .clip_with(
                     &mut stock,
+                    &mut FillTessellator::new(),
                     clipper.outlines.iter(),
                     |ring| ring,
                     |ring, polygon| triangle_fully_inside(polygon, &ring.points),
@@ -1328,6 +1514,49 @@ mod tests {
             ..MeshData::default()
         };
         assert_eq!(feature_edges(&mesh).len(), 4);
+    }
+
+    #[test]
+    fn overlapping_holes_keep_overlap_void() {
+        let outline = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
+        let hole_a = vec![[2., 2.], [6., 2.], [6., 8.], [2., 8.]];
+        let hole_b = vec![[4., 2.], [8., 2.], [8., 8.], [4., 8.]];
+        let mut mesh = surface_mesh(&outline, 1.6, [0., 0., 1.]).unwrap();
+        let board = [BoardContour {
+            points: &outline,
+            hole: false,
+        }];
+        clip_surface_to_board(&mut mesh, &board, &[hole_a, hole_b]);
+        // Center of the overlap region [4..6, 2..8] is (5.0, 5.0); no output
+        // triangle may cover it.
+        let overlap_covered = mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+            let poly = tri.map(|i| {
+                let p = mesh.positions[i as usize];
+                [p[0], p[1]]
+            });
+            polygon_contains([5.0, 5.0], &poly)
+        });
+        assert!(
+            !overlap_covered,
+            "overlap of two holes must remain void, not toggle back to solid"
+        );
+        // Total remaining area: 10*10 - (6*6) = 64.0 (union of [2..6,2..8] and [4..8,2..8] is [2..8,2..8] = 36).
+        let area: f32 = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|tri| {
+                let a = mesh.positions[tri[0] as usize];
+                let b = mesh.positions[tri[1] as usize];
+                let c = mesh.positions[tri[2] as usize];
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+            })
+            .sum();
+        assert!(
+            (area - 64.0).abs() < 0.05,
+            "expected area ~64.0, got {area}"
+        );
     }
 
     #[test]

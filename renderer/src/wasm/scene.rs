@@ -1,5 +1,235 @@
 use super::text::text_mesh;
 use super::*;
+use lyon_tessellation::{FillTessellator, StrokeTessellator};
+use std::cell::RefCell;
+
+const BOARD_MESH_CACHE_LIMIT: usize = 8;
+
+#[derive(Clone)]
+struct CachedPrintLayer {
+    kind: &'static str,
+    groups: Vec<String>,
+    positions: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    indices: Vec<u32>,
+    color: Srgba,
+    roughness: f32,
+    metallic: f32,
+}
+
+#[derive(Clone)]
+struct CachedBoardMeshes {
+    board_body: MeshData,
+    print_layers: Vec<CachedPrintLayer>,
+    selection_strokes: Vec<MeshData>,
+}
+
+thread_local! {
+    static BOARD_MESH_CACHE: RefCell<Vec<(u64, CachedBoardMeshes)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn board_local_fingerprint(board: &BoardInput, board_style: &str, theme: &str) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    board.thickness.to_bits().hash(&mut hash);
+    board_style.hash(&mut hash);
+    theme.hash(&mut hash);
+    board.contours.len().hash(&mut hash);
+    for contour in &board.contours {
+        contour.hole.hash(&mut hash);
+        contour.points.len().hash(&mut hash);
+        for p in &contour.points {
+            [p.x.to_bits(), p.y.to_bits()].hash(&mut hash);
+        }
+    }
+    board.holes.len().hash(&mut hash);
+    for hole in &board.holes {
+        hole.len().hash(&mut hash);
+        for p in hole {
+            [p.x.to_bits(), p.y.to_bits()].hash(&mut hash);
+        }
+    }
+    board.surfaces.len().hash(&mut hash);
+    for surface in &board.surfaces {
+        surface.layer.hash(&mut hash);
+        surface.width.to_bits().hash(&mut hash);
+        surface.filled.hash(&mut hash);
+        surface.text.hash(&mut hash);
+        surface.rotation.to_bits().hash(&mut hash);
+        surface.text_size.to_bits().hash(&mut hash);
+        surface.points.len().hash(&mut hash);
+        for p in &surface.points {
+            [p.x.to_bits(), p.y.to_bits()].hash(&mut hash);
+        }
+    }
+    hash.finish()
+}
+
+fn cached_board_meshes_get(key: u64) -> Option<CachedBoardMeshes> {
+    BOARD_MESH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pos = cache.iter().position(|(k, _)| *k == key)?;
+        let entry = cache.remove(pos);
+        let value = entry.1.clone();
+        cache.push(entry);
+        Some(value)
+    })
+}
+
+fn cached_board_meshes_insert(key: u64, value: CachedBoardMeshes) {
+    BOARD_MESH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+            cache.remove(pos);
+        } else if cache.len() >= BOARD_MESH_CACHE_LIMIT {
+            cache.remove(0);
+        }
+        cache.push((key, value));
+    });
+}
+
+fn build_board_local_meshes(
+    board: &BoardInput,
+    contours: &[(Vec<[f32; 2]>, bool)],
+    contour_refs: &[BoardContour<'_>],
+    holes: &[Vec<[f32; 2]>],
+    board_area: f32,
+    board_style: &str,
+    theme: &str,
+) -> Result<CachedBoardMeshes, JsValue> {
+    let board_body = board_body_mesh(
+        contour_refs,
+        board.thickness,
+        Mat4::identity(),
+        board_style,
+        theme,
+    )?;
+    let mut print_objects: Vec<(Option<&'static str>, SceneObject)> = Vec::new();
+    if board_style != "layout" && !board.surfaces.is_empty() {
+        let clipper = SurfaceClipper::new(contour_refs, holes);
+        let mut fill_tessellator = FillTessellator::new();
+        let mut stroke_tessellator = StrokeTessellator::new();
+        for surface in &board.surfaces {
+            let kind = if surface.layer.ends_with(".Cu") {
+                "Copper"
+            } else if surface.layer.ends_with(".Mask") {
+                "Mask"
+            } else if surface.layer.ends_with(".SilkS") {
+                "Silkscreen"
+            } else {
+                continue;
+            };
+            let back = surface.layer.starts_with("B.");
+            let points = surface
+                .points
+                .iter()
+                .map(|point| [point.x, point.y])
+                .collect::<Vec<_>>();
+            // Large filled copper polygons are normally covered by solder mask.
+            // Keep them under the green board color so they do not paint a whole
+            // copper zone gold over traces, pads, and silkscreen.
+            let covered_copper =
+                kind == "Copper" && surface.filled && polygon_area(&points) >= board_area * 0.08;
+            let layer_offset = match kind {
+                "Copper" if covered_copper => 0.02,
+                "Copper" => 0.04,
+                "Mask" => 0.06,
+                _ => 0.08,
+            };
+            let z = if back {
+                -layer_offset
+            } else {
+                board.thickness + layer_offset
+            };
+            let normal = if back {
+                [0.0, 0.0, -1.0]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            let mut geometry = if !surface.text.is_empty() {
+                text_mesh(
+                    &surface.text,
+                    surface
+                        .points
+                        .first()
+                        .map_or([0.0, 0.0], |point| [point.x, point.y]),
+                    surface.text_size.max(0.1),
+                    surface.rotation,
+                    back,
+                    z,
+                )
+            } else if surface.filled {
+                surface_mesh_with(&mut fill_tessellator, &points, z, normal)
+            } else {
+                stroke_mesh_with(&mut stroke_tessellator, &points, surface.width, z, normal)
+            }
+            .map_err(|error| JsValue::from_str(&error))?;
+            let color = if covered_copper {
+                [0.14, 0.40, 0.25, 1.0]
+            } else {
+                match kind {
+                    "Silkscreen" => [0.93, 0.92, 0.85, 1.0],
+                    "Mask" | "Copper" => [0.76, 0.58, 0.22, 1.0],
+                    _ => [0.10, 0.30, 0.21, 1.0],
+                }
+            };
+            clipper
+                .clip_with_tessellator(&mut geometry, &mut fill_tessellator)
+                .map_err(|error| JsValue::from_str(&error))?;
+            let mut object = empty_object(
+                "pcb",
+                color,
+                if kind == "Copper" || kind == "Mask" {
+                    0.35
+                } else {
+                    0.8
+                },
+                if kind == "Copper" || kind == "Mask" {
+                    0.65
+                } else {
+                    0.0
+                },
+            );
+            object.positions = geometry.positions.into_iter().map(Vec3::from).collect();
+            object.normals = geometry.normals.into_iter().map(Vec3::from).collect();
+            object.colors = geometry.colors.as_deref().map(vertex_colors);
+            object.indices = geometry.indices;
+            object.groups = vec!["PCB".into(), kind.into(), surface.layer.clone()];
+            print_objects.push((Some(kind), object));
+        }
+    }
+    let mut batched: Vec<CachedPrintLayer> = Vec::new();
+    for (kind, item) in print_objects {
+        let Some(kind) = kind else { continue };
+        if let Some(target) = batched
+            .iter_mut()
+            .find(|o| o.groups == item.groups && o.color == item.color)
+        {
+            let offset = target.positions.len() as u32;
+            target.positions.extend(item.positions);
+            target.normals.extend(item.normals);
+            target
+                .indices
+                .extend(item.indices.iter().map(|i| i + offset));
+            continue;
+        }
+        batched.push(CachedPrintLayer {
+            kind,
+            groups: item.groups,
+            positions: item.positions,
+            normals: item.normals,
+            indices: item.indices,
+            color: item.color,
+            roughness: item.roughness,
+            metallic: item.metallic,
+        });
+    }
+    let selection_strokes = board_selection_meshes(contours, board.thickness, Mat4::identity())?;
+    Ok(CachedBoardMeshes {
+        board_body,
+        print_layers: batched,
+        selection_strokes,
+    })
+}
 
 pub(super) struct BuiltScene {
     pub(super) objects: Vec<SceneObject>,
@@ -28,6 +258,7 @@ impl BuiltScene {
 /// thickness, drill holes and the board body's explode offset.
 pub(super) struct BoardBaseContext {
     pub(super) pcb_transform: Mat4,
+    pub(super) pcb_z_shift: f32,
     pub(super) thickness: f32,
     pub(super) holes: Vec<Vec<[f32; 2]>>,
     pub(super) explode: f32,
@@ -250,6 +481,11 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         } else {
             0.0
         };
+        let pcb_z_shift = if input.mechanical_stack.is_empty() {
+            0.0
+        } else {
+            -board.thickness
+        };
         let pcb_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, explode_z))
             * physical_pcb_transform(
                 input.reference.as_ref().map(|reference| {
@@ -263,132 +499,57 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 !input.mechanical_stack.is_empty(),
             );
         if !hidden("PCB") {
-            let board_mesh = board_body_mesh(
-                &contour_refs,
-                board.thickness,
-                pcb_transform,
-                &input.board_style,
-                &input.theme,
-            )?;
-            push_data(&mut output, "pcb", board_mesh, BOARD_BODY_COLOR, 0.78, 0.0);
+            let cache_key = board_local_fingerprint(&board, &input.board_style, &input.theme);
+            let cached = if let Some(hit) = cached_board_meshes_get(cache_key) {
+                hit
+            } else {
+                let built = build_board_local_meshes(
+                    &board,
+                    &contours,
+                    &contour_refs,
+                    &holes,
+                    board_area,
+                    &input.board_style,
+                    &input.theme,
+                )?;
+                cached_board_meshes_insert(cache_key, built.clone());
+                built
+            };
+            push_data(
+                &mut output,
+                "pcb",
+                cached.board_body,
+                BOARD_BODY_COLOR,
+                0.78,
+                0.0,
+            );
+            if let Some(obj) = output.objects.last_mut() {
+                obj.base_transform = pcb_transform;
+            }
             output.board_base = Some(BoardBaseContext {
                 pcb_transform,
+                pcb_z_shift,
                 thickness: board.thickness,
                 holes: holes.clone(),
                 explode: explode_offset(stack_index_with_ranks(&stack_ranks, "pcb")),
                 board_style: input.board_style.clone(),
             });
-        }
-        // The clipper boolean only matters for non-layout print layers over a
-        // visible board; skip its construction entirely otherwise.
-        let clipper =
-            if input.board_style != "layout" && !hidden("PCB") && !board.surfaces.is_empty() {
-                Some(SurfaceClipper::new(&contour_refs, &holes))
-            } else {
-                None
-            };
-        if input.board_style != "layout" {
-            for surface in &board.surfaces {
-                let kind = if surface.layer.ends_with(".Cu") {
-                    "Copper"
-                } else if surface.layer.ends_with(".Mask") {
-                    "Mask"
-                } else if surface.layer.ends_with(".SilkS") {
-                    "Silkscreen"
-                } else {
-                    continue;
-                };
-                if hidden("PCB") || hidden(kind) {
+            for layer in cached.print_layers {
+                if hidden(layer.kind) {
                     continue;
                 }
-                let back = surface.layer.starts_with("B.");
-                let points = surface
-                    .points
-                    .iter()
-                    .map(|point| [point.x, point.y])
-                    .collect::<Vec<_>>();
-                // Large filled copper polygons are normally covered by solder mask.
-                // Keep them under the green board color so they do not paint a whole
-                // copper zone gold over traces, pads, and silkscreen.
-                let covered_copper = kind == "Copper"
-                    && surface.filled
-                    && polygon_area(&points) >= board_area * 0.08;
-                let layer_offset = match kind {
-                    "Copper" if covered_copper => 0.02,
-                    "Copper" => 0.04,
-                    "Mask" => 0.06,
-                    _ => 0.08,
-                };
-                let z = if back {
-                    -layer_offset
-                } else {
-                    board.thickness + layer_offset
-                };
-                let normal = if back {
-                    [0.0, 0.0, -1.0]
-                } else {
-                    [0.0, 0.0, 1.0]
-                };
-                let geometry = if !surface.text.is_empty() {
-                    text_mesh(
-                        &surface.text,
-                        surface
-                            .points
-                            .first()
-                            .map_or([0.0, 0.0], |point| [point.x, point.y]),
-                        surface.text_size.max(0.1),
-                        surface.rotation,
-                        back,
-                        z,
-                    )
-                } else if surface.filled {
-                    surface_mesh(&points, z, normal)
-                } else {
-                    stroke_mesh(&points, surface.width, z, normal)
-                }
-                .map_err(|error| JsValue::from_str(&error))?;
-                let color = if covered_copper {
-                    [0.14, 0.40, 0.25, 1.0]
-                } else {
-                    match kind {
-                        "Silkscreen" => [0.93, 0.92, 0.85, 1.0],
-                        "Mask" | "Copper" => [0.76, 0.58, 0.22, 1.0],
-                        _ => [0.10, 0.30, 0.21, 1.0],
-                    }
-                };
-                let mut geometry = geometry;
-                if let Some(clipper) = &clipper {
-                    clipper
-                        .clip(&mut geometry)
-                        .map_err(|error| JsValue::from_str(&error))?;
-                }
-                translate_mesh(&mut geometry, pcb_transform);
-                push_data(
-                    &mut output,
-                    "pcb",
-                    geometry,
-                    color,
-                    if kind == "Copper" || kind == "Mask" {
-                        0.35
-                    } else {
-                        0.8
-                    },
-                    if kind == "Copper" || kind == "Mask" {
-                        0.65
-                    } else {
-                        0.0
-                    },
-                );
-                output
-                    .objects
-                    .last_mut()
-                    .ok_or("Scene mesh was not built")?
-                    .groups = vec!["PCB".into(), kind.into(), surface.layer.clone()];
+                let mut object =
+                    empty_object("pcb", [1.0, 1.0, 1.0, 1.0], layer.roughness, layer.metallic);
+                object.color = layer.color;
+                object.groups = layer.groups;
+                object.positions = layer.positions;
+                object.normals = layer.normals;
+                object.indices = layer.indices;
+                object.base_transform = pcb_transform;
+                output.objects.push(object);
             }
-        }
-        if !hidden("PCB") {
             let selection_color = board_selection_color(&input.theme);
-            for outline in board_selection_meshes(&contours, board.thickness, pcb_transform)? {
+            for outline in cached.selection_strokes {
                 push_data(
                     &mut output,
                     "pcb-selection",
@@ -397,6 +558,9 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                     0.45,
                     0.15,
                 );
+                if let Some(obj) = output.objects.last_mut() {
+                    obj.base_transform = pcb_transform;
+                }
             }
         }
         for loaded in input.models {
@@ -858,6 +1022,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
         groups: vec![id.to_owned()],
         body: None,
         explode: 0.0,
+        base_transform: Mat4::identity(),
         lines: Vec::new(),
         positions: Vec::new(),
         normals: Vec::new(),

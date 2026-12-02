@@ -20,7 +20,8 @@ use crate::{
     ModelMesh, decode_stl, decode_wrl,
     geometry::{
         BoardContour, MeshData, SurfaceClipper, board_mesh, box_corners,
-        feature_edges_from_triangles, polygon_area, stroke_mesh, surface_mesh,
+        feature_edges_from_triangles, polygon_area, stroke_mesh, stroke_mesh_with,
+        surface_mesh_with,
     },
     is_stale_scene_revision,
     math::{
@@ -81,6 +82,7 @@ struct BodyPatchInput {
     remove_ids: Vec<String>,
     upsert_bodies: Vec<BodyInput>,
     mechanical_stack: Vec<StackLayerInput>,
+    pcb_z_shift: Option<f32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -326,6 +328,7 @@ struct SceneObject {
     groups: Vec<String>,
     body: Option<BodyPlacement>,
     explode: f32,
+    base_transform: Mat4,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     colors: Option<Vec<Srgba>>,
@@ -500,11 +503,22 @@ struct RenderObject {
     edges: Option<Gm<Mesh, SectionMaterial>>,
     edges_pending: bool,
     object: Gm<Mesh, SectionMaterial>,
+    /// Accepted board/object placement kept off the vertex buffer so Z-shifts
+    /// and board-local mesh caches stay invariant to placement changes.
+    base_transform: Mat4,
     /// Local pose, kept separate from exploded/state transforms so retained
     /// interactive objects can move without rebuilding their mesh.
     pose: Mat4,
     handle_length: Option<f32>,
     base_color: Srgba,
+}
+
+impl RenderObject {
+    /// Combined unexploded world transform: live pose over accepted base transform.
+    #[inline]
+    pub(super) fn world_transform(&self) -> Mat4 {
+        self.pose * self.base_transform
+    }
 }
 
 struct SectionMaterial {
@@ -942,9 +956,10 @@ impl Renderer {
                         object.explode,
                         self.state.explode_amount,
                     );
+                    let world = object.world_transform();
                     object.local_aabb.into_iter().flat_map(move |(min, max)| {
                         aabb_corners(min, max).into_iter().map(move |corner| {
-                            (object.pose * corner.extend(1.)).truncate() + Vec3::new(0., 0., offset)
+                            (world * corner.extend(1.)).truncate() + Vec3::new(0., 0., offset)
                         })
                     })
                 }),
@@ -1320,12 +1335,13 @@ impl Renderer {
             }
             let offset =
                 exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
-            // Fast path: identity poses need no ray transform at all.
-            let identity_pose = object.pose == Mat4::identity();
+            // Fast path: identity transforms need no ray transform at all.
+            let world_transform = object.world_transform();
+            let identity_pose = world_transform == Mat4::identity();
             let (origin, direction) = if identity_pose {
                 (origin - Vec3::new(0., 0., offset), direction)
             } else {
-                let Some(inverse) = object.pose.invert() else {
+                let Some(inverse) = world_transform.invert() else {
                     continue;
                 };
                 (
@@ -1357,7 +1373,7 @@ impl Renderer {
                                 let world = if identity_pose {
                                     p
                                 } else {
-                                    (object.pose * p.extend(1.)).truncate()
+                                    (world_transform * p.extend(1.)).truncate()
                                 } + Vec3::new(0., 0., offset);
                                 world.dot(plane.truncate()) > plane.w
                             }) {
@@ -1379,7 +1395,7 @@ impl Renderer {
                         let world = if identity_pose {
                             p
                         } else {
-                            (object.pose * p.extend(1.)).truncate()
+                            (world_transform * p.extend(1.)).truncate()
                         } + Vec3::new(0., 0., offset);
                         world.dot(plane.truncate()) > plane.w
                     }) {
