@@ -1,6 +1,115 @@
-//! Exact-shell lowering shared by the two-piece and sculpting compilers.
+//! Exact-shell lowering shared by the two-piece, sculpting, and joint compilers.
+use crate::mechanical::joints::{blind_seat_points, near_blind_seat};
 use crate::model::*;
 use std::collections::BTreeMap;
+
+/// Shell Z-band parameters needed to place mount bosses and through-drills.
+#[derive(Clone, Copy)]
+pub(in crate::mechanical) struct MountShellSpan {
+    pub(in crate::mechanical) is_lid: bool,
+    pub(in crate::mechanical) base: f64,
+    pub(in crate::mechanical) thickness: f64,
+    pub(in crate::mechanical) wall_height: f64,
+}
+
+impl MountShellSpan {
+    pub(in crate::mechanical) fn from_body(body: &CaseBody) -> Self {
+        let wall_height = match body.kind {
+            CaseKind::Plate => 0.0,
+            CaseKind::Tray | CaseKind::Lid => body
+                .wall_height
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .unwrap_or(0.0),
+        };
+        Self {
+            is_lid: body.kind == CaseKind::Lid,
+            base: body.z.unwrap_or(0.0),
+            thickness: body.thickness,
+            wall_height,
+        }
+    }
+}
+
+pub(in crate::mechanical) fn op_id(op: &BodyOp) -> &str {
+    match op {
+        BodyOp::Extrude { id, .. }
+        | BodyOp::UnionPrism { id, .. }
+        | BodyOp::SubtractPrism { id, .. }
+        | BodyOp::UnionCylinder { id, .. }
+        | BodyOp::SubtractCylinder { id, .. }
+        | BodyOp::SubtractCone { id, .. }
+        | BodyOp::StepRabbet { id, .. }
+        | BodyOp::ClipPlane { id, .. }
+        | BodyOp::CrossBore { id, .. } => id,
+    }
+}
+
+pub(in crate::mechanical) fn unique_op_id_in_ops(ops: &[BodyOp], base: &str) -> String {
+    if !ops.iter().any(|op| op_id(op) == base) {
+        return base.to_string();
+    }
+    let mut counter = 2;
+    loop {
+        let candidate = format!("{base}:{counter}");
+        if !ops.iter().any(|op| op_id(op) == candidate) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+/// Lower resolved mounts (`UnionCylinder` bosses + `SubtractCylinder` through-drills)
+/// onto `ops`, suppressing full-height drills at blind-receiver seat centers.
+///
+/// Lid bosses hang from the roof slab underside (`base + wall_height - height`),
+/// matching `sculpting::stock_extrusions`; tray/plate bosses rise from the floor slab.
+/// Emits unique op IDs (`boss:{id}` / `hole:{id}`, appending `:{n}` on collision).
+pub(in crate::mechanical) fn lower_mounts_to_ops(
+    span: MountShellSpan,
+    mounts: &[Mount],
+    features: &[CaseFeature],
+    semantics: &BTreeMap<String, FeatureSemantic>,
+    ops: &mut Vec<BodyOp>,
+) {
+    let default_top = span.base + span.thickness + span.wall_height;
+    // Blind receivers terminate in bounded seat bores; skip their mount drills
+    // so bores never punch through the far exterior face. Boss unions stay.
+    let blind_seats = blind_seat_points(features, semantics);
+    for mount in mounts {
+        let mut hole_low = span.base;
+        let mut hole_high = default_top;
+        if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
+            let boss_base = if span.is_lid {
+                span.base + span.wall_height - height
+            } else {
+                span.base + span.thickness
+            };
+            hole_low = hole_low.min(boss_base);
+            hole_high = hole_high.max(boss_base + height);
+            let id = unique_op_id_in_ops(ops, &format!("boss:{}", mount.id));
+            ops.push(BodyOp::UnionCylinder {
+                id,
+                at: mount.at,
+                radius: diameter / 2.0,
+                z_min: boss_base,
+                z_max: boss_base + height,
+                semantic: None,
+            });
+        }
+        if near_blind_seat(mount.at, &blind_seats) {
+            continue;
+        }
+        let id = unique_op_id_in_ops(ops, &format!("hole:{}", mount.id));
+        ops.push(BodyOp::SubtractCylinder {
+            id,
+            at: mount.at,
+            radius: mount.hole_diameter / 2.0,
+            z_min: hole_low,
+            z_max: hole_high,
+            semantic: None,
+        });
+    }
+}
 
 /// Lower legacy [`CaseFeature`]s to exact-shell [`BodyOp`]s.
 ///

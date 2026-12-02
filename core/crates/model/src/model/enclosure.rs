@@ -81,34 +81,6 @@ pub struct GasketCompressionSpec {
     pub hard_stop_clearance_mm: f64,
 }
 
-/// Parametric PCB gasket-tab profile, mirrored by the `boardstudio/gasket_tab`
-/// footprint generator parameters.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "profile", rename_all = "kebab-case")]
-#[serde(rename_all_fields = "camelCase")]
-pub enum GasketTabProfile {
-    /// Compact rounded rectangular tab for tight perimeters (Split 42 default:
-    /// 14 mm wide, 4.0 mm protrusion, R1.2 tip, R0.8 root fillet).
-    SimpleRounded {
-        width_mm: f64,
-        protrusion_mm: f64,
-        tip_radius_mm: f64,
-        root_fillet_mm: f64,
-    },
-    /// Cherish-75 double-wing leaf ear: central neck with symmetrical wings
-    /// separated from the main PCB edge by open root-relief slots (defaults:
-    /// 57.0 mm total width, 11.5 mm neck, 4.0 mm protrusion, 1.0 mm relief
-    /// with R0.5 ends, R1.5 outer tips).
-    DoubleWing {
-        total_width_mm: f64,
-        neck_width_mm: f64,
-        protrusion_mm: f64,
-        root_relief_mm: f64,
-        tip_radius_mm: f64,
-        wing_pad_length_mm: f64,
-    },
-}
-
 /// Internal PCB flex slot routed inside the board outline (Cherish-75: 0.762 mm
 /// wide with semicircular ends), subtracted from the accepted PCB contour.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -899,21 +871,7 @@ mod tests {
     }
 
     #[test]
-    fn gasket_tab_profiles_and_flex_slots_round_trip() {
-        let profile = GasketTabProfile::DoubleWing {
-            total_width_mm: 57.0,
-            neck_width_mm: 11.5,
-            protrusion_mm: 4.0,
-            root_relief_mm: 1.0,
-            tip_radius_mm: 1.5,
-            wing_pad_length_mm: 12.0,
-        };
-        let encoded = serde_json::to_value(&profile).unwrap();
-        assert_eq!(encoded["profile"], "double-wing");
-        assert_eq!(
-            serde_json::from_value::<GasketTabProfile>(encoded).unwrap(),
-            profile
-        );
+    fn flex_slots_round_trip() {
         let slot = FlexSlotSpec {
             id: "flex-0".into(),
             start: Vec2 { x: 0.0, y: 0.0 },

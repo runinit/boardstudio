@@ -556,14 +556,6 @@ pub(super) fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJo
     for body in bodies {
         let id = body.body.id.clone();
         if !body.body.ops.is_empty() {
-            let base = body.body.z.unwrap_or(0.0);
-            let default_top = base
-                + body.body.thickness
-                + if body.body.kind == CaseKind::Plate {
-                    0.0
-                } else {
-                    body.body.wall_height.unwrap_or(0.0)
-                };
             if let Some(mounts) = compiled.mounts_by_body.get(&id) {
                 let empty_semantics = BTreeMap::new();
                 let semantics = compiled
@@ -572,35 +564,14 @@ pub(super) fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJo
                     .unwrap_or(&empty_semantics);
                 let no_features = Vec::new();
                 let features = compiled.features_by_body.get(&id).unwrap_or(&no_features);
-                let blind_seats = blind_seat_points(features, semantics);
-                for mount in mounts {
-                    let mut drill_top = default_top;
-                    if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
-                        let boss_base = base + body.body.thickness;
-                        drill_top = drill_top.max(boss_base + height);
-                        body.body.ops.push(BodyOp::UnionCylinder {
-                            id: format!("boss:{}:{}", mount.id, body.body.ops.len()),
-                            at: mount.at,
-                            radius: diameter / 2.0,
-                            z_min: boss_base,
-                            z_max: boss_base + height,
-                            semantic: None,
-                        });
-                    }
-                    // Blind receivers terminate in their bounded seat bore; the
-                    // full-height drill would punch through the exterior face.
-                    if near_blind_seat(mount.at, &blind_seats) {
-                        continue;
-                    }
-                    body.body.ops.push(BodyOp::SubtractCylinder {
-                        id: format!("hole:{}:{}", mount.id, body.body.ops.len()),
-                        at: mount.at,
-                        radius: mount.hole_diameter / 2.0,
-                        z_min: base,
-                        z_max: drill_top,
-                        semantic: None,
-                    });
-                }
+                let span = super::compilers::exact_lowering::MountShellSpan::from_body(&body.body);
+                super::compilers::exact_lowering::lower_mounts_to_ops(
+                    span,
+                    mounts,
+                    features,
+                    semantics,
+                    &mut body.body.ops,
+                );
             }
             if let Some(features) = compiled.features_by_body.get(&id) {
                 let semantics = compiled.semantics_by_body.get(&id);
@@ -1144,5 +1115,73 @@ mod tests {
             "daughterboard seat must open at standoff top 3.4, got {seat:?}"
         );
         assert!(seat.0 > -4.6 + MIN_BLIND_ROOF_MM - 1e-6);
+    }
+
+    #[test]
+    fn ops_lid_boss_hangs_from_roof_not_base_plus_thickness() {
+        let mut cfg = config();
+        cfg.method = PlateMethod::Printed;
+        // Lid walls span [2, 8] (`wall_z_max = 8`), roof slab spans [8, 10].
+        let mut top = body_with_role("top-case", BodyRole::TopCase, CaseKind::Lid, 2.0, 2.0);
+        top.body.ops = vec![BodyOp::Extrude {
+            id: "stock".into(),
+            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
+            holes: Vec::new(),
+            z_min: 2.0,
+            z_max: 10.0,
+            semantic: None,
+        }];
+        let mut bodies = vec![top];
+        let mut joint = base_joint(JointKind::TopMountScrew, "top-boss", "top-case", vec![]);
+        joint.z_from = 5.0;
+        joint.z_to = 8.0;
+        joint.needs_pcb_hole = false;
+
+        let compiled = compile_joints(&[joint], &bodies, &cfg);
+        apply_compiled_joints(&mut bodies, &compiled);
+
+        let boss = bodies[0]
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::UnionCylinder {
+                    id, z_min, z_max, ..
+                } if id.starts_with("boss:top-boss") => Some((*z_min, *z_max)),
+                _ => None,
+            })
+            .expect("lid boss UnionCylinder op");
+        assert_eq!(boss, (5.0, 8.0));
+    }
+
+    #[test]
+    fn ops_mounts_sharing_joint_id_emit_unique_op_ids() {
+        let cfg = config();
+        let mut bottom = body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0);
+        bottom.body.ops = vec![BodyOp::Extrude {
+            id: "stock".into(),
+            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
+            holes: Vec::new(),
+            z_min: -6.0,
+            z_max: 2.0,
+            semantic: None,
+        }];
+        let mut bodies = vec![bottom];
+        let first = base_joint(JointKind::ClosureScrew, "shared", "bottom", vec![]);
+        let mut second = base_joint(JointKind::ClosureScrew, "shared", "bottom", vec![]);
+        second.at = Vec2 { x: 40.0, y: 20.0 };
+
+        let compiled = compile_joints(&[first, second], &bodies, &cfg);
+        apply_compiled_joints(&mut bodies, &compiled);
+
+        let ids: Vec<&str> = bodies[0]
+            .body
+            .ops
+            .iter()
+            .map(crate::mechanical::compilers::exact_lowering::op_id)
+            .collect();
+        let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), 5, "stock + 2*(boss+hole): {ids:?}");
+        assert_eq!(unique.len(), ids.len(), "duplicate op IDs: {ids:?}");
     }
 }
