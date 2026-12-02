@@ -1,4 +1,9 @@
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
+
+use i_overlay::{
+    core::{fill_rule::FillRule as OverlayFill, overlay_rule::OverlayRule},
+    float::overlay::FloatOverlay,
+};
 
 use lyon_path::{Path, math::point};
 use lyon_tessellation::{
@@ -7,6 +12,10 @@ use lyon_tessellation::{
 };
 
 mod containment;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "wasm/aa.rs"]
+mod aa_tests;
 use containment::{EdgeIndex, Side};
 
 const MIN_INDEXED_EDGES: usize = 256;
@@ -87,25 +96,47 @@ fn tessellate_contours_with(
     fill_rule: lyon_tessellation::FillRule,
     context: &str,
 ) -> Result<VertexBuffers<[f32; 2], u32>, String> {
-    let mut path = Path::builder();
-    for contour in contours.iter().filter(|contour| contour.points.len() >= 3) {
-        path.begin(point(contour.points[0][0], contour.points[0][1]));
-        for p in contour.points.iter().skip(1) {
-            path.line_to(point(p[0], p[1]));
-        }
-        path.close();
-    }
     let mut buffers = VertexBuffers::new();
-    tessellator
-        .tessellate_path(
-            &path.build(),
-            &FillOptions::default().with_fill_rule(fill_rule),
-            &mut BuffersBuilder::new(&mut buffers, |vertex: FillVertex<'_>| {
-                [vertex.position().x, vertex.position().y]
-            }),
-        )
-        .map_err(|error| format!("{context} failed: {error}"))?;
+    tessellate_rings(
+        tessellator,
+        contours.iter().map(|contour| contour.points),
+        fill_rule,
+        &mut buffers,
+    )
+    .map_err(|error| format!("{context} failed: {error}"))?;
     Ok(buffers)
+}
+
+fn tessellate_rings<'a>(
+    tessellator: &mut FillTessellator,
+    rings: impl Iterator<Item = &'a [[f32; 2]]>,
+    fill_rule: FillRule,
+    buffers: &mut VertexBuffers<[f32; 2], u32>,
+) -> Result<(), lyon_tessellation::TessellationError> {
+    use lyon_path::PathEvent;
+
+    let events = rings.filter(|ring| ring.len() >= 3).flat_map(|ring| {
+        let first = point(ring[0][0], ring[0][1]);
+        let last = ring[ring.len() - 1];
+        [PathEvent::Begin { at: first }]
+            .into_iter()
+            .chain(ring.windows(2).map(|edge| PathEvent::Line {
+                from: point(edge[0][0], edge[0][1]),
+                to: point(edge[1][0], edge[1][1]),
+            }))
+            .chain([PathEvent::End {
+                last: point(last[0], last[1]),
+                first,
+                close: true,
+            }])
+    });
+    tessellator.tessellate(
+        events,
+        &FillOptions::default().with_fill_rule(fill_rule),
+        &mut BuffersBuilder::new(buffers, |vertex: FillVertex<'_>| {
+            [vertex.position().x, vertex.position().y]
+        }),
+    )
 }
 
 struct HoleGrid {
@@ -227,6 +258,8 @@ pub(crate) struct SurfaceClipper {
     holes: Vec<ClipRing>,
     hole_grid: Option<HoleGrid>,
     promotion: Option<IndexPromotion>,
+    convex_holes: Vec<Option<Vec<HalfPlane>>>,
+    overlay: RefCell<FloatOverlay<[f32; 2]>>,
 }
 
 #[derive(Default)]
@@ -278,8 +311,17 @@ impl SurfaceClipper {
                 .any(|ring| ring.points.len() >= MIN_INDEXED_EDGES)
                 .then(IndexPromotion::default),
             outlines,
+            convex_holes: deduped_holes
+                .iter()
+                .map(|ring| convex_edges(&ring.points))
+                .collect(),
             holes: deduped_holes,
             hole_grid,
+            overlay: RefCell::new(FloatOverlay::new_empty(
+                Default::default(),
+                Default::default(),
+                0,
+            )),
         }
     }
 
@@ -323,14 +365,25 @@ impl SurfaceClipper {
         } else {
             1
         };
-        if mesh.indices.len() >= 3 * min_surface_triangles && self.try_expand_surface(mesh) {
-            // Preserve promotion credit and defer building the index until a surface needs it.
+        if self.outlines.is_empty() {
+            return Ok(());
+        }
+        let bbox = surface_bounds(&mesh.positions);
+        let surface_inside = mesh.indices.len() >= 3 * min_surface_triangles
+            && mesh.indices.len() <= u32::MAX as usize
+            && bbox.is_some_and(|bbox| self.surface_inside_outline(bbox, mesh));
+        let possible_holes = bbox.is_none_or(|bbox| self.has_hole_overlap(bbox));
+        if surface_inside && !possible_holes {
             if let Some(promotion) = promotion {
                 promotion.record(mesh.indices.len() / 3);
             }
+            if !is_expanded_triangle_mesh(mesh) {
+                *mesh = expand_triangles(mesh);
+            }
             return Ok(());
         }
-        if let Some(promotion) = promotion
+        if !surface_inside
+            && let Some(promotion) = promotion
             && promotion.clipped_triangles.get() >= MIN_CLIPPED_TRIANGLES
             && let Some(indexes) = promotion.indexes.get_or_init(|| self.index_outlines())
         {
@@ -343,18 +396,25 @@ impl SurfaceClipper {
                     Some(index) => index.contains(polygon, &ring.points),
                     None => triangle_fully_inside(polygon, &ring.points),
                 },
+                possible_holes,
             );
         }
 
         let input_indices = mesh.indices.len();
+        // An empty iterator encodes proven outline containment for the whole surface.
+        let outlines = if surface_inside {
+            &[]
+        } else {
+            self.outlines.as_slice()
+        };
         self.clip_with(
             mesh,
             tessellator,
-            self.outlines.iter(),
+            outlines.iter(),
             |ring| ring,
             |ring, polygon| triangle_fully_inside(polygon, &ring.points),
+            possible_holes,
         )?;
-        // Use productive clipping as a workload estimate at surface boundaries.
         // An exterior-only surface earns no credit, and subdivision cannot count
         // its output as more work than the entire source surface.
         if let Some(promotion) = promotion {
@@ -363,58 +423,13 @@ impl SurfaceClipper {
         Ok(())
     }
 
-    #[inline(never)]
-    fn try_expand_surface(&self, mesh: &mut MeshData) -> bool {
-        let count = mesh.indices.len() / 3 * 3;
-        if self.outlines.is_empty() || mesh.positions.is_empty() || count > u32::MAX as usize {
-            return false;
-        }
-        let mut bbox = [
-            f32::INFINITY,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::NEG_INFINITY,
-        ];
-        for &[x, y, _] in &mesh.positions {
-            if !x.is_finite() || !y.is_finite() {
-                return false;
-            }
-            bbox = [
-                bbox[0].min(x),
-                bbox[1].min(y),
-                bbox[2].max(x),
-                bbox[3].max(y),
-            ];
-        }
-        let Some(outline) = self
-            .outlines
+    fn surface_inside_outline(&self, bbox: [f32; 4], mesh: &MeshData) -> bool {
+        self.outlines
             .iter()
-            .find(|r| strictly_contains(r.bounds, bbox))
-        else {
-            return false;
-        };
-        if outline.points.len() < 3
-            || self.has_hole_overlap(bbox)
-            || !outline_contains_surface(bbox, &outline.points, mesh)
-        {
-            return false;
-        }
-
-        // Match the direct-triangle branches in clip_with, including duplicated
-        // vertices, source normals, sequential indices, and the absence of colors.
-        let mut result = MeshData {
-            positions: Vec::with_capacity(count),
-            normals: Vec::with_capacity(count),
-            indices: Vec::with_capacity(count),
-            colors: None,
-        };
-        for &index in &mesh.indices[..count] {
-            result.positions.push(mesh.positions[index as usize]);
-            result.normals.push(mesh.normals[index as usize]);
-            result.indices.push(result.indices.len() as u32);
-        }
-        *mesh = result;
-        true
+            .find(|ring| strictly_contains(ring.bounds, bbox))
+            .is_some_and(|ring| {
+                ring.points.len() >= 3 && outline_contains_surface(bbox, &ring.points, mesh)
+            })
     }
 
     fn index_outlines(&self) -> Option<Box<[Option<EdgeIndex>]>> {
@@ -437,110 +452,311 @@ impl SurfaceClipper {
         &self,
         mesh: &mut MeshData,
         tessellator: &mut FillTessellator,
-        outlines: impl Iterator<Item = R> + Clone,
+        outlines: impl ExactSizeIterator<Item = R> + Clone,
         ring: impl Fn(R) -> &'a ClipRing,
         contains: impl Fn(R, &[[f32; 2]; 3]) -> bool,
+        possible_holes: bool,
     ) -> Result<(), String> {
-        use i_overlay::{
-            core::{fill_rule::FillRule, overlay_rule::OverlayRule},
-            float::single::SingleFloatOverlay,
-        };
-        if self.outlines.is_empty() {
-            return Ok(());
-        }
+        let surface_inside = outlines.len() == 0;
         let mut result = MeshData::default();
-        // Scratch buffers reused across triangles so clipping allocates only
-        // for triangles that actually need a boolean operation.
-        let mut overlapping: Vec<R> = Vec::new();
-        let mut hole_indices: Vec<usize> = Vec::new();
-        for triangle in mesh.indices.as_chunks::<3>().0.iter() {
-            let positions =
-                [triangle[0], triangle[1], triangle[2]].map(|i| mesh.positions[i as usize]);
+        let mut overlapping = Vec::new();
+        let mut clip_rings = Vec::new();
+        let mut hole_indices = Vec::new();
+        let mut overlay = self.overlay.borrow_mut();
+        let mut buffers = VertexBuffers::new();
+        'triangles: for triangle in mesh.indices.as_chunks::<3>().0 {
+            let positions = triangle.map(|i| mesh.positions[i as usize]);
             let polygon = positions.map(|p| [p[0], p[1]]);
             let bbox = bounds(&polygon);
-            overlapping.clear();
-            overlapping.extend(outlines.clone().filter(|&r| overlap(bbox, ring(r).bounds)));
-            if overlapping.is_empty() {
-                continue;
-            }
-            let hole_overlap = self.has_hole_overlap(bbox);
-            // Surface-level AABB fast path: a triangle strictly inside one
-            // outline with zero overlapping holes needs no boolean at all.
-            if !hole_overlap
-                && let Some(&outline) = overlapping
-                    .iter()
-                    .find(|&&r| strictly_contains(ring(r).bounds, bbox))
-                && contains(outline, &polygon)
-            {
-                let start = result.positions.len() as u32;
-                for index in triangle {
-                    result.positions.push(mesh.positions[*index as usize]);
-                    result.normals.push(mesh.normals[*index as usize]);
+            if !surface_inside {
+                overlapping.clear();
+                overlapping.extend(outlines.clone().filter(|&r| overlap(bbox, ring(r).bounds)));
+                if overlapping.is_empty() {
+                    continue;
                 }
-                result.indices.extend([start, start + 1, start + 2]);
-                continue;
             }
-            hole_indices.clear();
-            if hole_overlap {
+            let fully_inside = surface_inside || overlapping.iter().any(|&r| contains(r, &polygon));
+            if possible_holes {
                 self.collect_overlapping_holes(bbox, &mut hole_indices);
-            }
-            let fully_inside = overlapping.iter().any(|&r| contains(r, &polygon));
-            if fully_inside && hole_indices.is_empty() {
-                let start = result.positions.len() as u32;
-                for index in triangle {
-                    result.positions.push(mesh.positions[*index as usize]);
-                    result.normals.push(mesh.normals[*index as usize]);
+                if !hole_indices.is_empty() {
+                    let triangle_edges = triangle_half_planes(&polygon);
+                    let mut contained = false;
+                    hole_indices.retain(|&idx| {
+                        let hole = &self.holes[idx];
+                        let margin = overlap_margin(bbox, hole.bounds);
+                        match triangle_in_hole(
+                            &polygon,
+                            triangle_edges.as_ref(),
+                            hole,
+                            self.convex_holes[idx].as_deref(),
+                            margin,
+                        ) {
+                            HoleRelation::Disjoint => false,
+                            HoleRelation::Contains => {
+                                contained = true;
+                                true
+                            }
+                            HoleRelation::MayIntersect => true,
+                        }
+                    });
+                    if contained && hole_indices.len() == 1 {
+                        continue 'triangles;
+                    }
                 }
-                result.indices.extend([start, start + 1, start + 2]);
+            }
+
+            if fully_inside && hole_indices.is_empty() {
+                append_triangle(&mut result, mesh, triangle);
                 continue;
             }
-            let polygon_vec = polygon.to_vec();
+
+            let mut holes = hole_indices.iter();
             let mut shapes = if fully_inside {
-                vec![vec![polygon_vec.clone()]]
+                let first = *holes
+                    .next()
+                    .expect("a contained triangle only clips against holes");
+                overlay.reinit_with_subj_and_clip(&polygon, &self.holes[first].points);
+                overlay.overlay(OverlayRule::Difference, OverlayFill::EvenOdd)
             } else {
-                polygon_vec.overlay(
-                    &overlapping
-                        .iter()
-                        .map(|&r| ring(r).points.clone())
-                        .collect::<Vec<_>>(),
-                    OverlayRule::Intersect,
-                    FillRule::EvenOdd,
-                )
+                clip_rings.clear();
+                clip_rings.extend(overlapping.iter().map(|&r| ring(r).points.as_slice()));
+                overlay.reinit_with_subj_and_clip(&polygon, &clip_rings);
+                overlay.overlay(OverlayRule::Intersect, OverlayFill::EvenOdd)
             };
             // Subtract each overlapping hole sequentially so overlapping holes
-            // never toggle back to solid under `FillRule::EvenOdd`.
-            for &idx in &hole_indices {
-                shapes = shapes.overlay(
-                    &self.holes[idx].points,
-                    OverlayRule::Difference,
-                    FillRule::EvenOdd,
-                );
+            // never toggle back to solid under EvenOdd.
+            for &idx in holes {
                 if shapes.is_empty() {
                     break;
                 }
+                overlay.reinit_with_subj_and_clip(&shapes, &self.holes[idx].points);
+                shapes = overlay.overlay(OverlayRule::Difference, OverlayFill::EvenOdd);
             }
             let normal = mesh.normals[triangle[0] as usize];
             for shape in shapes {
-                let contours = shape
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| BoardContour {
-                        points: p,
-                        hole: i > 0,
-                    })
-                    .collect::<Vec<_>>();
-                let buffers = tessellate_contours_with(
-                    tessellator,
-                    &contours,
-                    lyon_tessellation::FillRule::EvenOdd,
-                    "PCB surface clipping",
-                )?;
+                buffers.vertices.clear();
+                buffers.indices.clear();
+                tessellate_rings(
+                    &mut *tessellator,
+                    shape.iter().map(Vec::as_slice),
+                    FillRule::EvenOdd,
+                    &mut buffers,
+                )
+                .map_err(|error| format!("PCB surface clipping failed: {error}"))?;
                 append_layer(&mut result, &buffers, positions[0][2], normal);
             }
         }
         *mesh = result;
         Ok(())
     }
+}
+
+fn surface_bounds(positions: &[[f32; 3]]) -> Option<[f32; 4]> {
+    let mut bbox = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for &[x, y, _] in positions {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        bbox = [
+            bbox[0].min(x),
+            bbox[1].min(y),
+            bbox[2].max(x),
+            bbox[3].max(y),
+        ];
+    }
+    (!positions.is_empty()).then_some(bbox)
+}
+
+fn is_expanded_triangle_mesh(mesh: &MeshData) -> bool {
+    mesh.colors.is_none()
+        && mesh.indices.len().is_multiple_of(3)
+        && mesh.positions.len() == mesh.indices.len()
+        && mesh.normals.len() == mesh.indices.len()
+        && mesh
+            .indices
+            .iter()
+            .enumerate()
+            .all(|(i, &index)| i == index as usize)
+}
+
+fn expand_triangles(mesh: &MeshData) -> MeshData {
+    let count = mesh.indices.len() / 3 * 3;
+    let mut result = MeshData {
+        positions: Vec::with_capacity(count),
+        normals: Vec::with_capacity(count),
+        indices: Vec::with_capacity(count),
+        colors: None,
+    };
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        append_triangle(&mut result, mesh, triangle);
+    }
+    result
+}
+
+fn append_triangle(result: &mut MeshData, mesh: &MeshData, triangle: &[u32; 3]) {
+    let start = result.positions.len() as u32;
+    result
+        .positions
+        .extend(triangle.map(|index| mesh.positions[index as usize]));
+    result
+        .normals
+        .extend(triangle.map(|index| mesh.normals[index as usize]));
+    result.indices.extend([start, start + 1, start + 2]);
+}
+
+#[derive(Clone, Copy)]
+struct HalfPlane {
+    origin: [f64; 2],
+    normal: [f64; 2],
+}
+
+impl HalfPlane {
+    fn new(a: [f32; 2], b: [f32; 2], winding: f64) -> Option<Self> {
+        let origin = a.map(f64::from);
+        let b = b.map(f64::from);
+        let dx = b[0] - origin[0];
+        let dy = b[1] - origin[1];
+        let size = dx.abs().max(dy.abs());
+        (size > 0.0 && size.is_finite()).then(|| Self {
+            origin,
+            normal: [-dy / size * winding, dx / size * winding],
+        })
+    }
+
+    #[inline]
+    fn distance(self, [x, y]: [f32; 2]) -> f64 {
+        self.normal[0] * (f64::from(x) - self.origin[0])
+            + self.normal[1] * (f64::from(y) - self.origin[1])
+    }
+}
+
+fn convex_edges(points: &[[f32; 2]]) -> Option<Vec<HalfPlane>> {
+    // Verifying every half-plane is cheap for drill rings. General
+    // contours use the linear segment test without a quadratic setup.
+    if !(3..=64).contains(&points.len()) || !points.iter().flatten().all(|p| p.is_finite()) {
+        return None;
+    }
+    let [ox, oy] = points[0].map(f64::from);
+    let signed_area: f64 = points[1..]
+        .windows(2)
+        .map(|pair| {
+            let [ax, ay] = pair[0].map(f64::from);
+            let [bx, by] = pair[1].map(f64::from);
+            (ax - ox) * (by - oy) - (ay - oy) * (bx - ox)
+        })
+        .sum();
+    if signed_area == 0.0 {
+        return None;
+    }
+    let winding = signed_area.signum();
+    let edges = points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &a)| HalfPlane::new(a, edge_end(points, i), winding))
+        .collect::<Vec<_>>();
+    (edges.len() >= 3
+        && edges
+            .iter()
+            .all(|edge| points.iter().all(|&p| edge.distance(p) >= -1e-12)))
+    .then_some(edges)
+}
+
+fn triangle_half_planes(polygon: &[[f32; 2]; 3]) -> Option<[HalfPlane; 3]> {
+    let [a, b, c] = *polygon;
+    let first = HalfPlane::new(a, b, 1.0)?;
+    let side = first.distance(c);
+    if side == 0.0 || !side.is_finite() {
+        return None;
+    }
+    let winding = side.signum();
+    Some([
+        HalfPlane::new(a, b, winding)?,
+        HalfPlane::new(b, c, winding)?,
+        HalfPlane::new(c, a, winding)?,
+    ])
+}
+
+enum HoleRelation {
+    Disjoint,
+    Contains,
+    MayIntersect,
+}
+
+fn triangle_in_hole(
+    triangle: &[[f32; 2]; 3],
+    triangle_edges: Option<&[HalfPlane; 3]>,
+    hole: &ClipRing,
+    hull_edges: Option<&[HalfPlane]>,
+    margin: f64,
+) -> HoleRelation {
+    if let Some(edges) = hull_edges {
+        let mut inside = true;
+        for edge in edges {
+            let distances = triangle.map(|p| edge.distance(p));
+            if distances.iter().all(|&distance| distance < -margin) {
+                return HoleRelation::Disjoint;
+            }
+            inside &= distances.iter().all(|&distance| distance > margin);
+        }
+        // A contour can trace the convex boundary more than once. Check its
+        // even-odd fill before accepting strict containment by the hull.
+        if inside && polygon_contains(triangle[0], &hole.points) {
+            return HoleRelation::Contains;
+        }
+    }
+    let Some(edges) = triangle_edges else {
+        return HoleRelation::MayIntersect;
+    };
+    if edges
+        .iter()
+        .any(|edge| hole.points.iter().all(|&p| edge.distance(p) < -margin))
+    {
+        return HoleRelation::Disjoint;
+    }
+    // For arbitrary rings, separate contours with no boundary inside the
+    // triangle, then check whether the triangle lies in the hole's fill.
+    if hull_edges.is_none()
+        && hole.points.iter().flatten().all(|p| p.is_finite())
+        && !hole
+            .points
+            .iter()
+            .enumerate()
+            .any(|(i, &a)| segment_meets_triangle(a, edge_end(&hole.points, i), edges, margin))
+        && !polygon_contains(triangle[0], &hole.points)
+    {
+        return HoleRelation::Disjoint;
+    }
+    HoleRelation::MayIntersect
+}
+
+fn segment_meets_triangle(a: [f32; 2], b: [f32; 2], edges: &[HalfPlane; 3], margin: f64) -> bool {
+    // Intersect the parameter intervals allowed by each expanded triangle edge.
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for edge in edges {
+        let start = edge.distance(a) + margin;
+        let end = edge.distance(b) + margin;
+        if start < 0.0 {
+            if end < 0.0 {
+                return false;
+            }
+            lo = lo.max(start / (start - end));
+        } else if end < 0.0 {
+            hi = hi.min(start / (start - end));
+        }
+    }
+    lo <= hi
+}
+
+fn overlap_margin(a: [f32; 4], b: [f32; 4]) -> f64 {
+    // Keep touching and near-touching geometry on the overlay path. The
+    // margin also covers the float round trip through its integer adapter.
+    let magnitude = a.into_iter().chain(b).fold(1.0_f32, |m, x| m.max(x.abs()));
+    f64::from(CONTAINMENT_TOLERANCE + 4.0 * f32::EPSILON * magnitude)
 }
 
 // Kept apart from `boardstudio_contracts::path_contains`: this works in f32 render space and
@@ -1414,16 +1630,23 @@ mod tests {
                 colors: Some(vec![[0.25, 0.5, 1.0]; 4]),
             };
             let mut stock = trial.clone();
-            assert_eq!(clipper.try_expand_surface(&mut trial.clone()), admits);
-            clipper
-                .clip_with(
-                    &mut stock,
-                    &mut FillTessellator::new(),
-                    clipper.outlines.iter(),
-                    |ring| ring,
-                    |ring, polygon| triangle_fully_inside(polygon, &ring.points),
-                )
-                .unwrap();
+            let bbox = surface_bounds(&trial.positions).unwrap();
+            assert_eq!(
+                clipper.surface_inside_outline(bbox, &trial) && !clipper.has_hole_overlap(bbox),
+                admits
+            );
+            if !clipper.outlines.is_empty() {
+                clipper
+                    .clip_with(
+                        &mut stock,
+                        &mut FillTessellator::new(),
+                        clipper.outlines.iter(),
+                        |ring| ring,
+                        |ring, polygon| triangle_fully_inside(polygon, &ring.points),
+                        true,
+                    )
+                    .unwrap();
+            }
             clipper.clip(&mut trial).unwrap();
             assert_eq!(trial.indices, stock.indices);
             assert_eq!(bits(&trial.positions), bits(&stock.positions));
@@ -1507,6 +1730,81 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_triangles_with_overlapping_hole_bounds_pass_through() {
+        let outline = [[-1., -1.], [11., -1.], [11., 11.], [-1., 11.]];
+        let board = [BoardContour {
+            points: &outline,
+            hole: false,
+        }];
+        for (triangle, hole) in [
+            (
+                [[0., 0.], [6., 0.], [0., 6.]],
+                vec![[4., 4.], [5., 4.], [5., 5.], [4., 5.]],
+            ),
+            (
+                [[3., 4.], [5., 4.], [4., 6.]],
+                vec![
+                    [0., 0.],
+                    [8., 0.],
+                    [8., 8.],
+                    [6., 8.],
+                    [6., 2.],
+                    [2., 2.],
+                    [2., 8.],
+                    [0., 8.],
+                ],
+            ),
+        ] {
+            assert!(overlap(bounds(&triangle), bounds(&hole)));
+            // Keep deliberately distinct normals so a needless retessellation
+            // is detectable even if it produces the same cap positions.
+            let mut mesh = MeshData {
+                positions: triangle.map(|[x, y]| [x, y, 1.6]).to_vec(),
+                normals: vec![[0., 0., 1.], [0., 1., 1.], [1., 0., 1.]],
+                indices: vec![0, 1, 2],
+                colors: None,
+            };
+            let input = mesh.clone();
+            clip_surface_to_board(&mut mesh, &board, &[hole]);
+            assert_eq!(mesh.positions, input.positions);
+            assert_eq!(mesh.normals, input.normals);
+            assert_eq!(mesh.indices, input.indices);
+        }
+    }
+
+    #[test]
+    fn clips_one_triangle_against_outline_and_hole() {
+        let outline = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
+        let hole = vec![[-1., 4.], [3., 4.], [3., 6.], [-1., 6.]];
+        let mut mesh = surface_mesh(&[[-2., 2.], [8., 2.], [-2., 12.]], 1.6, [0., 0., 1.]).unwrap();
+        let board = [BoardContour {
+            points: &outline,
+            hole: false,
+        }];
+        clip_surface_to_board(&mut mesh, &board, &[hole]);
+        assert!(mesh.positions.iter().all(|p| p[0] >= -0.0001));
+        assert!((mesh_area(&mesh) - 26.).abs() < 0.0001);
+    }
+
+    #[test]
+    fn strictly_contained_triangle_uses_even_odd_hole_fill() {
+        let outline = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
+        let hole = [[2., 2.], [8., 2.], [8., 8.], [2., 8.]];
+        let board = [BoardContour {
+            points: &outline,
+            hole: false,
+        }];
+        let source = surface_mesh(&[[3., 3.], [5., 3.], [3., 5.]], 1.6, [0., 0., 1.]).unwrap();
+        let mut single = source.clone();
+        clip_surface_to_board(&mut single, &board, &[hole.to_vec()]);
+        assert!(single.indices.is_empty());
+
+        let mut double = source;
+        clip_surface_to_board(&mut double, &board, &[hole.repeat(2)]);
+        assert!((mesh_area(&double) - 2.).abs() < 0.0001);
+    }
+
+    #[test]
     fn coplanar_triangle_diagonals_are_not_cad_edges() {
         let mesh = MeshData {
             positions: vec![[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]],
@@ -1541,22 +1839,26 @@ mod tests {
             "overlap of two holes must remain void, not toggle back to solid"
         );
         // Total remaining area: 10*10 - (6*6) = 64.0 (union of [2..6,2..8] and [4..8,2..8] is [2..8,2..8] = 36).
-        let area: f32 = mesh
-            .indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|tri| {
-                let a = mesh.positions[tri[0] as usize];
-                let b = mesh.positions[tri[1] as usize];
-                let c = mesh.positions[tri[2] as usize];
-                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
-            })
-            .sum();
+        let area = mesh_area(&mesh);
         assert!(
             (area - 64.0).abs() < 0.05,
             "expected area ~64.0, got {area}"
         );
+    }
+
+    fn mesh_area(mesh: &MeshData) -> f32 {
+        mesh.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|tri| {
+                let xy = tri.map(|index| {
+                    let p = mesh.positions[index as usize];
+                    [p[0], p[1]]
+                });
+                polygon_area(&xy)
+            })
+            .sum()
     }
 
     #[test]
@@ -1572,4 +1874,119 @@ mod tests {
         .unwrap();
         assert_eq!(feature_edges(&mesh).len(), 12);
     }
+}
+
+#[cfg(test)]
+#[path = "wasm/text.rs"]
+mod clip_bench_text;
+
+/// Native clipping workload with the Split 42 surface mix and drill count.
+/// Timing excludes fixture generation, clipper setup and input cloning.
+#[test]
+#[ignore = "manual release benchmark"]
+fn split_scale_clip_bench() {
+    use std::{hint::black_box, time::Instant};
+    let polygon = |x: f32, y: f32, radius: f32, segments| {
+        (0..segments)
+            .map(|segment| {
+                let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
+                [x + radius * angle.cos(), y + radius * angle.sin()]
+            })
+            .collect::<Vec<_>>()
+    };
+    let left = [[-170., -11.5], [-26., -11.5], [-26., 49.5], [-170., 49.5]];
+    let right = left.map(|[x, y]| [x + 210., y]);
+    let contours = [
+        BoardContour {
+            points: &left,
+            hole: false,
+        },
+        BoardContour {
+            points: &right,
+            hole: false,
+        },
+    ];
+    let center = |i: usize| {
+        [
+            left[0][0] + (i / 65) as f32 * 210. + 8. + (i % 13) as f32 * 10.,
+            -5. + (i % 65 / 13) as f32 * 11.,
+        ]
+    };
+    let holes = (0..129)
+        .map(|i| {
+            let [x, y] = center(i);
+            polygon(x, y, 0.75 + 0.1 * (i % 5) as f32, 24)
+        })
+        .collect::<Vec<_>>();
+    let mut meshes = Vec::new();
+    for i in 0..293 {
+        let [x, y] = center(i % 129);
+        let offset = if i < 230 { 0.0 } else { 2.2 };
+        meshes.push(surface_mesh(&polygon(x + offset, y, 1.6, 24), 1.6, [0., 0., 1.]).unwrap());
+    }
+    let mut stroke = StrokeTessellator::new();
+    for i in 0..164 {
+        let [x, y] = center(i % 129);
+        let offset = if i % 4 == 0 { 0.85 } else { 2.0 };
+        meshes.push(
+            stroke_mesh_with(
+                &mut stroke,
+                &[
+                    [x - 2.0, y + offset],
+                    [x + 2.0, y + offset],
+                    [x + 2.8, y + 2.0],
+                ],
+                0.18,
+                1.6,
+                [0., 0., 1.],
+            )
+            .unwrap(),
+        );
+    }
+    for i in 0..76 {
+        let [x, y] = center(i);
+        let offset = if i % 4 == 0 { 0.95 } else { 2.2 };
+        meshes.push(
+            clip_bench_text::text_mesh("R42", [x + 0.6, y + offset], 1.0, 45., false, 1.6).unwrap(),
+        );
+    }
+    let mut samples = Vec::new();
+    for i in 0..41 {
+        let clipper = SurfaceClipper::new(&contours, &holes);
+        let mut fill = FillTessellator::new();
+        let mut trial = meshes.clone();
+        let start = Instant::now();
+        for mesh in &mut trial {
+            clipper.clip_with_tessellator(mesh, &mut fill).unwrap();
+        }
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        if i != 0 {
+            samples.push(elapsed);
+        }
+        black_box(&trial);
+        if i == 0 {
+            let area: f64 = trial
+                .iter()
+                .flat_map(|m| {
+                    m.indices.as_chunks::<3>().0.iter().map(|t| {
+                        let p = t.map(|j| m.positions[j as usize].map(f64::from));
+                        let [a, b, c] = p;
+                        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+                    })
+                })
+                .sum();
+            println!(
+                "input triangles {}, output triangles {}, area {area:.9}",
+                meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>(),
+                trial.iter().map(|m| m.indices.len() / 3).sum::<usize>()
+            );
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "clipper median {:.3} ms p95 {:.3} ms n={}",
+        (samples[19] + samples[20]) * 0.5,
+        samples[37],
+        samples.len()
+    );
 }

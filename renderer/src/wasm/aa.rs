@@ -1,27 +1,76 @@
-use super::*;
-use three_d::context::{self, HasContext};
-
 /// Maximum viewport dimension that uses 2x2 supersampling. HiDPI viewports
 /// above this threshold already have high native pixel density and rely on
 /// WebGL2 hardware MSAA directly.
 const MAX_SSAA_WIDTH: u32 = 1800;
 const MAX_SSAA_HEIGHT: u32 = 1400;
 
+#[derive(Clone, Copy)]
+struct SupersampleSize {
+    active: [u32; 2],
+    allocated: [u32; 2],
+}
+
+impl SupersampleSize {
+    fn new(active: [u32; 2], previous: [u32; 2], max_texture_size: u32) -> Option<Self> {
+        let limits = [MAX_SSAA_WIDTH, MAX_SSAA_HEIGHT].map(|limit| limit.min(max_texture_size / 2));
+        if !(0..2).all(|axis| (2..=limits[axis]).contains(&active[axis])) {
+            return None;
+        }
+        let grow = |axis: usize| {
+            let requested = active[axis];
+            if requested <= previous[axis] {
+                previous[axis]
+            } else {
+                // Headroom avoids allocating on each small step of a drag resize.
+                (requested + requested / 8).min(limits[axis])
+            }
+        };
+        Some(Self {
+            active,
+            allocated: [grow(0), grow(1)],
+        })
+    }
+
+    fn resize(&mut self, active: [u32; 2]) -> bool {
+        if !(0..2).all(|axis| (2..=self.allocated[axis]).contains(&active[axis])) {
+            return false;
+        }
+        self.active = active;
+        true
+    }
+
+    fn uv_scale(self) -> [f32; 2] {
+        let [width, height] = self.active;
+        let [alloc_width, alloc_height] = self.allocated;
+        [
+            width as f32 / alloc_width as f32,
+            height as f32 / alloc_height as f32,
+        ]
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+use super::*;
+#[cfg(target_arch = "wasm32")]
+use three_d::context::{self, HasContext};
+
 /// Offscreen 2x2 supersampling target and fullscreen downsample blit.
+#[cfg(target_arch = "wasm32")]
 pub(super) struct SupersamplePass {
     target: RenderTarget<'static>,
     color: Attachment,
     _depth: Attachment,
     blit_mesh: Mesh,
-    width: u32,
-    height: u32,
+    size: SupersampleSize,
 }
 
+#[cfg(target_arch = "wasm32")]
 struct Attachment {
     context: three_d::core::Context,
     texture: context::Texture,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Attachment {
     fn new(
         context: &three_d::core::Context,
@@ -52,38 +101,25 @@ impl Attachment {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Drop for Attachment {
     fn drop(&mut self) {
         unsafe { self.context.delete_texture(self.texture) };
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 struct DownsampleMaterial<'a> {
     color: &'a Attachment,
+    uv_scale: Vec2,
     inv_aspect: f32,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Material for DownsampleMaterial<'_> {
     fn fragment_shader_source(&self, _lights: &[&dyn Light]) -> String {
-        r#"
-in vec3 pos;
-uniform sampler2D colorMap;
-uniform float invAspect;
-
-layout (location = 0) out vec4 outColor;
-
-void main() {
-    // Derive UV directly from world-space quad coordinates so WebGL's bottom-up
-    // framebuffer orientation is preserved without three-d's image UV Y-flip.
-    vec2 uv = vec2(pos.x * invAspect, pos.y) * 0.5 + 0.5;
-    // Each screen pixel center lands between four source texel centers.
-    // Linear filtering averages their premultiplied RGBA in a single sample.
-    outColor = texture(colorMap, uv);
-}
-"#
-        .to_owned()
+        DOWNSAMPLE_FRAGMENT.to_owned()
     }
-
     fn id(&self) -> EffectMaterialId {
         SUPERSAMPLE_MATERIAL_ID
     }
@@ -97,6 +133,7 @@ void main() {
                 .bind_texture(context::TEXTURE_2D, Some(self.color.texture));
         }
         program.use_uniform("invAspect", self.inv_aspect);
+        program.use_uniform("uvScale", self.uv_scale);
     }
 
     fn render_states(&self) -> RenderStates {
@@ -113,6 +150,28 @@ void main() {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+const DOWNSAMPLE_FRAGMENT: &str = r#"
+in vec3 pos;
+uniform sampler2D colorMap;
+uniform float invAspect;
+uniform vec2 uvScale;
+
+layout (location = 0) out vec4 outColor;
+
+void main() {
+// Derive UV directly from world-space quad coordinates so WebGL's bottom-up
+// framebuffer orientation is preserved without three-d's image UV Y-flip.
+vec2 uv = (vec2(pos.x * invAspect, pos.y) * 0.5 + 0.5) * uvScale;
+vec2 halfTexel = 0.5 / vec2(textureSize(colorMap, 0));
+uv = clamp(uv, halfTexel, uvScale - halfTexel);
+// Each screen pixel center lands between four source texel centers.
+// Linear filtering averages their premultiplied RGBA in a single sample.
+outColor = texture(colorMap, uv);
+}
+"#;
+
+#[cfg(target_arch = "wasm32")]
 fn drain_gl_errors(gl: &WebGl2RenderingContext) -> bool {
     let mut had_error = false;
     while gl.get_error() != WebGl2RenderingContext::NO_ERROR {
@@ -121,29 +180,26 @@ fn drain_gl_errors(gl: &WebGl2RenderingContext) -> bool {
     had_error
 }
 
+#[cfg(target_arch = "wasm32")]
 impl SupersamplePass {
     pub(super) fn new(
         context: &three_d::core::Context,
         gl: &WebGl2RenderingContext,
         width: u32,
         height: u32,
+        previous: Option<&Self>,
+        max_texture_size: u32,
     ) -> Option<Self> {
         let _span = PerfSpan::new("bs:supersample_new");
-        if !(2..=MAX_SSAA_WIDTH).contains(&width)
-            || !(2..=MAX_SSAA_HEIGHT).contains(&height)
-            || gl.is_context_lost()
-        {
+        let size = SupersampleSize::new(
+            [width, height],
+            previous.map_or([0, 0], |pass| pass.size.allocated),
+            max_texture_size,
+        )?;
+        if gl.is_context_lost() {
             return None;
         }
-        let ss_w = width * 2;
-        let ss_h = height * 2;
-        let max_texture_size = gl
-            .get_parameter(WebGl2RenderingContext::MAX_TEXTURE_SIZE)
-            .ok()?
-            .as_f64()?;
-        if f64::from(ss_w.max(ss_h)) > max_texture_size {
-            return None;
-        }
+        let [ss_w, ss_h] = size.allocated.map(|axis| axis * 2);
         drain_gl_errors(gl);
         let color = Attachment::new(context, ss_w, ss_h, context::RGBA8, context::LINEAR);
         if drain_gl_errors(gl) {
@@ -188,21 +244,39 @@ impl SupersamplePass {
         if drain_gl_errors(gl) || !complete || gl.is_context_lost() {
             return None;
         }
-        let mut blit_mesh = Mesh::new(context, &CpuMesh::square());
-        let aspect = width as f32 / height as f32;
-        blit_mesh.set_transformation(Mat4::from_nonuniform_scale(aspect, 1.0, 1.0));
-        Some(Self {
+        let mut pass = Self {
             target,
             color,
             _depth: depth,
-            blit_mesh,
-            width,
-            height,
-        })
+            blit_mesh: Mesh::new(context, &CpuMesh::square()),
+            size,
+        };
+        pass.update_blit_transform();
+        Some(pass)
+    }
+
+    pub(super) fn resize(&mut self, width: u32, height: u32) -> bool {
+        if !self.size.resize([width, height]) {
+            return false;
+        }
+        self.update_blit_transform();
+        true
+    }
+
+    fn update_blit_transform(&mut self) {
+        let [width, height] = self.size.active;
+        let aspect = width as f32 / height as f32;
+        self.blit_mesh
+            .set_transformation(Mat4::from_nonuniform_scale(aspect, 1.0, 1.0));
+    }
+
+    pub(super) fn is_active(&self, width: u32, height: u32) -> bool {
+        self.size.active == [width, height]
     }
 
     pub(super) fn viewport(&self) -> Viewport {
-        Viewport::new_at_origo(self.width * 2, self.height * 2)
+        let [width, height] = self.size.active;
+        Viewport::new_at_origo(width * 2, height * 2)
     }
 
     pub(super) fn render_target(&self) -> &RenderTarget<'_> {
@@ -210,9 +284,10 @@ impl SupersamplePass {
     }
 
     pub(super) fn blit_to_screen(&self, context: &three_d::core::Context) {
-        let screen = RenderTarget::screen(context, self.width, self.height);
+        let [width, height] = self.size.active;
+        let screen = RenderTarget::screen(context, width, height);
         let ortho = Camera::new_orthographic(
-            Viewport::new_at_origo(self.width, self.height),
+            Viewport::new_at_origo(width, height),
             Vec3::new(0.0, 0.0, 1.0),
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 0.0),
@@ -222,9 +297,57 @@ impl SupersamplePass {
         );
         let material = DownsampleMaterial {
             color: &self.color,
-            inv_aspect: self.height as f32 / self.width as f32,
+            inv_aspect: height as f32 / width as f32,
+            uv_scale: Vec2::from(self.size.uv_scale()),
         };
         let gm = Gm::new(&self.blit_mesh, material);
         screen.render(&ortho, [&gm], &[]);
+    }
+
+    pub(super) fn prewarm(context: &three_d::core::Context, square: &Mesh) -> Result<(), JsValue> {
+        cache_material_program(context, square.id(), SUPERSAMPLE_MATERIAL_ID, &[], || {
+            (
+                square.vertex_shader_source(),
+                DOWNSAMPLE_FRAGMENT.to_owned(),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supersample_shrink_and_regrow_reuse_backing_and_scale_uvs() {
+        let mut size = SupersampleSize::new([800, 600], [0, 0], 4096).unwrap();
+        assert_eq!(size.allocated, [900, 675]);
+        assert!(size.resize([450, 540]));
+        assert_eq!(size.uv_scale(), [0.5, 0.8]);
+        assert!(size.resize([900, 675]));
+        assert_eq!(size.uv_scale(), [1.0, 1.0]);
+        assert!(!size.resize([901, 675]));
+        assert!(!size.resize([1, 675]));
+        assert_eq!(size.active, [900, 675]);
+
+        let grown = SupersampleSize::new([901, 300], size.allocated, 4096).unwrap();
+        assert_eq!(grown.allocated, [1013, 675]);
+    }
+
+    #[test]
+    fn supersample_allocation_obeys_viewport_and_gpu_limits() {
+        let size = SupersampleSize::new([1799, 1399], [0, 0], 4096).unwrap();
+        assert_eq!(size.allocated, [MAX_SSAA_WIDTH, MAX_SSAA_HEIGHT]);
+        let size = SupersampleSize::new([1023, 1024], [0, 0], 2048).unwrap();
+        assert_eq!(size.allocated, [1024, 1024]);
+        for (active, limit) in [
+            ([1, 600], 4096),
+            ([1801, 600], 4096),
+            ([800, 1401], 4096),
+            ([1025, 1024], 2048),
+            ([800, 800], 0),
+        ] {
+            assert!(SupersampleSize::new(active, [0, 0], limit).is_none());
+        }
     }
 }
