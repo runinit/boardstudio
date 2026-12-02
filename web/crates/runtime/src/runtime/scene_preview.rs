@@ -304,7 +304,7 @@ pub(super) struct BoardPreviewTarget<'a> {
 
 impl Runtime {
     pub(super) async fn execute_and_settle_preview<Id, Snapshot>(
-        &self,
+        self: &Rc<Self>,
         slot: &PreviewSlot<Id, Snapshot>,
         lease: &Rc<PreviewLease<Id>>,
         target: BoardPreviewTarget<'_>,
@@ -317,13 +317,29 @@ impl Runtime {
     {
         let (label, generation) = (target.label, target.generation);
         let result = match target.request {
-            BoardPreviewRequest::Authored(prepare) => self.run_preview_pipeline(
-                prepare.as_ref().clone(),
-                target.scope,
-                generation,
-                target.share_pcb_preview,
-                is_current.clone(),
-            ),
+            BoardPreviewRequest::Authored(prepare) => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.run_authored_preview_wasm(
+                        prepare.as_ref(),
+                        target.scope,
+                        generation,
+                        target.share_pcb_preview,
+                        is_current.clone(),
+                    )
+                    .await
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.run_preview_pipeline(
+                        prepare.as_ref().clone(),
+                        target.scope,
+                        generation,
+                        target.share_pcb_preview,
+                        is_current.clone(),
+                    )
+                }
+            }
             BoardPreviewRequest::Imported { asset, .. } => {
                 let request_id = format!("{}-{}-imported", target.prefix, target.operation);
                 self.run_imported_board_preview(
@@ -575,17 +591,75 @@ impl Runtime {
             })
     }
 
-    /// One Core request shared by canonical Layout
-    /// and the physical Case producer. Source construction and liveness stay with
-    /// each workflow; this method owns only the established preview pipeline.
-    pub(super) fn run_preview_pipeline(
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn prefetch_pcb_preview(self: &Rc<Self>, _accepted: AcceptedSnapshot, _scope: Scope) {
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub async fn prefetch_pcb_preview(self: &Rc<Self>, accepted: AcceptedSnapshot, scope: Scope) {
+        if self
+            .ensure_accepted_mechanical_project_current(&accepted)
+            .is_err()
+        {
+            return;
+        }
+        let is_flipped = accepted
+            .document
+            .hardware
+            .iter()
+            .flat_map(|hardware| &hardware.instances)
+            .any(|instance| Some(&instance.id) == scope.instance_id.as_ref() && instance.flipped);
+        if is_flipped || self.mechanical_worker.has_foreground() {
+            return;
+        }
+        let Some(fingerprint) = pcb_preview_fingerprint(&accepted, &scope) else {
+            return;
+        };
+        if self
+            .previews
+            .last_pcb_preview
+            .borrow()
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == fingerprint)
+        {
+            return;
+        }
+        let Ok(capture) = crate::case_preview::capture_native_preview(
+            &accepted,
+            &scope,
+            1,
+            format!("prefetch-pcb-{}", accepted.token.0),
+        ) else {
+            return;
+        };
+        let BoardPreviewRequest::Authored(request) = capture.request else {
+            return;
+        };
+        let expected_revision = request.expected_revision;
+        let Ok(preview) = self
+            .prefetch_pcb_preview_in_worker(accepted.clone(), *request)
+            .await
+        else {
+            return;
+        };
+        if self
+            .ensure_accepted_mechanical_project_current(&accepted)
+            .is_err()
+            || preview.revision != expected_revision
+        {
+            return;
+        }
+        *self.previews.last_pcb_preview.borrow_mut() = Some((capture.content_fingerprint, preview));
+    }
+
+    fn prepare_authored_preview(
         &self,
-        request: PrepareExportRequest,
+        request: &PrepareExportRequest,
         scope: &Scope,
         source_generation: u64,
         share_pcb_preview: bool,
-        is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<PcbPreview, String> {
+        is_current: &dyn Fn() -> bool,
+    ) -> Result<(Option<[u8; 32]>, Option<PcbPreview>), String> {
         if source_generation == 0 || source_generation > MAX_SAFE_INTEGER {
             return Err("Preview source generation is outside the safe integer range".into());
         }
@@ -600,30 +674,31 @@ impl Runtime {
         if self.with_model(|model| model.lifecycle == Lifecycle::Closed) || !is_current() {
             return Err("Accepted board preview source became stale".into());
         }
-        let key = if share_pcb_preview {
-            let key = pcb_fingerprint_for_inputs(
-                &request.document,
-                &scope.board_id,
-                &request.contours,
-                &request.model_paths,
-            );
-            if let Some((cached, preview)) = self.previews.last_pcb_preview.borrow().as_ref()
-                && key.as_ref() == Some(cached)
-            {
-                let mut preview = preview.clone();
-                preview.revision = request.expected_revision;
-                return Ok(preview);
-            }
-            key
-        } else {
-            None
-        };
-        let expected_revision = request.expected_revision;
-        let preview = {
-            let _span = crate::perf::PerfSpan::new("bs:preview_pcb");
-            boardstudio_core::artifact::preview_pcb(request)
-                .map_err(|error| error.format_with_diagnostics())?
-        };
+        if !share_pcb_preview {
+            return Ok((None, None));
+        }
+        let key = pcb_fingerprint_for_inputs(
+            &request.document,
+            &scope.board_id,
+            &request.contours,
+            &request.model_paths,
+        );
+        if let Some((cached, preview)) = self.previews.last_pcb_preview.borrow().as_ref()
+            && key.as_ref() == Some(cached)
+        {
+            let mut preview = preview.clone();
+            preview.revision = request.expected_revision;
+            return Ok((key, Some(preview)));
+        }
+        Ok((key, None))
+    }
+
+    fn finish_authored_preview(
+        &self,
+        expected_revision: u64,
+        key: Option<[u8; 32]>,
+        preview: PcbPreview,
+    ) -> Result<PcbPreview, String> {
         if preview.revision != expected_revision {
             return Err("Core returned a board preview for another revision".into());
         }
@@ -631,6 +706,67 @@ impl Runtime {
             *self.previews.last_pcb_preview.borrow_mut() = Some((key, preview.clone()));
         }
         Ok(preview)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn run_authored_preview_wasm(
+        self: &Rc<Self>,
+        request: &PrepareExportRequest,
+        scope: &Scope,
+        source_generation: u64,
+        share_pcb_preview: bool,
+        is_current: Rc<dyn Fn() -> bool>,
+    ) -> Result<PcbPreview, String> {
+        let (key, cached) = self.prepare_authored_preview(
+            request,
+            scope,
+            source_generation,
+            share_pcb_preview,
+            is_current.as_ref(),
+        )?;
+        if let Some(preview) = cached {
+            return Ok(preview);
+        }
+        let accepted = self
+            .accepted_snapshot()
+            .ok_or_else(|| "Accepted board preview source became stale".to_owned())?;
+        let preview = self
+            .resolve_pcb_preview_in_worker(accepted, request.clone())
+            .await?;
+        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) || !is_current() {
+            return Err("Accepted board preview source became stale".into());
+        }
+        self.finish_authored_preview(request.expected_revision, key, preview)
+    }
+
+    /// One Core request shared by canonical Layout
+    /// and the physical Case producer. Source construction and liveness stay with
+    /// each workflow; this method owns only the established preview pipeline.
+    pub(super) fn run_preview_pipeline(
+        &self,
+        request: PrepareExportRequest,
+        scope: &Scope,
+        source_generation: u64,
+        share_pcb_preview: bool,
+        is_current: Rc<dyn Fn() -> bool>,
+    ) -> Result<PcbPreview, String> {
+        let (key, cached) = self.prepare_authored_preview(
+            &request,
+            scope,
+            source_generation,
+            share_pcb_preview,
+            is_current.as_ref(),
+        )?;
+        if let Some(preview) = cached {
+            return Ok(preview);
+        }
+        let expected_revision = request.expected_revision;
+        let preview = {
+            let _span = crate::perf::PerfSpan::new("bs:preview_pcb");
+            boardstudio_core::artifact::preview_pcb(request)
+                .map_err(|error| error.format_with_diagnostics())?
+        };
+        self.finish_authored_preview(expected_revision, key, preview)
     }
 }
 

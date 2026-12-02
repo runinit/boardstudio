@@ -195,6 +195,14 @@ impl Runtime {
             .map(|(assembly, _)| assembly)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn prefetch_accepted_mechanical_settings(
+        self: &Rc<Self>,
+        _accepted: AcceptedSnapshot,
+        _scope: Scope,
+    ) {
+    }
+
     /// Wiring is board-scoped even when a physical instance is selected.
     pub fn resolve_electrical_preview(
         &self,
@@ -335,21 +343,51 @@ impl Runtime {
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn ensure_accepted_mechanical_project_current(
+        &self,
+        accepted: &AcceptedSnapshot,
+    ) -> Result<(), String> {
+        self.with_model(|model| {
+            model.lifecycle != Lifecycle::Closed
+                && accepted.scene.revision == accepted.document.revision
+                && model.accepted.as_ref().is_some_and(|live| {
+                    live.token == accepted.token
+                        && live.session_epoch == accepted.session_epoch
+                        && live.document.revision == accepted.document.revision
+                        && live.document.id == accepted.document.id
+                        && std::sync::Arc::ptr_eq(&live.document, &accepted.document)
+                        && std::sync::Arc::ptr_eq(&live.scene, &accepted.scene)
+                })
+        })
+        .then_some(())
+        .ok_or_else(|| "The accepted mechanical project changed.".into())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn ensure_preview_pcb_project_current(
+        &self,
+        accepted: &AcceptedSnapshot,
+    ) -> Result<(), String> {
+        self.with_model(|model| {
+            model.lifecycle != Lifecycle::Closed
+                && model
+                    .accepted
+                    .as_ref()
+                    .is_some_and(|live| live.session_epoch == accepted.session_epoch)
+        })
+        .then_some(())
+        .ok_or_else(|| "Accepted board preview project changed.".into())
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn ensure_accepted_mechanical_source_current(
         &self,
         accepted: &AcceptedSnapshot,
         scope: &Scope,
     ) -> Result<(), String> {
         self.ensure_keycaps_source_current(accepted, scope)?;
-        self.with_model(|model| {
-            model.accepted.as_ref().is_some_and(|live| {
-                live.document.revision == accepted.document.revision
-                    && std::sync::Arc::ptr_eq(&live.document, &accepted.document)
-                    && std::sync::Arc::ptr_eq(&live.scene, &accepted.scene)
-            })
-        })
-        .then_some(())
-        .ok_or_else(|| "The accepted mechanical source changed.".into())
+        self.ensure_accepted_mechanical_project_current(accepted)
+            .map_err(|_| "The accepted mechanical source changed.".to_owned())
     }
 
     /// Reuse completed meshes when the live input resolves to the same specs.

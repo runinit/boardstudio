@@ -550,6 +550,7 @@ name = "boardstudio-web-worker-host"
 version = "0.1.0"
 dependencies = [
  "boardstudio-contracts",
+ "boardstudio-core-artifact",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
  "boardstudio-core-mirrored-half",

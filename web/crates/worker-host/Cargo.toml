@@ -14,6 +14,7 @@ cad = [
     "dep:serde_json",
 ]
 mechanical = [
+    "dep:boardstudio-core-artifact",
     "dep:boardstudio-core-kernel",
     "dep:boardstudio-core-mechanical",
     "dep:boardstudio-core-mirrored-half",
@@ -24,6 +25,7 @@ mechanical = [
 test-support = []
 
 [dependencies]
+boardstudio-core-artifact = { path = "../../../core/crates/artifact", optional = true }
 boardstudio-core-mechanical = { path = "../../../core/crates/mechanical", optional = true }
 boardstudio-core-mirrored-half = { path = "../../../core/crates/mirrored-half", optional = true }
 boardstudio-contracts = { path = "../../../contracts/rust", optional = true }

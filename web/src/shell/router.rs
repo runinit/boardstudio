@@ -1,6 +1,7 @@
 //! Project-level context installation, Setup Guide composition, and exhaustive 7-arm
 //! workspace router.
 use super::actions::use_workbench_actions;
+use boardstudio_application::{Lifecycle, Scope};
 use boardstudio_core::model::{HardwareTopology, HardwareTransport};
 use boardstudio_web_case::workspace::{
     CaseGuideBasicsPanel, CaseGuideFullSettingsPanel, CaseWorkspace, use_case_workspace_state,
@@ -61,13 +62,28 @@ fn WorkspaceRouter() -> Element {
     use_effect({
         let runtime = runtime.clone();
         let workspace = store.workspace;
+        let snapshot_meta = store.snapshot_meta;
+        let scope_signal = store.scope;
+        let instance_selection = store.instance_selection;
         let prewarm_task = prewarm_task.clone();
         move || {
-            let _ = workspace();
+            let active_workspace = workspace();
+            let meta = snapshot_meta();
+            let scope = scope_signal();
             if let Some(prev) = prewarm_task.take() {
                 prev.cancel();
             }
-            if runtime.has_prewarmed_mechanical_worker() {
+            if active_workspace == Workspace::Case {
+                return;
+            }
+            let (Some(meta), Some(scope)) = (meta, scope) else {
+                return;
+            };
+            if runtime.with_model(|model| {
+                model.lifecycle == Lifecycle::Closed
+                    || model.gesture.is_some()
+                    || model.display_preview.is_some()
+            }) {
                 return;
             }
             let runtime = runtime.clone();
@@ -75,7 +91,61 @@ fn WorkspaceRouter() -> Element {
                 boardstudio_web_runtime::platform::yield_for_paint().await;
                 #[cfg(target_arch = "wasm32")]
                 boardstudio_web_runtime::platform::sleep(250).await;
+                if *(workspace.peek()) == Workspace::Case
+                    || runtime.scope().as_ref() != Some(&scope)
+                {
+                    return;
+                }
+                let accepted = runtime.with_model(|model| {
+                    if model.lifecycle == Lifecycle::Closed
+                        || model.gesture.is_some()
+                        || model.display_preview.is_some()
+                    {
+                        return None;
+                    }
+                    model
+                        .accepted
+                        .as_ref()
+                        .filter(|accepted| {
+                            accepted.token == meta.token
+                                && accepted.session_epoch == meta.session_epoch
+                                && accepted.document.revision == meta.revision
+                        })
+                        .cloned()
+                });
+                let Some(accepted) = accepted else {
+                    return;
+                };
                 runtime.prewarm_mechanical_worker();
+                let target_instance = boardstudio_web_ui_model::instance_selection::resolve(
+                    &accepted.document,
+                    accepted.session_epoch,
+                    &scope.board_id,
+                    instance_selection.0.peek().as_ref(),
+                )
+                .map(str::to_owned);
+                let case_scope = Scope {
+                    instance_id: target_instance,
+                    ..scope.clone()
+                };
+                runtime
+                    .prefetch_accepted_mechanical_settings(accepted.clone(), case_scope.clone())
+                    .await;
+                let still_live = *(workspace.peek()) != Workspace::Case
+                    && runtime.with_model(|model| {
+                        model.lifecycle != Lifecycle::Closed
+                            && model.gesture.is_none()
+                            && model.display_preview.is_none()
+                            && model.accepted.as_ref().is_some_and(|live| {
+                                live.token == accepted.token
+                                    && live.session_epoch == accepted.session_epoch
+                                    && live.document.revision == accepted.document.revision
+                            })
+                    });
+                if !still_live {
+                    return;
+                }
+                runtime.prefetch_pcb_preview(accepted, case_scope).await;
             })));
         }
     });

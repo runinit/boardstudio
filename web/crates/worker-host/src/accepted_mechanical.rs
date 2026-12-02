@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 #[derive(Serialize, Deserialize)]
+pub enum MechanicalWorkerFrame<'a> {
+    Mechanical(MechanicalRequest<'a>),
+    PreviewPcb(Cow<'a, PrepareExportRequest>),
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct MechanicalRequest<'a> {
     pub session_epoch: u64,
     pub document: Cow<'a, ProjectDoc>,
@@ -211,40 +217,67 @@ impl MechanicalRequest<'_> {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+fn parse_worker_frame(frame: &[u8]) -> Result<MechanicalWorkerFrame<'_>, String> {
+    match serde_json::from_slice::<MechanicalWorkerFrame<'_>>(frame) {
+        Ok(parsed) => Ok(parsed),
+        Err(tagged_error) => serde_json::from_slice::<MechanicalRequest<'_>>(frame)
+            .map(MechanicalWorkerFrame::Mechanical)
+            .map_err(|_| tagged_error.to_string()),
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 fn resolve_frame_with_cache(
     cache: &mut Option<(u64, String, ClosureProposalCache)>,
     frame: &[u8],
 ) -> Result<(Vec<u8>, bool), String> {
     let parse_start = crate::perf::now();
-    let request: MechanicalRequest<'_> = {
+    let parsed = {
         let _span = crate::perf::PerfSpan::new("bs:worker_parse_request");
-        serde_json::from_slice(frame).map_err(|error| error.to_string())?
+        parse_worker_frame(frame)?
     };
     let parse_request_ms = crate::perf::elapsed_ms(parse_start);
-    let reset = cache.as_ref().is_some_and(|(epoch, id, _)| {
-        *epoch != request.session_epoch || *id != request.document.id
-    });
-    if reset {
-        *cache = None;
+    match parsed {
+        MechanicalWorkerFrame::Mechanical(request) => {
+            let reset = cache.as_ref().is_some_and(|(epoch, id, _)| {
+                *epoch != request.session_epoch || *id != request.document.id
+            });
+            if reset {
+                *cache = None;
+            }
+            let (_, _, proposals) = cache.get_or_insert_with(|| {
+                (
+                    request.session_epoch,
+                    request.document.id.clone(),
+                    ClosureProposalCache::default(),
+                )
+            });
+            let mut resolution = request.resolve_frame(proposals)?;
+            if let Some(timings) = resolution.worker_timings.as_mut() {
+                timings.parse_request_ms = parse_request_ms;
+            } else {
+                let _ = parse_request_ms;
+            }
+            let bytes = {
+                let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
+                serde_json::to_vec(&resolution).map_err(|error| error.to_string())?
+            };
+            Ok((bytes, reset))
+        }
+        MechanicalWorkerFrame::PreviewPcb(request) => {
+            let _ = parse_request_ms;
+            let preview = {
+                let _span = crate::perf::PerfSpan::new("bs:worker_preview_pcb");
+                boardstudio_core_artifact::artifact::preview_pcb(request.into_owned())
+                    .map_err(|error| error.format_with_diagnostics())?
+            };
+            let bytes = {
+                let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
+                serde_json::to_vec(&preview).map_err(|error| error.to_string())?
+            };
+            Ok((bytes, false))
+        }
     }
-    let (_, _, proposals) = cache.get_or_insert_with(|| {
-        (
-            request.session_epoch,
-            request.document.id.clone(),
-            ClosureProposalCache::default(),
-        )
-    });
-    let mut resolution = request.resolve_frame(proposals)?;
-    if let Some(timings) = resolution.worker_timings.as_mut() {
-        timings.parse_request_ms = parse_request_ms;
-    } else {
-        let _ = parse_request_ms;
-    }
-    let bytes = {
-        let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
-        serde_json::to_vec(&resolution).map_err(|error| error.to_string())?
-    };
-    Ok((bytes, reset))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -415,5 +448,67 @@ mod tests {
                 .as_ref()
                 .is_some_and(|(e, id, _)| *e == 2 && id == "doc-b")
         );
+    }
+
+    #[test]
+    fn tagged_mechanical_and_preview_pcb_frames_round_trip() {
+        let document = sandwich_document("doc-a");
+        let legacy_bytes = frame_bytes(1, &document);
+        let legacy_request: MechanicalRequest<'_> = serde_json::from_slice(&legacy_bytes).unwrap();
+        let tagged_mech_bytes =
+            serde_json::to_vec(&MechanicalWorkerFrame::Mechanical(legacy_request)).unwrap();
+
+        let mut cache = None;
+        let (legacy_reply, _) = resolve_frame_with_cache(&mut None, &legacy_bytes).unwrap();
+        let (tagged_reply, reset) =
+            resolve_frame_with_cache(&mut cache, &tagged_mech_bytes).unwrap();
+        assert!(!reset);
+        assert_eq!(legacy_reply, tagged_reply);
+        assert!(
+            cache
+                .as_ref()
+                .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
+        );
+
+        let prepare = PrepareExportRequest {
+            snapshot_token: "preview-1".into(),
+            expected_revision: document.revision,
+            document: document.clone(),
+            target: ExportTarget::Board {
+                board_id: "board".into(),
+            },
+            contours: vec![Contour {
+                points: vec![
+                    Vec2 { x: 0.0, y: 0.0 },
+                    Vec2 { x: 120.0, y: 0.0 },
+                    Vec2 { x: 120.0, y: 60.0 },
+                    Vec2 { x: 0.0, y: 60.0 },
+                ],
+                hole: false,
+            }],
+            model_paths: Default::default(),
+        };
+        let preview_bytes =
+            serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(&prepare)))
+                .unwrap();
+        let (reply_bytes, reset) = resolve_frame_with_cache(&mut cache, &preview_bytes).unwrap();
+        assert!(!reset);
+        // PreviewPcb preserves the warm proposal cache.
+        assert!(
+            cache
+                .as_ref()
+                .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
+        );
+        let preview: PcbPreview = serde_json::from_slice(&reply_bytes).unwrap();
+        assert_eq!(preview.revision, document.revision);
+        assert!(!preview.contours.is_empty());
+
+        let invalid = PrepareExportRequest {
+            expected_revision: document.revision + 1,
+            ..prepare
+        };
+        let invalid_bytes =
+            serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcb(Cow::Owned(invalid))).unwrap();
+        assert!(resolve_frame_with_cache(&mut cache, &invalid_bytes).is_err());
     }
 }
