@@ -1,5 +1,24 @@
 mod aa;
-mod ground;
+mod ground {
+    include!("wasm/ground.rs");
+
+    impl GroundStage {
+        pub(super) fn prewarm(&self, context: &three_d::core::Context) -> Result<(), JsValue> {
+            cache_material_program(
+                context,
+                self.mesh.geometry.id(),
+                self.mesh.material.id(),
+                &[],
+                || {
+                    (
+                        self.mesh.geometry.vertex_shader_source(),
+                        self.mesh.material.fragment_shader_source(&[]),
+                    )
+                },
+            )
+        }
+    }
+}
 mod render;
 mod scene;
 mod text;
@@ -45,6 +64,7 @@ use three_d::{
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
+const WORLD_LINES_GEOMETRY_ID: GeometryId = GeometryId(1);
 const GROUND_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4752);
 const SUPERSAMPLE_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4001);
 
@@ -499,7 +519,7 @@ impl Geometry for WorldLines {
     }
 
     fn id(&self) -> GeometryId {
-        GeometryId(1)
+        WORLD_LINES_GEOMETRY_ID
     }
 
     fn render_with_material(
@@ -627,6 +647,28 @@ impl Material for SectionMaterial {
     }
 }
 
+fn cache_material_program(
+    context: &three_d::core::Context,
+    geometry: GeometryId,
+    material: EffectMaterialId,
+    lights: &[&dyn Light],
+    sources: impl FnOnce() -> (String, String),
+) -> Result<(), JsValue> {
+    // Match three-d 0.20's render_with_material cache key so prewarm and
+    // the real draw use the same program and reflected uniforms.
+    let mut key = geometry.0.to_le_bytes().to_vec();
+    key.extend(material.0.to_le_bytes());
+    key.extend(lights.iter().map(|light| light.id().0));
+    let mut programs = context.programs.write().unwrap();
+    if let std::collections::hash_map::Entry::Vacant(slot) = programs.entry(key) {
+        let (vertex, fragment) = sources();
+        let program = Program::from_source(context, &vertex, &fragment)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        slot.insert(program);
+    }
+    Ok(())
+}
+
 #[wasm_bindgen]
 pub struct Renderer {
     context: three_d::core::Context,
@@ -648,6 +690,8 @@ pub struct Renderer {
     section_plane: Gm<Mesh, SectionMaterial>,
     ground: GroundStage,
     supersample: Option<SupersamplePass>,
+    max_texture_size: Option<u32>,
+    shaders_prewarmed: bool,
     width: u32,
     height: u32,
     target: Vec3,
@@ -700,6 +744,11 @@ impl Renderer {
             .ok_or_else(|| JsValue::from_str("WebGL2 is unavailable"))?
             .dyn_into::<WebGl2RenderingContext>()
             .map_err(|_| JsValue::from_str("WebGL2 is unavailable"))?;
+        let max_texture_size = gl
+            .get_parameter(WebGl2RenderingContext::MAX_TEXTURE_SIZE)
+            .ok()
+            .and_then(|value| value.as_f64())
+            .map(|size| size as u32);
         let low_level = three_d::context::Context::from_webgl2_context(gl.clone());
         #[expect(
             clippy::arc_with_non_send_sync,
@@ -774,6 +823,8 @@ impl Renderer {
             },
             ground,
             supersample: None,
+            max_texture_size,
+            shaders_prewarmed: false,
             context,
             gl,
             objects: Vec::new(),
@@ -815,8 +866,109 @@ impl Renderer {
         self.height = height;
         self.camera
             .set_viewport(Viewport::new_at_origo(self.width, self.height));
-        self.supersample = None;
-        self.supersample = SupersamplePass::new(&self.context, &self.gl, width, height);
+        if self
+            .supersample
+            .as_mut()
+            .is_some_and(|ss| ss.resize(width, height))
+        {
+            return;
+        }
+        if let Some(limit) = self.max_texture_size
+            && let Some(pass) = SupersamplePass::new(
+                &self.context,
+                &self.gl,
+                width,
+                height,
+                self.supersample.as_ref(),
+                limit,
+            )
+        {
+            self.supersample = Some(pass);
+        }
+    }
+
+    #[wasm_bindgen(js_name = prewarmShaders)]
+    pub fn prewarm_shaders(&mut self) -> Result<(), JsValue> {
+        let _span = PerfSpan::new("bs:prewarm_shaders");
+        if self.shaders_prewarmed {
+            return Ok(());
+        }
+        if self.gl.is_context_lost() {
+            return Err(JsValue::from_str("WebGL2 context is lost"));
+        }
+        // Enable parallel compilation where supported. three-d gathers link
+        // status and reflects uniforms synchronously when it creates a Program.
+        self.gl.get_extension("KHR_parallel_shader_compile")?;
+
+        let context = &self.context;
+        let square = &self.section_plane.geometry;
+        let material = &self.section_plane.material;
+        let meshes = [false, true].map(|colored| {
+            Mesh::new(
+                context,
+                &CpuMesh {
+                    positions: Positions::F32(Vec::new()),
+                    indices: Indices::None,
+                    normals: Some(Vec::new()),
+                    colors: colored.then(Vec::new),
+                    ..CpuMesh::default()
+                },
+            )
+        });
+        let depth = three_d::DepthMaterial::default();
+        for mesh in &meshes {
+            cache_material_program(context, mesh.id(), depth.id(), &[], || {
+                (
+                    mesh.vertex_shader_source(),
+                    depth.fragment_shader_source(&[]),
+                )
+            })?;
+        }
+        let mut shadow_light = DirectionalLight::new(
+            context,
+            self.light.intensity,
+            self.light.color,
+            self.light.direction,
+        );
+        // Obtain the shadowed shader variant using a tiny offscreen depth map.
+        // The real light and its dirty/desired keys belong to the visible scene.
+        let primary: [&dyn Light; 2] = if self.light.shadow_map().is_some() {
+            [&self.fill, &self.light]
+        } else {
+            shadow_light
+                .generate_shadow_map(1, [square])
+                .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            [&self.light, &shadow_light]
+        };
+        for light in primary {
+            let lights: [&dyn Light; 4] = [light, &self.fill, &self.rim, &self.ambient];
+            // SectionMaterial shares GLSL across opaque and transparent
+            // objects. Their blend and depth-write states are set at draw time.
+            for mesh in meshes.iter().chain([square]) {
+                cache_material_program(context, mesh.id(), material.id(), &lights, || {
+                    (
+                        mesh.vertex_shader_source(),
+                        material.fragment_shader_source(&lights),
+                    )
+                })?;
+            }
+            cache_material_program(
+                context,
+                WORLD_LINES_GEOMETRY_ID,
+                material.id(),
+                &lights,
+                || {
+                    (
+                        self.line_vertex_shader.clone(),
+                        material.fragment_shader_source(&lights),
+                    )
+                },
+            )?;
+        }
+        self.ground.prewarm(context)?;
+        SupersamplePass::prewarm(context, square)?;
+        self.shaders_prewarmed = true;
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = setScene)]
@@ -872,6 +1024,7 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = patchBodies)]
     pub fn patch_bodies(&mut self, value: JsValue) -> Result<bool, JsValue> {
+        let _span = PerfSpan::new("bs:patch_bodies");
         let input: BodyPatchInput = serde_wasm_bindgen::from_value(value)
             .map_err(|error| JsValue::from_str(&format!("Invalid 3D body patch: {error}")))?;
         if is_stale_scene_revision(self.revision, input.revision) {
@@ -1087,7 +1240,11 @@ impl Renderer {
         }
         {
             let _span = PerfSpan::new("bs:draw_pass");
-            if let Some(ss) = &self.supersample {
+            if let Some(ss) = self
+                .supersample
+                .as_ref()
+                .filter(|ss| ss.is_active(self.width, self.height))
+            {
                 let mut ss_camera = self.camera.clone();
                 ss_camera.set_viewport(ss.viewport());
                 self.render_into(ss.render_target(), &ss_camera);
@@ -1101,13 +1258,15 @@ impl Renderer {
     }
 
     fn render_into(&self, target: &RenderTarget<'_>, camera: &Camera) {
-        target.clear(ClearState::color_and_depth(0., 0., 0., 0., 1.));
+        let scissor = camera.viewport().into();
+        target.clear_partially(scissor, ClearState::color_and_depth(0., 0., 0., 0., 1.));
         self.ground.render(target, camera, self.fov_y_degrees);
         let lights: [&dyn three_d::Light; 4] = [&self.light, &self.fill, &self.rim, &self.ambient];
         // Live proxies draw with the scene (they are excluded from picks,
         // bounds and focus by living outside `visible_objects`).
         let proxies = self.proxies.iter().filter(|o| o.visible);
-        target.render(
+        target.render_partially(
+            scissor,
             camera,
             self.visible_objects()
                 .chain(proxies.clone())
@@ -1115,7 +1274,8 @@ impl Renderer {
             &lights,
         );
         if shows_all_edges(&self.state) {
-            target.render(
+            target.render_partially(
+                scissor,
                 camera,
                 self.visible_objects()
                     .filter(|o| !is_print_layer(&o.groups))
@@ -1129,7 +1289,8 @@ impl Renderer {
                 &lights,
             );
         } else {
-            target.render(
+            target.render_partially(
+                scissor,
                 camera,
                 self.visible_objects()
                     .filter(|o| o.id == self.state.selected_layer)
@@ -1137,7 +1298,8 @@ impl Renderer {
                 &lights,
             );
         }
-        target.render(
+        target.render_partially(
+            scissor,
             camera,
             self.visible_objects()
                 .chain(proxies)
@@ -1145,20 +1307,22 @@ impl Renderer {
             &lights,
         );
         if self.state.view == "section" && self.state.show_section_plane {
-            target.render(camera, [&self.section_plane], &lights);
+            target.render_partially(scissor, camera, [&self.section_plane], &lights);
         }
         // Editing handles are an overlay: bottom-case mounts must remain
         // visible and reachable through the PCB and retained solids.
         // With no visible handles the depth clear and overlay passes are skipped.
         if self.handles.iter().any(|o| o.visible) {
-            target.clear(ClearState::depth(1.));
-            target.render(
+            target.clear_partially(scissor, ClearState::depth(1.));
+            target.render_partially(
+                scissor,
                 camera,
                 self.handles.iter().filter(|o| o.visible).map(|o| &o.object),
                 &lights,
             );
             if shows_all_edges(&self.state) {
-                target.render(
+                target.render_partially(
+                    scissor,
                     camera,
                     self.handles
                         .iter()
