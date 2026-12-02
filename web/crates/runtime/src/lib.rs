@@ -29,6 +29,7 @@ pub(crate) mod native_model_mapping;
 mod native_model_mapping_tests;
 pub mod operation_outcomes;
 pub mod parts_preview;
+pub mod perf;
 mod physical_pcb;
 pub mod platform;
 pub mod portable_archive;

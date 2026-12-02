@@ -48,6 +48,49 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 const GROUND_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4752);
 const SUPERSAMPLE_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4001);
 
+#[wasm_bindgen(inline_js = r#"
+export function bsRendererPerfNow() {
+    const p = globalThis.performance;
+    return p && typeof p.now === 'function' ? p.now() : -1;
+}
+export function bsRendererPerfMeasure(name, start) {
+    if (!(start >= 0)) return;
+    const p = globalThis.performance;
+    if (!p || typeof p.measure !== 'function') return;
+    try {
+        p.measure(name, { start });
+    } catch (_) {}
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = bsRendererPerfNow)]
+    fn perf_now() -> f64;
+    #[wasm_bindgen(js_name = bsRendererPerfMeasure)]
+    fn perf_measure(name: &str, start: f64);
+}
+
+struct PerfSpan {
+    name: &'static str,
+    start: f64,
+}
+
+impl PerfSpan {
+    #[inline]
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            start: perf_now(),
+        }
+    }
+}
+
+impl Drop for PerfSpan {
+    #[inline]
+    fn drop(&mut self) {
+        perf_measure(self.name, self.start);
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct SceneInput {
@@ -639,12 +682,15 @@ pub struct Renderer {
     /// `keepCamera` scene that replaces an empty one keeps that pose instead of
     /// re-fitting (the 2D<->3D morph places its pose before the first scene lands).
     camera_placed: bool,
+    /// Tracks whether the first `render()` call has completed (for `bs:first_draw`).
+    has_rendered: bool,
 }
 
 #[wasm_bindgen]
 impl Renderer {
     #[wasm_bindgen(constructor)]
     pub fn new(canvas: HtmlCanvasElement) -> Result<Renderer, JsValue> {
+        let _span = PerfSpan::new("bs:renderer_new");
         let options = Object::new();
         Reflect::set(&options, &JsValue::from_str("alpha"), &JsValue::TRUE)?;
         Reflect::set(&options, &JsValue::from_str("antialias"), &JsValue::TRUE)?;
@@ -753,6 +799,7 @@ impl Renderer {
             section_clip: None,
             line_vertex_shader,
             camera_placed: false,
+            has_rendered: false,
         };
         renderer.update_camera();
         Ok(renderer)
@@ -792,6 +839,7 @@ impl Renderer {
     }
 
     fn submit_scene(&mut self, value: JsValue, retain_models: bool) -> Result<bool, JsValue> {
+        let _span = PerfSpan::new("bs:set_scene");
         let input: SceneInput = serde_wasm_bindgen::from_value(value)
             .map_err(|error| JsValue::from_str(&format!("Invalid 3D scene: {error}")))?;
         if is_stale_scene_revision(self.revision, input.revision) {
@@ -1017,6 +1065,12 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = render)]
     pub fn render(&mut self) -> Result<(), JsValue> {
+        let _span = PerfSpan::new(if self.has_rendered {
+            "bs:render"
+        } else {
+            self.has_rendered = true;
+            "bs:first_draw"
+        });
         // Coalesced directional shadow pass: `patchBodies`/`setState` storms
         // only mark it dirty, so at most one 1024px depth render happens here
         // right before the first visible frame that needs it.

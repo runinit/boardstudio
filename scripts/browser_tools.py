@@ -176,12 +176,26 @@ def _exit_on_sigterm(signum, _frame):
 class WebDriverSession:
     """Own a ChromeDriver process group, a throwaway profile, and one W3C session."""
 
-    def __init__(self, *, chrome=None, driver=None, timeout=180, window_size=(1513, 1043), chrome_args=()):
+    def __init__(
+        self,
+        *,
+        chrome=None,
+        driver=None,
+        timeout=180,
+        window_size=(1513, 1043),
+        chrome_args=(),
+        profile_dir=None,
+        use_swiftshader=True,
+        extra_capabilities=None,
+    ):
         self.chrome = str(chrome or locate_chrome())
         self.driver_binary = str(driver or locate_chromedriver())
         self.timeout = timeout
         self.window_size = window_size
         self.chrome_args = tuple(chrome_args)
+        self.profile_dir = None if profile_dir is None else Path(profile_dir)
+        self.use_swiftshader = bool(use_swiftshader)
+        self.extra_capabilities = dict(extra_capabilities) if extra_capabilities else None
         self.driver = None
         self.session_id = None
         self.previous_sigterm = None
@@ -194,7 +208,7 @@ class WebDriverSession:
         try:
             if threading.current_thread() is threading.main_thread():
                 self.previous_sigterm = signal.signal(signal.SIGTERM, _exit_on_sigterm)
-            profile = Path(self.directory.name) / "profile"
+            profile = self.profile_dir if self.profile_dir is not None else (Path(self.directory.name) / "profile")
             log = Path(self.directory.name) / "driver.log"
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
@@ -218,17 +232,27 @@ class WebDriverSession:
                     raise TimeoutError("ChromeDriver did not become ready")
                 time.sleep(0.05)
             width, height = self.window_size
-            session = self._request("POST", "/session", {"capabilities": {"alwaysMatch": {
+            args = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage"]
+            if self.use_swiftshader:
+                args.extend(["--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+            args.extend([f"--window-size={width},{height}", f"--user-data-dir={profile}", *self.chrome_args])
+            always_match = {
                 "browserName": "chrome",
                 "goog:loggingPrefs": {"browser": "ALL"},
                 "goog:chromeOptions": {
                     "binary": self.chrome,
-                    "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
-                             "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
-                             f"--window-size={width},{height}", f"--user-data-dir={profile}",
-                             *self.chrome_args],
+                    "args": args,
                 },
-            }}}, until=startup)
+            }
+            if self.extra_capabilities:
+                for key, value in self.extra_capabilities.items():
+                    if isinstance(value, dict) and isinstance(always_match.get(key), dict):
+                        merged = dict(always_match[key])
+                        merged.update(value)
+                        always_match[key] = merged
+                    else:
+                        always_match[key] = value
+            session = self._request("POST", "/session", {"capabilities": {"alwaysMatch": always_match}}, until=startup)
             self.session_id = session["sessionId"]
             self.command("POST", "/timeouts", {"implicit": 0, "pageLoad": 60_000, "script": 30_000})
             return self
@@ -305,8 +329,11 @@ class WebDriverSession:
     def actions(self, actions_payload):
         self.command("POST", "/actions", actions_payload)
 
+    def get_log(self, log_type):
+        return self.command("POST", "/log", {"type": log_type})
+
     def check_page_errors(self):
-        entries = self.command("POST", "/log", {"type": "browser"})
+        entries = self.get_log("browser")
         errors = [entry["message"] for entry in entries if entry["level"] == "SEVERE"
                   and not (entry["source"] == "network" and "/favicon.ico " in entry["message"])]
         if errors:

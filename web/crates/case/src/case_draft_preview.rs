@@ -19,6 +19,7 @@ pub(crate) fn build_draft_case_scene(
     assembly: Rc<MechanicalAssembly>,
     contours: &[Contour],
 ) -> Option<Rc<CadScene>> {
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:draft_case_scene");
     if assembly.case.bodies.is_empty() {
         return None;
     }

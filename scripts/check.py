@@ -39,6 +39,7 @@ CARGO_TESTS: list[list[str]] = [
 TOOLING_TESTS = (
     "cad/scripts/test-cad-build.py", "scripts/test-ci-workflow.py",
     "scripts/test-check-quick.py", "scripts/test-check.py", "scripts/test-browser-tools.py",
+    "scripts/test-bench-workspaces.py",
     "scripts/test-mutation-check.py", "scripts/test-run-wasm-tests.py",
     "scripts/test-stage-ergogen-models.py", "scripts/test-dev-web.py",
     "scripts/test-build-web.py", "scripts/test-build-patched-wasm-bindgen.py",

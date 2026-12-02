@@ -619,8 +619,11 @@ impl Runtime {
             None
         };
         let expected_revision = request.expected_revision;
-        let preview = boardstudio_core::artifact::preview_pcb(request)
-            .map_err(|error| error.format_with_diagnostics())?;
+        let preview = {
+            let _span = crate::perf::PerfSpan::new("bs:preview_pcb");
+            boardstudio_core::artifact::preview_pcb(request)
+                .map_err(|error| error.format_with_diagnostics())?
+        };
         if preview.revision != expected_revision {
             return Err("Core returned a board preview for another revision".into());
         }

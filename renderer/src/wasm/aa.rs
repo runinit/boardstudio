@@ -128,6 +128,7 @@ impl SupersamplePass {
         width: u32,
         height: u32,
     ) -> Option<Self> {
+        let _span = PerfSpan::new("bs:supersample_new");
         if !(2..=MAX_SSAA_WIDTH).contains(&width)
             || !(2..=MAX_SSAA_HEIGHT).contains(&height)
             || gl.is_context_lost()

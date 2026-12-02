@@ -74,6 +74,7 @@ impl Runtime {
         document: ProjectDoc,
         for_deletion: bool,
     ) -> Option<OutcomeSlot> {
+        let _span = crate::perf::PerfSpan::new("bs:open_document");
         if !self.allow_project_open(for_deletion) {
             return None;
         }

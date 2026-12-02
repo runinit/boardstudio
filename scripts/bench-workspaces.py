@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""Measure packaged Split 42 workspace paint and interaction latency in Chrome."""
+"""Measure packaged workspace paint, phase, LoAF, and interaction latency in Chrome."""
 
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import fcntl
 import importlib
 import json
 import os
 from pathlib import Path
+import re
 import statistics
+import sys
+import tempfile
 import time
 
 import browser_tools
 
 SITE = Path(__file__).resolve().parents[1] / "web/target/site"
+REPO_ROOT = Path(__file__).resolve().parents[1]
 TABS = ("Layout", "PCB", "Keymap", "Keycaps", "Case", "Parts")
 TAB_PHASES = ("cold tabs", "warm tabs")
 DEMOS = ("Split 42", "Studio 60", "Macro 12")
@@ -33,8 +38,13 @@ TAB_READY = {
     "Case": CASE_CANVAS,
     "Parts": 'svg[role="img"][aria-label$=" footprint preview"], #stage-2d svg, [role="status"]',
 }
+TRACE_CATEGORIES = "devtools.timeline,disabled-by-default-devtools.timeline.frame,gpu,cc,viz,blink.user_timing"
+TRACE_START_MARK = "__bench_trace_start"
+TRACE_END_MARK = "__bench_trace_end"
 
 INSTALL_LOAF_OBSERVER = """
+if (typeof performance.clearMarks === 'function') performance.clearMarks();
+if (typeof performance.clearMeasures === 'function') performance.clearMeasures();
 if (!window.__benchLoaf) {
     const state = window.__benchLoaf = {kind: 'none', entries: [], drain: () => {}};
     const supported = PerformanceObserver.supportedEntryTypes || [];
@@ -43,14 +53,36 @@ if (!window.__benchLoaf) {
         : (supported.includes('longtask') ? 'longtask' : null);
     if (kind) {
         state.kind = kind;
+        const shortUrl = url => {
+            if (!url) return '';
+            const clean = String(url).split('?')[0];
+            const parts = clean.split('/');
+            return parts[parts.length - 1] || clean;
+        };
         const push = entries => {
             for (const entry of entries) {
+                const rawScripts = Array.isArray(entry.scripts) ? entry.scripts : [];
+                const scripts = rawScripts
+                    .map(s => ({
+                        invoker: s.invoker || s.name || '',
+                        sourceURL: shortUrl(s.sourceURL),
+                        startTime: s.startTime,
+                        duration: s.duration,
+                        forcedStyleAndLayoutDuration: typeof s.forcedStyleAndLayoutDuration === 'number'
+                            ? s.forcedStyleAndLayoutDuration : 0,
+                    }))
+                    .sort((a, b) => b.duration - a.duration)
+                    .slice(0, 5);
                 state.entries.push({
                     startTime: entry.startTime,
                     duration: entry.duration,
                     blockingDuration: typeof entry.blockingDuration === 'number'
                         ? entry.blockingDuration
                         : Math.max(0, entry.duration - 50),
+                    renderStart: typeof entry.renderStart === 'number' ? entry.renderStart : 0,
+                    styleAndLayoutStart: typeof entry.styleAndLayoutStart === 'number'
+                        ? entry.styleAndLayoutStart : 0,
+                    scripts,
                 });
             }
         };
@@ -60,13 +92,109 @@ if (!window.__benchLoaf) {
         // has not run yet are only reachable through takeRecords().
         state.drain = () => push(obs.takeRecords());
     }
+} else {
+    window.__benchLoaf.entries.length = 0;
 }
 return window.__benchLoaf.kind;
 """
 
+QUERY_GL_RENDERER = """
+try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (!gl) return 'webgl-unavailable';
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = ext
+        ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
+        : gl.getParameter(gl.RENDERER);
+    return String(renderer || 'unknown');
+} catch (e) {
+    return 'error:' + String(e);
+}
+"""
+
+# Shared JS helpers injected into MEASURE and settle_with_loaf:
+# - `computeGpuWaitMs(entry)`: estimates compositor/GPU/raster wait outside JS
+#   scripts for one LoAF entry:
+#     * If `scripts` is empty, the entire LoAF `duration` is non-script wait.
+#     * Otherwise, sum:
+#       1) pre-render idle/wait before `renderStart`:
+#          `max(0, renderStart - lastPreRenderScriptEnd)` (when `renderStart > startTime`)
+#       2) post-script tail through `frameEnd = startTime + duration`:
+#          `max(0, frameEnd - max(renderStart || startTime, lastScriptEnd))`
+#   This excludes main-thread JS/WASM script execution while capturing both
+#   compositor back-pressure before render and GPU/SwiftShader raster stalls.
+LOAF_AND_PHASES_HELPERS = """
+function computeGpuWaitMs(e) {
+    const scripts = Array.isArray(e.scripts) ? e.scripts : [];
+    const frameEnd = e.startTime + e.duration;
+    if (!scripts.length) return e.duration;
+    let lastScriptEnd = e.startTime;
+    let lastPreRenderEnd = e.startTime;
+    const hasRenderStart = typeof e.renderStart === 'number' && e.renderStart > e.startTime;
+    for (const s of scripts) {
+        const sEnd = s.startTime + s.duration;
+        if (sEnd > lastScriptEnd) lastScriptEnd = sEnd;
+        if (hasRenderStart && s.startTime < e.renderStart && sEnd > lastPreRenderEnd) {
+            lastPreRenderEnd = Math.min(sEnd, e.renderStart);
+        }
+    }
+    const preRenderWait = hasRenderStart ? Math.max(0, e.renderStart - lastPreRenderEnd) : 0;
+    const tailAnchor = hasRenderStart ? Math.max(e.renderStart, lastScriptEnd) : lastScriptEnd;
+    const postScriptWait = Math.max(0, frameEnd - tailAnchor);
+    return Math.min(e.duration, preRenderWait + postScriptWait);
+}
+function summarizeLoafWindow(windowStart, windowEnd) {
+    const entries = (window.__benchLoaf?.entries || [])
+        .filter(e => e.startTime + e.duration >= windowStart && e.startTime <= windowEnd);
+    let maxLoafMs = 0;
+    let totalBlockingMs = 0;
+    let gpuWaitMs = 0;
+    const allScripts = [];
+    for (const e of entries) {
+        if (e.duration > maxLoafMs) maxLoafMs = e.duration;
+        totalBlockingMs += e.blockingDuration;
+        gpuWaitMs += computeGpuWaitMs(e);
+        for (const s of (e.scripts || [])) {
+            if (s.duration >= 5) {
+                allScripts.push({
+                    invoker: s.invoker,
+                    sourceURL: s.sourceURL,
+                    duration: Math.round(s.duration * 100) / 100,
+                    forcedStyleAndLayoutDuration: Math.round(s.forcedStyleAndLayoutDuration * 100) / 100,
+                });
+            }
+        }
+    }
+    allScripts.sort((a, b) => b.duration - a.duration);
+    return {
+        maxLoafMs,
+        totalBlockingMs,
+        gpuWaitMs,
+        loafScripts: allScripts.slice(0, 3),
+    };
+}
+function summarizePhasesWindow(windowStart, windowEnd) {
+    const entries = (typeof performance.getEntriesByType === 'function')
+        ? performance.getEntriesByType('measure')
+        : [];
+    const totals = {};
+    for (const e of entries) {
+        if (e.startTime + e.duration >= windowStart && e.startTime <= windowEnd) {
+            totals[e.name] = (totals[e.name] || 0) + e.duration;
+        }
+    }
+    const phases = {};
+    for (const key of Object.keys(totals).sort()) {
+        phases[key] = Math.round(totals[key] * 100) / 100;
+    }
+    return phases;
+}
+"""
+
 # A paint opportunity follows the first frame that observes the expected state.
 # Keep all timing in the page clock so WebDriver round-trip time is excluded.
-MEASURE = """
+MEASURE = LOAF_AND_PHASES_HELPERS + """
 const [selector, ready, contentReady, enter3D, targetState, done] = arguments;
 const pick = selector => [...document.querySelectorAll(selector)]
     .find(el => el.getClientRects().length && !el.disabled && !el.closest('[inert]'));
@@ -78,21 +206,13 @@ let activePaintMs = null;
 let contentMatchMs = null;
 const click = target => target.dispatchEvent(new MouseEvent(
     'click', {bubbles: true, cancelable: true, view: window}));
-function summarizeLoaf(endTime) {
-    const entries = (window.__benchLoaf?.entries || [])
-        .filter(e => e.startTime + e.duration >= start && e.startTime <= endTime);
-    let maxLoafMs = 0;
-    let totalBlockingMs = 0;
-    for (const e of entries) {
-        if (e.duration > maxLoafMs) maxLoafMs = e.duration;
-        totalBlockingMs += e.blockingDuration;
-    }
-    return {maxLoafMs, totalBlockingMs};
-}
-// All latencies are fixed at `endTime` (inside the presenting rAF). The frame
-// containing that rAF is reported as a LoAF only after it ends, so the LoAF
-// summary waits for the next frame boundary and drains pending records first;
-// the window still ends at `endTime`, excluding later frames.
+// All primary latencies are fixed at `endTime` (inside the presenting rAF).
+// The frame containing that rAF is reported as a LoAF only after it ends, so
+// the LoAF summary waits for the next frame boundary and drains pending records
+// first; the window still ends at `endTime`, excluding later frames.
+// After capturing `postReadyInputMs` and the `endTime` LoAF/phases snapshot,
+// we observe rAF spacing until 3 consecutive callbacks arrive < 20 ms apart
+// (capped at 2000 ms after `endTime`) to report `stableMs`.
 function finish(contentEl, endTime) {
     const count = Number(contentEl?.dataset.sceneSubmissions || 0);
     const probeStart = performance.now();
@@ -100,20 +220,48 @@ function finish(contentEl, endTime) {
     channel.port1.onmessage = () => {
         const postReadyInputMs = performance.now() - probeStart;
         requestAnimationFrame(() => {
+            const firstAfterEnd = performance.now();
             const after = new MessageChannel();
             after.port1.onmessage = () => {
                 window.__benchLoaf?.drain();
-                const loaf = summarizeLoaf(endTime);
-                done({
-                    ms: activePaintMs ?? (endTime - start),
-                    raf1Ms: activeMatchMs ?? (endTime - start),
-                    afterMatchMs: (activePaintMs ?? (endTime - start)) - (activeMatchMs ?? (endTime - start)),
-                    contentMs: contentReady ? (endTime - start) : (activePaintMs ?? (endTime - start)),
-                    postReadyInputMs,
-                    maxLoafMs: loaf.maxLoafMs,
-                    totalBlockingMs: loaf.totalBlockingMs,
-                    sceneSubmissions: count,
-                });
+                const loaf = summarizeLoafWindow(start, endTime);
+                const phases = summarizePhasesWindow(start, endTime);
+                let lastRaf = firstAfterEnd;
+                let streak = (firstAfterEnd - endTime) < 20 ? 1 : 0;
+                const emit = stableMs => {
+                    const payload = {
+                        ms: activePaintMs ?? (endTime - start),
+                        raf1Ms: activeMatchMs ?? (endTime - start),
+                        afterMatchMs: (activePaintMs ?? (endTime - start)) - (activeMatchMs ?? (endTime - start)),
+                        contentMs: contentReady ? (endTime - start) : (activePaintMs ?? (endTime - start)),
+                        postReadyInputMs,
+                        maxLoafMs: loaf.maxLoafMs,
+                        totalBlockingMs: loaf.totalBlockingMs,
+                        gpuWaitMs: loaf.gpuWaitMs,
+                        stableMs,
+                        sceneSubmissions: count,
+                    };
+                    if (loaf.loafScripts.length) payload.loafScripts = loaf.loafScripts;
+                    if (Object.keys(phases).length) payload.phases = phases;
+                    done(payload);
+                };
+                function waitStable() {
+                    const now = performance.now();
+                    if (now - lastRaf < 20) {
+                        streak += 1;
+                    } else {
+                        streak = 0;
+                    }
+                    lastRaf = now;
+                    if (streak >= 3) {
+                        emit(now - start);
+                    } else if (now - endTime >= 2000) {
+                        emit(null);
+                    } else {
+                        requestAnimationFrame(waitStable);
+                    }
+                }
+                requestAnimationFrame(waitStable);
             };
             after.port2.postMessage(null);
         });
@@ -170,6 +318,21 @@ if (selector) {
 requestAnimationFrame(poll);
 """
 
+SETTLE_SCRIPT = LOAF_AND_PHASES_HELPERS + """
+const start = arguments[0];
+const end = performance.now();
+window.__benchLoaf?.drain();
+const loaf = summarizeLoafWindow(start, end);
+const phases = summarizePhasesWindow(start, end);
+const out = {
+    settleMaxLoafMs: loaf.maxLoafMs,
+    settleTotalBlockingMs: loaf.totalBlockingMs,
+    settleGpuWaitMs: loaf.gpuWaitMs,
+};
+if (Object.keys(phases).length) out.settlePhases = phases;
+return out;
+"""
+
 PAN_PROBE = """
 const done = arguments[0];
 import(new URL('assets/renderer/boardstudio_renderer_wasm.js', document.baseURI))
@@ -220,20 +383,97 @@ def settle_with_loaf(browser, settle_ms):
         return {}
     start_ms = browser.execute_sync("return performance.now();")
     time.sleep(settle_ms / 1000.0)
-    return browser.execute_sync("""
-        const start = arguments[0];
-        const end = performance.now();
-        window.__benchLoaf?.drain();
-        const entries = (window.__benchLoaf?.entries || [])
-            .filter(e => e.startTime + e.duration >= start && e.startTime <= end);
-        let maxLoafMs = 0;
-        let totalBlockingMs = 0;
-        for (const e of entries) {
-            if (e.duration > maxLoafMs) maxLoafMs = e.duration;
-            totalBlockingMs += e.blockingDuration;
-        }
-        return {settleMaxLoafMs: maxLoafMs, settleTotalBlockingMs: totalBlockingMs};
-    """, start_ms)
+    return browser.execute_sync(SETTLE_SCRIPT, start_ms)
+
+
+def matches_trace_target(trace_target: str | None, phase: str, action: str) -> bool:
+    if not trace_target:
+        return False
+    qualified = f"{phase}:{action}"
+    return trace_target == qualified or trace_target == action or trace_target in qualified
+
+
+def slugify(text: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower()
+    return slug or "trace"
+
+
+def extract_trace_events(perf_log_entries) -> list[dict]:
+    events = []
+    for entry in perf_log_entries:
+        raw = entry.get("message")
+        if not isinstance(raw, str):
+            continue
+        try:
+            outer = json.loads(raw)
+        except ValueError:
+            continue
+        msg = outer.get("message", outer)
+        if msg.get("method") == "Tracing.dataCollected":
+            params = msg.get("params")
+            if isinstance(params, dict):
+                events.append(params)
+            elif isinstance(params, list):
+                events.extend(item for item in params if isinstance(item, dict))
+    return events
+
+
+def slice_trace_window(events: list[dict]) -> list[dict]:
+    """Slice trace events to [__bench_trace_start, __bench_trace_end] while preserving metadata."""
+    starts = [e["ts"] for e in events if e.get("name") == TRACE_START_MARK and isinstance(e.get("ts"), (int, float))]
+    ends = [e["ts"] for e in events if e.get("name") == TRACE_END_MARK and isinstance(e.get("ts"), (int, float))]
+    if not starts or not ends:
+        return events
+    t0, t1 = starts[-1], ends[-1]
+    if t1 < t0:
+        return events
+    sliced = []
+    for event in events:
+        if event.get("ph") == "M":
+            sliced.append(event)
+            continue
+        ts = event.get("ts")
+        if not isinstance(ts, (int, float)):
+            continue
+        dur = event.get("dur")
+        end_ts = ts + dur if isinstance(dur, (int, float)) and dur > 0 else ts
+        if end_ts >= t0 and ts <= t1:
+            sliced.append(event)
+    return sliced
+
+
+def summarize_trace_events(events: list[dict], *, top_n: int = 12) -> tuple[list[tuple[str, float, int]], list[tuple[str, float]]]:
+    by_name: dict[str, list[float]] = defaultdict(list)
+    by_cat: dict[str, float] = defaultdict(float)
+    for event in events:
+        dur_us = event.get("dur")
+        if not isinstance(dur_us, (int, float)) or dur_us <= 0:
+            continue
+        dur_ms = dur_us / 1000.0
+        name = str(event.get("name") or "unknown")
+        by_name[name].append(dur_ms)
+        cats = str(event.get("cat") or "uncategorized").split(",")
+        primary = cats[0].strip() or "uncategorized"
+        by_cat[primary] += dur_ms
+    top_events = sorted(
+        ((name, sum(vals), len(vals)) for name, vals in by_name.items()),
+        key=lambda item: item[1],
+        reverse=True,
+    )[:top_n]
+    top_cats = sorted(by_cat.items(), key=lambda item: item[1], reverse=True)
+    return top_events, top_cats
+
+
+def save_trace(events: list[dict], out_path: Path, label: str) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps({"traceEvents": events}, ensure_ascii=False))
+    top_events, top_cats = summarize_trace_events(events)
+    print(f"[trace] {label}: {len(events)} events -> {out_path}", file=sys.stderr)
+    if top_cats:
+        cat_str = ", ".join(f"{cat}={ms:.1f}ms" for cat, ms in top_cats[:8])
+        print(f"[trace] categories: {cat_str}", file=sys.stderr)
+    for name, total_ms, count in top_events:
+        print(f"[trace]   {total_ms:8.2f} ms ({count:4d}x) {name}", file=sys.stderr)
 
 
 def pan(browser):
@@ -265,9 +505,20 @@ def pan(browser):
             "targetBefore": result["before"], "targetAfter": result["after"]}
 
 
-def run(browser, url, *, demo_name="Split 42", settle_ms=0, include_open=False):
+def run(
+    browser,
+    url,
+    *,
+    demo_name="Split 42",
+    settle_ms=0,
+    include_open=False,
+    trace_target=None,
+    trace_out=None,
+):
     browser.get(url + "/boardstudio/")
     browser.execute_sync(INSTALL_LOAF_OBSERVER)
+    gl_renderer = browser.execute_sync(QUERY_GL_RENDERER)
+    print(f"[bench] demo={demo_name!r} glRenderer={gl_renderer!r}", file=sys.stderr)
     demo = 'button[aria-controls="library-demo-tray"]'
     measure(browser, None, demo)
     if not browser.execute_sync(
@@ -284,59 +535,94 @@ def run(browser, url, *, demo_name="Split 42", settle_ms=0, include_open=False):
     """, split, demo_name)
     if name != demo_name:
         raise RuntimeError(f"{demo_name} demo card is missing")
-    opened = measure(browser, '[data-bench-demo="target"] button', active("Layout"))
-    # Settle windows follow the measured action, so `settle*` columns report
-    # the work that action deferred past its paint, and every switch starts
-    # from the same settled (or, at 0 ms, back-to-back) state.
-    opened.update(settle_with_loaf(browser, settle_ms))
 
     results = []
+    traced_once = False
 
-    def record(phase, action, result):
-        results.append({"phase": phase, "action": action, "settleMs": settle_ms, **result})
+    def run_action(phase, action, fn, *, record_row=True):
+        nonlocal traced_once
+        tracing = (not traced_once) and matches_trace_target(trace_target, phase, action)
+        if tracing:
+            browser.execute_sync("performance.mark(arguments[0]);", TRACE_START_MARK)
+        res = fn()
+        # Settle windows follow the measured action, so `settle*` columns report
+        # the work that action deferred past its paint, and every subsequent
+        # switch starts from the same settled (or, at 0 ms, back-to-back) state.
+        res.update(settle_with_loaf(browser, settle_ms))
+        if tracing:
+            traced_once = True
+            browser.execute_sync("performance.mark(arguments[0]);", TRACE_END_MARK)
+            events = slice_trace_window(extract_trace_events(browser.get_log("performance")))
+            out = trace_out or (REPO_ROOT / ".evidence" / f"trace-{slugify(f'{demo_name}-{phase}-{action}')}.json")
+            save_trace(events, out, f"{demo_name} / {phase}:{action}")
+        if record_row:
+            results.append({"phase": phase, "action": action, "settleMs": settle_ms, **res})
+        return res
 
-    if include_open:
-        record("open", f"Library → {demo_name}", opened)
+    def prep_step(fn):
+        fn()
+        settle_with_loaf(browser, settle_ms)
+
+    run_action(
+        "open",
+        f"Library → {demo_name}",
+        lambda: measure(browser, '[data-bench-demo="target"] button', active("Layout")),
+        record_row=include_open,
+    )
 
     for cycle in TAB_PHASES:
         for previous, following in zip(TABS, (*TABS[1:], TABS[0])):
-            res = measure(
-                browser,
-                tab(following),
-                active(following),
-                content_ready=TAB_READY.get(following),
+            run_action(
+                cycle,
+                f"{previous} → {following}",
+                lambda following=following: measure(
+                    browser,
+                    tab(following),
+                    active(following),
+                    content_ready=TAB_READY.get(following),
+                ),
             )
-            res.update(settle_with_loaf(browser, settle_ms))
-            record(cycle, f"{previous} → {following}", res)
 
     # The demo leaves profiles unassigned. Select a real mesh workload for the
     # 3D roundtrip after measuring the untouched demo's tab cycle.
     cherry = '[aria-label="Common profiles"] button:first-child'
-    measure(browser, tab("Keycaps"), cherry)
-    measure(browser, cherry, '[aria-pressed="true"]', target_state=True)
-    measure(browser, tab("Layout"), active("Layout"))
+    prep_step(lambda: measure(browser, tab("Keycaps"), cherry))
+    prep_step(lambda: measure(browser, cherry, '[aria-pressed="true"]', target_state=True))
+    prep_step(lambda: measure(browser, tab("Layout"), active("Layout")))
 
-    record("3D", "Layout 2D → 3D", measure(browser, VIEW_3D, DESIGN_CANVAS))
-    record("3D", "Layout 3D → Case", measure(browser, tab("Case"), CASE_CANVAS))
-    record("3D", "Case → Layout 3D",
-           measure(browser, tab("Layout"), f"body:has({active('Layout')}) {DESIGN_CANVAS}", enter_3d=True))
-    record("interaction", "Layout 3D right-drag pan", pan(browser))
-    record("3D", "Layout 3D → Keycaps 3D",
-           measure(browser, tab("Keycaps"), f"body:has({active('Keycaps')}) {DESIGN_CANVAS}", enter_3d=True))
-    measure(browser, VIEW_2D, KEY)
+    run_action("3D", "Layout 2D → 3D", lambda: measure(browser, VIEW_3D, DESIGN_CANVAS))
+    run_action("3D", "Layout 3D → Case", lambda: measure(browser, tab("Case"), CASE_CANVAS))
+    run_action(
+        "3D",
+        "Case → Layout 3D",
+        lambda: measure(browser, tab("Layout"), f"body:has({active('Layout')}) {DESIGN_CANVAS}", enter_3d=True),
+    )
+    run_action("interaction", "Layout 3D right-drag pan", lambda: pan(browser))
+    run_action(
+        "3D",
+        "Layout 3D → Keycaps 3D",
+        lambda: measure(browser, tab("Keycaps"), f"body:has({active('Keycaps')}) {DESIGN_CANVAS}", enter_3d=True),
+    )
+    prep_step(lambda: measure(browser, VIEW_2D, KEY))
     selected = '[aria-pressed="true"]'
-    record("interaction", "Keycaps key click",
-           measure(browser, f"{KEY}:not({selected})", selected, target_state=True))
+    run_action(
+        "interaction",
+        "Keycaps key click",
+        lambda: measure(browser, f"{KEY}:not({selected})", selected, target_state=True),
+    )
 
-    measure(browser, tab("Keymap"), active("Keymap"))
+    prep_step(lambda: measure(browser, tab("Keymap"), active("Keymap")))
     if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
-        measure(browser, VIEW_2D, KEY)
+        prep_step(lambda: measure(browser, VIEW_2D, KEY))
     keymap_selected = '[class~="[&>rect]:fill-selected"]'
-    record("interaction", "Keymap key click",
-           measure(browser, f"{KEY}:not({keymap_selected})", keymap_selected, target_state=True))
-    measure(browser, tab("PCB"), active("PCB"))
+    run_action(
+        "interaction",
+        "Keymap key click",
+        lambda: measure(browser, f"{KEY}:not({keymap_selected})", keymap_selected, target_state=True),
+    )
+    prep_step(lambda: measure(browser, tab("PCB"), active("PCB")))
     if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
-        measure(browser, VIEW_2D, '#stage-2d svg')
+        prep_step(lambda: measure(browser, VIEW_2D, '#stage-2d svg'))
     if browser.execute_sync("""
         const btn = [...document.querySelectorAll('button,[role="button"]')]
             .find(el => el.textContent.trim().startsWith('Nets') && el.getAttribute('aria-expanded') === 'false');
@@ -344,8 +630,12 @@ def run(browser, url, *, demo_name="Split 42", settle_ms=0, include_open=False):
         const el = document.querySelector(arguments[0]);
         return Boolean(el && el.getClientRects().length);
     """, f"{NET}:not({selected})"):
-        record("interaction", "PCB net click",
-               measure(browser, f"{NET}:not({selected})", selected, target_state=True))
+        settle_with_loaf(browser, settle_ms)
+        run_action(
+            "interaction",
+            "PCB net click",
+            lambda: measure(browser, f"{NET}:not({selected})", selected, target_state=True),
+        )
     return results
 
 
@@ -361,12 +651,16 @@ def add_adjacent_sums(rows):
             row["adjMs"] = row["ms"] + following["ms"]
 
 
-NUMERIC = ("raf1Ms", "ms", "contentMs", "adjMs", "postReadyInputMs", "maxLoafMs",
-           "totalBlockingMs", "settleMaxLoafMs", "settleTotalBlockingMs", "sceneSubmissions")
+NUMERIC = (
+    "raf1Ms", "ms", "contentMs", "adjMs", "stableMs", "postReadyInputMs",
+    "maxLoafMs", "totalBlockingMs", "gpuWaitMs",
+    "settleMaxLoafMs", "settleTotalBlockingMs", "settleGpuWaitMs",
+    "sceneSubmissions",
+)
 
 
 def median_rows(runs):
-    """Median of each numeric field per (demo, phase, action) across runs."""
+    """Median of each numeric field (and per-phase User Timing totals) per (demo, phase, action)."""
     groups = {}
     for rows in runs:
         for row in rows:
@@ -381,15 +675,32 @@ def median_rows(runs):
             values = [entry[field] for entry in rows if entry.get(field) is not None]
             if values:
                 row[field] = statistics.median(values)
+        for phase_field in ("phases", "settlePhases"):
+            all_keys = sorted({k for entry in rows for k in (entry.get(phase_field) or {})})
+            if all_keys:
+                row[phase_field] = {
+                    k: round(statistics.median([(entry.get(phase_field) or {}).get(k, 0.0) for entry in rows]), 2)
+                    for k in all_keys
+                }
         medians.append(row)
     return medians
 
 
 def print_table(rows, *, with_demo, repeats, settle_ms):
-    columns = [("raf1Ms", "raf1Ms"), ("ms", "ms (raf2)"), ("contentMs", "contentMs"),
-               ("adjMs", "adjMs"), ("postReadyInputMs", "postInputMs"), ("maxLoafMs", "maxLoafMs"),
-               ("totalBlockingMs", "totalBlockingMs"), ("settleMaxLoafMs", "settleMaxLoafMs"),
-               ("settleTotalBlockingMs", "settleTotalBlockingMs"), ("sceneSubmissions", "Scene submissions")]
+    columns = [
+        ("raf1Ms", "raf1Ms"),
+        ("ms", "ms (raf2)"),
+        ("contentMs", "contentMs"),
+        ("adjMs", "adjMs"),
+        ("stableMs", "stableMs"),
+        ("postReadyInputMs", "postInputMs"),
+        ("maxLoafMs", "maxLoafMs"),
+        ("totalBlockingMs", "totalBlockingMs"),
+        ("gpuWaitMs", "gpuWaitMs"),
+        ("settleMaxLoafMs", "settleMaxLoafMs"),
+        ("settleTotalBlockingMs", "settleTotalBlockingMs"),
+        ("sceneSubmissions", "Scene submissions"),
+    ]
     head = (["Demo"] if with_demo else []) + ["Phase", "Action"] + [title for _, title in columns]
     align = (["---"] if with_demo else []) + ["---", "---"] + ["---:"] * len(columns)
     if repeats > 1:
@@ -412,46 +723,132 @@ def print_table(rows, *, with_demo, repeats, settle_ms):
         print("| " + " | ".join(cells) + " |")
 
 
+def trace_capabilities() -> dict:
+    return {
+        "goog:loggingPrefs": {"browser": "ALL", "performance": "ALL"},
+        "goog:chromeOptions": {
+            "perfLoggingPrefs": {
+                "traceCategories": TRACE_CATEGORIES,
+                "enableNetwork": False,
+                "enablePage": False,
+            }
+        },
+    }
+
+
+def warmup_profile(handler, *, profile_dir: Path, demo_name: str, chrome_args=(), use_swiftshader=True):
+    """Populate HTTP/WASM/shader disk caches in `profile_dir` via a throwaway session."""
+    with browser_tools.serve(handler) as url, browser_tools.WebDriverSession(
+        timeout=600,
+        chrome_args=chrome_args,
+        profile_dir=profile_dir,
+        use_swiftshader=use_swiftshader,
+    ) as browser:
+        run(browser, url, demo_name=demo_name, settle_ms=0, include_open=False)
+        browser.check_page_errors()
+
+
+def benchmark(
+    handler,
+    *,
+    demo_name="Split 42",
+    settle_ms=0,
+    chrome_args=(),
+    include_open=False,
+    profile_dir=None,
+    use_swiftshader=True,
+    trace_target=None,
+    trace_out=None,
+):
+    extra_caps = trace_capabilities() if trace_target else None
+    with browser_tools.serve(handler) as url, browser_tools.WebDriverSession(
+        timeout=600,
+        chrome_args=chrome_args,
+        profile_dir=profile_dir,
+        use_swiftshader=use_swiftshader,
+        extra_capabilities=extra_caps,
+    ) as browser:
+        results = run(
+            browser,
+            url,
+            demo_name=demo_name,
+            settle_ms=settle_ms,
+            include_open=include_open,
+            trace_target=trace_target,
+            trace_out=trace_out,
+        )
+        browser.check_page_errors()
+        return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, default=SITE, help="packaged site directory")
     parser.add_argument("--demo", action="append", help="demo keyboard name to benchmark (repeatable; default: Split 42)")
     parser.add_argument("--all-demos", action="store_true", help="benchmark Split 42, Studio 60, and Macro 12")
-    parser.add_argument("--settle-ms", type=int, default=0, help="milliseconds to settle after each measured tab switch (default: 0)")
+    parser.add_argument("--settle-ms", type=int, default=0, help="milliseconds to settle after each action (default: 0)")
     parser.add_argument("--repeats", type=int, default=1, help="fresh-browser runs per demo; >1 prints per-row medians (default: 1)")
     parser.add_argument("--disable-gpu-rasterization", action="store_true", help="launch Chrome with --disable-gpu-rasterization (CPU 2D Skia)")
+    parser.add_argument("--gpu", action="store_true", help="use real GPU instead of SwiftShader (omits --use-angle=swiftshader)")
+    parser.add_argument("--warm-profile", action="store_true", help="run a throwaway warmup session to populate a reused Chrome profile")
+    parser.add_argument("--trace", metavar="ACTION", help="capture Chrome trace events for one matching action (phase:action or substring)")
+    parser.add_argument("--trace-out", type=Path, help="output path for --trace JSON (default: .evidence/trace-<slug>.json)")
     parser.add_argument("--include-open", action="store_true", help="include initial demo open latency row")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be at least 1")
     site = args.site.resolve()
     if not (site / "site-subpath/boardstudio/index.html").is_file():
-        parser.error(f"packaged site missing under {site}; run python3 scripts/check.py build first")
+        parser.error(f"packaged site missing under {site}; run python3 scripts/build-web.py first")
     demos = list(DEMOS) if args.all_demos else (args.demo or ["Split 42"])
     chrome_args = ("--disable-gpu-rasterization",) if args.disable_gpu_rasterization else ()
+    use_swiftshader = not args.gpu
     handler = importlib.import_module("serve-web").handler_for(site)
 
     def run_all():
-        runs = []
-        for run_index in range(args.repeats):
-            all_results = []
-            for demo_name in demos:
-                rows = benchmark(
+        profile_ctx = (
+            tempfile.TemporaryDirectory(prefix="bs-prof-", dir=browser_tools.session_tmpdir_root("bs-prof-"))
+            if args.warm_profile
+            else None
+        )
+        try:
+            profile_dir = Path(profile_ctx.name) if profile_ctx is not None else None
+            if profile_dir is not None:
+                print(f"[bench] warming Chrome profile for {demos[0]!r}...", file=sys.stderr)
+                warmup_profile(
                     handler,
-                    demo_name=demo_name,
-                    settle_ms=args.settle_ms,
+                    profile_dir=profile_dir,
+                    demo_name=demos[0],
                     chrome_args=chrome_args,
-                    include_open=args.include_open,
+                    use_swiftshader=use_swiftshader,
                 )
-                for row in rows:
-                    if len(demos) > 1:
-                        row["demo"] = demo_name
-                    if args.repeats > 1:
-                        row["run"] = run_index + 1
-                all_results.extend(rows)
-            add_adjacent_sums(all_results)
-            runs.append(all_results)
-        return runs
+            runs = []
+            for run_index in range(args.repeats):
+                all_results = []
+                for demo_name in demos:
+                    rows = benchmark(
+                        handler,
+                        demo_name=demo_name,
+                        settle_ms=args.settle_ms,
+                        chrome_args=chrome_args,
+                        include_open=args.include_open,
+                        profile_dir=profile_dir,
+                        use_swiftshader=use_swiftshader,
+                        trace_target=args.trace if run_index == 0 else None,
+                        trace_out=args.trace_out,
+                    )
+                    for row in rows:
+                        if len(demos) > 1:
+                            row["demo"] = demo_name
+                        if args.repeats > 1:
+                            row["run"] = run_index + 1
+                    all_results.extend(rows)
+                add_adjacent_sums(all_results)
+                runs.append(all_results)
+            return runs
+        finally:
+            if profile_ctx is not None:
+                profile_ctx.cleanup()
 
     # Holding the lock in this process also bounds the server and driver lifetime.
     if "BOARDSTUDIO_BUILD_LOCK_FD" in os.environ:
@@ -467,13 +864,6 @@ def main():
     print(json.dumps([row for rows in runs for row in rows], ensure_ascii=False))
     rows = runs[0] if args.repeats == 1 else median_rows(runs)
     print_table(rows, with_demo=len(demos) > 1, repeats=args.repeats, settle_ms=args.settle_ms)
-
-
-def benchmark(handler, *, demo_name="Split 42", settle_ms=0, chrome_args=(), include_open=False):
-    with browser_tools.serve(handler) as url, browser_tools.WebDriverSession(timeout=600, chrome_args=chrome_args) as browser:
-        results = run(browser, url, demo_name=demo_name, settle_ms=settle_ms, include_open=include_open)
-        browser.check_page_errors()
-        return results
 
 
 if __name__ == "__main__":

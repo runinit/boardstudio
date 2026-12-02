@@ -233,6 +233,60 @@ class BrowserToolsTests(unittest.TestCase):
                 self.assertTrue((session_dir / "org.chromium.Chromium.scoped_dir.test12").exists())
             self.assertFalse(session_dir.exists())
 
+    def test_webdriver_session_supports_profile_dir_gpu_and_extra_capabilities(self):
+        requests = []
+
+        class FakeDriver:
+            pid = 999999
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_request(self_session, method, path, payload=None, *, until=None):
+            requests.append((method, path, payload))
+            if path == "/status":
+                return {"ready": True}
+            if path == "/session":
+                return {"sessionId": "sid-2"}
+            if path == "/session/sid-2/log":
+                return [{"message": "ok"}]
+            return None
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(browser_tools, "session_tmpdir_root", return_value=Path(tmp)), \
+                mock.patch.object(browser_tools, "prune_stale_browser_tmp"), \
+                mock.patch.object(browser_tools.subprocess, "Popen", return_value=FakeDriver()), \
+                mock.patch.object(browser_tools.os, "killpg"), \
+                mock.patch.object(browser_tools.WebDriverSession, "_request", autospec=True, side_effect=fake_request):
+            custom_profile = Path(tmp) / "warm-profile"
+            custom_profile.mkdir()
+            extra = {
+                "goog:loggingPrefs": {"performance": "ALL"},
+                "goog:chromeOptions": {"perfLoggingPrefs": {"traceCategories": "gpu"}},
+            }
+            with browser_tools.WebDriverSession(
+                chrome="/chrome",
+                driver="/chromedriver",
+                profile_dir=custom_profile,
+                use_swiftshader=False,
+                extra_capabilities=extra,
+            ) as session:
+                self.assertEqual(session.get_log("performance"), [{"message": "ok"}])
+            # Caller-owned profile_dir is preserved after session exit.
+            self.assertTrue(custom_profile.exists())
+
+        create_payload = next(payload for method, path, payload in requests if method == "POST" and path == "/session")
+        match = create_payload["capabilities"]["alwaysMatch"]
+        args = match["goog:chromeOptions"]["args"]
+        self.assertNotIn("--use-angle=swiftshader", args)
+        self.assertNotIn("--enable-unsafe-swiftshader", args)
+        self.assertIn(f"--user-data-dir={custom_profile}", args)
+        self.assertEqual(match["goog:loggingPrefs"], {"browser": "ALL", "performance": "ALL"})
+        self.assertEqual(match["goog:chromeOptions"]["perfLoggingPrefs"], {"traceCategories": "gpu"})
+
 
 class PilotTests(unittest.TestCase):
     def test_exact_inventory(self):

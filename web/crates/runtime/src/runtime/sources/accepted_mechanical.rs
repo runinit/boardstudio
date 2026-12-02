@@ -197,16 +197,21 @@ impl Runtime {
             return Ok(assembly);
         }
         let bytes = {
+            let _span = crate::perf::PerfSpan::new("bs:mech_encode");
             let captured = captured_case_inputs_cached(accepted, scope)
                 .map_err(|error| format!("{error:?}"))?;
             let source = mechanical_request(accepted, scope, &captured)
                 .map_err(|error| format!("{error:?}"))?;
             serde_json::to_vec(&source).map_err(|error| error.to_string())?
         };
-        let worker = self
-            .mechanical_worker
-            .acquire_worker(accepted.session_epoch, MechanicalWorker::new)?;
-        let reply = worker.resolve(bytes).await;
+        let (worker, reply) = {
+            let _span = crate::perf::PerfSpan::new("bs:mech_rtt");
+            let worker = self
+                .mechanical_worker
+                .acquire_worker(accepted.session_epoch, MechanicalWorker::new)?;
+            let reply = worker.resolve(bytes).await;
+            (worker, reply)
+        };
         self.mechanical_worker.finish_worker(&worker, reply.is_ok());
         // The worker handles one frame at a time. Reject superseded replies before
         // copying them into page WASM or decoding them. A still-current result
@@ -215,6 +220,7 @@ impl Runtime {
         let buffer = reply.inspect_err(|error| {
             self.alert(format!("Could not resolve the accepted Case: {error}"));
         })?;
+        let _decode_span = crate::perf::PerfSpan::new("bs:mech_decode");
         let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
         let resolution: MechanicalResolution = serde_json::from_slice(&bytes).map_err(|error| {
             self.mechanical_worker.finish_worker(&worker, false);

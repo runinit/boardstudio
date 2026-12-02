@@ -711,9 +711,11 @@ fn start_automatic_generation(
     if generation
         .write()
         .observe(Some(owner.clone()), eligible, reusable, busy)
-        && !runtime.start_generation(owner.scope.clone())
     {
-        generation.write().clear_attempt(&owner);
+        let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_auto_gen");
+        if !runtime.start_generation(owner.scope.clone()) {
+            generation.write().clear_attempt(&owner);
+        }
     }
 }
 
@@ -868,9 +870,10 @@ fn CasePanelBody(
             "exact"
         }
     });
-    let model_rows = accepted_preview
-        .as_ref()
-        .and_then(|preview| runtime.native_model_delivery(preview));
+    let model_rows = accepted_preview.as_ref().and_then(|preview| {
+        let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_model_delivery");
+        runtime.native_model_delivery(preview)
+    });
     let viewport = scope.map(|scope| {
         let key = format!("{}:{}:{:?}", scope.session_epoch.0, scope.board_id, scope.instance_id);
         rsx! {

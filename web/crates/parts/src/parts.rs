@@ -773,7 +773,10 @@ fn use_catalogue(snapshot: &AcceptedSnapshot, scope: &Option<Scope>) -> Catalogu
                 boardstudio_web_runtime::platform::yield_for_paint().await;
                 #[cfg(target_arch = "wasm32")]
                 boardstudio_web_runtime::platform::sleep(25).await;
-                let loaded = catalogue::load_bundled(reversible_layout).await;
+                let loaded = {
+                    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:parts_catalogue");
+                    catalogue::load_bundled(reversible_layout).await
+                };
                 match loaded {
                     Ok(entries) => Ok((scope, reversible_layout, entries)),
                     Err(error) => Err((scope, reversible_layout, error)),

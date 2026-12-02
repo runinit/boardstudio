@@ -467,6 +467,7 @@ fn use_renderer_mount(
             )
             .ok();
             match loaded.and_then(|module| {
+                let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:canvas_init");
                 RendererPageHost::acquire_pooled_with_meshes(
                     &module,
                     element,
