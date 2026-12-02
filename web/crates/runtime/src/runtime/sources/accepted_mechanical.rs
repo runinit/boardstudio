@@ -1,6 +1,7 @@
 use super::*;
 use futures_channel::oneshot;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 #[cfg(target_arch = "wasm32")]
 use {
     boardstudio_web_host::accepted_mechanical::{MechanicalResolution, MechanicalWorkerFrame},
@@ -48,14 +49,16 @@ enum WorkerJob {
 #[derive(Default)]
 struct PendingJobs {
     foreground_mechanical: Option<MechanicalRequestJob>,
-    foreground_preview_pcb: Option<PreviewPcbJob>,
+    // Foreground PCB preview requests can arrive from both Layout and Case
+    // concurrently; keep a FIFO queue so one caller never supersedes another.
+    foreground_preview_pcb: VecDeque<PreviewPcbJob>,
     background_mechanical: Option<MechanicalRequestJob>,
     background_preview_pcb: Option<PreviewPcbJob>,
 }
 
 impl PendingJobs {
     fn has_foreground(&self) -> bool {
-        self.foreground_mechanical.is_some() || self.foreground_preview_pcb.is_some()
+        self.foreground_mechanical.is_some() || !self.foreground_preview_pcb.is_empty()
     }
 
     fn retire_other_project(&mut self, epoch: Option<boardstudio_application::SessionEpoch>) {
@@ -63,7 +66,7 @@ impl PendingJobs {
         self.foreground_mechanical
             .take_if(|job| is_other(&job.accepted));
         self.foreground_preview_pcb
-            .take_if(|job| is_other(&job.accepted));
+            .retain(|job| !is_other(&job.accepted));
         self.background_mechanical
             .take_if(|job| is_other(&job.accepted));
         self.background_preview_pcb
@@ -86,7 +89,9 @@ impl PendingJobs {
     fn enqueue_preview_pcb(&mut self, foreground: bool, job: PreviewPcbJob) -> bool {
         if foreground {
             self.background_preview_pcb = None;
-            self.foreground_preview_pcb = Some(job);
+            self.foreground_preview_pcb
+                .retain(|existing| !existing.reply.is_canceled());
+            self.foreground_preview_pcb.push_back(job);
             true
         } else if self.has_foreground() {
             false
@@ -104,7 +109,7 @@ impl PendingJobs {
                 job,
             });
         }
-        if let Some(job) = self.foreground_preview_pcb.take() {
+        if let Some(job) = self.foreground_preview_pcb.pop_front() {
             return Some(WorkerJob::PreviewPcb {
                 foreground: true,
                 job,
@@ -1053,5 +1058,56 @@ mod tests {
                 .ensure_accepted_mechanical_project_current(&revised)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn concurrent_foreground_preview_pcb_requests_queue_in_fifo_order() {
+        let (_, accepted, scope) = opened_session();
+        let lane = WorkerLane::<FakeWorker>::default();
+        let (first_tx, mut first_rx) = oneshot::channel();
+        let (second_tx, mut second_rx) = oneshot::channel();
+        let mut first_request = preview_request_for(&accepted, &scope.board_id);
+        first_request.snapshot_token = "layout-preview".into();
+        let mut second_request = preview_request_for(&accepted, &scope.board_id);
+        second_request.snapshot_token = "case-preview".into();
+
+        assert!(lane.enqueue_preview_pcb(
+            true,
+            PreviewPcbJob {
+                accepted: accepted.clone(),
+                request: first_request,
+                reply: first_tx,
+            },
+        ));
+        assert!(lane.enqueue_preview_pcb(
+            true,
+            PreviewPcbJob {
+                accepted,
+                request: second_request,
+                reply: second_tx,
+            },
+        ));
+
+        // Neither receiver should be dropped/superseded while both are live.
+        assert!(matches!(first_rx.try_recv(), Ok(None)));
+        assert!(matches!(second_rx.try_recv(), Ok(None)));
+
+        let first = lane.pending.borrow_mut().pop_next();
+        let second = lane.pending.borrow_mut().pop_next();
+        assert!(matches!(
+            first,
+            Some(WorkerJob::PreviewPcb {
+                foreground: true,
+                ref job
+            }) if job.request.snapshot_token == "layout-preview"
+        ));
+        assert!(matches!(
+            second,
+            Some(WorkerJob::PreviewPcb {
+                foreground: true,
+                ref job
+            }) if job.request.snapshot_token == "case-preview"
+        ));
+        assert!(lane.pending.borrow_mut().pop_next().is_none());
     }
 }

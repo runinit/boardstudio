@@ -873,17 +873,21 @@ impl Renderer {
         {
             return;
         }
-        if let Some(limit) = self.max_texture_size
-            && let Some(pass) = SupersamplePass::new(
+        if let Some(limit) = self.max_texture_size {
+            let previous_allocated = self
+                .supersample
+                .as_ref()
+                .map_or([0, 0], SupersamplePass::allocated_size);
+            // Release the undersized FBO before allocating a larger one so peak GPU memory never doubles.
+            self.supersample = None;
+            self.supersample = SupersamplePass::new(
                 &self.context,
                 &self.gl,
                 width,
                 height,
-                self.supersample.as_ref(),
+                previous_allocated,
                 limit,
-            )
-        {
-            self.supersample = Some(pass);
+            );
         }
     }
 

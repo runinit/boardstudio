@@ -907,7 +907,7 @@ fn CasePanelBody(
         show_generation_retry || has_error_blockers || preview.pending || preview.error.is_some();
     rsx! {
         section { class: "relative flex h-full min-h-0 flex-1 flex-col gap-0 overflow-hidden bg-canvas p-0 [&_h2]:m-0 [&_p]:m-0", "aria-label": "Case assembly",
-            p { class: "order-[9] m-0 h-7 flex-none truncate px-3 leading-7 text-xs text-muted-foreground", role: "status", "aria-live": "polite", "data-cad-preview-mode": preview_mode, "{title}" }
+            p { class: "order-[9] m-0 h-7 flex-none truncate px-3 leading-7 text-xs text-muted-foreground", role: "status", "aria-live": "polite", "data-cad-preview-mode": preview_mode, title: "{title}", "{title}" }
             if show_transient_overlay {
                 div { class: "{overlay_class}",
                     if show_generation_retry {

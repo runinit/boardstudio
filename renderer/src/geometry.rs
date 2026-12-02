@@ -512,9 +512,9 @@ impl SurfaceClipper {
 
             let mut holes = hole_indices.iter();
             let mut shapes = if fully_inside {
-                let first = *holes
-                    .next()
-                    .expect("a contained triangle only clips against holes");
+                let Some(&first) = holes.next() else {
+                    continue;
+                };
                 overlay.reinit_with_subj_and_clip(&polygon, &self.holes[first].points);
                 overlay.overlay(OverlayRule::Difference, OverlayFill::EvenOdd)
             } else {

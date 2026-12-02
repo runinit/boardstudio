@@ -182,20 +182,20 @@ fn drain_gl_errors(gl: &WebGl2RenderingContext) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 impl SupersamplePass {
+    pub(super) fn allocated_size(&self) -> [u32; 2] {
+        self.size.allocated
+    }
+
     pub(super) fn new(
         context: &three_d::core::Context,
         gl: &WebGl2RenderingContext,
         width: u32,
         height: u32,
-        previous: Option<&Self>,
+        previous_allocated: [u32; 2],
         max_texture_size: u32,
     ) -> Option<Self> {
         let _span = PerfSpan::new("bs:supersample_new");
-        let size = SupersampleSize::new(
-            [width, height],
-            previous.map_or([0, 0], |pass| pass.size.allocated),
-            max_texture_size,
-        )?;
+        let size = SupersampleSize::new([width, height], previous_allocated, max_texture_size)?;
         if gl.is_context_lost() {
             return None;
         }
