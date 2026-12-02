@@ -123,17 +123,7 @@ pub(super) fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
     };
     for op in &body.ops {
         let is_3d = matches!(op, BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. });
-        let op_id = match op {
-            BodyOp::Extrude { id, .. }
-            | BodyOp::UnionPrism { id, .. }
-            | BodyOp::SubtractPrism { id, .. }
-            | BodyOp::UnionCylinder { id, .. }
-            | BodyOp::SubtractCylinder { id, .. }
-            | BodyOp::SubtractCone { id, .. }
-            | BodyOp::StepRabbet { id, .. }
-            | BodyOp::ClipPlane { id, .. }
-            | BodyOp::CrossBore { id, .. } => id.as_str(),
-        };
+        let op_id = op.id();
         if is_3d {
             if !seen_25d {
                 return Err(format!(

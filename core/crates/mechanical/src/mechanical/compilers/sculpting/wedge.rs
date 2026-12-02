@@ -142,7 +142,7 @@ pub(super) fn apply_typing_wedge(
             }
         }
         for ext in cone_extensions {
-            let ext_id = unique_op_id_in_ops(&body_ref.ops, op_id(&ext));
+            let ext_id = unique_op_id_in_ops(&body_ref.ops, ext.id());
             if let BodyOp::SubtractCylinder {
                 at,
                 radius,

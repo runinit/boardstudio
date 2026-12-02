@@ -1135,12 +1135,7 @@ mod tests {
         let compiled = compile_joints(&[first, second], &bodies, &cfg);
         apply_compiled_joints(&mut bodies, &compiled);
 
-        let ids: Vec<&str> = bodies[0]
-            .body
-            .ops
-            .iter()
-            .map(crate::mechanical::compilers::exact_lowering::op_id)
-            .collect();
+        let ids: Vec<&str> = bodies[0].body.ops.iter().map(BodyOp::id).collect();
         let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
         assert_eq!(ids.len(), 5, "stock + 2*(boss+hole): {ids:?}");
         assert_eq!(unique.len(), ids.len(), "duplicate op IDs: {ids:?}");

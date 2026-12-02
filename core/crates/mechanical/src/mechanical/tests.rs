@@ -1,3 +1,5 @@
+#[path = "tests/body_ir_inventory.rs"]
+mod body_ir_inventory;
 #[path = "tests/cross_section.rs"]
 mod cross_section;
 #[path = "tests/cutouts.rs"]

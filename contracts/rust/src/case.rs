@@ -305,6 +305,23 @@ pub enum BodyOp {
     },
 }
 
+impl BodyOp {
+    /// Returns the operation's unique identifier within its body.
+    pub fn id(&self) -> &str {
+        match self {
+            BodyOp::Extrude { id, .. }
+            | BodyOp::UnionPrism { id, .. }
+            | BodyOp::SubtractPrism { id, .. }
+            | BodyOp::UnionCylinder { id, .. }
+            | BodyOp::SubtractCylinder { id, .. }
+            | BodyOp::SubtractCone { id, .. }
+            | BodyOp::StepRabbet { id, .. }
+            | BodyOp::ClipPlane { id, .. }
+            | BodyOp::CrossBore { id, .. } => id.as_str(),
+        }
+    }
+}
+
 /// Declarative exterior-access port/actuator interface carried by a component definition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

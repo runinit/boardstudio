@@ -767,22 +767,9 @@ fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &[BodyOp]), 
         );
     }
     let mut seen_ids = std::collections::BTreeSet::new();
-    fn op_id(op: &BodyOp) -> &str {
-        match op {
-            BodyOp::Extrude { id, .. }
-            | BodyOp::UnionPrism { id, .. }
-            | BodyOp::SubtractPrism { id, .. }
-            | BodyOp::UnionCylinder { id, .. }
-            | BodyOp::SubtractCylinder { id, .. }
-            | BodyOp::SubtractCone { id, .. }
-            | BodyOp::StepRabbet { id, .. }
-            | BodyOp::ClipPlane { id, .. }
-            | BodyOp::CrossBore { id, .. } => id.as_str(),
-        }
-    }
     let is_3d_op = |op: &BodyOp| matches!(op, BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. });
     for op in ops {
-        let id = op_id(op);
+        let id = op.id();
         if id.is_empty() {
             return Err("Op id must not be empty".into());
         }
@@ -794,13 +781,13 @@ fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &[BodyOp]), 
     if split == 0 {
         return Err(format!(
             "Op '{}' requires a base solid before 3D B-rep operations",
-            op_id(&ops[0])
+            ops[0].id()
         ));
     }
     if let Some(after) = ops[split..].iter().find(|op| !is_3d_op(op)) {
         return Err(format!(
             "2.5D op '{}' cannot follow 3D B-rep operations",
-            op_id(after)
+            after.id()
         ));
     }
     Ok(ops.split_at(split))

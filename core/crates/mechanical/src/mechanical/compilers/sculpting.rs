@@ -3,7 +3,7 @@
 //! horizontal side-panel fastener cross-bores (Wave 6B).
 use super::CompileContext;
 use super::exact_lowering::{
-    MountShellSpan, extrude_op, lower_legacy_features_to_ops, lower_mounts_to_ops, op_id,
+    MountShellSpan, extrude_op, lower_legacy_features_to_ops, lower_mounts_to_ops,
     unique_op_id_in_ops,
 };
 use crate::case::offset_polygon;

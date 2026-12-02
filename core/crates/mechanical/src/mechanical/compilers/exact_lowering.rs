@@ -107,28 +107,14 @@ impl MountShellSpan {
     }
 }
 
-pub(in crate::mechanical) fn op_id(op: &BodyOp) -> &str {
-    match op {
-        BodyOp::Extrude { id, .. }
-        | BodyOp::UnionPrism { id, .. }
-        | BodyOp::SubtractPrism { id, .. }
-        | BodyOp::UnionCylinder { id, .. }
-        | BodyOp::SubtractCylinder { id, .. }
-        | BodyOp::SubtractCone { id, .. }
-        | BodyOp::StepRabbet { id, .. }
-        | BodyOp::ClipPlane { id, .. }
-        | BodyOp::CrossBore { id, .. } => id,
-    }
-}
-
 pub(in crate::mechanical) fn unique_op_id_in_ops(ops: &[BodyOp], base: &str) -> String {
-    if !ops.iter().any(|op| op_id(op) == base) {
+    if !ops.iter().any(|op| op.id() == base) {
         return base.to_string();
     }
     let mut counter = 2;
     loop {
         let candidate = format!("{base}:{counter}");
-        if !ops.iter().any(|op| op_id(op) == candidate) {
+        if !ops.iter().any(|op| op.id() == candidate) {
             return candidate;
         }
         counter += 1;
