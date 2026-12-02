@@ -17,6 +17,9 @@ pub async fn renderer_module() -> Result<RendererModule, String> {
     Err("3D renderer is unavailable in this build".into())
 }
 
+/// Preloading the renderer module is a no-op without a browser.
+pub async fn prewarm_renderer_module() {}
+
 /// Inert renderer host. Only [`RendererPageHost::mount`] exists to fail;
 /// the remaining methods are unreachable natively (mount never succeeds)
 /// but must link for natively compiled viewport code.

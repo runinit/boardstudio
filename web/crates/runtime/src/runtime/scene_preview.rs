@@ -591,6 +591,50 @@ impl Runtime {
             })
     }
 
+    /// Whether the mechanical assembly (and canonical PCB preview when shared)
+    /// for `(accepted, case_scope)` is already warm in cache.
+    pub fn has_cached_case_prefetch(
+        &self,
+        accepted: &AcceptedSnapshot,
+        case_scope: &Scope,
+    ) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if !self.has_prewarmed_mechanical_worker() {
+            return false;
+        }
+        if boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached(accepted, case_scope)
+            .is_none()
+        {
+            return false;
+        }
+        let is_flipped = accepted
+            .document
+            .hardware
+            .iter()
+            .flat_map(|hardware| &hardware.instances)
+            .any(|instance| {
+                Some(&instance.id) == case_scope.instance_id.as_ref() && instance.flipped
+            });
+        let has_imported_board = accepted
+            .document
+            .board_references
+            .iter()
+            .any(|reference| reference.board_id == case_scope.board_id && reference.enabled);
+        if is_flipped || has_imported_board {
+            return true;
+        }
+        let Some(cached_fp) = self
+            .previews
+            .last_pcb_preview
+            .borrow()
+            .as_ref()
+            .map(|(fp, _)| *fp)
+        else {
+            return false;
+        };
+        pcb_preview_fingerprint(accepted, case_scope) == Some(cached_fp)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn prefetch_pcb_preview(self: &Rc<Self>, _accepted: AcceptedSnapshot, _scope: Scope) {
     }
@@ -616,11 +660,8 @@ impl Runtime {
             return;
         };
         if self
-            .previews
-            .last_pcb_preview
-            .borrow()
-            .as_ref()
-            .is_some_and(|(cached, _)| *cached == fingerprint)
+            .cached_pcb_preview(fingerprint, accepted.document.revision)
+            .is_some()
         {
             return;
         }
@@ -635,21 +676,55 @@ impl Runtime {
         let BoardPreviewRequest::Authored(request) = capture.request else {
             return;
         };
-        let expected_revision = request.expected_revision;
-        let Ok(preview) = self
-            .prefetch_pcb_preview_in_worker(accepted.clone(), *request)
-            .await
-        else {
-            return;
-        };
-        if self
-            .ensure_accepted_mechanical_project_current(&accepted)
-            .is_err()
-            || preview.revision != expected_revision
-        {
-            return;
+        let _ = self
+            .prefetch_pcb_preview_in_worker(accepted, *request, Some(capture.content_fingerprint))
+            .await;
+    }
+
+    pub(in crate::runtime) fn cached_pcb_preview(
+        &self,
+        cache_key: [u8; 32],
+        expected_revision: u64,
+    ) -> Option<PcbPreview> {
+        let borrowed = self.previews.last_pcb_preview.borrow();
+        let (cached, preview) = borrowed.as_ref()?;
+        if *cached != cache_key {
+            return None;
         }
-        *self.previews.last_pcb_preview.borrow_mut() = Some((capture.content_fingerprint, preview));
+        let mut preview = preview.clone();
+        preview.revision = expected_revision;
+        Some(preview)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::runtime) fn cache_worker_pcb_preview(
+        &self,
+        accepted: &AcceptedSnapshot,
+        cache_key: Option<[u8; 32]>,
+        expected_revision: u64,
+        preview: &PcbPreview,
+    ) -> bool {
+        let Some(cache_key) = cache_key else {
+            return false;
+        };
+        if preview.revision != expected_revision {
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let current = self.ensure_preview_pcb_project_current(accepted).is_ok();
+        #[cfg(not(target_arch = "wasm32"))]
+        let current = self.with_model(|model| {
+            model.lifecycle != Lifecycle::Closed
+                && model
+                    .accepted
+                    .as_ref()
+                    .is_some_and(|live| live.session_epoch == accepted.session_epoch)
+        });
+        if !current {
+            return false;
+        }
+        *self.previews.last_pcb_preview.borrow_mut() = Some((cache_key, preview.clone()));
+        true
     }
 
     fn prepare_authored_preview(
@@ -683,14 +758,8 @@ impl Runtime {
             &request.contours,
             &request.model_paths,
         );
-        if let Some((cached, preview)) = self.previews.last_pcb_preview.borrow().as_ref()
-            && key.as_ref() == Some(cached)
-        {
-            let mut preview = preview.clone();
-            preview.revision = request.expected_revision;
-            return Ok((key, Some(preview)));
-        }
-        Ok((key, None))
+        let cached = key.and_then(|key| self.cached_pcb_preview(key, request.expected_revision));
+        Ok((key, cached))
     }
 
     fn finish_authored_preview(
@@ -731,7 +800,7 @@ impl Runtime {
             .accepted_snapshot()
             .ok_or_else(|| "Accepted board preview source became stale".to_owned())?;
         let preview = self
-            .resolve_pcb_preview_in_worker(accepted, request.clone())
+            .resolve_pcb_preview_in_worker(accepted, request.clone(), key)
             .await?;
         if self.with_model(|model| model.lifecycle == Lifecycle::Closed) || !is_current() {
             return Err("Accepted board preview source became stale".into());
@@ -929,5 +998,169 @@ mod tests {
             layout_pcb.contours
         );
         assert_eq!(cache.borrow().as_ref().unwrap().0, canonical);
+    }
+
+    fn split_case_doc() -> (boardstudio_model::model::ProjectDoc, String) {
+        let mut doc = board_document();
+        doc.boards[0].outline_ids.push("edge".into());
+        doc.outline.push(OutlineFeature::Rect {
+            id: "edge".into(),
+            center: Vec2 { x: 8., y: 5. },
+            size: Vec2 { x: 12., y: 6. },
+            radius: 0.,
+            rotation: None,
+            anchor_part_id: None,
+            operation: Operation::Add,
+        });
+        let board_id = doc.boards[0].id.clone();
+        doc.hardware = Some(HardwareConfiguration {
+            topology: HardwareTopology::Split,
+            instances: [("left", "central", false), ("right", "peripheral", true)]
+                .into_iter()
+                .map(|(half, role, flipped)| PhysicalBoardInstance {
+                    id: half.into(),
+                    name: half.into(),
+                    board_id: board_id.clone(),
+                    half: half.into(),
+                    role: role.into(),
+                    flipped,
+                    controller_part_id: None,
+                    mechanical: None,
+                    mechanical_disabled: false,
+                    construction_ownership: Default::default(),
+                    mechanical_identity_reservation: None,
+                })
+                .collect(),
+            ..Default::default()
+        });
+        (doc, board_id)
+    }
+
+    #[test]
+    fn worker_pcb_preview_caching_persists_within_same_epoch_and_short_circuits_cache_hits() {
+        let runtime = new_native_runtime();
+        let (doc, board_id) = split_case_doc();
+        block_on(open_document(&runtime, doc));
+
+        let accepted = runtime.accepted_snapshot().unwrap();
+        let revision = accepted.document.revision;
+        let left_scope = boardstudio_application::Scope {
+            instance_id: Some("left".into()),
+            ..runtime.scope().unwrap()
+        };
+        let key = super::pcb_preview_fingerprint(&accepted, &left_scope).unwrap();
+        let sample = boardstudio_model::model::PcbPreview {
+            revision,
+            thickness: 1.6,
+            contours: Vec::new(),
+            surfaces: Vec::new(),
+            holes: Vec::new(),
+            models: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+
+        // Missing key (`share_pcb_preview = false`) or mismatched revision never caches.
+        assert!(!runtime.cache_worker_pcb_preview(&accepted, None, revision, &sample));
+        assert!(!runtime.cache_worker_pcb_preview(&accepted, Some(key), revision + 1, &sample));
+        assert!(runtime.cached_pcb_preview(key, revision).is_none());
+
+        // Background worker completion persists `last_pcb_preview` even across intra-project scope switches.
+        runtime.navigate(board_id, Some("left".into())).unwrap();
+        assert!(runtime.cache_worker_pcb_preview(&accepted, Some(key), revision, &sample));
+        let hit = runtime.cached_pcb_preview(key, revision + 5).unwrap();
+        assert_eq!(hit.revision, revision + 5);
+        assert!(runtime.cached_pcb_preview([255; 32], revision).is_none());
+
+        // Switching to another project epoch or closing rejects stale worker completions.
+        let (doc2, _) = split_case_doc();
+        runtime.open_project(doc2).unwrap();
+        block_on(crate::test_support::project_name_test_support::run_pending(
+            &runtime,
+        ));
+        assert_ne!(
+            runtime.accepted_snapshot().unwrap().session_epoch,
+            accepted.session_epoch
+        );
+        assert!(!runtime.cache_worker_pcb_preview(&accepted, Some(key), revision, &sample));
+
+        let accepted2 = runtime.accepted_snapshot().unwrap();
+        let key2 = super::pcb_preview_fingerprint(&accepted2, &runtime.scope().unwrap()).unwrap();
+        runtime.close();
+        block_on(crate::test_support::project_name_test_support::run_pending(
+            &runtime,
+        ));
+        assert!(!runtime.cache_worker_pcb_preview(
+            &accepted2,
+            Some(key2),
+            accepted2.document.revision,
+            &sample
+        ));
+    }
+
+    #[test]
+    fn has_cached_case_prefetch_tracks_mechanical_and_shared_pcb_caches() {
+        let runtime = new_native_runtime();
+        let (doc, _) = split_case_doc();
+        block_on(open_document(&runtime, doc));
+
+        let accepted = runtime.accepted_snapshot().unwrap();
+        let layout_scope = runtime.scope().unwrap();
+        let left_scope = boardstudio_application::Scope {
+            instance_id: Some("left".into()),
+            ..layout_scope.clone()
+        };
+        let right_scope = boardstudio_application::Scope {
+            instance_id: Some("right".into()),
+            ..layout_scope
+        };
+
+        assert!(!runtime.has_cached_case_prefetch(&accepted, &left_scope));
+        boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&accepted, &left_scope).unwrap();
+        // Unflipped half still requires `last_pcb_preview` before prefetch is complete.
+        assert!(!runtime.has_cached_case_prefetch(&accepted, &left_scope));
+
+        let key = super::pcb_preview_fingerprint(&accepted, &left_scope).unwrap();
+        let sample = boardstudio_model::model::PcbPreview {
+            revision: accepted.document.revision,
+            thickness: 1.6,
+            contours: Vec::new(),
+            surfaces: Vec::new(),
+            holes: Vec::new(),
+            models: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        assert!(runtime.cache_worker_pcb_preview(
+            &accepted,
+            Some(key),
+            accepted.document.revision,
+            &sample
+        ));
+        assert!(runtime.has_cached_case_prefetch(&accepted, &left_scope));
+
+        // Scope epoch bumps on the same location still hit.
+        let bumped_left = boardstudio_application::Scope {
+            scope_epoch: left_scope.scope_epoch + 3,
+            ..left_scope.clone()
+        };
+        assert!(runtime.has_cached_case_prefetch(&accepted, &bumped_left));
+
+        // Flipped half does not share `last_pcb_preview`, so mechanical resolution suffices.
+        assert!(!runtime.has_cached_case_prefetch(&accepted, &right_scope));
+        boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&accepted, &right_scope)
+            .unwrap();
+        assert!(runtime.has_cached_case_prefetch(&accepted, &right_scope));
+
+        // Advancing the document revision invalidates the cached prefetch check.
+        let revised = runtime
+            .commit_with("Advance revision", |_| {
+                Resolution::submit(
+                    vec![],
+                    EditOperation::RenameProject {
+                        name: "Updated".into(),
+                    },
+                )
+            })
+            .unwrap();
+        assert!(!runtime.has_cached_case_prefetch(&revised, &left_scope));
     }
 }

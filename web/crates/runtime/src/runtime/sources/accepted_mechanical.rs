@@ -31,6 +31,8 @@ struct PreviewPcbJob {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     request: PrepareExportRequest,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    cache_key: Option<[u8; 32]>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     reply: oneshot::Sender<PreviewPcbResult>,
 }
 
@@ -381,6 +383,7 @@ impl Runtime {
         self: &Rc<Self>,
         accepted: AcceptedSnapshot,
         request: PrepareExportRequest,
+        cache_key: Option<[u8; 32]>,
     ) -> PreviewPcbResult {
         self.ensure_preview_pcb_project_current(&accepted)?;
         let (reply, receive) = oneshot::channel();
@@ -389,6 +392,7 @@ impl Runtime {
             PreviewPcbJob {
                 accepted,
                 request,
+                cache_key,
                 reply,
             },
         );
@@ -402,6 +406,7 @@ impl Runtime {
         self: &Rc<Self>,
         accepted: AcceptedSnapshot,
         request: PrepareExportRequest,
+        cache_key: Option<[u8; 32]>,
     ) -> PreviewPcbResult {
         self.ensure_accepted_mechanical_project_current(&accepted)?;
         if self.mechanical_worker.has_foreground() {
@@ -413,6 +418,7 @@ impl Runtime {
             PreviewPcbJob {
                 accepted,
                 request,
+                cache_key,
                 reply,
             },
         ) {
@@ -524,14 +530,16 @@ impl Runtime {
     ) -> PreviewPcbResult {
         let accepted = &job.accepted;
         let request = &job.request;
-        let ensure_current = || {
-            if foreground {
-                self.ensure_preview_pcb_project_current(accepted)
-            } else {
-                self.ensure_accepted_mechanical_project_current(accepted)
-            }
-        };
-        ensure_current()?;
+        if foreground {
+            self.ensure_preview_pcb_project_current(accepted)?;
+        } else {
+            self.ensure_accepted_mechanical_project_current(accepted)?;
+        }
+        if let Some(cache_key) = job.cache_key
+            && let Some(cached) = self.cached_pcb_preview(cache_key, request.expected_revision)
+        {
+            return Ok(cached);
+        }
         let bytes = {
             let _span = crate::perf::PerfSpan::new("bs:preview_pcb_encode");
             let frame = MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(request));
@@ -546,7 +554,7 @@ impl Runtime {
             (worker, reply)
         };
         self.mechanical_worker.finish_worker(&worker, reply.is_ok());
-        ensure_current()?;
+        self.ensure_preview_pcb_project_current(accepted)?;
         let buffer = reply?;
         let preview: PcbPreview = {
             let _span = crate::perf::PerfSpan::new("bs:preview_pcb_decode");
@@ -559,6 +567,12 @@ impl Runtime {
         if preview.revision != request.expected_revision {
             return Err("Core returned a board preview for another revision".into());
         }
+        let _ = self.cache_worker_pcb_preview(
+            accepted,
+            job.cache_key,
+            request.expected_revision,
+            &preview,
+        );
         Ok(preview)
     }
 }
@@ -833,6 +847,7 @@ mod tests {
             PreviewPcbJob {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
+                cache_key: None,
                 reply: bg_pcb_tx,
             },
         ));
@@ -844,6 +859,7 @@ mod tests {
             PreviewPcbJob {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
+                cache_key: None,
                 reply: fg_pcb_tx,
             },
         ));
@@ -871,6 +887,7 @@ mod tests {
             PreviewPcbJob {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
+                cache_key: None,
                 reply: bg_pcb_tx2,
             },
         ));
@@ -883,6 +900,7 @@ mod tests {
             PreviewPcbJob {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
+                cache_key: None,
                 reply: bg_pcb_tx3,
             },
         ));
@@ -932,6 +950,7 @@ mod tests {
             PreviewPcbJob {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
+                cache_key: None,
                 reply: bg_pcb_tx,
             },
         ));
@@ -959,6 +978,7 @@ mod tests {
             PreviewPcbJob {
                 accepted: accepted.clone(),
                 request: preview_request_for(&accepted, &scope.board_id),
+                cache_key: None,
                 reply: fg_pcb_tx,
             },
         ));
@@ -1076,6 +1096,7 @@ mod tests {
             PreviewPcbJob {
                 accepted: accepted.clone(),
                 request: first_request,
+                cache_key: Some([1; 32]),
                 reply: first_tx,
             },
         ));
@@ -1084,6 +1105,7 @@ mod tests {
             PreviewPcbJob {
                 accepted,
                 request: second_request,
+                cache_key: Some([2; 32]),
                 reply: second_tx,
             },
         ));
@@ -1109,5 +1131,31 @@ mod tests {
             }) if job.request.snapshot_token == "case-preview"
         ));
         assert!(lane.pending.borrow_mut().pop_next().is_none());
+    }
+
+    #[test]
+    fn canceled_background_preview_pcb_is_observable_before_dispatch_and_retains_cache_key() {
+        let (_, accepted, scope) = opened_session();
+        let lane = WorkerLane::<FakeWorker>::default();
+        let (bg_tx, bg_rx) = oneshot::channel();
+        let cache_key = [7_u8; 32];
+        assert!(lane.enqueue_preview_pcb(
+            false,
+            PreviewPcbJob {
+                accepted: accepted.clone(),
+                request: preview_request_for(&accepted, &scope.board_id),
+                cache_key: Some(cache_key),
+                reply: bg_tx,
+            },
+        ));
+        drop(bg_rx);
+        let popped = lane.pending.borrow_mut().pop_next();
+        assert!(matches!(
+            popped,
+            Some(WorkerJob::PreviewPcb {
+                foreground: false,
+                ref job
+            }) if job.reply.is_canceled() && job.cache_key == Some(cache_key)
+        ));
     }
 }
