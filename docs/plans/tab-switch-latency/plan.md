@@ -155,5 +155,5 @@ Grounded in Wave 1 release benchmark medians (`350989c`):
 - [x] Wave 1 — Lane W1-B (`0384f8ff6`: C2 + C3 renderer fast `SurfaceClipper`, grow-only `SupersamplePass`, `bs:patch_bodies`)
 - [x] Wave 1 — Lane W1-C (`d23da3447`: C3 web instant warm 3D reattach & zero-resize Case layout)
 - [x] Wave 1 — Pass XD merge (`bb86c079e`), full `check.py`, Claude review fixes (`350989c`), & release benchmarks
-- [ ] Wave 2 — Lanes W2-A (`renderer` accept/deserialize + AA seam), W2-B (C1 prefetch polish + idle module preload), W2-C (C5 `open_document` + Layout first mount)
-- [ ] Wave 2 Pass XD — Merge, gated C4 AA A/B + parity, full `check.py`, final Claude review & release benchmark report
+- [x] Wave 2 — Lanes W2-A (`baa94f7ce`: renderer mesh reuse, bulk `{x,y}` deserialize, M4 cleanup, AA seam), W2-B (`a56eb44ee`: worker-loop `last_pcb_preview`, M3 dedupe, async renderer preload), W2-C (`5bff9ce28`: `open_document` normalize cache, `use_reactive_slot_eq` Layout bundle)
+- [x] Wave 2 Pass XD — Merge (`8b46da9fa`), full `check.py` (green), Claude read-only review (0 Blocker/High/Medium + L3 fix `099fbac`), gated C4 AA A/B + pixel parity (`ssaa_no_msaa` verified `mean_abs=0.0000`, `0.000%` px > 2), & final release benchmarks
