@@ -5,16 +5,17 @@
 //! navigation ownership/camera fit, and layout camera/bounds math live here so
 //! Layout, Keycaps, and the page shell share them without workspace-to-workspace
 //! crate edges.
+use crate::Bounds2;
 use crate::Workspace;
 use crate::owner::ScopedOwner;
 use crate::tree::TreeContext;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{
-    Contour, Finding, KeycapResolution, Matrix, Part, PartKind, Pose2, ProjectDoc, SceneDelta,
+    Contour, Finding, KeycapResolution, Matrix, Part, PartDefinition, ProjectDoc, SceneDelta,
     Scope as FindingScope, Severity, Side, Vec2,
 };
 use dioxus::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -801,7 +802,7 @@ pub fn layout_navigation_bounds(
     scene: &SceneDelta,
     target: &FindingNavigationTarget,
 ) -> Option<(f64, f64, f64, f64)> {
-    let mut bounds = None;
+    let mut bounds = Bounds2::new();
     match target {
         FindingNavigationTarget::Part { part_id, board_id } => {
             let b = doc.boards.iter().find(|b| b.id == *board_id)?;
@@ -836,8 +837,7 @@ pub fn layout_navigation_bounds(
             return None;
         }
     }
-    let (x0, x1, y0, y1) = bounds?;
-    Some((x0 - 12.0, x1 + 12.0, y0 - 12.0, y1 + 12.0))
+    bounds.pad(12.0)
 }
 
 pub fn selected_part_bounds(
@@ -850,7 +850,7 @@ pub fn selected_part_bounds(
         return None;
     }
     let b = doc.boards.iter().find(|b| b.id == board_id)?;
-    let mut bounds = None;
+    let mut bounds = Bounds2::new();
     for p in doc
         .parts
         .iter()
@@ -858,7 +858,7 @@ pub fn selected_part_bounds(
     {
         include_layout_part_bounds(doc, scene, p, &mut bounds);
     }
-    bounds
+    bounds.into_tuple()
 }
 
 pub fn finding_marker_bounds(
@@ -866,7 +866,7 @@ pub fn finding_marker_bounds(
     finding_id: &str,
     board_id: &str,
 ) -> Option<(f64, f64, f64, f64)> {
-    let mut bounds = None;
+    let mut bounds = Bounds2::new();
     for pt in scene
         .finding_markers
         .iter()
@@ -875,10 +875,9 @@ pub fn finding_marker_bounds(
         .flat_map(|c| c.points.iter())
         .filter(|p| p.x.is_finite() && p.y.is_finite())
     {
-        include_point(&mut bounds, *pt);
+        bounds.include_point(*pt);
     }
-    let (x0, x1, y0, y1) = bounds?;
-    Some((x0 - 12.0, x1 + 12.0, y0 - 12.0, y1 + 12.0))
+    bounds.pad(12.0)
 }
 
 pub fn finding_navigation_bounds(
@@ -891,106 +890,24 @@ pub fn finding_navigation_bounds(
         .or_else(|| layout_navigation_bounds(doc, scene, target))
 }
 
-pub fn layout_canvas_bounds(
-    doc: &ProjectDoc,
-    scene: &SceneDelta,
-    board_id: &str,
-) -> Option<(f64, f64, f64, f64)> {
-    let board = doc.boards.iter().find(|b| b.id == board_id)?;
-    let mut bounds = None;
-    include_board_contours(doc, scene, board_id, &mut bounds);
-    let visible: BTreeSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    let parts: BTreeMap<_, _> = doc.parts.iter().map(|p| (p.id.as_str(), p)).collect();
-    let defs: BTreeMap<_, _> = doc.definitions.iter().map(|d| (d.id.as_str(), d)).collect();
-    let xforms: BTreeMap<_, _> = scene
-        .transforms
-        .iter()
-        .map(|t| (t.id.as_str(), t.pose))
-        .collect();
-    let matrices: Vec<_> = doc
-        .matrices
-        .iter()
-        .filter(|m| {
-            m.board_id.as_deref().is_none_or(|o| o == board_id)
-                || m.part_ids.iter().any(|id| visible.contains(id.as_str()))
+pub fn matrix_keycap_size(
+    matrix: &Matrix,
+    part: Option<&Part>,
+    def: Option<&PartDefinition>,
+) -> Vec2 {
+    part.and_then(|p| p.keycap)
+        .or_else(|| def.and_then(|d| d.keycap))
+        .unwrap_or(Vec2 {
+            x: (matrix.pitch.x - matrix.edge_gap.map_or(1.0, |g| g.x)).max(1.0),
+            y: (matrix.pitch.y - matrix.edge_gap.map_or(1.0, |g| g.y)).max(1.0),
         })
-        .collect();
-    let mut matrix_caps = BTreeMap::new();
-    for m in &matrices {
-        let Some(proj) = scene.matrix_scenes.iter().find(|p| p.matrix_id == m.id) else {
-            continue;
-        };
-        for c in proj.cells.iter().filter(|c| c.enabled) {
-            if let Some(mid) = c.member_id.as_deref().filter(|id| visible.contains(id)) {
-                let part = parts.get(mid).copied();
-                let def = part
-                    .and_then(|p| defs.get(p.definition_id.as_str()).copied())
-                    .or_else(|| defs.get(m.definition_id.as_str()).copied());
-                let size = part
-                    .and_then(|p| p.keycap)
-                    .or_else(|| def.and_then(|d| d.keycap))
-                    .unwrap_or(Vec2 {
-                        x: (m.pitch.x - m.edge_gap.map_or(1.0, |g| g.x)).max(1.0),
-                        y: (m.pitch.y - m.edge_gap.map_or(1.0, |g| g.y)).max(1.0),
-                    });
-                matrix_caps.insert(mid, size);
-            } else {
-                include_rotated_rect(&mut bounds, c.pose, m.pitch);
-            }
-        }
-    }
-    for p in doc.parts.iter().filter(|p| visible.contains(p.id.as_str())) {
-        let pose = xforms.get(p.id.as_str()).copied().unwrap_or(p.pose);
-        include_point(&mut bounds, pose.at);
-        let def = defs.get(p.definition_id.as_str()).copied();
-        let cap = def
-            .is_some_and(|d| matches!(d.kind, PartKind::Switch))
-            .then(|| {
-                matrix_caps
-                    .get(p.id.as_str())
-                    .copied()
-                    .or(p.keycap)
-                    .or_else(|| def.and_then(|d| d.keycap))
-            })
-            .flatten();
-        if let Some(size) = cap {
-            include_rotated_rect(&mut bounds, pose, size);
-        } else if let Some(d) = def {
-            for pt in &d.courtyard {
-                include_local_point(&mut bounds, pose, false, *pt);
-            }
-        }
-    }
-    let (x0, x1, y0, y1) = bounds.unwrap_or((-35.0, 35.0, -25.0, 25.0));
-    Some((x0 - 12.0, x1 + 12.0, y0 - 12.0, y1 + 12.0))
-}
-
-pub fn aspect_bounds(bounds: (f64, f64, f64, f64), surface: (f64, f64)) -> (f64, f64, f64, f64) {
-    let (x0, x1, y0, y1) = bounds;
-    let ratio = surface.0.max(1.0) / surface.1.max(1.0);
-    let w = (x1 - x0).max((y1 - y0) * ratio);
-    let h = (y1 - y0).max((x1 - x0) / ratio);
-    let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
-    (cx - w * 0.5, cx + w * 0.5, cy - h * 0.5, cy + h * 0.5)
-}
-
-pub fn layout_camera_basis(
-    doc: &ProjectDoc,
-    scene: &SceneDelta,
-    board_id: &str,
-    surface: (f64, f64),
-) -> Option<CameraBasis> {
-    Some(CameraBasis {
-        bounds: aspect_bounds(layout_canvas_bounds(doc, scene, board_id)?, surface),
-        surface,
-    })
 }
 
 fn include_layout_part_bounds(
     doc: &ProjectDoc,
     scene: &SceneDelta,
     part: &Part,
-    bounds: &mut Option<(f64, f64, f64, f64)>,
+    bounds: &mut Bounds2,
 ) {
     let pose = scene
         .transforms
@@ -1000,13 +917,13 @@ fn include_layout_part_bounds(
     let def = doc.definitions.iter().find(|d| d.id == part.definition_id);
     if let Some(d) = def.filter(|d| !d.courtyard.is_empty()) {
         for pt in &d.courtyard {
-            include_local_point(bounds, pose, matches!(part.side, Side::Back), *pt);
+            bounds.include_local_point(pose, matches!(part.side, Side::Back), *pt);
         }
     } else {
-        include_point(bounds, pose.at);
+        bounds.include_point(pose.at);
     }
     if let Some(size) = part.keycap.or_else(|| def.and_then(|d| d.keycap)) {
-        include_rotated_rect(bounds, pose, size);
+        bounds.include_rotated_rect(pose, size);
     }
 }
 
@@ -1014,7 +931,7 @@ fn include_matrix_cell_bounds(
     doc: &ProjectDoc,
     scene: &SceneDelta,
     m: &Matrix,
-    bounds: &mut Option<(f64, f64, f64, f64)>,
+    bounds: &mut Bounds2,
 ) {
     let Some(proj) = scene.matrix_scenes.iter().find(|p| p.matrix_id == m.id) else {
         return;
@@ -1027,67 +944,25 @@ fn include_matrix_cell_bounds(
         let def = part
             .and_then(|p| doc.definitions.iter().find(|d| d.id == p.definition_id))
             .or_else(|| doc.definitions.iter().find(|d| d.id == m.definition_id));
-        let size = part
-            .and_then(|p| p.keycap)
-            .or_else(|| def.and_then(|d| d.keycap))
-            .unwrap_or(Vec2 {
-                x: (m.pitch.x - m.edge_gap.map_or(1.0, |g| g.x)).max(1.0),
-                y: (m.pitch.y - m.edge_gap.map_or(1.0, |g| g.y)).max(1.0),
-            });
-        include_rotated_rect(bounds, c.pose, size);
+        bounds.include_rotated_rect(c.pose, matrix_keycap_size(m, part, def));
     }
 }
 
-fn include_board_contours(
+pub fn include_board_contours(
     doc: &ProjectDoc,
     scene: &SceneDelta,
     board_id: &str,
-    bounds: &mut Option<(f64, f64, f64, f64)>,
+    bounds: &mut Bounds2,
 ) {
     if let Some(b) = scene.board_contours.iter().find(|b| b.board_id == board_id) {
         for pt in b.contours.iter().flat_map(|c: &Contour| &c.points) {
-            include_point(bounds, *pt);
+            bounds.include_point(*pt);
         }
     } else if doc.boards.len() == 1 {
         for pt in scene.contours.iter().flat_map(|c| &c.points) {
-            include_point(bounds, *pt);
+            bounds.include_point(*pt);
         }
     }
-}
-
-fn include_rotated_rect(bounds: &mut Option<(f64, f64, f64, f64)>, pose: Pose2, size: Vec2) {
-    let (hx, hy) = (size.x / 2.0, size.y / 2.0);
-    for pt in [
-        Vec2 { x: -hx, y: -hy },
-        Vec2 { x: -hx, y: hy },
-        Vec2 { x: hx, y: -hy },
-        Vec2 { x: hx, y: hy },
-    ] {
-        include_local_point(bounds, pose, false, pt);
-    }
-}
-
-fn include_local_point(
-    bounds: &mut Option<(f64, f64, f64, f64)>,
-    pose: Pose2,
-    mirrored: bool,
-    pt: Vec2,
-) {
-    let lx = if mirrored { -pt.x } else { pt.x };
-    let (sin, cos) = pose.rotation.to_radians().sin_cos();
-    include_point(
-        bounds,
-        Vec2 {
-            x: pose.at.x + lx * cos - pt.y * sin,
-            y: pose.at.y + lx * sin + pt.y * cos,
-        },
-    );
-}
-
-fn include_point(bounds: &mut Option<(f64, f64, f64, f64)>, pt: Vec2) {
-    *bounds = Some(bounds.map_or((pt.x, pt.x, pt.y, pt.y), |(x0, x1, y0, y1)| {
-        (x0.min(pt.x), x1.max(pt.x), y0.min(pt.y), y1.max(pt.y))
-    }));
 }
 
 pub fn target_board_id(target: &FindingNavigationTarget) -> &str {
@@ -1262,12 +1137,6 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].severity, Severity::Error);
         assert_eq!(grouped_findings(&findings, &doc)[0].label, "Main");
-    }
-
-    #[test]
-    fn aspect_bounds_expands_without_cropping() {
-        let b = aspect_bounds((0.0, 100.0, 0.0, 50.0), (100.0, 100.0));
-        assert_eq!(b, (0.0, 100.0, -25.0, 75.0));
     }
 
     fn finding(id: &str, targets: &[&str]) -> Finding {

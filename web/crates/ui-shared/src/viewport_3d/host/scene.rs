@@ -174,17 +174,10 @@ pub(super) fn project_source(
     if !matches!(source, ViewportSource::Parts(..)) {
         append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, identity)?;
     }
-    let input = json!({
-        "revision": 0,
-        // Retained until `host::renderer_host::body_patch::authored_scene_matches` drops `"kind"`.
-        "kind": "assembly",
-        "theme": theme,
-        "boardStyle": board_style,
-        "view": "assembled",
-        "keepCamera": true,
-        "selectedLayer": "",
-        "hidden": [],
-        "board": board_packet(
+    let mut input = scene_header(theme, board_style);
+    input.insert(
+        "board".into(),
+        board_packet(
             0,
             thickness,
             contours,
@@ -195,10 +188,11 @@ pub(super) fn project_source(
                 pcb.map_or(&[][..], |pcb| &pcb.models)
             },
         ),
-        "reference": reference.map(reference_packet),
-        "mechanicalStack": [],
-        "moduleBodies": module_bodies
-    });
+    );
+    input.insert("reference".into(), json!(reference.map(reference_packet)));
+    input.insert("mechanicalStack".into(), json!([]));
+    input.insert("moduleBodies".into(), json!(module_bodies));
+    let input = Value::Object(input);
     Ok(ProjectedScenePayload {
         warm_scene_key: warm_scene_key.clone(),
         input,
@@ -467,21 +461,12 @@ fn project_case(
             "cableExit": battery.cable_exit,
         })
     });
+    let mut input = scene_header(theme, board_style);
+    input.insert("mechanicalStack".into(), json!(stack));
+    input.insert("battery".into(), json!(battery_input));
     Ok(ProjectedScenePayload {
         warm_scene_key,
-        input: json!({
-            "revision": 0,
-            // Retained until `host::renderer_host::body_patch::authored_scene_matches` drops `"kind"`.
-            "kind": "assembly",
-            "theme": theme,
-            "boardStyle": board_style,
-            "view": "assembled",
-            "keepCamera": true,
-            "selectedLayer": "",
-            "hidden": [],
-            "mechanicalStack": stack,
-            "battery": battery_input,
-        }),
+        input: Value::Object(input),
         meshes: SceneMeshBuffers {
             bodies,
             models: base.models.clone(),
@@ -494,6 +479,18 @@ fn project_case(
         layers,
         transient: false,
     })
+}
+
+fn scene_header(theme: &str, board_style: &str) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    map.insert("revision".into(), json!(0));
+    map.insert("theme".into(), json!(theme));
+    map.insert("boardStyle".into(), json!(board_style));
+    map.insert("view".into(), json!("assembled"));
+    map.insert("keepCamera".into(), json!(true));
+    map.insert("selectedLayer".into(), json!(""));
+    map.insert("hidden".into(), json!([]));
+    map
 }
 
 fn hash_scope(scope: &Scope, hash: &mut DefaultHasher) {

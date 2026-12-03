@@ -1,5 +1,98 @@
 use super::*;
 
+#[derive(Clone, PartialEq)]
+struct ConstraintDraft {
+    kind: ConstraintKind,
+    source_part_id: String,
+    offset_axes: OffsetAxes,
+    offset_x: String,
+    offset_y: String,
+    rotation: String,
+    mirror_axis: MirrorAxis,
+    mirror_coordinate: String,
+    mirror_line_x: String,
+    mirror_line_y: String,
+    mirror_line_angle: String,
+}
+
+impl ConstraintDraft {
+    fn from_accepted(
+        constraint: Option<&Constraint>,
+        source_part_id: String,
+        offset_axes: OffsetAxes,
+        offset_x: String,
+        offset_y: String,
+        rotation: String,
+    ) -> Self {
+        let kind = match constraint {
+            Some(Constraint::Mirror { .. }) => ConstraintKind::Mirror,
+            Some(Constraint::Framed {
+                relation: ConstraintRelation::MirrorLine { .. },
+                ..
+            }) => ConstraintKind::MirrorLine,
+            _ => ConstraintKind::Offset,
+        };
+        let (mirror_axis, mirror_coordinate, mirror_line_x, mirror_line_y, mirror_line_angle) =
+            match constraint {
+                Some(Constraint::Mirror {
+                    axis, coordinate, ..
+                }) => (
+                    axis.clone(),
+                    coordinate.to_string(),
+                    "0".to_owned(),
+                    "0".to_owned(),
+                    "90".to_owned(),
+                ),
+                Some(Constraint::Framed {
+                    relation: ConstraintRelation::MirrorLine { at, angle },
+                    ..
+                }) => (
+                    MirrorAxis::Vertical,
+                    "0".to_owned(),
+                    at.x.to_string(),
+                    at.y.to_string(),
+                    angle.to_string(),
+                ),
+                _ => (
+                    MirrorAxis::Vertical,
+                    "0".to_owned(),
+                    "0".to_owned(),
+                    "0".to_owned(),
+                    "90".to_owned(),
+                ),
+            };
+        Self {
+            kind,
+            source_part_id,
+            offset_axes,
+            offset_x,
+            offset_y,
+            rotation,
+            mirror_axis,
+            mirror_coordinate,
+            mirror_line_x,
+            mirror_line_y,
+            mirror_line_angle,
+        }
+    }
+
+    fn kind_value(&self) -> &'static str {
+        match self.kind {
+            ConstraintKind::Offset => "offset",
+            ConstraintKind::Mirror => "mirror",
+            ConstraintKind::MirrorLine => "mirror-line",
+        }
+    }
+
+    fn mirror_axis_value(&self) -> &'static str {
+        if self.mirror_axis == MirrorAxis::Vertical {
+            "vertical"
+        } else {
+            "horizontal"
+        }
+    }
+}
+
 pub(super) fn use_constraint_controls(
     relations: &ComponentRelations,
     reference: &str,
@@ -9,122 +102,37 @@ pub(super) fn use_constraint_controls(
     mut error: Signal<Option<String>>,
 ) -> Element {
     let part_id = owner.part_id.clone();
-    let mut constraint_kind = use_signal(|| match relations.active_constraint.as_ref() {
-        Some(Constraint::Mirror { .. }) => ConstraintKind::Mirror,
-        Some(Constraint::Framed {
-            relation: ConstraintRelation::MirrorLine { .. },
-            ..
-        }) => ConstraintKind::MirrorLine,
-        _ => ConstraintKind::Offset,
-    });
-    let drafts = offset_drafts(
+    let initial_offset = offset_drafts(
         relations.active_constraint.as_ref(),
         &relations.board_parts,
         &part_id,
     );
-    let mut source_part_id = use_signal(|| drafts.source_part_id.clone());
-    let mut offset_axes = use_signal(|| drafts.axes);
-    let mut offset_x = use_signal(|| drafts.offset_x.clone());
-    let mut offset_y = use_signal(|| drafts.offset_y.clone());
-    let mut rotation = use_signal(|| drafts.rotation.clone());
-    let mut mirror_axis = use_signal(|| match relations.active_constraint.as_ref() {
-        Some(Constraint::Mirror { axis, .. }) => axis.clone(),
-        _ => MirrorAxis::Vertical,
-    });
-    let mut mirror_coordinate = use_signal(|| match relations.active_constraint.as_ref() {
-        Some(Constraint::Mirror { coordinate, .. }) => coordinate.to_string(),
-        _ => "0".to_owned(),
-    });
-    let mut mirror_line_x = use_signal(|| match relations.active_constraint.as_ref() {
-        Some(Constraint::Framed {
-            relation: ConstraintRelation::MirrorLine { at, .. },
-            ..
-        }) => at.x.to_string(),
-        _ => "0".to_owned(),
-    });
-    let mut mirror_line_y = use_signal(|| match relations.active_constraint.as_ref() {
-        Some(Constraint::Framed {
-            relation: ConstraintRelation::MirrorLine { at, .. },
-            ..
-        }) => at.y.to_string(),
-        _ => "0".to_owned(),
-    });
-    let mut mirror_line_angle = use_signal(|| match relations.active_constraint.as_ref() {
-        Some(Constraint::Framed {
-            relation: ConstraintRelation::MirrorLine { angle, .. },
-            ..
-        }) => angle.to_string(),
-        _ => "90".to_owned(),
-    });
-    let kind_choice = use_memo(move || {
-        Some(
-            match constraint_kind() {
-                ConstraintKind::Offset => "offset",
-                ConstraintKind::Mirror => "mirror",
-                ConstraintKind::MirrorLine => "mirror-line",
-            }
-            .to_owned(),
-        )
-    });
-    let axes_choice = use_memo(move || Some(offset_axes_value(offset_axes()).to_owned()));
-    let axis_choice = use_memo(move || {
-        Some(
-            if mirror_axis() == MirrorAxis::Vertical {
-                "vertical"
-            } else {
-                "horizontal"
-            }
-            .to_owned(),
-        )
-    });
-    let board_parts = relations.board_parts.clone();
+    let initial_draft = ConstraintDraft::from_accepted(
+        relations.active_constraint.as_ref(),
+        initial_offset.source_part_id,
+        initial_offset.axes,
+        initial_offset.offset_x,
+        initial_offset.offset_y,
+        initial_offset.rotation,
+    );
+    let mut draft = use_signal(|| initial_draft);
     let reset_part_id = part_id.clone();
-    let reset_board_parts = board_parts.clone();
-    let reset_constraint = move |constraint: Option<Constraint>| {
-        constraint_kind.set(match constraint.as_ref() {
-            Some(Constraint::Mirror { .. }) => ConstraintKind::Mirror,
-            Some(Constraint::Framed {
-                relation: ConstraintRelation::MirrorLine { .. },
-                ..
-            }) => ConstraintKind::MirrorLine,
-            _ => ConstraintKind::Offset,
-        });
-        let drafts = offset_drafts(constraint.as_ref(), &reset_board_parts, &reset_part_id);
-        source_part_id.set(drafts.source_part_id);
-        offset_axes.set(drafts.axes);
-        offset_x.set(drafts.offset_x);
-        offset_y.set(drafts.offset_y);
-        rotation.set(drafts.rotation);
-        match constraint {
-            Some(Constraint::Mirror {
-                axis, coordinate, ..
-            }) => {
-                mirror_axis.set(axis.clone());
-                mirror_coordinate.set(coordinate.to_string());
-            }
-            Some(Constraint::Framed {
-                relation: ConstraintRelation::MirrorLine { at, angle },
-                ..
-            }) => {
-                mirror_line_x.set(at.x.to_string());
-                mirror_line_y.set(at.y.to_string());
-                mirror_line_angle.set(angle.to_string());
-            }
-            _ => {
-                mirror_axis.set(MirrorAxis::Vertical);
-                mirror_coordinate.set("0".to_owned());
-                mirror_line_x.set("0".to_owned());
-                mirror_line_y.set("0".to_owned());
-                mirror_line_angle.set("90".to_owned());
-            }
-        }
-        error.set(None);
-    };
+    let reset_board_parts = relations.board_parts.clone();
     let accepted_constraint = (identity.clone(), relations.active_constraint.clone());
-    let mut reset = reset_constraint;
     use_effect(use_reactive(
         (&accepted_constraint,),
-        move |((_, constraint),)| reset(constraint),
+        move |((_, constraint),)| {
+            let drafts = offset_drafts(constraint.as_ref(), &reset_board_parts, &reset_part_id);
+            draft.set(ConstraintDraft::from_accepted(
+                constraint.as_ref(),
+                drafts.source_part_id,
+                drafts.axes,
+                drafts.offset_x,
+                drafts.offset_y,
+                drafts.rotation,
+            ));
+            error.set(None);
+        },
     ));
     let has_active_constraint = relations.active_constraint.is_some();
     // A choice on a saved offset converts it at once; a new one only sets the default.
@@ -135,10 +143,9 @@ pub(super) fn use_constraint_controls(
             .as_ref()
             .filter(|constraint| constraint.offset_axes().is_some())
             .map(|constraint| constraint.id().to_owned());
-        let mut offset_axes = offset_axes;
         let owner = owner.clone();
         move |to: OffsetAxes| {
-            offset_axes.set(to);
+            draft.write().offset_axes = to;
             if let Some(constraint_id) = saved_offset_id.as_ref() {
                 action.call(LayoutComponentInspectorAction::ConvertOffsetAxes {
                     owner: owner.clone(),
@@ -149,10 +156,6 @@ pub(super) fn use_constraint_controls(
         }
     };
     let save_constraint = {
-        let offset_axes = offset_axes;
-        let mirror_line_x = mirror_line_x;
-        let mirror_line_y = mirror_line_y;
-        let mirror_line_angle = mirror_line_angle;
         let retain_legacy_form = relations
             .active_constraint
             .as_ref()
@@ -162,18 +165,18 @@ pub(super) fn use_constraint_controls(
         let owner = owner.clone();
         let part_id = part_id.clone();
         move |_| {
-            let source = source_part_id();
+            let current = draft.read().clone();
             let owner = owner.clone();
-            if source.is_empty() || source == part_id {
+            if current.source_part_id.is_empty() || current.source_part_id == part_id {
                 error.set(Some("Choose another part on this board.".to_owned()));
                 return;
             }
-            let values = match constraint_kind() {
+            let values = match current.kind {
                 ConstraintKind::Offset => {
                     let (Ok(x), Ok(y), Ok(rotation)) = (
-                        offset_x().parse::<f64>(),
-                        offset_y().parse::<f64>(),
-                        rotation().parse::<f64>(),
+                        current.offset_x.parse::<f64>(),
+                        current.offset_y.parse::<f64>(),
+                        current.rotation.parse::<f64>(),
                     ) else {
                         error.set(Some("Enter finite constraint values.".to_owned()));
                         return;
@@ -184,10 +187,10 @@ pub(super) fn use_constraint_controls(
                     }
                     let offset = Vec2 { x, y };
                     if retain_legacy_form {
-                        offset_values(offset_axes(), offset, rotation)
+                        offset_values(current.offset_axes, offset, rotation)
                     } else {
                         LayoutConstraintValues::Framed {
-                            relation: match offset_axes() {
+                            relation: match current.offset_axes {
                                 OffsetAxes::Board => {
                                     ConstraintRelation::Offset { offset, rotation }
                                 }
@@ -199,7 +202,7 @@ pub(super) fn use_constraint_controls(
                     }
                 }
                 ConstraintKind::Mirror => {
-                    let Ok(coordinate) = mirror_coordinate().parse::<f64>() else {
+                    let Ok(coordinate) = current.mirror_coordinate.parse::<f64>() else {
                         error.set(Some("Enter a finite axis coordinate.".to_owned()));
                         return;
                     };
@@ -209,11 +212,11 @@ pub(super) fn use_constraint_controls(
                     }
                     if retain_legacy_form {
                         LayoutConstraintValues::Mirror {
-                            axis: mirror_axis(),
+                            axis: current.mirror_axis,
                             coordinate,
                         }
                     } else {
-                        let axis = mirror_axis();
+                        let axis = current.mirror_axis;
                         let at = match axis {
                             MirrorAxis::Vertical => Vec2 {
                                 x: coordinate,
@@ -238,9 +241,9 @@ pub(super) fn use_constraint_controls(
                 }
                 ConstraintKind::MirrorLine => {
                     let (Ok(x), Ok(y), Ok(angle)) = (
-                        mirror_line_x().parse::<f64>(),
-                        mirror_line_y().parse::<f64>(),
-                        mirror_line_angle().parse::<f64>(),
+                        current.mirror_line_x.parse::<f64>(),
+                        current.mirror_line_y.parse::<f64>(),
+                        current.mirror_line_angle.parse::<f64>(),
                     ) else {
                         error.set(Some("Enter finite mirror line values.".to_owned()));
                         return;
@@ -260,7 +263,7 @@ pub(super) fn use_constraint_controls(
             error.set(None);
             action.call(LayoutComponentInspectorAction::SetConstraint {
                 owner: owner.clone(),
-                source_part_id: source,
+                source_part_id: current.source_part_id,
                 values,
             });
         }
@@ -303,6 +306,7 @@ pub(super) fn use_constraint_controls(
                 .or_else(|| Some(constraint.target().to_owned()))
         })
         .unwrap_or_else(|| reference.to_owned());
+    let current = draft.read().clone();
 
     rsx! {
         DisclosureCard {
@@ -314,29 +318,26 @@ pub(super) fn use_constraint_controls(
                         id: "layout-constraint-type",
                         label: "Constraint type",
                         aria_label: "Constraint type",
-                        value: kind_choice().unwrap_or_default(),
+                        value: current.kind_value().to_owned(),
                         options: vec![
                             ("offset".into(), "Offset from part".into()),
                             ("mirror".into(), "Mirror placement across axis".into()),
                             ("mirror-line".into(), "Mirror line".into()),
                         ],
                         on_commit: move |choice: String| {
-                            constraint_kind
-                                .set(
-                                    match choice.as_str() {
-                                        "mirror" => ConstraintKind::Mirror,
-                                        "mirror-line" => ConstraintKind::MirrorLine,
-                                        _ => ConstraintKind::Offset,
-                                    },
-                                );
+                            draft.write().kind = match choice.as_str() {
+                                "mirror" => ConstraintKind::Mirror,
+                                "mirror-line" => ConstraintKind::MirrorLine,
+                                _ => ConstraintKind::Offset,
+                            };
                         },
                     }
                     {
                         let mut source_options: Vec<(String, String)> = Vec::new();
-                        if !board_parts.iter().any(|part| part.id == source_part_id()) {
+                        if !board_parts.iter().any(|part| part.id == current.source_part_id) {
                             source_options
                                 .push((
-                                    source_part_id.to_string(),
+                                    current.source_part_id.clone(),
                                     constraint_source_reference.to_string(),
                                 ));
                         }
@@ -350,23 +351,24 @@ pub(super) fn use_constraint_controls(
                                 id: "layout-constraint-source",
                                 label: "Source part",
                                 aria_label: "Constraint source part",
-                                value: source_part_id(),
+                                value: current.source_part_id.clone(),
                                 options: source_options,
                                 on_commit: move |choice: String| {
+                                    let mut guard = draft.write();
                                     if !has_active_constraint {
-                                        offset_axes.set(default_axes_for_source(&board_parts, &choice));
+                                        guard.offset_axes = default_axes_for_source(&board_parts, &choice);
                                     }
-                                    source_part_id.set(choice);
+                                    guard.source_part_id = choice;
                                 },
                             }
                         }
                     }
-                    if constraint_kind() == ConstraintKind::Offset {
+                    if current.kind == ConstraintKind::Offset {
                         SelectField::<String> {
                             id: "layout-constraint-offset-axes",
                             label: "Offset axes",
                             aria_label: "Offset axes",
-                            value: axes_choice().unwrap_or_default(),
+                            value: offset_axes_value(current.offset_axes).to_owned(),
                             options: vec![
                                 (offset_axes_value(OffsetAxes::Board).to_owned(), "Offset on board axes".into()),
                                 (offset_axes_value(OffsetAxes::Part).to_owned(), "Offset along part axes".into()),
@@ -378,51 +380,48 @@ pub(super) fn use_constraint_controls(
                                 id: "layout-constraint-offset-x",
                                 label: "Offset X (mm)",
                                 aria_label: "Offset X (mm)",
-                                value: offset_x().parse::<f64>().unwrap_or_default(),
-                                on_commit: move |value: f64| offset_x.set(value.to_string()),
+                                value: current.offset_x.parse::<f64>().unwrap_or_default(),
+                                on_commit: move |value: f64| draft.write().offset_x = value.to_string(),
                             }
                             NumericField {
                                 id: "layout-constraint-offset-y",
                                 label: "Offset Y (mm)",
                                 aria_label: "Offset Y (mm)",
-                                value: offset_y().parse::<f64>().unwrap_or_default(),
-                                on_commit: move |value: f64| offset_y.set(value.to_string()),
+                                value: current.offset_y.parse::<f64>().unwrap_or_default(),
+                                on_commit: move |value: f64| draft.write().offset_y = value.to_string(),
                             }
                         }
                         NumericField {
                             id: "layout-constraint-rotation",
                             label: "Rotation (degrees)",
                             aria_label: "Rotation (degrees)",
-                            value: rotation().parse::<f64>().unwrap_or_default(),
-                            on_commit: move |value: f64| rotation.set(value.to_string()),
+                            value: current.rotation.parse::<f64>().unwrap_or_default(),
+                            on_commit: move |value: f64| draft.write().rotation = value.to_string(),
                         }
-                    } else if constraint_kind() == ConstraintKind::Mirror {
+                    } else if current.kind == ConstraintKind::Mirror {
                         SelectField::<String> {
                             id: "layout-constraint-mirror-axis",
                             label: "Axis",
                             aria_label: "Mirror axis",
-                            value: axis_choice().unwrap_or_default(),
+                            value: current.mirror_axis_value().to_owned(),
                             options: vec![
                                 ("vertical".into(), "Vertical".into()),
                                 ("horizontal".into(), "Horizontal".into()),
                             ],
                             on_commit: move |choice: String| {
-                                mirror_axis
-                                    .set(
-                                        if choice == "horizontal" {
-                                            MirrorAxis::Horizontal
-                                        } else {
-                                            MirrorAxis::Vertical
-                                        },
-                                    );
+                                draft.write().mirror_axis = if choice == "horizontal" {
+                                    MirrorAxis::Horizontal
+                                } else {
+                                    MirrorAxis::Vertical
+                                };
                             },
                         }
                         NumericField {
                             id: "layout-constraint-axis-coordinate",
                             label: "Axis coordinate (mm)",
                             aria_label: "Axis coordinate (mm)",
-                            value: mirror_coordinate().parse::<f64>().unwrap_or_default(),
-                            on_commit: move |value: f64| mirror_coordinate.set(value.to_string()),
+                            value: current.mirror_coordinate.parse::<f64>().unwrap_or_default(),
+                            on_commit: move |value: f64| draft.write().mirror_coordinate = value.to_string(),
                         }
                         p { "Footprint geometry stays unchanged. Use a handed definition where needed." }
                     } else {
@@ -431,23 +430,23 @@ pub(super) fn use_constraint_controls(
                                 id: "layout-constraint-line-x",
                                 label: "Line anchor X (mm)",
                                 aria_label: "Mirror line anchor X (mm)",
-                                value: mirror_line_x().parse::<f64>().unwrap_or_default(),
-                                on_commit: move |value: f64| mirror_line_x.set(value.to_string()),
+                                value: current.mirror_line_x.parse::<f64>().unwrap_or_default(),
+                                on_commit: move |value: f64| draft.write().mirror_line_x = value.to_string(),
                             }
                             NumericField {
                                 id: "layout-constraint-line-y",
                                 label: "Line anchor Y (mm)",
                                 aria_label: "Mirror line anchor Y (mm)",
-                                value: mirror_line_y().parse::<f64>().unwrap_or_default(),
-                                on_commit: move |value: f64| mirror_line_y.set(value.to_string()),
+                                value: current.mirror_line_y.parse::<f64>().unwrap_or_default(),
+                                on_commit: move |value: f64| draft.write().mirror_line_y = value.to_string(),
                             }
                         }
                         NumericField {
                             id: "layout-constraint-line-angle",
                             label: "Line angle (degrees)",
                             aria_label: "Mirror line angle (degrees)",
-                            value: mirror_line_angle().parse::<f64>().unwrap_or_default(),
-                            on_commit: move |value: f64| mirror_line_angle.set(value.to_string()),
+                            value: current.mirror_line_angle.parse::<f64>().unwrap_or_default(),
+                            on_commit: move |value: f64| draft.write().mirror_line_angle = value.to_string(),
                         }
                         p { "Footprint geometry stays unchanged. Use a handed definition where needed." }
                     }

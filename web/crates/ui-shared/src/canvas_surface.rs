@@ -514,8 +514,21 @@ impl CanvasDockState {
         on_view_mode: Option<EventHandler<bool>>,
     ) -> Element {
         if self.assembly_3d {
-            self.footer
-                .summary(self.zoom_percent, view_mode, on_view_mode)
+            if anchor.is_some() {
+                rsx! {
+                    crate::canvas_status_footer::CanvasBottomDock {
+                        findings_errors: self.footer.errors,
+                        findings_warnings: self.footer.warnings,
+                        findings_detail: self.footer.detail.clone(),
+                        anchor,
+                        view_mode,
+                        on_view_mode,
+                    }
+                }
+            } else {
+                self.footer
+                    .summary(self.zoom_percent, view_mode, on_view_mode)
+            }
         } else {
             self.footer
                 .dock(crate::canvas_status_footer::CanvasDockState {
@@ -575,7 +588,11 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         ..accepted_canvas_source.clone()
     };
     let accepted_layout_bounds = use_memo(use_reactive((&accepted_canvas_source,), |(source,)| {
-        finding_navigation::layout_canvas_bounds(&source.document, &source.scene, &source.board_id)
+        crate::layout_camera::layout_canvas_bounds(
+            &source.document,
+            &source.scene,
+            &source.board_id,
+        )
     }))();
     let displayed_layout_bounds = use_memo(use_reactive(
         (
@@ -587,7 +604,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             if source == accepted_source {
                 accepted_bounds
             } else {
-                finding_navigation::layout_canvas_bounds(
+                crate::layout_camera::layout_canvas_bounds(
                     &source.document,
                     &source.scene,
                     &source.board_id,
@@ -605,7 +622,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         .unwrap_or((-50.0, 50.0, -50.0, 50.0));
     let bounds = if active_workspace == Workspace::Layout {
         let surface = (svg_surface.surface_size)();
-        finding_navigation::aspect_bounds(raw_bounds, surface)
+        crate::layout_camera::aspect_bounds(raw_bounds, surface)
     } else {
         let (min_x, max_x, min_y, max_y) = raw_bounds;
         (min_x - 20.0, max_x + 20.0, min_y - 20.0, max_y + 20.0)
@@ -615,8 +632,8 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         let keymap_surface = (svg_surface.surface_size)();
         displayed_layout_bounds
             .map(|reference| {
-                let reference = finding_navigation::aspect_bounds(reference, keymap_surface);
-                let current = finding_navigation::aspect_bounds(
+                let reference = crate::layout_camera::aspect_bounds(reference, keymap_surface);
+                let current = crate::layout_camera::aspect_bounds(
                     (
                         min_x,
                         min_x + (max_x - min_x).max(50.0),

@@ -1,4 +1,5 @@
 use super::view::KeymapView;
+use boardstudio_web_ui_model::Bounds2;
 pub use boardstudio_web_ui_shared::layout_camera::fit_camera;
 use std::collections::BTreeSet;
 
@@ -6,25 +7,15 @@ pub fn selected_bounds(
     view: &KeymapView,
     selected_ids: &BTreeSet<String>,
 ) -> Option<(f64, f64, f64, f64)> {
-    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    let mut bounds = Bounds2::new();
     for key in view
         .keys
         .iter()
         .filter(|k| selected_ids.contains(k.id.as_ref()))
     {
-        let (sin, cos) = key.pose.rotation.to_radians().sin_cos();
-        let (hx, hy) = (key.size.x / 2.0, key.size.y / 2.0);
-        for (lx, ly) in [(-hx, -hy), (-hx, hy), (hx, -hy), (hx, hy)] {
-            let (x, y) = (
-                key.pose.at.x + lx * cos - ly * sin,
-                key.pose.at.y + lx * sin + ly * cos,
-            );
-            bounds = Some(bounds.map_or((x, x, y, y), |(x0, x1, y0, y1)| {
-                (x0.min(x), x1.max(x), y0.min(y), y1.max(y))
-            }));
-        }
+        bounds.include_rotated_rect(key.pose, key.size);
     }
-    bounds
+    bounds.into_tuple()
 }
 
 #[cfg(test)]

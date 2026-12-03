@@ -16,10 +16,7 @@ use boardstudio_web_ui_model::{
     AppStore, PtrArc, Workspace,
     handoffs::LayoutPlacementBridge,
     selection::{self, SelectionAdapter, active_board_scope_matches},
-    state::{
-        ActiveSelectionKind, Assembly3dMode, InstanceSelection, LayoutOwnerIdentity,
-        TreeCellAnchorSlot,
-    },
+    state::{ActiveSelectionKind, Assembly3dMode, InstanceSelection, TreeCellAnchorSlot},
     tree::{LayoutSelectionKind, TreeContext},
     use_app_store,
 };
@@ -107,12 +104,8 @@ fn PcbWorkspaceBody(
         .clone()
         .unwrap_or_else(|| snapshot.scene.clone());
 
-    let layout_owner = LayoutOwnerIdentity {
-        scope: Some(render_scope.clone()),
-        token: Some(snapshot.token),
-        revision: Some(snapshot.document.revision),
-        workspace: (store.workspace)(),
-    };
+    let layout_owner =
+        boardstudio_web_ui_model::selection::current_layout_owner(&runtime, store.workspace);
     let on_view_mode = design_consumer_view_mode_handler(
         runtime.clone(),
         store.workspace,

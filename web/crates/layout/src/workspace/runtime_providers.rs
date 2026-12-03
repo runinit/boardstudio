@@ -16,7 +16,7 @@ use boardstudio_web_parts::parts::{
 };
 use boardstudio_web_parts::workspace::PartsWorkspaceState;
 use boardstudio_web_ui_model::{
-    Workspace, finding_navigation,
+    Workspace,
     handoffs::LayoutPlacementBridge,
     selection::SelectionAdapter,
     setup_guide::{SetupGuidePreferences, SetupGuidePreferencesSignal},
@@ -253,7 +253,7 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
             };
             let resolved = store.resolved_document.peek();
             let document = resolved.as_ref().map_or(&snap.document, |doc| &doc.0);
-            let raw_bounds = finding_navigation::layout_canvas_bounds(
+            let raw_bounds = boardstudio_web_ui_shared::layout_camera::layout_canvas_bounds(
                 document,
                 &snap.scene,
                 &model.active_board_id,
@@ -269,7 +269,7 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
                 })
                 .unwrap_or((1.0, 1.0));
             let (min_x, max_x, min_y, max_y) =
-                finding_navigation::aspect_bounds(raw_bounds, surface);
+                boardstudio_web_ui_shared::layout_camera::aspect_bounds(raw_bounds, surface);
             canvas_world_center(min_x, max_x, min_y, max_y, center)
         }
     });

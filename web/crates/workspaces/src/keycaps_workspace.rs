@@ -22,7 +22,6 @@ use boardstudio_web_ui_model::{
     AppStore, ScopedOwner, Workspace,
     finding_navigation::{
         FindingNavigationRequest, FindingNavigationTarget, KeycapsFitSource, KeycapsFitState,
-        layout_camera_basis,
     },
     selection::{SelectionAdapter, active_board_scope_matches},
     state::{Assembly3dMode, LayoutOwnerIdentity},
@@ -38,6 +37,7 @@ use boardstudio_web_ui_shared::{
     inspector_primitives::{
         DisclosureCard, KeyValueRow, PanelAccordion, PanelSection, SectionHeading,
     },
+    layout_camera::layout_camera_basis,
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
     stage_toolbar::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
@@ -134,12 +134,8 @@ fn KeycapsWorkspaceBody(
     let model = Rc::new(runtime.model());
     let document = store.resolved_document_or(&snapshot);
 
-    let layout_owner = LayoutOwnerIdentity {
-        scope: Some(render_scope.clone()),
-        token: Some(snapshot.token),
-        revision: Some(snapshot.document.revision),
-        workspace: workspace(),
-    };
+    let layout_owner =
+        boardstudio_web_ui_model::selection::current_layout_owner(&runtime, workspace);
     let current_scope = Some(render_scope.clone());
     let fit = use_clearance_assessment(&model, current_scope.as_ref());
     let on_finding = {

@@ -16,8 +16,7 @@ use crate::workspace::selection_handlers::tree_select_to_ui;
 use boardstudio_application::SelectionMode;
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_model::{
-    Workspace, finding_navigation::layout_finding_return_is_current, state::LayoutOwnerIdentity,
-    tree, use_app_store,
+    Workspace, finding_navigation::layout_finding_return_is_current, tree, use_app_store,
 };
 use boardstudio_web_ui_shared::{
     findings_inspector::FindingNavigator,
@@ -242,12 +241,10 @@ pub fn LayoutInspector(
     let runtime = store.runtime();
     let model = runtime.model();
     let current_scope = runtime.scope();
-    let owner = LayoutOwnerIdentity {
-        scope: current_scope.clone(),
-        token: model.accepted.as_ref().map(|s| s.token),
-        revision: model.accepted.as_ref().map(|s| s.document.revision),
-        workspace: Workspace::Layout,
-    };
+    let owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
+        &runtime,
+        Workspace::Layout,
+    );
     let selected_tree_context = &ctx.selection.selected_tree_context;
     let relation_scope = selected_tree_context
         .as_ref()

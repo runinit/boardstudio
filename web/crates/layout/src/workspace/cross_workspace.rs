@@ -11,7 +11,7 @@ use boardstudio_web_parts::workspace::PartsWorkspaceState;
 use boardstudio_web_ui_model::{
     Workspace,
     selection::{SelectionAdapter, workspace_owner_is_current},
-    state::{Assembly3dMode, LayoutOwnerIdentity},
+    state::Assembly3dMode,
     use_app_store,
     wiring::PcbWiringResolution,
 };
@@ -39,13 +39,10 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
 
     let snapshot = store.accepted_snapshot();
     let scope = store.scope.read().clone();
-    let model = store.runtime().model();
-    let layout_owner = LayoutOwnerIdentity {
-        scope: scope.clone(),
-        token: model.accepted.as_ref().map(|s| s.token),
-        revision: model.accepted.as_ref().map(|s| s.document.revision),
-        workspace: Workspace::Pcb,
-    };
+    let layout_owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
+        &store.runtime(),
+        Workspace::Pcb,
+    );
     let on_view_mode = design_consumer_view_mode_handler(
         store.runtime(),
         store.workspace,

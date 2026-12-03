@@ -365,7 +365,7 @@ impl FindingNavigator {
         }) {
             let sz = (surface.2, surface.3);
             if let (Some(base), Some(tb)) = (
-                finding_navigation::layout_camera_basis(
+                crate::layout_camera::layout_camera_basis(
                     &snap.document,
                     &snap.scene,
                     &scope.board_id,
@@ -545,18 +545,12 @@ impl FindingNavigator {
                 let basis = if let Some(basis) = pending_fit.source_basis {
                     basis
                 } else {
-                    let destination_base = finding_navigation::layout_canvas_bounds(
+                    crate::layout_camera::layout_camera_basis(
                         &snapshot.document,
                         &snapshot.scene,
                         &request.source.scope.board_id,
-                    )?;
-                    finding_navigation::CameraBasis {
-                        bounds: finding_navigation::aspect_bounds(
-                            destination_base,
-                            destination_surface,
-                        ),
-                        surface: destination_surface,
-                    }
+                        destination_surface,
+                    )?
                 };
                 Some(finding_navigation::DestinationFitGeometry {
                     base: basis.bounds,

@@ -1,15 +1,16 @@
 use super::*;
 
-pub(super) fn use_anchor_controls(
-    layout_binding: &ComponentLayoutBinding,
-    selection_count: usize,
-    anchor_locked: bool,
-    owner: LayoutComponentInspectorOwner,
-    on_action: EventHandler<LayoutComponentInspectorAction>,
-    error: Signal<Option<String>>,
-) -> Element {
-    let mut pick_matrix = use_signal(|| {
-        layout_binding
+#[derive(Clone, Debug, PartialEq)]
+struct AnchorDraft {
+    matrix_id: String,
+    row: String,
+    column: String,
+    follow: Follow,
+}
+
+impl AnchorDraft {
+    fn from_binding(layout_binding: &ComponentLayoutBinding) -> Self {
+        let matrix_id = layout_binding
             .anchor
             .as_ref()
             .map(|anchor| anchor.matrix_id.clone())
@@ -19,43 +20,50 @@ pub(super) fn use_anchor_controls(
                     .first()
                     .map(|choice| choice.matrix_id.clone())
             })
-            .unwrap_or_default()
-    });
-    let mut pick_row = use_signal(|| {
-        layout_binding
+            .unwrap_or_default();
+        let row = layout_binding
             .anchor
             .as_ref()
             .map(|anchor| (anchor.row + 1).to_string())
-            .unwrap_or_else(|| "1".to_owned())
-    });
-    let mut pick_column = use_signal(|| {
-        layout_binding
+            .unwrap_or_else(|| "1".to_owned());
+        let column = layout_binding
             .anchor
             .as_ref()
             .map(|anchor| (anchor.column + 1).to_string())
-            .unwrap_or_else(|| "1".to_owned())
-    });
-    let mut pick_follow_x = use_signal(|| {
-        layout_binding
+            .unwrap_or_else(|| "1".to_owned());
+        let follow = layout_binding
             .anchor
             .as_ref()
-            .map(|anchor| anchor.follow.x)
-            .unwrap_or(true)
-    });
-    let mut pick_follow_y = use_signal(|| {
-        layout_binding
-            .anchor
-            .as_ref()
-            .map(|anchor| anchor.follow.y)
-            .unwrap_or(true)
-    });
-    let mut pick_follow_rotation = use_signal(|| {
-        layout_binding
-            .anchor
-            .as_ref()
-            .map(|anchor| anchor.follow.rotation)
-            .unwrap_or(true)
-    });
+            .map(|anchor| anchor.follow)
+            .unwrap_or(Follow {
+                x: true,
+                y: true,
+                rotation: true,
+            });
+        Self {
+            matrix_id,
+            row,
+            column,
+            follow,
+        }
+    }
+}
+
+pub(super) fn use_anchor_controls(
+    layout_binding: &ComponentLayoutBinding,
+    selection_count: usize,
+    anchor_locked: bool,
+    owner: LayoutComponentInspectorOwner,
+    on_action: EventHandler<LayoutComponentInspectorAction>,
+    error: Signal<Option<String>>,
+) -> Element {
+    let accepted_draft = AnchorDraft::from_binding(layout_binding);
+    let mut draft = use_signal(|| accepted_draft.clone());
+    let reset_key = (owner.clone(), accepted_draft);
+    use_effect(use_reactive((&reset_key,), move |((_, next),)| {
+        draft.set(next);
+    }));
+    let current = draft.read().clone();
     // Ticket 13: column-vocabulary commits. Number fields parse on Enter or
     // blur; Follow, Pick and Detach submit immediately.
     let commit_anchor_value: Rc<dyn Fn(PartAnchorValueChange)> = {
@@ -298,34 +306,34 @@ pub(super) fn use_anchor_controls(
                     id: "anchor-matrix",
                     label: "Anchor matrix",
                     aria_label: "Anchor matrix",
-                    value: pick_matrix(),
+                    value: current.matrix_id.clone(),
                     disabled: anchor_locked,
                     options: layout_binding
                         .anchor_choices
                         .iter()
                         .map(|choice| (choice.matrix_id.clone(), choice.matrix_name.clone()))
                         .collect(),
-                    on_commit: move |choice: String| pick_matrix.set(choice),
+                    on_commit: move |choice: String| draft.write().matrix_id = choice,
                 }
                 NumericField {
                     id: "anchor-row",
                     label: "Row",
                     step: Some(1.0),
                     min: Some(1.0),
-                    value: pick_row().parse::<f64>().unwrap_or(1.0),
+                    value: current.row.parse::<f64>().unwrap_or(1.0),
                     aria_label: "Anchor row",
                     disabled_reason: anchor_locked.then(|| "Anchor is unavailable".to_owned()),
-                    on_commit: move |value: f64| pick_row.set(value.to_string()),
+                    on_commit: move |value: f64| draft.write().row = value.to_string(),
                 }
                 NumericField {
                     id: "anchor-column",
                     label: "Column",
                     step: Some(1.0),
                     min: Some(1.0),
-                    value: pick_column().parse::<f64>().unwrap_or(1.0),
+                    value: current.column.parse::<f64>().unwrap_or(1.0),
                     aria_label: "Anchor column",
                     disabled_reason: anchor_locked.then(|| "Anchor is unavailable".to_owned()),
-                    on_commit: move |value: f64| pick_column.set(value.to_string()),
+                    on_commit: move |value: f64| draft.write().column = value.to_string(),
                 }
                 CheckboxField {
                     inline: true,
@@ -333,8 +341,8 @@ pub(super) fn use_anchor_controls(
                     id: "pick-follow-x",
                     aria_label: "Pick follows X",
                     disabled: anchor_locked,
-                    checked: if pick_follow_x() { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                    on_checked_change: move |next| pick_follow_x.set(next == CheckboxState::Checked),
+                    checked: if current.follow.x { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                    on_checked_change: move |next| draft.write().follow.x = next == CheckboxState::Checked,
                 }
                 CheckboxField {
                     inline: true,
@@ -342,8 +350,8 @@ pub(super) fn use_anchor_controls(
                     id: "pick-follow-y",
                     aria_label: "Pick follows Y",
                     disabled: anchor_locked,
-                    checked: if pick_follow_y() { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                    on_checked_change: move |next| pick_follow_y.set(next == CheckboxState::Checked),
+                    checked: if current.follow.y { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                    on_checked_change: move |next| draft.write().follow.y = next == CheckboxState::Checked,
                 }
                 CheckboxField {
                     inline: true,
@@ -351,8 +359,8 @@ pub(super) fn use_anchor_controls(
                     id: "pick-follow-rotation",
                     aria_label: "Pick follows rotation",
                     disabled: anchor_locked,
-                    checked: if pick_follow_rotation() { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                    on_checked_change: move |next| pick_follow_rotation.set(next == CheckboxState::Checked),
+                    checked: if current.follow.rotation { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                    on_checked_change: move |next| draft.write().follow.rotation = next == CheckboxState::Checked,
                 }
                 Button {
                     button_type: "button",
@@ -363,16 +371,16 @@ pub(super) fn use_anchor_controls(
                         let mut error = error;
                         let anchor_choices = anchor_choices.clone();
                         move |_| {
-                            let matrix_id = pick_matrix();
+                            let current = draft.read().clone();
                             let Some(choice) = anchor_choices
                                 .iter()
-                                .find(|choice| choice.matrix_id == matrix_id) else {
+                                .find(|choice| choice.matrix_id == current.matrix_id) else {
                                 error.set(Some("Choose an anchor matrix.".to_owned()));
                                 return;
                             };
                             let (Ok(row), Ok(column)) = (
-                                pick_row().trim().parse::<u32>(),
-                                pick_column().trim().parse::<u32>(),
+                                current.row.trim().parse::<u32>(),
+                                current.column.trim().parse::<u32>(),
                             ) else {
                                 error.set(Some("Enter a finite anchor row and column.".to_owned()));
                                 return;
@@ -392,16 +400,7 @@ pub(super) fn use_anchor_controls(
                                 return;
                             }
                             error.set(None);
-                            commit(
-                                matrix_id,
-                                row - 1,
-                                column - 1,
-                                Follow {
-                                    x: pick_follow_x(),
-                                    y: pick_follow_y(),
-                                    rotation: pick_follow_rotation(),
-                                },
-                            );
+                            commit(current.matrix_id, row - 1, column - 1, current.follow);
                         }
                     },
                     "Pick anchor key"

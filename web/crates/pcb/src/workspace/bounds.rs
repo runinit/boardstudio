@@ -1,6 +1,6 @@
 //! Pure accepted-board bounds calculation for the PCB 2D canvas.
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_web_ui_model::tree::accepted_board_contours;
+use boardstudio_web_ui_model::{Bounds2, tree::accepted_board_contours};
 use std::collections::BTreeSet;
 
 pub fn pcb_bounds(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<(f64, f64, f64, f64)> {
@@ -13,17 +13,8 @@ pub fn pcb_bounds(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<(f64, f6
         .iter()
         .find(|board| board.id == scope.board_id)?;
     let member_ids: BTreeSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    let mut bounds: Option<(f64, f64, f64, f64)> = None;
-    let mut include = |x: f64, y: f64| {
-        bounds = Some(bounds.map_or((x, x, y, y), |(min_x, max_x, min_y, max_y)| {
-            (min_x.min(x), max_x.max(x), min_y.min(y), max_y.max(y))
-        }));
-    };
-    for contour in accepted_board_contours(snapshot, &scope.board_id).iter() {
-        for point in &contour.points {
-            include(point.x, point.y);
-        }
-    }
+    let mut bounds = Bounds2::new();
+    bounds.include_contours(accepted_board_contours(snapshot, &scope.board_id).iter());
     for part in snapshot
         .document
         .parts
@@ -37,9 +28,9 @@ pub fn pcb_bounds(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<(f64, f6
             .find(|transform| transform.id == part.id)
             .map(|transform| transform.pose)
             .unwrap_or(part.pose);
-        include(pose.at.x, pose.at.y);
+        bounds.include_point(pose.at);
     }
-    bounds
+    bounds.into_tuple()
 }
 
 #[cfg(test)]

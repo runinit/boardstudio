@@ -1,30 +1,103 @@
-use boardstudio_model::matrix::splay::rotate;
-use boardstudio_model::model::{Contour, Pose2, Vec2};
+use boardstudio_model::model::{Contour, PartKind, Pose2, ProjectDoc, SceneDelta, Vec2};
+pub use boardstudio_web_ui_model::Bounds2;
+use boardstudio_web_ui_model::finding_navigation::{
+    CameraBasis, include_board_contours, matrix_keycap_size,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Bounds of the visible key rectangles and board contours in a 2D design view.
 pub fn key_and_contour_bounds(
     keys: impl IntoIterator<Item = (Pose2, Vec2)>,
     contours: &[Contour],
 ) -> Option<(f64, f64, f64, f64)> {
-    let mut bounds: Option<(f64, f64, f64, f64)> = None;
-    let mut include = |x: f64, y: f64| {
-        bounds = Some(bounds.map_or((x, x, y, y), |(min_x, max_x, min_y, max_y)| {
-            (min_x.min(x), max_x.max(x), min_y.min(y), max_y.max(y))
-        }));
-    };
+    let mut bounds = Bounds2::new();
     for (pose, size) in keys {
-        let (x, y) = (size.x / 2.0, size.y / 2.0);
-        for (x, y) in [(-x, -y), (-x, y), (x, -y), (x, y)] {
-            let corner = rotate(Vec2 { x, y }, pose.rotation, Vec2::default());
-            include(pose.at.x + corner.x, pose.at.y + corner.y);
+        bounds.include_rotated_rect(pose, size);
+    }
+    bounds.include_contours(contours);
+    bounds.into_tuple()
+}
+
+pub fn layout_canvas_bounds(
+    doc: &ProjectDoc,
+    scene: &SceneDelta,
+    board_id: &str,
+) -> Option<(f64, f64, f64, f64)> {
+    let board = doc.boards.iter().find(|b| b.id == board_id)?;
+    let mut bounds = Bounds2::new();
+    include_board_contours(doc, scene, board_id, &mut bounds);
+    let visible: BTreeSet<&str> = board.part_ids.iter().map(String::as_str).collect();
+    let parts: BTreeMap<_, _> = doc.parts.iter().map(|p| (p.id.as_str(), p)).collect();
+    let defs: BTreeMap<_, _> = doc.definitions.iter().map(|d| (d.id.as_str(), d)).collect();
+    let xforms: BTreeMap<_, _> = scene
+        .transforms
+        .iter()
+        .map(|t| (t.id.as_str(), t.pose))
+        .collect();
+    let matrices: Vec<_> = doc
+        .matrices
+        .iter()
+        .filter(|m| {
+            m.board_id.as_deref().is_none_or(|o| o == board_id)
+                || m.part_ids.iter().any(|id| visible.contains(id.as_str()))
+        })
+        .collect();
+    let mut matrix_caps = BTreeMap::new();
+    for m in &matrices {
+        let Some(proj) = scene.matrix_scenes.iter().find(|p| p.matrix_id == m.id) else {
+            continue;
+        };
+        for c in proj.cells.iter().filter(|c| c.enabled) {
+            if let Some(mid) = c.member_id.as_deref().filter(|id| visible.contains(id)) {
+                let part = parts.get(mid).copied();
+                let def = part
+                    .and_then(|p| defs.get(p.definition_id.as_str()).copied())
+                    .or_else(|| defs.get(m.definition_id.as_str()).copied());
+                matrix_caps.insert(mid, matrix_keycap_size(m, part, def));
+            } else {
+                bounds.include_rotated_rect(c.pose, m.pitch);
+            }
         }
     }
-    for contour in contours {
-        for point in &contour.points {
-            include(point.x, point.y);
+    for p in doc.parts.iter().filter(|p| visible.contains(p.id.as_str())) {
+        let pose = xforms.get(p.id.as_str()).copied().unwrap_or(p.pose);
+        bounds.include_point(pose.at);
+        let def = defs.get(p.definition_id.as_str()).copied();
+        let cap = def
+            .is_some_and(|d| matches!(d.kind, PartKind::Switch))
+            .then(|| {
+                matrix_caps
+                    .get(p.id.as_str())
+                    .copied()
+                    .or(p.keycap)
+                    .or_else(|| def.and_then(|d| d.keycap))
+            })
+            .flatten();
+        if let Some(size) = cap {
+            bounds.include_rotated_rect(pose, size);
+        } else if let Some(d) = def {
+            for pt in &d.courtyard {
+                bounds.include_local_point(pose, false, *pt);
+            }
         }
     }
-    bounds
+    Some(bounds.pad_or((-35.0, 35.0, -25.0, 25.0), 12.0))
+}
+
+pub fn aspect_bounds(bounds: (f64, f64, f64, f64), surface: (f64, f64)) -> (f64, f64, f64, f64) {
+    Bounds2::aspect(bounds, surface)
+}
+
+pub fn layout_camera_basis(
+    doc: &ProjectDoc,
+    scene: &SceneDelta,
+    board_id: &str,
+    surface: (f64, f64),
+) -> Option<CameraBasis> {
+    Some(CameraBasis {
+        bounds: aspect_bounds(layout_canvas_bounds(doc, scene, board_id)?, surface),
+        surface,
+    })
 }
 
 /// 2D canvas zoom limits shared by wheel and Zoom buttons. These are the pinned
@@ -236,8 +309,14 @@ pub fn bridge_camera_offset(viewport_bounds: (f64, f64, f64, f64), target: Vec2)
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ZOOM, MIN_ZOOM, bridge_camera_offset, step_zoom, wheel_zoom};
+    use super::{MAX_ZOOM, MIN_ZOOM, aspect_bounds, bridge_camera_offset, step_zoom, wheel_zoom};
     use boardstudio_model::model::Vec2;
+
+    #[test]
+    fn aspect_bounds_expands_without_cropping() {
+        let b = aspect_bounds((0.0, 100.0, 0.0, 50.0), (100.0, 100.0));
+        assert_eq!(b, (0.0, 100.0, -25.0, 75.0));
+    }
 
     #[test]
     fn wheel_zoom_is_clamped_and_does_not_move_past_a_limit() {

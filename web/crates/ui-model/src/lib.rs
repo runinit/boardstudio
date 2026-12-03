@@ -11,6 +11,8 @@
 pub(crate) use boardstudio_web_runtime::case_generation_lifecycle;
 pub(crate) use boardstudio_web_runtime::runtime;
 
+pub mod bounds;
+pub use bounds::Bounds2;
 pub mod finding_navigation;
 pub mod handoffs;
 pub mod instance_selection;

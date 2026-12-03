@@ -99,7 +99,6 @@ pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
     // instead change the objects built by setScene. Stack updates are safe
     // within the same PCB frame, and `[] -> [..]` shifts the PCB via `pcbZShift`.
     const FIELDS: &[&str] = &[
-        "kind",
         "theme",
         "boardStyle",
         "view",
@@ -124,8 +123,7 @@ pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
     }
     let battery_elevation_matches = next.get("battery").is_none_or(Value::is_null)
         || battery_stack_layer(old) == battery_stack_layer(next);
-    next["kind"] == "assembly"
-        && next["view"] == "assembled"
+    next["view"] == "assembled"
         && next["keepCamera"] == true
         && next["hidden"].as_array().is_some_and(Vec::is_empty)
         && (old_stack_empty || !next_stack_empty)
@@ -187,7 +185,7 @@ mod tests {
 
     fn scene() -> (Value, SceneMeshBuffers) {
         let input = json!({
-            "kind": "assembly", "theme": "light", "boardStyle": "pcb",
+            "theme": "light", "boardStyle": "pcb",
             "view": "assembled", "keepCamera": true, "hidden": [], "selectedLayer": "",
             "mechanicalStack": [{"id": "pcb", "z": 0.0}, {"id": "top", "z": 2.0}],
         });

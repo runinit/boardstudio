@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn reuse_tracks_exact_rows_across_board_and_asset_changes() {
         let input = json!({
-            "kind": "assembly", "view": "assembled", "keepCamera": true,
+            "view": "assembled", "keepCamera": true,
             "hidden": [], "mechanicalStack": []
         });
         let base = |at| {

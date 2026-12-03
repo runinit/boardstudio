@@ -414,7 +414,7 @@ pub fn focus_outline_gap(
     board_id: &str,
     gap_id: &str,
 ) {
-    let Some(bounds) = boardstudio_web_ui_model::finding_navigation::layout_canvas_bounds(
+    let Some(bounds) = boardstudio_web_ui_shared::layout_camera::layout_canvas_bounds(
         &snapshot.document,
         &snapshot.scene,
         board_id,

@@ -33,14 +33,13 @@ use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode}
 use boardstudio_model::model::{ProjectDoc, Vec2};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
-    finding_navigation::{layout_findings_for_display, presented_findings},
     selection::{self, SelectionAdapter},
     state::{FieldPreview, LayoutOwnerIdentity},
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
     canvas_navigation::CanvasNavigationState,
-    canvas_status_footer::{AnchorStatus, CanvasBottomDock, StatusFooter},
+    canvas_status_footer::AnchorStatus,
     canvas_surface::{SceneBounds, WorkspaceCanvasInput, use_workspace_canvas},
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
     workbench_actions::WorkbenchActions,
@@ -125,12 +124,10 @@ fn LayoutWorkspaceBody(
         .display_preview
         .clone()
         .unwrap_or_else(|| snapshot.scene.clone());
-    let owner = LayoutOwnerIdentity {
-        scope: Some(render_scope.clone()),
-        token: model.accepted.as_ref().map(|s| s.token),
-        revision: model.accepted.as_ref().map(|s| s.document.revision),
-        workspace: Workspace::Layout,
-    };
+    let owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
+        &runtime,
+        Workspace::Layout,
+    );
 
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,
@@ -280,32 +277,10 @@ fn LayoutWorkspaceBody(
             detail: anchor_readout_text(&badge.label),
         }
     });
-    let dock = if assembly_3d {
-        // CanvasDockState's 3D summary has no Anchor input. Render the shared dock
-        // directly with Layout's Anchor status and its context-provided 3D controls.
-        let findings = layout_findings_for_display(
-            &snapshot.scene.findings,
-            model
-                .display_preview
-                .as_ref()
-                .map(|preview| preview.findings.as_slice()),
-        );
-        let footer = StatusFooter::from_findings(&presented_findings(&findings, &document));
-        rsx! {
-            CanvasBottomDock {
-                findings_errors: footer.errors,
-                findings_warnings: footer.warnings,
-                findings_detail: footer.detail,
-                anchor: anchor_status,
-                view_mode: Some(assembly_3d),
-                on_view_mode: Some(ctx.on_view_mode),
-            }
-        }
-    } else {
+    let dock =
         canvas_out
             .dock_state
-            .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode))
-    };
+            .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode));
     let ctx = Rc::new(ctx);
     let inspector_data = LayoutInspectorData(ctx.clone());
     let has_selection_context =

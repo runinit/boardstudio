@@ -105,12 +105,8 @@ fn KeymapWorkspaceBody(
         move || instance_selection.is_current(&runtime.model())
     });
     let model = runtime.model();
-    let layout_owner = LayoutOwnerIdentity {
-        scope: Some(render_scope.clone()),
-        token: Some(snapshot.token),
-        revision: Some(snapshot.document.revision),
-        workspace: workspace(),
-    };
+    let layout_owner =
+        boardstudio_web_ui_model::selection::current_layout_owner(&runtime, workspace);
     let current_scope = Some(render_scope.clone());
     let fit = use_clearance_assessment(&model, current_scope.as_ref());
     let layer_source = Some(LayerSource {

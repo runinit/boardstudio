@@ -473,9 +473,9 @@ pub fn owns_session_gesture(
 /// The accepted project, board and instance are still the ones `scope` names.
 pub use crate::tree::active_board_scope_matches;
 
-pub fn current_layout_owner(
+pub fn layout_owner_for_workspace(
     runtime: &Runtime,
-    workspace: Signal<Workspace>,
+    workspace: Workspace,
 ) -> crate::state::LayoutOwnerIdentity {
     let model = runtime.model();
     crate::state::LayoutOwnerIdentity {
@@ -485,8 +485,15 @@ pub fn current_layout_owner(
             .accepted
             .as_ref()
             .map(|snapshot| snapshot.document.revision),
-        workspace: workspace(),
+        workspace,
     }
+}
+
+pub fn current_layout_owner(
+    runtime: &Runtime,
+    workspace: Signal<Workspace>,
+) -> crate::state::LayoutOwnerIdentity {
+    layout_owner_for_workspace(runtime, workspace())
 }
 
 pub fn layout_owner_is_current(
