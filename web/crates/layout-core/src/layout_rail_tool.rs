@@ -144,12 +144,15 @@ pub fn transform_tools(
         };
     }
     match context {
-        TreeContext::Column { .. } => match active {
-            Some(Tool::Offset) => vec![Tool::Offset, Tool::Splay],
-            Some(Tool::Origin) => vec![Tool::Stagger, Tool::Origin],
-            Some(Tool::Spread) => vec![Tool::Spread, Tool::Splay],
-            _ => vec![Tool::Stagger, Tool::Splay],
-        },
+        TreeContext::Column { .. } => {
+            vec![
+                Tool::Stagger,
+                Tool::Offset,
+                Tool::Spread,
+                Tool::Splay,
+                Tool::Origin,
+            ]
+        }
         TreeContext::Row { .. } => vec![Tool::Offset, Tool::Shift, Tool::Bend],
         TreeContext::Key { .. } => vec![Tool::Shift, Tool::Bend],
         // Ticket 08: the rail of a matrix ends in the Anchor token. The
@@ -272,18 +275,22 @@ mod tests {
     fn explicit_offset_and_origin_activate_the_named_canvas_handle() {
         use LayoutTransformTool as Tool;
         let column = context_of("column");
+        let all_column = vec![
+            Tool::Stagger,
+            Tool::Offset,
+            Tool::Spread,
+            Tool::Splay,
+            Tool::Origin,
+        ];
         assert_eq!(
             transform_tools(&column, Some(Tool::Offset), true, None),
-            vec![Tool::Offset, Tool::Splay]
+            all_column
         );
         assert_eq!(
             transform_tools(&column, Some(Tool::Origin), true, None),
-            vec![Tool::Stagger, Tool::Origin]
+            all_column
         );
-        assert_eq!(
-            transform_tools(&column, None, true, None),
-            vec![Tool::Stagger, Tool::Splay]
-        );
+        assert_eq!(transform_tools(&column, None, true, None), all_column);
         // Ticket 05: a Row keeps its shipped Offset next to Shift and Bend;
         // a Key offers Shift and Bend.
         assert_eq!(

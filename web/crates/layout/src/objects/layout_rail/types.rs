@@ -63,6 +63,13 @@ pub(super) struct Token(
 pub(super) type StagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
 pub(super) type RailPlacement = (f64, f64, bool, f64);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RailShelfState {
+    Closed,
+    Hover,
+    Pinned,
+}
+
 pub(super) fn context_column(context: &TreeContext) -> Option<u32> {
     match context {
         TreeContext::Column { column, .. } | TreeContext::Key { column, .. } => Some(*column),
