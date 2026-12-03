@@ -172,9 +172,8 @@ pub(crate) mod ui {
         MechanicalGeometry, MechanicalPurpose, MechanicalPurposeMapping, Vec2,
     };
     use boardstudio_web_ui_model::Workspace;
-    use boardstudio_web_ui_shared::inspector_fields::{
-        InspectorSection, NumericField, SelectField,
-    };
+    use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField};
+    use boardstudio_web_ui_shared::inspector_primitives::{PanelAccordion, SubSection};
     use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
     use boardstudio_web_ui_shared::ui::{
         alert::{Alert, AlertVariant},
@@ -371,7 +370,7 @@ pub(crate) mod ui {
             .map(|source| source.source.clone());
         let save_id = definition.id.clone();
         rsx! {
-            InspectorSection { title: format!("{} fit", definition.name),
+            PanelAccordion { title: format!("{} fit", definition.name), default_open: true,
                 Button { onclick: move |_| on_close.call(()), "Cancel" }
                 if show_family {
                     SelectField::<Option<MechanicalSwitchFamily>> {
@@ -435,7 +434,7 @@ pub(crate) mod ui {
                     }
                 }
                 if let Some(footprint) = footprint {
-                    InspectorSection { title: "Footprint geometry",
+                    SubSection { title: "Footprint geometry",
                         Button { disabled: busy(),
                             onclick: { let footprint = footprint.clone(); move |_| load.call(GeometryRequest::KiCad { source: footprint.clone(), apply: false }) },
                             "Read KiCad layers"
@@ -508,7 +507,7 @@ pub(crate) mod ui {
         };
 
         rsx! {
-            InspectorSection { title: if clearance { "Component clearances" } else { "Plate cutouts" },
+            SubSection { title: if clearance { "Component clearances" } else { "Plate cutouts" },
                 Button { onclick: move |_| draft.with_mut(|profile| {
                     profile_contours(profile, clearance).push([(-2.5, -2.5), (2.5, -2.5), (2.5, 2.5), (-2.5, 2.5)].map(|(x, y)| Vec2 { x, y }).into());
                 }), if clearance { "Add clearance" } else { "Add cutout" } }

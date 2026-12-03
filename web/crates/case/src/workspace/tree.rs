@@ -252,11 +252,9 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
     );
     rsx! {
         div { class: "od-panel-stack",
-            section { class: "od-panel-section", "aria-label": "Case assembly tree",
-                boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
-                    title: "Case assembly tree".to_owned(),
-                    badge: format!("{} items", rows.len()),
-                }
+            boardstudio_web_ui_shared::inspector_primitives::PanelSection {
+                title: "Case assembly tree".to_owned(),
+                badge: format!("{} items", rows.len()),
                 div { role: "tree", "aria-label": "Case assembly", class: "objects-tree-list",
                     for row in rows {
                         {
@@ -307,10 +305,10 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
                                                 on_display.call(DisplayRequest { target_scope: vis_scope.clone(), id: id.clone(), action: DisplayAction::ToggleVisibility });
                                             },
                                             ToggleItem { index: 0usize, aria_label: if vis { "Hide {row.label}" } else { "Show {row.label}" }, class: "h-6 w-6 min-h-6 min-w-6 p-0 [@media(pointer:coarse)]:min-h-control-touch [@media(pointer:coarse)]:min-w-control-touch",
-                                                svg { class: "size-3.5 fill-none stroke-current stroke-[1.6]", view_box: "0 0 24 24", "aria-hidden": "true",
-                                                    path { d: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z" }
-                                                    path { d: "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6" }
-                                                    if !vis { path { d: "m3 3 18 18" } }
+                                                if vis {
+                                                    boardstudio_web_ui_shared::ui::icons::Eye { class: "size-3.5" }
+                                                } else {
+                                                    boardstudio_web_ui_shared::ui::icons::EyeOff { class: "size-3.5" }
                                                 }
                                             }
                                         }

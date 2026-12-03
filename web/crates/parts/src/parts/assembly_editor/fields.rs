@@ -13,9 +13,8 @@ type MemberEdit = Rc<dyn Fn(&mut AssemblyMember)>;
 fn member_edit(edit: impl Fn(&mut AssemblyMember) + 'static) -> MemberEdit {
     Rc::new(edit)
 }
-use boardstudio_web_ui_shared::inspector_fields::{
-    FilePickerButton, InspectorSection, TOUCH_CLS, ToggleField,
-};
+use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, TOUCH_CLS, ToggleField};
+use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 
 #[component]
 pub(super) fn AssemblyDraftFields(
@@ -510,7 +509,7 @@ fn AssemblyModelFields(
     edit: Callback<MemberEdit>,
 ) -> Element {
     rsx! {
-        InspectorSection { title: "Model {index + 1}",
+        DisclosureCard { title: format!("Model {}", index + 1), default_open: true,
             SelectField::<String> {
                 label: "Asset", value: "{model.asset_id}",
                 options: model_option_rows(&options, Some(model.asset_id.as_str()), "Saved model asset unavailable"),

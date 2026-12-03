@@ -51,6 +51,166 @@ pub fn SectionHeading(
     }
 }
 
+/// Static open right-panel section (`<section class="od-panel-section">`) with [`SectionHeading`].
+#[component]
+pub fn PanelSection(
+    title: String,
+    #[props(into, optional)] aria_label: Option<String>,
+    #[props(into, optional)] badge: Option<String>,
+    #[props(default)] badge_tone: StatusBadgeTone,
+    #[props(into, optional)] tabindex: Option<String>,
+    children: Element,
+) -> Element {
+    let label = aria_label.unwrap_or_else(|| title.clone());
+    rsx! {
+        section { class: "od-panel-section", "aria-label": "{label}", tabindex: tabindex,
+            SectionHeading { title, badge, badge_tone }
+            {children}
+        }
+    }
+}
+
+/// Top-level collapsible right-panel accordion (`<details class="od-panel-section od-panel-accordion">`).
+///
+/// Uses the uppercase 11px `.od-section-title` header as `<summary>` with an optional
+/// [`StatusBadge`] and a right-aligned chevron that rotates 180deg when open, matching
+/// OpenDesign Workbench v2's `.case-settings-accordion` / `.pin-overrides` methodology.
+/// Set `lazy: true` to defer mounting heavy children until the accordion is first opened.
+#[component]
+pub fn PanelAccordion(
+    title: String,
+    #[props(into, optional)] aria_label: Option<String>,
+    #[props(into, optional)] badge: Option<String>,
+    #[props(default)] badge_tone: StatusBadgeTone,
+    #[props(default)] default_open: bool,
+    #[props(default)] lazy: bool,
+    #[props(into, optional)] finding_key: Option<String>,
+    children: Element,
+) -> Element {
+    let is_open = use_signal(|| default_open);
+    let ever_opened = use_signal(|| default_open);
+    #[cfg(target_arch = "wasm32")]
+    let listener =
+        use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<crate::DomEventListener>)));
+    let on_mount = move |event: MountedEvent| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use boardstudio_web_host::dom;
+            let Some(details) = dom::mounted_element(&event) else {
+                return;
+            };
+            let target = details.clone();
+            let mut is_open = is_open;
+            let mut ever_opened = ever_opened;
+            let mut sync_open = move || {
+                let open = dom::has_attribute(&details, "open");
+                if open && !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
+                if *is_open.peek() != open {
+                    is_open.set(open);
+                }
+            };
+            *listener.borrow_mut() = crate::DomEventListener::listen(
+                target.as_web_sys().as_ref(),
+                "toggle",
+                false,
+                move |_| sync_open(),
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = event;
+    };
+    let label = aria_label.unwrap_or_else(|| title.clone());
+    let mount_children = !lazy || ever_opened();
+    rsx! {
+        details {
+            class: "od-panel-section od-panel-accordion",
+            "aria-label": "{label}",
+            open: is_open(),
+            onmounted: on_mount,
+            summary { class: "od-section-title",
+                h2 { class: "m-0 [font-size:inherit] [font-weight:inherit] [letter-spacing:inherit] [line-height:inherit] [color:inherit]", "{title}" }
+                div { class: "od-accordion-meta",
+                    if let Some(badge) = badge {
+                        StatusBadge { label: badge, tone: badge_tone }
+                    }
+                    crate::ui::icons::ChevronDown { class: "od-accordion-chevron" }
+                }
+            }
+            div { class: "od-accordion-reveal",
+                div {
+                    class: "od-accordion-content",
+                    tabindex: finding_key.as_ref().map(|_| "-1"),
+                    "data-case-finding": finding_key,
+                    if mount_children {
+                        {children}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Flat labeled sub-block (`.od-subsection`) for grouping controls inside a [`PanelAccordion`]
+/// without nesting another collapsible disclosure card.
+#[component]
+pub fn SubSection(
+    title: String,
+    #[props(into, optional)] badge: Option<String>,
+    #[props(default)] badge_tone: StatusBadgeTone,
+    #[props(into, optional)] finding_key: Option<String>,
+    children: Element,
+) -> Element {
+    rsx! {
+        div {
+            class: "od-subsection",
+            tabindex: finding_key.as_ref().map(|_| "-1"),
+            "data-case-finding": finding_key,
+            div { class: "od-group-label",
+                h3 { class: "m-0 [font-size:inherit] [font-weight:inherit] [letter-spacing:inherit] [line-height:inherit] [color:inherit]", "{title}" }
+                if let Some(badge) = badge {
+                    StatusBadge { label: badge, tone: badge_tone }
+                }
+            }
+            {children}
+        }
+    }
+}
+
+/// Repeatable item card (`<fieldset class="od-item-card">`) for editable list items
+/// (e.g. hardware, critical fits, openings, mounts, attachments, sandwich layers).
+#[component]
+pub fn ItemCard(
+    title: String,
+    #[props(into, optional)] badge: Option<String>,
+    #[props(default)] badge_tone: StatusBadgeTone,
+    #[props(optional)] action: Option<Element>,
+    children: Element,
+) -> Element {
+    rsx! {
+        fieldset { class: "od-item-card",
+            legend { class: "sr-only", "{title}" }
+            div { class: "od-item-card-head",
+                span { class: "od-item-card-title", "aria-hidden": "true", "{title}" }
+                if badge.is_some() || action.is_some() {
+                    div { class: "od-item-card-meta",
+                        if let Some(badge) = badge {
+                            StatusBadge { label: badge, tone: badge_tone }
+                        }
+                        if let Some(action) = action {
+                            {action}
+                        }
+                    }
+                }
+            }
+            div { class: "od-item-card-body",
+                {children}
+            }
+        }
+    }
+}
+
 /// Dashed-bottom key/value summary row with tabular numerals (`wrap: true` allows long values to wrap cleanly).
 #[component]
 pub fn KeyValueRow(
@@ -106,18 +266,7 @@ pub fn FindingCard(title: String, message: String, #[props(default)] is_error: b
     rsx! {
         div {
             class: if is_error { "od-finding-row is-error" } else { "od-finding-row" },
-            svg {
-                view_box: "0 0 24 24",
-                fill: "none",
-                stroke: "currentColor",
-                stroke_width: "1.7",
-                stroke_linecap: "round",
-                stroke_linejoin: "round",
-                "aria-hidden": "true",
-                path { d: "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" }
-                path { d: "M12 9v4" }
-                path { d: "M12 17h.01" }
-            }
+            crate::ui::icons::TriangleAlert {}
             div { class: "min-w-0",
                 strong { "{title}" }
                 p { "{message}" }
@@ -322,16 +471,7 @@ pub fn DisclosureCard(
     rsx! {
         details { class: "od-disclosure", open: is_open(), onmounted: on_mount,
             summary {
-                svg {
-                    view_box: "0 0 24 24",
-                    fill: "none",
-                    stroke: "currentColor",
-                    stroke_width: "1.8",
-                    stroke_linecap: "round",
-                    stroke_linejoin: "round",
-                    "aria-hidden": "true",
-                    path { d: "m9 18 6-6-6-6" }
-                }
+                crate::ui::icons::ChevronRight {}
                 span { class: "min-w-0 flex-1 truncate", "{title}" }
                 if let Some(badge) = badge {
                     StatusBadge { label: badge, tone: badge_tone }
@@ -466,5 +606,48 @@ mod tests {
             .count();
         assert_eq!(disabled_count, 2);
         assert_eq!(titled_count, 2);
+    }
+
+    #[test]
+    fn panel_accordion_renders_details_and_respects_lazy_mounting() {
+        fn fixture() -> Element {
+            let eager_marker = "eager";
+            let lazy_marker = "lazy";
+            rsx! {
+                PanelAccordion {
+                    title: "Openings & hardware".to_owned(),
+                    badge: "2".to_owned(),
+                    default_open: false,
+                    SubSection {
+                        title: "Battery".to_owned(),
+                        finding_key: "battery".to_owned(),
+                        span { "data-marker": "{eager_marker}", "Eager body" }
+                    }
+                }
+                PanelAccordion {
+                    title: "Manufacturing overrides".to_owned(),
+                    default_open: false,
+                    lazy: true,
+                    span { "data-marker": "{lazy_marker}", "Lazy body" }
+                }
+            }
+        }
+
+        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
+        let has_attr = |attr_name: &str, expected: &str| {
+            edits.iter().any(|edit| {
+                matches!(
+                    edit,
+                    Mutation::SetAttribute {
+                        name,
+                        value: AttributeValue::Text(value),
+                        ..
+                    } if *name == attr_name && value == expected
+                )
+            })
+        };
+        assert!(has_attr("data-case-finding", "battery"));
+        assert!(has_attr("data-marker", "eager"));
+        assert!(!has_attr("data-marker", "lazy"));
     }
 }

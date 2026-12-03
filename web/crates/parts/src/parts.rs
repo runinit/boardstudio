@@ -9,11 +9,11 @@ pub use boardstudio_web_catalogue::bundled::{
 };
 use boardstudio_web_catalogue::catalogue;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
+use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
     callout::Callout,
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     field::Field,
     input::InputType,
     input_group::{InputGroup, InputGroupInput},
@@ -267,9 +267,8 @@ pub fn AddObjectComponentChooser(
             let groups = add_object_groups(&choices);
             rsx! {
                 for (label, items) in groups {
-                    Collapsible { key: "{label}", class: "py-1", default_open: label == "Components",
-                        CollapsibleTrigger { class: TOUCH_CLS, "{label}" }
-                        CollapsibleContent { class: "data-[open=false]:hidden", ItemGroup { class: "gap-px",
+                    DisclosureCard { key: "{label}", title: label.to_owned(), default_open: label == "Components",
+                        ItemGroup { class: "gap-px",
                             for entry in items {
                                 { let definition_id = entry.definition.id.clone();
                                   let kind = entry.definition.kind.clone();
@@ -283,7 +282,7 @@ pub fn AddObjectComponentChooser(
                                   } }
                                 }
                             }
-                        } }
+                        }
                     }
                 }
             }
@@ -503,10 +502,9 @@ pub fn PartsInspectorPanel(
                     {
                         let info = assembly_editor::preset_info(preset_id);
                         rsx! {
-                            section { class: "od-panel-section", "aria-label": "Assembly mounting",
-                                boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
-                                    title: format!("Mounting · {}", info.name),
-                                }
+                            boardstudio_web_ui_shared::inspector_primitives::PanelSection {
+                                title: format!("Mounting · {}", info.name),
+                                aria_label: "Assembly mounting",
                                 boardstudio_web_ui_shared::inspector_primitives::ChoiceRow::<bool> {
                                     aria_label: format!("Mounting mode for {}", info.name),
                                     value: info.hotswap,
@@ -580,10 +578,8 @@ pub fn PartsInspectorPanel(
                     {
                         let created_cb = on_created.unwrap_or(noop_created);
                         rsx! {
-                            section { class: "od-panel-section", "aria-label": "Create or import",
-                                boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
-                                    title: "Create or import".to_owned(),
-                                }
+                            boardstudio_web_ui_shared::inspector_primitives::PanelSection {
+                                title: "Create or import".to_owned(),
                                 crate::presentation::parts_import_footprint::ImportKiCadFootprintAction {
                                     scope: scope.clone(),
                                     view_generation,

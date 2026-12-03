@@ -10,11 +10,11 @@ use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::{HardwareOutput, ModuleDefinition, PartDefinition, Side};
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
+use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 use boardstudio_web_ui_shared::local_pan_zoom::PanZoomSvg;
 use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_joined};
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     table::{Table, TableBody, TableCell, TableRow},
 };
 use dioxus::prelude::*;
@@ -307,13 +307,12 @@ pub fn ModuleInspector(
             }
         }
         if !definition.gates.is_empty() {
-            Collapsible { keep_mounted: true,
-                CollapsibleTrigger { class: TOUCH_CLS, "Review {gate_count} remaining {gate_noun}" }
-                CollapsibleContent { class: "data-[open=false]:hidden", ul {
+            DisclosureCard { title: format!("Review {gate_count} remaining {gate_noun}"),
+                ul {
                     for gate in &definition.gates {
                         li { "{gate.message}" }
                     }
-                } }
+                }
             }
         }
         a { href: "{source_url}", target: "_blank", rel: "noreferrer", "Pinned source ↗" }

@@ -6,7 +6,7 @@ use boardstudio_application::{
 use boardstudio_model::model::EditOperation;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::TextCommitField;
-use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, SectionHeading};
+use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, PanelSection};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use dioxus::prelude::*;
@@ -294,8 +294,10 @@ fn BoardInspectorBody(
     let owner = projection.owner.clone();
     let accepted_name = projection.owner.accepted_name.clone();
     rsx! {
-        div { class: "od-panel-section", aria_label: "Board Inspector",
-            SectionHeading { title: "Board outline".to_owned(), badge: projection.outline_status }
+        PanelSection {
+            title: "Board outline".to_owned(),
+            aria_label: "Board Inspector",
+            badge: projection.outline_status,
             TextCommitField {
                 label: "Board name".to_owned(),
                 value: accepted_name.clone(),

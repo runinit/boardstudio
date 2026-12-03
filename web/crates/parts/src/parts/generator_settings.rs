@@ -628,10 +628,10 @@ fn GeneratorForm(
         return rsx! {};
     }
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Generator settings",
-            boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
-                title: "Footprint options".to_owned(),
-            }
+        boardstudio_web_ui_shared::inspector_primitives::PanelAccordion {
+            title: "Footprint options".to_owned(),
+            aria_label: "Generator settings".to_owned(),
+            default_open: false,
             for group in groups {
                 {
                     let group_entries = entries.iter().filter(|entry| entry.group == group);
@@ -639,10 +639,9 @@ fn GeneratorForm(
                         rsx! {}
                     } else {
                         rsx! {
-                            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                            boardstudio_web_ui_shared::inspector_primitives::SubSection {
                                 key: "{group}",
                                 title: group.to_owned(),
-                                default_open: false,
                                 fieldset {
                                     class: "grid gap-2",
                                     "aria-label": "{group}",

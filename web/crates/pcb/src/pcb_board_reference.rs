@@ -3,8 +3,9 @@ use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::{Asset, BoardReference};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
-    FilePickerButton, InspectorSection, NumericField, SelectField, TOUCH_CLS, ToggleField,
+    FilePickerButton, NumericField, SelectField, TOUCH_CLS, ToggleField,
 };
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::html::FileData as File;
@@ -714,7 +715,7 @@ pub fn Editor(
     let mut error_signal = error;
 
     rsx! {
-        InspectorSection { title: "Routed PCB reference", default_open: false,
+        PanelAccordion { title: "Routed PCB reference", default_open: false,
             p { "Preview a routed KiCad board with the case. Replace this reference after editing routing in KiCad." }
             FilePickerButton {
                     label: if reference.is_some() { "Replace KiCad board" } else { "Import KiCad board" },

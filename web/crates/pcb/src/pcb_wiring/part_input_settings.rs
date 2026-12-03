@@ -3,15 +3,15 @@
 //! through the inspector's plain edit handlers.
 use super::part_connections::{board_nets, net_on_board};
 use super::part_input_projection::{binding_schema, project, validate_parameter_value};
-use super::{PartNetEditAction, PartNetEditRequest, PcbWiringSource, WIRING_CARD_CLS};
+use super::{PartNetEditAction, PartNetEditRequest, PcbWiringSource};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{EditOperation, PressScanMode};
 use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
-    InspectorSection, NumericField, SelectField, TOUCH_CLS, TextField,
+    NumericField, SelectField, TOUCH_CLS, TextField,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    KeyValueRow, SectionHeading, StatusBadgeTone, SummaryCard,
+    KeyValueRow, PanelSection, StatusBadgeTone, SubSection, SummaryCard,
 };
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
@@ -284,12 +284,11 @@ pub fn PartSection(props: PartSectionProps) -> Element {
     let editable = props.editable;
     let on_clear = props.on_clear;
     rsx! {
-        section { class: "od-panel-section", aria_label: "Selected peripheral",
-            SectionHeading {
-                title: "Selected peripheral".to_owned(),
-                badge: "Selected".to_owned(),
-                badge_tone: StatusBadgeTone::Ready,
-            }
+        PanelSection {
+            title: "Selected peripheral".to_owned(),
+            aria_label: "Selected peripheral",
+            badge: "Selected".to_owned(),
+            badge_tone: StatusBadgeTone::Ready,
             SummaryCard {
                 title: format!("{} · {}", part.reference, definition.name),
                 subtitle: format!("{assigned_pins} net pins assigned on {}", board.name),
@@ -417,7 +416,7 @@ fn PartInputSection(
     };
     rsx! {
         if let Some(scan_mode) = projection.press_mode {
-            div { class: "{WIRING_CARD_CLS}", InspectorSection { default_open: true, title: "Press input",
+            SubSection { title: "Press input",
                 SelectField::<String> {
                     label: "Scan mode", aria_label: "Press scan mode",
                     value: scan_mode_text(scan_mode).to_owned(), disabled: read_only,
@@ -426,7 +425,7 @@ fn PartInputSection(
                         .chain([("direct".into(), "Direct GPIO".into()), ("unassigned".into(), "Unassigned".into())]).collect(),
                 }
                 p { class: "pb-2", "Rotation uses separate GPIOs. Apply the board wiring plan after changing the press connection." }
-            } }
+            }
         }
         match schema_state {
             Some(Ok(schema)) => {
@@ -437,7 +436,7 @@ fn PartInputSection(
                     rsx! {}
                 } else {
                     rsx! {
-                        div { class: "{WIRING_CARD_CLS}", InspectorSection { default_open: true, title: "Generator bindings",
+                        SubSection { title: "Generator bindings",
                             for (name, kind) in fields {
                                 if kind == "net" {
                                     {
@@ -524,7 +523,7 @@ fn PartInputSection(
                                     }
                                 }
                             }
-                        } }
+                        }
                     }
                 }
             }
@@ -580,12 +579,11 @@ pub fn switch_section(source: &PcbWiringSource, on_edit_board_wiring: EventHandl
     let all_mapped =
         !terminal_nets.is_empty() && terminal_nets.iter().all(|(_, net)| net.is_some());
     rsx! {
-        section { class: "od-panel-section", aria_label: "Selected switch",
-            SectionHeading {
-                title: "Selected key".to_owned(),
-                badge: if all_mapped { "Auto-mapped".to_owned() } else { "Unmapped pins".to_owned() },
-                badge_tone: if all_mapped { StatusBadgeTone::Ready } else { StatusBadgeTone::Warn },
-            }
+        PanelSection {
+            title: "Selected key".to_owned(),
+            aria_label: "Selected switch",
+            badge: if all_mapped { "Auto-mapped".to_owned() } else { "Unmapped pins".to_owned() },
+            badge_tone: if all_mapped { StatusBadgeTone::Ready } else { StatusBadgeTone::Warn },
             SummaryCard {
                 title: format!("{} · {}", part.reference, definition.name),
                 subtitle: "Switch wiring is inherited automatically from its key matrix.".to_owned(),

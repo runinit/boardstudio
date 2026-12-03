@@ -12,8 +12,9 @@ use boardstudio_web_ui_model::{
     tree::{ScopedTreeContext, TreeContext},
 };
 use boardstudio_web_ui_shared::inspector_fields::{
-    InspectorSection, NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
+    NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
 };
+use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -512,7 +513,7 @@ fn PcbMountedModuleInspector(
                 disabled_reason: (!editable).then(|| "Module is read-only".to_owned()),
                 on_commit: move |checked| edit_module_draft(changes, accepted, |value| value.detached = checked)
             }
-            InspectorSection { title: "VIK connection",
+            DisclosureCard { title: "VIK connection", default_open: true,
                 ToggleField { label: "Assign host connection",
                     checked: draft().connection.is_some(),
                     disabled_reason: (!editable).then(|| "Module is read-only".to_owned()),
@@ -615,7 +616,7 @@ fn PcbMountedModuleInspector(
                 }
             }
             if definition.circuit.is_some() {
-                InspectorSection { title: "Use circuit on PCB",
+                DisclosureCard { title: "Use circuit on PCB", default_open: true,
                     p { "Creates an independent, editable copy. Choose host nets for explicit joins; other nets remain local to this copy." }
                     for port in circuit_nets.clone() {
                         SelectField::<String> { key: "{port}", label: format!("{} joins", port.to_uppercase()),
@@ -653,7 +654,7 @@ fn PcbMountedModuleInspector(
                     }
                 }
             }
-            InspectorSection { title: "Individual components",
+            DisclosureCard { title: "Individual components", default_open: true,
                 p { "Place available source footprints independently. Component heights and assembly completeness need separate review." }
                 if definition.circuit.is_some() {
                     for constituent in constituent_actions.clone() {

@@ -11,7 +11,7 @@ use boardstudio_web_ui_shared::inspector_fields::{
     SelectField, TOUCH_CLS, TextCommitField, TextField,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    DisclosureCard, KeyValueRow, SectionHeading, StatusBadgeTone,
+    DisclosureCard, KeyValueRow, PanelAccordion, PanelSection, StatusBadgeTone,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -48,11 +48,10 @@ pub fn KeymapNavigation(
 
     rsx! {
         div { class: "od-panel-stack",
-            section { class: "od-panel-section", "aria-label": "Keymap layers list",
-                SectionHeading {
-                    title: "Keymap layers".to_owned(),
-                    badge: format!("{}", view.layers.len()),
-                }
+            PanelSection {
+                title: "Keymap layers".to_owned(),
+                aria_label: "Keymap layers list",
+                badge: format!("{}", view.layers.len()),
                 div { class: "grid gap-0.5", role: "group", aria_label: "Layer list",
                     for (index, layer) in view.layers.iter().enumerate() {
                         {
@@ -66,18 +65,7 @@ pub fn KeymapNavigation(
                                     aria_pressed: is_active,
                                     onclick: move |_| on_layer.call(id.clone()),
                                     span { class: "objects-tree-glyph",
-                                        svg {
-                                            view_box: "0 0 24 24",
-                                            fill: "none",
-                                            stroke: "currentColor",
-                                            stroke_width: "1.6",
-                                            stroke_linecap: "round",
-                                            stroke_linejoin: "round",
-                                            "aria-hidden": "true",
-                                            path { d: "m12 2 10 5-10 5L2 7l10-5Z" }
-                                            path { d: "m2 12 10 5 10-5" }
-                                            path { d: "m2 17 10 5 10-5" }
-                                        }
+                                        boardstudio_web_ui_shared::ui::icons::Layers {}
                                     }
                                     span { class: "objects-tree-label", "{index}: {layer.name}" }
                                     span { class: "objects-tree-meta", "{key_count} keys" }
@@ -93,9 +81,7 @@ pub fn KeymapNavigation(
                         class: TOUCH_CLS,
                         disabled: !layer_operations_enabled || view.layers.len() >= 32,
                         onclick: move |_| on_layer_operation.call(KeymapLayerOperation::Add),
-                        svg { class: "size-4 fill-none stroke-current", view_box: "0 0 24 24", stroke_width: "2", "aria-hidden": "true",
-                            path { d: "M12 5v14M5 12h14" }
-                        }
+                        boardstudio_web_ui_shared::ui::icons::Plus {}
                         "Add layer"
                     }
                     if let Some(layer) = active.filter(|_| active_idx > 0) {
@@ -133,11 +119,10 @@ pub fn KeymapNavigation(
                 }
             }
 
-            section { class: "od-panel-section", "aria-label": "Macros & encoders", tabindex: "-1",
-                SectionHeading {
-                    title: "Macros & encoders".to_owned(),
-                    badge: (!macros.is_empty() || !encoder_rows.is_empty()).then(|| format!("{}", macros.len() + encoder_rows.len())),
-                }
+            PanelSection {
+                title: "Macros & encoders".to_owned(),
+                badge: (!macros.is_empty() || !encoder_rows.is_empty()).then(|| format!("{}", macros.len() + encoder_rows.len())),
+                tabindex: "-1",
                 if !macros.is_empty() || !encoder_rows.is_empty() {
                     div { class: "grid gap-0.5",
                         for item in macros.iter() {
@@ -157,15 +142,14 @@ pub fn KeymapNavigation(
                 }
             }
 
-            section { class: "od-panel-section", "aria-label": "Key finder",
-                DisclosureCard {
-                    title: format!("Find a key ({key_count})"),
-                    default_open: false,
-                    KeymapKeyFinder {
-                        view,
-                        search_id: format!("keymap-key-search-{}", dioxus::core::current_scope_id().0),
-                        on_select_key,
-                    }
+            PanelAccordion {
+                title: "Key finder".to_owned(),
+                badge: key_count.to_string(),
+                default_open: false,
+                KeymapKeyFinder {
+                    view,
+                    search_id: format!("keymap-key-search-{}", dioxus::core::current_scope_id().0),
+                    on_select_key,
                 }
             }
         }
@@ -251,20 +235,17 @@ pub fn KeymapPanel(
                 on_commit: on_binding_commit,
             }
 
-            section { class: "od-panel-section", "aria-label": "Encoder bindings", tabindex: "-1",
-                SectionHeading {
-                    title: "Encoder bindings".to_owned(),
-                    badge: (encoder_count > 0).then(|| encoder_count.to_string()),
-                }
+            PanelSection {
+                title: "Encoder bindings".to_owned(),
+                badge: (encoder_count > 0).then(|| encoder_count.to_string()),
+                tabindex: "-1",
                 {encoders_editor}
             }
 
-            section { class: "od-panel-section", "aria-label": "{zmk_title}",
-                SectionHeading {
-                    title: zmk_title.clone(),
-                    badge: format!("{assigned}/{total} assigned"),
-                    badge_tone,
-                }
+            PanelSection {
+                title: zmk_title.clone(),
+                badge: format!("{assigned}/{total} assigned"),
+                badge_tone,
                 match zmk_snippet {
                     Ok(snippet) => rsx! { pre { class: "od-code-block", "{snippet}" } },
                     Err(message) => rsx! { p { class: "od-hint", "{message}" } },
@@ -327,8 +308,7 @@ fn KeymapSelectedBindingSection(
         .and_then(|map| map.layers.get(layer_index));
 
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Selected binding", tabindex: "-1",
-            SectionHeading { title: "Selected binding".to_owned() }
+        PanelSection { title: "Selected binding".to_owned(), tabindex: "-1",
             if let Some(msg) = binding_error {
                 Alert { variant: AlertVariant::Destructive, "{msg}" }
             }

@@ -20,10 +20,10 @@ use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::MechanicalAssembly;
 use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
 use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
+use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     item::{Item, ItemSize},
 };
 use dioxus::prelude::*;
@@ -207,9 +207,8 @@ fn use_case_keycaps(
             }
         }
         if !findings.is_empty() {
-            Collapsible { class: "flex-none max-h-[min(25vh,180px)] overflow-auto overscroll-contain", keep_mounted: true, default_open: true,
-                CollapsibleTrigger { class: "w-full p-3 bg-muted text-foreground", aria_label: "Keycap clearance · {findings.len()} findings", "Keycap clearance · {findings.len()} findings" }
-                CollapsibleContent { class: "data-[open=false]:hidden",
+            div { class: "flex-none max-h-[min(25vh,180px)] overflow-auto overscroll-contain",
+                DisclosureCard { title: format!("Keycap clearance · {} findings", findings.len()), default_open: true,
                     for finding in findings { Item { size: ItemSize::Sm, key: "{finding.id}", p { "{finding.message}" } } }
                 }
             }

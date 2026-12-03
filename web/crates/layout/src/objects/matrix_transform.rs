@@ -29,7 +29,7 @@ use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, ToggleField, format_numeric,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, DisclosureCard, RelationCard, RelationLine, SectionHeading,
+    ChoiceRow, PanelAccordion, PanelSection, RelationCard, RelationLine,
 };
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -722,8 +722,7 @@ pub fn MatrixTransformInspector(
             }
             let edit = controller.clone();
             rsx! {
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Transform".to_owned() }
+                PanelSection { title: "Transform".to_owned(),
                     div { class: "od-field-row",
                         {mm(Field::OriginX, "Origin X", origin.x)}
                         {mm(Field::OriginY, "Origin Y", origin.y)}
@@ -758,8 +757,7 @@ pub fn MatrixTransformInspector(
             ..
         } => {
             rsx! {
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Row layout".to_owned() }
+                PanelSection { title: "Row layout".to_owned(),
                     div { class: "od-field-row",
                         {mm(Field::RowShiftX, "Shift X", shift.x)}
                         {mm(Field::RowShiftY, "Shift Y", shift.y)}
@@ -771,16 +769,14 @@ pub fn MatrixTransformInspector(
                 }
                 {key_size_slot}
                 {relations_slot}
-                section { class: "od-panel-section",
-                    DisclosureCard { title: "Offsets & actions".to_owned(), default_open: false,
-                        div { class: "od-field-row",
-                            {mm(Field::RowOffsetX, "Offset X", offset.x)}
-                            {mm(Field::RowOffsetY, "Offset Y", offset.y)}
-                        }
-                        div { class: "flex flex-wrap gap-2",
-                            {act(Field::RowOffsetReset, "Reset offsets", Value::Offset(Vec2::default()))}
-                            SelectionDeleteControl { controller: controller.clone() }
-                        }
+                PanelAccordion { title: "Offsets & actions".to_owned(), default_open: false,
+                    div { class: "od-field-row",
+                        {mm(Field::RowOffsetX, "Offset X", offset.x)}
+                        {mm(Field::RowOffsetY, "Offset Y", offset.y)}
+                    }
+                    div { class: "flex flex-wrap gap-2",
+                        {act(Field::RowOffsetReset, "Reset offsets", Value::Offset(Vec2::default()))}
+                        SelectionDeleteControl { controller: controller.clone() }
                     }
                 }
             }
@@ -799,8 +795,7 @@ pub fn MatrixTransformInspector(
         } => {
             let (mut affect, edit) = (controller.splay_affect, controller.clone());
             rsx! {
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Stagger & spread".to_owned() }
+                PanelSection { title: "Stagger & spread".to_owned(),
                     div { class: "od-field-row",
                         {mm(Field::ColumnStagger, "Stagger", *stagger)}
                         {deg(Field::ColumnSplay, "Splay", column_angle(*splay_angle, *rotation, &affect()))}
@@ -821,25 +816,23 @@ pub fn MatrixTransformInspector(
                 }
                 {key_size_slot}
                 {relations_slot}
-                section { class: "od-panel-section",
-                    DisclosureCard { title: "Offsets & splay origin".to_owned(), default_open: false,
+                PanelAccordion { title: "Offsets & splay origin".to_owned(), default_open: false,
+                    div { class: "od-field-row",
+                        {mm(Field::ColumnOffsetX, "Offset X", offset.x)}
+                        {mm(Field::ColumnOffsetY, "Offset Y", offset.y)}
+                    }
+                    ToggleField { label: "Custom splay origin", checked: *custom_origin, on_commit: move |n| error.set(edit.edit(Field::SplayOriginMode, Value::OriginMode(n)).err()) }
+                    if *custom_origin {
                         div { class: "od-field-row",
-                            {mm(Field::ColumnOffsetX, "Offset X", offset.x)}
-                            {mm(Field::ColumnOffsetY, "Offset Y", offset.y)}
+                            {mm(Field::SplayOriginX, "Origin X", splay_origin.x)}
+                            {mm(Field::SplayOriginY, "Origin Y", splay_origin.y)}
                         }
-                        ToggleField { label: "Custom splay origin", checked: *custom_origin, on_commit: move |n| error.set(edit.edit(Field::SplayOriginMode, Value::OriginMode(n)).err()) }
-                        if *custom_origin {
-                            div { class: "od-field-row",
-                                {mm(Field::SplayOriginX, "Origin X", splay_origin.x)}
-                                {mm(Field::SplayOriginY, "Origin Y", splay_origin.y)}
-                            }
-                            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| on_pick_splay_origin.call(()), "Pick origin" }
-                        }
-                        div { class: "flex flex-wrap gap-2 pt-1",
-                            {act(Field::ColumnOffsetReset, "Reset offsets", Value::Offset(Vec2::default()))}
-                            if convert.is_ok() { {act(Field::ColumnOffsetConvert, "Convert to stagger", Value::Number(0.0))} }
-                            SelectionDeleteControl { controller: controller.clone() }
-                        }
+                        Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| on_pick_splay_origin.call(()), "Pick origin" }
+                    }
+                    div { class: "flex flex-wrap gap-2 pt-1",
+                        {act(Field::ColumnOffsetReset, "Reset offsets", Value::Offset(Vec2::default()))}
+                        if convert.is_ok() { {act(Field::ColumnOffsetConvert, "Convert to stagger", Value::Number(0.0))} }
+                        SelectionDeleteControl { controller: controller.clone() }
                     }
                 }
             }
@@ -861,8 +854,7 @@ pub fn MatrixTransformInspector(
         } => {
             let edit = controller.clone();
             rsx! {
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Position & rotation".to_owned() }
+                PanelSection { title: "Position & rotation".to_owned(),
                     div { class: "od-field-row",
                         {mm(Field::KeyOffsetX, "Local X", offset.x)}
                         {mm(Field::KeyOffsetY, "Local Y", offset.y)}
@@ -872,31 +864,29 @@ pub fn MatrixTransformInspector(
                 }
                 {key_size_slot}
                 {relations_slot}
-                section { class: "od-panel-section",
-                    DisclosureCard { title: "Shift, bend & assembly".to_owned(), default_open: false,
-                        if let Some(ex) = half_exception { {toggle(&controller, Field::KeyOmit, "Omit mirrored key", ex.omitted, error)} }
-                        div { class: "od-field-row",
-                            {mm(Field::KeyShiftX, "Shift X", shift.x)}
-                            {mm(Field::KeyShiftY, "Shift Y", shift.y)}
-                        }
-                        {deg(Field::KeyBend, "Bend", *bend)}
-                        SelectField::<String> { label: "Key assembly", value: definition_id.clone(), options: choices.clone(), on_commit: move |n| error.set(edit.edit(Field::KeyAssembly, Value::Text(n)).err()) }
-                        if *mirror_target && *assemblies_local { {act(Field::KeyAssembliesLocal, "Use mirrored components", Value::Bool(false))} }
-                        for (index, (id, def)) in assemblies.iter().enumerate() {
-                            div { key: "{id}", class: "grid gap-1.5",
-                                SelectField::<String> {
-                                    label: format!("Replace {id}"), value: def.to_owned(),
-                                    options: attachment_component_choices(component_choices, def),
-                                    on_commit: { let (c, mut next) = (controller.clone(), assemblies.to_vec()); move |v| { next[index].1 = v; error.set(c.edit(Field::KeyAttached, Value::Attached(next.clone())).err()); } },
-                                }
-                                Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: { let (c, mut rem) = (controller.clone(), assemblies.to_vec()); rem.remove(index); move |_| error.set(c.edit(Field::KeyAttached, Value::Attached(rem.clone())).err()) }, "Remove {id}" }
+                PanelAccordion { title: "Shift, bend & assembly".to_owned(), default_open: false,
+                    if let Some(ex) = half_exception { {toggle(&controller, Field::KeyOmit, "Omit mirrored key", ex.omitted, error)} }
+                    div { class: "od-field-row",
+                        {mm(Field::KeyShiftX, "Shift X", shift.x)}
+                        {mm(Field::KeyShiftY, "Shift Y", shift.y)}
+                    }
+                    {deg(Field::KeyBend, "Bend", *bend)}
+                    SelectField::<String> { label: "Key assembly", value: definition_id.clone(), options: choices.clone(), on_commit: move |n| error.set(edit.edit(Field::KeyAssembly, Value::Text(n)).err()) }
+                    if *mirror_target && *assemblies_local { {act(Field::KeyAssembliesLocal, "Use mirrored components", Value::Bool(false))} }
+                    for (index, (id, def)) in assemblies.iter().enumerate() {
+                        div { key: "{id}", class: "grid gap-1.5",
+                            SelectField::<String> {
+                                label: format!("Replace {id}"), value: def.to_owned(),
+                                options: attachment_component_choices(component_choices, def),
+                                on_commit: { let (c, mut next) = (controller.clone(), assemblies.to_vec()); move |v| { next[index].1 = v; error.set(c.edit(Field::KeyAttached, Value::Attached(next.clone())).err()); } },
                             }
+                            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: { let (c, mut rem) = (controller.clone(), assemblies.to_vec()); rem.remove(index); move |_| error.set(c.edit(Field::KeyAttached, Value::Attached(rem.clone())).err()) }, "Remove {id}" }
                         }
-                        div { class: "flex flex-wrap gap-2 pt-1",
-                            {act(Field::KeyTransformReset, "Reset local transform", Value::CellTransform { offset: Vec2::default(), rotation: 0.0 })}
-                            {act(Field::KeyAddAnchoredMatrix, "Add anchored matrix", Value::Text(String::new()))}
-                            SelectionDeleteControl { controller: controller.clone() }
-                        }
+                    }
+                    div { class: "flex flex-wrap gap-2 pt-1",
+                        {act(Field::KeyTransformReset, "Reset local transform", Value::CellTransform { offset: Vec2::default(), rotation: 0.0 })}
+                        {act(Field::KeyAddAnchoredMatrix, "Add anchored matrix", Value::Text(String::new()))}
+                        SelectionDeleteControl { controller: controller.clone() }
                     }
                 }
             }
@@ -967,8 +957,7 @@ fn anchor_controls(
         "Pick anchor"
     };
     rsx! {
-        section { class: "od-panel-section",
-            SectionHeading { title: "Relations".to_owned() }
+        PanelSection { title: "Relations".to_owned(),
             RelationCard {
                 RelationLine {
                     label: "Anchor".to_owned(),

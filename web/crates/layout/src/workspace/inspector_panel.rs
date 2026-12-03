@@ -22,7 +22,7 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     findings_inspector::FindingNavigator,
     inspector_primitives::{
-        DisclosureCard, RelationCard, RelationLine, ScopeBreadcrumb, ScopeCrumb, SectionHeading,
+        DisclosureCard, PanelSection, RelationCard, RelationLine, ScopeBreadcrumb, ScopeCrumb,
         StatusBadgeTone,
     },
     keyboard::stop_space_pan,
@@ -437,8 +437,7 @@ pub fn LayoutInspector(
             .filter(|(owner, _)| *owner == relation_owner)
             .map(|(_, msg)| msg);
         rsx! {
-            section { class: "od-panel-section",
-                SectionHeading { title: "Placement & relations".to_owned() }
+            PanelSection { title: "Placement & relations".to_owned(),
                 RelationCard { {rows.into_iter()} }
                 if !overflow.is_empty() {
                     DisclosureCard { title: format!("More relations ({})", overflow.len()), default_open: false,
@@ -535,12 +534,10 @@ pub fn LayoutInspector(
             .collect();
         let scope_for_select = sel.scope.clone();
         Some(rsx! {
-            section { class: "od-panel-section",
-                SectionHeading {
-                    title: heading,
-                    badge: if partner_name.is_some() { "Linked".to_owned() } else { format!("{} matrices", matrix_rows.len()) },
-                    badge_tone: if partner_name.is_some() { StatusBadgeTone::Ready } else { StatusBadgeTone::Neutral },
-                }
+            PanelSection {
+                title: heading,
+                badge: if partner_name.is_some() { "Linked".to_owned() } else { format!("{} matrices", matrix_rows.len()) },
+                badge_tone: if partner_name.is_some() { StatusBadgeTone::Ready } else { StatusBadgeTone::Neutral },
                 if !matrix_rows.is_empty() {
                     div { class: "grid gap-0.5",
                         for (matrix_id, label, meta) in matrix_rows {

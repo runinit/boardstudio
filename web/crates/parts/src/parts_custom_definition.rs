@@ -22,8 +22,9 @@ mod ui {
     use super::*;
     use crate::runtime::Runtime;
     use boardstudio_web_ui_shared::inspector_fields::{
-        InspectorSection, NumericField, SelectField, TextCommitField, ToggleField,
+        NumericField, SelectField, TextCommitField, ToggleField,
     };
+    use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
     use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, use_scoped_commit};
     use boardstudio_web_ui_shared::ui::{
         alert::{Alert, AlertVariant},
@@ -68,7 +69,7 @@ mod ui {
         let (width, height, _) = courtyard_bounds(&definition.courtyard);
         let locked = definition.kicad_source.is_some();
         rsx! {
-            InspectorSection { title: "Edit footprint", badge: "Custom geometry",
+            PanelAccordion { title: "Edit footprint", badge: "Custom geometry",
                 default_open: definition.pads.is_empty(),
                 TextCommitField { label: "Name", aria_label: "Definition name", value: definition.name,
                     on_commit: move |value| submit.call(DefinitionEdit::Name(value)),

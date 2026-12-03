@@ -11,7 +11,7 @@ use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TOUCH_CLS, TextCommitField, TextField,
 };
-use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, DisclosureCard, SectionHeading};
+use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, DisclosureCard, PanelSection};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -338,8 +338,7 @@ pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Ele
     let has_matrices = !matrix_ids.is_empty();
 
     rsx! {
-        section { class: "od-panel-section", aria_label: "Board colorway",
-            SectionHeading { title: "Board colorway".to_owned() }
+        PanelSection { title: "Board colorway".to_owned(),
             div { class: "od-preset-grid", role: "group", aria_label: "Colorway presets",
                 for preset in COLORWAY_PRESETS.iter() {
                     {
@@ -371,8 +370,7 @@ pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Ele
             }
         }
 
-        section { class: "od-panel-section", aria_label: "Profile & legends",
-            SectionHeading { title: "Profile & legends".to_owned() }
+        PanelSection { title: "Profile & legends".to_owned(),
             if has_matrices {
                 ChoiceRow::<Option<KeycapProfile>> {
                     aria_label: "Common profiles".to_owned(),

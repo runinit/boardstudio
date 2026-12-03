@@ -410,9 +410,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
                             class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
                             aria_label: "Back to setup guide",
                             onclick: move |_| full_case_settings.set(false),
-                            svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.8", "aria-hidden": "true",
-                                path { d: "M19 12H5m7-7-7 7 7 7" }
-                            }
+                            boardstudio_web_ui_shared::ui::icons::ArrowLeft { class: "size-5" }
                             "Back to guide"
                         }
                         h2 { "Case settings" }

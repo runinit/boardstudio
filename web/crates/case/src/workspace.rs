@@ -334,24 +334,25 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                 p { class: "od-hint", "aria-label": "Current selection", "{summary.breadcrumb}" }
             }
             if !instance_scope_pending {
-                if physical_proj.case_instance.is_some() || physical_proj.feedback.is_some() {
-                    section { class: "od-panel-section", "aria-label": "Physical assembly",
-                        if let Some(inst) = physical_proj.case_instance.clone() {
-                            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                                title: "Assembly setup".to_owned(),
-                                default_open: false,
-                                AssemblySetupBody { physical_proj: physical_proj.clone(), inst }
-                            }
+                if let Some(inst) = physical_proj.case_instance.clone() {
+                    boardstudio_web_ui_shared::inspector_primitives::PanelAccordion {
+                        title: "Assembly setup".to_owned(),
+                        aria_label: "Physical assembly".to_owned(),
+                        default_open: false,
+                        AssemblySetupBody { physical_proj: physical_proj.clone(), inst }
+                        if let Some(fb) = physical_proj.feedback.clone() {
+                            p { class: "od-hint", role: "status", "{fb}" }
                         }
-                        if let Some(fb) = physical_proj.feedback.clone() { p { class: "od-hint", role: "status", "{fb}" } }
+                    }
+                } else if let Some(fb) = physical_proj.feedback.clone() {
+                    section { class: "od-panel-section", "aria-label": "Physical assembly",
+                        p { class: "od-hint", role: "status", "{fb}" }
                     }
                 }
                 MechanicalSettings {}
                 if generated && active_display_layer.is_some() {
-                    section { class: "od-panel-section", "aria-label": "Part appearance",
-                        boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
-                            title: "Part appearance".to_owned(),
-                        }
+                    boardstudio_web_ui_shared::inspector_primitives::PanelSection {
+                        title: "Part appearance".to_owned(),
                         TextField { id: format!("case-part-colour-{}", dioxus::core::current_scope_id().0), label: "Colour".to_owned(), r#type: InputType::Color, aria_label: "Part colour", value: color,
                             oninput: move |e: FormEvent| if let Some((s, id)) = &adl_c { on_display.call(DisplayRequest { target_scope: s.clone(), id: id.clone(), action: DisplayAction::SetColor(e.value()) }); } }
                         Button { variant: ButtonVariant::Secondary, button_type: "button", class: "justify-self-start",

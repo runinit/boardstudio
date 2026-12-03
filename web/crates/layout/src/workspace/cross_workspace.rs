@@ -158,15 +158,7 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
                     aria_label: "Auto-resolve wiring",
                     disabled: wiring_pending || !has_controller,
                     onclick: move |_| wiring.on_resolve.call(()),
-                    svg {
-                        class: "size-3.5 shrink-0 fill-none stroke-current stroke-[1.6]",
-                        view_box: "0 0 24 24",
-                        "aria-hidden": "true",
-                        path { d: "M3 12a9 9 0 0 1 15-6.7L21 8" }
-                        path { d: "M21 3v5h-5" }
-                        path { d: "M21 12a9 9 0 0 1-15 6.7L3 16" }
-                        path { d: "M3 21v-5h5" }
-                    }
+                    boardstudio_web_ui_shared::ui::icons::RefreshCw { class: "size-3.5 shrink-0" }
                     span { if wiring_pending { "Resolving…" } else { "Auto-resolve" } }
                 }
                 {stage_separator()}

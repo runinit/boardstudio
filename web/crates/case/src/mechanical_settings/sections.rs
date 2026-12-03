@@ -44,17 +44,13 @@ pub(crate) fn DiagnosticsSection(
 pub(super) fn ConstructionSection(
     config: Rc<MechanicalConfiguration>,
     source: Source,
-    owner: ScopedOwner,
-    resolution_settled: bool,
     show_secondary: bool,
-    hole: Option<Rc<PartDefinition>>,
     banner: Element,
     editable: bool,
     send: Sender,
 ) -> Element {
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Construction",
-            SectionHeading { title: "Construction".to_owned() }
+        PanelSection { title: "Construction".to_owned(),
             {banner}
             if source.mechanical_state == MechanicalState::Auto {
                 Callout { "Auto-generated defaults · edits save to project" }
@@ -73,29 +69,6 @@ pub(super) fn ConstructionSection(
                     on_commit: move |v| send.send(MechanicalSettingsPatch::SetIntegratedPlateFrame(v)) }
                 architecture::ArchitectureSection { architecture: config.architecture.clone(), tray_profile: config.tray_profile, tray_rim_height: config.tray_rim_height, send, hydrated: show_secondary }
             }
-            DisclosureCard {
-                title: "Linked halves".to_owned(),
-                default_open: false,
-                finding_key: "pair".to_owned(),
-                LinkedHalvesBody { owner: owner.clone(), ready: resolution_settled, hole, editable, send }
-            }
-            if show_secondary {
-                attachments::AttachmentsSection {
-                    attachments: config.attachments.clone(),
-                    port_options: attachment_port_options(
-                        &source.auto_ports,
-                        config.attachments.daughterboard.as_ref().map(|spec| spec.id.as_str()),
-                    ),
-                    editable,
-                    send,
-                }
-                exterior_profile::ExteriorProfileSection {
-                    profile: config.exterior_profile.clone(),
-                    editable,
-                    send,
-                }
-            }
-
         }
     }
 }
@@ -137,7 +110,7 @@ pub(super) fn LazyManufacturingSection(
 }
 
 #[component]
-fn LinkedHalvesBody(
+pub(super) fn LinkedHalvesBody(
     owner: ScopedOwner,
     ready: bool,
     hole: Option<Rc<PartDefinition>>,
@@ -201,8 +174,7 @@ pub(super) fn DimensionsSection(
     send: Sender,
 ) -> Element {
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Dimensions & clearances",
-            SectionHeading { title: "Dimensions & clearances".to_owned() }
+        PanelAccordion { title: "Dimensions & clearances".to_owned(), default_open: false,
             Fields { editable,
                 div { class: "od-field-row",
                     {dimension("Plate thickness", MechanicalDimension::PlateThickness, config.plate_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateThickness, value }))}
@@ -212,9 +184,7 @@ pub(super) fn DimensionsSection(
                     {dimension("Clearance", MechanicalDimension::Clearance, config.clearance, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::Clearance, value }))}
                     {dimension("Bottom thickness", MechanicalDimension::BottomThickness, config.bottom_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomThickness, value }))}
                 }
-                DisclosureCard {
-                    title: "Foam, PCB & opening allowances".to_owned(),
-                    default_open: false,
+                SubSection { title: "Foam, PCB & opening allowances".to_owned(),
                     FoamAllowancesBody { config: config.clone(), send }
                 }
             }
@@ -242,19 +212,16 @@ pub(super) fn OpeningsHardwareSection(
 ) -> Element {
     let openings = config.openings.as_deref().unwrap_or_default();
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Openings & hardware",
-            SectionHeading { title: "Openings & hardware".to_owned() }
-            DisclosureCard {
+        PanelAccordion { title: "Openings & hardware".to_owned(), default_open: false,
+            SubSection {
                 title: "Battery".to_owned(),
                 badge: config.battery.is_some().then(|| "Enabled".to_owned()),
-                default_open: false,
                 finding_key: "battery".to_owned(),
                 BatteryBody { config: config.clone(), wireless_battery, editable, send }
             }
-            DisclosureCard {
+            SubSection {
                 title: "Case openings".to_owned(),
                 badge: (!openings.is_empty()).then(|| openings.len().to_string()),
-                default_open: false,
                 finding_key: "opening".to_owned(),
                 CaseOpeningsBody { config: config.clone(), auto_ports, editable, send }
             }
@@ -279,17 +246,15 @@ pub(super) fn OpeningsHardwareSection(
                     onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save automatic closure locations" }
             }
             MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.closure_mounts.clone().unwrap_or_default(), allow_add: config.internal_gasket.is_none(), editable, send }
-            DisclosureCard {
+            SubSection {
                 title: "Suggested mount locations".to_owned(),
                 badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),
-                default_open: false,
                 SuggestedMountsBody { suggested, internal_gasket: config.internal_gasket.is_some(), editable, send }
             }
             if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
-                DisclosureCard {
+                SubSection {
                     title: "Gasket supports".to_owned(),
                     badge: gasket_supports.len().to_string(),
-                    default_open: false,
                     GasketSupportsBody { gasket_supports, on_select_layer, editable, send }
                 }
             }
@@ -430,8 +395,7 @@ fn CaseOpeningsBody(
             }
             Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
             for (index, opening) in openings.iter().enumerate() {
-                fieldset { key: "{opening.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                    legend { "Volume {index + 1}" }
+                ItemCard { key: "{opening.id}", title: format!("Volume {}", index + 1),
                     for (label, field, value) in [("Bottom Z", MechanicalDimension::OpeningBottomZ, opening.z), ("Height", MechanicalDimension::OpeningHeight, opening.height)] {
                         {dimension(label, field, value, { let id = opening.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: None, field, value }) })}
                     }
@@ -508,7 +472,7 @@ pub(super) fn ManufacturingFindings(
     on_show_finding: EventHandler<String>,
 ) -> Element {
     rsx! {
-        InspectorSection { title: "Manufacturing DFM", default_open: true, badge: findings.len().to_string(),
+        PanelAccordion { title: "Manufacturing DFM", default_open: true, badge: findings.len().to_string(),
             for finding in findings {
                 div { key: "{finding.id}", class: "grid gap-1",
                     FindingCard {
@@ -539,12 +503,11 @@ fn MountSection(
     send: Sender,
 ) -> Element {
     rsx! {
-        InspectorSection { title: label, default_open: false, badge: mounts.len().to_string(),
+        SubSection { title: label.to_owned(), badge: mounts.len().to_string(),
             Fields { editable,
                 if mounts.is_empty() { Callout { "No {label.to_lowercase()} configured." } }
                 for (index, mount) in mounts.into_iter().enumerate() {
-                    fieldset { key: "{mount.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                        legend { "{mount_label(&mount.kind)} {index + 1}" }
+                    ItemCard { key: "{mount.id}", title: format!("{} {}", mount_label(&mount.kind), index + 1),
                         SelectField::<MountKind> { label: "Mount type", value: mount.kind.clone(),
                             options: vec![(MountKind::Hole, "Hole".into()), (MountKind::Boss, "Boss".into())],
                             on_commit: { let id = mount.id.clone(); move |kind| send.send(MechanicalSettingsPatch::SetMountKind { collection, mount_id: id.clone(), kind }) } }

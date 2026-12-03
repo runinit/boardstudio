@@ -275,9 +275,7 @@ fn KeyboardCard(
                                 Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button",
                                     aria_label: "Rename project",
                                     onclick: move |_| on_rename.call(rename_doc.clone()),
-                                    svg { class: "size-3.5 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                        path { d: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" }
-                                    }
+                                    boardstudio_web_ui_shared::ui::icons::Pencil { class: "size-3.5" }
                                 }
                             }
                         } }
@@ -290,9 +288,7 @@ fn KeyboardCard(
                                 Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button",
                                     aria_label: "Save project copy",
                                     onclick: move |_| rt.export_project_copy(),
-                                    svg { class: "size-3.5 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                        path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" }
-                                    }
+                                    boardstudio_web_ui_shared::ui::icons::Download { class: "size-3.5" }
                                 }
                             }
                         } }
@@ -308,9 +304,7 @@ fn KeyboardCard(
                                 aria_label: format!("Delete {del_name}"), aria_haspopup: "dialog", aria_controls: "library-project-delete",
                                 aria_expanded: pending_delete().as_ref().is_some_and(|p| p.id == del_id),
                                 onclick: move |_| pending_delete.set(Some(del_doc.clone())),
-                                svg { class: "size-3.5 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                    path { d: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6" }
-                                }
+                                boardstudio_web_ui_shared::ui::icons::Trash2 { class: "size-3.5" }
                             }
                         }
                     } }
@@ -562,9 +556,7 @@ pub fn Library(
                         aria_label: "Create new keyboard",
                         disabled: pending_new().is_some(),
                         onclick: move |_| start_new_keyboard(new_rt.clone(), browser, pending_new, new_error),
-                        svg { class: "size-4 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                            path { d: "M12 5v14M5 12h14" }
-                        }
+                        boardstudio_web_ui_shared::ui::icons::Plus {}
                         "New keyboard"
                     }
                     Button {
@@ -653,7 +645,7 @@ pub fn Library(
             if saved_count > 0 {
                 div { class: "library-search",
                     InputGroup {
-                        InputGroupAddon { svg { class: "size-4 fill-none stroke-current", view_box: "0 0 20 20", "aria-hidden": "true", path { d: "M13.5 13.5 18 18M15 8.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z" } } }
+                        InputGroupAddon { boardstudio_web_ui_shared::ui::icons::Search {} }
                         InputGroupInput { r#type: InputType::Search, aria_label: "Search saved keyboards", placeholder: "Search projects", value: "{query}", oninput: move |e: FormEvent| search_query.set(e.value()) }
                     }
                     if !query.is_empty() { Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: move |_| search_query.set(String::new()), "Clear search" } }

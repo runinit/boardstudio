@@ -328,9 +328,7 @@ fn PanToggle(on_toggle: EventHandler<()>) -> Element {
             title: "Pan (H, or hold Space / middle-drag)",
             onkeydown: crate::keyboard::stop_space_pan,
             onclick: move |_| on_toggle.call(()),
-            svg { class: "dock-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                path { d: "M18 11V6a2 2 0 0 0-4 0v5m0-1V4a2 2 0 0 0-4 0v7m0-5a2 2 0 0 0-4 0v8l-1.6-1.6a2 2 0 0 0-2.8 2.8L8 21h8a4 4 0 0 0 4-4v-6a2 2 0 0 0-4 0" }
-            }
+            crate::ui::icons::Hand { class: "dock-icon" }
         }
     }
 }
@@ -413,9 +411,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                     onclick: move |_| open_lane.set(toggle_status_lane(open_lane(), StatusLane::Findings)),
                     span { class: "status-dot {dot}", aria_hidden: "true" }
                     span { "{summary}" }
-                    svg { class: "chevron", view_box: "0 0 12 12", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                        path { d: "M4.5 2.5 8 6l-3.5 3.5" }
-                    }
+                    crate::ui::icons::ChevronRight { class: "chevron" }
                 }
                 div {
                     id: "canvas-dock-findings-lane",
@@ -449,14 +445,9 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                         aria_label: "Anchor: {anchor.label}",
                         onkeydown: crate::keyboard::stop_space_pan,
                         onclick: move |_| open_lane.set(toggle_status_lane(open_lane(), StatusLane::Anchor)),
-                        svg { class: "status-anchor-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2", stroke_linecap: "round", "aria-hidden": "true",
-                            circle { cx: "12", cy: "12", r: "4" }
-                            path { d: "M12 2v6m0 8v6M2 12h6m8 0h6" }
-                        }
+                        crate::ui::icons::Crosshair { class: "status-anchor-icon" }
                         span { "{anchor.label}" }
-                        svg { class: "chevron", view_box: "0 0 12 12", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                            path { d: "M4.5 2.5 8 6l-3.5 3.5" }
-                        }
+                        crate::ui::icons::ChevronRight { class: "chevron" }
                     }
                     div {
                         id: "canvas-dock-anchor-lane",
@@ -563,9 +554,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                 disabled: fit_board_disabled,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| fit_board.call(()),
-                                svg { class: "dock-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                    path { d: "M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3m13 5h3a2 2 0 0 0 2-2v-3" }
-                                }
+                                crate::ui::icons::Maximize { class: "dock-icon" }
                                 span { class: "ctrl-label", "Fit" }
                             }
                         }
@@ -578,10 +567,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                 disabled: !props.selection_available,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| fit_selection.call(()),
-                                svg { class: "dock-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                    circle { cx: "12", cy: "12", r: "7" }
-                                    path { d: "M12 2v3m0 14v3M2 12h3m14 0h3" }
-                                }
+                                crate::ui::icons::Crosshair { class: "dock-icon" }
                             }
                         }
                     }

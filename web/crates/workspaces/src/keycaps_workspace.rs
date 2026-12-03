@@ -35,7 +35,9 @@ use boardstudio_web_ui_shared::{
     },
     dom,
     findings_inspector::{FindingNavigator, current_case_layer_ids},
-    inspector_primitives::{DisclosureCard, KeyValueRow, SectionHeading},
+    inspector_primitives::{
+        DisclosureCard, KeyValueRow, PanelAccordion, PanelSection, SectionHeading,
+    },
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
     stage_toolbar::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
@@ -324,11 +326,9 @@ fn KeycapsWorkspaceBody(
                     clearance_mm: Some(view.board_settings.clearance),
                 }
 
-                section { class: "od-panel-section", "aria-label": "Key groups",
-                    SectionHeading {
-                        title: "Key groups".to_owned(),
-                        badge: format!("{} keys", view.keys.len()),
-                    }
+                PanelSection {
+                    title: "Key groups".to_owned(),
+                    badge: format!("{} keys", view.keys.len()),
                     div { class: "grid gap-0.5",
                         for m in view.matrices.iter() {
                             {
@@ -349,8 +349,7 @@ fn KeycapsWorkspaceBody(
                     }
                 }
 
-                section { class: "od-panel-section", "aria-label": "Board clearances",
-                    SectionHeading { title: "Board clearances".to_owned() }
+                PanelSection { title: "Board clearances".to_owned(),
                     if let Some(actions) = keycaps_settings_actions.clone() {
                         KeycapsClearanceField {
                             clearance: view.board_settings.clearance,
@@ -384,8 +383,7 @@ fn KeycapsWorkspaceBody(
         rsx! {
             div { class: "od-panel-stack",
                 if view.keys.is_empty() {
-                    section { class: "od-panel-section",
-                        SectionHeading { title: "Board colorway".to_owned() }
+                    PanelSection { title: "Board colorway".to_owned(),
                         p { class: "od-hint", role: "status", "Add switches in Layout to style keycaps." }
                     }
                 } else if let Some(actions) = keycaps_settings_actions.clone() {
@@ -396,8 +394,9 @@ fn KeycapsWorkspaceBody(
                         matrix_ids,
                     }
                     if !view.matrices.is_empty() {
-                        DisclosureCard {
-                            title: format!("Per-matrix profiles ({})", view.matrices.len()),
+                        PanelAccordion {
+                            title: "Per-matrix profiles".to_owned(),
+                            badge: view.matrices.len().to_string(),
                             default_open: false,
                             div { class: "grid min-w-0 gap-3", "aria-label": "Matrix profiles",
                                 for m in view.matrices.iter() {
@@ -414,11 +413,9 @@ fn KeycapsWorkspaceBody(
                     }
                 }
 
-                section { class: "od-panel-section", "aria-label": "Selected-key overrides",
-                    SectionHeading {
-                        title: "Selected-key overrides".to_owned(),
-                        badge: selected_ref,
-                    }
+                PanelSection {
+                    title: "Selected-key overrides".to_owned(),
+                    badge: selected_ref,
                     if let Some((selected, actions)) = settings_editor {
                         KeycapsSettingsEditor { selected, actions }
                     } else {

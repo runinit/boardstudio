@@ -10,13 +10,12 @@ use boardstudio_web_ui_model::mechanical_export::{
 };
 use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_primitives::{
-    SectionHeading, StatusBadge, StatusBadgeTone, SummaryCard,
+    DisclosureCard, PanelSection, StatusBadge, StatusBadgeTone, SummaryCard,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
     checkbox::{Checkbox, CheckboxState},
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     field::FieldLabel,
 };
 use boardstudio_web_ui_shared::viewport_3d::{
@@ -35,6 +34,27 @@ use crate::case_generation_lifecycle::{
     case_generation_title,
 };
 
+fn case_build_card(
+    section_title: &str,
+    tabindex: Option<&'static str>,
+    actions: &CaseActions,
+    action: Element,
+) -> Element {
+    let (badge, badge_tone) = actions.build_badge();
+    rsx! {
+        PanelSection { title: section_title.to_owned(), tabindex: tabindex.map(str::to_owned),
+            SummaryCard {
+                title: "Case geometry".to_owned(),
+                badge,
+                badge_tone,
+                subtitle: actions.title.clone(),
+                class: "mb-0".to_owned(),
+                {action}
+            }
+        }
+    }
+}
+
 /// Compact `Case > Settings` build readiness summary card backed by the shared Case actions.
 #[cfg(test)]
 #[component]
@@ -42,41 +62,31 @@ pub(crate) fn CaseBuildReadinessCard() -> Element {
     let Some(actions) = use_case_actions() else {
         return rsx! {};
     };
-    let (badge, badge_tone) = actions.build_badge();
     let on_generate = actions.on_generate;
     let on_cancel = actions.on_cancel;
-    rsx! {
-        section { class: "od-panel-section", "aria-label": "Build readiness", tabindex: "-1",
-            SectionHeading {
-                title: "Build readiness".to_owned(),
-            }
-            SummaryCard {
-                title: "Case geometry".to_owned(),
-                badge,
-                badge_tone,
-                subtitle: actions.title,
-                class: "mb-0".to_owned(),
-                if actions.generation_busy {
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        button_type: "button",
-                        class: "mt-2 justify-self-start",
-                        onclick: move |_| on_cancel.call(()),
-                        "Cancel generation"
-                    }
-                } else {
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        button_type: "button",
-                        class: "mt-2 justify-self-start",
-                        disabled: !actions.generation_ready,
-                        onclick: move |_| on_generate.call(()),
-                        if actions.has_reusable_result { "Regenerate geometry" } else { "Generate geometry" }
-                    }
-                }
+    let action = if actions.generation_busy {
+        rsx! {
+            Button {
+                variant: ButtonVariant::Secondary,
+                button_type: "button",
+                class: "mt-2 justify-self-start",
+                onclick: move |_| on_cancel.call(()),
+                "Cancel generation"
             }
         }
-    }
+    } else {
+        rsx! {
+            Button {
+                variant: ButtonVariant::Secondary,
+                button_type: "button",
+                class: "mt-2 justify-self-start",
+                disabled: !actions.generation_ready,
+                onclick: move |_| on_generate.call(()),
+                if actions.has_reusable_result { "Regenerate geometry" } else { "Generate geometry" }
+            }
+        }
+    };
+    case_build_card("Build readiness", Some("-1"), &actions, action)
 }
 
 #[component]
@@ -84,26 +94,20 @@ pub(crate) fn CaseBuildOutputCard(on_open_settings: EventHandler<()>) -> Element
     let Some(actions) = use_case_actions() else {
         return rsx! {};
     };
-    let (badge, badge_tone) = actions.build_badge();
-    rsx! {
-        section { class: "od-panel-section", "aria-label": "Build output",
-            SectionHeading { title: "Build output".to_owned() }
-            SummaryCard {
-                title: "Case geometry".to_owned(),
-                badge,
-                badge_tone,
-                subtitle: actions.title,
-                class: "mb-0".to_owned(),
-                Button {
-                    variant: ButtonVariant::Secondary,
-                    button_type: "button",
-                    class: "mt-2 justify-self-start",
-                    onclick: move |_| on_open_settings.call(()),
-                    "Open build controls"
-                }
+    case_build_card(
+        "Build output",
+        None,
+        &actions,
+        rsx! {
+            Button {
+                variant: ButtonVariant::Secondary,
+                button_type: "button",
+                class: "mt-2 justify-self-start",
+                onclick: move |_| on_open_settings.call(()),
+                "Open build controls"
             }
-        }
-    }
+        },
+    )
 }
 
 /// Shared Case generation/export action state (ADR-0016 export ownership).
@@ -998,9 +1002,8 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                 && let Some(rows) = model_rows
                 && (rows.delivered.len() != preview.pcb.preview().models.len() || !rows.failures.is_empty())
             {
-                Collapsible { class: "absolute top-[46px] right-3 z-[6] max-w-[min(420px,calc(100%-24px))] border border-border bg-card px-[9px] py-1.5 max-[760px]:top-14 max-[760px]:right-2 max-[760px]:max-w-[calc(100%-16px)]", default_open: false,
-                    CollapsibleTrigger { class: "text-xs text-muted-foreground", aria_label: "Board models: {rows.delivered.len()} of {preview.pcb.preview().models.len()} decoded", "Board models: {rows.delivered.len()} of {preview.pcb.preview().models.len()} decoded" }
-                    CollapsibleContent { class: "data-[open=false]:hidden",
+                div { class: "absolute top-[46px] right-3 z-[6] max-w-[min(420px,calc(100%-24px))] max-[760px]:top-14 max-[760px]:right-2 max-[760px]:max-w-[calc(100%-16px)]",
+                    DisclosureCard { title: format!("Board models: {} of {} decoded", rows.delivered.len(), preview.pcb.preview().models.len()),
                         for failure in rows.failures.iter() {
                             Alert { variant: AlertVariant::Destructive, AlertDescription { "{failure.reference}: {failure.reason}" } }
                         }

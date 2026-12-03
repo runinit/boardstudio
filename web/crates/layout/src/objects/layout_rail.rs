@@ -1178,16 +1178,7 @@ fn projected_handle_rail(
                                     });
                                 }
                             },
-                            svg {
-                                view_box: "0 0 24 24",
-                                fill: "none",
-                                stroke: "currentColor",
-                                stroke_width: "1.8",
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                "aria-hidden": "true",
-                                path { d: "M9 6l6 6-6 6" }
-                            }
+                            boardstudio_web_ui_shared::ui::icons::ChevronRight {}
                         }
                     }
                 }

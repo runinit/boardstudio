@@ -247,16 +247,7 @@ pub fn WorkspaceChrome(
                             title: "Undo (Ctrl/Cmd+Z)",
                             onkeydown: crate::keyboard::stop_space_pan,
                             onclick: move |_| { let _ = undo_rt.undo(); },
-                            svg {
-                                class: "size-[15px] fill-none stroke-current",
-                                "aria-hidden": "true",
-                                view_box: "0 0 24 24",
-                                stroke_width: "1.8",
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                path { d: "M9 14 4 9l5-5" }
-                                path { d: "M4 9h11a5 5 0 0 1 0 10h-3" }
-                            }
+                            crate::ui::icons::Undo2 { class: "size-[15px]" }
                         }
                         button {
                             r#type: "button",
@@ -265,16 +256,7 @@ pub fn WorkspaceChrome(
                             title: "Redo (Ctrl/Cmd+Shift+Z)",
                             onkeydown: crate::keyboard::stop_space_pan,
                             onclick: move |_| { let _ = redo_rt.redo(); },
-                            svg {
-                                class: "size-[15px] fill-none stroke-current",
-                                "aria-hidden": "true",
-                                view_box: "0 0 24 24",
-                                stroke_width: "1.8",
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                path { d: "m15 14 5-5-5-5" }
-                                path { d: "M20 9H9a5 5 0 0 0 0 10h3" }
-                            }
+                            crate::ui::icons::Redo2 { class: "size-[15px]" }
                         }
                     }
                     if let Some(shelf) = toolbar_shelf {

@@ -7,7 +7,7 @@ use boardstudio_web_ui_model::finding_navigation::{
     finding_navigation_target_with_layers, grouped_findings, target_board_id,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    FindingCard, SectionHeading, StatusBadgeTone, SummaryCard, SummaryLine,
+    FindingCard, PanelSection, StatusBadgeTone, SummaryCard, SummaryLine,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -183,8 +183,7 @@ pub fn KeycapsFitInspector(
     let (badge, badge_tone, subtitle) = fit_badge(state.as_ref(), count, has_errors, specs_count);
 
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Fit check",
-            SectionHeading { title: "Fit check".to_owned() }
+        PanelSection { title: "Fit check".to_owned(),
             SummaryCard {
                 title: "Board clearance".to_owned(),
                 badge,

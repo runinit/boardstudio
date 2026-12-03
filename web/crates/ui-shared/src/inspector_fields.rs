@@ -1,13 +1,9 @@
 //! Reusable declarative inspector field molecules and primitive input wrappers.
 use crate::ui::{
-    badge::{Badge, BadgeVariant},
-    button::{Button, ButtonSize, ButtonVariant},
+    button::{Button, ButtonVariant},
     checkbox::{Checkbox, CheckboxState},
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     combobox::{Combobox, ComboboxOption},
-    field::{
-        Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldVariant,
-    },
+    field::{Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldVariant},
     input::InputType,
     input_group::{
         InputGroup, InputGroupAddon, InputGroupAddonAlign, InputGroupInput, InputGroupText,
@@ -531,43 +527,6 @@ pub fn ToggleField(
             id, label, checked: if checked { CheckboxState::Checked } else { CheckboxState::Unchecked },
             disabled, aria_label, description: disabled_reason.or(description),
             on_checked_change: move |next: CheckboxState| on_commit.call(bool::from(next)),
-        }
-    }
-}
-
-/// Collapsible inspector card section with optional badge and reset action.
-#[component]
-pub fn InspectorSection(
-    title: String,
-    #[props(default = true)] default_open: bool,
-    #[props(into, optional)] open: Option<bool>,
-    #[props(default)] on_open_change: Option<EventHandler<bool>>,
-    #[props(into, optional)] badge: Option<String>,
-    #[props(default)] on_reset: Option<EventHandler<()>>,
-    children: Element,
-) -> Element {
-    let mut local_open = use_signal(|| default_open);
-    let is_open = if let Some(open) = open {
-        open
-    } else {
-        local_open()
-    };
-    rsx! {
-        Collapsible {
-            keep_mounted: false, open: Some(is_open),
-            on_open_change: move |next| { local_open.set(next); if let Some(h) = on_open_change { h.call(next); } },
-            div { class: "flex items-center justify-between gap-2",
-                CollapsibleTrigger { class: "flex-1 justify-start {TOUCH_CLS}", aria_label: "{title}",
-                    span { "{title}" }
-                    if let Some(badge) = badge { Badge { variant: BadgeVariant::Secondary, "{badge}" } }
-                }
-                if let Some(reset) = on_reset {
-                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| reset.call(()), "Reset" }
-                }
-            }
-            CollapsibleContent { class: "data-[open=false]:hidden data-[open=true]:overflow-visible",
-                if is_open { FieldGroup { {children} } }
-            }
         }
     }
 }

@@ -15,7 +15,8 @@ use boardstudio_model::model::{
     InsertInstallation, InternalClosureHardware, MechanicalConfiguration, MountKind, ScrewDrive,
     ScrewHeadProfile, ScrewLengthDatum,
 };
-use boardstudio_web_ui_shared::inspector_fields::{InspectorSection, SelectField, TextCommitField};
+use boardstudio_web_ui_shared::inspector_fields::{SelectField, TextCommitField};
+use boardstudio_web_ui_shared::inspector_primitives::{DisclosureCard, ItemCard, SubSection};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
@@ -64,7 +65,7 @@ pub(crate) fn ClosureHardwareSection(
     );
     let known = hardware.screw_lengths.clone();
     rsx! {
-        InspectorSection { title: format!("Closure hardware · {}", hardware.thread),
+        SubSection { title: format!("Closure hardware · {}", hardware.thread),
             Fields { editable,
                 p { class: "text-muted-foreground text-sm", "Custom screw and insert dimensions. Review these against your hardware; the starting M2 dimensions are not a supplier specification." }
                 SelectField::<String> { label: "Insert size", value: preset.to_owned(), options: presets,
@@ -86,7 +87,7 @@ pub(crate) fn ClosureHardwareSection(
                         Err(message) => lengths_error.set(Some(message)),
                     } }
                 if let Some(message) = lengths_error() { Alert { variant: AlertVariant::Destructive, "{message}" } }
-                InspectorSection { title: "Advanced closure dimensions · mm", default_open: false,
+                DisclosureCard { title: "Advanced closure dimensions · mm".to_owned(), default_open: false,
                     TextCommitField { label: "Thread designation", value: hardware.thread.clone(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetClosureThread(v)) }
                     SelectField::<ScrewHeadProfile> { label: "Screw head profile", value: hardware.head_profile.clone(),
                         options: vec![(ScrewHeadProfile::Flat, "Flat bearing surface".into()), (ScrewHeadProfile::Countersunk, "Countersunk".into())],
@@ -119,15 +120,16 @@ pub(crate) fn HardwareAndFitsSection(
     let fits = configuration.critical_fits.clone().unwrap_or_default();
     let (fit_count, hardware_count) = (fits.len(), hardware.len());
     rsx! {
-        InspectorSection { title: "Hardware & critical fits", default_open: hardware_count + fit_count > 0, badge: format!("{hardware_count} hardware · {fit_count} fits"),
+        SubSection { title: "Hardware & critical fits".to_owned(), badge: format!("{hardware_count} hardware · {fit_count} fits"),
             Fields { editable,
                 h3 { "Hardware" }
                 if choices.is_empty() { p { class: "text-muted-foreground text-sm", "Add a suspension or closure mount to link a fastener specification to its generated feature." } }
                 Button { variant: ButtonVariant::Secondary, disabled: choices.is_empty(),
                     onclick: { let first = choices.first().cloned(); move |_| if let Some(choice) = first.as_ref() { send.send(MechanicalSettingsPatch::AddHardware { part_id: choice.part_id.clone(), feature_id: choice.feature_id.clone() }) } }, "Add hardware" }
                 for item in hardware {
-                    article { key: "{item.id}", class: "grid min-w-0 gap-2 rounded-md border border-border bg-card p-2.5",
-                        strong { if item.designation.is_empty() { "Hardware item" } else { "{item.designation}" } }
+                    ItemCard {
+                        key: "{item.id}",
+                        title: if item.designation.is_empty() { "Hardware item".to_owned() } else { item.designation.clone() },
                         SelectField::<usize> { label: "Mount link", aria_label: "Mount link for hardware {item.id}", placeholder: "Choose generated mount…",
                             value: choices.iter().position(|choice| choice.part_id == item.part_id && choice.feature_id == item.feature_id).unwrap_or(usize::MAX),
                             options: choices.iter().enumerate().map(|(index, choice)| (index, mount_label(choice))).collect::<Vec<_>>(),
@@ -154,8 +156,9 @@ pub(crate) fn HardwareAndFitsSection(
                 Button { variant: ButtonVariant::Secondary,
                     onclick: { let part_id = parts.first().map_or_else(|| "plate".to_owned(), |part| part.id.clone()); move |_| send.send(MechanicalSettingsPatch::AddCriticalFit { part_id: part_id.clone() }) }, "Add fit dimension" }
                 for fit in fits {
-                    article { key: "{fit.id}", class: "grid min-w-0 gap-2 rounded-md border border-border bg-card p-2.5",
-                        strong { if fit.label.is_empty() { "Fit dimension" } else { "{fit.label}" } }
+                    ItemCard {
+                        key: "{fit.id}",
+                        title: if fit.label.is_empty() { "Fit dimension".to_owned() } else { fit.label.clone() },
                         SelectField::<String> { label: "Generated part", aria_label: "Part for critical fit {fit.id}", value: fit.part_id.clone(),
                             options: parts.iter().map(|part| (part.id.clone(), part.name.clone())).collect::<Vec<_>>(),
                             on_commit: { let id = fit.id.clone(); move |part_id| send.send(MechanicalSettingsPatch::SetCriticalFitPart { fit_id: id.clone(), part_id }) } }

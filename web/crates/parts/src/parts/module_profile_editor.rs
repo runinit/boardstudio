@@ -13,8 +13,9 @@ use boardstudio_model::model::{
 };
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
-    InspectorSection, NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
+    NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
 };
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -526,7 +527,7 @@ pub fn ModuleProfileEditor(
     let current_draft = draft.call(());
     let rotary_profile_exists = definition.electrical.rotary_profile.is_some();
     rsx! {
-        InspectorSection {
+        PanelAccordion {
             title: "Assembly geometry",
             badge: format!("{} volumes · {} openings", current_draft.volumes.len(), current_draft.openings.len()),
             default_open: false,

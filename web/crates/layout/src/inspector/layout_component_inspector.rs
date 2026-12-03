@@ -19,10 +19,10 @@ use boardstudio_model::model::{
 };
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
-    CheckboxField, DraftField, InspectorSection, NumericField, SelectField,
+    CheckboxField, DraftField, NumericField, SelectField,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    RelationCard, RelationLine, SectionHeading, StatusBadgeTone,
+    DisclosureCard, PanelSection, RelationCard, RelationLine, StatusBadgeTone,
 };
 use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
@@ -221,8 +221,6 @@ fn draft_display(
 #[component]
 pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element {
     let layout_state = use_context::<LayoutWorkspaceState>();
-    let mirror_section_open = use_signal(|| false);
-    let outline_section_open = use_signal(|| false);
 
     let view = props.view.clone();
     let owner = view.owner.clone();
@@ -306,7 +304,7 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     };
     let group_selection = header.selection_count > 1;
     let pos_locked = position_unavailable(header, relations);
-    let mirrors = mirror::mirror_controls(&owner, relations, props.on_action, mirror_section_open);
+    let mirrors = mirror::mirror_controls(&owner, relations, props.on_action);
     let anchors = anchor::use_anchor_controls(
         layout_binding,
         header.selection_count,
@@ -320,7 +318,6 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         placement,
         header.locked,
         props.on_action,
-        outline_section_open,
         error,
         MarginDraft {
             signal: margin,
@@ -353,12 +350,10 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
             class: "grid min-w-0",
             aria_label: "Component inspector",
             onkeydown: stop_space_pan,
-            section { class: "od-panel-section",
-                SectionHeading {
-                    title: "Part position".to_owned(),
-                    badge: badge_text,
-                    badge_tone,
-                }
+            PanelSection {
+                title: "Part position".to_owned(),
+                badge: badge_text,
+                badge_tone,
                 if group_selection {
                     p { class: "od-hint",
                         "{header.selection_count} parts selected. Position edits apply to the selection."
@@ -389,8 +384,7 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                     FieldError { "{message}" }
                 }
             }
-            section { class: "od-panel-section",
-                SectionHeading { title: "Placement".to_owned() }
+            PanelSection { title: "Placement".to_owned(),
                 if !group_selection && !layout_binding.layouts.is_empty() {
                     {
                         properties::layout_assignment(
@@ -409,8 +403,7 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                 }
             }
             if !relations.relationship_summary.is_empty() {
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Relations".to_owned() }
+                PanelSection { title: "Relations".to_owned(),
                     RelationCard {
                         RelationLine {
                             label: "Status".to_owned(),
@@ -420,8 +413,7 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                     }
                 }
             }
-            section { class: "od-panel-section",
-                SectionHeading { title: "Part library & wiring".to_owned() }
+            PanelSection { title: "Part library & wiring".to_owned(),
                 div { class: "flex flex-wrap gap-2",
                     if let Some(on_browse_parts) = props.on_browse_parts {
                         Button {

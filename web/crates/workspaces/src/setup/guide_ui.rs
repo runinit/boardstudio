@@ -243,9 +243,7 @@ pub fn ProjectSetupGuide(
                                     class: "grid w-[42px] min-w-[42px] place-items-center p-2 [&_svg]:size-5 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.8] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]",
                                     aria_label: "Previous step",
                                     onclick: move |_| on_stage_change.call(previous),
-                                    svg { view_box: "0 0 24 24", "aria-hidden": "true",
-                                        path { d: "M19 12H5m7 7-7-7 7-7" }
-                                    }
+                                    boardstudio_web_ui_shared::ui::icons::ArrowLeft {}
                                 }
                             },
                         }

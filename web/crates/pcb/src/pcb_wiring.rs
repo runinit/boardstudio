@@ -6,16 +6,14 @@
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope, SnapshotToken};
 use boardstudio_core_mechanical::electrical::{ElectricalMode, ElectricalPlan};
 
-/// Shared bordered card wrapper for the wiring detail groups.
-pub(crate) const WIRING_CARD_CLS: &str = "mt-2.5 pt-0.5 border-t border-border [&_ul]:grid [&_ul]:gap-[7px] [&_ul]:my-2 [&_ul]:p-0 [&_ul]:list-none [&_li]:flex [&_li]:justify-between [&_li]:gap-2 [&_li]:text-xs";
 use boardstudio_model::model::{Board, Net, PartDefinition, PartKind, ProjectDoc};
 use boardstudio_web_ui_model::{
     AppStore, PtrArc, PtrRc, Workspace, ZMK_TARGET_VERSION, tree, use_app_store,
 };
-use boardstudio_web_ui_shared::inspector_fields::{InspectorSection, TOUCH_CLS};
+use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, DisclosureCard, FindingCard, RelationCard, RelationLine, SectionHeading,
-    StatusBadgeTone, SummaryCard, SummaryLine,
+    ChoiceRow, DisclosureCard, FindingCard, PanelAccordion, PanelSection, RelationCard,
+    RelationLine, StatusBadgeTone, SummaryCard, SummaryLine,
 };
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
@@ -100,8 +98,7 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
     else {
         return rsx! {
             div { class: "od-panel-stack", role: "status",
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Auto-wiring".to_owned() }
+                PanelSection { title: "Auto-wiring".to_owned(),
                     p { class: "od-hint", "The selected board wiring is unavailable." }
                 }
             }
@@ -409,8 +406,7 @@ fn BoardWiring(
                 }
             }
 
-            section { class: "od-panel-section",
-                SectionHeading { title: "Wiring mode".to_owned() }
+            PanelSection { title: "Wiring mode".to_owned(),
                 ChoiceRow::<ElectricalMode> {
                     aria_label: "Wiring mode".to_owned(),
                     value: mode,
@@ -435,12 +431,10 @@ fn BoardWiring(
                 }
             }
 
-            section { class: "od-panel-section",
-                SectionHeading {
-                    title: "Action & diagnostics".to_owned(),
-                    badge: (diag_count > 0).then(|| diag_count.to_string()),
-                    badge_tone: if error_count > 0 { StatusBadgeTone::Blocked } else { StatusBadgeTone::Warn },
-                }
+            PanelSection {
+                title: "Action & diagnostics".to_owned(),
+                badge: (diag_count > 0).then(|| diag_count.to_string()),
+                badge_tone: if error_count > 0 { StatusBadgeTone::Blocked } else { StatusBadgeTone::Warn },
                 div { class: "flex flex-wrap gap-2",
                     if apply_enabled {
                         Button {
@@ -527,8 +521,8 @@ fn BoardWiring(
                     }
                 }
                 if let Some(review) = &existing_connections {
-                    div { class: "grid gap-1.5 rounded-lg border border-border bg-muted p-2.5 text-xs",
-                        strong { "Review existing connections" }
+                    boardstudio_web_ui_shared::inspector_primitives::ItemCard {
+                        title: "Review existing connections",
                         p { class: "od-hint",
                             "{review.pin_count} pin connections already belong to {existing_names}. Switching them to automatic wiring replaces those assignments."
                         }
@@ -551,11 +545,12 @@ fn BoardWiring(
                     }
                 }
                 if handoff.is_some() || remap.is_some() {
-                    div { class: "grid gap-1.5 rounded-lg border border-border bg-muted p-2.5 text-xs", aria_label: "Protected handoff",
-                        strong { "Protected handoff" }
+                    div { aria_label: "Protected handoff",
+                        boardstudio_web_ui_shared::inspector_primitives::ItemCard {
+                            title: "Protected handoff",
                         if let Some(handoff) = &handoff {
                             p { class: "od-hint", "Pins protected by PCB handoff at revision {handoff.revision}." }
-                            InspectorSection { default_open: false, title: "Review PCB remap",
+                            DisclosureCard { default_open: false, title: "Review PCB remap",
                                 p { class: "od-hint", "Changing a protected assignment creates a new hardware revision." }
                                 Button {
                                     variant: ButtonVariant::Secondary,
@@ -591,6 +586,7 @@ fn BoardWiring(
                                 Err(message) => rsx! { Alert { variant: AlertVariant::Destructive, "{message}" } },
                             }
                         }
+                        }
                     }
                 }
             }
@@ -599,8 +595,7 @@ fn BoardWiring(
                 {part_section}
             }
             if show_position {
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Position".to_owned() }
+                PanelSection { title: "Position".to_owned(),
                     boardstudio_web_ui_shared::position_inspector::PositionInspector {}
                 }
             }
@@ -609,8 +604,7 @@ fn BoardWiring(
                 BoardPinOverrides { source: board_source, plan: PtrRc(plan), on_pin }
             }
 
-            section { class: "od-panel-section",
-                SectionHeading { title: "Firmware hardware".to_owned() }
+            PanelSection { title: "Firmware hardware".to_owned(),
                 SummaryCard {
                     title: ZMK_TARGET_VERSION.to_owned(),
                     badge: if firmware_ready { "Ready".to_owned() } else { "Needs wiring".to_owned() },
@@ -646,25 +640,23 @@ fn BoardPinOverrides(
     let assignment_groups = pins::group_assignments(&pin_rows);
     let plan = &*plan;
     rsx! {
-        section { class: "od-panel-section",
-            SectionHeading { title: "Pin overrides".to_owned() }
-            DisclosureCard {
-                title: format!("Locked pins ({locked_count})"),
-                default_open: false,
-                if plan.mode == ElectricalMode::Matrix {
-                    {pins::assignment_group("Row pins", &assignment_groups.rows, plan, on_pin)}
-                    {pins::assignment_group("Column pins", &assignment_groups.columns, plan, on_pin)}
-                    {pins::assignment_group("Peripheral pins", &assignment_groups.other, plan, on_pin)}
-                } else {
-                    for row in assignment_groups.other.iter() {
-                        {pins::assignment_row(row, plan, on_pin)}
-                    }
+        PanelAccordion {
+            title: "Pin overrides".to_owned(),
+            badge: (locked_count > 0).then(|| format!("{locked_count} locked")),
+            default_open: false,
+            if plan.mode == ElectricalMode::Matrix {
+                {pins::assignment_group("Row pins", &assignment_groups.rows, plan, on_pin)}
+                {pins::assignment_group("Column pins", &assignment_groups.columns, plan, on_pin)}
+                {pins::assignment_group("Peripheral pins", &assignment_groups.other, plan, on_pin)}
+            } else {
+                for row in assignment_groups.other.iter() {
+                    {pins::assignment_row(row, plan, on_pin)}
                 }
-                if pin_rows.is_empty() {
-                    p { class: "od-hint", "Resolve the board to inspect controller, matrix, and peripheral pin locks." }
-                } else {
-                    p { class: "od-hint", "Locked pins are preserved when you re-resolve the matrix." }
-                }
+            }
+            if pin_rows.is_empty() {
+                p { class: "od-hint", "Resolve the board to inspect controller, matrix, and peripheral pin locks." }
+            } else {
+                p { class: "od-hint", "Locked pins are preserved when you re-resolve the matrix." }
             }
         }
     }
@@ -696,8 +688,7 @@ pub fn PcbNetsPanel(
     let Some(source) = source else {
         return rsx! {
             div { class: "od-panel-stack",
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Net list".to_owned() }
+                PanelSection { title: "Net list".to_owned(),
                     p { class: "od-hint", "Board wiring data is unavailable." }
                 }
             }
@@ -779,15 +770,13 @@ pub fn PcbNetsPanel(
 
     rsx! {
         div { class: "od-panel-stack", aria_label: "PCB nets",
-            section { class: "od-panel-section",
-                SectionHeading {
-                    title: "Net list".to_owned(),
-                    badge: if is_preview_nets && total_nets > 0 {
-                        format!("{total_nets} preview")
-                    } else {
-                        total_nets.to_string()
-                    },
-                }
+            PanelSection {
+                title: "Net list".to_owned(),
+                badge: if is_preview_nets && total_nets > 0 {
+                    format!("{total_nets} preview")
+                } else {
+                    total_nets.to_string()
+                },
                 ChoiceRow::<NetCategory> {
                     aria_label: "Filter nets".to_owned(),
                     value: active_filter,
@@ -830,21 +819,10 @@ pub fn PcbNetsPanel(
                                                 on_select_net.call((!is_selected).then(|| net_id.clone()));
                                             },
                                             span { class: "objects-tree-glyph",
-                                                svg {
-                                                    view_box: "0 0 24 24",
-                                                    fill: "none",
-                                                    stroke: "currentColor",
-                                                    stroke_width: "1.7",
-                                                    stroke_linecap: "round",
-                                                    stroke_linejoin: "round",
-                                                    "aria-hidden": "true",
-                                                    if is_power {
-                                                        circle { cx: "12", cy: "12", r: "8" }
-                                                        circle { cx: "12", cy: "12", r: "3" }
-                                                    } else {
-                                                        path { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" }
-                                                        path { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" }
-                                                    }
+                                                if is_power {
+                                                    boardstudio_web_ui_shared::ui::icons::CircleDot {}
+                                                } else {
+                                                    boardstudio_web_ui_shared::ui::icons::Link {}
                                                 }
                                             }
                                             strong { class: "objects-tree-label", "{net_name}" }
@@ -869,8 +847,7 @@ pub fn PcbNetsPanel(
                 }
             }
 
-            section { class: "od-panel-section",
-                SectionHeading { title: "Pin budget".to_owned() }
+            PanelSection { title: "Pin budget".to_owned(),
                 SummaryCard {
                     title: "Controller pinout".to_owned(),
                     badge: controller_short,

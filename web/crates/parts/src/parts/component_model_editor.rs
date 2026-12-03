@@ -428,14 +428,11 @@ pub fn ComponentModelEditor(
         .or_else(|| binding.as_ref().map(|model| model.asset_id.clone()));
 
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Footprint options",
-            boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
-                title: "Footprint options".to_owned(),
-            }
-            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
-                title: "Footprint & 3D model".to_owned(),
-                badge: if binding.is_some() { "Attached" } else { "Optional" },
-                default_open: false,
+        boardstudio_web_ui_shared::inspector_primitives::PanelAccordion {
+            title: "Footprint & 3D model".to_owned(),
+            aria_label: "Footprint options".to_owned(),
+            badge: if binding.is_some() { "Attached" } else { "Optional" },
+            default_open: false,
                 if let Some(model) = binding.as_ref() {
                     if let Some(name) = asset_name.as_ref() {
                         p { class: "od-hint", "Bound asset: {name}" }
@@ -471,7 +468,6 @@ pub fn ComponentModelEditor(
                 }
 
                 if let Some(message) = visible_error { Alert { variant: AlertVariant::Destructive, "{message}" } }
-            }
         }
     }
 }

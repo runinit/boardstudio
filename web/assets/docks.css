@@ -1308,9 +1308,124 @@ button.objects-tree-item {
   padding-top: 2px;
 }
 
+.od-item-card {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+}
+
+.od-item-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.od-item-card-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+
+.od-item-card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.od-item-card-body {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
 .od-panel-section:last-child {
   border-bottom: 0;
   padding-bottom: 0;
+}
+
+/* OpenDesign Workbench v2 top-level right-panel accordion (.panel-section + <details>) */
+.od-panel-accordion {
+  display: block;
+}
+
+.od-panel-accordion > summary {
+  list-style: none;
+  cursor: pointer;
+  margin: 0;
+  padding: 4px 0;
+  user-select: none;
+}
+
+.od-panel-accordion > summary::-webkit-details-marker {
+  display: none;
+}
+
+.od-panel-accordion > summary:hover {
+  color: var(--foreground);
+}
+
+.od-accordion-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.od-accordion-chevron {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.od-panel-accordion[open] > summary .od-accordion-chevron {
+  transform: rotate(180deg);
+}
+
+.od-accordion-content {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-block-start: 6px;
+}
+
+/* Flat labeled sub-blocks inside a top-level PanelAccordion */
+.od-subsection {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.od-subsection:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.od-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted-foreground);
 }
 
 .od-field-row {
@@ -1879,6 +1994,7 @@ button.objects-tree-item {
   .od-crumb,
   .od-footer-link,
   .od-disclosure > summary,
+  .od-panel-accordion > summary,
   .od-stepper button,
   .od-preset,
   .od-swatch,
@@ -1934,6 +2050,45 @@ button.objects-tree-item {
   }
   .od-disclosure > summary svg {
     transition: transform var(--panel-motion);
+  }
+  .od-panel-accordion {
+    --od-fold-time: 160ms;
+    --od-fold-ease: cubic-bezier(.4, 0, .72, .4);
+    --od-fold-spring: cubic-bezier(.25, .75, .34, 1.16);
+  }
+  .od-panel-accordion[open] {
+    --od-fold-time: 240ms;
+    --od-fold-ease: cubic-bezier(.22, 1, .36, 1);
+  }
+  .od-panel-accordion > summary .od-accordion-chevron {
+    transition: transform var(--od-fold-time) var(--od-fold-spring);
+  }
+  @supports selector(details::details-content) and (transition-behavior: allow-discrete) {
+    .od-panel-accordion::details-content {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition:
+        grid-template-rows var(--od-fold-time) var(--od-fold-ease),
+        opacity var(--od-fold-time) cubic-bezier(.22, 1, .36, 1),
+        content-visibility var(--od-fold-time) allow-discrete;
+    }
+    .od-panel-accordion[open]::details-content {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    .od-accordion-reveal {
+      min-block-size: 0;
+      overflow: clip;
+      overflow-clip-margin: 2px;
+    }
+    .od-accordion-content {
+      transform: translateY(-4px);
+      transition: transform var(--od-fold-time) var(--od-fold-spring);
+    }
+    .od-panel-accordion[open] .od-accordion-content {
+      transform: translateY(0);
+    }
   }
   .od-progress i {
     transition: width 180ms linear;
@@ -2289,6 +2444,9 @@ button.objects-tree-item {
   .workspace-panel-track,
   .workspace-seg-indicator,
   .od-disclosure > summary svg,
+  .od-panel-accordion > summary .od-accordion-chevron,
+  .od-panel-accordion::details-content,
+  .od-accordion-content,
   .od-progress i,
   .panel-resize-handle::before,
   .workspace-panel-footer #m1-tab-Export[data-slot="button"],

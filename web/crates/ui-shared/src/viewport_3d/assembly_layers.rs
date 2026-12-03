@@ -239,9 +239,11 @@ fn ComponentLayerButton(
 
 #[component]
 fn LayerEye(visible: bool) -> Element {
-    rsx! { svg { view_box: "0 0 20 20", "aria-hidden": "true",
-        path { d: "M2 10q8-12 16 0-8 12-16 0Z" }
-        circle { cx: "10", cy: "10", r: "2.5" }
-        if !visible { path { d: "m3 17 14-14" } }
-    } }
+    rsx! {
+        if visible {
+            crate::ui::icons::Eye {}
+        } else {
+            crate::ui::icons::EyeOff {}
+        }
+    }
 }

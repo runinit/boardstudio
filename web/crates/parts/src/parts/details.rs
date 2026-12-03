@@ -1,7 +1,7 @@
 use super::assembly_editor::{MatrixPresetId, preset_info};
 use super::catalogue::{CatalogEntry, preferred_label};
 use super::details_logic::{category_label, envelope_size, source_detail, source_name};
-use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, SectionHeading};
+use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, PanelSection};
 use dioxus::prelude::*;
 
 #[component]
@@ -12,11 +12,10 @@ pub fn SelectedDefinition(
     if let Some(preset_id) = active_assembly {
         let info = preset_info(preset_id);
         return rsx! {
-            section { class: "od-panel-section", "aria-label": "Selected assembly details",
-                SectionHeading {
-                    title: "Definition & fit".to_owned(),
-                    badge: info.mount_label(),
-                }
+            PanelSection {
+                title: "Definition & fit".to_owned(),
+                aria_label: "Selected assembly details",
+                badge: info.mount_label(),
                 div { class: "flex flex-col",
                     KeyValueRow { label: "Definition ID".to_owned(), value: info.definition_id.to_owned(), wrap: true }
                     KeyValueRow { label: "Source".to_owned(), value: "BoardStudio assembly preset".to_owned() }
@@ -34,8 +33,9 @@ pub fn SelectedDefinition(
 
     let Some(entry) = entry else {
         return rsx! {
-            section { class: "od-panel-section", "aria-label": "Selected component",
-                SectionHeading { title: "Definition & fit".to_owned() }
+            PanelSection {
+                title: "Definition & fit".to_owned(),
+                aria_label: "Selected component",
                 p { class: "od-hint", "Choose a part or assembly from Catalog to inspect and customize it." }
             }
         };
@@ -47,11 +47,10 @@ pub fn SelectedDefinition(
     let envelope = envelope_size(&definition);
 
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Selected component details",
-            SectionHeading {
-                title: "Definition & fit".to_owned(),
-                badge: category,
-            }
+        PanelSection {
+            title: "Definition & fit".to_owned(),
+            aria_label: "Selected component details",
+            badge: category,
             div { class: "flex flex-col",
                 KeyValueRow { label: "Name".to_owned(), value: preferred_label(&definition).to_owned() }
                 KeyValueRow { label: "Definition ID".to_owned(), value: definition.id.clone(), wrap: true }

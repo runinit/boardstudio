@@ -567,11 +567,9 @@ pub fn SavedAssembliesEditor(
         return rsx! {};
     }
     rsx! {
-        section { class: "od-panel-section", "aria-label": "Saved assemblies",
-            boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
-                title: "Saved assemblies".to_owned(),
-                badge: (!saved_assemblies.is_empty()).then(|| saved_assemblies.len().to_string()),
-            }
+        boardstudio_web_ui_shared::inspector_primitives::PanelSection {
+            title: "Saved assemblies".to_owned(),
+            badge: (!saved_assemblies.is_empty()).then(|| saved_assemblies.len().to_string()),
             if action_slot.is_none() {
                 Button { variant: ButtonVariant::Secondary, class: "justify-self-start {TOUCH_CLS}", onclick: move |event| create_action.call(event), "+ New assembly" }
             }

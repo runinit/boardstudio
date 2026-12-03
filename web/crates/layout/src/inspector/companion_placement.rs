@@ -3,9 +3,8 @@ use crate::objects::LayoutWorkspaceState;
 use boardstudio_model::model::{
     CompanionPlacementTarget, MirroredCompanionMode, MirroredCompanionTweak,
 };
-use boardstudio_web_ui_shared::inspector_fields::{
-    InspectorSection, NumericField, SelectField, ToggleField,
-};
+use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
@@ -86,7 +85,7 @@ pub fn CompanionPlacementInspector(props: CompanionPlacementInspectorProps) -> E
     };
     let (proj, on_apply) = (props.projection.clone(), props.on_apply);
     rsx! {
-        InspectorSection { title: "Companion placement", badge: summary, default_open: false,
+        PanelAccordion { title: "Companion placement", badge: summary, default_open: false,
             SelectField::<String> {
                 label: "Mode".to_owned(), value: mode(), disabled: disabled_reason.is_some(),
                 options: vec![

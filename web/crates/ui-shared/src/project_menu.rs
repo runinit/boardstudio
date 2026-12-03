@@ -32,16 +32,7 @@ pub fn ThemePicker(#[props(default)] open: Option<Signal<bool>>) -> Element {
                 class: "workspace-settings-trigger",
                 aria_label: "Settings",
                 title: "Settings",
-                svg {
-                    class: "size-[17px] fill-none stroke-current",
-                    "aria-hidden": "true",
-                    view_box: "0 0 24 24",
-                    stroke_width: "1.7",
-                    stroke_linecap: "round",
-                    stroke_linejoin: "round",
-                    circle { cx: "12", cy: "12", r: "3" }
-                    path { d: "M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21h-4v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1-2.8-2.8.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3v-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1 2.8-2.8.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.5V3h4v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1 2.8 2.8-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1H21v4h-.1a1.7 1.7 0 0 0-1.5 1Z" }
-                }
+                crate::ui::icons::Settings { class: "size-[17px]" }
             }
             DropdownMenuContent { class: "header-settings-menu",
                 div { role: "group", aria_label: "Appearance",

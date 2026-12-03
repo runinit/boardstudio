@@ -5,10 +5,10 @@ use crate::{
 };
 use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
+use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     callout::Callout,
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     item::{Item, ItemSize},
 };
 use dioxus::prelude::*;
@@ -196,17 +196,16 @@ pub(crate) fn CaseCollisionChecks() -> Element {
                     }, "Cancel check" }
             }
             if !shown.errors.is_empty() || shown.message.is_some() || !shown.findings.is_empty() {
-                Collapsible { class: "w-full rounded-md border border-border bg-card p-2", keep_mounted: true, default_open: true,
-                    CollapsibleTrigger { class: "w-full text-xs font-medium text-foreground", aria_label: "Collision check results",
-                        if !shown.findings.is_empty() {
-                            "{shown.findings.len()} collision findings"
-                        } else if !shown.errors.is_empty() {
-                            "Collision check failed"
-                        } else {
-                            "Collision check complete"
-                        }
-                    }
-                    CollapsibleContent { class: "mt-1.5 grid gap-1.5 data-[open=false]:hidden",
+                DisclosureCard {
+                    title: if !shown.findings.is_empty() {
+                        format!("{} collision findings", shown.findings.len())
+                    } else if !shown.errors.is_empty() {
+                        "Collision check failed".to_owned()
+                    } else {
+                        "Collision check complete".to_owned()
+                    },
+                    default_open: true,
+                    div { class: "grid gap-1.5",
                         if shown.accuracy.is_some() { Callout { "Requested accuracy: 0.01 mm. Unsupported accuracy remains uncertain." } }
                         for error in &shown.errors { Alert { variant: AlertVariant::Destructive, AlertDescription { "{error}" } } }
                         if let Some(message) = &shown.message { Callout { "{message}" } }
@@ -225,12 +224,9 @@ fn CollisionFindingView(finding: CadCollisionPairFinding, clearance_threshold_mm
     rsx! {
         Item { size: ItemSize::Sm, class: "items-start",
             p { "{finding.summary(clearance_threshold_mm)}" }
-            Collapsible { keep_mounted: true, default_open: false,
-                CollapsibleTrigger { class: "w-full p-3 bg-muted text-foreground", aria_label: "Witness identity", "Witness identity" }
-                CollapsibleContent { class: "data-[open=false]:hidden",
-                    for identity in finding.provenance_details() { p { "{identity}" } }
-                    for detail in finding.qualification_details() { p { "{detail}" } }
-                }
+            DisclosureCard { title: "Witness identity".to_owned(),
+                for identity in finding.provenance_details() { p { "{identity}" } }
+                for detail in finding.qualification_details() { p { "{detail}" } }
             }
         }
     }

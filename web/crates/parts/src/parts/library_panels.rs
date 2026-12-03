@@ -443,9 +443,7 @@ pub fn PartsLibraryPanel(
             SectionHeading { title: "Parts catalog".to_owned() }
             InputGroup { class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
                 span { class: "pointer-events-none flex items-center pl-2.5 text-muted-foreground", "aria-hidden": "true",
-                    svg { class: "size-3.5 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round",
-                        path { d: "M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14Zm9 16-3.5-3.5" }
-                    }
+                    boardstudio_web_ui_shared::ui::icons::Search { class: "size-3.5" }
                 }
                 InputGroupInput {
                     id: format!("parts-library-search-{scope_id}"),

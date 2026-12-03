@@ -3,6 +3,7 @@ use super::{
     Viewport3dCommand, ViewportHandle,
 };
 use crate::inspector_fields::{SelectField, ToggleField};
+use crate::inspector_primitives::DisclosureCard;
 use crate::ui::{
     button::{Button as UiButton, ButtonSize as UiButtonSize, ButtonVariant as UiButtonVariant},
     collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
@@ -295,9 +296,8 @@ fn layer_controls(
     change_display: EventHandler<CaseDisplay>,
 ) -> Element {
     rsx! {
-        Collapsible { keep_mounted: true,
-            CollapsibleTrigger { "Case layers and colors" }
-            CollapsibleContent { class: "data-[open=false]:hidden max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11",
+        DisclosureCard { title: "Case layers and colors".to_owned(),
+            div { class: "max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11",
                 div { role: "group", "aria-label": "Case layers",
                     for (id, label) in layers {
                         {

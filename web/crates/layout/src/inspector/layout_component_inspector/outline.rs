@@ -5,7 +5,6 @@ pub(super) fn outline_controls(
     placement: &ComponentPosition,
     locked: bool,
     on_action: EventHandler<LayoutComponentInspectorAction>,
-    mut outline_section_open: Signal<bool>,
     mut error: Signal<Option<String>>,
     draft: MarginDraft<'_>,
 ) -> Element {
@@ -26,11 +25,9 @@ pub(super) fn outline_controls(
     let tag_identity = draft.identity.clone();
     let accepted_margin = outline.margin.map(|v| v.to_string()).unwrap_or_default();
     rsx! {
-        InspectorSection {
+        DisclosureCard {
             title: "Board outline",
             badge: if placement.outline.excluded { "Excluded" } else { "Included" },
-            open: outline_section_open(),
-            on_open_change: move |next| outline_section_open.set(next),
             fieldset { class: "grid min-w-0 gap-[9px] border-0 px-0 pt-0 pb-3", disabled: locked,
                 CheckboxField {
                     inline: true,

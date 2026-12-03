@@ -253,17 +253,7 @@ pub fn render_stage_toolbar(cfg: StageToolbarConfig) -> StageToolbarParts {
                                     aria_controls: shelf_id,
                                     onclick: move |_| on_toggle.call(id),
                                     span { "{label}" }
-                                    svg {
-                                        class: "layout-toolbar-chevron",
-                                        "aria-hidden": "true",
-                                        view_box: "0 0 24 24",
-                                        fill: "none",
-                                        stroke: "currentColor",
-                                        stroke_width: "1.7",
-                                        stroke_linecap: "round",
-                                        stroke_linejoin: "round",
-                                        path { d: "m9 18 6-6-6-6" }
-                                    }
+                                    crate::ui::icons::ChevronRight { class: "layout-toolbar-chevron" }
                                 }
                             }
                         }

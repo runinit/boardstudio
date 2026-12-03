@@ -9,7 +9,7 @@ use boardstudio_application::Scope;
 use boardstudio_model::model::{CornerStyle, Operation, OutlineFeature};
 use boardstudio_web_ui_model::{selection::SelectionAdapter, tree, use_app_store};
 use boardstudio_web_ui_shared::{
-    inspector_primitives::{KeyValueRow, SectionHeading, StatusBadgeTone, SummaryCard},
+    inspector_primitives::{KeyValueRow, PanelSection, StatusBadgeTone, SummaryCard},
     objects_tree::SharedObjectsTree,
     ui::button::{Button, ButtonVariant},
     workbench_actions::WorkbenchActions,
@@ -235,8 +235,7 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
                     embedded: true,
                 }
             }
-            section { class: "od-panel-section",
-                SectionHeading { title: "Outlines & cutouts".to_owned() }
+            PanelSection { title: "Outlines & cutouts".to_owned(),
                 div { class: "grid gap-0.5",
                     button {
                         r#type: "button",

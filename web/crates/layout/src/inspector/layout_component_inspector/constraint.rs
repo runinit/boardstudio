@@ -9,7 +9,6 @@ pub(super) fn use_constraint_controls(
     mut error: Signal<Option<String>>,
 ) -> Element {
     let part_id = owner.part_id.clone();
-    let mut constraint_open = use_signal(|| relations.active_constraint.is_some());
     let mut constraint_kind = use_signal(|| match relations.active_constraint.as_ref() {
         Some(Constraint::Mirror { .. }) => ConstraintKind::Mirror,
         Some(Constraint::Framed {
@@ -82,7 +81,6 @@ pub(super) fn use_constraint_controls(
     let reset_part_id = part_id.clone();
     let reset_board_parts = board_parts.clone();
     let reset_constraint = move |constraint: Option<Constraint>| {
-        constraint_open.set(constraint.is_some());
         constraint_kind.set(match constraint.as_ref() {
             Some(Constraint::Mirror { .. }) => ConstraintKind::Mirror,
             Some(Constraint::Framed {
@@ -307,11 +305,10 @@ pub(super) fn use_constraint_controls(
         .unwrap_or_else(|| reference.to_owned());
 
     rsx! {
-        InspectorSection {
+        DisclosureCard {
             title: "Layout constraint",
             badge: if active_constraint.is_some() { "Active" } else { "Optional" },
-            open: constraint_open(),
-            on_open_change: move |next| constraint_open.set(next),
+            default_open: active_constraint.is_some(),
                 if board_parts.iter().filter(|part| part.id != part_id).count() > 0 {
                     SelectField::<String> {
                         id: "layout-constraint-type",

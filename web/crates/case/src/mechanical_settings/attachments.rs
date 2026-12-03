@@ -11,7 +11,7 @@ use boardstudio_model::model::{
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TextCommitField, ToggleField,
 };
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::{ItemCard, PanelAccordion};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
 use dioxus::prelude::*;
 
@@ -272,15 +272,14 @@ pub(crate) fn AttachmentsSection(
 ) -> Element {
     let count = attachment_count(&attachments);
     rsx! {
-        DisclosureCard {
-            title: "Modular attachments",
+        PanelAccordion {
+            title: "Modular attachments".to_owned(),
             badge: (count > 0).then(|| count.to_string()),
             default_open: false,
             Fields { editable,
                 h4 { "Underside weights" }
                 for (index, weight) in attachments.weights.iter().cloned().enumerate() {
-                    fieldset { key: "{weight.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                        legend { "Weight {index + 1} · {weight.id}" }
+                    ItemCard { key: "{weight.id}", title: format!("Weight {} · {}", index + 1, weight.id),
                         TextCommitField {
                             label: "Name",
                             value: weight.name.clone(),
@@ -346,8 +345,7 @@ pub(crate) fn AttachmentsSection(
 
                 h4 { "Badges" }
                 for (index, badge) in attachments.badges.iter().cloned().enumerate() {
-                    fieldset { key: "{badge.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                        legend { "Badge {index + 1} · {badge.id}" }
+                    ItemCard { key: "{badge.id}", title: format!("Badge {} · {}", index + 1, badge.id),
                         TextCommitField {
                             label: "Name",
                             value: badge.name.clone(),
@@ -459,8 +457,7 @@ pub(crate) fn AttachmentsSection(
 
                 h4 { "Port inserts" }
                 for (index, insert) in attachments.port_inserts.iter().cloned().enumerate() {
-                    fieldset { key: "{insert.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                        legend { "Insert {index + 1} · {insert.id}" }
+                    ItemCard { key: "{insert.id}", title: format!("Insert {} · {}", index + 1, insert.id),
                         SelectField::<String> {
                             label: "Port",
                             value: insert.port_id.clone(),
@@ -523,8 +520,7 @@ pub(crate) fn AttachmentsSection(
 
                 h4 { "Side panels" }
                 for (index, panel) in attachments.side_panels.iter().cloned().enumerate() {
-                    fieldset { key: "{panel.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                        legend { "Panel {index + 1} · {panel.id}" }
+                    ItemCard { key: "{panel.id}", title: format!("Panel {} · {}", index + 1, panel.id),
                         TextCommitField {
                             label: "Name",
                             value: panel.name.clone(),

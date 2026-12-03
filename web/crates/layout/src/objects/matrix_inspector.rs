@@ -11,7 +11,7 @@ use boardstudio_web_layout_core::matrix_preset_logic::resize;
 use boardstudio_web_layout_core::rail_drag::nudge_session_is_ready;
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, TextCommitField};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, DisclosureCard, RelationCard, RelationLine, SectionHeading,
+    ChoiceRow, PanelAccordion, PanelSection, RelationCard, RelationLine,
 };
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -266,8 +266,7 @@ pub fn MatrixInspector(
     rsx! {
         div { class: "grid min-w-0", aria_label: "Matrix inspector",
             onkeydown: move |event: KeyboardEvent| { if event.key().to_string() == " " { event.stop_propagation(); } },
-            section { class: "od-panel-section",
-                SectionHeading { title: "Grid".to_owned(), badge: format!("{}×{}", matrix.rows, matrix.columns) }
+            PanelSection { title: "Grid".to_owned(), badge: format!("{}×{}", matrix.rows, matrix.columns),
                 div { class: "od-field-row",
                     {number(Field::Rows, "Rows", "", f64::from(matrix.rows), true)}
                     {number(Field::Columns, "Columns", "", f64::from(matrix.columns), true)}
@@ -279,8 +278,7 @@ pub fn MatrixInspector(
             }
             {transform_slot}
             {key_size_slot}
-            section { class: "od-panel-section",
-                SectionHeading { title: "Key assembly".to_owned() }
+            PanelSection { title: "Key assembly".to_owned(),
                 SelectField::<String> { label: "Switch footprint", value: matrix.definition_id.clone(), options: choices,
                     on_commit: move |id: String| error.set(pick_switch.commit("layout-matrix-inspector", {
                         let catalogue = catalogue.clone();
@@ -316,8 +314,7 @@ pub fn MatrixInspector(
                 }, "Update assembly preset" }
             }
             if let Some((_, partner)) = &linked {
-                section { class: "od-panel-section",
-                    SectionHeading { title: "Mirror link".to_owned() }
+                PanelSection { title: "Mirror link".to_owned(),
                     RelationCard {
                         RelationLine {
                             label: "Pair".to_owned(),
@@ -342,8 +339,7 @@ pub fn MatrixInspector(
                     }
                 }
             }
-            section { class: "od-panel-section",
-                DisclosureCard { title: "Advanced".to_owned(), default_open: false,
+            PanelAccordion { title: "Advanced".to_owned(), default_open: false,
                     TextCommitField { label: name_label, value: name, on_commit: move |next: String| {
                         let (layout_id, next) = (layout_id.clone(), next.trim().to_owned());
                         error.set(rename.commit("layout-matrix-inspector", move |accepted, matrix| {
@@ -408,7 +404,6 @@ pub fn MatrixInspector(
                         }, "Delete matrix" }
                     }
                 }
-            }
             if let Some(message) = error() { p { role: "alert", class: "od-hint text-destructive!", "{message}" } }
         }
     }

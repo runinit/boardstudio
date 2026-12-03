@@ -11,6 +11,7 @@ use boardstudio_model::model::{
     MechanicalBottomStyle, PlateMode, StackLayerKind, StackLayerSpec, TrayProfile, TwoPieceSpec,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
+use boardstudio_web_ui_shared::inspector_primitives::ItemCard;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
 use dioxus::prelude::*;
 
@@ -495,8 +496,7 @@ pub(crate) fn ArchitectureSection(
         if let Some(arch) = architecture.clone() {
             if let EnclosureArchitecture::Sandwich { layers } = &arch {
                 for (index, layer) in layers.iter().cloned().enumerate() {
-                    fieldset { key: "{layer.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                        legend { "Layer {index + 1}" }
+                    ItemCard { key: "{layer.id}", title: format!("Layer {}", index + 1),
                         SelectField::<StackLayerKind> {
                             label: "Layer kind",
                             value: layer.kind,

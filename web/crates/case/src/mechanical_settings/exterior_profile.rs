@@ -6,7 +6,7 @@
 use super::{Fields, MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{CherryLipSpec, ExteriorProfileSpec};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
 use dioxus::prelude::*;
 
@@ -91,8 +91,8 @@ pub(crate) fn ExteriorProfileSection(
 ) -> Element {
     let count = active_feature_count(&profile);
     rsx! {
-        DisclosureCard {
-            title: "Exterior profile",
+        PanelAccordion {
+            title: "Exterior profile".to_owned(),
             badge: (count > 0).then(|| count.to_string()),
             default_open: false,
             Fields { editable,

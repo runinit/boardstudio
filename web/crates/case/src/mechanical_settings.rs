@@ -43,11 +43,9 @@ use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
-use boardstudio_web_ui_shared::inspector_fields::{
-    InspectorSection, NumericField, SelectField, ToggleField,
-};
+use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    DisclosureCard, FindingCard, SectionHeading,
+    DisclosureCard, FindingCard, ItemCard, PanelAccordion, PanelSection, SectionHeading, SubSection,
 };
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
@@ -246,8 +244,7 @@ fn MechanicalSettingsBody(
             };
         }
         return rsx! {
-            section { class: "od-panel-section", aria_label: "Mechanical stack settings",
-                SectionHeading { title: "Construction".to_owned() }
+            PanelSection { title: "Construction".to_owned(), aria_label: "Mechanical stack settings",
                 {banner}
                 if let Some(preview) = source.preview {
                     StackupPreview { configuration: preview, assembly: None }
@@ -340,31 +337,27 @@ fn MechanicalSettingsBody(
     let _ = (on_show_finding, unsaved_pcb_holes);
     let stack_count = resolved_stack_rows(&scene.layers).len();
     rsx! {
-        div { class: "grid min-w-0 gap-3.5 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
+        div { class: "flex flex-col min-w-0 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
             ConstructionSection {
                 config: config.clone(),
                 source: source.clone(),
-                owner: status.identity.clone(),
-                resolution_settled: state.resolution_settled,
                 show_secondary,
-                hole: state.hole,
                 banner,
                 editable,
                 send,
             }
             if show_secondary {
                 DimensionsSection { config: config.clone(), editable, send }
-                section { class: "od-panel-section", "aria-label": "Resolved stack height",
-                    SectionHeading {
-                        title: "Resolved stack height".to_owned(),
-                        badge: format!("{stack_count} layers"),
-                    }
+                PanelAccordion {
+                    title: "Resolved stack height".to_owned(),
+                    badge: format!("{stack_count} layers"),
+                    default_open: false,
                     ResolvedStack { layers: scene.layers.clone(), selected: selected_layer, on_select_layer: state.on_select_layer }
                 }
 
                 OpeningsHardwareSection {
                     config: config.clone(),
-                    auto_ports: source.auto_ports,
+                    auto_ports: source.auto_ports.clone(),
                     mechanical_state: source.mechanical_state,
                     hole_loaded: source.hole_loaded,
                     closure_init_available,
@@ -379,16 +372,36 @@ fn MechanicalSettingsBody(
                     editable,
                     send,
                 }
-                section { class: "od-panel-section", "aria-label": "Manufacturing overrides",
-                    DisclosureCard {
-                        title: "Manufacturing overrides".to_owned(),
-                        default_open: false,
-                        sections::LazyManufacturingSection { owner: status.identity, config: config.clone(), assembly: scene.assembly, editable, send }
-                    }
+                exterior_profile::ExteriorProfileSection {
+                    profile: config.exterior_profile.clone(),
+                    editable,
+                    send,
+                }
+                attachments::AttachmentsSection {
+                    attachments: config.attachments.clone(),
+                    port_options: attachment_port_options(
+                        &source.auto_ports,
+                        config.attachments.daughterboard.as_ref().map(|spec| spec.id.as_str()),
+                    ),
+                    editable,
+                    send,
+                }
+                PanelAccordion {
+                    title: "Linked halves".to_owned(),
+                    default_open: false,
+                    finding_key: "pair".to_owned(),
+                    sections::LinkedHalvesBody { owner: status.identity.clone(), ready: state.resolution_settled, hole: state.hole, editable, send }
+                }
+                PanelAccordion {
+                    title: "Manufacturing overrides".to_owned(),
+                    default_open: false,
+                    lazy: true,
+                    sections::LazyManufacturingSection { owner: status.identity, config: config.clone(), assembly: scene.assembly, editable, send }
                 }
 
-                section { class: "od-panel-section", "aria-label": "Configuration management",
-                    SectionHeading { title: "Configuration management".to_owned() }
+                PanelAccordion {
+                    title: "Configuration management".to_owned(),
+                    default_open: false,
                     Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Disable),
                         if counterpart.is_some() { "Unlink and disable this half" } else { "Disable mechanical stack" } }
                     if let Some(counterpart) = counterpart {
