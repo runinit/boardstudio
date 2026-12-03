@@ -27,25 +27,21 @@ impl Runtime {
     }
 
     pub fn native_case_preview(&self) -> Option<Rc<NativePreviewSnapshot>> {
-        self.previews.native_case_preview.published()?;
-        let key = self.native_case_preview_key()?;
         self.previews.native_case_preview.published_if(|preview| {
-            preview.lease.matches(&preview.owner)
-                && preview.owner.scope.same_location(&key.scope)
-                && preview.content_fingerprint == key.content_fingerprint
+            preview.lease.matches(&preview.owner) && self.owner_is_current(&preview.owner)
         })
     }
 
     pub fn native_case_preview_pending(&self) -> bool {
         self.previews
             .native_case_preview
-            .pending_if(|owner| self.preview_owner_is_current(owner))
+            .pending_if(|owner| self.owner_is_current(owner))
     }
 
     pub fn native_case_preview_error(&self) -> Option<String> {
         self.previews
             .native_case_preview
-            .current_error(|owner| self.preview_owner_is_current(owner))
+            .current_error(|owner| self.owner_is_current(owner))
     }
 
     pub fn native_case_preview_key(&self) -> Option<NativeCasePreviewKey> {
@@ -154,19 +150,16 @@ impl Runtime {
                 &bundled_ids_by_path,
             )
             .await;
-        let mut state = self.previews.native_model_delivery.borrow_mut();
-        if state.pending.as_ref() == Some(&preview.owner) {
-            state.pending = None;
-        }
         let published = if let Some(rows) = results
             && self.native_preview_snapshot_is_current(&preview)
         {
-            state.published = Some((preview.owner.clone(), rows));
+            self.previews.native_model_delivery.borrow_mut().published =
+                Some((preview.owner.clone(), rows));
             true
         } else {
             false
         };
-        drop(state);
+        drop(_pending_guard);
         if published {
             self.notify_dirty(DirtySlices::PREVIEWS);
         }
@@ -443,15 +436,19 @@ impl Runtime {
             .accepted_snapshot()
             .ok_or("No accepted Case preview source")?;
         let expected_scope = key.scope;
-        self.previews
-            .native_case_preview_fingerprint
-            .set(Some(key.content_fingerprint));
+        let content_fingerprint = key.content_fingerprint;
         let (operation, capture) = self.capture_slot(
             &self.previews.native_case_preview,
             &accepted,
             ("case-preview", "Case preview generation identity exhausted"),
             |generation, tok| {
-                CasePreviewOwnerIdentity::capture(&accepted, &expected_scope, generation, tok)
+                CasePreviewOwnerIdentity::capture(
+                    &accepted,
+                    &expected_scope,
+                    generation,
+                    tok,
+                    content_fingerprint,
+                )
             },
             |generation, tok| {
                 crate::case_preview::capture_native_preview(
@@ -465,7 +462,7 @@ impl Runtime {
         self.set_native_preview_pending(capture.lease.clone());
         let (owner, lease) = (capture.owner.clone(), capture.lease.clone());
         let is_current = self.weak_guard(move |runtime| {
-            runtime.preview_owner_is_current(&owner)
+            runtime.owner_is_current(&owner)
                 && runtime.previews.native_case_preview.owns(&owner)
                 && lease.matches(&owner)
         });
@@ -477,14 +474,13 @@ impl Runtime {
             revision: capture.inputs.0.revision,
             prefix: "case-preview",
             label: "Case",
-            share_pcb_preview: !accepted
-                .document
-                .hardware
-                .iter()
-                .flat_map(|hardware| &hardware.instances)
-                .any(|instance| {
-                    Some(&instance.id) == expected_scope.instance_id.as_ref() && instance.flipped
-                }),
+            share_pcb_preview: !expected_scope.instance_id.as_deref().is_some_and(|id| {
+                accepted
+                    .document
+                    .hardware
+                    .as_ref()
+                    .is_some_and(|hardware| hardware.is_flipped(id))
+            }),
             caller: PreviewPcbCaller::Case,
         };
         let cap = capture.clone();
@@ -586,14 +582,13 @@ impl Runtime {
         self.notify_dirty(DirtySlices::PREVIEWS);
     }
 
-    pub(super) fn preview_owner_is_current(&self, owner: &CasePreviewOwnerIdentity) -> bool {
+    pub(super) fn owner_is_current(&self, owner: &CasePreviewOwnerIdentity) -> bool {
         self.previews.native_case_preview.generation() == owner.projection_generation
             && self.native_case_preview_key().is_some_and(|key| {
-                // Same epoch-insensitive rule as `native_case_preview()`:
-                // a same-location round trip must not stale pending/errors.
+                // Epoch-insensitive rule: a same-location round trip must not
+                // stale published, pending, or failed previews.
                 key.scope.same_location(&owner.scope)
-                    && self.previews.native_case_preview_fingerprint.get()
-                        == Some(key.content_fingerprint)
+                    && owner.content_fingerprint == key.content_fingerprint
             })
     }
 
@@ -613,14 +608,13 @@ impl Runtime {
         {
             return false;
         }
-        let is_flipped = accepted
-            .document
-            .hardware
-            .iter()
-            .flat_map(|hardware| &hardware.instances)
-            .any(|instance| {
-                Some(&instance.id) == case_scope.instance_id.as_ref() && instance.flipped
-            });
+        let is_flipped = case_scope.instance_id.as_deref().is_some_and(|id| {
+            accepted
+                .document
+                .hardware
+                .as_ref()
+                .is_some_and(|hardware| hardware.is_flipped(id))
+        });
         let has_imported_board = accepted
             .document
             .board_references
@@ -653,12 +647,13 @@ impl Runtime {
         {
             return;
         }
-        let is_flipped = accepted
-            .document
-            .hardware
-            .iter()
-            .flat_map(|hardware| &hardware.instances)
-            .any(|instance| Some(&instance.id) == scope.instance_id.as_ref() && instance.flipped);
+        let is_flipped = scope.instance_id.as_deref().is_some_and(|id| {
+            accepted
+                .document
+                .hardware
+                .as_ref()
+                .is_some_and(|hardware| hardware.is_flipped(id))
+        });
         if is_flipped || self.mechanical_worker.has_foreground() {
             return;
         }

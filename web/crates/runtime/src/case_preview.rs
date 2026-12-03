@@ -88,12 +88,11 @@ pub(crate) fn pcb_fingerprint_for_inputs(
         .iter()
         .filter(|reference| reference.board_id == board_id)
         .collect();
-    let flipped = document.physical_instance_id.as_ref().is_some_and(|id| {
+    let flipped = document.physical_instance_id.as_deref().is_some_and(|id| {
         document
             .hardware
-            .iter()
-            .flat_map(|hardware| &hardware.instances)
-            .any(|instance| &instance.id == id && instance.flipped)
+            .as_ref()
+            .is_some_and(|hardware| hardware.is_flipped(id))
     });
     let module_context = (!document.modules.is_empty()).then_some((
         &document.mechanical,
@@ -131,10 +130,9 @@ pub(crate) fn pcb_fingerprint_for_inputs(
 pub struct CasePreviewOwnerIdentity {
     pub scope: Scope,
     pub snapshot_token: SnapshotToken,
-
     pub projection_generation: u64,
-
     pub request_token: String,
+    pub content_fingerprint: [u8; 32],
 }
 
 impl CasePreviewOwnerIdentity {
@@ -142,16 +140,15 @@ impl CasePreviewOwnerIdentity {
         snapshot: &AcceptedSnapshot,
         scope: &Scope,
         projection_generation: u64,
-
         request_token: String,
+        content_fingerprint: [u8; 32],
     ) -> Self {
         Self {
             scope: scope.clone(),
             snapshot_token: snapshot.token,
-
             projection_generation,
-
             request_token,
+            content_fingerprint,
         }
     }
 }
@@ -337,6 +334,7 @@ pub fn capture_native_preview(
         scope,
         projection_generation,
         request_token.clone(),
+        content_fingerprint,
     );
     // `captured_case_document` already projects `mirrored_pairs` via `resolved_document`.
     // Re-running `resolved_document` here would duplicate every mirrored part ID.
@@ -661,10 +659,9 @@ mod native_preview_pick_tests {
         let owner = CasePreviewOwnerIdentity {
             scope: scope.clone(),
             snapshot_token: SnapshotToken(43),
-
             projection_generation: 5,
-
             request_token: "request-9".into(),
+            content_fingerprint: [0; 32],
         };
         let lease = CasePreviewOwnerLease::new(owner.clone());
         let empty_scene: std::sync::Arc<boardstudio_model::model::SceneDelta> = std::sync::Arc::new(
@@ -767,7 +764,8 @@ mod capture_error_tests {
             error.contains("Imported board asset is unavailable"),
             "{error}"
         );
-        let owner = CasePreviewOwnerIdentity::capture(&snapshot, &scope, 1, "capture".into());
+        let owner =
+            CasePreviewOwnerIdentity::capture(&snapshot, &scope, 1, "capture".into(), [0; 32]);
         let state = NativePreviewState::default();
         state.fail_before_begin(owner, error.clone());
         assert_eq!(

@@ -22,15 +22,6 @@ pub fn allocate_reference(source: &str, used: &mut BTreeSet<String>) -> String {
 }
 
 pub use boardstudio_model::modules::*;
-#[derive(Clone, Debug)]
-pub struct ResolvedModuleSupport {
-    pub mount_id: String,
-    pub at: Vec2,
-    pub outer_diameter: f64,
-    pub hole_diameter: f64,
-    pub z: f64,
-    pub height: f64,
-}
 
 mod circuit;
 mod electrical;
@@ -62,4 +53,17 @@ fn active_instances<'a>(
                     .is_none_or(|host| host == id)
             })
     })
+}
+
+fn missing_mount_supports(module: &ResolvedModule) -> Vec<&MechanicalPcbHole> {
+    let configured = module
+        .mount_supports
+        .iter()
+        .map(|support| support.mount_id.as_str())
+        .collect::<BTreeSet<_>>();
+    module
+        .mounts
+        .iter()
+        .filter(|mount| !configured.contains(mount.source_id.as_str()))
+        .collect()
 }

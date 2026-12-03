@@ -131,6 +131,7 @@ mod tests {
             snapshot_token: SnapshotToken(1),
             projection_generation: 1,
             request_token: "req-1".into(),
+            content_fingerprint: [0; 32],
         };
         let state = RefCell::new(NativeModelDeliveryState::default());
         let gate = Rc::new(std::cell::Cell::new(false));

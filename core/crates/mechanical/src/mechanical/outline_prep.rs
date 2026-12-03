@@ -102,12 +102,11 @@ pub(super) fn gasket_board_outline<'a>(
         return Ok(None);
     }
 
-    let flipped = document.physical_instance_id.as_ref().is_some_and(|id| {
+    let flipped = document.physical_instance_id.as_deref().is_some_and(|id| {
         document
             .hardware
-            .iter()
-            .flat_map(|hardware| &hardware.instances)
-            .any(|instance| &instance.id == id && instance.flipped)
+            .as_ref()
+            .is_some_and(|hardware| hardware.is_flipped(id))
     });
     // The outline sources remain canonical in effective documents while the
     // physical half's parts have already been reflected.

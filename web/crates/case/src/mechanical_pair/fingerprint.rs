@@ -116,9 +116,7 @@ fn link_fingerprint(
     }
     let declared = |instance_id: &str| {
         hardware
-            .instances
-            .iter()
-            .find(|instance| instance.id == instance_id)
+            .instance(instance_id)
             .map(|instance| instance.flipped)
             .ok_or_else(|| format!("Physical instance {instance_id:?} is unavailable."))
     };

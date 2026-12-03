@@ -365,8 +365,6 @@ pub(super) struct PreviewState {
     pub(super) keycaps_resolution_cache: RefCell<Vec<KeycapsResolutionEntry>>,
     pub(super) last_pcb_preview: RefCell<Option<([u8; 32], PcbPreview)>>,
     pub(super) native_case_preview: NativePreviewState,
-    // Content identity of the pending, published or failed generation in the slot.
-    pub(super) native_case_preview_fingerprint: Cell<Option<[u8; 32]>>,
     pub(super) case_model_delivery: ModelDeliveryAdapter,
     pub(super) native_model_delivery: RefCell<NativeModelDeliveryState>,
     pub(super) layout_preview: LayoutPreviewState,
@@ -393,7 +391,6 @@ impl PreviewState {
     pub(super) fn cancel_native_case_preview(&self, workers: &CadWorkerPool) {
         self.native_case_preview
             .retire_generation(self.native_case_preview.generation());
-        self.native_case_preview_fingerprint.set(None);
         *self.native_model_delivery.borrow_mut() = NativeModelDeliveryState::default();
         self.cancel_native_jobs(workers, |_| true);
     }
@@ -442,8 +439,9 @@ impl PreviewState {
                     previews_changed = true;
                 }
             } else {
-                let need_pcb_fingerprint = self.native_case_preview_fingerprint.get().is_some()
-                    || self.last_pcb_preview.borrow().is_some();
+                let has_native_owner = self.native_case_preview.with_owner(|_| ()).is_some();
+                let need_pcb_fingerprint =
+                    has_native_owner || self.last_pcb_preview.borrow().is_some();
                 let accepted = need_pcb_fingerprint.then(|| {
                     let session = session.borrow();
                     (session.scope(), session.read_model().accepted.clone())
@@ -453,14 +451,10 @@ impl PreviewState {
                     let accepted = accepted.as_ref()?;
                     crate::case_preview::pcb_preview_fingerprint(accepted, scope)
                 });
-                // `current_fp` is computed once above; reuse it here instead of
-                // re-hashing the PCB inputs per preview owner (scope is unchanged
-                // on this path, so every owner shares the current identity).
-                // Gate on a stored owner fingerprint: with none, there is no
-                // native preview to cancel and firing would reset delivery
-                // state (and redraw) on every snapshot change.
-                let stored_fp = self.native_case_preview_fingerprint.get();
-                if stored_fp.is_some() && current_fp != stored_fp {
+                if self
+                    .native_case_preview
+                    .is_stale(|owner| current_fp == Some(owner.content_fingerprint))
+                {
                     self.cancel_native_case_preview(workers);
                     previews_changed = true;
                 }

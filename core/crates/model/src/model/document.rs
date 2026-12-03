@@ -193,6 +193,16 @@ pub struct HardwareConfiguration {
 }
 
 impl HardwareConfiguration {
+    /// The stored physical board instance with the given ID, if any.
+    pub fn instance(&self, id: &str) -> Option<&PhysicalBoardInstance> {
+        self.instances.iter().find(|instance| instance.id == id)
+    }
+
+    /// Whether the physical board instance with the given ID is marked flipped.
+    pub fn is_flipped(&self, id: &str) -> bool {
+        self.instance(id).is_some_and(|instance| instance.flipped)
+    }
+
     /// The stored per-board electrical configuration, if any.
     pub fn board(&self, board_id: &str) -> Option<&ElectricalBoardConfiguration> {
         self.boards.iter().find(|entry| entry.board_id == board_id)

@@ -44,6 +44,7 @@ fn owner(token: u64) -> crate::case_preview::CasePreviewOwnerIdentity {
         snapshot_token: SnapshotToken(token),
         projection_generation: token,
         request_token: format!("preview-{token}"),
+        content_fingerprint: [0; 32],
     }
 }
 

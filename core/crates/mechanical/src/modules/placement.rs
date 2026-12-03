@@ -613,7 +613,7 @@ fn volume(
 pub fn resolved_mount_supports(
     instance: &MountedModule,
     module: &ResolvedModule,
-) -> Vec<ResolvedModuleSupport> {
+) -> Vec<ModuleSupportGeometry> {
     let Some(midplane) = module
         .board
         .first()
@@ -629,7 +629,7 @@ pub fn resolved_mount_supports(
                 .mounts
                 .iter()
                 .find(|mount| mount.source_id == support.mount_id)?;
-            Some(ResolvedModuleSupport {
+            Some(ModuleSupportGeometry {
                 mount_id: support.mount_id.clone(),
                 at: mount.at,
                 outer_diameter: support.outer_diameter,
@@ -872,37 +872,20 @@ pub fn resolve(doc: &ProjectDoc, board_id: &str) -> ModuleResolution {
             models: def.models.clone(),
             gates: def.gates.clone(),
         };
-        resolved.mount_supports = resolved_mount_supports(instance, &resolved)
-            .into_iter()
-            .map(|support| ModuleSupportGeometry {
-                mount_id: support.mount_id,
-                at: support.at,
-                outer_diameter: support.outer_diameter,
-                hole_diameter: support.hole_diameter,
-                z: support.z,
-                height: support.height,
-            })
-            .collect();
+        resolved.mount_supports = resolved_mount_supports(instance, &resolved);
         if instance.attachment == ModuleAttachment::Board {
-            let configured = resolved
-                .mount_supports
-                .iter()
-                .map(|support| support.mount_id.as_str())
-                .collect::<BTreeSet<_>>();
-            for mount in &resolved.mounts {
-                if !configured.contains(mount.source_id.as_str()) {
-                    issue(
-                        &mut result,
-                        instance,
-                        &format!("host-drill/{}", mount.source_id),
-                        &format!(
-                            "Module mount {} needs designer-defined PCB standoff and host drill dimensions.",
-                            mount.source_id
-                        ),
-                        Severity::Error,
-                        Scope::Pcb,
-                    );
-                }
+            for mount in super::missing_mount_supports(&resolved) {
+                issue(
+                    &mut result,
+                    instance,
+                    &format!("host-drill/{}", mount.source_id),
+                    &format!(
+                        "Module mount {} needs designer-defined PCB standoff and host drill dimensions.",
+                        mount.source_id
+                    ),
+                    Severity::Error,
+                    Scope::Pcb,
+                );
             }
         }
         for gate in &def.gates {

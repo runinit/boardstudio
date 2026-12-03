@@ -59,26 +59,6 @@ impl<'a> Findings<'a> {
     }
 }
 
-fn unresolved_mounts<'a>(
-    instance: &MountedModule,
-    module: &'a ResolvedModule,
-) -> (
-    Vec<super::ResolvedModuleSupport>,
-    Vec<&'a MechanicalPcbHole>,
-) {
-    let supports = super::placement::resolved_mount_supports(instance, module);
-    let configured = supports
-        .iter()
-        .map(|support| support.mount_id.as_str())
-        .collect::<std::collections::BTreeSet<_>>();
-    let missing = module
-        .mounts
-        .iter()
-        .filter(|mount| !configured.contains(mount.source_id.as_str()))
-        .collect();
-    (supports, missing)
-}
-
 // Inspect the same prepared plate and shell contours consumed by exact CAD.
 // Slice at every aperture elevation so a shallow cut never clears deeper material.
 pub fn case_findings(
@@ -321,7 +301,7 @@ pub fn attach_case_supports(
         if instance.attachment != ModuleAttachment::Case || module.mounts.is_empty() {
             continue;
         }
-        let (supports, missing) = unresolved_mounts(instance, module);
+        let missing = super::missing_mount_supports(module);
         if !missing.is_empty() {
             for mount in missing {
                 out.push(
@@ -338,7 +318,7 @@ pub fn attach_case_supports(
             }
             continue;
         }
-        for support in supports {
+        for support in &module.mount_supports {
             let fits = |body: &CaseIR| {
                 if body.body.board_id != board_id {
                     return false;
@@ -352,7 +332,7 @@ pub fn attach_case_supports(
                 (boss_z - support.z).abs() <= 1e-5
                     && body.body.thickness.is_finite()
                     && body.body.thickness > 0.0
-                    && support_contacts_body(body, &support)
+                    && support_contacts_body(body, support)
             };
             let candidates = bodies
                 .iter()
@@ -412,7 +392,7 @@ pub fn attach_board_supports(
         if instance.attachment != ModuleAttachment::Board || module.mounts.is_empty() {
             continue;
         }
-        let (supports, missing) = unresolved_mounts(instance, module);
+        let missing = super::missing_mount_supports(module);
         for mount in &missing {
             out.push(
                 format!("module/{}/board-support/{}", module.id, mount.source_id),
@@ -435,7 +415,7 @@ pub fn attach_board_supports(
         let Some(module_board) = module_board_material(doc.revision, board_id, module) else {
             continue;
         };
-        for support in supports {
+        for support in &module.mount_supports {
             let module_contact_z = if instance.host_face == Side::Front {
                 module
                     .board
@@ -459,7 +439,7 @@ pub fn attach_board_supports(
             let id = format!("module/{}/board-support/{}", module.id, support.mount_id);
             if (support.z - low).abs() > 1e-6
                 || (support.z + support.height - high).abs() > 1e-6
-                || !support_contacts_body(pcb_reference, &support)
+                || !support_contacts_body(pcb_reference, support)
             {
                 out.push(
                     id,
@@ -471,7 +451,7 @@ pub fn attach_board_supports(
                 );
                 continue;
             }
-            let daughter_contact = support_contact_area(&module_board, &support);
+            let daughter_contact = support_contact_area(&module_board, support);
             let annulus_area = std::f64::consts::PI
                 * (support.outer_diameter.powi(2) - support.hole_diameter.powi(2))
                 / 4.0;
@@ -550,14 +530,14 @@ fn module_board_material(revision: u64, board_id: &str, module: &ResolvedModule)
     ))
 }
 
-fn support_contacts_body(body: &CaseIR, support: &ResolvedModuleSupport) -> bool {
+fn support_contacts_body(body: &CaseIR, support: &ModuleSupportGeometry) -> bool {
     let annulus_area = std::f64::consts::PI
         * (support.outer_diameter.powi(2) - support.hole_diameter.powi(2))
         / 4.0;
     support_contact_area(body, support) >= annulus_area * (1.0 - 1e-6)
 }
 
-fn support_contact_area(body: &CaseIR, support: &ResolvedModuleSupport) -> f64 {
+fn support_contact_area(body: &CaseIR, support: &ModuleSupportGeometry) -> f64 {
     let Ok(prepared) = crate::case::prepare(&CaseAssemblyIR {
         revision: body.revision,
         bodies: vec![body.clone()],

@@ -41,13 +41,7 @@ fn scope_is_flipped(document: &ProjectDoc, scope: &Scope) -> bool {
         document
             .hardware
             .as_ref()
-            .and_then(|hardware| {
-                hardware
-                    .instances
-                    .iter()
-                    .find(|instance| instance.id == instance_id)
-            })
-            .is_some_and(|instance| instance.flipped)
+            .is_some_and(|hardware| hardware.is_flipped(instance_id))
     })
 }
 

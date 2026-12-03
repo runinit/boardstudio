@@ -351,9 +351,7 @@ fn case_fingerprint_for_inputs(
         document
             .hardware
             .as_ref()?
-            .instances
-            .iter()
-            .find(|instance| instance.id == instance_id)
+            .instance(instance_id)
             .map(|instance| instance.flipped)
     });
     let transforms = snapshot

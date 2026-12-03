@@ -300,7 +300,7 @@ impl<'a> MechanicalResolver<'a> {
             } else {
                 0.0
             };
-            for support in crate::modules::resolved_mount_supports(instance, module) {
+            for support in &module.mount_supports {
                 module_floor = module_floor.min(support.z);
                 let radius = support.outer_diameter / 2.;
                 keepouts.add_volume(
