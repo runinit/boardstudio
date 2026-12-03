@@ -175,6 +175,15 @@ pub struct PartDefinition {
     )]
     pub top_interfaces: Vec<TopInterface>,
 }
+
+impl PartDefinition {
+    /// Library-level socket standoff carried on `mechanical_profile.socket`.
+    pub fn socket_kind(&self) -> Option<SocketKind> {
+        self.mechanical_profile
+            .as_ref()
+            .and_then(|profile| profile.socket)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EnvelopeSource {

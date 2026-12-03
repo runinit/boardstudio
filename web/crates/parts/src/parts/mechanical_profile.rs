@@ -124,10 +124,43 @@ pub fn initial_profile(
         clearances: None,
         supported_thickness: None,
         switch_family,
+        socket: None,
         definition_id: definition.id.clone(),
         source: "Parts library".into(),
         cutouts: Vec::new(),
         plate_to_pcb,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LibrarySocketChoice {
+    Direct,
+    MillMaxLow,
+    PinHeader,
+    Custom,
+}
+
+impl LibrarySocketChoice {
+    fn from_socket(socket: Option<boardstudio_model::model::SocketKind>) -> (Self, f64) {
+        use boardstudio_model::model::SocketKind;
+        match socket {
+            None | Some(SocketKind::Direct) => (Self::Direct, 0.0),
+            Some(SocketKind::MillMaxLow) => (Self::MillMaxLow, 2.5),
+            Some(SocketKind::PinHeader) => (Self::PinHeader, 5.0),
+            Some(SocketKind::Custom { height_mm }) => (Self::Custom, height_mm),
+        }
+    }
+
+    fn to_socket(self, custom_height_mm: f64) -> Option<boardstudio_model::model::SocketKind> {
+        use boardstudio_model::model::SocketKind;
+        match self {
+            Self::Direct => None,
+            Self::MillMaxLow => Some(SocketKind::MillMaxLow),
+            Self::PinHeader => Some(SocketKind::PinHeader),
+            Self::Custom => Some(SocketKind::Custom {
+                height_mm: custom_height_mm,
+            }),
+        }
     }
 }
 
@@ -348,6 +381,46 @@ pub(crate) mod ui {
                             (MechanicalSwitchFamily::ChocV2, "Choc v2"),
                             (MechanicalSwitchFamily::GateronLowProfile, "Gateron low profile")].map(|(family, label)| (Some(family), label.to_owned())).to_vec(),
                         on_commit: move |family| if let Some(family) = family { load.call(GeometryRequest::Standard(family)); },
+                    }
+                }
+                if definition.kind == boardstudio_model::model::PartKind::Controller
+                    || !definition.top_interfaces.is_empty()
+                    || !definition.port_interfaces.is_empty()
+                    || profile.socket.is_some()
+                {
+                    {
+                        let (socket_choice, socket_height) = super::LibrarySocketChoice::from_socket(profile.socket);
+                        rsx! {
+                            SelectField::<super::LibrarySocketChoice> {
+                                label: "Socket standoff",
+                                value: socket_choice,
+                                disabled_reason: read_only.clone(),
+                                options: vec![
+                                    (super::LibrarySocketChoice::Direct, "Direct (0 mm)".to_owned()),
+                                    (super::LibrarySocketChoice::MillMaxLow, "Mill-Max low-profile (2.5 mm)".to_owned()),
+                                    (super::LibrarySocketChoice::PinHeader, "Pin header (5.0 mm)".to_owned()),
+                                    (super::LibrarySocketChoice::Custom, "Custom".to_owned()),
+                                ],
+                                on_commit: move |choice: super::LibrarySocketChoice| {
+                                    draft.with_mut(|profile| profile.socket = choice.to_socket(socket_height));
+                                },
+                            }
+                            if socket_choice == super::LibrarySocketChoice::Custom {
+                                NumericField {
+                                    label: "Socket height",
+                                    unit: "mm",
+                                    value: socket_height,
+                                    min: Some(0.0),
+                                    step: Some(0.5),
+                                    disabled_reason: read_only.clone(),
+                                    on_commit: move |height| {
+                                        draft.with_mut(|profile| {
+                                            profile.socket = Some(boardstudio_model::model::SocketKind::Custom { height_mm: height });
+                                        });
+                                    },
+                                }
+                            }
+                        }
                     }
                 }
                 if let Some(family) = profile.switch_family {

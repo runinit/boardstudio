@@ -40,6 +40,8 @@ pub struct MechanicalPartProfile {
     pub supported_thickness: Option<Vec2>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_family: Option<MechanicalSwitchFamily>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<SocketKind>,
     pub definition_id: String,
     pub source: String,
     pub cutouts: Vec<Vec<Vec2>>,

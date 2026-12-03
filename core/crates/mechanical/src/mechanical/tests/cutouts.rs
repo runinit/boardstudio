@@ -38,6 +38,7 @@ fn profiles_follow_rotation_and_back_side_mirror() {
         openings: None,
         clearances: None,
         switch_family: None,
+        socket: None,
         definition_id: "switch".into(),
         source: "custom".into(),
         cutouts: vec![vec![

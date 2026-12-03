@@ -1,14 +1,12 @@
 //! Explicit collision checks share the accepted Case scene and model ownership.
 use crate::{
-    case_preview::NativePreviewSnapshot,
     model_delivery::*,
-    runtime::{CadScene, CollisionCheckInput, CollisionCheckReport, Runtime},
+    runtime::{CollisionCheckInput, CollisionCheckReport, Runtime},
 };
 use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
-    button::{Button, ButtonVariant},
     callout::Callout,
     collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     item::{Item, ItemSize},
@@ -49,20 +47,31 @@ impl CheckState {
 }
 
 #[component]
-pub(crate) fn CaseCollisionChecks(
-    scene: Rc<CadScene>,
-    preview: Option<Rc<NativePreviewSnapshot>>,
-    model_rows: Option<ModelDeliveryRows>,
-) -> Element {
+pub(crate) fn CaseCollisionChecks() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
     // Targeted subscriptions replacing the blanket runtime-version read. The
     // readiness check below stays a live runtime read.
-    let _scope = (store.scope)();
+    let scope = (store.scope)();
     let _snapshot_meta = (store.snapshot_meta)();
     drop(store.previews.cad_scene.read());
-    drop(store.previews.native_case_preview.read());
+    let preview = store
+        .previews
+        .native_case_preview
+        .read()
+        .snapshot
+        .as_ref()
+        .map(|s| s.0.clone());
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
+    let Some(scene) = runtime
+        .cad_scene()
+        .filter(|s| s.is_exact() && scope.as_ref().is_some_and(|scope| s.scope == *scope))
+    else {
+        return rsx! {};
+    };
+    let model_rows = preview
+        .as_ref()
+        .and_then(|p| runtime.native_model_delivery(p));
     let input = CollisionCheckInput::new(scene, preview, model_rows);
     let mut state = use_signal(CheckState::default);
     let mut clearance = use_signal(|| 0.0_f64);
@@ -166,35 +175,45 @@ pub(crate) fn CaseCollisionChecks(
         }
     };
     rsx! {
-        Collapsible { class: "flex-none max-h-[30%] overflow-auto", keep_mounted: true, default_open: true,
-            CollapsibleTrigger { class: "w-full p-3 bg-muted text-foreground", aria_label: "Collision check", "Collision check" }
-            CollapsibleContent { class: "data-[open=false]:hidden",
+        div { class: "relative flex flex-wrap items-center gap-2", "aria-label": "Collision check",
+            div { class: "w-36",
                 NumericField {
-                    label: "Required clearance (mm)", min: 0.0, step: 0.01, value: clearance(),
+                    label: "Clearance (mm)", min: 0.0, step: 0.01, value: clearance(),
                     on_commit: clearance_change,
                 }
-                Button { variant: ButtonVariant::Secondary, button_type: "button",
-                    class: "max-[760px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch",
-                    disabled: !ready || threshold.is_none() || shown.pending,
-                    onclick: move |_| check(None), "Check collisions" }
-                Button { variant: ButtonVariant::Secondary, button_type: "button",
-                    class: "max-[760px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch",
-                    disabled: !ready || threshold.is_none() || shown.pending,
-                    onclick: move |_| start(Some(TIGHT_COLLISION_ACCURACY_MM)), "Check at 0.01 mm" }
-                if shown.pending {
-                    p { role: "status", "Checking current assembly…" }
-                    Button { variant: ButtonVariant::Secondary, button_type: "button",
-                        class: "max-[760px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch",
-                        onclick: move |_| {
-                            sequence.set(sequence.get().wrapping_add(1)); runtime.cancel_collision_checks(); CheckState::reset_if_dirty(state);
-                        }, "Cancel check" }
-                }
-                if !ready { Callout { "Waiting for the current exact assembly and part models." } }
-                if shown.accuracy.is_some() { Callout { "Requested accuracy: 0.01 mm. Unsupported accuracy remains uncertain." } }
-                for error in &shown.errors { Alert { variant: AlertVariant::Destructive, AlertDescription { "{error}" } } }
-                if let Some(message) = &shown.message { Callout { "{message}" } }
-                for (index, finding) in shown.findings.iter().enumerate() {
-                    CollisionFindingView { key: "{index}", finding: finding.clone(), clearance_threshold_mm: shown.clearance_threshold_mm }
+            }
+            button { r#type: "button", class: "layout-toolbar-control",
+                disabled: !ready || threshold.is_none() || shown.pending,
+                onclick: move |_| check(None), "Check collisions" }
+            button { r#type: "button", class: "layout-toolbar-control",
+                disabled: !ready || threshold.is_none() || shown.pending,
+                onclick: move |_| start(Some(TIGHT_COLLISION_ACCURACY_MM)), "Check 0.01 mm" }
+            if shown.pending {
+                span { class: "text-xs text-muted-foreground", role: "status", "Checking…" }
+                button { r#type: "button", class: "layout-toolbar-control",
+                    onclick: move |_| {
+                        sequence.set(sequence.get().wrapping_add(1)); runtime.cancel_collision_checks(); CheckState::reset_if_dirty(state);
+                    }, "Cancel check" }
+            }
+            if !shown.errors.is_empty() || shown.message.is_some() || !shown.findings.is_empty() {
+                Collapsible { class: "w-full rounded-md border border-border bg-card p-2", keep_mounted: true, default_open: true,
+                    CollapsibleTrigger { class: "w-full text-xs font-medium text-foreground", aria_label: "Collision check results",
+                        if !shown.findings.is_empty() {
+                            "{shown.findings.len()} collision findings"
+                        } else if !shown.errors.is_empty() {
+                            "Collision check failed"
+                        } else {
+                            "Collision check complete"
+                        }
+                    }
+                    CollapsibleContent { class: "mt-1.5 grid gap-1.5 data-[open=false]:hidden",
+                        if shown.accuracy.is_some() { Callout { "Requested accuracy: 0.01 mm. Unsupported accuracy remains uncertain." } }
+                        for error in &shown.errors { Alert { variant: AlertVariant::Destructive, AlertDescription { "{error}" } } }
+                        if let Some(message) = &shown.message { Callout { "{message}" } }
+                        for (index, finding) in shown.findings.iter().enumerate() {
+                            CollisionFindingView { key: "{index}", finding: finding.clone(), clearance_threshold_mm: shown.clearance_threshold_mm }
+                        }
+                    }
                 }
             }
         }

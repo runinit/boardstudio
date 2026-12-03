@@ -20,7 +20,7 @@ use boardstudio_web_ui_model::{
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
-    canvas_status_footer::StatusFooter,
+    canvas_status_footer::{CanvasBottomDock, StatusFooter},
     inspector_fields::{SelectField, TextField, ToggleField},
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
     ui::{
@@ -89,6 +89,7 @@ fn AssemblySetupBody(
 pub struct CaseWorkspaceState {
     selection: CaseSelection,
     tree_expanded: Signal<BTreeSet<String>>,
+    edit_mode: Signal<Option<usize>>,
     request_sequence: CopyValue<u64>,
     feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
 }
@@ -107,6 +108,7 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
     CaseWorkspaceState {
         selection,
         tree_expanded: use_signal(BTreeSet::new),
+        edit_mode: use_signal(|| None::<usize>),
         request_sequence: use_hook(|| CopyValue::new(0_u64)),
         feedback: use_signal(|| Rc::<[MechanicalSettingsFeedback]>::from([])),
     }
@@ -144,6 +146,10 @@ impl CaseWorkspaceState {
 
     pub(crate) fn feedback(self) -> Signal<Rc<[MechanicalSettingsFeedback]>> {
         self.feedback
+    }
+
+    pub(crate) fn edit_mode(self) -> Signal<Option<usize>> {
+        self.edit_mode
     }
 }
 
@@ -189,10 +195,18 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let scope = scope_slice.or_else(|| runtime.scope());
     let mut case_transient =
         use_signal(boardstudio_web_ui_shared::viewport_3d::TransientView::default);
+    let mut diagnostics_open = use_signal(|| false);
+    let mut edit_mode = case_state.edit_mode();
     use_effect(use_reactive((&scope,), move |_| {
         let default = boardstudio_web_ui_shared::viewport_3d::TransientView::default();
         if *case_transient.peek() != default {
             case_transient.set(default);
+        }
+        if *diagnostics_open.peek() {
+            diagnostics_open.set(false);
+        }
+        if edit_mode.peek().is_some() {
+            edit_mode.set(None);
         }
     }));
     use_context_provider(|| crate::cad_presentation::CaseTransientView(case_transient));
@@ -260,7 +274,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             store,
             store.workspace,
             PanelSide::Inspector,
-            "[aria-label='Build readiness'] [data-slot='button'], [aria-label='Build readiness']",
+            "[aria-label='Construction']",
             false,
         );
     });
@@ -320,7 +334,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                 p { class: "od-hint", "aria-label": "Current selection", "{summary.breadcrumb}" }
             }
             if !instance_scope_pending {
-                crate::cad_presentation::CaseBuildReadinessCard {}
                 if physical_proj.case_instance.is_some() || physical_proj.feedback.is_some() {
                     section { class: "od-panel-section", "aria-label": "Physical assembly",
                         if let Some(inst) = physical_proj.case_instance.clone() {
@@ -350,10 +363,53 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             }
         }
     };
+    let diag_findings = mechanical_settings
+        .scene
+        .as_ref()
+        .map(|s| s.findings.clone())
+        .unwrap_or_else(|| Rc::from([]));
+    let edit_groups: Vec<usize> = {
+        let mut groups = Vec::new();
+        if let Some(config) = mechanical_settings.configuration()
+            && let Some(mech_scene) = mechanical_settings.scene.as_ref()
+        {
+            if config.mount == boardstudio_model::model::MechanicalMount::Gasket
+                && !mech_scene.gasket_supports.is_empty()
+            {
+                groups.push(0);
+            }
+            if !mech_scene.suggested_mounts.is_empty() || !mech_scene.hardware_mounts.is_empty() {
+                groups.push(1);
+            }
+            if config.internal_gasket.is_some() || config.battery.is_some() {
+                groups.push(2);
+            }
+        }
+        groups
+    };
     let canvas_view = if instance_scope_pending {
         rsx! { p { role: "status", "Selecting physical assembly…" } }
     } else {
-        rsx! { crate::cad_presentation::CasePanel { show_inline_controls: guide.active } }
+        rsx! {
+            div { class: "relative flex h-full min-h-0 flex-1 flex-col",
+                crate::cad_presentation::CasePanel { show_inline_controls: guide.active }
+                if diagnostics_open() {
+                    div {
+                        class: "absolute bottom-14 left-3 z-20 max-h-[min(60vh,480px)] w-[min(420px,calc(100%-24px))] overflow-auto rounded-xl border border-border bg-card p-3 shadow-lg",
+                        role: "dialog",
+                        aria_label: "Mechanical diagnostics",
+                        div { class: "mb-2 flex items-center justify-between gap-2",
+                            span { class: "text-xs font-semibold tracking-wide text-muted-foreground uppercase", "Mechanical diagnostics" }
+                            Button { variant: ButtonVariant::Ghost, size: boardstudio_web_ui_shared::ui::button::ButtonSize::Sm,
+                                onclick: move |_| diagnostics_open.set(false), "Close" }
+                        }
+                        crate::mechanical_settings::MechanicalDiagnosticsPopup {
+                            on_show_finding: on_show_mechanical_finding,
+                        }
+                    }
+                }
+            }
+        }
     };
     // Generation/export controls share the workspace-computed `CasePanel` action
     // state (no duplicate generation effects) and stay hidden while the
@@ -362,6 +418,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         crate::cad_presentation::use_case_toolbar_parts(
             !instance_scope_pending && !guide.active,
             case_actions.as_ref(),
+            &edit_groups,
         );
     let has_generated_bodies = scene
         .as_ref()
@@ -387,8 +444,32 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             .map(|snap| presented_findings(&snap.scene.findings, &snap.document))
             .unwrap_or_default()
     }))();
-    // Case is strictly 3D-only: the dock never renders a 2D | 3D switch.
-    let status = StatusFooter::from_findings(&presented).summary(100.0, None, None);
+    // Merge mechanical diagnostics into the bottom-left warnings pill.
+    let base_footer = StatusFooter::from_findings(&presented);
+    let (diag_errors, diag_warnings) =
+        diag_findings
+            .iter()
+            .fold((0_usize, 0_usize), |(e, w), f| match f.severity {
+                boardstudio_model::model::Severity::Error => (e + 1, w),
+                boardstudio_model::model::Severity::Warning => (e, w + 1),
+                boardstudio_model::model::Severity::Info => (e, w),
+            });
+    let findings_errors = base_footer.errors.max(diag_errors);
+    let findings_warnings = base_footer.warnings.max(diag_warnings);
+    let findings_detail = diag_findings
+        .first()
+        .map_or(base_footer.detail, |first| first.message.clone());
+    let on_review_findings = use_callback(move |()| {
+        diagnostics_open.set(!diagnostics_open());
+    });
+    let status = rsx! {
+        CanvasBottomDock {
+            findings_errors,
+            findings_warnings,
+            findings_detail,
+            on_review_findings: Some(on_review_findings),
+        }
+    };
 
     rsx! {
         WorkspaceChrome {

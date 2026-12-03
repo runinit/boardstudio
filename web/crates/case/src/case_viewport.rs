@@ -363,7 +363,9 @@ fn CaseViewportStage(
     let mut live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
     let mut live_callout = use_signal(|| None::<LiveCallout>);
     let mut handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-    let edit_mode = use_signal(|| None::<usize>);
+    let fallback_edit_mode = use_signal(|| None::<usize>);
+    let edit_mode = try_use_context::<crate::workspace::CaseWorkspaceState>()
+        .map_or(fallback_edit_mode, |state| state.edit_mode());
     let mut gesture_field = use_signal(|| None::<String>);
     let mut gesture_message = use_signal(|| None::<String>);
     let drag_key = exact_scene.as_ref().map(Rc::as_ptr);
@@ -599,7 +601,7 @@ fn CaseViewportStage(
                     scene: displayed_scene,
                     preview: preview.clone(),
                     toolbar_extra,
-                    edit_labels: vec!["Edit gaskets", "Edit mounts", "Edit battery"],
+                    edit_labels: vec![],
                     edit_mode: Some(edit_mode),
                     handle_source: exact_scene.clone(),
                     handles: handles.iter().map(crate::case_handles::viewport_handle).collect(),
@@ -676,20 +678,17 @@ pub(crate) fn CaseViewport(
         .previews
         .model_delivery_tick)();
     let exact_scene = source.exact_scene.clone();
-    let preview = source.preview.clone();
+    let _ = exact_scene;
     rsx! {
         CaseViewportStage {
             source,
             keycaps_preview,
-            model_rows: model_rows.clone(),
+            model_rows,
             selected_layer,
             display,
             selected_reference,
         }
         {keycaps_feedback}
-        if let Some(scene) = exact_scene {
-            crate::case_collision::CaseCollisionChecks { scene, preview, model_rows }
-        }
     }
 }
 

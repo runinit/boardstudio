@@ -2,7 +2,7 @@ use super::*;
 use boardstudio_model::model::{BATTERY_PRESETS, Vec3};
 
 #[component]
-pub(super) fn DiagnosticsSection(
+pub(crate) fn DiagnosticsSection(
     findings: Rc<[Finding]>,
     quick_fixes: Rc<[DfmQuickFix]>,
     unsaved_pcb_holes: bool,
@@ -48,7 +48,6 @@ pub(super) fn ConstructionSection(
     resolution_settled: bool,
     show_secondary: bool,
     hole: Option<Rc<PartDefinition>>,
-    extract_profile: Option<MechanicalProfileExtractionPort>,
     banner: Element,
     editable: bool,
     send: Sender,
@@ -80,12 +79,6 @@ pub(super) fn ConstructionSection(
                 finding_key: "pair".to_owned(),
                 LinkedHalvesBody { owner: owner.clone(), ready: resolution_settled, hole, editable, send }
             }
-            DisclosureCard {
-                title: "Switch fit profiles".to_owned(),
-                default_open: false,
-                finding_key: "profile".to_owned(),
-                LazyProfileSection { owner, config: config.clone(), extract: extract_profile, editable, send }
-            }
             if show_secondary {
                 attachments::AttachmentsSection {
                     attachments: config.attachments.clone(),
@@ -101,55 +94,8 @@ pub(super) fn ConstructionSection(
                     editable,
                     send,
                 }
-                if !source.part_mounting.is_empty() {
-                    part_mounting::PartMountingSection {
-                        rows: source.part_mounting.clone(),
-                        editable,
-                        send,
-                    }
-                }
             }
 
-        }
-    }
-}
-
-#[component]
-fn LazyProfileSection(
-    owner: ScopedOwner,
-    config: Rc<MechanicalConfiguration>,
-    extract: Option<MechanicalProfileExtractionPort>,
-    editable: bool,
-    send: Sender,
-) -> Element {
-    let runtime = use_context::<Rc<Runtime>>();
-    let store = use_app_store();
-    let (profiles, targets) = use_memo(use_reactive((&owner, &config), move |(owner, config)| {
-        let Some(accepted) = runtime
-            .with_model(|model| model.accepted.clone())
-            .filter(|accepted| owner.is_current(runtime.scope().as_ref(), Some(accepted), None))
-        else {
-            return (
-                Rc::<[MechanicalProfileChoice]>::from([]),
-                Rc::<[MechanicalProfileTargetChoice]>::from([]),
-            );
-        };
-        let resolved = store.resolved_document_or(&accepted);
-        let profiles = captured_case_inputs_cached(&accepted, &owner.scope)
-            .ok()
-            .map_or_else(Vec::new, |captured| profile_choices(&captured.0, &config));
-        let targets = profile_targets(&resolved, &owner.scope.board_id, Some(&config));
-        (Rc::from(profiles), Rc::from(targets))
-    }))();
-    rsx! {
-        ProfileSection {
-            profiles,
-            targets,
-            extract,
-            plate_thickness: config.plate_thickness,
-            plate_to_pcb: config.plate_to_pcb,
-            editable,
-            send,
         }
     }
 }

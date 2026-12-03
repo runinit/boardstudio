@@ -148,20 +148,24 @@ pub(crate) fn ViewerChrome(
         }
     };
     let assembly_adjustments = assembly_adjustments(transient, inline);
-    let docked_layers = crate::layer_dock::use_docked_layers(rsx! {
-        CaseAssemblyLayers {
-            assembly: overlay.assembly_layers,
-            components: overlay.component_layers,
-            selectable_layers: overlay.selectable_layers,
-            selected_layer: overlay.selected_layer.clone(),
-            on_select_layer: select_layer,
-            display: overlay.display.clone(),
-            on_display_change: change_display,
-        }
-        if !inline && context != ViewerCanvasContext::Parts {
-            {layer_controls(&overlay.layers, &overlay.selected_layer, &overlay.display, select_layer, change_display)}
-        }
-    });
+    let docked_layers = if inline {
+        rsx! {}
+    } else {
+        crate::layer_dock::use_docked_layers(rsx! {
+            CaseAssemblyLayers {
+                assembly: overlay.assembly_layers,
+                components: overlay.component_layers,
+                selectable_layers: overlay.selectable_layers,
+                selected_layer: overlay.selected_layer.clone(),
+                on_select_layer: select_layer,
+                display: overlay.display.clone(),
+                on_display_change: change_display,
+            }
+            if context != ViewerCanvasContext::Parts {
+                {layer_controls(&overlay.layers, &overlay.selected_layer, &overlay.display, select_layer, change_display)}
+            }
+        })
+    };
 
     let show_toolbar_row = !hide_inline_toolbar
         || overlay.toolbar_leading.is_some()

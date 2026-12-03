@@ -1247,6 +1247,7 @@ pub fn builtin_profile(
         openings: None,
         clearances: None,
         switch_family: family,
+        socket: None,
         definition_id,
         source: if is_library_geometry {
             format!(

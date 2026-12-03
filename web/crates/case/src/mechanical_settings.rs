@@ -7,13 +7,14 @@
 use crate::mechanical_fits::{ClosureHardwareSection, HardwareAndFitsSection};
 use crate::mechanical_layers::{
     ContextualLayerInspector, GasketSupportInspector, ResolvedStack, StackupPreview,
+    resolved_stack_rows,
 };
 use crate::mechanical_pair::{
     MechanicalPairFeatureRow, MechanicalPairLinkOption, MechanicalPairProjectionPort, link_preview,
     pair_link_options_cached, pair_projection_cached, reviewed_fingerprint,
 };
+use crate::mechanical_profiles::ManufacturingSection;
 pub use crate::mechanical_profiles::MechanicalProfileExtractionPort;
-use crate::mechanical_profiles::{ManufacturingSection, ProfileSection};
 pub use crate::mechanical_projection::*;
 pub use crate::mechanical_rules::MechanicalSettingsPatchExt;
 use crate::mechanical_rules::dimension_range;
@@ -70,6 +71,8 @@ mod controls;
 mod sections;
 mod state;
 
+pub(crate) use sections::DiagnosticsSection;
+
 use state::{MechanicalEditStatus, MechanicalState, Source};
 pub use state::{
     MechanicalGasketSupportRow, MechanicalSettingsEdit, MechanicalSettingsFeedback,
@@ -86,9 +89,7 @@ use controls::{
     SettingsBanner, bottom_foam_toggle_patch, mount_label, mount_options, plate_foam_toggle_patch,
     submit_settings_request,
 };
-use sections::{
-    ConstructionSection, DiagnosticsSection, DimensionsSection, OpeningsHardwareSection,
-};
+use sections::{ConstructionSection, DimensionsSection, OpeningsHardwareSection};
 
 #[cfg(test)]
 use controls::gasket_group;
@@ -98,6 +99,48 @@ use sections::ManufacturingFindings;
 use state::SETTINGS_RESOLVES;
 #[cfg(test)]
 use state::plan_patch;
+
+#[component]
+pub(crate) fn MechanicalDiagnosticsPopup(on_show_finding: EventHandler<String>) -> Element {
+    let state = try_use_context::<MechanicalSettingsSlot>().map(|slot| slot.current());
+    let Some(state) = state else {
+        return rsx! {};
+    };
+    let (Some(status), Some(source), Some(scene)) = (
+        state.status.clone(),
+        state.source.clone(),
+        state.scene.clone(),
+    ) else {
+        return rsx! {};
+    };
+    let editable = status.editable;
+    let identity = use_memo(use_reactive((&status.identity,), |(identity,)| identity));
+    let send = Sender {
+        identity: identity.into(),
+        sequence: status.request_sequence,
+        on_request: status.on_request,
+    };
+    let unsaved_pcb_holes = scene.assembly.as_ref().is_some_and(|assembly| {
+        assembly
+            .case
+            .bodies
+            .iter()
+            .filter_map(|body| body.body.mounts.as_ref())
+            .flatten()
+            .any(|mount| mount.id.starts_with(MechanicalAssembly::UNSAVED_PCB_HOLES))
+    });
+    rsx! {
+        DiagnosticsSection {
+            findings: scene.findings,
+            quick_fixes: scene.quick_fixes,
+            unsaved_pcb_holes,
+            hole_loaded: source.hole_loaded,
+            editable,
+            send,
+            on_show_finding,
+        }
+    }
+}
 
 #[component]
 pub fn MechanicalSettings(
@@ -294,17 +337,10 @@ fn MechanicalSettingsBody(
         && config.closure_mounts.is_none()
         && config.mount != MechanicalMount::Gasket
         && !scene.suggested_mounts.is_empty();
+    let _ = (on_show_finding, unsaved_pcb_holes);
+    let stack_count = resolved_stack_rows(&scene.layers).len();
     rsx! {
         div { class: "grid min-w-0 gap-3.5 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
-            DiagnosticsSection {
-                findings: scene.findings,
-                quick_fixes: scene.quick_fixes,
-                unsaved_pcb_holes,
-                hole_loaded: source.hole_loaded,
-                editable,
-                send,
-                on_show_finding,
-            }
             ConstructionSection {
                 config: config.clone(),
                 source: source.clone(),
@@ -312,7 +348,6 @@ fn MechanicalSettingsBody(
                 resolution_settled: state.resolution_settled,
                 show_secondary,
                 hole: state.hole,
-                extract_profile: state.extract_profile,
                 banner,
                 editable,
                 send,
@@ -322,15 +357,9 @@ fn MechanicalSettingsBody(
                 section { class: "od-panel-section", "aria-label": "Resolved stack height",
                     SectionHeading {
                         title: "Resolved stack height".to_owned(),
-                        badge: format!("{} layers", scene.layers.len()),
+                        badge: format!("{stack_count} layers"),
                     }
                     ResolvedStack { layers: scene.layers.clone(), selected: selected_layer, on_select_layer: state.on_select_layer }
-                    DisclosureCard {
-                        title: "Stackup diagram".to_owned(),
-                        default_open: false,
-                        StackupPreview { configuration: config.clone(), assembly: scene.assembly.clone() }
-                    }
-
                 }
 
                 OpeningsHardwareSection {

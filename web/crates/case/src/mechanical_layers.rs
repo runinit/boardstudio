@@ -74,25 +74,107 @@ pub(crate) fn StackupPreview(
     }
 }
 
+/// Single display row in `Resolved stack height`: either a discrete stack layer
+/// or a Z-plane summary of all gaskets sitting on that plane.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ResolvedStackRow {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) thickness: f64,
+    pub(crate) z: f64,
+    pub(crate) is_previous: bool,
+    pub(crate) gasket_count: usize,
+}
+
+/// Collapses individual gasket pads into one summary row per Z plane so the
+/// stack list stays readable while still showing where gaskets sit in Z.
+pub(crate) fn resolved_stack_rows(layers: &[MechanicalLayerRow]) -> Vec<ResolvedStackRow> {
+    let mut rows = Vec::with_capacity(layers.len());
+    // Group gaskets by quantized (z, thickness) in 0.01 mm steps so upper and
+    // lower gasket planes stay separate while coplanar pads collapse into one row.
+    let mut gasket_planes: Vec<(i64, i64, usize, usize, f64, f64, bool)> = Vec::new();
+    for layer in layers {
+        let is_gasket = layer.id == "gaskets" || layer.id.starts_with("gasket:");
+        if is_gasket {
+            let z_key = (layer.z * 100.0).round() as i64;
+            let t_key = (layer.thickness * 100.0).round() as i64;
+            let is_upper = layer.id.contains("upper");
+            let is_lower = layer.id.contains("lower");
+            if let Some(plane) = gasket_planes
+                .iter_mut()
+                .find(|p| p.0 == z_key && p.1 == t_key)
+            {
+                plane.2 += 1;
+                if is_upper {
+                    plane.3 += 1;
+                }
+                plane.6 |= layer.is_previous;
+            } else {
+                gasket_planes.push((
+                    z_key,
+                    t_key,
+                    1,
+                    usize::from(is_upper && !is_lower),
+                    layer.z,
+                    layer.thickness,
+                    layer.is_previous,
+                ));
+            }
+            continue;
+        }
+        rows.push(ResolvedStackRow {
+            id: layer.id.clone(),
+            label: layer.label.clone(),
+            thickness: layer.thickness,
+            z: layer.z,
+            is_previous: layer.is_previous,
+            gasket_count: 0,
+        });
+    }
+    let multi_plane = gasket_planes.len() > 1;
+    for (_, _, count, upper_count, z, thickness, is_previous) in gasket_planes {
+        let base_label = if multi_plane {
+            if upper_count > 0 {
+                "Upper gaskets"
+            } else {
+                "Lower gaskets"
+            }
+        } else {
+            "Gaskets"
+        };
+        rows.push(ResolvedStackRow {
+            id: "gaskets".to_owned(),
+            label: format!("{base_label} ({count})"),
+            thickness,
+            z,
+            is_previous,
+            gasket_count: count,
+        });
+    }
+    rows.sort_by(|a, b| (b.z + b.thickness).total_cmp(&(a.z + a.thickness)));
+    rows
+}
+
 #[component]
 pub(crate) fn ResolvedStack(
     layers: Rc<[MechanicalLayerRow]>,
     selected: String,
     on_select_layer: EventHandler<String>,
 ) -> Element {
-    if layers.is_empty() {
+    let stack_rows = resolved_stack_rows(&layers);
+    if stack_rows.is_empty() {
         return rsx! { div { role: "status", Callout { "The stack appears after the current revision resolves." } } };
     }
     rsx! {
         ToggleGroup {
             aria_label: "Resolved mechanical layers", horizontal: false, class: "w-full flex-col",
-            pressed: Some(layers.iter().position(|layer| layer.id == selected).into_iter().collect::<HashSet<_>>()),
+            pressed: Some(stack_rows.iter().position(|row| row.id == selected).into_iter().collect::<HashSet<_>>()),
             on_pressed_change: {
-                let layers = layers.clone();
-                move |next: HashSet<usize>| on_select_layer.call(next.iter().next().and_then(|index| layers.get(*index)).map(|layer| layer.id.clone()).unwrap_or_default())
+                let stack_rows = stack_rows.clone();
+                move |next: HashSet<usize>| on_select_layer.call(next.iter().next().and_then(|index| stack_rows.get(*index)).map(|row| row.id.clone()).unwrap_or_default())
             },
-            for (index, row) in layers.iter().enumerate() {
-                ToggleItem { key: "{row.id}", index, class: "w-full h-auto flex-wrap justify-start py-2",
+            for (index, row) in stack_rows.iter().enumerate() {
+                ToggleItem { key: "{row.id}-{index}", index, class: "w-full h-auto flex-wrap justify-start py-2",
                     aria_label: format!("{}, {:.2} mm, Z {:.2}{}", row.label, row.thickness, row.z, if row.is_previous { ", previous revision" } else { "" }),
                     strong { "{row.label}" }
                     span { "{row.thickness:.2} mm" }
@@ -207,5 +289,59 @@ pub(crate) fn GasketSupportInspector(
                 FitIssues { findings, on_show_finding }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolved_stack_rows;
+    use crate::mechanical_projection::MechanicalLayerRow;
+    use boardstudio_model::model::BodyRole;
+
+    fn row(
+        id: &str,
+        label: &str,
+        z: f64,
+        thickness: f64,
+        role: Option<BodyRole>,
+    ) -> MechanicalLayerRow {
+        MechanicalLayerRow {
+            id: id.into(),
+            label: label.into(),
+            z,
+            thickness,
+            resolved_body_thickness: None,
+            is_previous: false,
+            role,
+            editable_fields: vec![],
+            process_configurable: false,
+            preset_configurable: false,
+            thickness_configurable: false,
+        }
+    }
+
+    #[test]
+    fn resolved_stack_rows_collapses_gaskets_per_plane_with_counts() {
+        let layers = vec![
+            row("top", "Top case", 6.7, 4.4, Some(BodyRole::TopCase)),
+            row("gasket:left-0-upper", "gasket left 0 upper", 5.0, 1.7, None),
+            row("gasket:left-1-upper", "gasket left 1 upper", 5.0, 1.7, None),
+            row(
+                "gasket:left-0-lower",
+                "gasket left 0 lower",
+                -3.0,
+                1.7,
+                None,
+            ),
+            row("pcb", "PCB", -1.6, 1.6, None),
+        ];
+        let collapsed = resolved_stack_rows(&layers);
+        assert_eq!(collapsed.len(), 4);
+        assert_eq!(collapsed[0].label, "Top case");
+        assert_eq!(collapsed[1].label, "Upper gaskets (2)");
+        assert_eq!(collapsed[1].id, "gaskets");
+        assert_eq!(collapsed[2].label, "PCB");
+        assert_eq!(collapsed[3].label, "Lower gaskets (1)");
+        assert_eq!(collapsed[3].id, "gaskets");
     }
 }

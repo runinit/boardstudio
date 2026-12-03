@@ -10,7 +10,7 @@ use boardstudio_web_ui_model::mechanical_export::{
 };
 use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_primitives::{
-    SectionHeading, StatusBadgeTone, SummaryCard,
+    SectionHeading, StatusBadge, StatusBadgeTone, SummaryCard,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
@@ -36,6 +36,7 @@ use crate::case_generation_lifecycle::{
 };
 
 /// Compact `Case > Settings` build readiness summary card backed by the shared Case actions.
+#[cfg(test)]
 #[component]
 pub(crate) fn CaseBuildReadinessCard() -> Element {
     let Some(actions) = use_case_actions() else {
@@ -430,11 +431,15 @@ fn CaseDisplayShelf(has_generated_bodies: bool) -> Element {
 pub(crate) fn use_case_toolbar_parts(
     visible: bool,
     actions: Option<&CaseActions>,
+    edit_groups: &[usize],
 ) -> boardstudio_web_ui_shared::stage_toolbar::StageToolbarParts {
     use boardstudio_web_ui_shared::stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, use_stage_toolbar_state,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_separator,
+        use_stage_toolbar_state,
     };
     let bridge = try_use_context::<Viewport3dControlBridge>();
+    let edit_mode =
+        try_use_context::<crate::workspace::CaseWorkspaceState>().map(|s| s.edit_mode());
     let toolbar_state = use_stage_toolbar_state(visible);
     let Some(actions) = actions else {
         return (rsx! {}, None, false);
@@ -453,9 +458,11 @@ pub(crate) fn use_case_toolbar_parts(
         },
         Some("build") => rsx! {
             CaseBuildControls { actions: actions.clone(), shelf: true }
+            {stage_separator()}
+            crate::case_collision::CaseCollisionChecks {}
         },
         Some("camera") => {
-            if let Some(bridge) = bridge {
+            if let Some(bridge) = bridge.clone() {
                 rsx! {
                     div { class: "layout-toolbar-controls", role: "group", aria_label: "Assembly camera",
                         for (preset, short) in [
@@ -486,6 +493,71 @@ pub(crate) fn use_case_toolbar_parts(
         }
         _ => rsx! {},
     };
+    let (badge, badge_tone) = actions.build_badge();
+    let on_generate = actions.on_generate;
+    let on_cancel = actions.on_cancel;
+    let trailing = Some(rsx! {
+        div { class: "ml-auto flex flex-none items-center gap-1.5",
+            if let Some(mut edit_mode) = edit_mode
+                && !edit_groups.is_empty()
+            {
+                div { class: "layout-toolbar-controls", role: "group", aria_label: "Edit mode",
+                    for &group in edit_groups {
+                        if let Some(label) = match group {
+                            0 => Some("Edit gaskets"),
+                            1 => Some("Edit mounts"),
+                            2 => Some("Edit battery"),
+                            _ => None,
+                        } {
+                            {
+                                let bridge_edit = bridge.clone();
+                                let active = edit_mode() == Some(group);
+                                rsx! {
+                                    button {
+                                        key: "{group}",
+                                        r#type: "button",
+                                        class: "layout-toolbar-control",
+                                        aria_label: label,
+                                        aria_pressed: active,
+                                        onclick: move |_| {
+                                            let next = (edit_mode() != Some(group)).then_some(group);
+                                            edit_mode.set(next);
+                                            if next.is_some()
+                                                && let Some(bridge) = &bridge_edit
+                                            {
+                                                let _ = bridge.view(CameraViewPreset::Top);
+                                            }
+                                        },
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                {stage_separator()}
+            }
+            div { class: "flex flex-none items-center gap-1.5", "aria-label": "Build readiness",
+                StatusBadge { label: badge, tone: badge_tone }
+                if actions.generation_busy {
+                    button {
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        onclick: move |_| on_cancel.call(()),
+                        "Cancel"
+                    }
+                } else {
+                    button {
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        disabled: !actions.generation_ready,
+                        onclick: move |_| on_generate.call(()),
+                        if actions.has_reusable_result { "Regenerate" } else { "Generate" }
+                    }
+                }
+            }
+        }
+    });
     render_stage_toolbar(StageToolbarConfig {
         group_id: None,
         shelf_id: "m1-case-toolbar-shelf",
@@ -499,7 +571,7 @@ pub(crate) fn use_case_toolbar_parts(
         on_toggle: toolbar_state.on_toggle,
         on_close: toolbar_state.on_close,
         leading: None,
-        trailing: None,
+        trailing,
         shelf_content,
         visible,
     })
@@ -1625,7 +1697,7 @@ mod tests {
         runtime.set_cad_scene_test(Some(scene.clone()));
         slices.cad_scene.set(Some(PtrRc(scene)));
         dom.render_immediate_to_vec();
-        assert!(find(&dom, "CaseCollisionChecks").is_some());
+        assert!(find(&dom, "CaseCollisionChecks").is_none());
         assert_eq!(find(&dom, "CaseViewport"), Some(viewport));
     }
 
@@ -1646,7 +1718,7 @@ mod tests {
         // Standalone host: no `CaseActionsSlot` provider, so the toolbar
         // falls back to a direct compute (no actions without a snapshot).
         let fallback = compute_case_actions(true);
-        let (toolbar, shelf, _open) = use_case_toolbar_parts(true, fallback.as_ref());
+        let (toolbar, shelf, _open) = use_case_toolbar_parts(true, fallback.as_ref(), &[]);
         rsx! {
             {toolbar}
             {shelf}

@@ -95,6 +95,9 @@ pub(in crate::mechanical) fn part_z_offset_mm(
                 .as_ref()
                 .is_some_and(|p| p.contains_key(key))
         };
+        let definition_socket = definitions
+            .get(current.definition_id.as_str())
+            .and_then(|definition| definition.socket_kind());
         let standoff = match current.socket_kind() {
             Some(socket) => {
                 socket
@@ -108,7 +111,15 @@ pub(in crate::mechanical) fn part_z_offset_mm(
                     current.id
                 ));
             }
-            None => 0.0,
+            None => match definition_socket {
+                Some(socket) => {
+                    socket
+                        .validate()
+                        .map_err(|reason| format!("Part {}: {reason}", current.id))?;
+                    socket.standoff_height_mm()
+                }
+                None => 0.0,
+            },
         };
         let Some(stack) = current.stacked_on() else {
             if has_property("stackedOn") {
@@ -206,4 +217,54 @@ pub(in crate::mechanical) fn synthesized_component_volume(
     };
     (crate::geometry2d::is_finite_polygon(&points) && z.is_finite() && (z + height).is_finite())
         .then_some(CaseOpening { points, z, height })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::part_z_offset_mm;
+    use crate::model::{PartDefinition, PartKind, SocketKind};
+    use crate::test_support::{part_at, switch_document};
+
+    #[test]
+    fn definition_socket_kind_supplies_default_standoff_when_part_is_unset() {
+        let mut doc = switch_document(vec![part_at("mcu", "mcu-def", 0.0, 0.0)], vec![]);
+        doc.definitions.push(PartDefinition {
+            hardware_profile: None,
+            input_profile: None,
+            id: "mcu-def".into(),
+            name: "MCU".into(),
+            kind: PartKind::Controller,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: Default::default(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![],
+            pads: vec![],
+            models: None,
+            generator: None,
+            mechanical_profile: Some(crate::model::MechanicalPartProfile {
+                source_geometry: None,
+                pcb_holes: None,
+                clearance_volumes: None,
+                openings: None,
+                clearances: None,
+                supported_thickness: None,
+                switch_family: None,
+                socket: Some(SocketKind::PinHeader),
+                definition_id: "mcu-def".into(),
+                source: "Parts library".into(),
+                cutouts: vec![],
+                plate_to_pcb: 0.0,
+            }),
+            port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
+        });
+        let defs: std::collections::HashMap<_, _> =
+            doc.definitions.iter().map(|d| (d.id.as_str(), d)).collect();
+        let offset = part_z_offset_mm(&doc, "board", &doc.parts[0], &defs).unwrap();
+        assert!((offset - 5.0).abs() < 1e-9);
+    }
 }

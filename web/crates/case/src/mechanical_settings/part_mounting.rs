@@ -7,13 +7,8 @@
 //! [`MechanicalSettingsPatch::SetPartStackedOn`] patch; the pure helpers below
 //! project rows and translate selector values so the components stay free of
 //! branching logic.
-use super::{Fields, MechanicalSettingsPatch, Sender};
 use boardstudio_core_mechanical::mechanical::part_mounting_candidates;
 use boardstudio_model::model::{PartStackSpec, ProjectDoc, SocketKind};
-use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField};
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
-use dioxus::prelude::*;
-use std::rc::Rc;
 
 /// One mountable board part with its accepted socket and stacking values.
 #[derive(Clone, PartialEq)]
@@ -40,6 +35,7 @@ pub(crate) fn part_mounting_rows(document: &ProjectDoc, board_id: &str) -> Vec<P
 }
 
 /// Socket selector value: the presets plus a custom-height entry.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SocketKindChoice {
     Direct,
@@ -48,21 +44,10 @@ pub(crate) enum SocketKindChoice {
     Custom,
 }
 
-pub(crate) fn socket_options() -> Vec<(SocketKindChoice, String)> {
-    vec![
-        (SocketKindChoice::Direct, "Direct (0 mm)".into()),
-        (
-            SocketKindChoice::MillMaxLow,
-            "Mill-Max low-profile (2.5 mm)".into(),
-        ),
-        (SocketKindChoice::PinHeader, "Pin header (5.0 mm)".into()),
-        (SocketKindChoice::Custom, "Custom".into()),
-    ]
-}
-
 /// Splits an accepted socket into its selector choice and height draft. An
 /// unset socket solders direct; the draft carries the current standoff so
 /// switching to `Custom` never jumps the resolved height.
+#[cfg(test)]
 pub(crate) fn socket_choice(socket: Option<SocketKind>) -> (SocketKindChoice, f64) {
     match socket {
         None | Some(SocketKind::Direct) => (SocketKindChoice::Direct, 0.0),
@@ -74,6 +59,7 @@ pub(crate) fn socket_choice(socket: Option<SocketKind>) -> (SocketKindChoice, f6
 
 /// Translates a socket selector commit back to the stored value. `Direct`
 /// clears the property: an unset socket solders direct.
+#[cfg(test)]
 pub(crate) fn socket_patch(choice: SocketKindChoice, height_mm: f64) -> Option<SocketKind> {
     match choice {
         SocketKindChoice::Direct => None,
@@ -85,6 +71,7 @@ pub(crate) fn socket_patch(choice: SocketKindChoice, height_mm: f64) -> Option<S
 
 /// `Stacked on` selector options: the PCB surface plus every other eligible
 /// part on the board. The empty id selects the surface.
+#[cfg(test)]
 pub(crate) fn stack_parent_options(
     rows: &[PartMountingRow],
     part_id: &str,
@@ -100,118 +87,10 @@ pub(crate) fn stack_parent_options(
 
 /// Translates a stack-parent selector commit back to the stored spec. The
 /// surface clears the property; otherwise the accepted clearance carries over.
+#[cfg(test)]
 pub(crate) fn stack_patch(parent_id: &str, clearance_z_mm: f64) -> Option<PartStackSpec> {
     (!parent_id.is_empty()).then(|| PartStackSpec {
         parent_part_id: parent_id.to_owned(),
         clearance_z_mm,
     })
-}
-
-/// Part mounting card over the board's mountable parts.
-#[component]
-pub(crate) fn PartMountingSection(
-    rows: Rc<[PartMountingRow]>,
-    editable: bool,
-    send: Sender,
-) -> Element {
-    rsx! {
-        DisclosureCard {
-            title: "Part mounting",
-            badge: rows.len().to_string(),
-            default_open: false,
-            Fields { editable,
-                for row in rows.iter().cloned() {
-                    PartMountingCard { key: "{row.part_id}", row: row.clone(), rows: rows.clone(), send }
-                }
-            }
-        }
-    }
-}
-
-/// Socket and stacking controls for one mountable part.
-#[component]
-fn PartMountingCard(row: PartMountingRow, rows: Rc<[PartMountingRow]>, send: Sender) -> Element {
-    let (choice, height) = socket_choice(row.socket);
-    let parent_id = row
-        .stacked_on
-        .as_ref()
-        .map_or_else(String::new, |spec| spec.parent_part_id.clone());
-    let clearance = row
-        .stacked_on
-        .as_ref()
-        .map_or(1.0, |spec| spec.clearance_z_mm);
-    rsx! {
-        fieldset { class: "grid gap-2 rounded-md border border-border p-2.5",
-            legend { "{row.label}" }
-            SelectField::<SocketKindChoice> {
-                label: "Socket standoff",
-                value: choice,
-                options: socket_options(),
-                on_commit: {
-                    let part_id = row.part_id.clone();
-                    move |next| {
-                        send.send(MechanicalSettingsPatch::SetPartSocket {
-                            part_id: part_id.clone(),
-                            socket: socket_patch(next, height),
-                        })
-                    }
-                },
-            }
-            if choice == SocketKindChoice::Custom {
-                NumericField {
-                    label: "Socket height",
-                    unit: "mm",
-                    value: height,
-                    min: 0.0,
-                    max: 30.0,
-                    step: 0.5,
-                    on_commit: {
-                        let part_id = row.part_id.clone();
-                        move |value| {
-                            send.send(MechanicalSettingsPatch::SetPartSocket {
-                                part_id: part_id.clone(),
-                                socket: Some(SocketKind::Custom { height_mm: value }),
-                            })
-                        }
-                    },
-                }
-            }
-            SelectField::<String> {
-                label: "Stacked on",
-                value: parent_id,
-                options: stack_parent_options(&rows, &row.part_id),
-                on_commit: {
-                    let part_id = row.part_id.clone();
-                    move |next: String| {
-                        send.send(MechanicalSettingsPatch::SetPartStackedOn {
-                            part_id: part_id.clone(),
-                            stacked_on: stack_patch(&next, clearance),
-                        })
-                    }
-                },
-            }
-            if let Some(stacked_on) = row.stacked_on.clone() {
-                NumericField {
-                    label: "Stack Z clearance",
-                    unit: "mm",
-                    value: clearance,
-                    min: 0.0,
-                    max: 30.0,
-                    step: 0.5,
-                    on_commit: {
-                        let part_id = row.part_id.clone();
-                        move |value| {
-                            send.send(MechanicalSettingsPatch::SetPartStackedOn {
-                                part_id: part_id.clone(),
-                                stacked_on: Some(PartStackSpec {
-                                    parent_part_id: stacked_on.parent_part_id.clone(),
-                                    clearance_z_mm: value,
-                                }),
-                            })
-                        }
-                    },
-                }
-            }
-        }
-    }
 }
