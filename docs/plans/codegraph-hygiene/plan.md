@@ -49,7 +49,7 @@ Status: **Done** (`2d38d5b4c`, `ad9e21759`, `4ee07b0b8` — all first-party work
 
 ## Wave 3 — Decompose Oversized Modules, God Functions & `too_many_arguments` Hotspots
 
-Status: **In Progress**
+Status: **Done** (`8ae83d44e`, `588ac05be`, `38c7fc3a0`, review fixes `09df59e` — `codegraph cycles` 0; `repo`, `tooling`, `build`, `lint`, `test`, `run-wasm-tests` 50/50, `drag`, `ergogen-parity`, `model-lookup-pilot`, and `test-cad-provider.py` passed; `run-drag-browser.py --suite collision` and `--suite case-live` timed out and need follow-up)
 
 | Lane | Provider / Model | Owned Paths (Disjoint) | Scope & Done Conditions |
 | --- | --- | --- | --- |
