@@ -21,7 +21,7 @@ Build on commit `179c20fc9` (which consolidated duplicate helpers and cut `codeg
 
 ## Wave 1 — Eliminate All Remaining Circular Module Imports (`codegraph cycles` -> 0)
 
-Status: **In Progress**
+Status: **Done** (`22f7af2eb`, `8c596ee85`, `b56a4ff6b` — `codegraph cycles` reports 0 groups / 0 files; `check.py repo tooling lint typecheck` passed)
 
 | Lane | Provider / Model | Owned Paths (Disjoint) | Scope & Done Conditions |
 | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ Status: **In Progress**
 
 ## Wave 2 — Panic Safety (`unwrap_used`/`expect_used` Deny Expansion) & Lint/Dead-Code Hygiene
 
-Status: **Pending**
+Status: **In Progress**
 
 | Lane | Provider / Model | Owned Paths (Disjoint) | Scope & Done Conditions |
 | --- | --- | --- | --- |
