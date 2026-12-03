@@ -9,11 +9,11 @@ use crate::{
         AcceptedNavigationSource, NavigationAdmission, RouteAction, admit_accepted_request,
         dispatch_route_with_camera_basis, focused_finding_for_admitted_route,
     },
-    keycaps_scene::{KeycapsCanvas, KeycapsKeyList, project},
+    keycaps_scene::{KeycapsCanvas, project},
     keycaps_settings::{
         KeycapsBoardSettingsEditor, KeycapsClearanceField, KeycapsEditSource,
         KeycapsMatrixSettingsEditor, KeycapsSettingsEditor, PROFILES, profile_label,
-        project_selected_key, use_keycaps_settings_actions,
+        project_selected_key, use_colorway_palette_controller, use_keycaps_settings_actions,
     },
     runtime::Runtime,
 };
@@ -120,6 +120,7 @@ fn KeycapsWorkspaceBody(
     let fallback_assembly_3d = use_signal(|| false);
     let assembly_3d = try_use_context::<Assembly3dMode>().map_or(fallback_assembly_3d, |m| m.0);
     let navigation = try_use_context::<FindingNavigator>();
+    let colorway_palettes = use_colorway_palette_controller();
 
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
@@ -236,7 +237,7 @@ fn KeycapsWorkspaceBody(
                 for (name, selector) in [
                     ("Profile override", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']"),
                     ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']"),
-                    ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for ']"),
+                    ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for '] button"),
                 ] {
                     button {
                         key: "{name}",
@@ -369,6 +370,8 @@ fn KeycapsWorkspaceBody(
             .and_then(|id| view.keys.iter().find(|k| k.id.as_ref() == id))
             .map(|k| k.reference.to_string());
         let matrix_ids: Vec<String> = view.matrices.iter().map(|m| m.id.to_string()).collect();
+        let active_palette =
+            colorway_palettes.resolve(view.board_id.as_ref(), &view.board_settings);
 
         rsx! {
             div { class: "od-panel-stack",
@@ -380,6 +383,8 @@ fn KeycapsWorkspaceBody(
                     KeycapsBoardSettingsEditor {
                         settings: view.board_settings.clone(),
                         actions: actions.clone(),
+                        palettes: colorway_palettes,
+                        active_palette: active_palette.clone(),
                         uniform_profile,
                         matrix_ids,
                     }
@@ -407,14 +412,13 @@ fn KeycapsWorkspaceBody(
                     title: "Selected-key overrides".to_owned(),
                     badge: selected_ref,
                     if let Some((selected, actions)) = settings_editor {
-                        KeycapsSettingsEditor { selected, actions }
+                        KeycapsSettingsEditor {
+                            selected,
+                            actions,
+                            palette_swatches: active_palette.swatches,
+                        }
                     } else {
                         p { class: "od-hint", "Click a key on the canvas to override its color, legend, or size." }
-                    }
-                    PanelAccordion {
-                        title: format!("Pick a key ({})", view.keys.len()),
-                        default_open: false,
-                        KeycapsKeyList { view: view.clone(), selected_key_id, on_select_key }
                     }
                 }
             }

@@ -696,6 +696,149 @@ pub fn CheckboxField(
     }
 }
 
+/// Returns true when `raw` is an exact `#RRGGBB` ASCII hex color string.
+pub fn is_valid_hex_color(raw: &str) -> bool {
+    raw.len() == 7 && raw.starts_with('#') && raw[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn normalized_hex_color(raw: &str) -> String {
+    if is_valid_hex_color(raw) {
+        raw.to_ascii_lowercase()
+    } else {
+        "#000000".to_owned()
+    }
+}
+
+/// Props for [`ColorSwatchPicker`].
+#[derive(Props, Clone, PartialEq)]
+pub struct ColorSwatchPickerProps {
+    pub label: String,
+    pub value: String,
+    pub swatches: Vec<(String, String)>,
+    #[props(into, optional)]
+    pub id: Option<String>,
+    #[props(into, optional)]
+    pub aria_label: Option<String>,
+    #[props(into, optional)]
+    pub custom_aria_label: Option<String>,
+    #[props(default)]
+    pub disabled: bool,
+    pub on_select: EventHandler<String>,
+}
+
+/// Reusable palette-swatch + custom-color picker row.
+///
+/// Renders each palette swatch as a clickable color chip (highlighting the active
+/// hex match) followed by a blank `+` chip that triggers a hidden `<input type="color">`.
+#[component]
+pub fn ColorSwatchPicker(props: ColorSwatchPickerProps) -> Element {
+    let base_id = props
+        .id
+        .unwrap_or_else(|| format!("inspector-swatch-{}", dioxus::core::current_scope_id().0));
+    let input_id = format!("{base_id}-custom");
+    let group_label = props.aria_label.unwrap_or_else(|| props.label.clone());
+    let custom_label = props
+        .custom_aria_label
+        .unwrap_or_else(|| format!("Custom {}", props.label));
+    let mut color_input = use_signal(|| None::<crate::dom::Element>);
+    let current_value = props.value;
+    let last_custom = use_hook(|| {
+        std::rc::Rc::new(std::cell::RefCell::new((
+            current_value.clone(),
+            current_value.clone(),
+        )))
+    });
+    {
+        let mut state = last_custom.borrow_mut();
+        if !state.0.eq_ignore_ascii_case(&current_value) {
+            state.0 = current_value.clone();
+            state.1 = current_value.clone();
+        }
+    }
+    let any_swatch_active = props
+        .swatches
+        .iter()
+        .any(|(hex, _)| hex.eq_ignore_ascii_case(&current_value));
+    let custom_active = !any_swatch_active && is_valid_hex_color(&current_value);
+    let picker_value = normalized_hex_color(&current_value);
+    let commit_custom = {
+        let on_select = props.on_select;
+        let last_custom = last_custom.clone();
+        move |next: String| {
+            if !is_valid_hex_color(&next) {
+                return;
+            }
+            let normalized = next.to_ascii_lowercase();
+            {
+                let mut state = last_custom.borrow_mut();
+                if state.1.eq_ignore_ascii_case(&normalized) {
+                    return;
+                }
+                state.1 = normalized.clone();
+            }
+            on_select.call(normalized);
+        }
+    };
+    let commit_custom_input = commit_custom.clone();
+    let commit_custom_change = commit_custom;
+
+    rsx! {
+        Field { class: "gap-1.5 min-w-0", disabled: props.disabled,
+            FieldLabel { html_for: input_id.clone(), "{props.label}" }
+            div { class: "od-swatch-row", role: "group", aria_label: "{group_label}",
+                for (idx, (hex, swatch_label)) in props.swatches.into_iter().enumerate() {
+                    {
+                        let is_active = hex.eq_ignore_ascii_case(&current_value);
+                        let on_select = props.on_select;
+                        let hex_for_click = hex.clone();
+                        rsx! {
+                            button {
+                                key: "{idx}-{hex}",
+                                r#type: "button",
+                                class: if is_active { "od-swatch is-active" } else { "od-swatch" },
+                                style: "background: {hex}",
+                                disabled: props.disabled,
+                                aria_label: "{swatch_label}",
+                                aria_pressed: is_active,
+                                title: "{swatch_label}",
+                                onclick: move |_| on_select.call(hex_for_click.clone()),
+                            }
+                        }
+                    }
+                }
+                span { class: "relative inline-flex",
+                    button {
+                        r#type: "button",
+                        class: if custom_active { "od-swatch od-swatch-custom is-active" } else { "od-swatch od-swatch-custom" },
+                        disabled: props.disabled,
+                        aria_label: "{custom_label}",
+                        aria_pressed: custom_active,
+                        title: "{custom_label}",
+                        onclick: move |_| {
+                            if let Some(el) = color_input() {
+                                crate::dom::click(&el);
+                            }
+                        },
+                        "+"
+                    }
+                    input {
+                        id: "{input_id}",
+                        r#type: "color",
+                        class: "sr-only",
+                        tabindex: "-1",
+                        "aria-hidden": "true",
+                        value: "{picker_value}",
+                        disabled: props.disabled,
+                        onmounted: move |event: MountedEvent| color_input.set(crate::dom::mounted_element(&event.data())),
+                        oninput: move |event: FormEvent| commit_custom_input(event.value()),
+                        onchange: move |event: FormEvent| commit_custom_change(event.value()),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Hidden native file input behind a named button; reports the picked files and
 /// resets the input so picking the same file again re-fires.
 #[component]
@@ -1227,5 +1370,131 @@ mod combobox_tests {
         assert_eq!(&*commits.borrow(), &[CHOICES - 1]);
         assert_eq!(mounted_options(&dom), 1);
         assert!(sets_value(&edits, input, "Choice 14"));
+    }
+}
+
+#[cfg(test)]
+mod color_swatch_picker_tests {
+    use super::*;
+    use dioxus_core::{AttributeValue, Mutation};
+    use std::{cell::RefCell, rc::Rc};
+
+    fn collect_attrs(edits: &[Mutation], attr_name: &str) -> Vec<String> {
+        edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name,
+                    value: AttributeValue::Text(val),
+                    ..
+                } if *name == attr_name => Some(val.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn has_color_input(dom: &VirtualDom) -> bool {
+        fn check_template(node: &dioxus_core::TemplateNode) -> bool {
+            match node {
+                dioxus_core::TemplateNode::Element {
+                    tag: "input",
+                    attrs,
+                    children,
+                    ..
+                } => {
+                    attrs.iter().any(|attr| {
+                        matches!(
+                            attr,
+                            dioxus_core::TemplateAttribute::Static {
+                                name: "type",
+                                value: "color",
+                                ..
+                            }
+                        )
+                    }) || children.iter().any(check_template)
+                }
+                dioxus_core::TemplateNode::Element { children, .. } => {
+                    children.iter().any(check_template)
+                }
+                _ => false,
+            }
+        }
+        fn check_vnode(vnode: &dioxus_core::VNode) -> bool {
+            vnode.template.roots.iter().any(check_template)
+                || vnode.dynamic_nodes.iter().any(|dyn_node| match dyn_node {
+                    dioxus_core::DynamicNode::Fragment(children) => {
+                        children.iter().any(check_vnode)
+                    }
+                    _ => false,
+                })
+        }
+        (0..64)
+            .filter_map(|id| dom.get_scope(ScopeId(id)))
+            .filter_map(|scope| scope.try_root_node())
+            .any(check_vnode)
+    }
+
+    #[test]
+    fn hex_validation_and_normalization_handle_valid_and_invalid_inputs() {
+        assert!(is_valid_hex_color("#252a32"));
+        assert!(is_valid_hex_color("#ABCDEF"));
+        assert!(!is_valid_hex_color("#12345"));
+        assert!(!is_valid_hex_color("252a32"));
+        assert!(!is_valid_hex_color("#gggggg"));
+        assert_eq!(normalized_hex_color("#ABCDEF"), "#abcdef");
+        assert_eq!(normalized_hex_color("invalid"), "#000000");
+    }
+
+    #[test]
+    fn renders_swatches_highlights_active_and_includes_custom_plus_chip() {
+        #[component]
+        fn Probe(value: String, selected: Rc<RefCell<Vec<String>>>) -> Element {
+            rsx! {
+                ColorSwatchPicker {
+                    id: "probe-color".to_owned(),
+                    label: "Cap color".to_owned(),
+                    aria_label: "Cap color swatches".to_owned(),
+                    custom_aria_label: "Custom cap color".to_owned(),
+                    value,
+                    swatches: vec![
+                        ("#252a32".to_owned(), "Select #252a32".to_owned()),
+                        ("#8e5aa5".to_owned(), "Select #8e5aa5".to_owned()),
+                    ],
+                    on_select: move |next| selected.borrow_mut().push(next),
+                }
+            }
+        }
+
+        let selected = Rc::new(RefCell::new(Vec::<String>::new()));
+        let mut dom = VirtualDom::new_with_props(
+            Probe,
+            ProbeProps {
+                value: "#8E5AA5".to_owned(),
+                selected: selected.clone(),
+            },
+        );
+        let edits = dom.rebuild_to_vec().edits;
+        let classes = collect_attrs(&edits, "class");
+        let aria_labels = collect_attrs(&edits, "aria-label");
+        let values = collect_attrs(&edits, "value");
+        assert!(aria_labels.contains(&"Cap color swatches".to_owned()));
+        assert!(aria_labels.contains(&"Select #252a32".to_owned()));
+        assert!(aria_labels.contains(&"Select #8e5aa5".to_owned()));
+        assert!(aria_labels.contains(&"Custom cap color".to_owned()));
+        assert!(classes.contains(&"od-swatch is-active".to_owned()));
+        assert!(classes.contains(&"od-swatch od-swatch-custom".to_owned()));
+        assert!(has_color_input(&dom));
+        assert!(values.contains(&"#8e5aa5".to_owned()));
+
+        let mut custom_dom = VirtualDom::new_with_props(
+            Probe,
+            ProbeProps {
+                value: "#112233".to_owned(),
+                selected,
+            },
+        );
+        let custom_edits = custom_dom.rebuild_to_vec().edits;
+        let custom_classes = collect_attrs(&custom_edits, "class");
+        assert!(custom_classes.contains(&"od-swatch od-swatch-custom is-active".to_owned()));
     }
 }

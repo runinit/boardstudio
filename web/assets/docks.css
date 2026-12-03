@@ -1824,6 +1824,17 @@ button.objects-tree-item {
   border: 1px solid var(--border-strong);
 }
 
+.od-preset-add {
+  border-style: dashed;
+  justify-content: space-between;
+}
+
+.od-preset-add-sub {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
 .od-swatch-row {
   display: flex;
   flex-wrap: wrap;
@@ -1846,6 +1857,37 @@ button.objects-tree-item {
 .od-swatch[aria-pressed="true"] {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
+}
+
+.od-swatch-custom {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.od-swatch-custom:hover:not(:disabled) {
+  border-color: var(--foreground);
+  color: var(--foreground);
+}
+
+.od-swatch-input {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+}
+
+.od-swatch-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.od-swatch-input::-webkit-color-swatch {
+  border: 0;
+  border-radius: 5px;
 }
 
 .od-footer-top {

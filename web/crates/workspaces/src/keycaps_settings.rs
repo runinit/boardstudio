@@ -2,24 +2,25 @@
 use super::keycaps_scene::{KeycapsKey, KeycapsView};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
-use boardstudio_model::keycaps::COLORWAY_PRESETS;
+use boardstudio_model::keycaps::{COLORWAY_PRESETS, ColorwayPreset, STUDIO_DEFAULT};
 use boardstudio_model::model::{
     EditOperation, KeycapBoardChange, KeycapBoardSettings, KeycapKeyChange, KeycapKeySettings,
     KeycapMatrixChange, KeycapMatrixSettings, KeycapMount, KeycapProfile, ProjectDoc, Vec2,
 };
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::{
-    NumericField, SelectField, TOUCH_CLS, TextCommitField, TextField,
+    ColorSwatchPicker, NumericField, SelectField, TOUCH_CLS, TextCommitField, TextField,
+    is_valid_hex_color,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, PanelAccordion, PanelSection};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
-    input::InputType,
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 pub const PROFILES: [KeycapProfile; 8] = [
     KeycapProfile::Cherry,
@@ -312,10 +313,362 @@ fn parse_mount(s: &str) -> Option<KeycapMount> {
     }
 }
 
+pub const CUSTOM_PALETTES_STORAGE_KEY: &str = "boardstudio:v2:keycaps-custom-palettes";
+
+/// User-created colorway palette persisted in browser localStorage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomColorwayPalette {
+    pub id: String,
+    pub name: String,
+    pub cap: String,
+    pub legend: String,
+    pub chips: [String; 4],
+}
+
+/// Active colorway metadata and deduplicated swatches shared across board and key pickers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveColorwayPalette {
+    pub id: String,
+    pub name: String,
+    pub cap: String,
+    pub legend: String,
+    pub chips: [String; 4],
+    pub swatches: Vec<(String, String)>,
+    pub is_custom: bool,
+}
+
+fn builtin_palette_id(name: &str) -> String {
+    format!("builtin:{name}")
+}
+
+fn build_palette_swatches(cap: &str, legend: &str, chips: &[&str]) -> Vec<(String, String)> {
+    let mut swatches: Vec<(String, String)> = Vec::new();
+    for raw in chips.iter().copied().chain([cap, legend]) {
+        if !is_valid_hex_color(raw) {
+            continue;
+        }
+        let hex = raw.to_ascii_lowercase();
+        if swatches
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(&hex))
+        {
+            continue;
+        }
+        let label = format!("Select {hex}");
+        swatches.push((hex, label));
+    }
+    swatches
+}
+
+fn active_from_builtin(preset: &ColorwayPreset) -> ActiveColorwayPalette {
+    ActiveColorwayPalette {
+        id: builtin_palette_id(preset.name),
+        name: preset.name.to_owned(),
+        cap: preset.cap.to_ascii_lowercase(),
+        legend: preset.legend.to_ascii_lowercase(),
+        chips: preset.chips.map(|c| c.to_ascii_lowercase()),
+        swatches: build_palette_swatches(preset.cap, preset.legend, &preset.chips),
+        is_custom: false,
+    }
+}
+
+fn active_from_custom(palette: &CustomColorwayPalette) -> ActiveColorwayPalette {
+    let refs = [
+        palette.chips[0].as_str(),
+        palette.chips[1].as_str(),
+        palette.chips[2].as_str(),
+        palette.chips[3].as_str(),
+    ];
+    ActiveColorwayPalette {
+        id: palette.id.clone(),
+        name: palette.name.clone(),
+        cap: palette.cap.clone(),
+        legend: palette.legend.clone(),
+        chips: palette.chips.clone(),
+        swatches: build_palette_swatches(&palette.cap, &palette.legend, &refs),
+        is_custom: true,
+    }
+}
+
+fn encode_custom_palettes(palettes: &[CustomColorwayPalette]) -> String {
+    let items: Vec<serde_json::Value> = palettes
+        .iter()
+        .map(|palette| {
+            serde_json::json!({
+                "id": palette.id,
+                "name": palette.name,
+                "cap": palette.cap,
+                "legend": palette.legend,
+                "chips": palette.chips,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(items).to_string()
+}
+
+fn decode_custom_palettes(raw: &str) -> Vec<CustomColorwayPalette> {
+    let Some(items) = serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+    else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let id = obj.get("id")?.as_str()?.trim();
+            let name = obj.get("name")?.as_str()?.trim();
+            let cap = obj.get("cap")?.as_str()?;
+            let legend = obj.get("legend")?.as_str()?;
+            let chips_arr = obj.get("chips")?.as_array()?;
+            if id.is_empty()
+                || name.is_empty()
+                || !is_valid_hex_color(cap)
+                || !is_valid_hex_color(legend)
+                || chips_arr.len() != 4
+            {
+                return None;
+            }
+            let chips = [
+                chips_arr[0]
+                    .as_str()
+                    .filter(|s| is_valid_hex_color(s))?
+                    .to_ascii_lowercase(),
+                chips_arr[1]
+                    .as_str()
+                    .filter(|s| is_valid_hex_color(s))?
+                    .to_ascii_lowercase(),
+                chips_arr[2]
+                    .as_str()
+                    .filter(|s| is_valid_hex_color(s))?
+                    .to_ascii_lowercase(),
+                chips_arr[3]
+                    .as_str()
+                    .filter(|s| is_valid_hex_color(s))?
+                    .to_ascii_lowercase(),
+            ];
+            Some(CustomColorwayPalette {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                cap: cap.to_ascii_lowercase(),
+                legend: legend.to_ascii_lowercase(),
+                chips,
+            })
+        })
+        .collect()
+}
+
+pub fn load_custom_palettes() -> Vec<CustomColorwayPalette> {
+    dom::storage_get(CUSTOM_PALETTES_STORAGE_KEY)
+        .map(|raw| decode_custom_palettes(&raw))
+        .unwrap_or_default()
+}
+
+pub fn save_custom_palettes(palettes: &[CustomColorwayPalette]) {
+    dom::storage_set(
+        CUSTOM_PALETTES_STORAGE_KEY,
+        &encode_custom_palettes(palettes),
+    );
+}
+
+fn next_custom_palette_name(existing: &[CustomColorwayPalette]) -> String {
+    for idx in 1usize.. {
+        let candidate = format!("Custom {idx}");
+        if !existing
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+    }
+    "Custom".to_owned()
+}
+
+fn next_custom_palette_id(existing: &[CustomColorwayPalette]) -> String {
+    for idx in 1usize.. {
+        let candidate = format!("custom-{idx}");
+        if !existing.iter().any(|p| p.id == candidate) {
+            return candidate;
+        }
+    }
+    "custom".to_owned()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ActivePaletteTracker {
+    board_id: String,
+    last_cap: String,
+    last_legend: String,
+    active_id: Option<String>,
+}
+
+/// Manages user-created colorway palettes and keeps the active palette stable
+/// while tweaking individual cap/legend colors.
+#[derive(Clone)]
+pub struct ColorwayPaletteController {
+    custom_palettes: Signal<Vec<CustomColorwayPalette>>,
+    tracker: Rc<RefCell<ActivePaletteTracker>>,
+}
+
+impl PartialEq for ColorwayPaletteController {
+    fn eq(&self, other: &Self) -> bool {
+        self.custom_palettes == other.custom_palettes && Rc::ptr_eq(&self.tracker, &other.tracker)
+    }
+}
+
+impl ColorwayPaletteController {
+    pub fn custom_palettes(&self) -> Vec<CustomColorwayPalette> {
+        self.custom_palettes.read().clone()
+    }
+
+    pub fn select_palette(&self, board_id: &str, cap: &str, legend: &str, palette_id: &str) {
+        let mut state = self.tracker.borrow_mut();
+        state.board_id = board_id.to_owned();
+        state.last_cap = cap.to_ascii_lowercase();
+        state.last_legend = legend.to_ascii_lowercase();
+        state.active_id = Some(palette_id.to_owned());
+    }
+
+    pub fn add_custom_palette(
+        &mut self,
+        board_id: &str,
+        name: String,
+        chips: [String; 4],
+    ) -> Option<CustomColorwayPalette> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || !chips.iter().all(|c| is_valid_hex_color(c)) {
+            return None;
+        }
+        let normalized = chips.map(|c| c.to_ascii_lowercase());
+        let mut next_list = self.custom_palettes.read().clone();
+        let palette = CustomColorwayPalette {
+            id: next_custom_palette_id(&next_list),
+            name: trimmed.to_owned(),
+            cap: normalized[0].clone(),
+            legend: normalized[3].clone(),
+            chips: normalized,
+        };
+        next_list.push(palette.clone());
+        save_custom_palettes(&next_list);
+        self.custom_palettes.set(next_list);
+        self.select_palette(board_id, &palette.cap, &palette.legend, &palette.id);
+        Some(palette)
+    }
+
+    pub fn remove_custom_palette(&mut self, palette_id: &str) {
+        let mut next_list = self.custom_palettes.read().clone();
+        next_list.retain(|p| p.id != palette_id);
+        save_custom_palettes(&next_list);
+        self.custom_palettes.set(next_list);
+        let mut state = self.tracker.borrow_mut();
+        if state.active_id.as_deref() == Some(palette_id) {
+            state.active_id = None;
+        }
+    }
+
+    pub fn resolve(&self, board_id: &str, settings: &KeycapBoardSettings) -> ActiveColorwayPalette {
+        let custom = self.custom_palettes.read();
+        let cur_cap = settings.color.to_ascii_lowercase();
+        let cur_legend = settings.legend_color.to_ascii_lowercase();
+
+        let find_by_id = |id: &str| -> Option<ActiveColorwayPalette> {
+            if let Some(palette) = custom.iter().find(|p| p.id == id) {
+                return Some(active_from_custom(palette));
+            }
+            std::iter::once(&STUDIO_DEFAULT)
+                .chain(COLORWAY_PRESETS.iter())
+                .find(|preset| builtin_palette_id(preset.name) == id)
+                .map(active_from_builtin)
+        };
+        let find_by_colors = |cap: &str, legend: &str| -> Option<ActiveColorwayPalette> {
+            if let Some(palette) = custom.iter().find(|p| p.cap == cap && p.legend == legend) {
+                return Some(active_from_custom(palette));
+            }
+            std::iter::once(&STUDIO_DEFAULT)
+                .chain(COLORWAY_PRESETS.iter())
+                .find(|preset| {
+                    preset.cap.eq_ignore_ascii_case(cap)
+                        && preset.legend.eq_ignore_ascii_case(legend)
+                })
+                .map(active_from_builtin)
+        };
+
+        let active_id = {
+            let mut state = self.tracker.borrow_mut();
+            if state.board_id != board_id {
+                state.board_id = board_id.to_owned();
+                state.active_id = find_by_colors(&cur_cap, &cur_legend).map(|p| p.id);
+            } else if state.last_cap != cur_cap || state.last_legend != cur_legend {
+                let tracked_matches = state
+                    .active_id
+                    .as_deref()
+                    .and_then(find_by_id)
+                    .is_some_and(|p| p.cap == cur_cap && p.legend == cur_legend);
+                if !tracked_matches && let Some(matched) = find_by_colors(&cur_cap, &cur_legend) {
+                    state.active_id = Some(matched.id);
+                }
+            } else if state.active_id.is_none()
+                && let Some(matched) = find_by_colors(&cur_cap, &cur_legend)
+            {
+                state.active_id = Some(matched.id);
+            }
+            state.last_cap = cur_cap.clone();
+            state.last_legend = cur_legend.clone();
+            state.active_id.clone()
+        };
+
+        if let Some(resolved) = active_id.as_deref().and_then(find_by_id) {
+            return resolved;
+        }
+
+        let fallback_chips = [
+            if is_valid_hex_color(&cur_cap) {
+                cur_cap.clone()
+            } else {
+                STUDIO_DEFAULT.cap.to_owned()
+            },
+            STUDIO_DEFAULT.chips[1].to_owned(),
+            STUDIO_DEFAULT.chips[2].to_owned(),
+            if is_valid_hex_color(&cur_legend) {
+                cur_legend.clone()
+            } else {
+                STUDIO_DEFAULT.legend.to_owned()
+            },
+        ];
+        let chip_refs = [
+            fallback_chips[0].as_str(),
+            fallback_chips[1].as_str(),
+            fallback_chips[2].as_str(),
+            fallback_chips[3].as_str(),
+        ];
+        ActiveColorwayPalette {
+            id: String::new(),
+            name: "Current".to_owned(),
+            cap: fallback_chips[0].clone(),
+            legend: fallback_chips[3].clone(),
+            chips: fallback_chips.clone(),
+            swatches: build_palette_swatches(&fallback_chips[0], &fallback_chips[3], &chip_refs),
+            is_custom: false,
+        }
+    }
+}
+
+pub fn use_colorway_palette_controller() -> ColorwayPaletteController {
+    let custom_palettes = use_signal(load_custom_palettes);
+    let tracker = use_hook(|| Rc::new(RefCell::new(ActivePaletteTracker::default())));
+    ColorwayPaletteController {
+        custom_palettes,
+        tracker,
+    }
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct KeycapsBoardSettingsEditorProps {
     pub settings: KeycapBoardSettings,
     pub actions: KeycapsSettingsActions,
+    pub palettes: ColorwayPaletteController,
+    pub active_palette: ActiveColorwayPalette,
     #[props(default)]
     pub uniform_profile: Option<KeycapProfile>,
     #[props(default)]
@@ -324,9 +677,11 @@ pub struct KeycapsBoardSettingsEditorProps {
 
 #[component]
 pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Element {
-    let (settings, actions, uniform_profile, matrix_ids) = (
+    let (settings, actions, palettes, active_palette, uniform_profile, matrix_ids) = (
         props.settings,
         props.actions,
+        props.palettes,
+        props.active_palette,
         props.uniform_profile,
         props.matrix_ids,
     );
@@ -336,25 +691,59 @@ pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Ele
     let cur_cap = settings.color.to_ascii_lowercase();
     let cur_legend = settings.legend_color.to_ascii_lowercase();
     let has_matrices = !matrix_ids.is_empty();
+    let custom_palettes = palettes.custom_palettes();
+
+    let mut adding_palette = use_signal(|| false);
+    let mut draft_name = use_signal(String::new);
+    let mut draft_chips = use_signal(|| {
+        [
+            STUDIO_DEFAULT.chips[0].to_owned(),
+            STUDIO_DEFAULT.chips[1].to_owned(),
+            STUDIO_DEFAULT.chips[2].to_owned(),
+            STUDIO_DEFAULT.chips[3].to_owned(),
+        ]
+    });
+    let mut form_error = use_signal(|| None::<String>);
+
+    let cur_cap_for_add = if is_valid_hex_color(&cur_cap) {
+        cur_cap.clone()
+    } else {
+        STUDIO_DEFAULT.cap.to_owned()
+    };
+    let cur_legend_for_add = if is_valid_hex_color(&cur_legend) {
+        cur_legend.clone()
+    } else {
+        STUDIO_DEFAULT.legend.to_owned()
+    };
+    let active_chips_for_add = active_palette.chips.clone();
+    let palettes_for_add = palettes.clone();
+    let mut pal_save = palettes.clone();
+    let a_save = actions.clone();
+    let b_save = board_id.clone();
 
     rsx! {
         PanelSection { title: "Board colorway".to_owned(),
             div { class: "od-preset-grid", role: "group", aria_label: "Colorway presets",
                 for preset in COLORWAY_PRESETS.iter() {
                     {
-                        let is_active = cur_cap == preset.cap && cur_legend == preset.legend;
+                        let preset_id = builtin_palette_id(preset.name);
+                        let is_active = active_palette.id == preset_id
+                            && cur_cap == preset.cap
+                            && cur_legend == preset.legend;
                         let a_col = actions.clone();
                         let b_col = board_id.clone();
+                        let p_col = palettes.clone();
                         let cap = preset.cap;
                         let legend = preset.legend;
                         rsx! {
                             button {
-                                key: "{preset.name}",
+                                key: "{preset_id}",
                                 r#type: "button",
                                 class: if is_active { "od-preset is-active" } else { "od-preset" },
                                 aria_pressed: is_active,
                                 title: "Apply {preset.name} colorway",
                                 onclick: move |_| {
+                                    p_col.select_palette(&b_col, cap, legend, &preset_id);
                                     a_col.set_board_colorway(b_col.clone(), cap.to_owned(), legend.to_owned());
                                 },
                                 span { "{preset.name}" }
@@ -364,6 +753,159 @@ pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Ele
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                for custom in custom_palettes.iter() {
+                    {
+                        let is_active = active_palette.id == custom.id
+                            && cur_cap == custom.cap
+                            && cur_legend == custom.legend;
+                        let a_col = actions.clone();
+                        let b_col = board_id.clone();
+                        let p_col = palettes.clone();
+                        let cid = custom.id.clone();
+                        let cname = custom.name.clone();
+                        let cap = custom.cap.clone();
+                        let legend = custom.legend.clone();
+                        let chips = custom.chips.clone();
+                        rsx! {
+                            button {
+                                key: "{cid}",
+                                r#type: "button",
+                                class: if is_active { "od-preset is-active" } else { "od-preset" },
+                                aria_pressed: is_active,
+                                title: "Apply {cname} colorway",
+                                onclick: move |_| {
+                                    p_col.select_palette(&b_col, &cap, &legend, &cid);
+                                    a_col.set_board_colorway(b_col.clone(), cap.clone(), legend.clone());
+                                },
+                                span { "{cname}" }
+                                span { class: "od-preset-chips", "aria-hidden": "true",
+                                    for (idx, chip) in chips.iter().enumerate() {
+                                        i { key: "{idx}", style: "background: {chip}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                button {
+                    key: "__add_palette__",
+                    r#type: "button",
+                    class: "od-preset od-preset-add",
+                    aria_expanded: adding_palette(),
+                    title: "Create a custom colorway palette",
+                    onclick: move |_| {
+                        let next_open = !adding_palette();
+                        if next_open {
+                            let existing = palettes_for_add.custom_palettes();
+                            draft_name.set(next_custom_palette_name(&existing));
+                            draft_chips.set([
+                                cur_cap_for_add.clone(),
+                                active_chips_for_add[1].clone(),
+                                active_chips_for_add[2].clone(),
+                                cur_legend_for_add.clone(),
+                            ]);
+                            form_error.set(None);
+                        }
+                        adding_palette.set(next_open);
+                    },
+                    span { "+ Add palette" }
+                    span { class: "od-preset-add-sub", "Custom" }
+                }
+            }
+            if active_palette.is_custom && !adding_palette() {
+                {
+                    let mut pal_del = palettes.clone();
+                    let del_id = active_palette.id.clone();
+                    let del_name = active_palette.name.clone();
+                    rsx! {
+                        div { class: "flex justify-end",
+                            Button {
+                                variant: ButtonVariant::Ghost,
+                                class: "h-auto px-2 py-1 text-xs text-muted-foreground {TOUCH_CLS}",
+                                aria_label: format!("Remove custom palette {del_name}"),
+                                onclick: move |_| pal_del.remove_custom_palette(&del_id),
+                                "Remove \"{del_name}\""
+                            }
+                        }
+                    }
+                }
+            }
+            if adding_palette() {
+                div { class: "od-item-card", role: "group", aria_label: "Create custom palette",
+                    TextField {
+                        id: "keycaps-custom-palette-name".to_owned(),
+                        label: "Palette name".to_owned(),
+                        aria_label: "Palette name",
+                        placeholder: "My colorway",
+                        value: draft_name(),
+                        error: form_error(),
+                        oninput: move |e: FormEvent| {
+                            draft_name.set(e.value());
+                            if form_error.peek().is_some() {
+                                form_error.set(None);
+                            }
+                        },
+                    }
+                    div { class: "grid gap-1.5",
+                        span { class: "text-[11px] font-semibold text-muted-foreground", "Palette swatches" }
+                        div { class: "od-swatch-row", role: "group", aria_label: "Custom palette swatches",
+                            for (idx, chip_label) in ["Cap", "Modifier", "Accent", "Legend"].iter().enumerate() {
+                                {
+                                    let val = draft_chips.read()[idx].clone();
+                                    rsx! {
+                                        label { key: "{idx}", class: "grid justify-items-center gap-1 text-[10px] text-muted-foreground",
+                                            input {
+                                                r#type: "color",
+                                                class: "od-swatch od-swatch-input",
+                                                aria_label: format!("{chip_label} swatch"),
+                                                value: "{val}",
+                                                oninput: move |e: FormEvent| {
+                                                    let next = e.value();
+                                                    if is_valid_hex_color(&next) {
+                                                        draft_chips.write()[idx] = next.to_ascii_lowercase();
+                                                    }
+                                                },
+                                                onchange: move |e: FormEvent| {
+                                                    let next = e.value();
+                                                    if is_valid_hex_color(&next) {
+                                                        draft_chips.write()[idx] = next.to_ascii_lowercase();
+                                                    }
+                                                },
+                                            }
+                                            span { "{chip_label}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "flex flex-wrap gap-1.5",
+                        Button {
+                            variant: ButtonVariant::Default,
+                            class: TOUCH_CLS,
+                            onclick: move |_| {
+                                let chips = draft_chips.read().clone();
+                                if let Some(created) = pal_save.add_custom_palette(&b_save, draft_name(), chips) {
+                                    a_save.set_board_colorway(b_save.clone(), created.cap, created.legend);
+                                    adding_palette.set(false);
+                                    form_error.set(None);
+                                } else {
+                                    form_error.set(Some("Enter a palette name.".to_owned()));
+                                }
+                            },
+                            "Save palette"
+                        }
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            class: TOUCH_CLS,
+                            onclick: move |_| {
+                                adding_palette.set(false);
+                                form_error.set(None);
+                            },
+                            "Cancel"
                         }
                     }
                 }
@@ -381,46 +923,39 @@ pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Ele
                     on_select: move |profile| a_prof.set_board_matrices_profile(matrix_ids.clone(), profile),
                 }
             }
-            div { class: "od-field-row",
-                TextField {
-                    id: "keycaps-board-color".to_owned(),
-                    label: "Board cap color".to_owned(),
-                    aria_label: "Board keycap color",
-                    r#type: InputType::Color,
-                    value: settings.color.clone(),
-                    oninput: move |e: FormEvent| a1.commit(b1.clone(), EditOperation::SetKeycapBoard { board_id: b1.clone(), change: KeycapBoardChange::Color { value: e.value() } }),
-                }
-                TextField {
-                    id: "keycaps-board-legend".to_owned(),
-                    label: "Legend color".to_owned(),
-                    aria_label: "Board legend color",
-                    r#type: InputType::Color,
-                    value: settings.legend_color.clone(),
-                    oninput: move |e: FormEvent| a2.commit(b2.clone(), EditOperation::SetKeycapBoard { board_id: b2.clone(), change: KeycapBoardChange::LegendColor { value: e.value() } }),
-                }
+            ColorSwatchPicker {
+                id: "keycaps-board-color".to_owned(),
+                label: "Board cap color".to_owned(),
+                aria_label: "Board keycap color".to_owned(),
+                custom_aria_label: "Custom board cap color".to_owned(),
+                value: settings.color.clone(),
+                swatches: active_palette.swatches.clone(),
+                on_select: move |color: String| {
+                    a1.commit(
+                        b1.clone(),
+                        EditOperation::SetKeycapBoard {
+                            board_id: b1.clone(),
+                            change: KeycapBoardChange::Color { value: color },
+                        },
+                    );
+                },
             }
-            div { class: "od-swatch-row", role: "group", aria_label: "Legend color swatches",
-                for (swatch, label) in [
-                    ("#edf1f7", "Ivory legend"), ("#182331", "Ink legend"), ("#ffffff", "White legend"),
-                    ("#b89660", "Gold legend"), ("#7fd696", "Mint legend"), ("#c27ba0", "Orchid legend"),
-                ] {
-                    {
-                        let a_sw = actions.clone();
-                        let b_sw = board_id.clone();
-                        let is_active = cur_legend == swatch;
-                        rsx! {
-                            button {
-                                key: "{swatch}",
-                                r#type: "button",
-                                class: if is_active { "od-swatch is-active" } else { "od-swatch" },
-                                style: "background: {swatch}",
-                                aria_label: label,
-                                aria_pressed: is_active,
-                                onclick: move |_| a_sw.commit(b_sw.clone(), EditOperation::SetKeycapBoard { board_id: b_sw.clone(), change: KeycapBoardChange::LegendColor { value: swatch.to_owned() } }),
-                            }
-                        }
-                    }
-                }
+            ColorSwatchPicker {
+                id: "keycaps-board-legend".to_owned(),
+                label: "Legend color".to_owned(),
+                aria_label: "Board legend color".to_owned(),
+                custom_aria_label: "Custom board legend color".to_owned(),
+                value: settings.legend_color.clone(),
+                swatches: active_palette.swatches,
+                on_select: move |color: String| {
+                    a2.commit(
+                        b2.clone(),
+                        EditOperation::SetKeycapBoard {
+                            board_id: b2.clone(),
+                            change: KeycapBoardChange::LegendColor { value: color },
+                        },
+                    );
+                },
             }
             if let Some(msg) = actions.commit.error() {
                 Alert { variant: AlertVariant::Destructive, "{msg}" }
@@ -500,11 +1035,14 @@ pub fn KeycapsMatrixSettingsEditor(props: KeycapsMatrixSettingsEditorProps) -> E
 pub struct KeycapsSettingsEditorProps {
     pub selected: SelectedKeySettings,
     pub actions: KeycapsSettingsActions,
+    #[props(default)]
+    pub palette_swatches: Vec<(String, String)>,
 }
 
 #[component]
 pub fn KeycapsSettingsEditor(props: KeycapsSettingsEditorProps) -> Element {
-    let (selected, actions) = (props.selected, props.actions);
+    let (selected, actions, palette_swatches) =
+        (props.selected, props.actions, props.palette_swatches);
     let (key, s) = (selected.key, selected.settings);
     let key_id = key.id.to_string();
     let commit_key = {
@@ -536,11 +1074,14 @@ pub fn KeycapsSettingsEditor(props: KeycapsSettingsEditorProps) -> Element {
     let units = s.units;
     rsx! {
         div { class: "grid min-w-0 gap-2 text-foreground", aria_label: "Keycap overrides for {key.reference}",
-            TextField {
+            ColorSwatchPicker {
                 id: format!("keycaps-color-{}", dioxus::core::current_scope_id().0),
-                label: "Cap color".to_owned(), aria_label: format!("Keycap color for {}", key.reference),
-                r#type: InputType::Color, value: s.color.as_deref().unwrap_or(&selected.board_color).to_owned(),
-                oninput: move |e: FormEvent| c_col(KeycapKeyChange::Color { value: Some(e.value()) }),
+                label: "Cap color".to_owned(),
+                aria_label: format!("Keycap color for {}", key.reference),
+                custom_aria_label: format!("Custom cap color for {}", key.reference),
+                value: s.color.as_deref().unwrap_or(&selected.board_color).to_owned(),
+                swatches: palette_swatches,
+                on_select: move |color: String| c_col(KeycapKeyChange::Color { value: Some(color) }),
             }
             if s.color.is_some() {
                 Button { variant: ButtonVariant::Secondary, class: "justify-self-start {TOUCH_CLS}", onclick: move |_| c_rst(KeycapKeyChange::Color { value: None }), "Use board color" }

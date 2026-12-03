@@ -7,8 +7,6 @@ use boardstudio_model::model::{
     PartKind, Pose2, ProjectDoc, Vec2,
 };
 use boardstudio_web_ui_model::PtrArc;
-use boardstudio_web_ui_shared::inspector_fields::{SelectField, TextField};
-use boardstudio_web_ui_shared::ui::input::InputType;
 use dioxus::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -407,48 +405,6 @@ fn KeycapsKeyTile(
                 text { text_anchor: "middle", dominant_baseline: "central", fill: "{fg}", font_size: "{font_size}", if key.legend.is_empty() { "—" } else { "{key.legend}" } }
                 text { text_anchor: "middle", y: "6", font_size: "2.1", fill: "{fg}", "{key.reference}" }
             }
-        }
-    }
-}
-
-#[component]
-pub fn KeycapsKeyList(
-    view: Rc<KeycapsView>,
-    selected_key_id: Option<String>,
-    on_select_key: EventHandler<String>,
-) -> Element {
-    let mut query = use_signal(String::new);
-    let q = query().to_lowercase();
-    let selected = selected_key_id
-        .filter(|id| view.keys.iter().any(|k| k.id.as_ref() == id.as_str()))
-        .unwrap_or_default();
-    let mut options = vec![(String::new(), "Choose on the layout…".to_owned())];
-    for k in view
-        .keys
-        .iter()
-        .filter(|k| k.search_text.contains(q.as_str()))
-    {
-        let lbl = if k.binding_label.is_empty() {
-            "Unassigned"
-        } else {
-            k.binding_label.as_ref()
-        };
-        options.push((k.id.to_string(), format!("{} · {lbl}", k.reference)));
-    }
-    let no_matches = !query().is_empty() && options.len() == 1;
-    rsx! {
-        section { class: "grid min-w-0 gap-3", "aria-label": "Keycaps key selection",
-            TextField {
-                id: format!("keycaps-key-search-{}", dioxus::core::current_scope_id().0),
-                label: "Find a key".to_owned(), aria_label: "Find a key", r#type: InputType::Search,
-                value: query(), oninput: move |e: FormEvent| query.set(e.value()),
-            }
-            SelectField::<String> {
-                label: "Selected key".to_owned(), aria_label: "Selected key",
-                value: selected, options, placeholder: "Choose on the layout…",
-                on_commit: move |v: String| on_select_key.call(v),
-            }
-            if no_matches { p { role: "status", "No matching keys." } }
         }
     }
 }
