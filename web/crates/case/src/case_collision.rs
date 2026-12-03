@@ -205,7 +205,9 @@ pub(crate) fn CaseCollisionChecks() -> Element {
                         "Collision check complete".to_owned()
                     },
                     default_open: true,
-                    div { class: "grid gap-1.5",
+                    div {
+                        class: "grid max-h-[30vh] gap-1.5 overflow-y-auto",
+                        "data-case-collision-findings": "",
                         if shown.accuracy.is_some() { Callout { "Requested accuracy: 0.01 mm. Unsupported accuracy remains uncertain." } }
                         for error in &shown.errors { Alert { variant: AlertVariant::Destructive, AlertDescription { "{error}" } } }
                         if let Some(message) = &shown.message { Callout { "{message}" } }
