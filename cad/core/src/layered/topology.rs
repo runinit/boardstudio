@@ -1077,7 +1077,7 @@ mod tests {
             high: 2.,
             add: false,
             cone: Some(([0., 0.], 4., 2.)),
-            cutter: None,
+            profile: None,
         };
         let mut index = partition_points(&[], std::slice::from_ref(&band));
         let existing = [0., 4.];

@@ -192,6 +192,19 @@ pub struct ExactRing {
     pub segments: Vec<RingSegment>,
 }
 
+fn valid_point_2d(point: Vec2) -> bool {
+    point.x.is_finite()
+        && point.y.is_finite()
+        && point.x.abs() <= MAX_COORDINATE_MM
+        && point.y.abs() <= MAX_COORDINATE_MM
+}
+
+fn valid_point_3d(point: Vec3) -> bool {
+    [point.x, point.y, point.z]
+        .into_iter()
+        .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE_MM)
+}
+
 impl ExactRing {
     pub fn from_polygon(points: &[Vec2]) -> Self {
         let Some(&start) = points.first() else {
@@ -203,6 +216,67 @@ impl ExactRing {
         }
         segments.push(RingSegment::Line { end: start });
         Self { start, segments }
+    }
+
+    /// Validate that this ring is closed, non-empty, finite/in-range, and free of degenerate segments.
+    pub fn validate(&self) -> Result<(), String> {
+        const RING_TOL: f64 = 1e-5;
+        const POS_EPS: f64 = 1e-10;
+        if self.segments.is_empty() {
+            return Err("ring has no segments".into());
+        }
+        if !valid_point_2d(self.start) {
+            return Err("ring start is invalid".into());
+        }
+        let mut cur = self.start;
+        let last_idx = self.segments.len() - 1;
+        let is_single = self.segments.len() == 1;
+        for (idx, seg) in self.segments.iter().enumerate() {
+            let end = match *seg {
+                RingSegment::Line { end } => end,
+                RingSegment::Arc { end, center, .. } => {
+                    if !valid_point_2d(center) {
+                        return Err("arc center is invalid".into());
+                    }
+                    end
+                }
+            };
+            if !valid_point_2d(end) {
+                return Err("segment endpoint is invalid".into());
+            }
+            let actual_end = if idx == last_idx {
+                if (end.x - self.start.x).hypot(end.y - self.start.y) > RING_TOL {
+                    return Err("ring is not closed".into());
+                }
+                self.start
+            } else {
+                end
+            };
+            match *seg {
+                RingSegment::Line { .. } => {
+                    if (actual_end.x - cur.x).hypot(actual_end.y - cur.y) <= POS_EPS {
+                        return Err("has degenerate zero-length line".into());
+                    }
+                }
+                RingSegment::Arc { center, .. } => {
+                    let r0 = (cur.x - center.x).hypot(cur.y - center.y);
+                    let r1 = (actual_end.x - center.x).hypot(actual_end.y - center.y);
+                    if !r0.is_finite()
+                        || !r1.is_finite()
+                        || r0 <= POS_EPS
+                        || r1 <= POS_EPS
+                        || (r0 - r1).abs() > RING_TOL
+                    {
+                        return Err("arc has invalid or mismatched radii".into());
+                    }
+                    if !is_single && (actual_end.x - cur.x).hypot(actual_end.y - cur.y) <= POS_EPS {
+                        return Err("has degenerate arc".into());
+                    }
+                }
+            }
+            cur = actual_end;
+        }
+        Ok(())
     }
 }
 
@@ -319,6 +393,183 @@ impl BodyOp {
             | BodyOp::ClipPlane { id, .. }
             | BodyOp::CrossBore { id, .. } => id.as_str(),
         }
+    }
+
+    /// Validate per-operation invariants (id, finite/in-range coordinates, Z spans,
+    /// ring closure, positive radii, distinct cone radii, non-zero inset/normals).
+    pub fn validate(&self) -> Result<(), String> {
+        let check_span = |op_id: &str, z_min: f64, z_max: f64| -> Result<(), String> {
+            if op_id.is_empty() {
+                return Err("op id must not be empty".into());
+            }
+            if !z_min.is_finite()
+                || !z_max.is_finite()
+                || z_min.abs() > MAX_COORDINATE_MM
+                || z_max.abs() > MAX_COORDINATE_MM
+                || z_max <= z_min
+            {
+                return Err(format!("op '{op_id}' requires finite z_max > z_min"));
+            }
+            Ok(())
+        };
+        let check_ring = |ring: &ExactRing, op_id: &str| -> Result<(), String> {
+            ring.validate().map_err(|e| format!("op '{op_id}' {e}"))
+        };
+        match self {
+            BodyOp::Extrude {
+                id,
+                outer,
+                holes,
+                z_min,
+                z_max,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                check_ring(outer, id)?;
+                for hole in holes {
+                    check_ring(hole, id)?;
+                }
+            }
+            BodyOp::UnionPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::SubtractPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                check_ring(ring, id)?;
+            }
+            BodyOp::UnionCylinder {
+                id,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::SubtractCylinder {
+                id,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                if !valid_point_2d(*at)
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                    || *radius > MAX_COORDINATE_MM
+                {
+                    return Err(format!(
+                        "op '{id}' cylinder requires valid center and positive radius"
+                    ));
+                }
+            }
+            BodyOp::SubtractCone {
+                id,
+                at,
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                if !valid_point_2d(*at)
+                    || !r_bottom.is_finite()
+                    || !r_top.is_finite()
+                    || *r_bottom <= 0.0
+                    || *r_top <= 0.0
+                    || *r_bottom > MAX_COORDINATE_MM
+                    || *r_top > MAX_COORDINATE_MM
+                    || r_bottom == r_top
+                {
+                    return Err(format!(
+                        "op '{id}' cone requires positive distinct r_bottom and r_top"
+                    ));
+                }
+            }
+            BodyOp::StepRabbet {
+                id,
+                ring,
+                z_min,
+                z_max,
+                inset,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                check_ring(ring, id)?;
+                if !inset.is_finite() || *inset == 0.0 || inset.abs() > MAX_COORDINATE_MM {
+                    return Err(format!(
+                        "op '{id}' rabbet inset must be finite and non-zero"
+                    ));
+                }
+            }
+            BodyOp::ClipPlane {
+                id, origin, normal, ..
+            } => {
+                if id.is_empty() {
+                    return Err("op id must not be empty".into());
+                }
+                if !valid_point_3d(*origin) {
+                    return Err(format!("op '{id}' clip plane origin is invalid"));
+                }
+                let norm = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+                if ![normal.x, normal.y, normal.z].iter().all(|v| v.is_finite())
+                    || !norm.is_finite()
+                    || norm <= 1e-6
+                {
+                    return Err(format!(
+                        "op '{id}' clip plane normal must be finite and non-zero"
+                    ));
+                }
+            }
+            BodyOp::CrossBore {
+                id,
+                origin,
+                axis,
+                radius,
+                depth,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("op id must not be empty".into());
+                }
+                if !valid_point_3d(*origin) {
+                    return Err(format!("op '{id}' cross-bore origin is invalid"));
+                }
+                let norm = (axis.x * axis.x + axis.y * axis.y + axis.z * axis.z).sqrt();
+                if ![axis.x, axis.y, axis.z].iter().all(|v| v.is_finite())
+                    || !norm.is_finite()
+                    || norm <= 1e-6
+                {
+                    return Err(format!(
+                        "op '{id}' cross-bore axis must be finite and non-zero"
+                    ));
+                }
+                if !radius.is_finite()
+                    || *radius <= 0.0
+                    || *radius > MAX_COORDINATE_MM
+                    || !depth.is_finite()
+                    || *depth <= 0.0
+                    || *depth > MAX_COORDINATE_MM
+                {
+                    return Err(format!(
+                        "op '{id}' cross-bore requires positive finite radius and depth"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 

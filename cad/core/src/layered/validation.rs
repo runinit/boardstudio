@@ -4,8 +4,7 @@
 //! and `preview.rs` share one contract before calling planar predicates.
 use super::contours::ring::Ring;
 use boardstudio_contracts::{
-    BodyOp, CaseFeature, CaseKind, ExactRing, MechanicalShape, Mount, Pose3, PreparedCaseIR,
-    RingSegment, Vec2,
+    CaseFeature, CaseKind, MechanicalShape, Mount, Pose3, PreparedCaseIR, Vec2,
 };
 
 pub(super) fn check_values(
@@ -94,17 +93,6 @@ pub(super) fn check_shape(context: &str, shape: &MechanicalShape) -> Result<(), 
             check_values(context, [*rotation_degrees])
         }
     }
-}
-
-pub(super) fn check_exact_ring_points(context: &str, ring: &ExactRing) -> Result<(), String> {
-    check_points(context, std::iter::once(&ring.start))?;
-    for segment in &ring.segments {
-        match segment {
-            RingSegment::Line { end } => check_points(context, [end])?,
-            RingSegment::Arc { end, center, .. } => check_points(context, [end, center])?,
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn check_pose(context: &str, pose: &Pose3) -> Result<(), String> {
@@ -237,118 +225,7 @@ pub(super) fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
         }
     }
     for op in &body.ops {
-        match op {
-            BodyOp::Extrude {
-                id,
-                outer,
-                holes,
-                z_min,
-                z_max,
-                ..
-            } => {
-                let op_ctx = format!("{context}, op '{id}'");
-                check_exact_ring_points(&op_ctx, outer)?;
-                for hole in holes {
-                    check_exact_ring_points(&op_ctx, hole)?;
-                }
-                check_values(&op_ctx, [*z_min, *z_max])?;
-            }
-            BodyOp::UnionPrism {
-                id,
-                ring,
-                z_min,
-                z_max,
-                ..
-            }
-            | BodyOp::SubtractPrism {
-                id,
-                ring,
-                z_min,
-                z_max,
-                ..
-            } => {
-                let op_ctx = format!("{context}, op '{id}'");
-                check_exact_ring_points(&op_ctx, ring)?;
-                check_values(&op_ctx, [*z_min, *z_max])?;
-            }
-            BodyOp::UnionCylinder {
-                id,
-                at,
-                radius,
-                z_min,
-                z_max,
-                ..
-            }
-            | BodyOp::SubtractCylinder {
-                id,
-                at,
-                radius,
-                z_min,
-                z_max,
-                ..
-            } => {
-                let op_ctx = format!("{context}, op '{id}'");
-                check_points(&op_ctx, [at])?;
-                check_values(&op_ctx, [*radius, *z_min, *z_max])?;
-            }
-            BodyOp::SubtractCone {
-                id,
-                at,
-                r_bottom,
-                r_top,
-                z_min,
-                z_max,
-                ..
-            } => {
-                let op_ctx = format!("{context}, op '{id}'");
-                check_points(&op_ctx, [at])?;
-                check_values(&op_ctx, [*r_bottom, *r_top, *z_min, *z_max])?;
-            }
-            BodyOp::StepRabbet {
-                id,
-                ring,
-                z_min,
-                z_max,
-                inset,
-                ..
-            } => {
-                let op_ctx = format!("{context}, op '{id}'");
-                check_exact_ring_points(&op_ctx, ring)?;
-                check_values(&op_ctx, [*z_min, *z_max, *inset])?;
-            }
-            BodyOp::ClipPlane {
-                id, origin, normal, ..
-            } => {
-                let op_ctx = format!("{context}, op '{id}'");
-                check_values(
-                    &op_ctx,
-                    [origin.x, origin.y, origin.z, normal.x, normal.y, normal.z],
-                )?;
-            }
-            BodyOp::CrossBore {
-                id,
-                origin,
-                axis,
-                radius,
-                depth,
-                ..
-            } => {
-                let op_ctx = format!("{context}, op '{id}'");
-                check_values(
-                    &op_ctx,
-                    [
-                        origin.x, origin.y, origin.z, axis.x, axis.y, axis.z, *radius, *depth,
-                    ],
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn check_op_span(id: &str, z_min: f64, z_max: f64) -> Result<(), String> {
-    if !admissible_coordinate(z_min) || !admissible_coordinate(z_max) || z_max <= z_min {
-        return Err(format!("Op '{id}' has invalid Z span ({z_min}..{z_max})"));
+        op.validate()?;
     }
     Ok(())
 }

@@ -12,7 +12,7 @@ pub(super) struct Feature {
     pub(super) high: f64,
     pub(super) add: bool,
     pub(super) cone: Option<([f64; 2], f64, f64)>,
-    pub(super) cutter: Option<Profile>,
+    pub(super) profile: Option<Profile>,
 }
 
 impl Feature {
@@ -67,7 +67,7 @@ pub(super) fn feature(
         high: low + height,
         add,
         cone: None,
-        cutter: None,
+        profile: None,
     })
 }
 

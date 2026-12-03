@@ -5,7 +5,7 @@ use super::feature::{Feature, circle, circular_feature, feature};
 use super::pcb;
 use super::tessellation;
 use super::topology;
-use super::validation::{check_coordinates, check_op_span};
+use super::validation::check_coordinates;
 use crate::{mesh::MeshBuffers, model::ExactModel};
 use boardstudio_contracts::{
     BodyOp, CaseFeature, CaseKind, FeatureSemantic, MountKind, PreparedCaseIR, RingSegment, Vec2,
@@ -127,10 +127,6 @@ pub(super) fn preview_flat_sheet_mesh(
             },
         ] = body.ops.as_slice()
         {
-            if id.is_empty() {
-                return Err("Op id must not be empty".into());
-            }
-            check_op_span(id, *z_min, *z_max)?;
             // Match exact Extrude's closure tolerance before normalizing its linear rings.
             let vertices = |ring, id: &str, hole| -> Result<Vec<_>, String> {
                 Ok(contours::exact_ring_to_ring(ring, id, hole)?
@@ -374,7 +370,7 @@ pub(super) fn region_features(
                     cutter = difference(&cutter, &contours::cavity_polygon(hole, fillet)?)
                         .map_err(|error| format!("Gasket 'gasket-{i}': {error}"))?;
                 }
-                gasket.cutter = Some(cutter);
+                gasket.profile = Some(cutter);
             }
             features.push(gasket);
         }
@@ -493,6 +489,176 @@ pub(super) fn region_features(
     Ok((features, before_openings))
 }
 
+struct SweepConfig<'a> {
+    heights: &'a [f64],
+    initial: Option<([f64; 2], &'a Profile)>,
+    features: &'a [Feature],
+    before_openings: usize,
+    check_before: bool,
+    region_index: Option<usize>,
+}
+
+fn apply_features(
+    mut p: Profile,
+    low: f64,
+    high: f64,
+    z: f64,
+    slice: &[Feature],
+    region_index: Option<usize>,
+) -> Result<Profile, String> {
+    let cone_prefix = if region_index.is_some() {
+        "Conical seat"
+    } else {
+        "SubtractCone"
+    };
+    for f in slice {
+        if !(low >= f.low && high <= f.high) {
+            continue;
+        }
+        if f.cone.is_some() {
+            contours::check_contained_cone(&p, f, low, high)
+                .map_err(|e| format!("{cone_prefix} '{}': {e}", f.id))?;
+        }
+        p = match (&f.profile, f.add) {
+            (Some(profile), true) => contours::union_profile(&p, profile),
+            (Some(profile), false) => contours::subtract_profile(&p, profile),
+            (None, true) => union(&p, &f.at(z)),
+            (None, false) => difference(&p, &f.at(z)),
+        }
+        .map_err(|e| match region_index {
+            Some(index) => format!("Region {index}, feature '{}' at z={z}: {e}", f.id),
+            None => format!("Op '{}' at z={z}: {e}", f.id),
+        })?;
+    }
+    Ok(p)
+}
+
+fn sweep_bands(
+    cfg: &SweepConfig<'_>,
+) -> Result<(Vec<topology::Band>, Vec<topology::Band>), String> {
+    let mut bands = Vec::with_capacity(cfg.heights.len().saturating_sub(1));
+    let mut before = Vec::new();
+    let mut profiles = HashMap::<(bool, Vec<bool>), Rc<Profile>>::new();
+    let (before_features, openings) = cfg.features.split_at(cfg.before_openings);
+    for window in cfg.heights.windows(2) {
+        let [low, high] = [window[0], window[1]];
+        let has_initial = cfg
+            .initial
+            .is_some_and(|([base, top], _)| low >= base && high <= top);
+        let active: Vec<_> = cfg
+            .features
+            .iter()
+            .map(|f| low >= f.low && high <= f.high)
+            .collect();
+        let (active_before, active_openings) = active.split_at(cfg.before_openings);
+        let has_cone = before_features
+            .iter()
+            .zip(active_before)
+            .any(|(f, &active)| active && f.cone.is_some());
+        let base_profile = || {
+            Rc::new(
+                cfg.initial
+                    .filter(|_| has_initial)
+                    .map_or_else(Vec::new, |(_, profile)| profile.clone()),
+            )
+        };
+        let mut profile_at =
+            |z, base: Rc<Profile>, slice, mask: &[bool]| -> Result<Rc<Profile>, String> {
+                // Cone containment and radii both depend on this band's endpoints.
+                if has_cone || !mask.iter().any(|&active| active) {
+                    return apply_features((*base).clone(), low, high, z, slice, cfg.region_index)
+                        .map(Rc::new);
+                }
+                match profiles.entry((has_initial, mask.to_vec())) {
+                    std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let profile =
+                            apply_features((*base).clone(), low, high, z, slice, cfg.region_index)?;
+                        Ok(entry.insert(Rc::new(profile)).clone())
+                    }
+                }
+            };
+        let lower_before = profile_at(low, base_profile(), before_features, active_before)?;
+        let upper_before = if has_cone {
+            Rc::new(apply_features(
+                (*base_profile()).clone(),
+                low,
+                high,
+                high,
+                before_features,
+                cfg.region_index,
+            )?)
+        } else {
+            lower_before.clone()
+        };
+        if cfg.check_before {
+            let mut active = active.clone();
+            active[cfg.before_openings..].fill(false);
+            topology::push_merged_band(
+                &mut before,
+                topology::Band {
+                    low,
+                    high,
+                    initial: has_initial,
+                    active,
+                    lower: lower_before.clone(),
+                    upper: upper_before.clone(),
+                },
+            );
+        }
+        let (lower, upper) = if active_openings.iter().any(|&active| active) {
+            if has_cone {
+                for cone in before_features
+                    .iter()
+                    .zip(active_before)
+                    .filter_map(|(f, &active)| (active && f.cone.is_some()).then_some(f))
+                {
+                    for (opening, _) in openings
+                        .iter()
+                        .zip(active_openings)
+                        .filter(|&(_, active)| *active)
+                    {
+                        contours::check_cone_opening(cone, opening, low, high).map_err(
+                            |error| match cfg.region_index {
+                                Some(index) => format!("Region {index}: {error}"),
+                                None => error,
+                            },
+                        )?;
+                    }
+                }
+            }
+            let lower = profile_at(low, lower_before, openings, &active)?;
+            let upper = if has_cone {
+                Rc::new(apply_features(
+                    (*upper_before).clone(),
+                    low,
+                    high,
+                    high,
+                    openings,
+                    cfg.region_index,
+                )?)
+            } else {
+                lower.clone()
+            };
+            (lower, upper)
+        } else {
+            (lower_before, upper_before)
+        };
+        topology::push_merged_band(
+            &mut bands,
+            topology::Band {
+                low,
+                high,
+                initial: has_initial,
+                active,
+                lower,
+                upper,
+            },
+        );
+    }
+    Ok((bands, before))
+}
+
 fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let body = &input.body;
     let prepared = region_inputs(input)?;
@@ -504,137 +670,15 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         let (mut features, before_openings) =
             region_features(input, &prepared, region_index, false)?;
         let (heights, [base, top]) = snap_heights([base, base + total], &mut features);
-        let apply_features = |mut p: Profile,
-                              low: f64,
-                              high: f64,
-                              z: f64,
-                              slice: &[Feature]|
-         -> Result<Profile, String> {
-            for f in slice {
-                if !(low >= f.low && high <= f.high) {
-                    continue;
-                }
-                if f.cone.is_some() {
-                    contours::check_contained_cone(&p, f, low, high)
-                        .map_err(|e| format!("Conical seat '{}': {e}", f.id))?;
-                }
-                p = if let Some(cutter) = &f.cutter {
-                    contours::subtract_profile(&p, cutter)
-                } else if f.add {
-                    union(&p, &f.at(z))
-                } else {
-                    difference(&p, &f.at(z))
-                }
-                .map_err(|e| format!("Region {region_index}, feature '{}' at z={z}: {e}", f.id))?;
-            }
-            Ok(p)
-        };
-        let mut bands = Vec::with_capacity(heights.len() - 1);
-        let mut before = Vec::new();
         let check_before = before_openings != features.len() && !body.allow_multi_shell;
-        let mut profiles = HashMap::<(bool, Vec<bool>), Rc<Profile>>::new();
-        for window in heights.windows(2) {
-            let [low, high] = [window[0], window[1]];
-            let has_initial = low >= base && high <= top;
-            let active: Vec<_> = features
-                .iter()
-                .map(|f| low >= f.low && high <= f.high)
-                .collect();
-            let (active_before, active_openings) = active.split_at(before_openings);
-            let (before_features, openings) = features.split_at(before_openings);
-            let has_cone = before_features
-                .iter()
-                .zip(active_before)
-                .any(|(f, &active)| active && f.cone.is_some());
-            let base_profile = || Rc::new(if has_initial { initial.clone() } else { vec![] });
-            let mut profile_at =
-                |z, base: Rc<Profile>, slice, mask: &[bool]| -> Result<Rc<Profile>, String> {
-                    // Cone containment and radii both depend on this band's endpoints.
-                    if has_cone || !mask.iter().any(|&active| active) {
-                        return apply_features((*base).clone(), low, high, z, slice).map(Rc::new);
-                    }
-                    match profiles.entry((has_initial, mask.to_vec())) {
-                        std::collections::hash_map::Entry::Occupied(entry) => {
-                            Ok(entry.get().clone())
-                        }
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            let profile = apply_features((*base).clone(), low, high, z, slice)?;
-                            Ok(entry.insert(Rc::new(profile)).clone())
-                        }
-                    }
-                };
-            let lower_before = profile_at(low, base_profile(), before_features, active_before)?;
-            let upper_before = if has_cone {
-                Rc::new(apply_features(
-                    (*base_profile()).clone(),
-                    low,
-                    high,
-                    high,
-                    before_features,
-                )?)
-            } else {
-                lower_before.clone()
-            };
-            if check_before {
-                let mut active = active.clone();
-                active[before_openings..].fill(false);
-                topology::push_merged_band(
-                    &mut before,
-                    topology::Band {
-                        low,
-                        high,
-                        initial: has_initial,
-                        active,
-                        lower: lower_before.clone(),
-                        upper: upper_before.clone(),
-                    },
-                );
-            }
-            let (lower, upper) = if active_openings.iter().any(|&active| active) {
-                if has_cone {
-                    for cone in before_features
-                        .iter()
-                        .zip(active_before)
-                        .filter_map(|(f, &active)| (active && f.cone.is_some()).then_some(f))
-                    {
-                        for (opening, _) in openings
-                            .iter()
-                            .zip(active_openings)
-                            .filter(|&(_, active)| *active)
-                        {
-                            contours::check_cone_opening(cone, opening, low, high)
-                                .map_err(|error| format!("Region {region_index}: {error}"))?;
-                        }
-                    }
-                }
-                let lower = profile_at(low, lower_before, openings, &active)?;
-                let upper = if has_cone {
-                    Rc::new(apply_features(
-                        (*upper_before).clone(),
-                        low,
-                        high,
-                        high,
-                        openings,
-                    )?)
-                } else {
-                    lower.clone()
-                };
-                (lower, upper)
-            } else {
-                (lower_before, upper_before)
-            };
-            topology::push_merged_band(
-                &mut bands,
-                topology::Band {
-                    low,
-                    high,
-                    initial: has_initial,
-                    active,
-                    lower,
-                    upper,
-                },
-            );
-        }
+        let (bands, before) = sweep_bands(&SweepConfig {
+            heights: &heights,
+            initial: Some(([base, top], &initial)),
+            features: &features,
+            before_openings,
+            check_before,
+            region_index: Some(region_index),
+        })?;
         if !body.allow_multi_shell && !before.is_empty() && !topology::bands_connected_2d(&before)?
         {
             return Err(format!(
@@ -664,19 +708,6 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         return Err("Layered case has no material".into());
     }
     Ok(model)
-}
-
-enum PreparedOp {
-    UnionProfile(Profile),
-    UnionRing(Ring),
-    SubtractRing(Ring),
-    SubtractCone,
-    PendingRabbet {
-        ring: Ring,
-        inner: Profile,
-        inset: f64,
-    },
-    SubtractProfile(Profile),
 }
 
 pub(super) fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &[BodyOp]), String> {
@@ -717,17 +748,29 @@ pub(super) fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &
     Ok(ops.split_at(split))
 }
 
+fn check_shell_count(shell_count: usize, allow_multi_shell: bool) -> Result<(), String> {
+    if shell_count == 0 {
+        return Err("Layered case has no material".into());
+    }
+    if !allow_multi_shell && shell_count != 1 {
+        return Err(format!(
+            "Ops produce {shell_count} disconnected shells while allow_multi_shell is false"
+        ));
+    }
+    Ok(())
+}
+
 fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
 
     let mut features = Vec::with_capacity(layered_ops.len());
-    let mut prepared_ops = Vec::with_capacity(layered_ops.len());
     let mut spans = Vec::with_capacity(layered_ops.len());
     let mut extrude_outer_rings = Vec::new();
     let mut constrained_unions = Vec::new();
 
     for op in layered_ops {
-        match op {
+        op.validate()?;
+        let (id, low, high, ring, add, cone, profile) = match op {
             BodyOp::Extrude {
                 id,
                 outer,
@@ -736,7 +779,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                check_op_span(id, *z_min, *z_max)?;
                 let outer_ring = contours::exact_ring_to_ring(outer, id, false)?;
                 extrude_outer_rings.push(outer_ring.clone());
                 let mut rings = Vec::with_capacity(1 + holes.len());
@@ -746,17 +788,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                     rings.push((h, false));
                 }
                 let profile = from_rings(rings).map_err(|e| format!("Extrude '{id}': {e}"))?;
-                features.push(Feature {
-                    id: id.clone(),
-                    ring: outer_ring,
-                    low: *z_min,
-                    high: *z_max,
-                    add: true,
-                    cone: None,
-                    cutter: None,
-                });
-                prepared_ops.push(PreparedOp::UnionProfile(profile));
-                spans.push([*z_min, *z_max]);
+                (id, *z_min, *z_max, outer_ring, true, None, Some(profile))
             }
             BodyOp::UnionPrism {
                 id,
@@ -766,22 +798,11 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 allow_exterior,
                 ..
             } => {
-                check_op_span(id, *z_min, *z_max)?;
                 let ring = contours::exact_ring_to_ring(ring, id, false)?;
                 if !allow_exterior {
                     constrained_unions.push((id.clone(), ring.clone()));
                 }
-                features.push(Feature {
-                    id: id.clone(),
-                    ring: ring.clone(),
-                    low: *z_min,
-                    high: *z_max,
-                    add: true,
-                    cone: None,
-                    cutter: None,
-                });
-                prepared_ops.push(PreparedOp::UnionRing(ring));
-                spans.push([*z_min, *z_max]);
+                (id, *z_min, *z_max, ring, true, None, None)
             }
             BodyOp::SubtractPrism {
                 id,
@@ -790,19 +811,8 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                check_op_span(id, *z_min, *z_max)?;
                 let ring = contours::exact_ring_to_ring(ring, id, false)?;
-                features.push(Feature {
-                    id: id.clone(),
-                    ring: ring.clone(),
-                    low: *z_min,
-                    high: *z_max,
-                    add: false,
-                    cone: None,
-                    cutter: None,
-                });
-                prepared_ops.push(PreparedOp::SubtractRing(ring));
-                spans.push([*z_min, *z_max]);
+                (id, *z_min, *z_max, ring, false, None, None)
             }
             BodyOp::UnionCylinder {
                 id,
@@ -811,26 +821,8 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_min,
                 z_max,
                 ..
-            } => {
-                check_op_span(id, *z_min, *z_max)?;
-                if !radius.is_finite() || *radius <= contours::POSITION_EPS {
-                    return Err(format!("UnionCylinder '{id}' radius must be positive"));
-                }
-                let ring = circle([at.x, at.y], *radius, id);
-                contours::validate(&ring).map_err(|e| format!("UnionCylinder '{id}': {e}"))?;
-                features.push(Feature {
-                    id: id.clone(),
-                    ring: ring.clone(),
-                    low: *z_min,
-                    high: *z_max,
-                    add: true,
-                    cone: None,
-                    cutter: None,
-                });
-                prepared_ops.push(PreparedOp::UnionRing(ring));
-                spans.push([*z_min, *z_max]);
             }
-            BodyOp::SubtractCylinder {
+            | BodyOp::SubtractCylinder {
                 id,
                 at,
                 radius,
@@ -838,23 +830,18 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                check_op_span(id, *z_min, *z_max)?;
-                if !radius.is_finite() || *radius <= contours::POSITION_EPS {
-                    return Err(format!("SubtractCylinder '{id}' radius must be positive"));
+                let add = matches!(op, BodyOp::UnionCylinder { .. });
+                let label = if add {
+                    "UnionCylinder"
+                } else {
+                    "SubtractCylinder"
+                };
+                if *radius <= contours::POSITION_EPS {
+                    return Err(format!("{label} '{id}' radius must be positive"));
                 }
                 let ring = circle([at.x, at.y], *radius, id);
-                contours::validate(&ring).map_err(|e| format!("SubtractCylinder '{id}': {e}"))?;
-                features.push(Feature {
-                    id: id.clone(),
-                    ring: ring.clone(),
-                    low: *z_min,
-                    high: *z_max,
-                    add: false,
-                    cone: None,
-                    cutter: None,
-                });
-                prepared_ops.push(PreparedOp::SubtractRing(ring));
-                spans.push([*z_min, *z_max]);
+                contours::validate(&ring).map_err(|e| format!("{label} '{id}': {e}"))?;
+                (id, *z_min, *z_max, ring, add, None, None)
             }
             BodyOp::SubtractCone {
                 id,
@@ -865,13 +852,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 z_max,
                 ..
             } => {
-                check_op_span(id, *z_min, *z_max)?;
-                if !r_bottom.is_finite()
-                    || !r_top.is_finite()
-                    || *r_bottom <= contours::POSITION_EPS
-                    || *r_top <= contours::POSITION_EPS
-                    || *r_bottom == *r_top
-                {
+                if *r_bottom <= contours::POSITION_EPS || *r_top <= contours::POSITION_EPS {
                     return Err(format!(
                         "SubtractCone '{id}' requires positive distinct r_bottom and r_top"
                     ));
@@ -880,17 +861,15 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 let min_ring = circle([at.x, at.y], r_bottom.min(*r_top), id);
                 contours::validate(&max_ring).map_err(|e| format!("SubtractCone '{id}': {e}"))?;
                 contours::validate(&min_ring).map_err(|e| format!("SubtractCone '{id}': {e}"))?;
-                features.push(Feature {
-                    id: id.clone(),
-                    ring: max_ring,
-                    low: *z_min,
-                    high: *z_max,
-                    add: false,
-                    cone: Some(([at.x, at.y], *r_bottom, *r_top)),
-                    cutter: None,
-                });
-                prepared_ops.push(PreparedOp::SubtractCone);
-                spans.push([*z_min, *z_max]);
+                (
+                    id,
+                    *z_min,
+                    *z_max,
+                    max_ring,
+                    false,
+                    Some(([at.x, at.y], *r_bottom, *r_top)),
+                    None,
+                )
             }
             BodyOp::StepRabbet {
                 id,
@@ -900,12 +879,6 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 inset,
                 ..
             } => {
-                check_op_span(id, *z_min, *z_max)?;
-                if !inset.is_finite() || *inset == 0.0 {
-                    return Err(format!(
-                        "StepRabbet '{id}' inset must be finite and non-zero"
-                    ));
-                }
                 let ring = contours::exact_ring_to_ring(ring, id, false)?;
                 let inner = contours::offset_ring(&ring, -inset.abs(), id)?;
                 if inner.is_empty() {
@@ -913,28 +886,30 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                         "StepRabbet '{id}' inset {inset} collapses the contour"
                     ));
                 }
-                features.push(Feature {
-                    id: id.clone(),
-                    ring: ring.clone(),
-                    low: *z_min,
-                    high: *z_max,
-                    add: false,
-                    cone: None,
-                    cutter: None,
-                });
-                prepared_ops.push(PreparedOp::PendingRabbet {
-                    ring,
-                    inner,
-                    inset: *inset,
-                });
-                spans.push([*z_min, *z_max]);
+                let cutter = if *inset > 0.0 {
+                    let base = from_rings(vec![(ring.clone(), true)])?;
+                    contours::subtract_profile(&base, &inner)?
+                } else {
+                    inner
+                };
+                (id, *z_min, *z_max, ring, false, None, Some(cutter))
             }
             BodyOp::ClipPlane { id, .. } | BodyOp::CrossBore { id, .. } => {
                 return Err(format!(
                     "3D op '{id}' cannot appear inside 2.5D layered ops"
                 ));
             }
-        }
+        };
+        features.push(Feature {
+            id: id.clone(),
+            ring,
+            low,
+            high,
+            add,
+            cone,
+            profile,
+        });
+        spans.push([low, high]);
     }
 
     let heights = snap_spans(&mut spans, false);
@@ -969,132 +944,20 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         }
     }
 
-    for (op, feature) in prepared_ops.iter_mut().zip(features.iter_mut()) {
-        if let PreparedOp::PendingRabbet { ring, inner, inset } = op {
-            let cutter = if *inset > 0.0 {
-                let base = from_rings(vec![(ring.clone(), true)])?;
-                contours::subtract_profile(&base, inner)?
-            } else {
-                inner.clone()
-            };
-            feature.cutter = Some(cutter.clone());
-            *op = PreparedOp::SubtractProfile(cutter);
-        }
-    }
-
-    let mut bands: Vec<topology::Band> = Vec::with_capacity(heights.len().saturating_sub(1));
-    let mut profiles = HashMap::<Vec<bool>, Rc<Profile>>::new();
-    for window in heights.windows(2) {
-        let [low, high] = [window[0], window[1]];
-        let active: Vec<bool> = features
-            .iter()
-            .map(|f| low >= f.low && high <= f.high)
-            .collect();
-        let has_cone = features
-            .iter()
-            .zip(&active)
-            .any(|(f, &is_active)| is_active && f.cone.is_some());
-        let lower = if has_cone {
-            Rc::new(apply_ops(
-                low,
-                high,
-                low,
-                &prepared_ops,
-                &features,
-                &active,
-            )?)
-        } else if let Some(cached) = profiles.get(&active) {
-            cached.clone()
-        } else {
-            let profile = Rc::new(apply_ops(
-                low,
-                high,
-                low,
-                &prepared_ops,
-                &features,
-                &active,
-            )?);
-            profiles.insert(active.clone(), profile.clone());
-            profile
-        };
-        let upper = if has_cone {
-            Rc::new(apply_ops(
-                low,
-                high,
-                high,
-                &prepared_ops,
-                &features,
-                &active,
-            )?)
-        } else {
-            lower.clone()
-        };
-        topology::push_merged_band(
-            &mut bands,
-            topology::Band {
-                low,
-                high,
-                initial: false,
-                active,
-                lower,
-                upper,
-            },
-        );
-    }
+    let (bands, _) = sweep_bands(&SweepConfig {
+        heights: &heights,
+        initial: None,
+        features: &features,
+        before_openings: features.len(),
+        check_before: false,
+        region_index: None,
+    })?;
 
     let mut built = topology::assemble(&bands, &features)?;
-    if built.shells.is_empty() {
-        return Err("Layered case has no material".into());
-    }
-    if !input.body.allow_multi_shell && built.shells.len() != 1 {
-        return Err(format!(
-            "Ops produce {} disconnected shells while allow_multi_shell is false",
-            built.shells.len()
-        ));
-    }
+    check_shell_count(built.shells.len(), input.body.allow_multi_shell)?;
     for op in trailing_3d_ops {
         built = brep3d::apply_op(built, op)?;
-        if built.shells.is_empty() {
-            return Err("Layered case has no material".into());
-        }
-        if !input.body.allow_multi_shell && built.shells.len() != 1 {
-            return Err(format!(
-                "Ops produce {} disconnected shells while allow_multi_shell is false",
-                built.shells.len()
-            ));
-        }
+        check_shell_count(built.shells.len(), input.body.allow_multi_shell)?;
     }
     Ok(ExactModel::from_region(built))
-}
-
-fn apply_ops(
-    low: f64,
-    high: f64,
-    z: f64,
-    ops: &[PreparedOp],
-    features: &[Feature],
-    active: &[bool],
-) -> Result<Profile, String> {
-    let mut p = Vec::new();
-    for ((op, f), &is_active) in ops.iter().zip(features).zip(active) {
-        if !is_active {
-            continue;
-        }
-        p = match op {
-            PreparedOp::UnionProfile(profile) => contours::union_profile(&p, profile),
-            PreparedOp::UnionRing(ring) => union(&p, ring),
-            PreparedOp::SubtractRing(ring) => difference(&p, ring),
-            PreparedOp::SubtractCone => {
-                contours::check_contained_cone(&p, f, low, high)
-                    .map_err(|e| format!("SubtractCone '{}': {e}", f.id))?;
-                difference(&p, &f.at(z))
-            }
-            PreparedOp::SubtractProfile(cutter) => contours::subtract_profile(&p, cutter),
-            PreparedOp::PendingRabbet { .. } => {
-                return Err(format!("StepRabbet '{}' was not finalized", f.id));
-            }
-        }
-        .map_err(|e| format!("Op '{}' at z={z}: {e}", f.id))?;
-    }
-    Ok(p)
 }

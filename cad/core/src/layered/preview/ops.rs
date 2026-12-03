@@ -5,7 +5,6 @@ use super::super::{
     contours,
     feature::Feature,
     region,
-    validation::check_op_span,
 };
 use super::mesh::{Band, mesh_bands};
 use super::ring::{
@@ -334,7 +333,8 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
     let mut extrudes = vec![];
     let mut constrained = vec![];
     for op in ops {
-        let (id, low, high, operation) = match op {
+        op.validate().ok()?;
+        let (low, high, operation) = match op {
             BodyOp::Extrude {
                 id,
                 outer,
@@ -350,7 +350,6 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                     .collect::<Option<_>>()?;
                 extrudes.push(outer.clone());
                 (
-                    id,
                     z_min,
                     z_max,
                     Operation::Add(vec![checked_region(outer, holes)?]),
@@ -369,7 +368,6 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                     constrained.push(ring.clone());
                 }
                 (
-                    id,
                     z_min,
                     z_max,
                     Operation::Add(vec![PreviewRegion::filled(ring)]),
@@ -381,9 +379,8 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                 z_min,
                 z_max,
                 ..
-            } => (id, z_min, z_max, Operation::Bore(op_ring(ring, id, false)?)),
+            } => (z_min, z_max, Operation::Bore(op_ring(ring, id, false)?)),
             BodyOp::UnionCylinder {
-                id,
                 at,
                 radius,
                 z_min,
@@ -392,27 +389,23 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
             } => {
                 let ring = PreviewRing::circle([at.x, at.y], *radius, None)?;
                 (
-                    id,
                     z_min,
                     z_max,
                     Operation::Add(vec![PreviewRegion::filled(ring)]),
                 )
             }
             BodyOp::SubtractCylinder {
-                id,
                 at,
                 radius,
                 z_min,
                 z_max,
                 ..
             } => (
-                id,
                 z_min,
                 z_max,
                 Operation::Bore(PreviewRing::circle([at.x, at.y], *radius, None)?),
             ),
             BodyOp::SubtractCone {
-                id,
                 at,
                 r_bottom,
                 r_top,
@@ -420,7 +413,7 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                 z_max,
                 ..
             } => {
-                if r_bottom == r_top || r_bottom.min(*r_top) <= contours::POSITION_EPS {
+                if r_bottom.min(*r_top) <= contours::POSITION_EPS {
                     return None;
                 }
                 let cone = Cone {
@@ -428,7 +421,7 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                     radii: [*r_bottom, *r_top],
                 };
                 PreviewRing::circle(cone.center, r_bottom.max(*r_top), None)?;
-                (id, z_min, z_max, Operation::Taper(cone))
+                (z_min, z_max, Operation::Taper(cone))
             }
             BodyOp::StepRabbet {
                 id,
@@ -438,9 +431,6 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                 inset,
                 ..
             } => {
-                if *inset == 0. {
-                    return None;
-                }
                 let ring = op_ring(ring, id, false)?;
                 let inner = region::offset_loops(&ring, ring.pline(), -inset.abs(), |_, pline| {
                     let positive = pline.area() > 0.0;
@@ -455,11 +445,10 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                 } else {
                     inner
                 };
-                (id, z_min, z_max, Operation::Cut(cutter))
+                (z_min, z_max, Operation::Cut(cutter))
             }
             BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } => return None,
         };
-        check_op_span(id, *low, *high).ok()?;
         features.push(FeatureOp {
             span: [*low, *high],
             operation,
