@@ -1,7 +1,7 @@
 use crate::footprint_graphics::Graphic;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{EnvelopeOrigin, Pad, PartDefinition, Side, Vec2};
-use dioxus::prelude::Signal;
+use dioxus::prelude::{Signal, WritableExt};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
@@ -43,6 +43,36 @@ pub(crate) fn parts_stage_offers_view_switch(
     !selected.is_some_and(|(selected_scope, id)| {
         selected_scope.as_ref() == Some(scope) && id.starts_with("module:")
     })
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct StageLayersSnapshot {
+    pub(crate) definition_id: String,
+    pub(crate) layers: Vec<PreviewLayer>,
+}
+
+/// Stage-scoped view-layers ownership provided ONLY around `PartsPreviewWorkspace`
+/// so `stage_toolbar` (`View` shelf) displays and toggles `Preview layers`.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct PartsStageViewLayers {
+    pub(crate) layers: Signal<StageLayersSnapshot>,
+    pub(crate) visibility: Signal<Visibility>,
+}
+
+pub(crate) fn toggle_layer_in(
+    mut visibility: Signal<Visibility>,
+    definition_id: &str,
+    layer_id: &str,
+) {
+    let mut next = (visibility)();
+    if next.definition_id != definition_id {
+        next.definition_id = definition_id.to_owned();
+        next.hidden.clear();
+    }
+    if !next.hidden.insert(layer_id.to_owned()) {
+        next.hidden.remove(layer_id);
+    }
+    visibility.set(next);
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -576,6 +606,67 @@ pub(crate) mod test_fixtures {
     use boardstudio_model::model::{
         Pad, PadShape, PartDefinition, PartGenerator, PartKind, Side, Vec2,
     };
+    use dioxus::core::{
+        AttributeValue, DynamicNode, TemplateAttribute, TemplateNode, VNode, VirtualDom,
+    };
+
+    pub(crate) fn collect_dom_attrs(
+        dom: &VirtualDom,
+        node: &VNode,
+        roots: &[TemplateNode],
+        name: &str,
+        out: &mut Vec<String>,
+    ) {
+        for root in roots {
+            match root {
+                TemplateNode::Element {
+                    attrs, children, ..
+                } => {
+                    for attr in *attrs {
+                        match attr {
+                            TemplateAttribute::Static {
+                                name: key, value, ..
+                            } if *key == name => {
+                                out.push((*value).to_owned());
+                            }
+                            TemplateAttribute::Dynamic { id } => {
+                                for dynamic in &*node.dynamic_attrs[*id] {
+                                    if dynamic.name == name
+                                        && let AttributeValue::Text(value) = &dynamic.value
+                                    {
+                                        out.push(value.clone());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    collect_dom_attrs(dom, node, children, name, out);
+                }
+                TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                    DynamicNode::Fragment(nodes) => {
+                        for child in nodes {
+                            collect_dom_attrs(dom, child, child.template.roots, name, out);
+                        }
+                    }
+                    DynamicNode::Component(child) => {
+                        if let Some(scope) = child.mounted_scope(*id, node, dom) {
+                            let child_root = scope.root_node();
+                            collect_dom_attrs(
+                                dom,
+                                child_root,
+                                child_root.template.roots,
+                                name,
+                                out,
+                            );
+                        }
+                    }
+                    _ => {}
+                },
+                TemplateNode::Text { .. } => {}
+            }
+        }
+    }
     pub(crate) fn definition() -> PartDefinition {
         PartDefinition {
             hardware_profile: None,

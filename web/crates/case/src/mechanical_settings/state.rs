@@ -1,4 +1,5 @@
 use super::*;
+use crate::mechanical_pair::reviewed_fingerprint;
 
 /// The accepted snapshot a request was rendered from; stale requests are refused.
 /// The request scope with its snapshot token and revision, backed directly by
@@ -232,7 +233,6 @@ pub(crate) struct Source {
     pub(super) auto_ports: Rc<[AutoPortRow]>,
     pub(super) hole_loaded: bool,
     pub(super) part_mounting: Rc<[part_mounting::PartMountingRow]>,
-    pub(super) pair_counterpart: Option<String>,
 }
 
 impl PartialEq for Source {
@@ -243,7 +243,6 @@ impl PartialEq for Source {
             && self.auto_ports == other.auto_ports
             && self.hole_loaded == other.hole_loaded
             && self.part_mounting == other.part_mounting
-            && self.pair_counterpart == other.pair_counterpart
     }
 }
 
@@ -318,18 +317,6 @@ fn project_source(
                 part_mounting::part_mounting_rows(effective, &config.board_id)
             })
             .into(),
-        pair_counterpart: instance_id.and_then(|id| {
-            stored.hardware.as_ref()?.pairs.iter().find_map(|pair| {
-                let [first, second] = &pair.members;
-                if first == id {
-                    Some(second.clone())
-                } else if second == id {
-                    Some(first.clone())
-                } else {
-                    None
-                }
-            })
-        }),
         auto_ports: configuration
             .as_ref()
             .map_or_else(Vec::new, |config| auto_port_rows(effective, config))

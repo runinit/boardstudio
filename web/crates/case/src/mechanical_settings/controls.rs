@@ -41,31 +41,9 @@ impl Sender {
         self.submit(field, MechanicalSettingsEdit::Change(patch));
     }
 
-    pub(crate) fn send_reviewed(self, patch: MechanicalSettingsPatch, fingerprint: Option<String>) {
-        if let Some(fingerprint) = fingerprint {
-            let field = patch.field_id();
-            self.submit(
-                field,
-                MechanicalSettingsEdit::Reviewed {
-                    change: patch,
-                    fingerprint,
-                },
-            );
-        }
-    }
-
     fn submit(self, field_id: String, edit: MechanicalSettingsEdit) {
         let identity = self.identity.peek().clone();
         submit_settings_request(&identity, self.sequence, self.on_request, field_id, edit);
-    }
-
-    pub(crate) fn instance_id(self) -> String {
-        self.identity
-            .peek()
-            .scope
-            .instance_id
-            .clone()
-            .unwrap_or_default()
     }
 }
 

@@ -10,7 +10,7 @@
 mod fingerprint;
 pub use fingerprint::reviewed_fingerprint;
 
-use boardstudio_application::{AcceptedSnapshot, CoreEngine, Scope};
+use boardstudio_application::CoreEngine;
 use boardstudio_core_mechanical::mechanical::MechanicalTarget;
 use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange, MechanicalEdit, MechanicalFeatureCorrespondence,
@@ -26,7 +26,6 @@ use boardstudio_model::model::{
     MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureState, MechanicalFeatureValue,
     MechanicalMirrorPair, PartDefinition, Pose2, ProjectDoc, Vec2,
 };
-use boardstudio_web_host::cad_jobs::effective_inputs_cached;
 use std::rc::Rc;
 
 /// One linked feature of the selected half's pair, as the accepted document stores it.
@@ -74,18 +73,6 @@ pub fn pair_projection(
     pair_projection_with_inputs(document, board_contours, instance_id, &|id| {
         uncached_member_inputs(document, board_contours, id)
     })
-}
-
-pub(crate) fn pair_projection_cached(
-    snapshot: &AcceptedSnapshot,
-    scope: &Scope,
-) -> Option<MechanicalPairProjection> {
-    pair_projection_with_inputs(
-        &snapshot.document,
-        &snapshot.scene.board_contours,
-        scope.instance_id.as_deref()?,
-        &|id| cached_member_inputs(snapshot, scope, id),
-    )
 }
 
 fn pair_projection_with_inputs(
@@ -202,23 +189,6 @@ pub fn pair_link_options(
         instance_id,
         mounting_hole,
         &|id| uncached_member_inputs(document, board_contours, id),
-    )
-}
-
-pub(crate) fn pair_link_options_cached(
-    snapshot: &AcceptedSnapshot,
-    scope: &Scope,
-    mounting_hole: Option<&PartDefinition>,
-) -> Vec<MechanicalPairLinkOption> {
-    let Some(id) = scope.instance_id.as_deref() else {
-        return Vec::new();
-    };
-    pair_link_options_with_inputs(
-        &snapshot.document,
-        &snapshot.scene.board_contours,
-        id,
-        mounting_hole,
-        &|id| cached_member_inputs(snapshot, scope, id),
     )
 }
 
@@ -630,37 +600,6 @@ fn uncached_member_inputs(
     )
     .ok()
     .map(Rc::new)
-}
-
-fn cached_member_inputs(
-    snapshot: &AcceptedSnapshot,
-    scope: &Scope,
-    id: &str,
-) -> Option<Rc<MechanicalInputs>> {
-    let hardware = snapshot.document.hardware.as_ref()?;
-    let instance = hardware
-        .instances
-        .iter()
-        .find(|instance| instance.id == id)?;
-    let member_scope = Scope {
-        board_id: instance.board_id.clone(),
-        instance_id: Some(id.into()),
-        ..scope.clone()
-    };
-    #[cfg(target_arch = "wasm32")]
-    if hardware
-        .pairs
-        .iter()
-        .any(|pair| pair.members.iter().any(|member| member == id))
-    {
-        // A paired input read can resolve the author's full assembly. The accepted
-        // worker supplies both members' inputs when it settles the selected half.
-        return boardstudio_web_host::cad_jobs::try_effective_inputs_cached(
-            snapshot,
-            &member_scope,
-        );
-    }
-    effective_inputs_cached(snapshot, &member_scope).ok()
 }
 
 fn describe_value(kind: MechanicalFeatureKind, value: &MechanicalFeatureValue) -> String {

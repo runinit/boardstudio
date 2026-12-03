@@ -47,7 +47,6 @@ mod mechanical_fits;
 mod mechanical_layers;
 mod mechanical_profiles;
 pub mod mechanical_settings;
-mod pair_controls;
 pub mod workspace;
 /// The shared 3D viewer now lives in `ui-shared`; Case selection state and
 /// the typed Case edit handles stay here and are re-exported alongside it so

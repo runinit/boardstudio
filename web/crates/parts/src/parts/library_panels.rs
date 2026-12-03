@@ -1,30 +1,17 @@
 use super::*;
 use boardstudio_model::model::PartKind;
+use boardstudio_web_catalogue::catalogue::{CatalogCategory, catalog_category};
 use boardstudio_web_ui_model::{PtrRc, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, TextField};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, SectionHeading, StatusBadgeTone, StickyActionFooter,
+    SectionHeading, StatusBadgeTone, StickyActionFooter,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CatalogCategory {
+enum CatalogFilter {
     All,
     Assemblies,
-    Switches,
-    Controllers,
-    Hardware,
-}
-
-fn entry_category(kind: &PartKind) -> CatalogCategory {
-    match kind {
-        PartKind::Switch => CatalogCategory::Switches,
-        PartKind::Controller => CatalogCategory::Controllers,
-        PartKind::Connector
-        | PartKind::Encoder
-        | PartKind::Passive
-        | PartKind::Utility
-        | PartKind::Custom => CatalogCategory::Hardware,
-    }
+    Category(CatalogCategory),
 }
 
 fn entry_spec_meta(entry: &CatalogEntry) -> String {
@@ -54,16 +41,25 @@ fn entry_footer_subtitle(entry: &CatalogEntry) -> String {
     }
 }
 
-fn category_glyph_suffix(kind: CatalogCategory) -> &'static str {
+fn category_glyph_suffix(kind: CatalogFilter) -> &'static str {
     match kind {
-        CatalogCategory::Assemblies => "asm",
-        CatalogCategory::Switches => "sw",
-        CatalogCategory::Controllers => "mcu",
-        CatalogCategory::Hardware | CatalogCategory::All => "hw",
+        CatalogFilter::Assemblies => "asm",
+        CatalogFilter::Category(category) => match category {
+            CatalogCategory::Switches => "sw",
+            CatalogCategory::Controllers => "mcu",
+            CatalogCategory::Stabilizers => "stab",
+            CatalogCategory::Displays => "disp",
+            CatalogCategory::Connectors => "conn",
+            CatalogCategory::Input => "input",
+            CatalogCategory::Led => "led",
+            CatalogCategory::Mounting => "mount",
+            CatalogCategory::Utility => "util",
+        },
+        CatalogFilter::All => "util",
     }
 }
 
-fn category_glyph(sprite_prefix: &str, kind: CatalogCategory) -> Element {
+fn category_glyph(sprite_prefix: &str, kind: CatalogFilter) -> Element {
     let suffix = category_glyph_suffix(kind);
     rsx! {
         svg {
@@ -85,7 +81,7 @@ fn CatalogRowItem(
     label: Rc<str>,
     spec: Rc<str>,
     sprite_prefix: Rc<str>,
-    category: CatalogCategory,
+    category: CatalogFilter,
     selected: bool,
     on_select: EventHandler<Rc<str>>,
 ) -> Element {
@@ -102,7 +98,7 @@ fn CatalogRowItem(
     }
 }
 
-/// Dedicated `Parts > Catalog` tab: search, 5-category filter, flat groups, and sticky placement footer.
+/// Dedicated `Parts > Catalog` tab: search, category filter, flat groups, and sticky placement footer.
 #[component]
 pub fn PartsLibraryPanel(
     snapshot: AcceptedSnapshot,
@@ -122,7 +118,7 @@ pub fn PartsLibraryPanel(
     on_open_customize: EventHandler<()>,
 ) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:parts_library");
-    let mut category = use_signal(|| CatalogCategory::All);
+    let mut category = use_signal(|| CatalogFilter::All);
     let mut generation = use_context::<PartsSelectionGeneration>().0;
     let mut preview_activation = use_context::<PartsPreviewActivation>().0;
     let mut assembly_selection = use_context::<PartsAssemblySelection>().0;
@@ -145,7 +141,7 @@ pub fn PartsLibraryPanel(
             let default_id = selected_definition_id(&listed, &search, None, &None);
             let assemblies = if matches!(
                 active_category,
-                CatalogCategory::All | CatalogCategory::Assemblies
+                CatalogFilter::All | CatalogFilter::Assemblies
             ) {
                 matching_assembly_presets(&search)
                     .into_iter()
@@ -154,18 +150,18 @@ pub fn PartsLibraryPanel(
             } else {
                 Vec::new()
             };
-            let mut groups = [
-                (CatalogCategory::Switches, "Switches", Vec::new()),
-                (CatalogCategory::Controllers, "Controllers", Vec::new()),
-                (CatalogCategory::Hardware, "Hardware", Vec::new()),
-            ];
+            let mut groups = CatalogCategory::ALL
+                .iter()
+                .map(|&cat| (cat, cat.label(), Vec::new()))
+                .collect::<Vec<_>>();
             let mut by_id = std::collections::HashMap::new();
             for entry in listed {
                 by_id
                     .entry(entry.definition.id.clone())
                     .or_insert_with(|| entry.clone());
-                let category = entry_category(&entry.definition.kind);
-                if (active_category == CatalogCategory::All || active_category == category)
+                let category = catalog_category(&entry.definition);
+                if (active_category == CatalogFilter::All
+                    || active_category == CatalogFilter::Category(category))
                     && details_logic::matches_catalog_search(entry, &search)
                     && let Some((_, _, rows)) =
                         groups.iter_mut().find(|(kind, _, _)| *kind == category)
@@ -186,7 +182,7 @@ pub fn PartsLibraryPanel(
     let mut show_all_rows = use_signal(|| false);
     #[cfg(target_arch = "wasm32")]
     let row_limit = {
-        let unfiltered = active_category == CatalogCategory::All && search.is_empty();
+        let unfiltered = active_category == CatalogFilter::All && search.is_empty();
         let catalog_available = use_memo(move || catalog_rows.read().is_some());
         use_effect(use_reactive((&unfiltered,), move |(unfiltered,)| {
             if unfiltered && catalog_available() && !*show_all_rows.peek() {
@@ -256,7 +252,7 @@ pub fn PartsLibraryPanel(
                                             generation.with_mut(|value| *value = value.wrapping_add(1));
                                             preview_activation.with_mut(|value| *value = value.wrapping_add(1));
                                         },
-                                        span { class: "objects-tree-glyph", {category_glyph(&sprite_prefix, CatalogCategory::Assemblies)} }
+                                        span { class: "objects-tree-glyph", {category_glyph(&sprite_prefix, CatalogFilter::Assemblies)} }
                                         span { class: "objects-tree-label", "{preset.name}" }
                                         span { class: "objects-tree-meta", "{preset.spec_label()}" }
                                     }
@@ -285,7 +281,7 @@ pub fn PartsLibraryPanel(
                                         label: name.clone(),
                                         spec: spec.clone(),
                                         sprite_prefix: sprite_prefix.clone(),
-                                        category: *group_category,
+                                        category: CatalogFilter::Category(*group_category),
                                         selected: active_assembly.is_none() && selected_id.map(String::as_str) == Some(id.as_ref()),
                                         on_select: on_select_entry,
                                     }
@@ -297,7 +293,7 @@ pub fn PartsLibraryPanel(
                                         label: name.clone(),
                                         spec: spec.clone(),
                                         sprite_prefix: sprite_prefix.clone(),
-                                        category: *group_category,
+                                        category: CatalogFilter::Category(*group_category),
                                         selected: active_assembly.is_none(),
                                         on_select: on_select_entry,
                                     }
@@ -431,8 +427,26 @@ pub fn PartsLibraryPanel(
                     symbol { id: "{sprite_prefix}-mcu", view_box: "0 0 24 24",
                         path { d: "M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7ZM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" }
                     }
-                    symbol { id: "{sprite_prefix}-hw", view_box: "0 0 24 24",
+                    symbol { id: "{sprite_prefix}-stab", view_box: "0 0 24 24",
+                        path { d: "M4 10h16M6 7v10M18 7v10M9 14h6" }
+                    }
+                    symbol { id: "{sprite_prefix}-disp", view_box: "0 0 24 24",
+                        path { d: "M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1ZM6 10h12v4H6z" }
+                    }
+                    symbol { id: "{sprite_prefix}-conn", view_box: "0 0 24 24",
+                        path { d: "M7 7h10v6a5 5 0 0 1-10 0V7ZM10 3v4M14 3v4M12 18v3" }
+                    }
+                    symbol { id: "{sprite_prefix}-input", view_box: "0 0 24 24",
+                        path { d: "M12 5a7 7 0 1 0 0 14 7 7 0 1 0 0-14ZM12 12l4-2" }
+                    }
+                    symbol { id: "{sprite_prefix}-led", view_box: "0 0 24 24",
+                        path { d: "M9 18h6M10 21h4M12 3a5 5 0 0 0-3 9v2h6v-2a5 5 0 0 0-3-9Z" }
+                    }
+                    symbol { id: "{sprite_prefix}-mount", view_box: "0 0 24 24",
                         path { d: "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16ZM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Z" }
+                    }
+                    symbol { id: "{sprite_prefix}-util", view_box: "0 0 24 24",
+                        path { d: "M4 6h16M4 12h16M4 18h10" }
                     }
                 }
             }
@@ -459,17 +473,40 @@ pub fn PartsLibraryPanel(
                     },
                 }
             }
-            ChoiceRow::<CatalogCategory> {
-                aria_label: "Filter parts".to_owned(),
-                value: active_category,
-                options: vec![
-                    (CatalogCategory::All, "All".to_owned()),
-                    (CatalogCategory::Assemblies, "Assemblies".to_owned()),
-                    (CatalogCategory::Switches, "Switches".to_owned()),
-                    (CatalogCategory::Controllers, "Controllers".to_owned()),
-                    (CatalogCategory::Hardware, "Hardware".to_owned()),
-                ],
-                on_select: move |next| category.set(next),
+            {
+                let filter_options = std::iter::once((CatalogFilter::All, "All"))
+                    .chain(std::iter::once((CatalogFilter::Assemblies, "Assemblies")))
+                    .chain(
+                        CatalogCategory::ALL
+                            .iter()
+                            .map(|&cat| (CatalogFilter::Category(cat), cat.label())),
+                    );
+                rsx! {
+                    div {
+                        class: "flex flex-wrap items-stretch gap-[3px] min-w-0 p-[3px] bg-muted border border-border rounded-[7px]",
+                        role: "group",
+                        aria_label: "Filter parts",
+                        for (option_value, label) in filter_options {
+                            {
+                                let pressed = option_value == active_category;
+                                rsx! {
+                                    button {
+                                        key: "{label}",
+                                        r#type: "button",
+                                        aria_pressed: pressed,
+                                        class: if pressed {
+                                            "flex-none h-[26px] min-h-[26px] px-2 border-0 rounded-[5px] bg-card text-selected-foreground shadow-sm text-[11px] font-semibold leading-none whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch"
+                                        } else {
+                                            "flex-none h-[26px] min-h-[26px] px-2 border-0 rounded-[5px] bg-transparent text-muted-foreground hover:text-foreground text-[11px] font-semibold leading-none whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch"
+                                        },
+                                        onclick: move |_| category.set(option_value),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             {content}
             {footer}

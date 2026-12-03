@@ -9,16 +9,11 @@ use crate::mechanical_layers::{
     ContextualLayerInspector, GasketSupportInspector, ResolvedStack, StackupPreview,
     resolved_stack_rows,
 };
-use crate::mechanical_pair::{
-    MechanicalPairFeatureRow, MechanicalPairLinkOption, MechanicalPairProjectionPort, link_preview,
-    pair_link_options_cached, pair_projection_cached, reviewed_fingerprint,
-};
 use crate::mechanical_profiles::ManufacturingSection;
 pub use crate::mechanical_profiles::MechanicalProfileExtractionPort;
 pub use crate::mechanical_projection::*;
 pub use crate::mechanical_rules::MechanicalSettingsPatchExt;
 use crate::mechanical_rules::dimension_range;
-use crate::pair_controls::{PairLinkControls, PairMemberRemoval, PairRowControls};
 use crate::parts;
 use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{
@@ -324,7 +319,6 @@ fn MechanicalSettingsBody(
     // first paint even when idle prefetch already pre-settled mechanical
     // resolution, keeping the cold Case click frame under 50 ms.
     let show_secondary = hydrated();
-    let counterpart = source.pair_counterpart.clone();
     let unsaved_pcb_holes = scene.findings.iter().any(|finding| {
         finding
             .id
@@ -387,27 +381,10 @@ fn MechanicalSettingsBody(
                     send,
                 }
                 PanelAccordion {
-                    title: "Linked halves".to_owned(),
-                    default_open: false,
-                    finding_key: "pair".to_owned(),
-                    sections::LinkedHalvesBody { owner: status.identity.clone(), ready: state.resolution_settled, hole: state.hole, editable, send }
-                }
-                PanelAccordion {
                     title: "Manufacturing overrides".to_owned(),
                     default_open: false,
                     lazy: true,
                     sections::LazyManufacturingSection { owner: status.identity, config: config.clone(), assembly: scene.assembly, editable, send }
-                }
-
-                PanelAccordion {
-                    title: "Configuration management".to_owned(),
-                    default_open: false,
-                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Disable),
-                        if counterpart.is_some() { "Unlink and disable this half" } else { "Disable mechanical stack" } }
-                    if let Some(counterpart) = counterpart {
-                        p { class: "od-hint", "This half is linked with {counterpart}. Disabling removes that link and disables only this half's mechanical stack; the other half keeps its geometry and settings." }
-                        PairMemberRemoval { counterpart, editable, send }
-                    }
                 }
             }
         }

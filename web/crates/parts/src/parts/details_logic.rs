@@ -4,7 +4,7 @@
 //! category/source/envelope predicates run under `cargo test` without a browser.
 
 use boardstudio_model::model::PartDefinition;
-use boardstudio_web_catalogue::catalogue::{CatalogEntry, CatalogueSource};
+use boardstudio_web_catalogue::catalogue::{CatalogEntry, CatalogueSource, catalog_category};
 
 pub(crate) fn category_label(definition: &PartDefinition) -> &'static str {
     match &definition.kind {
@@ -21,15 +21,7 @@ pub(crate) fn category_label(definition: &PartDefinition) -> &'static str {
 pub(crate) fn matches_catalog_search(entry: &CatalogEntry, query: &str) -> bool {
     use boardstudio_model::model::PartKind;
 
-    let group = match entry.definition.kind {
-        PartKind::Switch => "Switches",
-        PartKind::Controller => "Controllers",
-        PartKind::Connector => "Connectors & sockets",
-        PartKind::Encoder => "Encoders",
-        PartKind::Passive => "Passives & LEDs",
-        PartKind::Utility => "Utilities",
-        PartKind::Custom => "Custom",
-    };
+    let group = catalog_category(&entry.definition).label();
     entry.matches(query, group)
         || (query == "diodes"
             && entry.definition.kind == PartKind::Passive

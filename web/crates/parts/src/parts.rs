@@ -32,6 +32,7 @@ mod module_profile_editor;
 mod modules_catalogue;
 mod modules_catalogue_logic;
 pub use modules_catalogue::module_attachment::AttachedModuleNavigation;
+pub(crate) mod pan_zoom;
 pub(crate) mod preview;
 pub(crate) mod state;
 pub use assembly_editor::MatrixPresetId;

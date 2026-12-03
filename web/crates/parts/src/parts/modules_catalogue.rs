@@ -7,13 +7,13 @@ pub use super::modules_catalogue_logic::{
 use super::modules_catalogue_logic::{
     ModuleVariantChoice, cached_index, catalogue_view, fetch_json, load_index,
 };
+use super::pan_zoom::PartsPanZoomSvg;
 use super::state::{PartsPreviewActivation, PartsSelection, PartsSelectionGeneration};
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::{HardwareOutput, ModuleDefinition, Side};
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
 use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
-use boardstudio_web_ui_shared::local_pan_zoom::PanZoomSvg;
 use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_joined};
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
@@ -160,7 +160,7 @@ pub fn ModuleSourcePreview(module: ModuleEntry) -> Element {
             if board_path.is_empty() {
                 p { class: "text-primary", role: "status", "This module snapshot has no recorded board contours." }
             } else {
-                PanZoomSvg { aria_label: format!("{} source board and components", definition.name), view_box: view_box.to_string(), class: String::new(), style: "flex: 1; width: 100%; min-height: 0;".to_owned(),
+                PartsPanZoomSvg { aria_label: format!("{} source board and components", definition.name), view_box: view_box.to_string(), class: String::new(), style: "flex: 1; width: 100%; min-height: 0;".to_owned(),
                     g { transform: "scale(1,-1)",
                         path { d: "{board_path}", fill: "rgba(52,124,99,.2)", fill_rule: "evenodd", stroke: "var(--primary)", stroke_width: "0.35" }
                         for (index, points) in definition.board.holes.iter().enumerate() {

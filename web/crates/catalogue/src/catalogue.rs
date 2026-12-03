@@ -453,24 +453,112 @@ pub fn catalogue_choices(entries: &[CatalogEntry]) -> Vec<&CatalogEntry> {
         .collect()
 }
 
-pub fn group_choices(entries: &[CatalogEntry]) -> Vec<CatalogGroup<'_>> {
-    let groups = [
-        ("Switches", PartKind::Switch),
-        ("Controllers", PartKind::Controller),
-        ("Connectors & sockets", PartKind::Connector),
-        ("Encoders", PartKind::Encoder),
-        ("Passives & LEDs", PartKind::Passive),
-        ("Utilities", PartKind::Utility),
-        ("Custom", PartKind::Custom),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogCategory {
+    Switches,
+    Controllers,
+    Stabilizers,
+    Displays,
+    Connectors,
+    Input,
+    Led,
+    Mounting,
+    Utility,
+}
+
+impl CatalogCategory {
+    pub const ALL: &'static [Self] = &[
+        Self::Switches,
+        Self::Controllers,
+        Self::Stabilizers,
+        Self::Displays,
+        Self::Connectors,
+        Self::Input,
+        Self::Led,
+        Self::Mounting,
+        Self::Utility,
     ];
-    groups
-        .into_iter()
-        .filter_map(|(label, kind)| {
-            let entries = catalogue_choices(entries)
-                .into_iter()
-                .filter(|entry| entry.definition.kind == kind)
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Switches => "Switches",
+            Self::Controllers => "Controllers",
+            Self::Stabilizers => "Stabilizers",
+            Self::Displays => "Displays",
+            Self::Connectors => "Connectors",
+            Self::Input => "Input",
+            Self::Led => "LED",
+            Self::Mounting => "Mounting",
+            Self::Utility => "Utility",
+        }
+    }
+}
+
+fn has_led_token(text: &str) -> bool {
+    text.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|token| matches!(token, "led" | "leds" | "sk6812mini" | "ws2812" | "rgb"))
+}
+
+pub fn catalog_category(definition: &PartDefinition) -> CatalogCategory {
+    let source = definition
+        .generator
+        .as_ref()
+        .map(|generator| generator.source.as_str())
+        .unwrap_or_default();
+    let haystack = format!("{} {source} {}", definition.id, definition.name).to_ascii_lowercase();
+    match definition.kind {
+        PartKind::Switch => CatalogCategory::Switches,
+        PartKind::Controller => CatalogCategory::Controllers,
+        PartKind::Connector => CatalogCategory::Connectors,
+        PartKind::Encoder => CatalogCategory::Input,
+        PartKind::Passive | PartKind::Utility | PartKind::Custom => {
+            if haystack.contains("stab") {
+                CatalogCategory::Stabilizers
+            } else if haystack.contains("display")
+                || haystack.contains("ssd1306")
+                || haystack.contains("nice_view")
+                || haystack.contains("nice view")
+                || haystack.contains("oled")
+            {
+                CatalogCategory::Displays
+            } else if haystack.contains("trackpoint")
+                || haystack.contains("encoder")
+                || haystack.contains("reset")
+                || haystack.contains("power_switch")
+                || haystack.contains("switch_power")
+                || haystack.contains("switch power")
+                || haystack.contains("switch_reset")
+                || haystack.contains("switch reset")
+            {
+                CatalogCategory::Input
+            } else if has_led_token(&haystack) {
+                CatalogCategory::Led
+            } else if haystack.contains("mounting")
+                || haystack.contains("gasket")
+                || haystack.contains("slit")
+            {
+                CatalogCategory::Mounting
+            } else {
+                CatalogCategory::Utility
+            }
+        }
+    }
+}
+
+pub fn group_choices(entries: &[CatalogEntry]) -> Vec<CatalogGroup<'_>> {
+    let choices = catalogue_choices(entries);
+    CatalogCategory::ALL
+        .iter()
+        .filter_map(|&category| {
+            let entries = choices
+                .iter()
+                .copied()
+                .filter(|entry| catalog_category(&entry.definition) == category)
                 .collect::<Vec<_>>();
-            (!entries.is_empty()).then_some(CatalogGroup { label, entries })
+            (!entries.is_empty()).then_some(CatalogGroup {
+                label: category.label(),
+                entries,
+            })
         })
         .collect()
 }
@@ -1082,6 +1170,98 @@ mod tests {
                         .as_ref()
                         .is_none_or(|generator| generator.source != "infused-kim/nice_nano_pretty")
                 })
+        );
+    }
+
+    #[test]
+    fn bundled_catalogue_partitions_into_distinct_categories_without_hardware_bucket() {
+        let mut entries = load_bundled_generators(false)
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(|definition| CatalogEntry {
+                definition: Rc::new(definition),
+                source: CatalogueSource::Generator,
+            })
+            .collect::<Vec<_>>();
+        entries.extend(
+            imported_definitions()
+                .into_iter()
+                .map(|definition| CatalogEntry {
+                    definition: Rc::new(definition),
+                    source: CatalogueSource::Imported,
+                }),
+        );
+        let groups = group_choices(&entries);
+        let labels = groups.iter().map(|group| group.label).collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            vec![
+                "Switches",
+                "Controllers",
+                "Stabilizers",
+                "Displays",
+                "Connectors",
+                "Input",
+                "LED",
+                "Mounting",
+                "Utility",
+            ]
+        );
+        let category_of = |id: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.definition.id == id)
+                .map(|entry| catalog_category(&entry.definition))
+                .unwrap_or_else(|| panic!("missing bundled entry {id}"))
+        };
+        assert_eq!(
+            category_of("generator:ceoloide/switch_mx"),
+            CatalogCategory::Switches
+        );
+        assert_eq!(
+            category_of("generator:ceoloide/mcu_nice_nano"),
+            CatalogCategory::Controllers
+        );
+        assert_eq!(
+            category_of("kicad:marbastlib/STAB_MX_2u"),
+            CatalogCategory::Stabilizers
+        );
+        assert_eq!(
+            category_of("generator:ceoloide/display_nice_view"),
+            CatalogCategory::Displays
+        );
+        assert_eq!(
+            category_of("generator:ceoloide/trrs_pj320a"),
+            CatalogCategory::Connectors
+        );
+        assert_eq!(
+            category_of("generator:ceoloide/rotary_encoder_ec11_ec12"),
+            CatalogCategory::Input
+        );
+        assert_eq!(
+            category_of("generator:infused-kim/trackpoint_mount"),
+            CatalogCategory::Input
+        );
+        assert_eq!(
+            category_of("generator:ceoloide/led_sk6812mini-e"),
+            CatalogCategory::Led
+        );
+        assert_eq!(
+            category_of("generator:ceoloide/mounting_hole_npth"),
+            CatalogCategory::Mounting
+        );
+        assert_eq!(
+            category_of("generator:boardstudio/gasket_tab"),
+            CatalogCategory::Mounting
+        );
+        assert_eq!(
+            category_of("generator:ceoloide/utility_filled_zone"),
+            CatalogCategory::Utility
+        );
+        assert_eq!(
+            category_of("generator:ceoloide/diode_tht_sod123"),
+            CatalogCategory::Utility
         );
     }
 }

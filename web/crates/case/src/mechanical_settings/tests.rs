@@ -571,13 +571,15 @@ mod render_tests {
         let rendered = |text| contains_rendered_text(&dom, text);
         for required in [
             "Auto-generated defaults · edits save to project",
-            "Disable mechanical stack",
             "Needs build",
             "JLC3DP STLs",
             "JLCCNC STEPs",
         ] {
             assert!(rendered(required), "missing {required:?}");
         }
+        assert!(!rendered("Linked halves"));
+        assert!(!rendered("Configuration management"));
+        assert!(!rendered("Disable mechanical stack"));
         assert!(!rendered("Configure mechanical stack"));
         assert_eq!(runtime.model().accepted.unwrap().token, before.token);
         assert!(

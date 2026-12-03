@@ -606,10 +606,9 @@ fn GeneratorForm(
         return rsx! {};
     }
     rsx! {
-        boardstudio_web_ui_shared::inspector_primitives::PanelAccordion {
+        boardstudio_web_ui_shared::inspector_primitives::PanelSection {
             title: "Footprint options".to_owned(),
             aria_label: "Generator settings".to_owned(),
-            default_open: false,
             for group in groups {
                 {
                     let group_entries: Vec<_> = entries
@@ -665,6 +664,8 @@ fn GeneratorForm(
                                     {fields}
                                 }
                             }
+                        } else if group == "Footprint options" {
+                            rsx! { Fragment { key: "{group}", {fields} } }
                         } else {
                             rsx! {
                                 boardstudio_web_ui_shared::inspector_primitives::SubSection {

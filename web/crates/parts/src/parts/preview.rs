@@ -1,4 +1,5 @@
 //! Read-only, source-backed 2D preview for the selected Parts definition.
+use super::pan_zoom::PartsPanZoomSvg;
 use super::state::{
     GeneratorPreviewDraft, GeneratorPreviewStatus, PartsPreviewActivation,
     PartsSelectionGeneration, placement_label,
@@ -14,7 +15,6 @@ use boardstudio_model::model::{Pad, PartDefinition, Side, Vec2};
 use boardstudio_web_catalogue::catalogue::preferred_label;
 use boardstudio_web_ui_model::PtrRc;
 use boardstudio_web_ui_shared::canvas_layers::{LayerPanel, LayerToggleButton};
-use boardstudio_web_ui_shared::local_pan_zoom::PanZoomSvg;
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -286,7 +286,42 @@ pub fn PartsPreviewPanel(
             }
         },
     ));
-    let mut visibility = use_signal(Visibility::default);
+    let local_visibility = use_signal(Visibility::default);
+    let stage_layers = try_use_context::<PartsStageViewLayers>();
+    let visibility = stage_layers.map_or(local_visibility, |layers| layers.visibility);
+    let matching = source
+        .read()
+        .clone()
+        .filter(|(owner, _)| owner_is_current(owner, &current_owner))
+        .map(|(_, result)| result);
+    let published_layers = match (&definition, show_3d(), &matching) {
+        (Some(def), false, Some(Ok(content))) => StageLayersSnapshot {
+            definition_id: def.id.clone(),
+            layers: content.layers.clone(),
+        },
+        _ => StageLayersSnapshot::default(),
+    };
+    use_effect(use_reactive((&published_layers,), move |(published,)| {
+        let Some(mut target) = stage_layers.map(|layers| layers.layers) else {
+            return;
+        };
+        if *target.peek() != published {
+            target.set(published);
+        }
+    }));
+    use_drop(move || {
+        let Some(mut target) = stage_layers.map(|layers| layers.layers) else {
+            return;
+        };
+        if target
+            .try_peek()
+            .is_ok_and(|cur| !cur.layers.is_empty() || !cur.definition_id.is_empty())
+        {
+            let _ = target
+                .try_write()
+                .map(|mut cur| *cur = StageLayersSnapshot::default());
+        }
+    });
 
     let Some(definition) = definition else {
         lease_slot.invalidate();
@@ -299,25 +334,13 @@ pub fn PartsPreviewPanel(
     let definition_id = definition.id.clone();
     let stored_visibility = visibility.read().clone();
     let hidden = visible_hidden(&definition_id, &stored_visibility);
-    let source_state = source.read().clone();
-    let matching = source_state
-        .filter(|(owner, _)| owner_is_current(owner, &current_owner))
-        .map(|(_, result)| result);
     let sample_state = sample_source.read().clone();
     let matching_sample = sample_state
         .filter(|(owner, _)| owner_is_current(owner, &current_owner))
         .and_then(|(_, result)| result);
 
     let toggle_layer = move |layer_id: String| {
-        let mut next = visibility();
-        if next.definition_id != definition_id {
-            next.definition_id = definition_id.clone();
-            next.hidden.clear();
-        }
-        if !next.hidden.insert(layer_id.clone()) {
-            next.hidden.remove(&layer_id);
-        }
-        visibility.set(next);
+        toggle_layer_in(visibility, &definition_id, &layer_id);
     };
 
     // Dock-driven stage previews omit the redundant internal 2D/3D toggle;
@@ -380,7 +403,7 @@ pub fn PartsPreviewPanel(
             if let Some(notice) = definition.envelope_notice.as_deref().filter(|notice| !notice.is_empty()) {
                 div { role: "status", Callout { variant: CalloutVariant::Warning, "{notice}" } }
             }
-            PanZoomSvg {
+            PartsPanZoomSvg {
                 class: "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px] [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:flex-1 [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:h-[180px]".to_owned(),
                 view_box: content.view_box.clone(),
                 aria_label: format!("{} footprint preview", definition.name),
@@ -432,7 +455,9 @@ pub fn PartsPreviewPanel(
                     }
                 }
             }
-            PartsPreviewLayers { layers: content.layers, hidden, on_toggle: toggle_layer }
+            if !dock_driven {
+                PartsPreviewLayers { layers: content.layers, hidden, on_toggle: toggle_layer }
+            }
             },
         }}
     };
@@ -728,7 +753,7 @@ fn PartsPreviewLayers(
             groups.push((layer.group, vec![layer]));
         }
     }
-    let content = rsx! {
+    rsx! {
         LayerPanel {
             trigger_label: "Preview layers",
             trigger_id: "m1-parts-preview-layers-trigger",
@@ -755,6 +780,5 @@ fn PartsPreviewLayers(
                 }
             }
         }
-    };
-    boardstudio_web_ui_shared::layer_dock::use_docked_layers(content)
+    }
 }

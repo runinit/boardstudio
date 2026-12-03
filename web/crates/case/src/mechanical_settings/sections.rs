@@ -110,64 +110,6 @@ pub(super) fn LazyManufacturingSection(
 }
 
 #[component]
-pub(super) fn LinkedHalvesBody(
-    owner: ScopedOwner,
-    ready: bool,
-    hole: Option<Rc<PartDefinition>>,
-    editable: bool,
-    send: Sender,
-) -> Element {
-    let runtime = use_app_store().runtime();
-    let pair_owner = (ready && owner.scope.instance_id.is_some()).then_some(owner.clone());
-    let features = use_memo(use_reactive((&pair_owner,), {
-        let runtime = runtime.clone();
-        move |(owner,)| {
-            let owner = owner?;
-            let accepted = runtime.model().accepted?;
-            if !owner.is_current(runtime.scope().as_ref(), Some(&accepted), None) {
-                return None;
-            }
-            let projection = pair_projection_cached(&accepted, &owner.scope)?;
-            Some(Rc::<[MechanicalPairFeatureRow]>::from(projection.features))
-        }
-    }))();
-    let link_owner = pair_owner.filter(|_| features.is_none());
-    let links = use_memo(use_reactive((&link_owner, &hole), move |(owner, hole)| {
-        let owner = owner?;
-        let accepted = runtime.model().accepted?;
-        if !owner.is_current(runtime.scope().as_ref(), Some(&accepted), None) {
-            return None;
-        }
-        let options = Rc::<[MechanicalPairLinkOption]>::from(pair_link_options_cached(
-            &accepted,
-            &owner.scope,
-            hole.as_deref(),
-        ));
-        let port = MechanicalPairProjectionPort(Rc::new(move |change| {
-            link_preview(
-                &accepted.document,
-                &accepted.scene.board_contours,
-                change,
-                hole.as_deref(),
-            )
-        }));
-        Some((options, port))
-    }))();
-    let scope = &owner.scope;
-    rsx! {
-        if let Some(rows) = features.clone().filter(|rows| !rows.is_empty()) {
-            PairRowControls { key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}", features: rows, editable, send }
-        } else if let Some((options, port)) = links.clone().filter(|(options, _)| !options.is_empty()) {
-            PairLinkControls { key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}", options, editable, port: Some(port), snapshot: owner.token.0, send }
-        } else if scope.instance_id.is_none() || features.is_some() || links.is_some() {
-            p { class: "od-hint", "This half has no mirror pair or link candidates." }
-        } else {
-            p { role: "status", "Loading linked halves." }
-        }
-    }
-}
-
-#[component]
 pub(super) fn DimensionsSection(
     config: Rc<MechanicalConfiguration>,
     editable: bool,
