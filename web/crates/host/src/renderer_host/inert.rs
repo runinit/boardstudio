@@ -36,18 +36,11 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn acquire_pooled_with_meshes(
         _module: &RendererModule,
         _container: crate::dom::Element,
         _attrs: CanvasAttributes<'_>,
-        _input: serde_json::Value,
-        _meshes: Option<&SceneMeshBuffers>,
-        _sequence: u64,
-        _scene_key: Option<String>,
-        _case_scene: Option<CaseCanvasScene<'_>>,
-        _initial_pose: Option<&str>,
-        _initial_display_state: Option<serde_json::Value>,
+        _request: super::PooledSceneRequest<'_>,
         _status: Status,
     ) -> Result<Self, String> {
         Err("3D renderer is unavailable in this build".into())

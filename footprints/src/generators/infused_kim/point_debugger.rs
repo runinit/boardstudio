@@ -42,8 +42,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             false,
             ([0.0, 2.0], None),
             "F.SilkS",
-            [1.0, 1.0, 0.15],
-            (None, false),
+            crate::sexpr_writer::TextStyle {
+                font: [1.0, 1.0, 0.15],
+                justify: None,
+                unlocked: false,
+            },
         )
         .draw("Dwgs.User", "0.05", CROSSHAIR)
         .text_ex(
@@ -52,8 +55,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             true,
             ([-0.3, -0.05], Some(p.rotation())),
             "Dwgs.User",
-            [0.0254, 0.0254, 0.001],
-            (None, false),
+            crate::sexpr_writer::TextStyle {
+                font: [0.0254, 0.0254, 0.001],
+                justify: None,
+                unlocked: false,
+            },
         )
         .raw("\n  )\n");
     Ok(w.finish())

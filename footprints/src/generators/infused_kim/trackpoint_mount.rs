@@ -107,8 +107,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             false,
             ([0.0, 0.0], Some(180.0)),
             "F.Fab",
-            [1.0, 1.0, 0.15],
-            (None, false),
+            crate::sexpr_writer::TextStyle {
+                font: [1.0, 1.0, 0.15],
+                justify: None,
+                unlocked: false,
+            },
         );
         if t430 {
             w.draw("F.Fab", "0.2", T430_F);

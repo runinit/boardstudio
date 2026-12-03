@@ -128,8 +128,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             false,
             ([0.0, 20.0], Some(rot)),
             "F.Fab",
-            [1.0, 1.0, 0.15],
-            (None, false),
+            crate::sexpr_writer::TextStyle {
+                font: [1.0, 1.0, 0.15],
+                justify: None,
+                unlocked: false,
+            },
         );
     }
     if side == "B" || reverse {
@@ -184,8 +187,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                     false,
                     ([x, y], Some(rot)),
                     "F.SilkS",
-                    [1.0, 0.7, 0.1],
-                    (None, false),
+                    crate::sexpr_writer::TextStyle {
+                        font: [1.0, 0.7, 0.1],
+                        justify: None,
+                        unlocked: false,
+                    },
                 );
             }
             for (txt, x, y) in [
@@ -201,8 +207,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                     false,
                     ([x, y], Some(rot)),
                     "B.SilkS",
-                    [1.0, 0.7, 0.1],
-                    (Some("mirror"), false),
+                    crate::sexpr_writer::TextStyle {
+                        font: [1.0, 0.7, 0.1],
+                        justify: Some("mirror"),
+                        unlocked: false,
+                    },
                 );
             }
         }

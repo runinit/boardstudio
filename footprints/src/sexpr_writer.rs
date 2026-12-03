@@ -6,6 +6,13 @@ use std::fmt::Write as _;
 use crate::context::{NetRef, RenderContext};
 use crate::number::js_number;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextStyle<'a> {
+    pub font: [f64; 3],
+    pub justify: Option<&'a str>,
+    pub unlocked: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StrokeStyle {
     LayerStroke,
@@ -184,12 +191,14 @@ impl SexprWriter {
             true,
             (xy, rot),
             layer,
-            [1.0, 1.0, 0.15],
-            (justify, false),
+            TextStyle {
+                font: [1.0, 1.0, 0.15],
+                justify,
+                unlocked: false,
+            },
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn text_ex(
         &mut self,
         kind: &str,
@@ -197,8 +206,7 @@ impl SexprWriter {
         quoted_txt: bool,
         at: ([f64; 2], Option<f64>),
         layer: &str,
-        font: [f64; 3],
-        opts: (Option<&str>, bool),
+        style: TextStyle<'_>,
     ) -> &mut Self {
         self.raw("\n  (fp_text ").raw(kind);
         if quoted_txt {
@@ -207,11 +215,11 @@ impl SexprWriter {
             self.atom(txt);
         }
         self.at(at.0, at.1);
-        if opts.1 {
+        if style.unlocked {
             self.raw(" (unlocked yes)");
         }
         self.layer_tok(layer, self.quoted);
-        self.write_effects(font, opts.0);
+        self.write_effects(style.font, style.justify);
         self.close()
     }
 

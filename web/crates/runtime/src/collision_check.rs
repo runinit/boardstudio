@@ -170,10 +170,12 @@ async fn run_checks(
                     right,
                     clearance_threshold_mm,
                     requested_accuracy_mm,
-                    scene.scope.clone(),
-                    scene.token,
-                    scene.snapshot.document.revision,
-                    current.clone(),
+                    crate::runtime::CollisionQueryContext {
+                        scope: scene.scope.clone(),
+                        token: scene.token,
+                        revision: scene.snapshot.document.revision,
+                        is_current: current.clone(),
+                    },
                 )
                 .await
             {

@@ -27,8 +27,7 @@ use boardstudio_web_ui_model::tree::tree_cell_anchor_for_owner;
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::FocusedFindingMarker;
 use boardstudio_web_ui_shared::{
-    canvas_surface::{SceneBounds, SvgRef},
-    footprint_graphics::FootprintGraphics,
+    canvas_surface::SceneBounds, footprint_graphics::FootprintGraphics,
 };
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -291,18 +290,18 @@ pub(super) fn placement_preview(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn finding_marker_draft(
-    runtime: &Rc<crate::runtime::Runtime>,
+    input: &LayoutCanvasInputs<'_>,
     focused_finding: Option<FocusedFinding>,
-    scope: &Scope,
-    snapshot: &AcceptedSnapshot,
-    model: &ReadModel,
     outline_inspector: Option<&OutlineInspectorData>,
-    overlay: &OutlineOverlay,
-    svg: &SvgRef,
-    camera: &SceneBounds,
 ) -> Element {
+    let runtime = &input.store.runtime();
+    let scope = input.scope;
+    let snapshot = input.snapshot;
+    let model = input.model;
+    let overlay = input.overlay;
+    let svg = input.svg;
+    let camera = input.camera;
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
     // `FocusedFindingMarker` only reads `markers` while a finding is focused;

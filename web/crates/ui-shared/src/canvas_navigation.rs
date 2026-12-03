@@ -86,20 +86,33 @@ impl CanvasNavigationState {
             }
         }
     }
+}
 
+#[derive(Clone, Copy, Debug)]
+pub struct PanStep {
+    pub start_camera: Vec2,
+    pub origin_px: (f64, f64),
+    pub client_px: (f64, f64),
+    pub view_box: (f64, f64),
+}
+
+impl CanvasNavigationState {
     /// Finish a pan gesture: apply its final camera delta and release the pointer.
-    #[allow(clippy::too_many_arguments)]
     pub fn finish_pan(
         &self,
         runtime: &Rc<boardstudio_web_runtime::runtime::Runtime>,
         svg: &Rc<RefCell<Option<SvgElement>>>,
-        start_camera: Vec2,
-        origin_px: (f64, f64),
-        client_px: (f64, f64),
-        view_box: (f64, f64),
+        pan: PanStep,
         pointer_id: i32,
     ) {
-        self.step_pan(runtime, svg, start_camera, origin_px, client_px, view_box);
+        self.step_pan(
+            runtime,
+            svg,
+            pan.start_camera,
+            pan.origin_px,
+            pan.client_px,
+            pan.view_box,
+        );
         if let Some(element) = svg.borrow().as_ref() {
             dom::release_pointer(&dom::Element::from(element.clone()), pointer_id);
         }

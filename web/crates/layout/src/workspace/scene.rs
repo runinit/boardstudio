@@ -3,22 +3,18 @@
 use crate::objects::{self, TreeContext};
 use crate::outline::{OutlineInspectorData, OutlinePointCanvasOverlay, OutlineRuntimeHandle};
 use crate::workspace::canvas::{LayoutCanvasScene, SceneHighlights, SceneLayers, SceneViewport};
-use boardstudio_application::ReadModel;
-use boardstudio_model::model::{OutlineBridge, SceneDelta};
+use boardstudio_model::model::OutlineBridge;
 use boardstudio_web_ui_model::finding_navigation::FocusedFinding;
 use boardstudio_web_ui_model::split_focus;
-use boardstudio_web_ui_model::state::LayerVisibility;
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::viewport_3d::morph::render_morphed_stage;
 use boardstudio_web_ui_shared::viewport_3d::morph::use_stage_morph;
 use boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retention;
 use boardstudio_web_ui_shared::workbench_actions::WorkbenchActions;
 use boardstudio_web_ui_shared::{
-    canvas_surface::{CanvasEventHandlers, SceneBounds, SvgRef},
-    findings_inspector::FindingNavigator,
+    canvas_surface::CanvasEventHandlers, findings_inspector::FindingNavigator,
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
 
 mod inputs;
 mod live_hits;
@@ -27,7 +23,7 @@ mod stage_3d;
 #[cfg(test)]
 mod stage_tests;
 
-pub(crate) use inputs::{LayoutCanvasInputs, OutlineOverlay};
+pub(crate) use inputs::LayoutCanvasInputs;
 use live_hits::layout_live_hit_overlay;
 use overlays::{
     finding_marker_draft, placement_preview, scene_placement_previews, use_layout_rails,
@@ -161,20 +157,9 @@ fn render_layout_svg(
     } = *handlers;
     let width = camera.width;
     let layer_visibility = &input.store.layers;
-    let runtime = input.store.runtime();
     let canvas_source = camera.canvas_source.clone();
     let outline_inspector = bundle.outline_inspector.as_ref();
-    let scene_boards = render_scene_boards(
-        &runtime,
-        layer_visibility,
-        input.model,
-        &input.snapshot.scene,
-        outline_inspector,
-        input.overlay,
-        input.svg,
-        camera,
-        bridge,
-    );
+    let scene_boards = render_scene_boards(input, outline_inspector, bridge);
     let scene_previews = scene_placement_previews(
         layer_visibility,
         &bundle.matrix_placement,
@@ -187,17 +172,7 @@ fn render_layout_svg(
         width,
         input.zoom_surface_size,
     );
-    let markers_draft = finding_marker_draft(
-        &runtime,
-        focused_keycaps_finding,
-        input.scope,
-        input.snapshot,
-        input.model,
-        outline_inspector,
-        input.overlay,
-        input.svg,
-        camera,
-    );
+    let markers_draft = finding_marker_draft(input, focused_keycaps_finding, outline_inspector);
     let live_hits = layout_live_hit_overlay(input, width);
 
     let world_bounds = camera.bounds;
@@ -375,18 +350,18 @@ fn LayoutSvgViewport(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_scene_boards(
-    runtime: &Rc<crate::runtime::Runtime>,
-    layer_visibility: &LayerVisibility,
-    model: &ReadModel,
-    scene: &SceneDelta,
+    input: &LayoutCanvasInputs<'_>,
     outline_inspector: Option<&OutlineInspectorData>,
-    overlay: &OutlineOverlay,
-    svg: &SvgRef,
-    camera: &SceneBounds,
     selected_bridge: Option<&OutlineBridge>,
 ) -> Element {
+    let runtime = input.store.runtime();
+    let layer_visibility = &input.store.layers;
+    let model = input.model;
+    let scene = &input.snapshot.scene;
+    let overlay = input.overlay;
+    let svg = input.svg;
+    let camera = input.camera;
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
     rsx! {

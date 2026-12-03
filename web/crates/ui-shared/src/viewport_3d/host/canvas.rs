@@ -488,13 +488,15 @@ fn use_renderer_mount(
                     &module,
                     element,
                     canvas_attributes(live_context),
-                    projection.payload.input.clone(),
-                    Some(&projection.payload.meshes),
-                    identity.renderer_sequence,
-                    projection.payload.warm_scene_key.clone(),
-                    projection.case_scene(),
-                    initial_pose_cmd.as_deref(),
-                    initial_display_state,
+                    boardstudio_web_host::renderer_host::PooledSceneRequest {
+                        input: projection.payload.input.clone(),
+                        meshes: Some(&projection.payload.meshes),
+                        sequence: identity.renderer_sequence,
+                        scene_key: projection.payload.warm_scene_key.clone(),
+                        case_scene: projection.case_scene(),
+                        initial_pose: initial_pose_cmd.as_deref(),
+                        initial_display_state,
+                    },
                     report,
                 )
             }) {

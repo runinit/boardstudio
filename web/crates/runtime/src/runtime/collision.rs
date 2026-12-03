@@ -130,19 +130,30 @@ impl Runtime {
             vendor_step: result.vendor_step.map(Rc::new),
         })
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
+pub struct CollisionQueryContext {
+    pub scope: Scope,
+    pub token: SnapshotToken,
+    pub revision: u64,
+    pub is_current: Rc<dyn Fn() -> bool>,
+}
+
+impl Runtime {
     pub async fn query_collision_subjects(
         &self,
         left: &CadCollisionSubject,
         right: &CadCollisionSubject,
         clearance_threshold_mm: f64,
         requested_accuracy_mm: Option<f64>,
-        scope: Scope,
-        token: SnapshotToken,
-        revision: u64,
-        is_current: Rc<dyn Fn() -> bool>,
+        context: CollisionQueryContext,
     ) -> Result<CadCollisionResult, String> {
+        let CollisionQueryContext {
+            scope,
+            token,
+            revision,
+            is_current,
+        } = context;
         let batch = self.collision.batch.get();
         let identity = super::export_bytes::scoped_snapshot_identity(&scope, token, revision);
         let mut subjects = [left.clone(), right.clone()];

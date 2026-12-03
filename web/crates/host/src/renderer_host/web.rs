@@ -10,8 +10,8 @@ mod packets;
 mod scene;
 
 use super::{
-    CanvasAttributes, CaseCanvasScene, ParkPlacement, RendererStatus, SceneMeshBuffers, Status,
-    WARM_POOL_CAPACITY, park_placement, parked_case_hit, parked_scene_hit,
+    CanvasAttributes, CaseCanvasScene, ParkPlacement, RendererStatus, Status, WARM_POOL_CAPACITY,
+    park_placement, parked_case_hit, parked_scene_hit,
 };
 use crate::dom::js_error;
 use canvas::{release_context, release_renderer};
@@ -24,7 +24,6 @@ pub async fn prewarm_renderer_module() {
     let _ = renderer_module().await;
 }
 use packets::{Canvas, clear_live_proxies};
-use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -182,40 +181,50 @@ impl RendererPageHost {
             .map_err(|_| "3D canvas element is not a canvas".to_string())?;
         let host = Self::construct(module.renderer_constructor()?, element, status)?;
         host.canvas.install().map_err(js_error)?;
-        host.start(input, None, sequence, None, None, false, None)
+        host.start(
+            super::PooledSceneRequest {
+                input,
+                meshes: None,
+                sequence,
+                scene_key: None,
+                case_scene: None,
+                initial_pose: None,
+                initial_display_state: None,
+            },
+            false,
+        )
     }
 
     /// Acquire a warm pooled WebGL2 `<canvas>` (or create a fresh one), attach it
     /// inside `container`, and skip `setScene` when `scene_key` matches the scene
     /// already uploaded on the warm renderer.
-    #[allow(clippy::too_many_arguments)]
     pub fn acquire_pooled_with_meshes(
         module: &RendererModule,
         container: crate::dom::Element,
         attrs: CanvasAttributes<'_>,
-        input: serde_json::Value,
-        meshes: Option<&SceneMeshBuffers>,
-        sequence: u64,
-        scene_key: Option<String>,
-        case_scene: Option<CaseCanvasScene<'_>>,
-        initial_pose: Option<&str>,
-        initial_display_state: Option<Value>,
+        request: super::PooledSceneRequest<'_>,
         status: Status,
     ) -> Result<Self, String> {
         let constructor = module.renderer_constructor()?;
         // Wrap the canvas in its leased host before any fallible step so an early
         // `Err` disposes the renderer and its WebGL2 context instead of leaking them.
         let mut retained_camera = None;
-        let host = if let Some(canvas) = take_warm(&constructor, scene_key.as_deref(), case_scene) {
-            let reuse_scene = scene_key.is_some() && *canvas.scene_key.borrow() == scene_key;
-            let same_ready_case =
-                case_scene.is_some_and(|scene| canvas.has_ready_case_scene(scene));
+        let host = if let Some(canvas) = take_warm(
+            &constructor,
+            request.scene_key.as_deref(),
+            request.case_scene,
+        ) {
+            let reuse_scene =
+                request.scene_key.is_some() && *canvas.scene_key.borrow() == request.scene_key;
+            let same_ready_case = request
+                .case_scene
+                .is_some_and(|scene| canvas.has_ready_case_scene(scene));
             if same_ready_case {
                 retained_camera = canvas.camera_command();
             }
             let keep_state = same_ready_case
                 || reuse_scene
-                    && initial_display_state.as_ref().is_some_and(|state| {
+                    && request.initial_display_state.as_ref().is_some_and(|state| {
                         canvas.last_display_state.borrow().as_ref() == Some(state)
                     });
             Self::reacquire(canvas, status, keep_state)?
@@ -229,19 +238,19 @@ impl RendererPageHost {
                 .map_err(|_| "Created 3D element is not a canvas".to_string())?;
             Self::construct(constructor, element, status)?
         };
-        let reuse_scene = scene_key.is_some() && *host.canvas.scene_key.borrow() == scene_key;
+        let reuse_scene =
+            request.scene_key.is_some() && *host.canvas.scene_key.borrow() == request.scene_key;
         host.set_canvas_attributes(attrs)?;
         attach_canvas_to_container(container.as_web_sys(), &host.canvas.element)
             .map_err(js_error)?;
         host.canvas.install().map_err(js_error)?;
+        let initial_pose = request.initial_pose.or(retained_camera.as_deref());
         host.start(
-            input,
-            meshes,
-            sequence,
-            scene_key,
-            case_scene,
+            super::PooledSceneRequest {
+                initial_pose,
+                ..request
+            },
             reuse_scene,
-            initial_pose.or(retained_camera.as_deref()),
         )
     }
 
@@ -336,17 +345,20 @@ impl RendererPageHost {
 
     /// Upload (or reuse) the first scene, size the backing buffer, place the
     /// camera and mark the canvas active.
-    #[allow(clippy::too_many_arguments)]
     fn start(
         self,
-        input: serde_json::Value,
-        meshes: Option<&SceneMeshBuffers>,
-        sequence: u64,
-        scene_key: Option<String>,
-        case_scene: Option<CaseCanvasScene<'_>>,
+        request: super::PooledSceneRequest<'_>,
         reuse_scene: bool,
-        initial_pose: Option<&str>,
     ) -> Result<Self, String> {
+        let super::PooledSceneRequest {
+            input,
+            meshes,
+            sequence,
+            scene_key,
+            case_scene,
+            initial_pose,
+            initial_display_state: _,
+        } = request;
         let retain_case = self.canvas.defer_case_scene(case_scene);
         if reuse_scene || retain_case {
             self.canvas.sequence.set(sequence);

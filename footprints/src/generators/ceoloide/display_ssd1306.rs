@@ -94,8 +94,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                         true,
                         ([x, 14.75 + dn.labels_offset], Some(r90)),
                         "F.SilkS",
-                        [1.0, 1.0, 0.15],
-                        (Some(jf), true),
+                        crate::sexpr_writer::TextStyle {
+                            font: [1.0, 1.0, 0.15],
+                            justify: Some(jf),
+                            unlocked: true,
+                        },
                     );
                 }
             }

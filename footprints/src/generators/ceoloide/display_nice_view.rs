@@ -138,8 +138,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                         true,
                         ([x, y], Some(r90)),
                         "F.SilkS",
-                        [1.0, 1.0, 0.15],
-                        (Some(jf), true),
+                        crate::sexpr_writer::TextStyle {
+                            font: [1.0, 1.0, 0.15],
+                            justify: Some(jf),
+                            unlocked: true,
+                        },
                     );
                 }
             }
@@ -169,8 +172,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                         true,
                         ([x, y], Some(r90)),
                         "B.SilkS",
-                        [1.0, 1.0, 0.15],
-                        (Some(jb), true),
+                        crate::sexpr_writer::TextStyle {
+                            font: [1.0, 1.0, 0.15],
+                            justify: Some(jb),
+                            unlocked: true,
+                        },
                     );
                 }
             }

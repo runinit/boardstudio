@@ -28,7 +28,6 @@ pub(crate) struct CommandToolbarSetup {
     pub on_show_properties: EventHandler<()>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn use_selection_kind_handler(
     store: AppStore,
     adapter: &SelectionAdapter,
@@ -93,20 +92,34 @@ pub(crate) fn use_selection_kind_handler(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn use_command_toolbar_setup(
-    store: AppStore,
-    adapter: &SelectionAdapter,
-    layout_state: LayoutWorkspaceState,
-    tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
-    owner: &LayoutOwnerIdentity,
-    accepted_source: SceneSource,
-    snapshot: &AcceptedSnapshot,
-    model: &ReadModel,
-    selected_tree_context: Option<objects::ScopedTreeContext>,
-    properties_available: bool,
-    expected_workspace: Workspace,
-) -> CommandToolbarSetup {
+pub(crate) struct CommandToolbarInputs<'a> {
+    pub store: AppStore,
+    pub adapter: &'a SelectionAdapter,
+    pub layout_state: LayoutWorkspaceState,
+    pub tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
+    pub owner: &'a LayoutOwnerIdentity,
+    pub accepted_source: SceneSource,
+    pub snapshot: &'a AcceptedSnapshot,
+    pub model: &'a ReadModel,
+    pub selected_tree_context: Option<objects::ScopedTreeContext>,
+    pub properties_available: bool,
+    pub expected_workspace: Workspace,
+}
+
+pub(crate) fn use_command_toolbar_setup(input: CommandToolbarInputs<'_>) -> CommandToolbarSetup {
+    let CommandToolbarInputs {
+        store,
+        adapter,
+        layout_state,
+        tree_cell_anchor,
+        owner,
+        accepted_source,
+        snapshot,
+        model,
+        selected_tree_context,
+        properties_available,
+        expected_workspace,
+    } = input;
     let runtime = store.runtime();
     let workspace = store.workspace;
     let align = use_canvas_align(

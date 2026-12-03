@@ -71,8 +71,11 @@ fn emit_pads_side(
                 true,
                 ([x, label_y], Some(90.0 + rot)),
                 side_layer(layer, "SilkS"),
-                [1.0, 1.0, 0.1],
-                (Some(side_label_justify(rot, bot, layer)), false),
+                crate::sexpr_writer::TextStyle {
+                    font: [1.0, 1.0, 0.1],
+                    justify: Some(side_label_justify(rot, bot, layer)),
+                    unlocked: false,
+                },
             );
         }
     }

@@ -517,16 +517,17 @@ impl CanvasDockState {
             self.footer
                 .summary(self.zoom_percent, view_mode, on_view_mode)
         } else {
-            self.footer.dock(
-                self.selection_available,
-                self.zoom_percent,
-                self.zoom_scale_ratio,
-                self.snap_guide.clone(),
-                anchor,
-                view_mode,
-                on_view_mode,
-                self.actions,
-            )
+            self.footer
+                .dock(crate::canvas_status_footer::CanvasDockState {
+                    selection_available: self.selection_available,
+                    zoom_percent: self.zoom_percent,
+                    zoom_scale_ratio: self.zoom_scale_ratio,
+                    snap_guide: self.snap_guide.clone(),
+                    anchor,
+                    view_mode,
+                    on_view_mode,
+                    actions: self.actions,
+                })
         }
     }
 }

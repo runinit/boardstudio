@@ -109,8 +109,11 @@ fn emit_component(
             true,
             ([pos_x, 0.0], Some(pad_rot)),
             side_layer(side_pfx, "Fab"),
-            [0.5, 0.5, 0.08],
-            ((side_pfx == "B").then_some("mirror"), false),
+            crate::sexpr_writer::TextStyle {
+                font: [0.5, 0.5, 0.08],
+                justify: (side_pfx == "B").then_some("mirror"),
+                unlocked: false,
+            },
         )
         .text_ex(
             "user",
@@ -118,8 +121,11 @@ fn emit_component(
             true,
             ([pos_x, if bot { 1.88 } else { -1.88 }], Some(pad_rot)),
             side_layer(side_pfx, "SilkS"),
-            [1.0, 1.0, 0.1],
-            (Some(side_label_justify(rot, bot, side_pfx)), false),
+            crate::sexpr_writer::TextStyle {
+                font: [1.0, 1.0, 0.1],
+                justify: Some(side_label_justify(rot, bot, side_pfx)),
+                unlocked: false,
+            },
         );
     }
     let pfx = format!("component_{}", idx + 1);

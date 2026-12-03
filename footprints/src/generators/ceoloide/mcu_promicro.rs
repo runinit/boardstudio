@@ -318,8 +318,11 @@ fn emit_socket_row(
             true,
             ([-3.262, yf], Some(rot)),
             "F.Fab",
-            [0.5, 0.5, 0.08],
-            (None, false),
+            crate::sexpr_writer::TextStyle {
+                font: [0.5, 0.5, 0.08],
+                justify: None,
+                unlocked: false,
+            },
         )
         .text_ex(
             "user",
@@ -327,8 +330,11 @@ fn emit_socket_row(
             true,
             ([3.262, yf], Some(rot)),
             "F.Fab",
-            [0.5, 0.5, 0.08],
-            (None, false),
+            crate::sexpr_writer::TextStyle {
+                font: [0.5, 0.5, 0.08],
+                justify: None,
+                unlocked: false,
+            },
         )
         .text_ex(
             "user",
@@ -336,8 +342,11 @@ fn emit_socket_row(
             true,
             ([-3.262, yf], Some(r180)),
             "B.Fab",
-            [0.5, 0.5, 0.08],
-            (Some("mirror"), false),
+            crate::sexpr_writer::TextStyle {
+                font: [0.5, 0.5, 0.08],
+                justify: Some("mirror"),
+                unlocked: false,
+            },
         )
         .text_ex(
             "user",
@@ -345,8 +354,11 @@ fn emit_socket_row(
             true,
             ([3.262, yf], Some(r180)),
             "B.Fab",
-            [0.5, 0.5, 0.08],
-            (Some("mirror"), false),
+            crate::sexpr_writer::TextStyle {
+                font: [0.5, 0.5, 0.08],
+                justify: Some("mirror"),
+                unlocked: false,
+            },
         );
     }
     Ok(())

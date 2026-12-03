@@ -84,8 +84,11 @@ pub(crate) fn render_molex(p: &RenderContext<'_>, l: &MolexLayout) -> Result<Str
                 false,
                 ([0.0, 0.27], Some(rot)),
                 "F.Fab",
-                [1.0, 1.0, 0.15],
-                (None, false),
+                crate::sexpr_writer::TextStyle {
+                    font: [1.0, 1.0, 0.15],
+                    justify: None,
+                    unlocked: false,
+                },
             );
         }
         emit_pads(&mut w, p, l.front_pads, "F.Cu F.Paste F.Mask", rot);
@@ -98,8 +101,11 @@ pub(crate) fn render_molex(p: &RenderContext<'_>, l: &MolexLayout) -> Result<Str
                 false,
                 ([0.0, 0.27], Some(180.0 + rot)),
                 "B.Fab",
-                [1.0, 1.0, 0.15],
-                (Some("mirror"), false),
+                crate::sexpr_writer::TextStyle {
+                    font: [1.0, 1.0, 0.15],
+                    justify: Some("mirror"),
+                    unlocked: false,
+                },
             );
         }
         w.draw("B.SilkS", "0.12", l.back_lines);

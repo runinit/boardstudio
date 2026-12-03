@@ -74,37 +74,39 @@ impl StatusFooter {
             }
         }
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn dock(
-        &self,
-        selection_available: bool,
-        zoom_percent: f64,
-        zoom_scale_ratio: f64,
-        snap_guide: Option<String>,
-        anchor: Option<AnchorStatus>,
-        view_mode: Option<bool>,
-        on_view_mode: Option<EventHandler<bool>>,
-        actions: CameraActions,
-    ) -> Element {
+pub struct CanvasDockState {
+    pub selection_available: bool,
+    pub zoom_percent: f64,
+    pub zoom_scale_ratio: f64,
+    pub snap_guide: Option<String>,
+    pub anchor: Option<AnchorStatus>,
+    pub view_mode: Option<bool>,
+    pub on_view_mode: Option<EventHandler<bool>>,
+    pub actions: CameraActions,
+}
+
+impl StatusFooter {
+    pub fn dock(&self, state: CanvasDockState) -> Element {
         rsx! {
             CanvasBottomDock {
                 findings_errors: self.errors,
                 findings_warnings: self.warnings,
                 findings_detail: self.detail.clone(),
-                anchor,
-                snap_guide,
-                view_mode,
-                on_view_mode,
-                zoom_percent,
-                zoom_scale_ratio,
-                selection_available,
-                on_zoom_out: Some(actions.zoom_out),
-                on_zoom_in: Some(actions.zoom_in),
-                on_zoom_reset: Some(actions.zoom_reset),
-                on_fit_board: Some(actions.fit_board),
-                on_fit_selection: Some(actions.fit_selection),
-                on_toggle_pan: actions.toggle_pan,
+                anchor: state.anchor,
+                snap_guide: state.snap_guide,
+                view_mode: state.view_mode,
+                on_view_mode: state.on_view_mode,
+                zoom_percent: state.zoom_percent,
+                zoom_scale_ratio: state.zoom_scale_ratio,
+                selection_available: state.selection_available,
+                on_zoom_out: Some(state.actions.zoom_out),
+                on_zoom_in: Some(state.actions.zoom_in),
+                on_zoom_reset: Some(state.actions.zoom_reset),
+                on_fit_board: Some(state.actions.fit_board),
+                on_fit_selection: Some(state.actions.fit_selection),
+                on_toggle_pan: state.actions.toggle_pan,
             }
         }
     }

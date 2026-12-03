@@ -95,8 +95,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             false,
             ([0.0, 3.5], Some(rot)),
             "B.SilkS",
-            [1.0, 1.0, 0.15],
-            (Some("mirror"), false),
+            crate::sexpr_writer::TextStyle {
+                font: [1.0, 1.0, 0.15],
+                justify: Some("mirror"),
+                unlocked: false,
+            },
         );
     }
     w.model_inf(

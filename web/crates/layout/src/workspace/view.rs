@@ -147,16 +147,16 @@ fn LayoutWorkspaceBody(
         selection_bounds: None,
     });
 
-    let ctx = use_layout_view(
+    let ctx = use_layout_view(LayoutViewInputs {
         store,
-        &bundle,
-        &adapter,
-        &snapshot,
-        &model,
-        &render_scope,
-        &owner,
-        &canvas_out.scene_bounds,
-    );
+        bundle: &bundle,
+        adapter: &adapter,
+        snapshot: &snapshot,
+        model: &model,
+        scope: &render_scope,
+        owner: &owner,
+        scene_bounds: &canvas_out.scene_bounds,
+    });
 
     let visible = board_visible_parts(&document, &model.active_board_id);
     let visible_ids: Vec<String> = visible.iter().map(|part| part.id.clone()).collect();
@@ -509,17 +509,28 @@ fn LayoutViewControls(mut handles: Signal<bool>) -> Element {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn use_layout_view(
+struct LayoutViewInputs<'a> {
     store: AppStore,
-    bundle: &LayoutRuntimeBundle,
-    adapter: &SelectionAdapter,
-    snapshot: &AcceptedSnapshot,
-    model: &Rc<ReadModel>,
-    scope: &Scope,
-    owner: &LayoutOwnerIdentity,
-    scene_bounds: &SceneBounds,
-) -> LayoutView {
+    bundle: &'a LayoutRuntimeBundle,
+    adapter: &'a SelectionAdapter,
+    snapshot: &'a AcceptedSnapshot,
+    model: &'a Rc<ReadModel>,
+    scope: &'a Scope,
+    owner: &'a LayoutOwnerIdentity,
+    scene_bounds: &'a SceneBounds,
+}
+
+fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
+    let LayoutViewInputs {
+        store,
+        bundle,
+        adapter,
+        snapshot,
+        model,
+        scope,
+        owner,
+        scene_bounds,
+    } = input;
     let layout_state = bundle.layout_state;
     let runtime = store.runtime();
     let workspace = store.workspace;
@@ -620,19 +631,19 @@ fn use_layout_view(
         )
     }) && (show_position_inspector
         || bundle.matrix_transform_inspector.is_active());
-    let toolbar = use_command_toolbar_setup(
+    let toolbar = use_command_toolbar_setup(super::selection_handlers::CommandToolbarInputs {
         store,
         adapter,
         layout_state,
-        bundle.tree_cell_anchor.clone(),
+        tree_cell_anchor: bundle.tree_cell_anchor.clone(),
         owner,
-        scene_bounds.accepted_canvas_source.clone(),
+        accepted_source: scene_bounds.accepted_canvas_source.clone(),
         snapshot,
         model,
-        selected_tree_context.clone(),
+        selected_tree_context: selected_tree_context.clone(),
         properties_available,
-        Workspace::Layout,
-    );
+        expected_workspace: Workspace::Layout,
+    });
     let on_open_inspector = {
         use_callback(move |()| {
             select_panel(panels, Some(PanelSide::Inspector));

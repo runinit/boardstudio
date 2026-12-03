@@ -228,10 +228,12 @@ fn model_operations_share_one_worker_while_case_preview_runs_independently() {
             &subject("right"),
             0.2,
             None,
-            scope.clone(),
-            snapshot.token,
-            revision,
-            Rc::new(|| true),
+            super::CollisionQueryContext {
+                scope: scope.clone(),
+                token: snapshot.token,
+                revision,
+                is_current: Rc::new(|| true),
+            },
         ));
         assert_eq!(collision.err().as_deref(), Some("fixture model transport"));
         let analysis =

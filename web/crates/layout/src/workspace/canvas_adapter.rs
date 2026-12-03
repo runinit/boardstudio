@@ -775,10 +775,12 @@ impl CanvasAdapter {
                 self.navigation.finish_pan(
                     &s.runtime,
                     &s.svg,
-                    p.start_camera,
-                    p.origin_px,
-                    client_point(&ptr),
-                    (w, h),
+                    boardstudio_web_ui_shared::canvas_navigation::PanStep {
+                        start_camera: p.start_camera,
+                        origin_px: p.origin_px,
+                        client_px: client_point(&ptr),
+                        view_box: (w, h),
+                    },
                     id,
                 );
             }

@@ -21,6 +21,17 @@ use std::rc::Rc;
 
 pub use backend::*;
 
+/// Scene payload and warm-pool matching metadata for [`RendererPageHost::acquire_pooled_with_meshes`].
+pub struct PooledSceneRequest<'a> {
+    pub input: serde_json::Value,
+    pub meshes: Option<&'a SceneMeshBuffers>,
+    pub sequence: u64,
+    pub scene_key: Option<String>,
+    pub case_scene: Option<CaseCanvasScene<'a>>,
+    pub initial_pose: Option<&'a str>,
+    pub initial_display_state: Option<serde_json::Value>,
+}
+
 /// Backend-selected warm-pool capacity: Layout 3D, Keycaps 3D and Case 3D
 /// canvases all stay warm simultaneously across intra-project switches.
 /// The wasm backend parks canvases here; the native backend has no canvases.

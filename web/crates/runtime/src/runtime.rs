@@ -359,6 +359,7 @@ impl Drop for ProjectDeletionLease {
 }
 
 mod collision;
+pub use collision::CollisionQueryContext;
 mod effects;
 mod export_bytes;
 mod exports;
