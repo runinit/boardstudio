@@ -197,6 +197,18 @@ fn preset(id: MatrixPresetId) -> &'static Preset {
     &PRESETS[index]
 }
 
+// `preset` indexes `PRESETS` by position; reordering the array fails the build.
+const _: () = assert!(
+    matches!(PRESETS[0].id, MatrixPresetId::MxSolder)
+        && matches!(PRESETS[1].id, MatrixPresetId::MxHotswap)
+        && matches!(PRESETS[2].id, MatrixPresetId::ChocSolder)
+        && matches!(PRESETS[3].id, MatrixPresetId::ChocHotswap)
+        && matches!(PRESETS[4].id, MatrixPresetId::MxRgb)
+        && matches!(PRESETS[5].id, MatrixPresetId::ChocRgb)
+        && matches!(PRESETS[6].id, MatrixPresetId::MxHotswapRgb)
+        && matches!(PRESETS[7].id, MatrixPresetId::ChocHotswapRgb)
+);
+
 pub async fn resolve(
     id: MatrixPresetId,
     entries: &[CatalogEntry],

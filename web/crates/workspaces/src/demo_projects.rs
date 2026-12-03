@@ -210,7 +210,7 @@ const SPLIT42_GASKET_HALF_SHIFT: f64 = 10.0;
 
 #[cfg(test)]
 fn split42(name: &str) -> ProjectDoc {
-    try_split42(name).unwrap_or_else(|_| demo_shell(name))
+    try_split42(name).expect("build the Split 42 demo")
 }
 
 fn try_split42(name: &str) -> Result<ProjectDoc, String> {
@@ -460,7 +460,9 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
 }
 
 impl DemoProject {
-    pub(crate) fn document(self) -> ProjectDoc {
+    /// Build the demo document; a bundled-definition or engine failure is
+    /// reported to the caller instead of opening an empty shell.
+    pub(crate) fn document(self) -> Result<ProjectDoc, String> {
         let name = self.name;
         let result = match self.layout {
             DemoLayout::Studio60 => single_matrix(
@@ -485,6 +487,6 @@ impl DemoProject {
             ),
             DemoLayout::Split42 => try_split42(name),
         };
-        result.unwrap_or_else(|_| demo_shell(name))
+        result.map_err(|error| format!("Cannot build the {name} demo: {error}"))
     }
 }

@@ -186,9 +186,9 @@ pub fn parse_forms(source: &str) -> Result<Vec<Expr>> {
     Ok(forms)
 }
 
-/// JSON-quote a string; `&str` serialization is infallible, with a manual escape fallback.
+/// JSON-quote a string, as `serde_json::to_string` does, without a fallible path.
 pub(crate) fn quote_json_string(text: &str) -> String {
-    serde_json::to_string(text).unwrap_or_else(|_| format!("\"{}\"", text.escape_default()))
+    serde_json::Value::String(text.to_owned()).to_string()
 }
 
 /// Serialize a node back to text; strings use JSON quoting.

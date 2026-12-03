@@ -177,5 +177,5 @@ pub(super) fn js_message_or(value: JsValue, fallback: &str) -> String {
 }
 
 pub(super) fn js_error(error: JsValue) -> CadWorkerError {
-    CadWorkerError(js_message_or(error, "JavaScript CAD provider failure"))
+    CadWorkerError(js_message_or(error, "JavaScript CAD worker failure"))
 }

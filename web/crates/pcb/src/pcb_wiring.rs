@@ -960,7 +960,8 @@ fn fresh_net_id(document: &ProjectDoc, operation: u64) -> String {
             return id;
         }
     }
-    format!("pcb-net-{operation}-fallback")
+    // The document holds finitely many nets, so a free suffix exists long before `u64` runs out.
+    unreachable!("net ID suffix space exhausted")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

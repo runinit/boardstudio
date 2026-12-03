@@ -332,13 +332,13 @@ fn DemoTray(mut open: Signal<bool>) -> Element {
                         let rt = runtime.clone();
                         rsx! {
                             article { class: "library-demo-card",
-                                LibraryPreview { preview: preview(&doc), fallback: demo.name.to_owned() }
+                                LibraryPreview { preview: doc.as_ref().ok().and_then(preview), fallback: demo.name.to_owned() }
                                 div { class: "min-w-0",
                                     h3 { class: "project-card-title !mt-0", "{demo.name}" }
                                     p { class: "project-card-meta !mt-0.5", "{demo.summary}" }
                                 }
                                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, class: "w-full mt-auto", onclick: move |_| {
-                                    match rt.open_demo_copy(doc.clone()) {
+                                    match doc.clone().and_then(|doc| rt.open_demo_copy(doc)) {
                                         Ok(()) => { close_project_menu(); dismiss_browser(browser); }
                                         Err(err) => rt.report(err),
                                     }

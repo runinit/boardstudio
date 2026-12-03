@@ -9,7 +9,8 @@ fn split_42_projects_both_halves_with_role_palette() {
         .iter()
         .find(|demo| demo.name == "Split 42")
         .unwrap()
-        .document();
+        .document()
+        .expect("build demo");
     let board_id = doc.boards[0].id.clone();
     let snap = AcceptedSnapshot {
         session_epoch: SessionEpoch(1),

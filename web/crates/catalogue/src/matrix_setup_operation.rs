@@ -133,8 +133,10 @@ pub fn next_matrix_id(
         {
             return candidate;
         }
+        // The project holds finitely many matrices, parts and definitions, so a
+        // free candidate exists long before `u64` runs out.
         let Some(incremented) = next.checked_add(1) else {
-            return candidate;
+            unreachable!("matrix ID space exhausted");
         };
         next = incremented;
     }

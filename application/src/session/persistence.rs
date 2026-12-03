@@ -197,6 +197,10 @@ impl Session {
         else {
             return;
         };
+        // A save only starts for an accepted project, and `accepted` is only ever
+        // replaced, never cleared, so this arm is defensive. Its result has no
+        // document to report against; a pending close still settles in
+        // `Session::complete` once `pending_save` is empty.
         let Some(accepted) = self.model.accepted.as_ref() else {
             if let Some(operation) = pending.operation {
                 self.settle(operation, TerminalOutcome::Superseded, effects);

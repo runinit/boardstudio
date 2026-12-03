@@ -51,12 +51,14 @@ pub fn build_operation(
             ..
         } => key::build_key_operation(
             matrix,
-            *row,
-            *column,
-            *offset,
-            *shift,
-            *mirror_target,
-            half_exception.as_ref(),
+            key::KeyContext {
+                row: *row,
+                column: *column,
+                offset: *offset,
+                shift: *shift,
+                mirror_target: *mirror_target,
+                half_exception: half_exception.as_ref(),
+            },
             field,
             value,
         ),

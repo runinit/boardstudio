@@ -72,7 +72,8 @@ pub fn js_to_fixed(value: f64, digits: usize) -> String {
     if !value.is_finite() || value.abs() >= 1e21 {
         return js_number(value);
     }
-    let expansion = format!("{:.60}", value.abs());
+    // At least one digit past `digits` so rounding always sees its guard digit.
+    let expansion = format!("{:.*}", digits.max(59) + 1, value.abs());
     let (integer, fraction) = expansion.split_once('.').unwrap_or((&expansion, ""));
     let mut kept: Vec<u8> = integer
         .bytes()

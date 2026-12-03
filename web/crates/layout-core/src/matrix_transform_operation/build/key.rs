@@ -12,18 +12,30 @@ use boardstudio_model::model::{
     EditOperation, Follow, HalfExceptionState, Matrix, MatrixAnchor, MirroredItemKind, Vec2,
 };
 
-#[expect(clippy::too_many_arguments)]
+/// The selected key's current state, as captured in its transform fields.
+pub(super) struct KeyContext<'a> {
+    pub(super) row: u32,
+    pub(super) column: u32,
+    pub(super) offset: Vec2,
+    pub(super) shift: Vec2,
+    pub(super) mirror_target: bool,
+    pub(super) half_exception: Option<&'a KeyHalfException>,
+}
+
 pub(super) fn build_key_operation(
     matrix: &Matrix,
-    row: u32,
-    column: u32,
-    offset: Vec2,
-    shift: Vec2,
-    mirror_target: bool,
-    half_exception: Option<&KeyHalfException>,
+    key: KeyContext<'_>,
     field: MatrixTransformField,
     value: MatrixTransformValue,
 ) -> Result<EditOperation, String> {
+    let KeyContext {
+        row,
+        column,
+        offset,
+        shift,
+        mirror_target,
+        half_exception,
+    } = key;
     use MatrixTransformField as Field;
     use MatrixTransformValue as Value;
     match (field, value) {

@@ -55,10 +55,11 @@ pub static SPECS: &[&GeneratorSpec] = &[
 ];
 
 /// The registry of bundled generators.
+#[allow(
+    clippy::expect_used,
+    reason = "bundled declarations are compile-time data validated by the registry tests"
+)]
 pub fn bundled() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        Registry::new(SPECS)
-            .unwrap_or_else(|err| panic!("bundled generator declarations are valid: {err}"))
-    })
+    REGISTRY.get_or_init(|| Registry::new(SPECS).expect("bundled generator declarations are valid"))
 }

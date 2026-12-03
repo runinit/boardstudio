@@ -11,6 +11,7 @@ fn build_demo(name: &str) -> ProjectDoc {
         .find(|d| d.name == name)
         .expect("demo")
         .document()
+        .expect("build demo")
 }
 
 #[test]
@@ -774,9 +775,10 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
     };
     for demo in DEMO_PROJECTS {
         let name = demo.name;
-        let mut builder = DemoBuilder::open(demo.document()).expect("open demo");
+        let mut builder =
+            DemoBuilder::open(demo.document().expect("build demo")).expect("open demo");
         let accepted = CoreEngine::new()
-            .open(demo.document())
+            .open(demo.document().expect("build demo"))
             .expect("reopen demo")
             .scene
             .board_contours;
@@ -792,7 +794,7 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
                 .map(|layer| layer.z)
                 .fold(f64::INFINITY, f64::min)
         };
-        let before = case(&demo.document());
+        let before = case(&demo.document().expect("build demo"));
         let (doc, _) = builder
             .commit(EditOperation::ApplyMechanicalEdit {
                 edit: Box::new(MechanicalEdit {
@@ -854,12 +856,13 @@ fn demo_battery_presets_fit_or_explain() {
     for demo in DEMO_PROJECTS {
         let name = demo.name;
         let accepted = CoreEngine::new()
-            .open(demo.document())
+            .open(demo.document().expect("build demo"))
             .expect("reopen demo")
             .scene
             .board_contours;
         for preset in BATTERY_PRESETS {
-            let mut builder = DemoBuilder::open(demo.document()).expect("open demo");
+            let mut builder =
+                DemoBuilder::open(demo.document().expect("build demo")).expect("open demo");
             builder
                 .commit(change(MechanicalChange::SetBatteryEnabled(true)))
                 .expect("enable battery");

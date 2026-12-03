@@ -308,7 +308,8 @@ pub(crate) fn unique_suffixed_id(root: &str, used: impl Fn(&str) -> bool) -> Str
             return candidate;
         }
     }
-    format!("{root}-fallback")
+    // `used` describes a finite set, so a free suffix exists long before `u64` runs out.
+    unreachable!("ID suffix space exhausted for {root}")
 }
 
 /// [`unique_suffixed_id`] bounded to suffixes 2..=1024 (`None` when exhausted).
