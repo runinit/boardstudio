@@ -100,13 +100,17 @@ pub fn position_resolver(
             let Some(board) = board_of(document, &board_id) else {
                 return Resolution::Retire("The board no longer exists.".into());
             };
-            if selected_part_ids.iter().any(|selected_id| {
-                !board.part_ids.contains(selected_id) || part_of(document, selected_id).is_none()
-            }) {
+            let Some(selected_parts) = selected_part_ids
+                .iter()
+                .filter(|selected_id| board.part_ids.contains(selected_id))
+                .map(|selected_id| part_of(document, selected_id))
+                .collect::<Option<Vec<_>>>()
+                .filter(|parts| parts.len() == selected_part_ids.len())
+            else {
                 return Resolution::Retire(
                     "A selected part no longer exists; the position was not changed.".into(),
                 );
-            }
+            };
             // Ticket 13: typed positions are board-space, so an anchored part
             // edits from its evaluated pose while a detached part edits from
             // its stored half-frame pose.
@@ -127,10 +131,9 @@ pub fn position_resolver(
                 x: at.x - base.x,
                 y: at.y - base.y,
             };
-            let positions = selected_part_ids
-                .iter()
-                .map(|selected_id| {
-                    let selected = part_of(document, selected_id).expect("checked above");
+            let positions = selected_parts
+                .into_iter()
+                .map(|selected| {
                     let board_at = boardstudio_core_kernel::matrix::layout::evaluated_part_pose(
                         document, selected,
                     )

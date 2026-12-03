@@ -149,6 +149,9 @@ pub fn start_offline_worker(
         .map(|asset| JsValue::from_str(&format!("{scope_url}{asset}")))
         .collect();
 
+    // `STARTED` guarantees these four `ServiceWorkerGlobalScope` handlers are
+    // registered at most once for the worker's process lifetime, so `.forget()`
+    // does not leak repeated registrations.
     let install_cache = cache_name.clone();
     let install = Closure::<dyn FnMut(ExtendableEvent)>::new(move |event: ExtendableEvent| {
         let _ = event.wait_until(&future_to_promise(install_policy(

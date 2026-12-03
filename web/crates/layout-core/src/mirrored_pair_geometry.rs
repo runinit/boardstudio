@@ -92,8 +92,10 @@ pub fn project_mirrored_pair(
     if !center.x.is_finite() || !center.y.is_finite() {
         return Err("The placement point must be finite.".into());
     }
+    let Some(board_id) = matrix.board_id.as_deref().filter(|id| !id.is_empty()) else {
+        return Err("The mirrored pair needs distinct live layout and matrix identities.".into());
+    };
     if matrix.id.is_empty()
-        || matrix.board_id.as_deref().is_none_or(str::is_empty)
         || ids.right_matrix_id.is_empty()
         || ids.left_layout_id.is_empty()
         || ids.right_layout_id.is_empty()
@@ -112,7 +114,7 @@ pub fn project_mirrored_pair(
         return Err("The mirrored pair placement is outside the supported range.".into());
     }
 
-    let board_id = matrix.board_id.clone().expect("validated board identity");
+    let board_id = board_id.to_owned();
     let left_layout = Layout {
         id: ids.left_layout_id.clone(),
         name: left_name.to_owned(),

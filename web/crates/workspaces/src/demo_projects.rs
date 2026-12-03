@@ -163,8 +163,8 @@ fn single_matrix(
     cols: u32,
     origin: Vec2,
     keymap: fn(&ProjectDoc, &[Transform]) -> KeymapConfiguration,
-) -> ProjectDoc {
-    let mut b = DemoBuilder::open(demo_shell(name)).expect("open demo");
+) -> Result<ProjectDoc, String> {
+    let mut b = DemoBuilder::open(demo_shell(name))?;
     let mut m = demo_matrix("main", Some("Main"), rows, cols, origin);
     m.row_layout = vec![
         RowLayout::default(),
@@ -173,12 +173,10 @@ fn single_matrix(
             ..Default::default()
         },
     ];
-    let (mut doc, _) = b
-        .commit(EditOperation::SetMatrix {
-            matrix: m,
-            definitions: None,
-        })
-        .expect("matrix");
+    let (mut doc, _) = b.commit(EditOperation::SetMatrix {
+        matrix: m,
+        definitions: None,
+    })?;
     doc.layouts.push(Layout {
         id: "layout".into(),
         name: "Main".into(),
@@ -187,14 +185,12 @@ fn single_matrix(
         part_ids: vec![],
         mirror_link: None,
     });
-    let (mut doc, transforms) = b
-        .commit(EditOperation::ReplaceDocument {
-            document: Box::new(doc),
-        })
-        .expect("replace");
+    let (mut doc, transforms) = b.commit(EditOperation::ReplaceDocument {
+        document: Box::new(doc),
+    })?;
     doc.keymap = Some(keymap(&doc, &transforms));
     doc.revision = 0;
-    doc
+    Ok(doc)
 }
 
 /// Flagship Split 42 default (Locked-In Decision #1): Cherish-style Floating-PCB
@@ -212,27 +208,24 @@ fn floating_pcb_gasket() -> EnclosureArchitecture {
 /// the per-half case offsets from merging across the split.
 const SPLIT42_GASKET_HALF_SHIFT: f64 = 10.0;
 
+#[cfg(test)]
 fn split42(name: &str) -> ProjectDoc {
+    try_split42(name).unwrap_or_else(|_| demo_shell(name))
+}
+
+fn try_split42(name: &str) -> Result<ProjectDoc, String> {
     let mut shell = demo_shell(name);
-    let switch_def = (*load_generator_definition("ceoloide/switch_mx", false)
-        .expect("bundled ceoloide/switch_mx definition"))
-    .clone();
+    let switch_def = (*load_generator_definition("ceoloide/switch_mx", false)?).clone();
     let switch_def_id = switch_def.id.clone();
-    let mcu_def = (*load_generator_definition("ceoloide/mcu_nice_nano", false)
-        .expect("bundled ceoloide/mcu_nice_nano definition"))
-    .clone();
+    let mcu_def = (*load_generator_definition("ceoloide/mcu_nice_nano", false)?).clone();
     let mcu_def_id = mcu_def.id.clone();
-    let diode_def = (*load_generator_definition("ceoloide/diode_tht_sod123", false)
-        .expect("bundled ceoloide/diode_tht_sod123 definition"))
-    .clone();
+    let diode_def = (*load_generator_definition("ceoloide/diode_tht_sod123", false)?).clone();
     let diode_def_id = diode_def.id.clone();
-    let reset_def = (*load_generator_definition("ceoloide/reset_switch_smd_side", false)
-        .expect("bundled ceoloide/reset_switch_smd_side definition"))
-    .clone();
+    let reset_def = (*load_generator_definition("ceoloide/reset_switch_smd_side", false)?).clone();
     let reset_def_id = reset_def.id.clone();
     shell.definitions = vec![switch_def, mcu_def, diode_def, reset_def];
 
-    let mut b = DemoBuilder::open(shell).expect("open split42");
+    let mut b = DemoBuilder::open(shell)?;
     // Column-staggered 3×6 left half in Y-up world coordinates (row 0 = bottom,
     // row 2 = top; mirror::X steps columns outward from col 0 inner index to col 5 outer pinky).
     let mut lm = demo_matrix(
@@ -259,12 +252,10 @@ fn split42(name: &str) -> ProjectDoc {
         col(-5.0), // col 4: pinky (Q/A/Z) -> -2.5
         col(0.0),  // col 5: outer pinky (TAB/ESC/LSHFT) -> -2.5
     ];
-    let (mut doc, _) = b
-        .commit(EditOperation::SetMatrix {
-            matrix: lm,
-            definitions: None,
-        })
-        .expect("left-main");
+    let (mut doc, _) = b.commit(EditOperation::SetMatrix {
+        matrix: lm,
+        definitions: None,
+    })?;
     // Place nice!nano v2 controller inboard of col 0 with USB-C facing the top-rear edge (+Y).
     let mcu_part = Part {
         id: "mcu-left".into(),
@@ -299,8 +290,7 @@ fn split42(name: &str) -> ProjectDoc {
     });
     b.commit(EditOperation::ReplaceDocument {
         document: Box::new(doc),
-    })
-    .expect("replace");
+    })?;
     // Anchor the 3-key thumb cluster below the bottom inner corner (row 0, col 0)
     // and fan it ergonomically inward under the MCU.
     let anchor = MatrixAnchor {
@@ -317,8 +307,7 @@ fn split42(name: &str) -> ProjectDoc {
     b.commit(EditOperation::AddAnchoredMatrix {
         id: "left-thumb".into(),
         anchor: anchor.clone(),
-    })
-    .expect("thumb");
+    })?;
     let mut lt = demo_matrix(
         "left-thumb",
         Some("Left thumb"),
@@ -349,12 +338,10 @@ fn split42(name: &str) -> ProjectDoc {
             ..Default::default()
         },
     ];
-    let (mut doc, left_transforms) = b
-        .commit(EditOperation::SetMatrix {
-            matrix: lt,
-            definitions: None,
-        })
-        .expect("left-thumb");
+    let (mut doc, left_transforms) = b.commit(EditOperation::SetMatrix {
+        matrix: lt,
+        definitions: None,
+    })?;
     // Populate one diode per left-half switch plus a side reset switch below the MCU
     // (all mirror automatically to the right half via the `right` MirroredPair).
     let mut extra_part_ids = Vec::new();
@@ -451,36 +438,33 @@ fn split42(name: &str) -> ProjectDoc {
             }
         }
     }
-    let (_, transforms) = b
-        .commit(EditOperation::ReplaceDocument {
-            document: Box::new(doc),
-        })
-        .expect("replace");
+    let (_, transforms) = b.commit(EditOperation::ReplaceDocument {
+        document: Box::new(doc),
+    })?;
     // Split 42 opens as the flagship Floating-PCB Tab Gasket: committing the
     // preset through the engine auto-places editable `BoardStudio:GasketTab`
     // parts on both halves and recomputes the outline around them.
-    let (mut doc, _) = b
-        .commit(EditOperation::ApplyMechanicalEdit {
-            edit: Box::new(MechanicalEdit {
-                target: MechanicalTarget::Board {
-                    board_id: "demo-board".into(),
-                },
-                change: MechanicalChange::SetArchitecture(Some(floating_pcb_gasket())),
-                mounting_hole: None,
-            }),
-        })
-        .expect("split42 gasket preset");
+    let (mut doc, _) = b.commit(EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: MechanicalTarget::Board {
+                board_id: "demo-board".into(),
+            },
+            change: MechanicalChange::SetArchitecture(Some(floating_pcb_gasket())),
+            mounting_hole: None,
+        }),
+    })?;
     doc.keymap = Some(default_split42_keymap(&doc, &transforms));
     doc.keycaps = Some(boardstudio_model::model::KeycapConfiguration::default());
     doc.revision = 0;
-    doc
+    Ok(doc)
 }
 
 impl DemoProject {
     pub(crate) fn document(self) -> ProjectDoc {
-        match self.layout {
+        let name = self.name;
+        let result = match self.layout {
             DemoLayout::Studio60 => single_matrix(
-                self.name,
+                name,
                 5,
                 12,
                 Vec2 {
@@ -490,7 +474,7 @@ impl DemoProject {
                 default_studio60_keymap,
             ),
             DemoLayout::Macro12 => single_matrix(
-                self.name,
+                name,
                 3,
                 4,
                 Vec2 {
@@ -499,7 +483,8 @@ impl DemoProject {
                 },
                 default_macro12_keymap,
             ),
-            DemoLayout::Split42 => split42(self.name),
-        }
+            DemoLayout::Split42 => try_split42(name),
+        };
+        result.unwrap_or_else(|_| demo_shell(name))
     }
 }

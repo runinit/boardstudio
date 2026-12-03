@@ -77,10 +77,7 @@ pub fn use_board_inspector(
     let generation = {
         let mut tracker = context_generation.borrow_mut();
         if tracker.identity.as_ref() != Some(&context) {
-            tracker.value = tracker
-                .value
-                .checked_add(1)
-                .expect("board Inspector context generation exhausted");
+            tracker.value = tracker.value.wrapping_add(1);
             tracker.identity = Some(context.clone());
         }
         tracker.value

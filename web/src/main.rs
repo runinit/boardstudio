@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 #[cfg(all(target_arch = "wasm32", feature = "page"))]
 mod shell;
 

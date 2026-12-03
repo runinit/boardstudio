@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 //! The Parts workspace root, component browser, definition details and naming, generator
 //! settings, assemblies, custom and imported footprints, mechanical profiles and previews.
 //!

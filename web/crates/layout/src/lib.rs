@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 //! The Layout workspace's features, canvas, input handling, objects tree, matrix/outline/part
 //! inspectors, placement workflows, and vertical-slice `workspace` entrypoint.
 //!

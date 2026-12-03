@@ -31,18 +31,23 @@ fn remap_terminal_nets(
             if net_ids.is_empty() {
                 continue;
             }
-            let new_pads = candidate.terminals.get(terminal);
-            if net_ids.len() > 1 || new_pads.is_none_or(Vec::is_empty) {
+            let mut net_iter = net_ids.into_iter();
+            let (Some(net_id), None) = (net_iter.next(), net_iter.next()) else {
+                // `net_ids` is non-empty (checked above), so `next()` is `Some` iff len == 1.
                 return Err(format!(
                     "Cannot apply these generator settings: assigned {terminal} terminal pads would be lost or are split across nets."
                 ));
-            }
-            assignments.push((
-                part.id.clone(),
-                old_pads.clone(),
-                new_pads.expect("checked above").clone(),
-                net_ids.into_iter().next().expect("one assigned net"),
-            ));
+            };
+            let Some(new_pads) = candidate
+                .terminals
+                .get(terminal)
+                .filter(|pads| !pads.is_empty())
+            else {
+                return Err(format!(
+                    "Cannot apply these generator settings: assigned {terminal} terminal pads would be lost or are split across nets."
+                ));
+            };
+            assignments.push((part.id.clone(), old_pads.clone(), new_pads.clone(), net_id));
         }
     }
     let mut old_pads_by_part = BTreeMap::<String, BTreeSet<String>>::new();

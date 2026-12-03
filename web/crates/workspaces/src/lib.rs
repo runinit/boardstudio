@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 //! Combined Library, Keymap, Keycaps, Export, and Setup Guide workspaces.
 //!
 //! Every module compiles on every target behind the `host::dom` and

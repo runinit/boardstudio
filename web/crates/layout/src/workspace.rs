@@ -15,6 +15,7 @@ mod types;
 mod view;
 
 #[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(feature = "test-support", allow(clippy::unwrap_used))]
 pub mod test_support;
 
 pub use crate::part_placement::ComponentPlacementAction;

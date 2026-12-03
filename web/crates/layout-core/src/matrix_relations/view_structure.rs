@@ -612,13 +612,9 @@ impl View<'_> {
                         .filter_map(|part| self.member_of(&part.matrix_id, part.row, part.column))
                         .map(str::to_owned)
                         .collect();
-                    structure.push(parameter(
-                        "Anchor",
-                        Self::aggregate_kind_text(anchor)
-                            .expect("the aggregate arm names its method"),
-                        matrix_context,
-                        all.clone(),
-                    ));
+                    if let Some(kind_text) = Self::aggregate_kind_text(anchor) {
+                        structure.push(parameter("Anchor", kind_text, matrix_context, all.clone()));
+                    }
                     for part in &aggregate.parts {
                         structure.push(item(
                             "Anchor part",

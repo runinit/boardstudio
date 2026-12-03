@@ -184,10 +184,17 @@ pub fn name(id: MatrixPresetId) -> &'static str {
 }
 
 fn preset(id: MatrixPresetId) -> &'static Preset {
-    PRESETS
-        .iter()
-        .find(|preset| preset.id == id)
-        .expect("all preset ids are listed")
+    let index = match id {
+        MatrixPresetId::MxSolder => 0,
+        MatrixPresetId::MxHotswap => 1,
+        MatrixPresetId::ChocSolder => 2,
+        MatrixPresetId::ChocHotswap => 3,
+        MatrixPresetId::MxRgb => 4,
+        MatrixPresetId::ChocRgb => 5,
+        MatrixPresetId::MxHotswapRgb => 6,
+        MatrixPresetId::ChocHotswapRgb => 7,
+    };
+    &PRESETS[index]
 }
 
 pub async fn resolve(

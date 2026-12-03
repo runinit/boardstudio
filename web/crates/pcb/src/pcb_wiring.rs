@@ -954,14 +954,13 @@ fn part_net_resolver(
 }
 
 fn fresh_net_id(document: &ProjectDoc, operation: u64) -> String {
-    let mut suffix = 0u64;
-    loop {
+    for suffix in 0_u64.. {
         let id = format!("pcb-net-{operation}-{suffix}");
         if !document.nets.iter().any(|net| net.id == id) {
             return id;
         }
-        suffix = suffix.checked_add(1).expect("net identity space exhausted");
     }
+    format!("pcb-net-{operation}-fallback")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

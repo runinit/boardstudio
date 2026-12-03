@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 //! The Case workspace: workspace container (`workspace`), case viewer,
 //! mechanical settings, closure clearance, and CAD presentation. The shared 3D viewer
 //! (`<Viewport3D />`), case display preferences, and assembly layers live in

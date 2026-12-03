@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 //! Worker entry points packaged by wasm-pack (`cad-worker`, `mechanical-worker`, `service-worker`).
 //! The page is the `boardstudio-web` bin. Worker services live in `boardstudio-web-worker-host`.
 

@@ -99,11 +99,10 @@ mod ui {
         }
         let mut digits = Vec::new();
         while value > 0 {
-            digits.push(DIGITS[(value % 36) as usize]);
+            digits.push(DIGITS[(value % 36) as usize] as char);
             value /= 36;
         }
-        digits.reverse();
-        String::from_utf8(digits).expect("base-36 digits are valid UTF-8")
+        digits.into_iter().rev().collect()
     }
 }
 

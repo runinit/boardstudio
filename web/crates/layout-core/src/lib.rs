@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 //! Pure Layout workspace state logic shared by the objects tree and the outline
 //! lifecycle: matrix transforms and relations, mirrored-pair geometry, anchor
 //! picking, outline planning and snapping. Everything here compiles natively so

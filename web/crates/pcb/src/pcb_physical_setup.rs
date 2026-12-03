@@ -577,8 +577,12 @@ fn setup_resolver(
             | PhysicalSetupIntent::ProjectTransport(_)
             | PhysicalSetupIntent::ProjectReversibleLayout(_)
             | PhysicalSetupIntent::CaseTransport(_)) => {
-                let setup = setup_intent(&accepted.document, &owner, intent, seed)
-                    .expect("every project setup intent maps to a catalogue intent");
+                let Some(setup) = setup_intent(&accepted.document, &owner, intent, seed) else {
+                    return Resolution::Retire(
+                        "This physical setup intent is not supported for the selected board."
+                            .into(),
+                    );
+                };
                 match boardstudio_web_catalogue::catalogue::prepare_physical_setup_proposal_with_pair(
                     &accepted.document,
                     setup,
@@ -667,12 +671,11 @@ fn fresh_id(document: &ProjectDoc, prefix: &str, operation: u64) -> String {
         })
         .unwrap_or_default();
     let mut candidate = format!("{prefix}-{operation}");
-    let mut suffix = 1_u32;
-    while existing.contains(candidate.as_str()) {
+    for suffix in 1_u32.. {
+        if !existing.contains(candidate.as_str()) {
+            return candidate;
+        }
         candidate = format!("{prefix}-{operation}-{suffix}");
-        suffix = suffix
-            .checked_add(1)
-            .expect("physical setup ID suffix exhausted");
     }
     candidate
 }

@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 //! The PCB workspace: the `PcbWorkspace` root, wiring, routed-board references,
 //! module footprints and the module inspector, physical setup, layers, the PCB
 //! scene, and the legacy firmware-position map.

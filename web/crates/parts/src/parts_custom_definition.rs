@@ -302,10 +302,13 @@ pub(crate) fn unique_suffixed_id(root: &str, used: impl Fn(&str) -> bool) -> Str
     if !used(root) {
         return root.to_owned();
     }
-    (2_u64..)
-        .map(|suffix| format!("{root}-{suffix}"))
-        .find(|candidate| !used(candidate))
-        .expect("suffix space is unbounded")
+    for suffix in 2_u64.. {
+        let candidate = format!("{root}-{suffix}");
+        if !used(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{root}-fallback")
 }
 
 /// [`unique_suffixed_id`] bounded to suffixes 2..=1024 (`None` when exhausted).
