@@ -6,16 +6,34 @@
 use boardstudio_model::model::Vec2;
 use std::fmt::Write;
 
-/// Format `points` as the space-separated `x,y` pairs an SVG `polygon` takes.
-pub fn polygon_points(points: &[Vec2]) -> String {
-    let mut out = String::with_capacity(points.len() * 14);
-    for (index, point) in points.iter().enumerate() {
+/// Format `(x, y)` pairs joined by `separator` into a pre-sized SVG string.
+pub fn join_xy_pairs(points: impl IntoIterator<Item = (f64, f64)>, separator: &str) -> String {
+    let iter = points.into_iter();
+    let (lower, _) = iter.size_hint();
+    let mut out = String::with_capacity(lower * (13 + separator.len()));
+    for (index, (x, y)) in iter.enumerate() {
         if index > 0 {
-            out.push(' ');
+            out.push_str(separator);
         }
-        let _ = write!(out, "{},{}", point.x, point.y);
+        let _ = write!(out, "{x},{y}");
     }
     out
+}
+
+/// Format `points` as the space-separated `x,y` pairs an SVG `polygon` takes.
+pub fn polygon_points(points: &[Vec2]) -> String {
+    polygon_points_joined(points, " ")
+}
+
+/// Format an iterator of `Vec2` points joined by `separator` (e.g., `" "` or `"L"`).
+pub fn polygon_points_joined<'a>(
+    points: impl IntoIterator<Item = &'a Vec2>,
+    separator: &str,
+) -> String {
+    join_xy_pairs(
+        points.into_iter().map(|point| (point.x, point.y)),
+        separator,
+    )
 }
 
 /// Format a 2D display polygon (such as a board outline contour) for SVG,

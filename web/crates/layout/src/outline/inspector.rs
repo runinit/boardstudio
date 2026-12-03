@@ -351,13 +351,10 @@ fn contour_preview(contours: &[Contour]) -> Option<(String, Vec<(String, bool)>)
     let paths = contours
         .iter()
         .map(|contour| {
-            let points = contour
-                .points
-                .iter()
-                .map(|point| format!("{},{}", point.x, point.y))
-                .collect::<Vec<_>>()
-                .join(" ");
-            (points, contour.hole)
+            (
+                boardstudio_web_ui_shared::svg_points::polygon_points(&contour.points),
+                contour.hole,
+            )
         })
         .collect();
     Some((view_box, paths))

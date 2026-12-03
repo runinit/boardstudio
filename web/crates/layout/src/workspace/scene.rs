@@ -5,13 +5,14 @@ use crate::outline::{OutlineInspectorData, OutlinePointCanvasOverlay, OutlineRun
 use crate::workspace::canvas::{LayoutCanvasScene, SceneHighlights, SceneLayers, SceneViewport};
 use crate::workspace::canvas_adapter::LayoutPointer;
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
-use boardstudio_model::model::{OutlineBridge, Part, SceneDelta, Vec2};
+use boardstudio_model::model::{OutlineBridge, Part, SceneDelta};
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_model::finding_navigation::FocusedFinding;
 use boardstudio_web_ui_model::selection::SelectionAdapter;
 use boardstudio_web_ui_model::split_focus;
 use boardstudio_web_ui_model::state::LayerVisibility;
 use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
+use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::viewport_3d::morph::render_morphed_stage;
 use boardstudio_web_ui_shared::viewport_3d::morph::use_stage_morph;
 use boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retention;
@@ -40,14 +41,6 @@ pub(crate) use overlays::{use_canvas_selection_state, use_outline_overlay};
 #[cfg(test)]
 pub(crate) use stage_3d::{Layout3dViewerInput, ProjectedStagePoint};
 pub(crate) use stage_3d::{Stage3dBridge, use_live_stage_3d_bridge};
-
-pub(crate) fn polygon_points(points: &[Vec2]) -> String {
-    points
-        .iter()
-        .map(|p| format!("{},{}", p.x, p.y))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
 
 /// The canvas layer flags behind a `LayerVisibility` state: each entry of the
 /// hidden set switches one scene layer off, and footprints need both their

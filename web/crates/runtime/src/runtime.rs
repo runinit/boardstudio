@@ -52,12 +52,7 @@ use boardstudio_web_host::cad_jobs::{
 
 pub(crate) fn content_fingerprint(input: &impl serde::Serialize) -> Option<[u8; 32]> {
     let bytes = serde_json::to_vec(input).ok()?;
-    let hex = boardstudio_core_kernel::hash::sha256_hex(&bytes);
-    let mut digest = [0; 32];
-    for (index, byte) in digest.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
-    }
-    Some(digest)
+    Some(boardstudio_core_kernel::hash::sha256_bytes(&bytes))
 }
 
 fn new_cad_worker() -> Result<Rc<CadWorker>, String> {

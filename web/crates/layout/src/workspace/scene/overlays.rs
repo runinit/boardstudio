@@ -1,5 +1,5 @@
+use super::LayoutCanvasInputs;
 use super::stage_3d::ProjectedRail;
-use super::{LayoutCanvasInputs, polygon_points};
 use crate::mirrored_pair_geometry;
 use crate::objects::{
     self, LayoutSnapSettings, LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession,
@@ -25,6 +25,7 @@ use boardstudio_web_ui_model::state::LayerVisibility;
 use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
 use boardstudio_web_ui_model::tree::OwnedTreeCellAnchor;
 use boardstudio_web_ui_model::tree::tree_cell_anchor_for_owner;
+use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::FocusedFindingMarker;
 use boardstudio_web_ui_shared::{
     canvas_surface::{SceneBounds, SvgRef},

@@ -90,7 +90,7 @@ pub fn validate_geometry(
     definition: &PartDefinition,
     geometry: &FootprintGeometry,
 ) -> Result<(), String> {
-    if geometry.courtyard.iter().any(|point| !finite_point(*point)) {
+    if geometry.courtyard.iter().any(|point| !point.is_finite()) {
         return Err(format!("Invalid courtyard coordinate: {}", definition.id));
     }
 
@@ -102,8 +102,8 @@ pub fn validate_geometry(
         if pad.number.trim().is_empty() && pad.plated != Some(false) {
             return Err(format!("Empty electrical pad number: {}", pad.id));
         }
-        if !finite_point(pad.at)
-            || !finite_point(pad.size)
+        if !pad.at.is_finite()
+            || !pad.size.is_finite()
             || pad.size.x <= 0.0
             || pad.size.y <= 0.0
             || pad
@@ -116,8 +116,8 @@ pub fn validate_geometry(
     }
 
     for trace in &geometry.traces {
-        if !finite_point(trace.start)
-            || !finite_point(trace.end)
+        if !trace.start.is_finite()
+            || !trace.end.is_finite()
             || !trace.width.is_finite()
             || trace.width <= 0.0
             || trace
@@ -129,7 +129,7 @@ pub fn validate_geometry(
         }
     }
     for via in &geometry.vias {
-        if !finite_point(via.at)
+        if !via.at.is_finite()
             || !via.size.is_finite()
             || !via.drill.is_finite()
             || via.size <= 0.0
@@ -228,28 +228,24 @@ pub fn preview_svg(geometry: &FootprintGeometry) -> Result<String, String> {
 }
 
 fn validate_geometry_for_preview(geometry: &FootprintGeometry) -> Result<(), String> {
-    if geometry.courtyard.iter().any(|point| !finite_point(*point)) {
+    if geometry.courtyard.iter().any(|point| !point.is_finite()) {
         return Err("Footprint preview contains non-finite courtyard coordinates".into());
     }
     if geometry.pads.iter().any(|pad| {
-        !finite_point(pad.at) || !finite_point(pad.size) || pad.size.x <= 0.0 || pad.size.y <= 0.0
+        !pad.at.is_finite() || !pad.size.is_finite() || pad.size.x <= 0.0 || pad.size.y <= 0.0
     }) || geometry.traces.iter().any(|trace| {
-        !finite_point(trace.start)
-            || !finite_point(trace.end)
+        !trace.start.is_finite()
+            || !trace.end.is_finite()
             || !trace.width.is_finite()
             || trace.width <= 0.0
     }) || geometry
         .vias
         .iter()
-        .any(|via| !finite_point(via.at) || !via.size.is_finite() || via.size <= 0.0)
+        .any(|via| !via.at.is_finite() || !via.size.is_finite() || via.size <= 0.0)
     {
         return Err("Footprint preview contains invalid geometry".into());
     }
     Ok(())
-}
-
-fn finite_point(point: Vec2) -> bool {
-    point.x.is_finite() && point.y.is_finite()
 }
 
 fn number(value: f64) -> String {

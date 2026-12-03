@@ -95,7 +95,7 @@ struct Bounds {
 impl Bounds {
     fn from_points(points: &[Vec2]) -> Option<Self> {
         let first = *points.first()?;
-        if !finite_point(first) {
+        if !first.is_finite() {
             return None;
         }
         let mut bounds = Self {
@@ -105,7 +105,7 @@ impl Bounds {
             max_y: first.y,
         };
         for point in &points[1..] {
-            if !finite_point(*point) {
+            if !point.is_finite() {
                 return None;
             }
             bounds.min_x = bounds.min_x.min(point.x);
@@ -127,10 +127,6 @@ impl Bounds {
             Anchor::Max => max,
         }
     }
-}
-
-fn finite_point(point: Vec2) -> bool {
-    point.x.is_finite() && point.y.is_finite()
 }
 
 #[cfg(test)]
@@ -183,7 +179,7 @@ mod state_tests {
 pub fn transformed_envelope(part: &Part, definition: &PartDefinition) -> Result<Vec<Vec2>, String> {
     let local = if matches!(&definition.kind, PartKind::Switch) {
         match part.keycap.or(definition.keycap) {
-            Some(size) if finite_point(size) && size.x > 0.0 && size.y > 0.0 => {
+            Some(size) if size.is_finite() && size.x > 0.0 && size.y > 0.0 => {
                 vec![
                     Vec2 {
                         x: -size.x / 2.0,
@@ -220,13 +216,13 @@ pub fn transformed_envelope(part: &Part, definition: &PartDefinition) -> Result<
             .points
             .into_owned()
     };
-    if local.len() < 3 || local.iter().any(|point| !finite_point(*point)) {
+    if local.len() < 3 || local.iter().any(|point| !point.is_finite()) {
         return Err(format!(
             "{} has no supported alignment envelope",
             part.reference
         ));
     }
-    if !finite_point(part.pose.at) || !part.pose.rotation.is_finite() {
+    if !part.pose.at.is_finite() || !part.pose.rotation.is_finite() {
         return Err(format!("{} has an invalid accepted pose", part.reference));
     }
     let angle = part.pose.rotation.to_radians();

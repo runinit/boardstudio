@@ -13,6 +13,7 @@ use boardstudio_web_ui_model::split_focus::{self, SplitHalf};
 use boardstudio_web_ui_shared::footprint_graphics::{
     PadRenderStyle, render_footprint_graphics, render_pad_svg,
 };
+use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::prelude::*;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -766,14 +767,6 @@ fn PartContents(
             }
         }
     }
-}
-
-fn polygon_points(points: &[Vec2]) -> String {
-    points
-        .iter()
-        .map(|point| format!("{},{}", point.x, point.y))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(any(test, feature = "test-support"))]

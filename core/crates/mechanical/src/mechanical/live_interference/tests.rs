@@ -1,5 +1,5 @@
 use super::geometry::signed_gap;
-use super::lowering::{finite_point, support_points};
+use super::lowering::support_points;
 use super::*;
 use crate::geometry2d::{overlaps, points_bounds, regular_polygon};
 use crate::mechanical::keepouts::KeepoutKind;
@@ -1182,7 +1182,7 @@ fn signed_gap_never_clears_overlapping_aligned_rectangles() {
         (rect(5.0, 0.0, 15.0, 10.0), None),
     ] {
         let (gap, marker) = signed_gap(&square, None, &other, None);
-        assert!(finite_point(marker), "{other:?}");
+        assert!(marker.is_finite(), "{other:?}");
         match expected {
             Some(expected) => assert_close(gap, expected),
             None => assert!(gap < 0.0 && gap > -0.01, "gap={gap}"),

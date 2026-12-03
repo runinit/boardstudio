@@ -11,6 +11,7 @@ use boardstudio_model::model::{HardwareOutput, ModuleDefinition, PartDefinition,
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
 use boardstudio_web_ui_shared::local_pan_zoom::PanZoomSvg;
+use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_joined};
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
     collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
@@ -137,14 +138,6 @@ pub async fn load_horizontal_host_connector_definition() -> Result<PartDefinitio
     Ok(HOST_CONNECTOR.with(|cache| cache.get_or_init(|| definition).clone()))
 }
 
-fn svg_points(points: &[boardstudio_model::model::Vec2], separator: &str) -> String {
-    points
-        .iter()
-        .map(|point| format!("{},{}", point.x, point.y))
-        .collect::<Vec<_>>()
-        .join(separator)
-}
-
 /// Read-only rendering of the selected module snapshot's own board and circuit source geometry.
 #[component]
 pub fn ModuleSourcePreview(module: ModuleEntry) -> Element {
@@ -166,7 +159,7 @@ pub fn ModuleSourcePreview(module: ModuleEntry) -> Element {
         .contours
         .iter()
         .filter(|contour| !contour.points.is_empty())
-        .map(|contour| format!("M{}Z", svg_points(&contour.points, "L")))
+        .map(|contour| format!("M{}Z", polygon_points_joined(&contour.points, "L")))
         .collect::<Vec<_>>()
         .join(" ");
     let view_box = format!(
@@ -208,7 +201,7 @@ pub fn ModuleSourcePreview(module: ModuleEntry) -> Element {
                     g { transform: "scale(1,-1)",
                         path { d: "{board_path}", fill: "rgba(52,124,99,.2)", fill_rule: "evenodd", stroke: "var(--primary)", stroke_width: "0.35" }
                         for (index, points) in definition.board.holes.iter().enumerate() {
-                            polygon { key: "source-hole-{index}", points: svg_points(points, " "), fill: "var(--canvas)", stroke: "var(--muted-foreground)", stroke_width: "0.2" }
+                            polygon { key: "source-hole-{index}", points: polygon_points(points), fill: "var(--canvas)", stroke: "var(--muted-foreground)", stroke_width: "0.2" }
                         }
                         for (part, source) in circuit_parts {
                             { let mirror = if part.side == Side::Back { -1 } else { 1 };
@@ -216,7 +209,7 @@ pub fn ModuleSourcePreview(module: ModuleEntry) -> Element {
                               rsx! { g { key: "{part.id}", transform,
                                   title { "{part.reference} · {source.name}" }
                                   if !source.courtyard.is_empty() {
-                                      polygon { points: svg_points(&source.courtyard, " "), fill: "none", stroke: "var(--muted-foreground)", stroke_width: "0.2" }
+                                      polygon { points: polygon_points(&source.courtyard), fill: "none", stroke: "var(--muted-foreground)", stroke_width: "0.2" }
                                   }
                                   for pad in &source.pads {
                                       if let Some(drill) = pad.drill {

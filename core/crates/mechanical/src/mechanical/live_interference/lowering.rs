@@ -24,10 +24,6 @@ pub(super) fn valid_band(z: (f64, f64)) -> Option<(f64, f64)> {
     (z.0.is_finite() && z.1.is_finite() && z.1 > z.0).then_some(z)
 }
 
-pub(super) fn finite_point(point: Vec2) -> bool {
-    point.x.is_finite() && point.y.is_finite()
-}
-
 fn shape(points: Vec<Vec2>, z_band: (f64, f64), required: f64) -> Option<LoweredShape> {
     if !is_finite_polygon(&points) {
         return None;
@@ -59,9 +55,9 @@ pub(super) fn support_points(
     snapshot: &LiveClearanceSnapshot,
     support: &MechanicalGasketSupport,
 ) -> Option<Vec<Vec2>> {
-    if !finite_point(support.at)
-        || !finite_point(support.tangent)
-        || !finite_point(support.normal)
+    if !support.at.is_finite()
+        || !support.tangent.is_finite()
+        || !support.normal.is_finite()
         || !support.length.is_finite()
         || support.length <= 0.0
         || !support.width.is_finite()
@@ -146,7 +142,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             wall_required: snapshot.minimum_wall,
         }),
         DragTarget::Mount { mount, collection } => {
-            if !finite_point(mount.at) {
+            if !mount.at.is_finite() {
                 return None;
             }
             let radius = mount_radius(mount)?;
@@ -193,8 +189,8 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             wall_required: snapshot.clearance,
         }),
         DragTarget::Battery { battery } => {
-            if !finite_point(battery.at)
-                || !finite_point(battery.cable_exit)
+            if !battery.at.is_finite()
+                || !battery.cable_exit.is_finite()
                 || ![battery.size.x, battery.size.y, battery.size.z]
                     .iter()
                     .all(|value| value.is_finite() && *value > 0.0)

@@ -35,6 +35,13 @@ pub struct Vec2 {
     pub y: f64,
 }
 
+impl Vec2 {
+    /// Returns `true` if both coordinates are finite (`!NaN` and `!±∞`).
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Vec3 {
     pub x: f64,
@@ -375,5 +382,25 @@ mod support_polygon_tests {
         let input_copy = ring;
         assert!(!self_intersects(&ring));
         assert_eq!(ring, input_copy, "predicate must not mutate caller points");
+    }
+
+    #[test]
+    fn vec2_is_finite_rejects_nan_and_infinity() {
+        use crate::Vec2;
+        assert!(Vec2 { x: 1.0, y: -2.5 }.is_finite());
+        assert!(
+            !Vec2 {
+                x: f64::NAN,
+                y: 0.0
+            }
+            .is_finite()
+        );
+        assert!(
+            !Vec2 {
+                x: 0.0,
+                y: f64::INFINITY
+            }
+            .is_finite()
+        );
     }
 }

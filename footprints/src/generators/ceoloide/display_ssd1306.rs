@@ -8,6 +8,7 @@ use super::display_shared;
 use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::generators::util::join_numbers;
+use crate::generators::util::rect_ccw;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
@@ -212,15 +213,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         );
     }
     Ok(w.finish())
-}
-
-fn rect_ccw(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<boardstudio_contracts::Vec2> {
-    vec![
-        boardstudio_contracts::Vec2 { x: min_x, y: min_y },
-        boardstudio_contracts::Vec2 { x: max_x, y: min_y },
-        boardstudio_contracts::Vec2 { x: max_x, y: max_y },
-        boardstudio_contracts::Vec2 { x: min_x, y: max_y },
-    ]
 }
 
 /// Declarative top-face display window interface for 0.91" SSD1306 OLED modules.

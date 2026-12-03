@@ -1,6 +1,4 @@
-use super::lowering::{
-    Lowered, LoweredShape, finite_point, is_self_or_pair, lower, support_points, valid_band,
-};
+use super::lowering::{Lowered, LoweredShape, is_self_or_pair, lower, support_points, valid_band};
 use super::*;
 use crate::geometry2d::*;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
@@ -447,7 +445,7 @@ fn check_siblings(
         let Some(radius) = mount_radius(mount) else {
             continue;
         };
-        if !finite_point(mount.at) {
+        if !mount.at.is_finite() {
             continue;
         }
         let band = mount_z_band(
@@ -574,7 +572,7 @@ pub(super) fn evaluate(
     check_keepouts(snapshot, &lowered, &mut hits);
     check_walls(snapshot, &lowered, target, &mut hits);
     check_siblings(snapshot, &lowered, target, &mut hits);
-    hits.retain(|hit| hit.deficit_mm.is_finite() && finite_point(hit.marker_pose.at));
+    hits.retain(|hit| hit.deficit_mm.is_finite() && hit.marker_pose.at.is_finite());
     hits.sort_by(|a, b| {
         b.deficit_mm
             .total_cmp(&a.deficit_mm)

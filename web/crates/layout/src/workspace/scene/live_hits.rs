@@ -1,7 +1,8 @@
-use super::{LayoutCanvasInputs, polygon_points};
+use super::LayoutCanvasInputs;
 use crate::screen_scale::px_to_world;
 use boardstudio_application::Scope;
 use boardstudio_model::model::{Part, ProjectDoc, SceneDelta, Vec2};
+use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::prelude::*;
 
 /// One Layout live-interference outline: the dragged part's world footprint

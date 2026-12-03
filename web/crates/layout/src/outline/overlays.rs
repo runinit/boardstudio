@@ -13,6 +13,7 @@ use crate::canvas_interaction::{
 use crate::runtime::Runtime;
 use boardstudio_model::model::{EditPhase, Operation, OutlineFeature, Vec2, polygon_signed_area};
 use boardstudio_web_ui_shared::dom::{self, SvgElement};
+use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_joined};
 use dioxus::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -305,12 +306,8 @@ pub fn OutlinePointCanvasOverlay(
         .filter(|value| *value > 0.0)
         .unwrap_or(800.0);
     let handle_radius = width / screen_width * 12.0;
-    let rendered_point_string = rendered_points
-        .iter()
-        .chain(rendered_points.first())
-        .map(|point| format!("{},{}", point.x, point.y))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let rendered_point_string =
+        polygon_points_joined(rendered_points.iter().chain(rendered_points.first()), " ");
     rsx! {
         g { "aria-label": "Outline perimeter points",
             if let Some(snap) = guides().as_ref().filter(|snap| !snap.guides.is_empty()) {
@@ -507,11 +504,7 @@ pub fn OutlineDraftCanvasOverlay(
     let grid = grid_step(pitch, snap_settings.snap_fraction).unwrap_or_default();
     let geometry_snap = snap_settings.geometry_snap;
     let draft = canvas_ui.read().drawing_points.clone();
-    let point_string = draft
-        .iter()
-        .map(|point| format!("{},{}", point.x, point.y))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let point_string = polygon_points(&draft);
     let runtime = runtime.0.clone();
     let enabled = session.enabled;
     let board_id = session.board_id.clone();

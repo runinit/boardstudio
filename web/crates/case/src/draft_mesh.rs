@@ -2,9 +2,6 @@
 use boardstudio_model::model::{Pose3, Vec2, Vec3, polygon_contains, polygon_signed_area};
 use boardstudio_web_host::renderer_host::SceneMeshEntry;
 use std::collections::VecDeque;
-fn finite_point(point: Vec2) -> bool {
-    point.x.is_finite() && point.y.is_finite()
-}
 
 /// Ordered `(low, high)` Z band with positive thickness, in renderer `f32`.
 fn z_band(z: (f64, f64)) -> Option<(f32, f32)> {
@@ -55,7 +52,7 @@ fn turn(a: Vec2, b: Vec2, c: Vec2) -> f64 {
 }
 
 fn ccw_indices(ring: &[Vec2]) -> Vec<usize> {
-    if ring.len() < 3 || !ring.iter().copied().all(finite_point) {
+    if ring.len() < 3 || !ring.iter().copied().all(Vec2::is_finite) {
         return Vec::new();
     }
     let mut indices = Vec::with_capacity(ring.len());
@@ -148,7 +145,7 @@ struct DraftRingBounds {
 fn validate_draft_ring(ring: &[Vec2]) -> Option<(Vec<Vec2>, Vec<DraftEdge>, DraftRingBounds)> {
     let mut clean: Vec<Vec2> = Vec::with_capacity(ring.len());
     for &point in ring {
-        if !finite_point(point) {
+        if !point.is_finite() {
             return None;
         }
         if clean.last().is_none_or(|&last| last != point) {
@@ -447,7 +444,7 @@ fn solid_prism(
     let mut low = first;
     let mut high = first;
     for &p in ring {
-        if !finite_point(p) {
+        if !p.is_finite() {
             return None;
         }
         low = Vec2 {
@@ -615,8 +612,8 @@ pub(crate) fn oriented_box_proxy(
 ) -> Option<SceneMeshEntry> {
     let (z0, z1) = z_band(z)?;
     let tangent_len = tangent.x.hypot(tangent.y);
-    if !finite_point(center)
-        || !finite_point(tangent)
+    if !center.is_finite()
+        || !tangent.is_finite()
         || !tangent_len.is_finite()
         || tangent_len <= f64::EPSILON
         || !length.is_finite()
@@ -674,7 +671,7 @@ pub(crate) fn boss_cylinder_proxy(
     hole_radius: Option<f64>,
 ) -> Option<SceneMeshEntry> {
     let (z0, z1) = z_band(z)?;
-    if !finite_point(center) || !radius.is_finite() || radius <= 0.0 {
+    if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
         return None;
     }
     if let Some(hole) = hole_radius

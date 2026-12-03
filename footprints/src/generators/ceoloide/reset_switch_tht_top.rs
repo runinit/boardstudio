@@ -6,7 +6,7 @@
 //! Authors: @ceoloide
 use crate::Result;
 use crate::context::RenderContext;
-use crate::generators::util::emit_courtyard_rect;
+use crate::generators::util::{emit_courtyard_rect, rect_ccw};
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
@@ -88,19 +88,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
 pub fn top_interfaces(
     _parameters: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Vec<boardstudio_contracts::TopInterface> {
-    let rect = |min_x: f64, min_y: f64, max_x: f64, max_y: f64| {
-        vec![
-            boardstudio_contracts::Vec2 { x: min_x, y: min_y },
-            boardstudio_contracts::Vec2 { x: max_x, y: min_y },
-            boardstudio_contracts::Vec2 { x: max_x, y: max_y },
-            boardstudio_contracts::Vec2 { x: min_x, y: max_y },
-        ]
-    };
     vec![boardstudio_contracts::TopInterface {
         id: "reset-access".into(),
         label: "Reset button".into(),
-        body: rect(-4.4, -2.0, 4.4, 2.0),
-        aperture: Some(rect(-2.0, -1.75, 2.0, 1.75)),
+        body: rect_ccw(-4.4, -2.0, 4.4, 2.0),
+        aperture: Some(rect_ccw(-2.0, -1.75, 2.0, 1.75)),
         z_bottom: 0.0,
         height: 3.5,
         max_proud_mm: 0.0,

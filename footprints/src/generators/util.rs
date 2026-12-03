@@ -6,6 +6,20 @@ use crate::error::{GeneratorError, Result};
 use crate::number::js_number;
 use crate::sexpr_writer::{SexprWriter, side_layer};
 
+pub(crate) fn rect_ccw(
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+) -> Vec<boardstudio_contracts::Vec2> {
+    vec![
+        boardstudio_contracts::Vec2 { x: min_x, y: min_y },
+        boardstudio_contracts::Vec2 { x: max_x, y: min_y },
+        boardstudio_contracts::Vec2 { x: max_x, y: max_y },
+        boardstudio_contracts::Vec2 { x: min_x, y: max_y },
+    ]
+}
+
 pub(crate) fn emit_courtyard_rect(
     w: &mut SexprWriter,
     side: &str,

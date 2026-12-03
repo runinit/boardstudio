@@ -590,7 +590,7 @@ pub fn render_graphic_element(graphic: &Graphic, key_index: usize) -> Element {
             rsx! { circle { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] pointer-events-none", "data-layer": "{layer}", cx: c.0, cy: c.1, r: *r } }
         }
         Shape::Polygon(pts, keepout) => {
-            rsx! { polygon { key: "{key_index}", class: if *keepout { "fill-none stroke-geometry-graphic/70 [stroke-width:0.12] pointer-events-none" } else { "fill-geometry-zone stroke-geometry-graphic [stroke-width:0.12] pointer-events-none" }, "data-layer": "{layer}", points: pts.iter().map(|p| format!("{},{}", p.0, p.1)).collect::<Vec<_>>().join(" ") } }
+            rsx! { polygon { key: "{key_index}", class: if *keepout { "fill-none stroke-geometry-graphic/70 [stroke-width:0.12] pointer-events-none" } else { "fill-geometry-zone stroke-geometry-graphic [stroke-width:0.12] pointer-events-none" }, "data-layer": "{layer}", points: crate::svg_points::join_xy_pairs(pts.iter().map(|p| (p.0, p.1)), " ") } }
         }
         Shape::Text(at, text) => {
             rsx! { text { key: "{key_index}", class: "fill-geometry-label [font:0.8px_var(--theme-font-mono)] pointer-events-none", "data-layer": "{layer}", transform: "scale(1,-1)", x: at.0, y: -at.1, "{text}" } }
