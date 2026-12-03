@@ -38,6 +38,7 @@ pub(crate) struct LayoutCanvasInputs<'a> {
     pub bundle: &'a LayoutRuntimeBundle,
     pub overlay: &'a OutlineOverlay,
     pub selection: &'a CanvasSelectionState,
+    pub delete_action: Option<objects::RailDeleteAction>,
     pub canvas_aria_label: &'a str,
     pub visible: &'a [&'a Part],
 }

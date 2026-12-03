@@ -28,6 +28,14 @@ impl PartialEq for LayoutTransformRuntime {
     }
 }
 
+/// Delete action exposed on the floating `#handleRail`.
+#[derive(Clone, PartialEq)]
+pub struct RailDeleteAction {
+    pub label: &'static str,
+    pub enabled: bool,
+    pub on_delete: EventHandler<()>,
+}
+
 /// What the rail draws over: a matrix selection with its evaluated scene, or one independent part.
 #[derive(Clone, PartialEq)]
 pub enum RailTarget {
@@ -54,13 +62,6 @@ pub(super) struct Token(
 
 pub(super) type StagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
 pub(super) type RailPlacement = (f64, f64, bool, f64);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RailShelfState {
-    Closed,
-    Hover,
-    Pinned,
-}
 
 pub(super) fn context_column(context: &TreeContext) -> Option<u32> {
     match context {

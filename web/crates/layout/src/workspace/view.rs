@@ -27,7 +27,8 @@ use crate::workspace::scene::{
     use_outline_overlay,
 };
 use crate::workspace::selection_handlers::{
-    layout_owner_is_current, tree_select_to_ui, use_command_toolbar_setup,
+    LayoutDeleteState, layout_owner_is_current, tree_select_to_ui, use_command_toolbar_setup,
+    use_layout_delete_action,
 };
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::{ProjectDoc, Vec2};
@@ -158,14 +159,19 @@ fn LayoutWorkspaceBody(
         bundle.matrix_transform_inspector.clone(),
     );
 
-    let (keyboard, key_up) = build_layout_keyboard_handlers(
-        bundle.input,
-        bundle.mirrored_pair.clone(),
-        bundle.part_placement.clone(),
-        bundle.matrix_placement.clone(),
-        layout_state.transform_tool(),
-        layout_state.snap_settings(),
-    );
+    let outline_editing = bundle.outline_inspector.as_ref().is_some_and(|d| {
+        (d.session.ui.editing_points)() || (d.session.ui.drawing_operation)().is_some()
+    });
+    let mut live_delete = use_hook(|| CopyValue::new((ctx.delete.clone(), outline_editing)));
+    live_delete.set((ctx.delete.clone(), outline_editing));
+    let (keyboard, key_up) = build_layout_keyboard_handlers(LayoutKeyboardContext {
+        input: bundle.input,
+        mirrored_pair: bundle.mirrored_pair.clone(),
+        placement: bundle.part_placement.clone(),
+        matrix_placement: bundle.matrix_placement.clone(),
+        layout_state,
+        live_delete,
+    });
     let handlers = use_canvas_surface(
         CanvasAdapter {
             surface: CanvasSurface {
@@ -241,6 +247,11 @@ fn LayoutWorkspaceBody(
             bundle: &bundle,
             overlay: &overlay,
             selection: &ctx.selection,
+            delete_action: ctx.delete.label.map(|label| objects::RailDeleteAction {
+                label,
+                enabled: ctx.delete.enabled,
+                on_delete: ctx.delete.on_delete,
+            }),
             canvas_aria_label: ctx.canvas_aria_label,
             visible: &visible,
         },
@@ -350,6 +361,11 @@ fn LayoutWorkspaceBody(
             view_controls: Some(
                 rsx! { LayoutViewControls { handles: layout_state.transform_handles() } },
             ),
+            delete: ctx.delete.label.map(|label| objects::LayoutToolbarDelete {
+                label,
+                enabled: ctx.delete.enabled,
+                on_delete: ctx.delete.on_delete,
+            }),
             on_selection_kind: ctx.on_selection_kind,
             on_snap_intent: ctx.on_snap_intent,
             has_selection_context,
@@ -609,6 +625,14 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
         properties_available,
         expected_workspace: Workspace::Layout,
     });
+    let delete = use_layout_delete_action(
+        store,
+        adapter,
+        layout_state,
+        model,
+        selected_tree_context.as_ref(),
+        Workspace::Layout,
+    );
     let on_open_inspector = {
         use_callback(move |()| {
             select_panel(panels, Some(PanelSide::Inspector));
@@ -746,6 +770,7 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
         show_position_inspector,
         canvas_aria_label,
         transform,
+        delete,
         on_view_mode,
         on_selection_kind,
         on_snap_intent: toolbar.on_snap_intent,
@@ -755,20 +780,69 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
     }
 }
 
-fn build_layout_keyboard_handlers(
+struct LayoutKeyboardContext {
     input: LayoutInput,
     mirrored_pair: objects::MirroredPairSession,
     placement: PartPlacementSession,
     matrix_placement: objects::MatrixPlacementSession,
-    mut transform_tool: Signal<Option<objects::LayoutTransformTool>>,
-    snap_settings: Signal<objects::LayoutSnapSettings>,
+    layout_state: LayoutWorkspaceState,
+    live_delete: CopyValue<(LayoutDeleteState, bool)>,
+}
+
+fn canvas_has_delete_focus(event: &KeyboardEvent) -> bool {
+    use boardstudio_web_ui_shared::dom;
+    if dom::query(
+        "[data-state='open'] [aria-modal='true'], [aria-modal='true'][data-state='open'], dialog[open]",
+    )
+    .is_some()
+    {
+        return false;
+    }
+    dom::event_target(event).is_none_or(|element| {
+        dom::closest(&element, "[aria-modal='true'], dialog[open]").is_none()
+            && (dom::closest(
+                &element,
+                "svg[role='group'], #stage-2d, #stage-3d, #handleRail, .workspace-stage .stage-body",
+            )
+            .is_some()
+                || dom::id(&element) == "m1-workbench"
+                || dom::tag_name(&element) == "BODY")
+    })
+}
+
+fn build_layout_keyboard_handlers(
+    kbd: LayoutKeyboardContext,
 ) -> (
     impl FnMut(KeyboardEvent) + Clone + 'static,
     impl FnMut(KeyboardEvent) + Clone + 'static,
 ) {
+    let input = kbd.input;
+    let mirrored_pair = kbd.mirrored_pair;
+    let placement = kbd.placement;
+    let matrix_placement = kbd.matrix_placement;
+    let mut transform_tool = kbd.layout_state.transform_tool();
+    let snap_settings = kbd.layout_state.snap_settings();
+    let pending_splay = kbd.layout_state.pending_splay_origin_pick();
+    let pending_anchor = kbd.layout_state.pending_anchor_pick();
+    let live_delete = kbd.live_delete;
     let interaction = input.interaction();
     let keyboard = move |event: KeyboardEvent| {
         let key = event.key();
+        if matches!(key, Key::Delete | Key::Backspace) {
+            let (delete, outline_editing) = live_delete.read().clone();
+            if interaction.current().is_none()
+                && !outline_editing
+                && pending_splay.peek().is_none()
+                && pending_anchor.peek().is_none()
+                && delete.label.is_some()
+                && delete.enabled
+                && canvas_has_delete_focus(&event)
+            {
+                event.prevent_default();
+                delete.on_delete.call(());
+            }
+            return;
+        }
         let delta = match key {
             Key::ArrowLeft => Vec2 { x: -1.0, y: 0.0 },
             Key::ArrowRight => Vec2 { x: 1.0, y: 0.0 },
@@ -935,6 +1009,7 @@ mod stage_chrome_tests {
     struct FixtureHandleState {
         store: boardstudio_web_ui_model::store::AppStore,
         mode: Signal<bool>,
+        layout_input: LayoutInput,
     }
 
     #[derive(Clone, Default)]
@@ -952,8 +1027,13 @@ mod stage_chrome_tests {
         use_context_provider(|| Assembly3dMode(mode));
         let runtime = use_context::<Rc<crate::runtime::Runtime>>();
         let store = use_app_store_test_provider(runtime.clone());
+        let layout_input = use_layout_input();
         if let Some(handles) = try_use_context::<FixtureHandles>() {
-            *handles.0.borrow_mut() = Some(FixtureHandleState { store, mode });
+            *handles.0.borrow_mut() = Some(FixtureHandleState {
+                store,
+                mode,
+                layout_input,
+            });
         }
         use_context_provider(|| store.panels);
         use_context_provider(|| store.layers);
@@ -995,7 +1075,6 @@ mod stage_chrome_tests {
         use_context_provider(|| ResolvedAppearance(appearance));
         boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
         boardstudio_web_parts::parts::use_assembly_action_provider();
-        use_layout_input();
         let test_selection = try_use_context::<InspectorSelection>().unwrap_or_else(|| {
             InspectorSelection(Some(TreeContext::Component {
                 part_id: Some("part".into()),
@@ -1181,5 +1260,347 @@ mod stage_chrome_tests {
         footprints.set(true);
         let reenabled = format!("{:?}", dom.render_immediate_to_vec());
         assert!(reenabled.contains("layout-fp-0"));
+    }
+
+    struct TestKey {
+        key: Key,
+        code: Code,
+    }
+
+    impl dioxus::prelude::dioxus_elements::ModifiersInteraction for TestKey {
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::empty()
+        }
+    }
+
+    impl HasKeyboardData for TestKey {
+        fn key(&self) -> Key {
+            self.key.clone()
+        }
+
+        fn code(&self) -> Code {
+            self.code
+        }
+
+        fn location(&self) -> Location {
+            Location::Standard
+        }
+
+        fn is_auto_repeating(&self) -> bool {
+            false
+        }
+
+        fn is_composing(&self) -> bool {
+            false
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn test_key_event(key: Key, code: Code) -> KeyboardEvent {
+        Event::new(Rc::new(KeyboardData::from(TestKey { key, code })), true)
+    }
+
+    fn gasket_tab_document() -> ProjectDoc {
+        use boardstudio_model::model::{
+            Part, PartDefinition, PartGenerator, PartKind, Pose2, Side,
+        };
+        let mut doc = switch_document("gasket-delete", "Gasket delete", &["part"]);
+        doc.definitions.push(PartDefinition {
+            id: "generator:boardstudio/gasket_tab".into(),
+            name: "Gasket Tab".into(),
+            kind: PartKind::Utility,
+            hardware_profile: None,
+            input_profile: None,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: Default::default(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![],
+            pads: vec![],
+            models: None,
+            generator: Some(PartGenerator {
+                source: "boardstudio/gasket_tab".into(),
+                version: "1.0.0".into(),
+                parameters: Default::default(),
+            }),
+            mechanical_profile: None,
+            port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
+        });
+        doc.parts.push(Part {
+            id: "gasket-tab-1".into(),
+            definition_id: "generator:boardstudio/gasket_tab".into(),
+            reference: "GT1".into(),
+            pose: Pose2 {
+                at: Vec2 { x: 10.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            anchor: None,
+            locked: None,
+            keycap: None,
+            outline: None,
+            properties: None,
+            generator_parameters: None,
+        });
+        doc.boards[0].part_ids.push("gasket-tab-1".into());
+        doc
+    }
+
+    #[test]
+    fn gasket_tab_delete_exposed_in_command_pill_rail_and_keyboard_and_is_undoable() {
+        let runtime = open_runtime(gasket_tab_document());
+        let _ = runtime.select_parts(
+            vec!["gasket-tab-1".to_owned()],
+            Vec::new(),
+            SelectionMode::Replace,
+        );
+        let handles = FixtureHandles::default();
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context((true, true));
+        dom.provide_root_context(InspectorSelection(Some(TreeContext::Component {
+            part_id: Some("gasket-tab-1".into()),
+            matrix_id: None,
+            row: None,
+            column: None,
+            assembly_id: None,
+        })));
+        dom.provide_root_context(handles.clone());
+        let rendered = format!("{:?}", dom.rebuild_to_vec());
+        assert_eq!(
+            rendered.matches("Delete part (Delete / Backspace)").count(),
+            2,
+            "expected Delete button in both command pill and #handleRail"
+        );
+        for expected in ["Delete part", "Drag to move part", "Drag to rotate part"] {
+            assert!(rendered.contains(expected), "missing {expected}");
+        }
+        assert!(
+            !rendered.contains("More transform handles"),
+            "transform tools should not be hidden in a collapsed rail shelf"
+        );
+
+        let state = handles.0.borrow().expect("fixture handles captured");
+        state
+            .layout_input
+            .keydown(&test_key_event(Key::Delete, Code::Delete), true, true);
+        let after_delete = runtime
+            .model()
+            .accepted
+            .expect("accepted snapshot after delete");
+        assert!(
+            !after_delete
+                .document
+                .parts
+                .iter()
+                .any(|part| part.id == "gasket-tab-1"),
+            "Delete shortcut should delete selected gasket tab"
+        );
+
+        runtime.undo().expect("undo gasket tab delete");
+        let after_undo = runtime
+            .model()
+            .accepted
+            .expect("accepted snapshot after undo");
+        assert!(
+            after_undo
+                .document
+                .parts
+                .iter()
+                .any(|part| part.id == "gasket-tab-1"),
+            "Undo should restore deleted gasket tab"
+        );
+
+        let _ = runtime.select_parts(
+            vec!["gasket-tab-1".to_owned()],
+            Vec::new(),
+            SelectionMode::Replace,
+        );
+        let _ = dom.render_immediate_to_vec();
+        state
+            .layout_input
+            .keydown(&test_key_event(Key::Backspace, Code::Backspace), true, true);
+        let after_backspace = runtime
+            .model()
+            .accepted
+            .expect("accepted snapshot after backspace");
+        assert!(
+            !after_backspace
+                .document
+                .parts
+                .iter()
+                .any(|part| part.id == "gasket-tab-1"),
+            "Backspace shortcut should delete selected gasket tab"
+        );
+    }
+
+    #[test]
+    fn non_deletable_board_selection_hides_delete_triggers() {
+        let runtime = open_runtime(switch_document("board-sel", "Board selection", &["part"]));
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context((true, true));
+        dom.provide_root_context(InspectorSelection(Some(TreeContext::Board {
+            board_id: "board".into(),
+        })));
+        let rendered = format!("{:?}", dom.rebuild_to_vec());
+        assert!(!rendered.contains("(Delete / Backspace)"));
+    }
+
+    #[test]
+    fn handle_rail_renders_all_transform_tools_for_anchored_part_and_matrix() {
+        use boardstudio_model::model::{Follow, Matrix, PartAnchor};
+        let mut doc = switch_document("rail-tools", "Rail tools", &["matrix/grid/r0c0", "mcu"]);
+        let mut grid: Matrix = serde_json::from_value(serde_json::json!({
+            "id": "grid", "rows": 1, "columns": 2,
+            "pitch": {"x": 19.05, "y": 19.05}, "origin": {"x": 0.0, "y": 0.0},
+            "definitionId": "switch", "partIds": ["matrix/grid/r0c0", "matrix/grid/r0c1"],
+            "boardId": "board",
+            "cells": [
+                {"row": 0, "column": 0, "enabled": true, "definitionId": "switch", "assemblies": []},
+                {"row": 0, "column": 1, "enabled": true, "definitionId": "switch", "assemblies": []}
+            ]
+        }))
+        .expect("matrix fixture");
+        grid.anchor = None;
+        doc.matrices.push(grid);
+        let mut r0c1 = doc.parts[0].clone();
+        r0c1.id = "matrix/grid/r0c1".into();
+        r0c1.reference = "SW2".into();
+        doc.parts.push(r0c1);
+        doc.boards[0].part_ids.push("matrix/grid/r0c1".into());
+        doc.parts[1].anchor = Some(PartAnchor {
+            matrix_id: "grid".into(),
+            row: 0,
+            column: 1,
+            offset: Vec2::default(),
+            rotation: 0.0,
+            spread: 0.0,
+            stagger: 0.0,
+            splay: 0.0,
+            follow: Follow::default(),
+        });
+
+        let runtime = open_runtime(doc);
+        let _ = runtime.select_parts(vec!["mcu".to_owned()], Vec::new(), SelectionMode::Replace);
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context((true, true));
+        dom.provide_root_context(InspectorSelection(Some(TreeContext::Component {
+            part_id: Some("mcu".into()),
+            matrix_id: None,
+            row: None,
+            column: None,
+            assembly_id: None,
+        })));
+        let part_rendered = format!("{:?}", dom.rebuild_to_vec());
+        for expected in [
+            "Drag to move part",
+            "Drag to rotate part",
+            "Drag to spread",
+            "Drag to stagger",
+            "Delete part (Delete / Backspace)",
+        ] {
+            assert!(part_rendered.contains(expected), "missing {expected}");
+        }
+        assert!(!part_rendered.contains("More transform handles"));
+
+        let _ = runtime.select_parts(
+            vec!["matrix/grid/r0c0".to_owned(), "matrix/grid/r0c1".to_owned()],
+            Vec::new(),
+            SelectionMode::Replace,
+        );
+        let mut matrix_dom = VirtualDom::new(layout_host);
+        matrix_dom.provide_root_context(runtime);
+        matrix_dom.provide_root_context((true, true));
+        matrix_dom.provide_root_context(InspectorSelection(Some(TreeContext::Matrix {
+            matrix_id: "grid".into(),
+        })));
+        let matrix_rendered = format!("{:?}", matrix_dom.rebuild_to_vec());
+        for expected in [
+            "Drag to move matrix",
+            "Drag to rotate matrix",
+            "Delete matrix (Delete / Backspace)",
+        ] {
+            assert!(
+                matrix_rendered.contains(expected),
+                "missing {expected} on matrix rail"
+            );
+        }
+        assert!(!matrix_rendered.contains("More transform handles"));
+    }
+
+    #[test]
+    fn placement_and_relations_renders_unified_panel_accordion_without_nested_disclosure() {
+        use boardstudio_model::model::Matrix;
+        let mut doc = switch_document("rel-acc", "Relations accordion", &["matrix/grid/r0c0"]);
+        let grid: Matrix = serde_json::from_value(serde_json::json!({
+            "id": "grid", "rows": 2, "columns": 2,
+            "pitch": {"x": 19.05, "y": 19.05}, "origin": {"x": 0.0, "y": 0.0},
+            "definitionId": "switch",
+            "partIds": ["matrix/grid/r0c0", "matrix/grid/r0c1", "matrix/grid/r1c0", "matrix/grid/r1c1"],
+            "boardId": "board",
+            "columnLayout": [
+                {"offset": {"x": 0.0, "y": 0.0}, "stagger": 0.0, "splay": 0.0},
+                {"offset": {"x": 1.0, "y": 2.0}, "stagger": 3.0, "spread": 20.0, "splay": 5.0}
+            ],
+            "cells": []
+        }))
+        .expect("matrix fixture");
+        for (id, ref_name) in [
+            ("matrix/grid/r0c1", "SW2"),
+            ("matrix/grid/r1c0", "SW3"),
+            ("matrix/grid/r1c1", "SW4"),
+        ] {
+            let mut p = doc.parts[0].clone();
+            p.id = id.into();
+            p.reference = ref_name.into();
+            doc.parts.push(p);
+            doc.boards[0].part_ids.push(id.into());
+        }
+        doc.matrices.push(grid);
+        let runtime = open_runtime(doc);
+        let _ = runtime.select_parts(
+            vec!["matrix/grid/r0c1".to_owned(), "matrix/grid/r1c1".to_owned()],
+            Vec::new(),
+            SelectionMode::Replace,
+        );
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context((false, false));
+        dom.provide_root_context(InspectorSelection(Some(TreeContext::Column {
+            matrix_id: "grid".into(),
+            column: 1,
+        })));
+        let mutations = dom.rebuild_to_vec();
+        let rendered = format!("{mutations:?}");
+        let has_accordion = mutations.edits.iter().any(|edit| {
+            matches!(
+                edit,
+                dioxus::core::Mutation::SetAttribute {
+                    name: "aria-label",
+                    value: dioxus::core::AttributeValue::Text(label),
+                    ..
+                } if label == "Placement & relations"
+            )
+        });
+        assert!(
+            has_accordion,
+            "expected PanelAccordion for Placement & relations"
+        );
+        assert!(!rendered.contains("More relations"));
+        for expected in ["Column offset", "Stagger", "Spread", "Splay"] {
+            assert!(
+                rendered.contains(expected),
+                "expected {expected} directly inside unified Placement & relations list"
+            );
+        }
     }
 }

@@ -19,10 +19,10 @@ use boardstudio_model::model::{
     AggregateMethod, AnchorPart, EditOperation, Follow, Matrix, MatrixAnchor, MatrixSplayAffect,
     Mirror, PartDefinition, Vec2, convert_offset_available,
 };
+use boardstudio_web_layout_core::layout_delete::selected_matrix_cells;
 use boardstudio_web_layout_core::mirror_links::matrix_is_linked;
 use boardstudio_web_layout_core::{
-    canonical_matrix_member, matrix_by_id, rail_drag::nudge_session_is_ready, scene_by_id,
-    scene_cell_in,
+    matrix_by_id, rail_drag::nudge_session_is_ready, scene_by_id, scene_cell_in,
 };
 use boardstudio_web_ui_model::state::{FieldPreview, FieldPreviewSourceSlot, FieldPreviewState};
 use boardstudio_web_ui_shared::inspector_fields::{
@@ -317,7 +317,11 @@ impl MatrixTransformController {
         let (matrix_id, context, _) = self.parts().ok_or("The selection is no longer editable.")?;
         let board_id = runtime.scope().map(|s| s.board_id).unwrap_or_default();
         let snapshot = model.accepted.as_ref().ok_or("No accepted keyboard.")?;
-        let cells = selected_cells(snapshot, &matrix_id, &model.selected_part_ids, &context);
+        let focused = match &context {
+            TreeContext::Key { row, column, .. } => Some((*row, *column)),
+            _ => None,
+        };
+        let cells = selected_matrix_cells(snapshot, &matrix_id, &model.selected_part_ids, focused);
         let affect = (self.splay_affect)();
         let cat = self.catalogue.read().clone();
         let resolver = match (field, &value, &context) {
@@ -454,31 +458,6 @@ fn edit_resolver(spec: EditSpec) -> EditResolver {
         };
         Resolution::submit(vec![matrix.id.clone()], op)
     })
-}
-
-fn selected_cells(
-    snapshot: &AcceptedSnapshot,
-    matrix_id: &str,
-    ids: &[String],
-    context: &TreeContext,
-) -> Vec<(u32, u32)> {
-    let mut cells: Vec<_> = scene_by_id(&snapshot.scene.matrix_scenes, matrix_id)
-        .into_iter()
-        .flat_map(|s| &s.cells)
-        .filter(|c| {
-            ids.iter().any(|id| {
-                c.member_id.as_ref() == Some(id)
-                    || *id == canonical_matrix_member(matrix_id, c.row, c.column)
-            })
-        })
-        .map(|c| (c.row, c.column))
-        .collect();
-    if let TreeContext::Key { row, column, .. } = context
-        && !cells.contains(&(*row, *column))
-    {
-        cells.push((*row, *column));
-    }
-    cells
 }
 
 /// The field projection of the selected matrix, row, column or key.

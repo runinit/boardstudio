@@ -12,7 +12,7 @@ mod view;
 pub(super) use feedback::raise_toast;
 pub(super) use types::GLYPH_ANCHOR;
 pub use types::{
-    LayoutTransformRuntime, LayoutTransformTool, RailTarget, ToolActivation,
+    LayoutTransformRuntime, LayoutTransformTool, RailDeleteAction, RailTarget, ToolActivation,
     activate_transform_tool, part_world_top_offset,
 };
 pub use view::LayoutRailOverlay;

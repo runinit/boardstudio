@@ -41,6 +41,14 @@ fn in_flow_toolbar(triggers: Element, shelf: Option<Element>, shelf_open: bool) 
 /// The stage's trigger row, optional shelf content, and open state, in that order.
 pub use boardstudio_web_ui_shared::stage_toolbar::StageToolbarParts as LayoutToolbarParts;
 
+/// Delete button state exposed directly in `#m1-layout-command-pill`.
+#[derive(Clone, PartialEq)]
+pub struct LayoutToolbarDelete {
+    pub label: &'static str,
+    pub enabled: bool,
+    pub on_delete: EventHandler<()>,
+}
+
 /// Inputs for building Layout's 42px trigger row and scrollable second shelf.
 pub struct LayoutToolbarConfig {
     pub command_label: String,
@@ -57,6 +65,7 @@ pub struct LayoutToolbarConfig {
     pub on_show_relationships: EventHandler<()>,
     pub add_controls: Option<Element>,
     pub view_controls: Option<Element>,
+    pub delete: Option<LayoutToolbarDelete>,
     pub visible: bool,
 }
 
@@ -78,6 +87,7 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
         on_show_relationships,
         add_controls,
         view_controls,
+        delete,
         visible,
     } = cfg;
     use_effect(use_reactive((&menu_owner_key, &visible), move |_| {
@@ -140,6 +150,25 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
     let on_close = use_callback(move |()| {
         open_menu.set(None);
     });
+    let trailing = delete.map(|del| {
+        rsx! {
+            {boardstudio_web_ui_shared::stage_toolbar::stage_separator()}
+            button {
+                id: "m1-layout-delete-trigger",
+                r#type: "button",
+                class: "layout-toolbar-control",
+                aria_label: del.label,
+                title: "{del.label} (Delete / Backspace)",
+                disabled: !del.enabled,
+                onclick: move |_| {
+                    close_layout_command_menu(open_menu);
+                    del.on_delete.call(());
+                },
+                boardstudio_web_ui_shared::ui::icons::Trash2 { class: "size-[14px]" }
+                span { "{del.label}" }
+            }
+        }
+    });
     render_stage_toolbar(StageToolbarConfig {
         group_id: Some("m1-layout-command-pill"),
         shelf_id: SHELF_ID,
@@ -149,7 +178,7 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
         on_toggle,
         on_close,
         leading: None,
-        trailing: None,
+        trailing,
         shelf_content: contents,
         visible,
     })
@@ -172,6 +201,7 @@ pub fn LayoutCommandPill(
     on_show_relationships: EventHandler<()>,
     #[props(default)] add_controls: Option<Element>,
     #[props(default)] view_controls: Option<Element>,
+    #[props(default)] delete: Option<LayoutToolbarDelete>,
     #[props(default = true)] visible: bool,
 ) -> Element {
     let (triggers, shelf, shelf_open) = use_layout_toolbar_parts(LayoutToolbarConfig {
@@ -189,6 +219,7 @@ pub fn LayoutCommandPill(
         on_show_relationships,
         add_controls,
         view_controls,
+        delete,
         visible,
     });
     in_flow_toolbar(triggers, shelf, shelf_open)

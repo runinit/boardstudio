@@ -21,7 +21,7 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     findings_inspector::FindingNavigator,
     inspector_primitives::{
-        DisclosureCard, PanelSection, RelationCard, RelationLine, ScopeBreadcrumb, ScopeCrumb,
+        PanelAccordion, PanelSection, RelationCard, RelationLine, ScopeBreadcrumb, ScopeCrumb,
         StatusBadgeTone,
     },
     keyboard::stop_space_pan,
@@ -429,20 +429,22 @@ pub fn LayoutInspector(
                 }
             }
         }));
-        let overflow = rows.split_off(rows.len().min(4));
+        let total = rows.len();
         let visible_error = departure_error()
             .filter(|(owner, _)| *owner == relation_owner)
             .map(|(_, msg)| msg);
         rsx! {
-            PanelSection { title: "Placement & relations".to_owned(),
-                RelationCard { {rows.into_iter()} }
-                if !overflow.is_empty() {
-                    DisclosureCard { title: format!("More relations ({})", overflow.len()), default_open: false,
-                        RelationCard { {overflow.into_iter()} }
+            if total > 0 || visible_error.is_some() {
+                PanelAccordion {
+                    title: "Placement & relations".to_owned(),
+                    badge: (total > 0).then(|| total.to_string()),
+                    default_open: false,
+                    if total > 0 {
+                        RelationCard { {rows.into_iter()} }
                     }
-                }
-                if let Some(message) = visible_error {
-                    p { role: "alert", class: "text-xs text-destructive", "{message}" }
+                    if let Some(message) = visible_error {
+                        p { role: "alert", class: "text-xs text-destructive", "{message}" }
+                    }
                 }
             }
         }

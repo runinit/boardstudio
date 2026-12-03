@@ -17,6 +17,7 @@ use crate::presentation::{anchor_badge, part_rail};
 use crate::workspace::canvas::SpacingGhost;
 use crate::workspace::canvas_adapter::AnchorRef;
 use crate::workspace::input::LayoutInput;
+use crate::workspace::selection_handlers::LayoutDeleteState;
 use boardstudio_model::model::{Matrix, MatrixScene};
 use boardstudio_web_ui_model::handoffs::LayoutPlacementBridge;
 use dioxus::prelude::*;
@@ -105,6 +106,7 @@ pub struct LayoutView {
     pub show_position_inspector: bool,
     pub canvas_aria_label: &'static str,
     pub transform: LayoutTransformActions,
+    pub delete: LayoutDeleteState,
     pub on_view_mode: EventHandler<bool>,
     pub on_selection_kind: EventHandler<objects::LayoutSelectionKind>,
     pub on_snap_intent: EventHandler<LayoutSnapIntent>,

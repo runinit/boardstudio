@@ -2,8 +2,8 @@ use super::super::layout_toolbar::GestureSnapInputs;
 use super::feedback::{feedback_event, raise_toast};
 use super::tokens::{matrix_placement, resolve_nudge, tool_seed};
 use super::types::{
-    ANCHOR_ERR, LayoutTransformTool as T, RailPlacement, RailShelfState, RailTarget, StagePlane,
-    SurfaceRef, context_column,
+    ANCHOR_ERR, LayoutTransformTool as T, RailPlacement, RailTarget, StagePlane, SurfaceRef,
+    context_column,
 };
 use crate::canvas_interaction::{
     ActiveRailDrag, CanvasEvent, CanvasMode, GestureSeed, InteractionEffect, LayoutInteraction,
@@ -52,7 +52,6 @@ pub(super) struct RailView {
     pub(super) affect: MatrixSplayAffect,
     pub(super) stage_plane: Option<StagePlane>,
     pub(super) front_tool: Signal<Option<T>>,
-    pub(super) shelf: Signal<RailShelfState>,
     pub(super) pending_promote: Rc<std::cell::Cell<Option<T>>>,
     pub(super) frozen_placement: Rc<std::cell::Cell<Option<RailPlacement>>>,
 }
@@ -384,9 +383,7 @@ fn handle_rail_pointer(
         clear_rail_preview(&view.runtime, &active);
         if let Some(tool) = view.pending_promote.take() {
             let mut front = view.front_tool;
-            let mut shelf = view.shelf;
             front.set(Some(tool));
-            shelf.set(RailShelfState::Closed);
             focus_rail_front();
         }
         if let Some((v, _)) = eff {

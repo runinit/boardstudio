@@ -302,7 +302,7 @@ impl LayoutWorkspaceState {
         }
     }
 
-    fn clear_assembly_picks(self) {
+    pub(crate) fn clear_assembly_picks(self) {
         for mut pick in [self.anchor_picks.splay_origin, self.anchor_picks.anchor] {
             if pick.peek().is_some() {
                 pick.set(None);

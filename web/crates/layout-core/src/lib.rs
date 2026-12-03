@@ -26,6 +26,7 @@ pub mod keycap_resize;
 pub mod keycap_size_logic;
 pub mod layout_align_geometry;
 pub mod layout_align_logic;
+pub mod layout_delete;
 pub mod layout_rail_tool;
 pub mod layout_selection_kind;
 pub mod layout_toolbar_logic;

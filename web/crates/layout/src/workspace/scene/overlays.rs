@@ -102,6 +102,7 @@ pub(super) fn use_layout_rails(
             }
         })
     };
+    let show_delete = handles && input.delete_action.is_some();
     let (target, pick_owner, tools, snap_settings, snap_origins) =
         if let Some((matrix, projection, context)) = &selection.layout_transform_target {
             let tools = objects::transform_tools(context, active_tool, handles, None)
@@ -143,10 +144,30 @@ pub(super) fn use_layout_rails(
                 LayoutSnapSettings::default(),
                 Rc::new(Vec::new()),
             )
+        } else if show_delete
+            && let Some(selected) = &selection.selected_tree_context
+            && let TreeContext::Component {
+                part_id: Some(part_id),
+                ..
+            } = &selected.context
+        {
+            (
+                objects::RailTarget::Part {
+                    part_id: part_id.clone(),
+                    snap: objects::gesture_snap_inputs(&LayoutSnapSettings::default(), None, None),
+                    on_focus_half,
+                },
+                objects::AnchorPickOwner::Part {
+                    part_id: part_id.clone(),
+                },
+                Vec::new(),
+                LayoutSnapSettings::default(),
+                Rc::new(Vec::new()),
+            )
         } else {
             return rsx! {};
         };
-    if tools.is_empty() {
+    if tools.is_empty() && !show_delete {
         return rsx! {};
     }
     let pick = tools
@@ -183,6 +204,7 @@ pub(super) fn use_layout_rails(
         })
         .collect();
     let anchor_bounds_2d = input.camera.bounds;
+    let delete_action = show_delete.then(|| input.delete_action.clone()).flatten();
     let rail = {
         let (runtime, surface) = (runtime.clone(), surface.clone());
         move |anchor_button: Option<Element>| {
@@ -203,6 +225,7 @@ pub(super) fn use_layout_rails(
                     active_tool,
                     anchor_points_2d: Some(anchor_points_2d.clone()),
                     anchor_bounds_2d: Some(anchor_bounds_2d),
+                    delete_action: delete_action.clone(),
                 }
             }
         }
