@@ -27,18 +27,29 @@ struct ResolvedPcbSelection {
     range_ids: Vec<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_pcb_part_selection(
-    model: &ReadModel,
-    board: &Board,
-    scope: &Scope,
-    owner: &LayoutOwnerIdentity,
-    tree_cell_anchor: &Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
+struct PcbSelectionContext<'a> {
+    model: &'a ReadModel,
+    board: &'a Board,
+    scope: &'a Scope,
+    owner: &'a LayoutOwnerIdentity,
+    tree_cell_anchor: &'a Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
     selection_kind: LayoutSelectionKind,
+}
+
+fn resolve_pcb_part_selection(
+    ctx: &PcbSelectionContext<'_>,
     part_id: &str,
     range: bool,
     additive: bool,
 ) -> Option<ResolvedPcbSelection> {
+    let PcbSelectionContext {
+        model,
+        board,
+        scope,
+        owner,
+        tree_cell_anchor,
+        selection_kind,
+    } = *ctx;
     if !board.part_ids.contains(&part_id.to_owned()) {
         return None;
     }
@@ -134,12 +145,14 @@ pub(super) fn part_hit(
             return;
         }
         let Some(resolved) = resolve_pcb_part_selection(
-            &model,
-            board,
-            &scope,
-            &owner,
-            &tree_cell_anchor,
-            selection_kind(),
+            &PcbSelectionContext {
+                model: &model,
+                board,
+                scope: &scope,
+                owner: &owner,
+                tree_cell_anchor: &tree_cell_anchor,
+                selection_kind: selection_kind(),
+            },
             &request.part_id,
             request.range,
             request.additive,
@@ -243,12 +256,14 @@ pub(super) fn part_pointer_down(
             return;
         };
         let Some(resolved) = resolve_pcb_part_selection(
-            &model,
-            board,
-            &scope,
-            &owner,
-            &tree_cell_anchor,
-            selection_kind(),
+            &PcbSelectionContext {
+                model: &model,
+                board,
+                scope: &scope,
+                owner: &owner,
+                tree_cell_anchor: &tree_cell_anchor,
+                selection_kind: selection_kind(),
+            },
             &request.part_id,
             request.range,
             request.additive,

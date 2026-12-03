@@ -237,21 +237,32 @@ fn procedural_housing_color(theme: &str) -> &'static str {
     }
 }
 
+pub(super) struct ProceduralLayoutFilter<'a> {
+    pub(super) board_id: &'a str,
+    pub(super) thickness: f64,
+    pub(super) theme: &'a str,
+    pub(super) transient: bool,
+    pub(super) skip_component_part_ids: &'a BTreeSet<&'a str>,
+    pub(super) skip_keycap_part_ids: &'a BTreeSet<&'a str>,
+}
+
 /// Build procedural 3D bodies/keycaps for visible parts on `board_id`, skipping
 /// component housings whose `part.id` already has a delivered 3D model (keyed by
 /// Part, never by the `reference` mirrored halves share) and switch keycaps whose
 /// `part.id` already has a generated CAD keycap.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn procedural_layout_bodies_filtered(
     document: &ProjectDoc,
     scene_transforms: Option<&[Transform]>,
-    transient: bool,
-    board_id: &str,
-    thickness: f64,
-    theme: &str,
-    skip_component_part_ids: &BTreeSet<&str>,
-    skip_keycap_part_ids: &BTreeSet<&str>,
+    filter: &ProceduralLayoutFilter<'_>,
 ) -> Vec<SceneMeshEntry> {
+    let ProceduralLayoutFilter {
+        board_id,
+        thickness,
+        theme,
+        transient,
+        skip_component_part_ids,
+        skip_keycap_part_ids,
+    } = *filter;
     let visible = boardstudio_web_ui_model::tree::board_visible_parts(document, board_id);
     let definitions: BTreeMap<_, _> = document
         .definitions
@@ -766,12 +777,14 @@ mod tests {
         let bodies = procedural_layout_bodies_filtered(
             &doc,
             Some(&scene.transforms),
-            false,
-            "board-1",
-            1.6,
-            "light",
-            &none,
-            &none,
+            &ProceduralLayoutFilter {
+                board_id: "board-1",
+                thickness: 1.6,
+                theme: "light",
+                transient: false,
+                skip_component_part_ids: &none,
+                skip_keycap_part_ids: &none,
+            },
         );
         assert_eq!(bodies.len(), 3);
         assert_eq!(bodies[0].id, "sw1");
@@ -811,12 +824,14 @@ mod tests {
         let bodies = procedural_layout_bodies_filtered(
             &doc,
             None,
-            false,
-            "board-1",
-            1.6,
-            "light",
-            &BTreeSet::from(["u1"]),
-            &BTreeSet::new(),
+            &ProceduralLayoutFilter {
+                board_id: "board-1",
+                thickness: 1.6,
+                theme: "light",
+                transient: false,
+                skip_component_part_ids: &BTreeSet::from(["u1"]),
+                skip_keycap_part_ids: &BTreeSet::new(),
+            },
         );
         let ids: Vec<_> = bodies.iter().map(|body| body.id.as_str()).collect();
         assert_eq!(ids, ["mirror/u1"]);
@@ -836,7 +851,16 @@ mod tests {
                 .with(|doc| doc.parts[0].side = side.clone())
                 .build();
             let bodies = procedural_layout_bodies_filtered(
-                &doc, None, false, "board-1", 1.6, "light", &none, &none,
+                &doc,
+                None,
+                &ProceduralLayoutFilter {
+                    board_id: "board-1",
+                    thickness: 1.6,
+                    theme: "light",
+                    transient: false,
+                    skip_component_part_ids: &none,
+                    skip_keycap_part_ids: &none,
+                },
             );
             assert_eq!(bodies.len(), 2);
             for body in &bodies {
@@ -902,7 +926,16 @@ mod tests {
             .build();
         assert_eq!(enabled_board_reference(&doc, "board-1"), Some(&reference));
         let bodies = procedural_layout_bodies_filtered(
-            &doc, None, false, "board-1", 1.6, "light", &none, &none,
+            &doc,
+            None,
+            &ProceduralLayoutFilter {
+                board_id: "board-1",
+                thickness: 1.6,
+                theme: "light",
+                transient: false,
+                skip_component_part_ids: &none,
+                skip_keycap_part_ids: &none,
+            },
         );
         let points = bodies[0].positions.as_chunks::<3>().0;
         let centre = points.iter().fold([0.0_f32; 3], |acc, p| {
@@ -945,7 +978,16 @@ mod tests {
 
         assert_eq!(
             procedural_layout_bodies_filtered(
-                &doc, None, false, "board-1", 1.6, "light", &empty, &empty
+                &doc,
+                None,
+                &ProceduralLayoutFilter {
+                    board_id: "board-1",
+                    thickness: 1.6,
+                    theme: "light",
+                    transient: false,
+                    skip_component_part_ids: &empty,
+                    skip_keycap_part_ids: &empty,
+                },
             )
             .len(),
             2,
@@ -955,12 +997,14 @@ mod tests {
             procedural_layout_bodies_filtered(
                 &doc,
                 None,
-                false,
-                "board-1",
-                1.6,
-                "light",
-                &model_delivered,
-                &empty
+                &ProceduralLayoutFilter {
+                    board_id: "board-1",
+                    thickness: 1.6,
+                    theme: "light",
+                    transient: false,
+                    skip_component_part_ids: &model_delivered,
+                    skip_keycap_part_ids: &empty,
+                },
             )
             .len(),
             1,
@@ -970,12 +1014,14 @@ mod tests {
             procedural_layout_bodies_filtered(
                 &doc,
                 None,
-                false,
-                "board-1",
-                1.6,
-                "light",
-                &model_delivered,
-                &keycap_ready,
+                &ProceduralLayoutFilter {
+                    board_id: "board-1",
+                    thickness: 1.6,
+                    theme: "light",
+                    transient: false,
+                    skip_component_part_ids: &model_delivered,
+                    skip_keycap_part_ids: &keycap_ready,
+                },
             )
             .len(),
             0,
@@ -1038,7 +1084,16 @@ mod tests {
             .build();
         let none = BTreeSet::new();
         let bodies = procedural_layout_bodies_filtered(
-            &doc, None, false, "board-1", 1.6, "light", &none, &none,
+            &doc,
+            None,
+            &ProceduralLayoutFilter {
+                board_id: "board-1",
+                thickness: 1.6,
+                theme: "light",
+                transient: false,
+                skip_component_part_ids: &none,
+                skip_keycap_part_ids: &none,
+            },
         );
         assert_eq!(
             bodies
@@ -1092,7 +1147,16 @@ mod tests {
                 .build();
             let none = BTreeSet::new();
             let bodies = procedural_layout_bodies_filtered(
-                &doc, None, false, "board-1", 1.6, "light", &none, &none,
+                &doc,
+                None,
+                &ProceduralLayoutFilter {
+                    board_id: "board-1",
+                    thickness: 1.6,
+                    theme: "light",
+                    transient: false,
+                    skip_component_part_ids: &none,
+                    skip_keycap_part_ids: &none,
+                },
             );
             assert_eq!(bodies.len(), 1, "{side:?}");
             let (mut min_x, mut max_x, mut min_y, mut max_y) = (
@@ -1382,12 +1446,14 @@ mod tests {
                     procedural_layout_bodies_filtered(
                         doc,
                         None,
-                        false,
-                        "board",
-                        1.6,
-                        "light",
-                        &BTreeSet::new(),
-                        skip,
+                        &ProceduralLayoutFilter {
+                            board_id: "board",
+                            thickness: 1.6,
+                            theme: "light",
+                            transient: false,
+                            skip_component_part_ids: &BTreeSet::new(),
+                            skip_keycap_part_ids: skip,
+                        },
                     )
                 };
                 let entries = bodies(&doc, &BTreeSet::new());
@@ -1478,7 +1544,16 @@ mod tests {
                 .build();
             let none = BTreeSet::new();
             procedural_layout_bodies_filtered(
-                &doc, None, false, "board-1", 1.6, "light", &none, &none,
+                &doc,
+                None,
+                &ProceduralLayoutFilter {
+                    board_id: "board-1",
+                    thickness: 1.6,
+                    theme: "light",
+                    transient: false,
+                    skip_component_part_ids: &none,
+                    skip_keycap_part_ids: &none,
+                },
             )
             .into_iter()
             .find(|body| body.id == "keycap-prism:sw1")
@@ -1533,7 +1608,16 @@ mod tests {
             .build();
         let none = BTreeSet::new();
         let bodies = procedural_layout_bodies_filtered(
-            &doc, None, false, "board-1", 1.6, "light", &none, &none,
+            &doc,
+            None,
+            &ProceduralLayoutFilter {
+                board_id: "board-1",
+                thickness: 1.6,
+                theme: "light",
+                transient: false,
+                skip_component_part_ids: &none,
+                skip_keycap_part_ids: &none,
+            },
         );
         let color = |prefix: &str, part: &str| {
             bodies

@@ -2,7 +2,7 @@
 
 mod gesture;
 mod selection;
-use gesture::{CaseDrag, handle_case_gesture, retire_drag};
+use gesture::{CaseDrag, CaseGestureContext, handle_case_gesture, retire_drag};
 pub use selection::{CaseSelection, LayerSelection};
 
 use crate::case_live_preview::LiveCallout;
@@ -461,19 +461,21 @@ fn CaseViewportStage(
             } => {
                 if let Some(scene) = live_ref.exact_scene.as_ref() {
                     handle_case_gesture(
-                        scene,
-                        &event.identity,
-                        live_ref.settings.as_ref(),
-                        &live_ref.handles,
-                        &gesture,
-                        &mut handle_preview,
-                        &mut live_frame,
-                        &mut live_callout,
-                        &mut gesture_field,
-                        &mut gesture_message,
-                        live_ref.selection,
-                        &live_ref.runtime,
-                        live_ref.live_preview,
+                        CaseGestureContext {
+                            scene,
+                            identity: &event.identity,
+                            settings: live_ref.settings.as_ref(),
+                            handles: &live_ref.handles,
+                            gesture: &gesture,
+                            preview: handle_preview,
+                            live_frame,
+                            callout: live_callout,
+                            feedback_field: gesture_field,
+                            message: gesture_message,
+                            selection: live_ref.selection,
+                            runtime: &live_ref.runtime,
+                            live_preview: live_ref.live_preview,
+                        },
                         phase,
                         &handle_id,
                         point,

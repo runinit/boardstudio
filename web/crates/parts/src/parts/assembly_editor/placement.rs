@@ -66,23 +66,40 @@ fn accepted_for(
     Some(accepted)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn begin_place_assembly_on_board(
-    runtime: Rc<crate::runtime::Runtime>,
-    mut workspace: Signal<Workspace>,
-    scope: Option<Scope>,
-    source: AcceptedSnapshot,
-    definitions: Vec<PartDefinition>,
-    draft: AssemblyDraft,
-    origin_x: f64,
-    origin_y: f64,
-    mut preparing: Signal<bool>,
-    mut selected_context: Signal<Option<super::super::super::objects::ScopedTreeContext>>,
-    mut editing: Signal<Option<AssemblyDraft>>,
-    on_board_placed: EventHandler<()>,
-    editor_generation: Signal<u64>,
-    mut feedback: Signal<Option<String>>,
-) {
+pub(super) struct PlaceAssemblyRequest {
+    pub(super) runtime: Rc<crate::runtime::Runtime>,
+    pub(super) workspace: Signal<Workspace>,
+    pub(super) scope: Option<Scope>,
+    pub(super) source: AcceptedSnapshot,
+    pub(super) definitions: Vec<PartDefinition>,
+    pub(super) draft: AssemblyDraft,
+    pub(super) origin_x: f64,
+    pub(super) origin_y: f64,
+    pub(super) preparing: Signal<bool>,
+    pub(super) selected_context: Signal<Option<super::super::super::objects::ScopedTreeContext>>,
+    pub(super) editing: Signal<Option<AssemblyDraft>>,
+    pub(super) on_board_placed: EventHandler<()>,
+    pub(super) editor_generation: Signal<u64>,
+    pub(super) feedback: Signal<Option<String>>,
+}
+
+pub(super) fn begin_place_assembly_on_board(request: PlaceAssemblyRequest) {
+    let PlaceAssemblyRequest {
+        runtime,
+        mut workspace,
+        scope,
+        source,
+        definitions,
+        draft,
+        origin_x,
+        origin_y,
+        mut preparing,
+        mut selected_context,
+        mut editing,
+        on_board_placed,
+        editor_generation,
+        mut feedback,
+    } = request;
     let view_generation = editor_generation();
     if preparing() || workspace() != Workspace::Parts {
         return;
@@ -232,19 +249,32 @@ pub(super) fn begin_place_assembly_on_board(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn begin_apply_assembly_to_matrix(
-    runtime: Rc<crate::runtime::Runtime>,
-    workspace: Signal<Workspace>,
-    scope: Option<Scope>,
-    source: AcceptedSnapshot,
-    selected_context: Signal<Option<super::super::super::objects::ScopedTreeContext>>,
-    catalogue_definitions: Vec<PartDefinition>,
-    assembly: AssemblyDefinition,
-    mut preparing: Signal<bool>,
-    editor_generation: Signal<u64>,
-    mut feedback: Signal<Option<String>>,
-) {
+pub(super) struct ApplyAssemblyRequest {
+    pub(super) runtime: Rc<crate::runtime::Runtime>,
+    pub(super) workspace: Signal<Workspace>,
+    pub(super) scope: Option<Scope>,
+    pub(super) source: AcceptedSnapshot,
+    pub(super) selected_context: Signal<Option<super::super::super::objects::ScopedTreeContext>>,
+    pub(super) catalogue_definitions: Vec<PartDefinition>,
+    pub(super) assembly: AssemblyDefinition,
+    pub(super) preparing: Signal<bool>,
+    pub(super) editor_generation: Signal<u64>,
+    pub(super) feedback: Signal<Option<String>>,
+}
+
+pub(super) fn begin_apply_assembly_to_matrix(request: ApplyAssemblyRequest) {
+    let ApplyAssemblyRequest {
+        runtime,
+        workspace,
+        scope,
+        source,
+        selected_context,
+        catalogue_definitions,
+        assembly,
+        mut preparing,
+        editor_generation,
+        mut feedback,
+    } = request;
     let view_generation = editor_generation();
     if preparing() || workspace() != Workspace::Parts {
         return;

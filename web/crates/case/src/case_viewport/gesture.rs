@@ -175,25 +175,43 @@ enum FrameUpdate {
     Keep,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct CaseGestureContext<'a> {
+    pub(super) scene: &'a CadScene,
+    pub(super) identity: &'a ViewerIdentity,
+    pub(super) settings: Option<&'a Settings>,
+    pub(super) handles: &'a [ViewerHandle],
+    pub(super) gesture: &'a RefCell<CaseDrag>,
+    pub(super) preview: Signal<Option<Vec<ViewerHandle>>>,
+    pub(super) live_frame: Signal<Option<Rc<LivePreviewBuffers>>>,
+    pub(super) callout: Signal<Option<LiveCallout>>,
+    pub(super) feedback_field: Signal<Option<String>>,
+    pub(super) message: Signal<Option<String>>,
+    pub(super) selection: CaseSelection,
+    pub(super) runtime: &'a Rc<Runtime>,
+    pub(super) live_preview: bool,
+}
+
 pub(super) fn handle_case_gesture(
-    scene: &CadScene,
-    identity: &ViewerIdentity,
-    settings: Option<&Settings>,
-    handles: &[ViewerHandle],
-    gesture: &RefCell<CaseDrag>,
-    preview: &mut Signal<Option<Vec<ViewerHandle>>>,
-    live_frame: &mut Signal<Option<Rc<LivePreviewBuffers>>>,
-    callout: &mut Signal<Option<LiveCallout>>,
-    feedback_field: &mut Signal<Option<String>>,
-    message: &mut Signal<Option<String>>,
-    selection: CaseSelection,
-    runtime: &Rc<Runtime>,
-    live_preview: bool,
+    ctx: CaseGestureContext<'_>,
     phase: HandleGesturePhase,
     handle_id: &str,
     point: Option<[f32; 3]>,
 ) {
+    let CaseGestureContext {
+        scene,
+        identity,
+        settings,
+        handles,
+        gesture,
+        mut preview,
+        mut live_frame,
+        mut callout,
+        mut feedback_field,
+        mut message,
+        selection,
+        runtime,
+        live_preview,
+    } = ctx;
     let identity_current = scene.is_exact()
         && scene.scope == identity.scope
         && scene.token == identity.snapshot_token

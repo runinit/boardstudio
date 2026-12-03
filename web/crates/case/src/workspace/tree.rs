@@ -190,12 +190,14 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
             append_mechanical_rows(
                 &mut rows,
                 a,
-                &scope,
-                &display,
-                &expanded_set,
-                active_layer,
-                prev_geom,
-                &live_body_ids,
+                &MechanicalRowContext {
+                    scope: &scope,
+                    display: &display,
+                    expanded_set: &expanded_set,
+                    active_layer,
+                    prev_geom,
+                    live_body_ids: &live_body_ids,
+                },
             );
         }
         let pcb_key = format!("case-pcb:{}", inst.id);
@@ -610,17 +612,28 @@ fn descriptor_label(descriptor: &PartDescriptor) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct MechanicalRowContext<'a> {
+    scope: &'a Scope,
+    display: &'a CaseDisplay,
+    expanded_set: &'a BTreeSet<String>,
+    active_layer: &'a str,
+    prev_geom: bool,
+    live_body_ids: &'a BTreeSet<&'a str>,
+}
+
 fn append_mechanical_rows(
     rows: &mut Vec<Row>,
     assembly: &MechanicalAssembly,
-    scope: &Scope,
-    display: &CaseDisplay,
-    expanded_set: &BTreeSet<String>,
-    active_layer: &str,
-    prev_geom: bool,
-    live_body_ids: &BTreeSet<&str>,
+    ctx: &MechanicalRowContext<'_>,
 ) {
+    let MechanicalRowContext {
+        scope,
+        display,
+        expanded_set,
+        active_layer,
+        prev_geom,
+        live_body_ids,
+    } = *ctx;
     let descriptors: Vec<&PartDescriptor> = assembly
         .part_descriptors
         .iter()

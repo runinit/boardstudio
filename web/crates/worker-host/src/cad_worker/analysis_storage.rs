@@ -1,4 +1,12 @@
-use super::*;
+use super::protocol::{parse_u53, strict_metadata, validate_analysis_buffers};
+use super::queue::WorkerQueue;
+use super::types::{OwnedAnalysis, ProviderHandle, WireRequest, js_message};
+use crate::cad_qualification::{
+    self as qualification, AnalysisMesh, AnalysisRef, Source, SourceQualification,
+};
+use js_sys::{Float64Array, Function, Object, Reflect, Uint32Array};
+use std::{cell::RefCell, rc::Rc};
+use wasm_bindgen::{JsCast, JsValue};
 
 fn worker_metadata_storage(
     reference: &AnalysisRef,

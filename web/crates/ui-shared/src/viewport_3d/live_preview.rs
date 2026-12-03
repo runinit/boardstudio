@@ -418,8 +418,8 @@ fn same_part_pose_only(before: &Part, after: &Part) -> bool {
 mod tests {
     use super::*;
     use crate::viewport_3d::geometry::{
-        PrismPlacement, procedural_layout_bodies_filtered, procedural_part_for_pick,
-        transformed_module_points,
+        PrismPlacement, ProceduralLayoutFilter, procedural_layout_bodies_filtered,
+        procedural_part_for_pick, transformed_module_points,
     };
 
     use boardstudio_model::model::{
@@ -637,15 +637,18 @@ mod tests {
             build_live_preview_buffers(&imported, &document, &changed, "board"),
             LivePreviewResolution::FallbackToProcedural
         );
+        let empty = BTreeSet::new();
         let fallback = procedural_layout_bodies_filtered(
             &document,
             Some(&changed.transforms),
-            true,
-            "board",
-            1.6,
-            "light",
-            &BTreeSet::new(),
-            &BTreeSet::new(),
+            &ProceduralLayoutFilter {
+                board_id: "board",
+                thickness: 1.6,
+                theme: "light",
+                transient: true,
+                skip_component_part_ids: &empty,
+                skip_keycap_part_ids: &empty,
+            },
         );
         assert_eq!(
             fallback

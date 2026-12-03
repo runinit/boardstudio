@@ -1,8 +1,8 @@
 use super::*;
 use crate::viewport_3d::geometry::{
-    board_packet, enabled_board_reference, keycap_style, layout_module_bodies, legacy_key_bindings,
-    procedural_layout_bodies_filtered, reference_packet, transformed_module_mesh,
-    transformed_module_points,
+    ProceduralLayoutFilter, board_packet, enabled_board_reference, keycap_style,
+    layout_module_bodies, legacy_key_bindings, procedural_layout_bodies_filtered, reference_packet,
+    transformed_module_mesh, transformed_module_points,
 };
 use boardstudio_model::model::{Board, Contour, PcbModel, ProjectDoc, Transform};
 use boardstudio_web_host::renderer_host::{CaseSceneBase, SceneMeshBuffers, SceneMeshEntry};
@@ -15,31 +15,42 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-#[allow(clippy::too_many_arguments)]
+struct LayoutBodiesInput<'a> {
+    document: &'a ProjectDoc,
+    transforms: &'a [Transform],
+    module_scenes: &'a [boardstudio_model::model::ResolvedModule],
+    transient_preview: bool,
+    board_id: &'a str,
+    thickness: f64,
+    theme: &'a str,
+    delivered_parts: &'a BTreeSet<&'a str>,
+    keycaps_preview: Option<&'a KeycapsCadPreview>,
+}
+
 fn append_layout_bodies(
     bodies: &mut Vec<SceneMeshEntry>,
     layers: &mut Vec<(String, String)>,
-    document: &ProjectDoc,
-    transforms: &[Transform],
-    module_scenes: &[boardstudio_model::model::ResolvedModule],
-    transient_preview: bool,
-    board_id: &str,
-    thickness: f64,
-    theme: &str,
-    delivered_parts: &BTreeSet<&str>,
-    keycaps_preview: Option<&KeycapsCadPreview>,
+    input: &LayoutBodiesInput<'_>,
 ) -> Vec<Value> {
+    let keycap_parts = cad_keycap_parts(input.keycaps_preview);
     bodies.extend(procedural_layout_bodies_filtered(
-        document,
-        Some(transforms),
-        transient_preview,
-        board_id,
-        thickness,
-        theme,
-        delivered_parts,
-        &cad_keycap_parts(keycaps_preview),
+        input.document,
+        Some(input.transforms),
+        &ProceduralLayoutFilter {
+            board_id: input.board_id,
+            thickness: input.thickness,
+            theme: input.theme,
+            transient: input.transient_preview,
+            skip_component_part_ids: input.delivered_parts,
+            skip_keycap_part_ids: &keycap_parts,
+        },
     ));
-    let module_bodies = layout_module_bodies(module_scenes, document, board_id, thickness);
+    let module_bodies = layout_module_bodies(
+        input.module_scenes,
+        input.document,
+        input.board_id,
+        input.thickness,
+    );
     layers.extend(module_bodies.iter().map(|body| {
         (
             body["id"].as_str().unwrap_or_default().to_owned(),
@@ -49,20 +60,31 @@ fn append_layout_bodies(
     module_bodies
 }
 
+pub(super) struct SceneProjectionInput<'a> {
+    pub(super) theme: &'a str,
+    pub(super) board_style: &'static str,
+    pub(super) preview: Option<&'a NativePreviewSnapshot>,
+    pub(super) model_rows: Option<&'a ModelDeliveryRows>,
+    pub(super) keycaps_preview: Option<&'a KeycapsCadPreview>,
+    pub(super) warm_scene_key: Option<String>,
+}
+
 /// Project `source` into a renderer payload. The payload is independent of the
 /// renderer sequence (`stamp_scene` stamps `revision` and `board.revision` at
 /// submit time), so a warm cached payload can be resubmitted under any identity.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn project_source(
     source: &ViewportSource,
     identity: &ViewerIdentity,
-    theme: &str,
-    board_style: &'static str,
-    preview: Option<&NativePreviewSnapshot>,
-    model_rows: Option<&ModelDeliveryRows>,
-    keycaps_preview: Option<&KeycapsCadPreview>,
-    warm_scene_key: Option<String>,
+    input: SceneProjectionInput<'_>,
 ) -> Result<ProjectedScenePayload, String> {
+    let SceneProjectionInput {
+        theme,
+        board_style,
+        preview: _,
+        model_rows,
+        keycaps_preview,
+        ref warm_scene_key,
+    } = input;
     let mut bodies: Vec<SceneMeshEntry> = Vec::new();
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
     let mut module_bodies = Vec::new();
@@ -71,16 +93,7 @@ pub(super) fn project_source(
     let mut reference = None;
     let (thickness, contours, pcb) = match source {
         ViewportSource::Case(case) => {
-            return project_case(
-                case,
-                identity,
-                theme,
-                board_style,
-                preview,
-                model_rows,
-                keycaps_preview,
-                warm_scene_key,
-            );
+            return project_case(case, identity, input);
         }
         ViewportSource::Layout(preview, _) => {
             reference = preview
@@ -93,15 +106,17 @@ pub(super) fn project_source(
             module_bodies = append_layout_bodies(
                 &mut bodies,
                 &mut layers,
-                &preview.resolved_document,
-                &preview.transforms,
-                &preview.module_scenes,
-                false,
-                &identity.scope.board_id,
-                preview.preview.thickness,
-                theme,
-                &delivered_parts,
-                keycaps_preview,
+                &LayoutBodiesInput {
+                    document: &preview.resolved_document,
+                    transforms: &preview.transforms,
+                    module_scenes: &preview.module_scenes,
+                    transient_preview: false,
+                    board_id: &identity.scope.board_id,
+                    thickness: preview.preview.thickness,
+                    theme,
+                    delivered_parts: &delivered_parts,
+                    keycaps_preview,
+                },
             );
             // Name each delivered model after its Part so renderer picks and
             // selection highlights address one half, not a shared reference.
@@ -127,18 +142,21 @@ pub(super) fn project_source(
         ViewportSource::ProceduralLayout(procedural) => {
             // Same board-local -> world placement the canonical preview captures.
             reference = enabled_board_reference(&procedural.document, &identity.scope.board_id);
+            let empty = BTreeSet::new();
             module_bodies = append_layout_bodies(
                 &mut bodies,
                 &mut layers,
-                &procedural.document,
-                &procedural.scene.transforms,
-                &procedural.scene.module_scenes,
-                procedural.transient_preview,
-                &identity.scope.board_id,
-                procedural.thickness,
-                theme,
-                &BTreeSet::new(),
-                keycaps_preview,
+                &LayoutBodiesInput {
+                    document: &procedural.document,
+                    transforms: &procedural.scene.transforms,
+                    module_scenes: &procedural.scene.module_scenes,
+                    transient_preview: procedural.transient_preview,
+                    board_id: &identity.scope.board_id,
+                    thickness: procedural.thickness,
+                    theme,
+                    delivered_parts: &empty,
+                    keycaps_preview,
+                },
             );
             (procedural.thickness, &procedural.contours, None)
         }
@@ -182,7 +200,7 @@ pub(super) fn project_source(
         "moduleBodies": module_bodies
     });
     Ok(ProjectedScenePayload {
-        warm_scene_key,
+        warm_scene_key: warm_scene_key.clone(),
         input,
         meshes: SceneMeshBuffers {
             bodies,
@@ -235,17 +253,19 @@ impl WarmBaseOwner {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn project_case(
     case: &CaseViewerSource,
     identity: &ViewerIdentity,
-    theme: &str,
-    board_style: &'static str,
-    preview: Option<&NativePreviewSnapshot>,
-    model_rows: Option<&ModelDeliveryRows>,
-    keycaps_preview: Option<&KeycapsCadPreview>,
-    warm_scene_key: Option<String>,
+    input: SceneProjectionInput<'_>,
 ) -> Result<ProjectedScenePayload, String> {
+    let SceneProjectionInput {
+        theme,
+        board_style,
+        preview,
+        model_rows,
+        keycaps_preview,
+        warm_scene_key,
+    } = input;
     if keycaps_preview.is_some_and(|keycaps| !keycaps.scope.same_location(&identity.scope)) {
         return Err("Keycap preview does not match the current viewer source".into());
     }
@@ -336,12 +356,14 @@ fn project_case(
         let mut bodies = procedural_layout_bodies_filtered(
             document,
             Some(transforms),
-            false,
-            &board.id,
-            proc_top,
-            theme,
-            &delivered_parts,
-            &keycap_parts,
+            &ProceduralLayoutFilter {
+                board_id: &board.id,
+                thickness: proc_top,
+                theme,
+                transient: false,
+                skip_component_part_ids: &delivered_parts,
+                skip_keycap_part_ids: &keycap_parts,
+            },
         );
         let mut layers = Vec::new();
         let models = model_entries(&mut bodies, &mut layers, model_rows, None);
@@ -1136,12 +1158,14 @@ mod tests {
         let old = project_source(
             &old_source,
             &identity,
-            "dark",
-            "pcb",
-            None,
-            None,
-            None,
-            None,
+            SceneProjectionInput {
+                theme: "dark",
+                board_style: "pcb",
+                preview: None,
+                model_rows: None,
+                keycaps_preview: None,
+                warm_scene_key: None,
+            },
         )
         .unwrap();
 
@@ -1169,12 +1193,14 @@ mod tests {
         let next = project_source(
             &source,
             &identity,
-            "dark",
-            "pcb",
-            Some(&preview),
-            None,
-            None,
-            None,
+            SceneProjectionInput {
+                theme: "dark",
+                board_style: "pcb",
+                preview: Some(&preview),
+                model_rows: None,
+                keycaps_preview: None,
+                warm_scene_key: None,
+            },
         )
         .unwrap();
         let positions = |scene: &ProjectedScenePayload, id| {
@@ -1208,8 +1234,19 @@ mod tests {
         let body_id = &draft.result.bodies[0].id;
         let source = case_source(draft.clone(), None);
         assert!(source.is_current(&runtime));
-        let payload =
-            project_source(&source, &identity, "dark", "pcb", None, None, None, None).unwrap();
+        let payload = project_source(
+            &source,
+            &identity,
+            SceneProjectionInput {
+                theme: "dark",
+                board_style: "pcb",
+                preview: None,
+                model_rows: None,
+                keycaps_preview: None,
+                warm_scene_key: None,
+            },
+        )
+        .unwrap();
         let mesh = payload
             .meshes
             .bodies
@@ -1236,7 +1273,18 @@ mod tests {
         let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None);
         assert!(key.is_some());
         let first = warm_projection(key.clone(), |key| {
-            project_source(&source, &identity, "dark", "pcb", None, None, None, key)
+            project_source(
+                &source,
+                &identity,
+                SceneProjectionInput {
+                    theme: "dark",
+                    board_style: "pcb",
+                    preview: None,
+                    model_rows: None,
+                    keycaps_preview: None,
+                    warm_scene_key: key,
+                },
+            )
         })
         .unwrap();
         let warm = warm_projection(key, |_| panic!("exact Case remount reprojected")).unwrap();
@@ -1259,7 +1307,18 @@ mod tests {
         let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
         let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None).unwrap();
         let first = warm_projection(Some(key.clone()), |key| {
-            project_source(&source, &identity, "dark", "pcb", None, None, None, key)
+            project_source(
+                &source,
+                &identity,
+                SceneProjectionInput {
+                    theme: "dark",
+                    board_style: "pcb",
+                    preview: None,
+                    model_rows: None,
+                    keycaps_preview: None,
+                    warm_scene_key: key,
+                },
+            )
         })
         .unwrap();
 
@@ -1356,12 +1415,14 @@ mod tests {
                 project_source(
                     source,
                     &identity,
-                    theme,
-                    "pcb",
-                    Some(preview),
-                    Some(rows),
-                    None,
-                    key,
+                    SceneProjectionInput {
+                        theme,
+                        board_style: "pcb",
+                        preview: Some(preview),
+                        model_rows: Some(rows),
+                        keycaps_preview: None,
+                        warm_scene_key: key,
+                    },
                 )
             })
             .unwrap()
@@ -1481,12 +1542,14 @@ mod tests {
         let payload = project_source(
             &source_with,
             &identity,
-            "dark",
-            "pcb",
-            None,
-            None,
-            None,
-            None,
+            SceneProjectionInput {
+                theme: "dark",
+                board_style: "pcb",
+                preview: None,
+                model_rows: None,
+                keycaps_preview: None,
+                warm_scene_key: None,
+            },
         )
         .unwrap();
         assert_eq!(payload.input["battery"]["at"]["x"], -34.0);

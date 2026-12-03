@@ -438,18 +438,18 @@ pub fn SavedAssembliesEditor(
         let collect_definitions = collect_definitions.clone();
         let feedback = feedback;
         move |assembly| {
-            begin_apply_assembly_to_matrix(
-                runtime.clone(),
+            begin_apply_assembly_to_matrix(ApplyAssemblyRequest {
+                runtime: runtime.clone(),
                 workspace,
-                scope.clone(),
-                snapshot.clone(),
+                scope: scope.clone(),
+                source: snapshot.clone(),
                 selected_context,
-                collect_definitions(),
+                catalogue_definitions: collect_definitions(),
                 assembly,
-                preparing_apply,
+                preparing: preparing_apply,
                 editor_generation,
                 feedback,
-            );
+            });
         }
     });
 
@@ -461,12 +461,12 @@ pub fn SavedAssembliesEditor(
         let preparing = preparing_place;
         let feedback = feedback;
         move |(draft, origin_x, origin_y): (AssemblyDraft, f64, f64)| {
-            begin_place_assembly_on_board(
-                runtime.clone(),
+            begin_place_assembly_on_board(PlaceAssemblyRequest {
+                runtime: runtime.clone(),
                 workspace,
-                scope.clone(),
-                snapshot.clone(),
-                collect_definitions(),
+                scope: scope.clone(),
+                source: snapshot.clone(),
+                definitions: collect_definitions(),
                 draft,
                 origin_x,
                 origin_y,
@@ -476,7 +476,7 @@ pub fn SavedAssembliesEditor(
                 on_board_placed,
                 editor_generation,
                 feedback,
-            );
+            });
         }
     });
 
@@ -631,7 +631,10 @@ mod fields;
 mod placement;
 mod recipes;
 use fields::AssemblyDraftFields;
-use placement::{begin_apply_assembly_to_matrix, begin_place_assembly_on_board};
+use placement::{
+    ApplyAssemblyRequest, PlaceAssemblyRequest, begin_apply_assembly_to_matrix,
+    begin_place_assembly_on_board,
+};
 use recipes::validate_members;
 pub use recipes::{
     MatrixPresetId, PRESETS, Preset, SwitchOrientation, customization_recipe, matrix_with_assembly,

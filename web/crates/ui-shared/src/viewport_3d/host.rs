@@ -379,12 +379,14 @@ pub fn Viewport3D(
                 project_source(
                     &source,
                     &identity,
-                    &theme,
-                    board_style,
-                    matching_preview.map(Rc::as_ref),
-                    matching_model_rows,
-                    keycaps_preview.as_deref(),
-                    warm_scene_key,
+                    SceneProjectionInput {
+                        theme: &theme,
+                        board_style,
+                        preview: matching_preview.map(Rc::as_ref),
+                        model_rows: matching_model_rows,
+                        keycaps_preview: keycaps_preview.as_deref(),
+                        warm_scene_key,
+                    },
                 )
             })?;
             Ok(RendererSceneProjection {
@@ -1158,12 +1160,14 @@ mod host_tests {
             project_source(
                 &source,
                 &identity,
-                "light",
-                "layout",
-                None,
-                Some(&rows),
-                Some(&keycaps),
-                key,
+                SceneProjectionInput {
+                    theme: "light",
+                    board_style: "layout",
+                    preview: None,
+                    model_rows: Some(&rows),
+                    keycaps_preview: Some(&keycaps),
+                    warm_scene_key: key,
+                },
             )
         })
         .unwrap();

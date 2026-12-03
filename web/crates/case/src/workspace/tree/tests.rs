@@ -187,12 +187,14 @@ fn mechanical_rows_group_by_body_role_and_preserve_stable_ids() {
     append_mechanical_rows(
         &mut rows,
         &assembly,
-        &scope("main", None),
-        &display,
-        &expanded,
-        "brass-weight",
-        false,
-        &live_bodies,
+        &MechanicalRowContext {
+            scope: &scope("main", None),
+            display: &display,
+            expanded_set: &expanded,
+            active_layer: "brass-weight",
+            prev_geom: false,
+            live_body_ids: &live_bodies,
+        },
     );
 
     let summary: Vec<(&str, &str, usize, bool)> = rows
