@@ -239,7 +239,7 @@ fn validate_geometry_for_preview(geometry: &FootprintGeometry) -> Result<(), Str
     Ok(())
 }
 
-use super::number;
+use super::format::number;
 
 fn escape_xml(value: &str) -> String {
     value

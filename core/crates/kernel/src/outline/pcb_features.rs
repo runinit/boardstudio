@@ -48,7 +48,7 @@ pub(super) fn placed_tabs(doc: &ProjectDoc, board: &Board) -> Result<Vec<PlacedT
             continue;
         };
         let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
-        let world = |p| super::super::part_to_world(p, &pose, part.side.clone());
+        let world = |p| crate::geometry2d::part_to_world(p, &pose, part.side.clone());
         let world_ring = |ring: &mut ExactRing| {
             ring.start = world(ring.start);
             for segment in &mut ring.segments {
@@ -67,7 +67,7 @@ pub(super) fn placed_tabs(doc: &ProjectDoc, board: &Board) -> Result<Vec<PlacedT
             if interface.local_id.is_empty() || !ids.insert(tab_id.clone()) {
                 return Err(format!("Gasket tab {tab_id} needs a unique local ID"));
             }
-            interface.outward_normal = super::super::part_to_world(
+            interface.outward_normal = crate::geometry2d::part_to_world(
                 interface.outward_normal,
                 &Pose2 {
                     at: Vec2::default(),
@@ -205,7 +205,7 @@ fn fabrication_path(ring: &ExactRing, chord_error_mm: f64) -> Option<Path> {
         return None;
     }
     let mut path = polygon_path(&path);
-    super::super::snap_path(&mut path);
+    crate::geometry2d::snap_path(&mut path);
     simple(&path).then_some(path)
 }
 
@@ -256,7 +256,7 @@ pub fn compose_pcb_features(
     board: &Board,
     base: &[Contour],
     fixed: bool,
-) -> Result<super::super::PcbFeatures, String> {
+) -> Result<super::PcbFeatures, String> {
     compose_pcb_features_with_tab_chord(doc, board, base, fixed, TAB_CHORD_ERROR_MM)
 }
 
@@ -265,7 +265,7 @@ pub fn compose_exact_pcb_features(
     board: &Board,
     base: &[Contour],
     fixed: bool,
-) -> Result<super::super::PcbFeatures, String> {
+) -> Result<super::PcbFeatures, String> {
     compose_pcb_features_with_tab_chord(doc, board, base, fixed, SLOT_CHORD_ERROR_MM)
 }
 
@@ -275,11 +275,11 @@ fn compose_pcb_features_with_tab_chord(
     base: &[Contour],
     fixed: bool,
     tab_chord_error_mm: f64,
-) -> Result<super::super::PcbFeatures, String> {
+) -> Result<super::PcbFeatures, String> {
     let tabs = placed_tabs(doc, board)?;
     let mut slots = slots(doc, board).peekable();
     if tabs.is_empty() && slots.peek().is_none() {
-        return Ok(super::super::PcbFeatures::default());
+        return Ok(super::PcbFeatures::default());
     }
     let mut shapes: Shapes = Vec::new();
     // The base boolean emits each outer ring followed by its own holes.
@@ -391,7 +391,7 @@ fn compose_pcb_features_with_tab_chord(
             ));
         }
     }
-    Ok(super::super::PcbFeatures {
+    Ok(super::PcbFeatures {
         contours: changed.then(|| shapes_ref_to_contours(&shapes)),
         tabs: prepared.into_iter().map(|(tab, _, _)| tab).collect(),
     })

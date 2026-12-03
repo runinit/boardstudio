@@ -1,8 +1,14 @@
+pub use crate::geometry2d::{BooleanOverlayRule, OutlineClipper, overlay, part_to_world};
+use crate::geometry2d::{
+    FloatPath as Path, FloatShapes as Shapes, SCALE, check_persisted_path_size, persisted_simple,
+    quantize_point as point, rounded_rect_path as rect, simple, snap_path,
+};
 use crate::model::{
     Board, BoardContours, BoardOutlineScene, CaseOutlineProjection, CasePcbFeatures, Contour,
-    ExactRing, Finding, FindingMarker, Operation, OutlineFeature, OutlineSettings, Part, Pose2,
-    ProjectDoc, ResolvedMountingTab, RingSegment, Scope, Severity, Side, Vec2,
+    ExactRing, Finding, FindingMarker, Operation, OutlineFeature, OutlineSettings, Part,
+    ProjectDoc, ResolvedMountingTab, RingSegment, Scope, Severity, Vec2,
 };
+use automatic::FeatureShape;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::ShapeType;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -20,43 +26,6 @@ pub use boardstudio_contracts::normalize_case_profile_region;
 #[path = "outline.rs"]
 pub(crate) mod automatic;
 pub use automatic::{EnvelopeCache, fallback_case_contours};
-#[path = "outline_cleanup.rs"]
-mod cleanup;
-
-// Millimetre coordinates are quantized to a micrometre before clipping.
-const SCALE: f64 = 1_000.0;
-const MAX_CHORD_ERROR_MM: f64 = 0.05;
-const MAX_ARC_SEGMENTS: usize = 1024;
-type Path = Vec<[f64; 2]>;
-type Shapes = Vec<Vec<Path>>;
-
-/// Boolean operations supported by the shared contour geometry operations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BooleanOverlayRule {
-    Union,
-    Difference,
-    Intersect,
-}
-
-impl From<BooleanOverlayRule> for OverlayRule {
-    fn from(rule: BooleanOverlayRule) -> Self {
-        match rule {
-            BooleanOverlayRule::Union => OverlayRule::Union,
-            BooleanOverlayRule::Difference => OverlayRule::Difference,
-            BooleanOverlayRule::Intersect => OverlayRule::Intersect,
-        }
-    }
-}
-
-/// Even-odd boolean overlay between any two geometric resources: single
-/// contours, contour collections or shape collections.
-pub fn overlay(
-    subject: &impl ShapeResource<[f64; 2]>,
-    clip: &impl ShapeResource<[f64; 2]>,
-    rule: BooleanOverlayRule,
-) -> Vec<Vec<Vec<[f64; 2]>>> {
-    subject.overlay(clip, rule.into(), FillRule::EvenOdd)
-}
 
 /// Signed (shoelace) area of a ring; positive is counter-clockwise.
 fn signed_ring_area(path: &[[f64; 2]]) -> f64 {
@@ -136,101 +105,6 @@ pub fn overlay_fixed_scale(
         .overlay(rule.into(), FillRule::EvenOdd))
 }
 
-/// Place one part-local point in board space: mirror X on the back face, then
-/// rotate and translate by the pose.
-///
-/// This is the single shared part-to-world 2D transform. Its floating-point
-/// evaluation order is pinned (poses are persisted and hashed): keep
-/// `pose.at.x + x * cos - point.y * sin` /
-/// `pose.at.y + x * sin + point.y * cos` with
-/// `(pose.rotation.to_radians()).sin_cos()`, as `part_to_world_bit_order` pins.
-pub fn part_to_world(point: Vec2, pose: &Pose2, side: Side) -> Vec2 {
-    let x = if side == Side::Back {
-        -point.x
-    } else {
-        point.x
-    };
-    let (sin, cos) = pose.rotation.to_radians().sin_cos();
-    Vec2 {
-        x: pose.at.x + x * cos - point.y * sin,
-        y: pose.at.y + x * sin + point.y * cos,
-    }
-}
-
-/// Working buffers for a sequence of outline operations.
-pub struct OutlineClipper(FloatOverlay<[f64; 2]>);
-
-impl Default for OutlineClipper {
-    fn default() -> Self {
-        Self(FloatOverlay::new_empty(
-            Default::default(),
-            Default::default(),
-            0,
-        ))
-    }
-}
-
-impl OutlineClipper {
-    fn overlay(
-        &mut self,
-        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
-        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
-        rule: OverlayRule,
-        fill: FillRule,
-    ) -> Shapes {
-        // Recompute the adapter from exactly these inputs, as SingleFloatOverlay
-        // does. Reusing the buffers preserves ordered clipping and rounding.
-        self.0.reinit_with_subj_and_clip(subject, clip);
-        self.0.overlay(rule, fill)
-    }
-
-    /// Non-zero overlay reusing this clipper's buffers. Same orientation
-    /// invariant as [`overlay_non_zero`]: every subject and clip shape must be
-    /// CCW outer / CW hole so winding stays in `{0, 1}` per shape.
-    pub fn overlay_non_zero(
-        &mut self,
-        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
-        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
-        rule: BooleanOverlayRule,
-    ) -> Shapes {
-        self.overlay(subject, clip, rule.into(), FillRule::NonZero)
-    }
-
-    /// Even-odd union reusing this clipper's buffers (bit-identical to a
-    /// fresh [`overlay`] call on the same inputs; see `overlay`).
-    pub fn union(
-        &mut self,
-        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
-        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
-    ) -> Shapes {
-        self.overlay(subject, clip, OverlayRule::Union, FillRule::EvenOdd)
-    }
-
-    /// Even-odd intersection reusing this clipper's buffers (bit-identical
-    /// to a fresh [`overlay`] call on the same inputs; see `overlay`).
-    pub fn intersect(
-        &mut self,
-        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
-        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
-    ) -> Shapes {
-        self.overlay(subject, clip, OverlayRule::Intersect, FillRule::EvenOdd)
-    }
-
-    /// Even-odd difference from the current board's material contours.
-    pub fn difference(
-        &mut self,
-        required: &(impl ShapeResource<[f64; 2]> + ?Sized),
-        material: &(impl ShapeResource<[f64; 2]> + ?Sized),
-    ) -> Shapes {
-        self.overlay(
-            required,
-            material,
-            OverlayRule::Difference,
-            FillRule::EvenOdd,
-        )
-    }
-}
-
 /// Offset one path on the shared micrometre grid with the bounded miter policy
 /// used by outline validation.
 pub fn miter_offset_path(path: &[[f64; 2]], offset: f64) -> Option<Vec<Vec<Vec<[f64; 2]>>>> {
@@ -255,73 +129,6 @@ pub fn miter_offset_shapes(
         .ok()
 }
 
-fn snap(value: f64) -> f64 {
-    (value * SCALE).round() / SCALE
-}
-
-fn snap_path(path: &mut Path) {
-    for p in path.iter_mut() {
-        *p = [snap(p[0]), snap(p[1])];
-    }
-    path.dedup();
-    if path.len() > 1 && path.first() == path.last() {
-        path.pop();
-    }
-}
-fn point(p: Vec2) -> [f64; 2] {
-    [snap(p.x), snap(p.y)]
-}
-
-fn rect(center: Vec2, size: Vec2, radius: f64) -> Path {
-    let hx = size.x / 2.0;
-    let hy = size.y / 2.0;
-    let r = radius.max(0.0).min(hx).min(hy);
-    if r == 0.0 {
-        return vec![
-            point(Vec2 {
-                x: center.x - hx,
-                y: center.y - hy,
-            }),
-            point(Vec2 {
-                x: center.x + hx,
-                y: center.y - hy,
-            }),
-            point(Vec2 {
-                x: center.x + hx,
-                y: center.y + hy,
-            }),
-            point(Vec2 {
-                x: center.x - hx,
-                y: center.y + hy,
-            }),
-        ];
-    }
-    let corners = [
-        (center.x + hx - r, center.y + hy - r, 0.0),
-        (center.x - hx + r, center.y + hy - r, 90.0),
-        (center.x - hx + r, center.y - hy + r, 180.0),
-        (center.x + hx - r, center.y - hy + r, 270.0),
-    ];
-    let max_angle = 2.0 * (1.0 - MAX_CHORD_ERROR_MM / r).clamp(-1.0, 1.0).acos();
-    let segments =
-        ((std::f64::consts::FRAC_PI_2 / max_angle).ceil() as usize).clamp(1, MAX_ARC_SEGMENTS);
-    let mut path = Vec::with_capacity((segments + 1) * 4);
-    for (cx, cy, start) in corners {
-        for step in 0..=segments {
-            let angle = (start + step as f64 * 90.0 / segments as f64).to_radians();
-            path.push([snap(cx + r * angle.cos()), snap(cy + r * angle.sin())]);
-        }
-    }
-    path
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct FeatureShape {
-    shapes: Shapes,
-    notices: Vec<String>,
-    bridges: Vec<crate::model::OutlineBridge>,
-    gaps: Vec<crate::model::OutlineGap>,
-}
 type FeatureGeometry = Result<FeatureShape, String>;
 fn feature_geometry(doc: &ProjectDoc, feature: &OutlineFeature) -> FeatureGeometry {
     feature_geometry_with_reuse(doc, feature, None)
@@ -333,7 +140,7 @@ fn feature_geometry_with_reuse(
     reuse: Option<&mut automatic::EnvelopeReuse<'_>>,
 ) -> FeatureGeometry {
     if let OutlineFeature::Polygon { points, .. } = feature {
-        automatic::check_persisted_path_size(points.len())?;
+        check_persisted_path_size(points.len())?;
     }
     crate::outline_controls::validate(doc, feature)?;
     let mut path = match feature {
@@ -539,9 +346,9 @@ fn feature_geometry_with_reuse(
             .collect();
     }
     let simple = if matches!(feature, OutlineFeature::Polygon { .. }) {
-        automatic::persisted_simple(&path)?
+        persisted_simple(&path)?
     } else {
-        automatic::simple(&path)
+        simple(&path)
     };
     if !simple {
         return Err(
@@ -683,12 +490,6 @@ fn board_composition(
         }
     }
     (result, problem)
-}
-
-#[derive(Default)]
-struct PcbFeatures {
-    contours: Option<Vec<Contour>>,
-    tabs: Vec<ResolvedMountingTab>,
 }
 
 /// Accepted board fabrication geometry and its independently usable plate source.
@@ -1111,7 +912,7 @@ fn compose<'a>(
                 .collect();
         }
     }
-    if shapes.iter().flatten().any(|path| !automatic::simple(path)) {
+    if shapes.iter().flatten().any(|path| !simple(path)) {
         findings.push(Finding {
             id: "outline:precision:invalid".into(),
             severity: Severity::Error,
@@ -1255,10 +1056,10 @@ pub fn feature_source_contours(
     compose(features.iter(), &local, None).source
 }
 pub fn valid_polygon(points: &[Vec2]) -> bool {
-    if automatic::check_persisted_path_size(points.len()).is_err() {
+    if check_persisted_path_size(points.len()).is_err() {
         return false;
     }
-    automatic::persisted_simple(&points.iter().copied().map(point).collect()).unwrap_or(false)
+    persisted_simple(&points.iter().copied().map(point).collect()).unwrap_or(false)
 }
 
 pub fn board_outline_scenes(doc: &ProjectDoc, cache: &OutlineCache) -> Vec<BoardOutlineScene> {
@@ -1572,6 +1373,7 @@ pub fn tessellate_exact_ring(ring: &ExactRing, chord_error_mm: f64) -> Vec<Vec2>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry2d::{MAX_ARC_SEGMENTS, MAX_CHORD_ERROR_MM, MAX_PERSISTED_OUTLINE_POINTS};
 
     #[test]
     fn fixed_scale_overlay_reports_invalid_subject_and_clip_coordinates() {
@@ -1779,10 +1581,10 @@ mod tests {
     #[test]
     fn oversized_authored_outline_stays_saved_and_reports_a_finding() {
         let mut doc = fixture(1);
-        let points = (0..=automatic::MAX_PERSISTED_OUTLINE_POINTS)
+        let points = (0..=MAX_PERSISTED_OUTLINE_POINTS)
             .map(|index| {
                 let angle = std::f64::consts::TAU * index as f64
-                    / (automatic::MAX_PERSISTED_OUTLINE_POINTS + 1) as f64;
+                    / (MAX_PERSISTED_OUTLINE_POINTS + 1) as f64;
                 Vec2 {
                     x: angle.cos() * 20.0,
                     y: angle.sin() * 20.0,
@@ -1801,7 +1603,7 @@ mod tests {
         assert!(matches!(
             &doc.outline[0],
             OutlineFeature::Polygon { points, .. }
-                if points.len() == automatic::MAX_PERSISTED_OUTLINE_POINTS + 1
+                if points.len() == MAX_PERSISTED_OUTLINE_POINTS + 1
         ));
         assert!(findings.iter().any(|finding| {
             finding.id == "outline:large-outline:invalid" && finding.message.contains("1024 points")

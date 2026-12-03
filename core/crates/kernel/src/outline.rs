@@ -1,11 +1,14 @@
 //! Automatic perimeter construction in board coordinates. Authored cutouts are composed later.
+#[path = "outline_cleanup.rs"]
+mod cleanup;
 #[path = "outline/pcb_features.rs"]
 mod pcb_features;
-use super::{
-    FeatureShape, MAX_ARC_SEGMENTS, MAX_CHORD_ERROR_MM, OutlineClipper, Path, SCALE, Shapes,
-    cleanup, rect, snap,
+use crate::geometry2d::{
+    FloatPath as Path, FloatShapes as Shapes, MAX_ARC_SEGMENTS, MAX_CHORD_ERROR_MM, OutlineClipper,
+    SCALE, add, check_persisted_path_size, distance, path_cross as cross, path_sub as sub,
+    persisted_simple, polygon_path, rounded_rect_path as rect, scale, shapes_ref_to_contours,
+    simple, snap, sub as delta,
 };
-use crate::geometry2d::{add, distance, polygon_path, scale, shapes_ref_to_contours, sub as delta};
 use crate::model::{
     Board, Contour, CornerStyle, CourtyardSource, ExactRing, FlexSlotSpec, MountingTabInterface,
     OutlineSettings, PartKind, Pose2, ProjectDoc, ResolvedMountingTab, RingSegment, Side, Vec2,
@@ -37,141 +40,26 @@ pub(super) use pcb_features::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
-pub(super) fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
-    a[0] * b[1] - a[1] * b[0]
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FeatureShape {
+    pub(super) shapes: Shapes,
+    pub(super) notices: Vec<String>,
+    pub(super) bridges: Vec<crate::model::OutlineBridge>,
+    pub(super) gaps: Vec<crate::model::OutlineGap>,
 }
-pub(super) fn sub(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
-    [a[0] - b[0], a[1] - b[1]]
+
+#[derive(Default)]
+pub(super) struct PcbFeatures {
+    pub(super) contours: Option<Vec<Contour>>,
+    pub(super) tabs: Vec<ResolvedMountingTab>,
 }
+
 fn length(a: [f64; 2]) -> f64 {
     a[0].hypot(a[1])
 }
 fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
     cross(sub(b, a), sub(p, a)).abs() < 1e-8
         && (0..2).all(|i| p[i] >= a[i].min(b[i]) - 1e-8 && p[i] <= a[i].max(b[i]) + 1e-8)
-}
-
-pub(super) const MAX_PERSISTED_OUTLINE_POINTS: usize = 1024;
-type GridPoint = [i64; 2];
-
-fn grid_point(point: [f64; 2]) -> Option<GridPoint> {
-    let [x, y] = point.map(|value| value * SCALE);
-    let limit = (1_i64 << 61) as f64;
-    (x.is_finite() && y.is_finite() && x.abs() <= limit && y.abs() <= limit)
-        .then(|| [x.round() as i64, y.round() as i64])
-}
-
-fn orient(a: GridPoint, b: GridPoint, c: GridPoint) -> Option<i128> {
-    let ab_x = b[0] as i128 - a[0] as i128;
-    let ab_y = b[1] as i128 - a[1] as i128;
-    let ac_x = c[0] as i128 - a[0] as i128;
-    let ac_y = c[1] as i128 - a[1] as i128;
-    ab_x.checked_mul(ac_y)?.checked_sub(ab_y.checked_mul(ac_x)?)
-}
-
-fn grid_on_segment(a: GridPoint, b: GridPoint, p: GridPoint) -> bool {
-    orient(a, b, p) == Some(0)
-        && (0..2).all(|axis| p[axis] >= a[axis].min(b[axis]) && p[axis] <= a[axis].max(b[axis]))
-}
-
-fn segments_intersect(a: GridPoint, b: GridPoint, c: GridPoint, d: GridPoint) -> bool {
-    let (Some(ab_c), Some(ab_d), Some(cd_a), Some(cd_b)) = (
-        orient(a, b, c),
-        orient(a, b, d),
-        orient(c, d, a),
-        orient(c, d, b),
-    ) else {
-        return true;
-    };
-    ((ab_c < 0 && ab_d > 0 || ab_c > 0 && ab_d < 0)
-        && (cd_a < 0 && cd_b > 0 || cd_a > 0 && cd_b < 0))
-        || grid_on_segment(a, b, c)
-        || grid_on_segment(a, b, d)
-        || grid_on_segment(c, d, a)
-        || grid_on_segment(c, d, b)
-}
-
-fn adjacent_edges_meet_only_at(
-    a: GridPoint,
-    b: GridPoint,
-    c: GridPoint,
-    d: GridPoint,
-    shared: GridPoint,
-) -> bool {
-    let other_a = if a == shared { b } else { a };
-    let other_b = if c == shared { d } else { c };
-    !grid_on_segment(a, b, other_b) && !grid_on_segment(c, d, other_a)
-}
-
-// shortcut: x-overlapping boxes can still produce quadratic candidate work; persisted rings stop at 1024 points, upgrade if generated outlines profile too slowly.
-pub(super) fn simple(p: &Path) -> bool {
-    if p.len() < 3 || p.iter().flatten().any(|x| !x.is_finite()) || path_signed_area(p).abs() < 1e-6
-    {
-        return false;
-    }
-    let Some(points): Option<Vec<_>> = p.iter().copied().map(grid_point).collect() else {
-        return false;
-    };
-    let mut edges: Vec<_> = (0..points.len())
-        .map(|i| {
-            let (a, b) = (points[i], points[(i + 1) % points.len()]);
-            (
-                i,
-                a,
-                b,
-                a[0].min(b[0]),
-                a[0].max(b[0]),
-                a[1].min(b[1]),
-                a[1].max(b[1]),
-            )
-        })
-        .collect();
-    edges.sort_unstable_by_key(|edge| (edge.3, edge.5, edge.0));
-    for i in 0..edges.len() {
-        let (edge_i, a, b, _, max_x, min_y, max_y) = edges[i];
-        if a == b {
-            return false;
-        }
-        for &(edge_j, c, d, min_x, _, other_min_y, other_max_y) in edges.iter().skip(i + 1) {
-            if min_x > max_x {
-                break;
-            }
-            if other_min_y > max_y || other_max_y < min_y {
-                continue;
-            }
-            if !segments_intersect(a, b, c, d) {
-                continue;
-            }
-            let adjacent =
-                (edge_i + 1) % points.len() == edge_j || (edge_j + 1) % points.len() == edge_i;
-            if !adjacent {
-                return false;
-            }
-            let shared = if (edge_i + 1) % points.len() == edge_j {
-                b
-            } else {
-                a
-            };
-            if !adjacent_edges_meet_only_at(a, b, c, d, shared) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-pub(super) fn check_persisted_path_size(point_count: usize) -> Result<(), String> {
-    if point_count > MAX_PERSISTED_OUTLINE_POINTS {
-        return Err(format!(
-            "Outline paths are limited to {MAX_PERSISTED_OUTLINE_POINTS} points for validation"
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn persisted_simple(p: &Path) -> Result<bool, String> {
-    check_persisted_path_size(p.len())?;
-    Ok(simple(p))
 }
 
 fn snap_shapes(shapes: &mut Shapes) {
@@ -923,6 +811,7 @@ fn validate_finished_shapes(shapes: &Shapes) -> Result<(), String> {
 #[cfg(test)]
 mod validation_tests {
     use super::*;
+    use crate::geometry2d::MAX_PERSISTED_OUTLINE_POINTS;
     use crate::model::{Board, ColumnLayout, Matrix, Part, Side};
 
     #[test]

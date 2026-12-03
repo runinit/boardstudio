@@ -4,7 +4,6 @@
 
 pub use boardstudio_model::model;
 
-#[allow(unused_imports)]
 pub(crate) use boardstudio_core_kernel::{geometry2d, hash, matrix};
 use model::Vec2;
 

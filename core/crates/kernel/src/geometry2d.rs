@@ -5,10 +5,20 @@
 //! rotations, the bounds fast-path before overlay, monotone-chain ordering). Do not
 //! reorder sums, products, or `hypot` calls; poses and clearances are hashed downstream.
 
-use crate::geometry::{self, BooleanOverlayRule};
-use crate::model::{Contour, Vec2};
-use boardstudio_contracts::{polygon_contains, polygon_signed_area};
+use crate::model::{Contour, Pose2, Side, Vec2};
+use boardstudio_contracts::{path_signed_area, polygon_contains, polygon_signed_area};
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::overlay::FloatOverlay;
+use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::i_shape::source::float::resource::ShapeResource;
 use std::f64::consts::TAU;
+
+// Millimetre coordinates are quantized to a micrometre before clipping.
+pub(crate) const SCALE: f64 = 1_000.0;
+pub(crate) const MAX_CHORD_ERROR_MM: f64 = 0.05;
+pub(crate) const MAX_ARC_SEGMENTS: usize = 1024;
+pub(crate) const MAX_PERSISTED_OUTLINE_POINTS: usize = 1024;
 
 /// Tolerance (mm) for the exact Jordan-curve fast paths in [`overlaps`] and
 /// [`polygon_within_contours`]: geometry separated by more than this cannot
@@ -18,6 +28,320 @@ const CONTAINMENT_EPS: f64 = 1e-6;
 
 pub type FloatPath = Vec<[f64; 2]>;
 pub type FloatShapes = Vec<Vec<FloatPath>>;
+
+/// Boolean operations supported by the shared contour geometry operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BooleanOverlayRule {
+    Union,
+    Difference,
+    Intersect,
+}
+
+impl From<BooleanOverlayRule> for OverlayRule {
+    fn from(rule: BooleanOverlayRule) -> Self {
+        match rule {
+            BooleanOverlayRule::Union => OverlayRule::Union,
+            BooleanOverlayRule::Difference => OverlayRule::Difference,
+            BooleanOverlayRule::Intersect => OverlayRule::Intersect,
+        }
+    }
+}
+
+/// Even-odd boolean overlay between any two geometric resources: single
+/// contours, contour collections or shape collections.
+pub fn overlay(
+    subject: &impl ShapeResource<[f64; 2]>,
+    clip: &impl ShapeResource<[f64; 2]>,
+    rule: BooleanOverlayRule,
+) -> Vec<Vec<Vec<[f64; 2]>>> {
+    subject.overlay(clip, rule.into(), FillRule::EvenOdd)
+}
+
+/// Working buffers for a sequence of outline operations.
+pub struct OutlineClipper(FloatOverlay<[f64; 2]>);
+
+impl Default for OutlineClipper {
+    fn default() -> Self {
+        Self(FloatOverlay::new_empty(
+            Default::default(),
+            Default::default(),
+            0,
+        ))
+    }
+}
+
+impl OutlineClipper {
+    pub(crate) fn overlay(
+        &mut self,
+        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        rule: OverlayRule,
+        fill: FillRule,
+    ) -> FloatShapes {
+        // Recompute the adapter from exactly these inputs, as SingleFloatOverlay
+        // does. Reusing the buffers preserves ordered clipping and rounding.
+        self.0.reinit_with_subj_and_clip(subject, clip);
+        self.0.overlay(rule, fill)
+    }
+
+    /// Non-zero overlay reusing this clipper's buffers. Same orientation
+    /// invariant as `overlay_non_zero`: every subject and clip shape must be
+    /// CCW outer / CW hole so winding stays in `{0, 1}` per shape.
+    pub fn overlay_non_zero(
+        &mut self,
+        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        rule: BooleanOverlayRule,
+    ) -> FloatShapes {
+        self.overlay(subject, clip, rule.into(), FillRule::NonZero)
+    }
+
+    /// Even-odd union reusing this clipper's buffers (bit-identical to a
+    /// fresh [`overlay`] call on the same inputs; see `overlay`).
+    pub fn union(
+        &mut self,
+        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
+    ) -> FloatShapes {
+        self.overlay(subject, clip, OverlayRule::Union, FillRule::EvenOdd)
+    }
+
+    /// Even-odd intersection reusing this clipper's buffers (bit-identical
+    /// to a fresh [`overlay`] call on the same inputs; see `overlay`).
+    pub fn intersect(
+        &mut self,
+        subject: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        clip: &(impl ShapeResource<[f64; 2]> + ?Sized),
+    ) -> FloatShapes {
+        self.overlay(subject, clip, OverlayRule::Intersect, FillRule::EvenOdd)
+    }
+
+    /// Even-odd difference from the current board's material contours.
+    pub fn difference(
+        &mut self,
+        required: &(impl ShapeResource<[f64; 2]> + ?Sized),
+        material: &(impl ShapeResource<[f64; 2]> + ?Sized),
+    ) -> FloatShapes {
+        self.overlay(
+            required,
+            material,
+            OverlayRule::Difference,
+            FillRule::EvenOdd,
+        )
+    }
+}
+
+/// Transform a part-local 2D point into world coordinates: mirror across X on the back side,
+/// rotate and translate by the pose.
+///
+/// This is the single shared part-to-world 2D transform. Its floating-point
+/// evaluation order is pinned (poses are persisted and hashed): keep
+/// `pose.at.x + x * cos - point.y * sin` /
+/// `pose.at.y + x * sin + point.y * cos` with
+/// `(pose.rotation.to_radians()).sin_cos()`, as `part_to_world_bit_order` pins.
+pub fn part_to_world(point: Vec2, pose: &Pose2, side: Side) -> Vec2 {
+    let x = if side == Side::Back {
+        -point.x
+    } else {
+        point.x
+    };
+    let (sin, cos) = pose.rotation.to_radians().sin_cos();
+    Vec2 {
+        x: pose.at.x + x * cos - point.y * sin,
+        y: pose.at.y + x * sin + point.y * cos,
+    }
+}
+
+pub(crate) fn snap(value: f64) -> f64 {
+    (value * SCALE).round() / SCALE
+}
+
+pub(crate) fn snap_path(path: &mut FloatPath) {
+    for p in path.iter_mut() {
+        *p = [snap(p[0]), snap(p[1])];
+    }
+    path.dedup();
+    if path.len() > 1 && path.first() == path.last() {
+        path.pop();
+    }
+}
+
+pub(crate) fn quantize_point(p: Vec2) -> [f64; 2] {
+    [snap(p.x), snap(p.y)]
+}
+
+pub(crate) fn rounded_rect_path(center: Vec2, size: Vec2, radius: f64) -> FloatPath {
+    let hx = size.x / 2.0;
+    let hy = size.y / 2.0;
+    let r = radius.max(0.0).min(hx).min(hy);
+    if r == 0.0 {
+        return vec![
+            quantize_point(Vec2 {
+                x: center.x - hx,
+                y: center.y - hy,
+            }),
+            quantize_point(Vec2 {
+                x: center.x + hx,
+                y: center.y - hy,
+            }),
+            quantize_point(Vec2 {
+                x: center.x + hx,
+                y: center.y + hy,
+            }),
+            quantize_point(Vec2 {
+                x: center.x - hx,
+                y: center.y + hy,
+            }),
+        ];
+    }
+    let corners = [
+        (center.x + hx - r, center.y + hy - r, 0.0),
+        (center.x - hx + r, center.y + hy - r, 90.0),
+        (center.x - hx + r, center.y - hy + r, 180.0),
+        (center.x + hx - r, center.y - hy + r, 270.0),
+    ];
+    let max_angle = 2.0 * (1.0 - MAX_CHORD_ERROR_MM / r).clamp(-1.0, 1.0).acos();
+    let segments =
+        ((std::f64::consts::FRAC_PI_2 / max_angle).ceil() as usize).clamp(1, MAX_ARC_SEGMENTS);
+    let mut path = Vec::with_capacity((segments + 1) * 4);
+    for (cx, cy, start) in corners {
+        for step in 0..=segments {
+            let angle = (start + step as f64 * 90.0 / segments as f64).to_radians();
+            path.push([snap(cx + r * angle.cos()), snap(cy + r * angle.sin())]);
+        }
+    }
+    path
+}
+
+pub(crate) fn path_cross(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+pub(crate) fn path_sub(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+type GridPoint = [i64; 2];
+
+fn grid_point(point: [f64; 2]) -> Option<GridPoint> {
+    let [x, y] = point.map(|value| value * SCALE);
+    let limit = (1_i64 << 61) as f64;
+    (x.is_finite() && y.is_finite() && x.abs() <= limit && y.abs() <= limit)
+        .then(|| [x.round() as i64, y.round() as i64])
+}
+
+fn orient(a: GridPoint, b: GridPoint, c: GridPoint) -> Option<i128> {
+    let ab_x = b[0] as i128 - a[0] as i128;
+    let ab_y = b[1] as i128 - a[1] as i128;
+    let ac_x = c[0] as i128 - a[0] as i128;
+    let ac_y = c[1] as i128 - a[1] as i128;
+    ab_x.checked_mul(ac_y)?.checked_sub(ab_y.checked_mul(ac_x)?)
+}
+
+fn grid_on_segment(a: GridPoint, b: GridPoint, p: GridPoint) -> bool {
+    orient(a, b, p) == Some(0)
+        && (0..2).all(|axis| p[axis] >= a[axis].min(b[axis]) && p[axis] <= a[axis].max(b[axis]))
+}
+
+fn segments_intersect(a: GridPoint, b: GridPoint, c: GridPoint, d: GridPoint) -> bool {
+    let (Some(ab_c), Some(ab_d), Some(cd_a), Some(cd_b)) = (
+        orient(a, b, c),
+        orient(a, b, d),
+        orient(c, d, a),
+        orient(c, d, b),
+    ) else {
+        return true;
+    };
+    ((ab_c < 0 && ab_d > 0 || ab_c > 0 && ab_d < 0)
+        && (cd_a < 0 && cd_b > 0 || cd_a > 0 && cd_b < 0))
+        || grid_on_segment(a, b, c)
+        || grid_on_segment(a, b, d)
+        || grid_on_segment(c, d, a)
+        || grid_on_segment(c, d, b)
+}
+
+fn adjacent_edges_meet_only_at(
+    a: GridPoint,
+    b: GridPoint,
+    c: GridPoint,
+    d: GridPoint,
+    shared: GridPoint,
+) -> bool {
+    let other_a = if a == shared { b } else { a };
+    let other_b = if c == shared { d } else { c };
+    !grid_on_segment(a, b, other_b) && !grid_on_segment(c, d, other_a)
+}
+
+// shortcut: x-overlapping boxes can still produce quadratic candidate work; persisted rings stop at 1024 points, upgrade if generated outlines profile too slowly.
+pub(crate) fn simple(p: &FloatPath) -> bool {
+    if p.len() < 3 || p.iter().flatten().any(|x| !x.is_finite()) || path_signed_area(p).abs() < 1e-6
+    {
+        return false;
+    }
+    let Some(points): Option<Vec<_>> = p.iter().copied().map(grid_point).collect() else {
+        return false;
+    };
+    let mut edges: Vec<_> = (0..points.len())
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            (
+                i,
+                a,
+                b,
+                a[0].min(b[0]),
+                a[0].max(b[0]),
+                a[1].min(b[1]),
+                a[1].max(b[1]),
+            )
+        })
+        .collect();
+    edges.sort_unstable_by_key(|edge| (edge.3, edge.5, edge.0));
+    for i in 0..edges.len() {
+        let (edge_i, a, b, _, max_x, min_y, max_y) = edges[i];
+        if a == b {
+            return false;
+        }
+        for &(edge_j, c, d, min_x, _, other_min_y, other_max_y) in edges.iter().skip(i + 1) {
+            if min_x > max_x {
+                break;
+            }
+            if other_min_y > max_y || other_max_y < min_y {
+                continue;
+            }
+            if !segments_intersect(a, b, c, d) {
+                continue;
+            }
+            let adjacent =
+                (edge_i + 1) % points.len() == edge_j || (edge_j + 1) % points.len() == edge_i;
+            if !adjacent {
+                return false;
+            }
+            let shared = if (edge_i + 1) % points.len() == edge_j {
+                b
+            } else {
+                a
+            };
+            if !adjacent_edges_meet_only_at(a, b, c, d, shared) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn check_persisted_path_size(point_count: usize) -> Result<(), String> {
+    if point_count > MAX_PERSISTED_OUTLINE_POINTS {
+        return Err(format!(
+            "Outline paths are limited to {MAX_PERSISTED_OUTLINE_POINTS} points for validation"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn persisted_simple(p: &FloatPath) -> Result<bool, String> {
+    check_persisted_path_size(p.len())?;
+    Ok(simple(p))
+}
 
 pub fn add(a: Vec2, b: Vec2) -> Vec2 {
     Vec2 {
@@ -120,7 +444,7 @@ pub fn overlaps(a: &[Vec2], b: &[Vec2]) -> bool {
     if let Some(fast) = overlaps_fast(a, b, (amin, amax), (bmin, bmax)) {
         return fast;
     }
-    !geometry::overlay(
+    !overlay(
         &polygon_path(a),
         &polygon_path(b),
         BooleanOverlayRule::Intersect,
@@ -206,7 +530,7 @@ pub fn shapes_ref_to_contours(shapes: &[Vec<FloatPath>]) -> Vec<Contour> {
 }
 
 pub fn intersect_contours(a: &[Contour], b: &[Contour]) -> Vec<Contour> {
-    shapes_ref_to_contours(&geometry::overlay(
+    shapes_ref_to_contours(&overlay(
         &paths(a),
         &paths(b),
         BooleanOverlayRule::Intersect,
@@ -348,7 +672,7 @@ pub fn polygon_within_contours(points: &[Vec2], contours: &[Contour]) -> bool {
 /// Direct `i_overlay` containment, byte-for-byte the previous implementation.
 /// Used whenever the fast path cannot decide exactly.
 fn polygon_within_contours_overlay(points: &[Vec2], contours: &[Contour]) -> bool {
-    geometry::overlay(
+    overlay(
         &polygon_path(points),
         &paths(contours),
         BooleanOverlayRule::Difference,
@@ -374,7 +698,7 @@ fn polygon_within_contours_pruned(
     if clip.is_empty() {
         return false;
     }
-    geometry::overlay(&polygon_path(points), &clip, BooleanOverlayRule::Difference).is_empty()
+    overlay(&polygon_path(points), &clip, BooleanOverlayRule::Difference).is_empty()
 }
 
 /// Whether `outer`'s AABB encloses `inner`'s AABB, lenient by
@@ -455,7 +779,7 @@ fn segments_distance(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f64 {
 }
 
 pub fn subtract_polygon(contours: &[Contour], cutter: &[Vec2]) -> Vec<Contour> {
-    shapes_ref_to_contours(&geometry::overlay(
+    shapes_ref_to_contours(&overlay(
         &paths(contours),
         &vec![polygon_path(cutter)],
         BooleanOverlayRule::Difference,
@@ -790,7 +1114,7 @@ mod tests {
     #[test]
     fn overlaps_fast_path_matches_overlay_on_adversarial_pairs() {
         fn reference(a: &[Vec2], b: &[Vec2]) -> bool {
-            !geometry::overlay(
+            !overlay(
                 &polygon_path(a),
                 &polygon_path(b),
                 BooleanOverlayRule::Intersect,
@@ -886,7 +1210,7 @@ mod tests {
         fn reference(points: &[Vec2], contours: &[Contour]) -> bool {
             // Mirrors the public contract: non-finite polygons never reach the overlay.
             is_finite_polygon(points)
-                && geometry::overlay(
+                && overlay(
                     &polygon_path(points),
                     &paths(contours),
                     BooleanOverlayRule::Difference,

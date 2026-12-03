@@ -1,6 +1,9 @@
-use super::{ArtifactError, ArtifactErrorCode};
+use super::format::number;
 use crate::geometry2d::contour_bounds as bounds;
-use crate::model::{ArtifactFile, Contour, OutlineExportFormat, OutlineExportRequest};
+use crate::model::{
+    ArtifactError, ArtifactErrorCode, ArtifactFile, Contour, OutlineExportFormat,
+    OutlineExportRequest,
+};
 
 fn invalid(message: impl Into<String>) -> ArtifactError {
     ArtifactError::new(ArtifactErrorCode::Validation, message)
@@ -106,8 +109,6 @@ fn dxf(contours: &[Contour]) -> String {
     rows.extend(["0", "ENDSEC", "0", "EOF"].into_iter().map(str::to_owned));
     format!("{}\n", rows.join("\n"))
 }
-
-use super::number;
 
 pub fn export_outline(request: OutlineExportRequest) -> Result<ArtifactFile, ArtifactError> {
     validate(&request.contours)?;

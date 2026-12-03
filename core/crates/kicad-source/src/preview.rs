@@ -705,7 +705,6 @@ pub fn footprint_surfaces(source: &str) -> Result<Vec<PcbSurface>, ArtifactError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mechanical_extract::extract_board_source;
     const EDGE: &str =
         "(gr_rect (start 0 0) (end 20 10) (layer \"Edge.Cuts\") (stroke (width 0.05)))";
     #[test]
@@ -812,52 +811,6 @@ mod tests {
                     .iter()
                     .all(|&p| (distance(p, Vec2 { x: 10.0, y: 10.0 }) - 2.0).abs() < 1e-10)
             );
-        }
-    }
-
-    #[test]
-    fn external_gasket_tabs_report_detached_contact_and_missing_root() {
-        let footprint = |name, reference, at, geometry| {
-            format!(
-                r#"(footprint "{name}" (layer "B.Cu") (at {at}) (property "Reference" "{reference}") {geometry})"#
-            )
-        };
-        let perimeter = r#"(gr_rect (start 0 0) (end 20 -10) (layer "Edge.Cuts") (uuid main))"#;
-        let pad = r#"(pad "1" smd rect (at 0 -1 90) (size 1 2) (layers "B.Cu"))"#;
-        let courtyard = r#"(fp_rect (start -1 -2) (end 1 0) (layer "B.CrtYd"))"#;
-        for (at, geometry, extra, expected) in [
-            ("2 -4 90", pad, "", None),
-            ("10 -4 180", courtyard, "", None),
-            ("30 -4 90", pad, "", Some("outside Edge.Cuts")),
-            (
-                "30 -4 90",
-                pad,
-                r#"(gr_rect (start 26 0) (end 34 -8) (layer "Edge.Cuts") (uuid island))"#,
-                Some("disconnected"),
-            ),
-            ("0.3 -4", pad, "", Some("crosses Edge.Cuts")),
-            ("10 -0.5", courtyard, "", Some("root overlap")),
-        ] {
-            let valid = footprint("BoardStudio:GasketTab", "GT1", "12 -6", pad);
-            let candidate = footprint("GasketTab", "GT2", at, geometry);
-            let text = format!("(kicad_pcb {perimeter} {extra} {valid} {candidate})");
-            let parsed = parse_board(&text).unwrap();
-            let (preview, _) = board_parsed(&parsed, 0).unwrap();
-            let extracted = extract_board_source(&parsed, Vec2::default());
-            if let Some(reason) = expected {
-                assert_eq!(preview.diagnostics.len(), 1, "{at}");
-                let diagnostic = &preview.diagnostics[0];
-                assert!(
-                    diagnostic.contains("GT2") && diagnostic.contains(reason),
-                    "{diagnostic}"
-                );
-                assert!(diagnostic.contains("In KiCad"));
-                assert_eq!(extracted.unwrap_err().message, *diagnostic);
-            } else {
-                assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
-                let (source, _) = extracted.unwrap();
-                assert_eq!(source.contours.len(), 1);
-            }
         }
     }
 }

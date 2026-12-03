@@ -4,8 +4,10 @@
 //! and bridge V-notches up to `maximum_gap_span` without expanding the outer boundary.
 //! `Difference(closed, raw)` yields individual candidate gap polygons so users can
 //! selectively reopen/protect any gap via `keep_gaps`.
-use super::automatic::{cross, sub};
-use super::{Path, SCALE, Shapes, automatic, point, snap};
+use crate::geometry2d::{
+    FloatPath as Path, FloatShapes as Shapes, SCALE, check_persisted_path_size,
+    path_cross as cross, path_sub as sub, persisted_simple, quantize_point as point, simple, snap,
+};
 use crate::{model::*, outline_controls};
 use boardstudio_contracts::{path_contains, path_signed_area};
 use i_overlay::{
@@ -483,7 +485,7 @@ fn closed_candidates(
             rejected.push(outer);
             continue;
         }
-        if !automatic::simple(&path) {
+        if !simple(&path) {
             rejected.push(outer);
             continue;
         }
@@ -515,13 +517,13 @@ pub(super) fn repair(
         .keep_gaps
         .iter()
         .map(|gap| {
-            automatic::check_persisted_path_size(gap.points.len())?;
+            check_persisted_path_size(gap.points.len())?;
             let path = gap
                 .points
                 .iter()
                 .map(|p| outline_controls::point(doc, p).map(point))
                 .collect::<Result<Path, _>>()?;
-            if !automatic::persisted_simple(&path)? {
+            if !persisted_simple(&path)? {
                 return Err(format!(
                     "Protected gap {} no longer has a valid source region",
                     gap.id
