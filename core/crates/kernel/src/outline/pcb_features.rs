@@ -373,7 +373,7 @@ fn compose_pcb_features_with_tab_chord(
     }
     if changed {
         for path in shapes.iter_mut().flatten() {
-            super::super::snap_path(path);
+            crate::geometry2d::snap_path(path);
         }
         validate_finished_shapes(&shapes).map_err(|message| {
             format!("PCB tabs or flex slots create invalid outline geometry: {message}")
