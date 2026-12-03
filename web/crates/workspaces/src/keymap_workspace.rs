@@ -392,17 +392,17 @@ fn KeymapStage2d(
 ) -> Element {
     let store = use_app_store();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let model = store.runtime().model();
-    let document = store.resolved_document_or(&snapshot);
+    let boardstudio_web_ui_model::store::WorkspaceFrame {
+        model,
+        document,
+        scene,
+        ..
+    } = store.workspace_frame(&snapshot, Workspace::Keymap);
     let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
     let target_z = use_memo(use_reactive(
         (&document_key, &render_scope.board_id),
         |(document, board_id)| board_midplane_z(&document, &board_id),
     ));
-    let scene = model
-        .display_preview
-        .clone()
-        .unwrap_or_else(|| snapshot.scene.clone());
     let selected_ids: BTreeSet<_> = store.selection.read().part_ids.iter().cloned().collect();
     let workspace_bounds = use_memo(use_reactive((&view, &contours), |(view, contours)| {
         view.as_deref()

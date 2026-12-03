@@ -111,13 +111,12 @@ pub fn ModuleSourcePreview(module: ModuleEntry) -> Element {
         .contours
         .iter()
         .flat_map(|contour| contour.points.iter());
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut bounds = boardstudio_web_ui_model::bounds::Bounds2::default();
+    bounds.include_xy(0.0, 0.0);
     for point in board_points {
-        min_x = min_x.min(point.x);
-        max_x = max_x.max(point.x);
-        min_y = min_y.min(point.y);
-        max_y = max_y.max(point.y);
+        bounds.include_point(*point);
     }
+    let (min_x, max_x, min_y, max_y) = bounds.into_tuple().unwrap_or((0.0, 0.0, 0.0, 0.0));
     let board_path = definition
         .board
         .contours

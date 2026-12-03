@@ -477,14 +477,13 @@ fn KeycapsStage2d(
 ) -> Element {
     let store = use_app_store();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let runtime = store.runtime();
-    let model = runtime.model();
-    let document = store.resolved_document_or(&snapshot);
+    let boardstudio_web_ui_model::store::WorkspaceFrame {
+        model,
+        document,
+        scene,
+        ..
+    } = store.workspace_frame(&snapshot, Workspace::Keycaps);
     let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
-    let scene = model
-        .display_preview
-        .clone()
-        .unwrap_or_else(|| snapshot.scene.clone());
     let selected_ids: BTreeSet<_> = store.selection.read().part_ids.iter().cloned().collect();
     // Memoized world-space bounds and midplane: `use_workspace_canvas` and
     // the morph controller below re-run only when the view, contours or

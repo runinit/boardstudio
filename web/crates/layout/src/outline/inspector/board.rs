@@ -190,19 +190,11 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
 }
 
 fn contour_preview(contours: &[Contour]) -> Option<(String, Vec<(String, bool)>)> {
-    let mut points = contours.iter().flat_map(|contour| &contour.points);
-    let first = points.next()?;
-    let (min_x, max_x, min_y, max_y) = points.fold(
-        (first.x, first.x, first.y, first.y),
-        |(min_x, max_x, min_y, max_y), point| {
-            (
-                min_x.min(point.x),
-                max_x.max(point.x),
-                min_y.min(point.y),
-                max_y.max(point.y),
-            )
-        },
-    );
+    let mut bounds = boardstudio_web_ui_model::bounds::Bounds2::default();
+    for point in contours.iter().flat_map(|contour| &contour.points) {
+        bounds.include_point(*point);
+    }
+    let (min_x, max_x, min_y, max_y) = bounds.into_tuple()?;
     let width = (max_x - min_x).max(1.0);
     let height = (max_y - min_y).max(1.0);
     let padding = width.max(height) * 0.08;

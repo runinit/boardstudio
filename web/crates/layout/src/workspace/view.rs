@@ -118,16 +118,12 @@ fn LayoutWorkspaceBody(
         layout_state.on_leave_layout();
     });
 
-    let model = Rc::new(runtime.model());
-    let document = store.resolved_document_or(&snapshot);
-    let scene = model
-        .display_preview
-        .clone()
-        .unwrap_or_else(|| snapshot.scene.clone());
-    let owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
-        &runtime,
-        Workspace::Layout,
-    );
+    let boardstudio_web_ui_model::store::WorkspaceFrame {
+        model,
+        document,
+        scene,
+        owner,
+    } = store.workspace_frame(&snapshot, Workspace::Layout);
 
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,

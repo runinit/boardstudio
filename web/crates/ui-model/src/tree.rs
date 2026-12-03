@@ -1230,19 +1230,11 @@ pub fn board_visible_parts<'a>(document: &'a ProjectDoc, active_board_id: &str) 
 
 /// Bounding box of the given parts' positions.
 pub fn visible_positions(visible: &[&Part]) -> Option<(f64, f64, f64, f64)> {
-    let mut points = visible.iter().map(|part| part.pose.at);
-    let first = points.next()?;
-    Some(points.fold(
-        (first.x, first.x, first.y, first.y),
-        |(min_x, max_x, min_y, max_y), point| {
-            (
-                min_x.min(point.x),
-                max_x.max(point.x),
-                min_y.min(point.y),
-                max_y.max(point.y),
-            )
-        },
-    ))
+    let mut bounds = crate::bounds::Bounds2::default();
+    for part in visible {
+        bounds.include_point(part.pose.at);
+    }
+    bounds.into_tuple()
 }
 
 /// Whether a tree context resolves to exactly the selected part: the gate

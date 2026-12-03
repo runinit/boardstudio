@@ -174,6 +174,14 @@ mod reactive {
     ///
     /// All fields are `Copy` handles (`Signal`, `Memo`, `CopyValue`), so closures and
     /// `use_callback` capture `AppStore` by value without `.clone()` ceremony.
+    /// Snapshot-derived workspace frame shared by Layout, PCB, Keymap, and Keycaps views.
+    pub struct WorkspaceFrame {
+        pub model: Rc<boardstudio_application::ReadModel>,
+        pub document: Arc<ProjectDoc>,
+        pub scene: Arc<SceneDelta>,
+        pub owner: crate::state::LayoutOwnerIdentity,
+    }
+
     #[derive(Clone, Copy)]
     pub struct AppStore {
         runtime: CopyValue<Rc<Runtime>>,
@@ -472,6 +480,47 @@ mod reactive {
                 .as_ref()
                 .map(|doc| doc.0.clone())
                 .unwrap_or_else(|| snapshot.document.clone())
+        }
+
+        /// Snapshot-derived frame (`model`, `document`, `scene`, `owner`) for a
+        /// workspace with a fixed `Workspace` identity (does not subscribe to `store.workspace`).
+        pub fn workspace_frame(
+            self,
+            snapshot: &AcceptedSnapshot,
+            workspace: Workspace,
+        ) -> WorkspaceFrame {
+            let runtime = self.runtime();
+            let model = Rc::new(runtime.model());
+            let document = self.resolved_document_or(snapshot);
+            let scene = model
+                .display_preview
+                .clone()
+                .unwrap_or_else(|| snapshot.scene.clone());
+            let owner = crate::selection::layout_owner_for_workspace(&runtime, workspace);
+            WorkspaceFrame {
+                model,
+                document,
+                scene,
+                owner,
+            }
+        }
+
+        /// Snapshot-derived frame using the current `store.workspace` signal for `owner`.
+        pub fn current_workspace_frame(self, snapshot: &AcceptedSnapshot) -> WorkspaceFrame {
+            let runtime = self.runtime();
+            let model = Rc::new(runtime.model());
+            let document = self.resolved_document_or(snapshot);
+            let scene = model
+                .display_preview
+                .clone()
+                .unwrap_or_else(|| snapshot.scene.clone());
+            let owner = crate::selection::current_layout_owner(&runtime, self.workspace);
+            WorkspaceFrame {
+                model,
+                document,
+                scene,
+                owner,
+            }
         }
 
         /// Switch the active workspace. Transition side effects (`return_workspace`,

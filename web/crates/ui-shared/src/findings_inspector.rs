@@ -697,14 +697,11 @@ fn LayoutFindingRow(
 }
 
 fn points_bounds(pts: impl Iterator<Item = Vec2>) -> Option<(f64, f64, f64, f64)> {
-    pts.fold(None, |b, p| {
-        Some(b.map_or(
-            (p.x, p.x, p.y, p.y),
-            |(x0, x1, y0, y1): (f64, f64, f64, f64)| {
-                (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y))
-            },
-        ))
-    })
+    let mut bounds = crate::layout_camera::Bounds2::default();
+    for p in pts {
+        bounds.include_point(p);
+    }
+    bounds.into_tuple()
 }
 
 pub fn fit_selected_bridge(runtime: &Rc<Runtime>, bridge_id: Option<&str>) {

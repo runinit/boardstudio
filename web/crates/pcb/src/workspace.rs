@@ -97,15 +97,12 @@ fn PcbWorkspaceBody(
     let selection_kind =
         try_use_context::<ActiveSelectionKind>().map_or(fallback_selection_kind, |slot| slot.0);
 
-    let model = Rc::new(runtime.model());
-    let document = store.resolved_document_or(&snapshot);
-    let scene = model
-        .display_preview
-        .clone()
-        .unwrap_or_else(|| snapshot.scene.clone());
-
-    let layout_owner =
-        boardstudio_web_ui_model::selection::current_layout_owner(&runtime, store.workspace);
+    let boardstudio_web_ui_model::store::WorkspaceFrame {
+        model,
+        document,
+        scene,
+        owner: layout_owner,
+    } = store.current_workspace_frame(&snapshot);
     let on_view_mode = design_consumer_view_mode_handler(
         runtime.clone(),
         store.workspace,
