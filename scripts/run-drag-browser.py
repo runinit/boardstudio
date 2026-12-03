@@ -564,6 +564,15 @@ class Smoke:
                             return accepted;
                         };
                     }
+                    const setSceneWithRetainedModels = Renderer.prototype.setSceneWithRetainedModels;
+                    if (typeof setSceneWithRetainedModels === 'function') {
+                        Renderer.prototype.setSceneWithRetainedModels = function(packet) {
+                            const accepted = setSceneWithRetainedModels.call(this, packet);
+                            probe.renderer = this;
+                            if (accepted && probe.armed) probe.scenes += 1;
+                            return accepted;
+                        };
+                    }
                     const setLivePreview = Renderer.prototype.setLivePreview;
                     Renderer.prototype.setLivePreview = function(packet) {
                         const started = performance.now();
@@ -816,10 +825,10 @@ class Smoke:
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry for Rigid mount", 120)
-        # Expand "Suspension mounts", add a Rigid mount, and place it in the
-        # open center between the 2x2 switches (9, 8.5) so exact geometry builds
-        # cleanly and Edit mounts handles appear.
-        self.button("Suspension mounts")
+        # Expand "Openings & hardware", add a Rigid suspension mount, and place
+        # it in the open center between the 2x2 switches (9, 8.5) so exact
+        # geometry builds cleanly and Edit mounts handles appear.
+        self.click("summary", "Openings & hardware")
         self.button("Add suspension mount")
         added_doc = wait_for(lambda: self.persisted_after(rigid_doc["revision"]),
                              "add suspension mount save", 60)
@@ -847,7 +856,9 @@ class Smoke:
             added_doc = wait_for(lambda: self.persisted_after(prev_rev),
                                  f"mount {label} save", 60)
         wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
+            """['exact', 'fast-2.5d'].includes(
+                document.querySelector('[data-cad-preview-mode]')?.dataset.cadPreviewMode
+            ) && [...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after adding mount", 120)
         self.button("Edit mounts")

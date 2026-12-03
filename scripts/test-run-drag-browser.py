@@ -29,7 +29,7 @@ class DragBrowserTests(unittest.TestCase):
                 probes = [settings]
                 if settings == "closed":
                     probes.append("guide")
-                probes += ["true", "false"]
+                probes += ["true", None, "false"]
                 smoke.evaluate = Mock(side_effect=probes)
                 smoke.click = Mock(side_effect=lambda selector: events.append(selector))
                 smoke.select_option = Mock(side_effect=lambda name, value: events.append((name, value)))
@@ -40,8 +40,7 @@ class DragBrowserTests(unittest.TestCase):
                     expected.append("Open Case workspace")
                 if settings in ("closed", "guide"):
                     expected.append("Open full case settings")
-                expected += ["Build", '[aria-label="Live preview"]',
-                             ("Mount style", "Rigid mount"), "Update preview"]
+                expected += ["Build", ("Mount style", "Rigid mount"), "Update preview"]
                 self.assertEqual(events, expected)
                 self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])
 
