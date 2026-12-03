@@ -1,4 +1,4 @@
-use crate::{MechanicalShape, Vec2, Vec3};
+use crate::primitives::{MAX_COORDINATE_MM, MechanicalShape, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -137,11 +137,11 @@ impl Pose3 {
         let Vec3 { x, y, z } = self.origin;
         if ![x, y, z]
             .into_iter()
-            .all(|v| v.is_finite() && v.abs() <= crate::MAX_COORDINATE_MM)
+            .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE_MM)
         {
             return Err(format!(
                 "Pose origin must be finite and within {} mm",
-                crate::MAX_COORDINATE_MM
+                MAX_COORDINATE_MM
             ));
         }
         let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;

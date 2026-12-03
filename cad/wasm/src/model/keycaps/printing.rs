@@ -1,6 +1,6 @@
 //! One connected material mesh per printed keycap; display socket fans are excluded.
 use super::{
-    empty_mesh, lettering, mesh_template::add_triangle, mesh_template::KeycapMeshTemplate, MeshData,
+    MeshData, empty_mesh, lettering, mesh_template::KeycapMeshTemplate, mesh_template::add_triangle,
 };
 use boardstudio_contracts::KeycapSpec;
 use manifold_rust::{

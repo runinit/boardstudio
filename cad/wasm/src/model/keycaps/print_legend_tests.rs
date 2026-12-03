@@ -1,13 +1,13 @@
 //! Print regressions for legends: the union must stay one closed body that keeps the roof, its
 //! thickness and the legend relief, and must still refuse genuinely separate material.
 use super::{
+    MeshData,
     mesh_template::build_keycap_mesh_template,
     printing,
     test_support::{closed_edges, contains, cross, dot, triangles},
-    MeshData,
 };
 use boardstudio_contracts::KeycapSpec;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// DCS row 3: untilted, 0.6 mm cylindrical dish.

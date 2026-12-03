@@ -130,18 +130,18 @@ pub fn bake_bundled_step_model(
 ) -> Result<Uint8Array, JsValue> {
     encode(bytes.to_vec(), source_sha256)
         .map(|payload| Uint8Array::from(payload.as_slice()))
-        .map_err(super::super::js_error)
+        .map_err(super::super::common::js_error)
 }
 
 #[wasm_bindgen]
 pub fn read_baked_step_model(bytes: Uint8Array, source_sha256: &str) -> Result<JsValue, JsValue> {
     if bytes.length() as usize > MAX_BAKED_BYTES {
-        return Err(super::super::js_error(
+        return Err(super::super::common::js_error(
             "baked STEP preview exceeds the asset size limit",
         ));
     }
     decode(&bytes.to_vec(), source_sha256)
-        .map_err(super::super::js_error)?
+        .map_err(super::super::common::js_error)?
         .into_js_value()
 }
 

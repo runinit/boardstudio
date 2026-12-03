@@ -6,13 +6,15 @@ mod case;
 mod collision;
 mod export;
 mod polygon;
+mod primitives;
 pub mod qualification;
 mod support_owner;
 
-pub use export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
-pub use polygon::{path_contains, path_signed_area, polygon_contains, polygon_signed_area};
+pub use self::export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
+pub use self::polygon::{path_contains, path_signed_area, polygon_contains, polygon_signed_area};
+pub use self::primitives::{MAX_COORDINATE_MM, MechanicalDrillShape, MechanicalShape, Vec2, Vec3};
 
-pub use collision::{
+pub use self::collision::{
     AffineTransformError, CadStepImportOptions, ClosestPointsWitness, ContactWitness,
     MAX_PAIR_BUFFER_BYTES, MAX_SAFE_INTEGER, MeshObservation, QualifiedCollisionOperand,
     QualifiedCollisionQuery, RawCollisionOperand, RawCollisionQuery, TrianglePairProvenance,
@@ -20,7 +22,7 @@ pub use collision::{
     validate_affine_row_transform, validate_triangle_tag_buffers,
 };
 
-pub use case::{
+pub use self::case::{
     BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
     CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
     CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket,
@@ -28,76 +30,6 @@ pub use case::{
     PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RecessSpec,
     RingSegment, SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
 };
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Vec2 {
-    pub x: f64,
-    pub y: f64,
-}
-
-impl Vec2 {
-    /// Returns `true` if both coordinates are finite (`!NaN` and `!±∞`).
-    pub fn is_finite(self) -> bool {
-        self.x.is_finite() && self.y.is_finite()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Vec3 {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-}
-
-/// Largest coordinate magnitude, in mm, that Core produces and the CAD kernel accepts.
-pub const MAX_COORDINATE_MM: f64 = 1_000_000.0;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum MechanicalDrillShape {
-    Circle,
-    Oval,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-#[serde(rename_all_fields = "camelCase")]
-pub enum MechanicalShape {
-    Line {
-        start: Vec2,
-        end: Vec2,
-        width: Option<f64>,
-    },
-    Arc {
-        start: Vec2,
-        mid: Option<Vec2>,
-        end: Vec2,
-        angle_degrees: Option<f64>,
-        width: Option<f64>,
-    },
-    Circle {
-        center: Vec2,
-        end: Vec2,
-        width: Option<f64>,
-    },
-    Rectangle {
-        start: Vec2,
-        end: Vec2,
-        width: Option<f64>,
-    },
-    Polygon {
-        points: Vec<Vec2>,
-        width: Option<f64>,
-    },
-    Drill {
-        at: Vec2,
-        size: Vec2,
-        offset: Vec2,
-        rotation_degrees: f64,
-        shape: MechanicalDrillShape,
-        plated: Option<bool>,
-    },
-}
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pose2 {
     pub at: Vec2,

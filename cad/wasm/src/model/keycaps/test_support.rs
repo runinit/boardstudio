@@ -30,11 +30,12 @@ pub(super) fn closed_edges<K: Copy + Ord>(
 }
 
 pub(super) fn assert_finite_mesh(mesh: &MeshData) {
-    assert!(mesh
-        .positions
-        .iter()
-        .chain(&mesh.normals)
-        .all(|value| value.is_finite()));
+    assert!(
+        mesh.positions
+            .iter()
+            .chain(&mesh.normals)
+            .all(|value| value.is_finite())
+    );
 }
 
 pub(super) fn contains(mesh: &MeshData, point: [f64; 3]) -> bool {

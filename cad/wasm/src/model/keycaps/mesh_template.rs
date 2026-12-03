@@ -1,6 +1,6 @@
 // Local-coordinate keycap display-mesh constructor.
 
-use super::{empty_mesh, lettering, validate, MeshData};
+use super::{MeshData, empty_mesh, lettering, validate};
 use boardstudio_contracts::{KeycapMount, KeycapSpec};
 
 pub(crate) struct KeycapMeshTemplate {

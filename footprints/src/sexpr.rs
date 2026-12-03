@@ -3,7 +3,7 @@
 //! and the output keeps its quoting.
 use crate::error::{GeneratorError, Result};
 /// JavaScript `\s`, shared with [`number`](crate::number) as `is_js_space`.
-use crate::is_js_space as is_space;
+use crate::number::is_js_space as is_space;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {

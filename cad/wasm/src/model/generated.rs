@@ -1,8 +1,13 @@
-use super::*;
+use super::common::{
+    BodyMeshData, CaseResultData, MeshData, case_result_to_js, deserialize, deserialize_json,
+    js_error, mesh_to_js, set,
+};
 use boardstudio_contracts::{
     ExportMeshOptions, PreparedCaseAssemblyIR, PreparedCaseIR, StlVerificationReport,
 };
-use serde::Serialize;
+use js_sys::{Object, Reflect, Uint8Array};
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::prelude::*;
 
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
 

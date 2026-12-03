@@ -1,6 +1,6 @@
 // Existing preview IDs, placement and bounded cache around local mesh templates.
 
-use super::super::{BodyMeshData, MeshData};
+use super::super::common::{BodyMeshData, MeshData};
 use super::{
     empty_mesh,
     mesh_template::{KeycapMeshTemplate, add_triangle, build_keycap_mesh_template},

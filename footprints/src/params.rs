@@ -227,7 +227,6 @@ macro_rules! param_specs {
         $crate::params::param_specs!(@acc [] $($items)*)
     };
 }
-#[allow(unused_imports)]
 pub(crate) use param_specs;
 
 /// A saved parameter value that a generator's declared schema does not accept.

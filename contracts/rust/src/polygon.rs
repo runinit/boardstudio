@@ -1,5 +1,5 @@
 //! Point-in-polygon classification shared by Core, the CAD worker and the viewers.
-use crate::Vec2;
+use crate::primitives::Vec2;
 
 /// True when a ray from `p` toward +x crosses the edge `a`-`b` (the half-open rule).
 fn crosses(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {

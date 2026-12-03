@@ -6,13 +6,13 @@
 //! observations with asset-level error bounds to decide whether a source-level
 //! tolerance band is supported.
 
-pub use boardstudio_contracts::{
-    checked_pair_buffer_bytes, ClosestPointsWitness, ContactWitness, MeshObservation,
-    RawCollisionQuery as CadCollisionQuery, TrianglePairProvenance, TriangleProvenance,
-};
 #[cfg(test)]
 use boardstudio_contracts::{
-    CadStepImportOptions, RawCollisionOperand as CadCollisionOperand, MAX_PAIR_BUFFER_BYTES,
+    CadStepImportOptions, MAX_PAIR_BUFFER_BYTES, RawCollisionOperand as CadCollisionOperand,
+};
+pub use boardstudio_contracts::{
+    ClosestPointsWitness, ContactWitness, MeshObservation, RawCollisionQuery as CadCollisionQuery,
+    TrianglePairProvenance, TriangleProvenance, checked_pair_buffer_bytes,
 };
 use js_sys::{Float64Array, Uint32Array};
 use parry3d_f64::{
@@ -21,7 +21,7 @@ use parry3d_f64::{
     shape::{SubShapeId, TriMesh, TriMeshFlags, Triangle},
 };
 use serde::Serialize;
-use wasm_bindgen::{prelude::wasm_bindgen, JsValue};
+use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 
 /// Conservative coordinate overflow envelope in millimetres so squared distances
 /// in f64 cannot overflow. This is a numeric guard, not an accuracy bound.
@@ -357,22 +357,24 @@ pub fn query_collision_mesh_pair(
         right_positions.length() as usize,
         right_tags.length() as usize,
     )
-    .map_err(super::js_error)?;
+    .map_err(super::common::js_error)?;
     validate_soup_lengths(
         left_positions.length() as usize,
         left_tags.length() as usize,
         "left",
     )
-    .map_err(super::js_error)?;
+    .map_err(super::common::js_error)?;
     validate_soup_lengths(
         right_positions.length() as usize,
         right_tags.length() as usize,
         "right",
     )
-    .map_err(super::js_error)?;
-    let query: CadCollisionQuery = serde_wasm_bindgen::from_value(query_metadata)
-        .map_err(|error| super::js_error(format!("Invalid collision query metadata: {error}")))?;
-    query.validate().map_err(super::js_error)?;
+    .map_err(super::common::js_error)?;
+    let query: CadCollisionQuery =
+        serde_wasm_bindgen::from_value(query_metadata).map_err(|error| {
+            super::common::js_error(format!("Invalid collision query metadata: {error}"))
+        })?;
+    query.validate().map_err(super::common::js_error)?;
     let observation = query_collision_mesh_pair_data(
         &left_positions.to_vec(),
         &left_tags.to_vec(),
@@ -380,10 +382,10 @@ pub fn query_collision_mesh_pair(
         &right_tags.to_vec(),
         &query,
     )
-    .map_err(super::js_error)?;
+    .map_err(super::common::js_error)?;
     observation
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
-        .map_err(super::js_error)
+        .map_err(super::common::js_error)
 }
 
 pub(super) fn observe_qualified_world(
@@ -601,52 +603,62 @@ mod tests {
     fn public_query_rejects_malformed_tags_nonfinite_values_and_bad_transforms() {
         let (left_pos, left_tags) = cube_soup([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 0);
         let (right_pos, right_tags) = cube_soup([2.0, 0.0, 0.0], [3.0, 1.0, 1.0], 0);
-        assert!(query_collision_mesh_pair_data(
-            &left_pos[..8],
-            &left_tags,
-            &right_pos,
-            &right_tags,
-            &query(IDENTITY, IDENTITY),
-        )
-        .is_err());
-        assert!(query_collision_mesh_pair_data(
-            &left_pos,
-            &left_tags[..left_tags.len() - 1],
-            &right_pos,
-            &right_tags,
-            &query(IDENTITY, IDENTITY),
-        )
-        .is_err());
+        assert!(
+            query_collision_mesh_pair_data(
+                &left_pos[..8],
+                &left_tags,
+                &right_pos,
+                &right_tags,
+                &query(IDENTITY, IDENTITY),
+            )
+            .is_err()
+        );
+        assert!(
+            query_collision_mesh_pair_data(
+                &left_pos,
+                &left_tags[..left_tags.len() - 1],
+                &right_pos,
+                &right_tags,
+                &query(IDENTITY, IDENTITY),
+            )
+            .is_err()
+        );
         let mut nan_pos = left_pos.clone();
         nan_pos[0] = f64::NAN;
-        assert!(query_collision_mesh_pair_data(
-            &nan_pos,
-            &left_tags,
-            &right_pos,
-            &right_tags,
-            &query(IDENTITY, IDENTITY),
-        )
-        .is_err());
+        assert!(
+            query_collision_mesh_pair_data(
+                &nan_pos,
+                &left_tags,
+                &right_pos,
+                &right_tags,
+                &query(IDENTITY, IDENTITY),
+            )
+            .is_err()
+        );
         let mut singular = IDENTITY;
         singular[0] = 0.0;
-        assert!(query_collision_mesh_pair_data(
-            &left_pos,
-            &left_tags,
-            &right_pos,
-            &right_tags,
-            &query(singular, IDENTITY),
-        )
-        .is_err());
+        assert!(
+            query_collision_mesh_pair_data(
+                &left_pos,
+                &left_tags,
+                &right_pos,
+                &right_tags,
+                &query(singular, IDENTITY),
+            )
+            .is_err()
+        );
         let mut non_affine = IDENTITY;
         non_affine[15] = 2.0;
-        assert!(query_collision_mesh_pair_data(
-            &left_pos,
-            &left_tags,
-            &right_pos,
-            &right_tags,
-            &query(non_affine, IDENTITY),
-        )
-        .is_err());
+        assert!(
+            query_collision_mesh_pair_data(
+                &left_pos,
+                &left_tags,
+                &right_pos,
+                &right_tags,
+                &query(non_affine, IDENTITY),
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -656,37 +668,31 @@ mod tests {
         for bad_clearance in [f64::NAN, f64::INFINITY, -0.01] {
             let mut q = query(IDENTITY, IDENTITY);
             q.clearance_threshold_mm = bad_clearance;
-            assert!(query_collision_mesh_pair_data(
-                &left_pos,
-                &left_tags,
-                &right_pos,
-                &right_tags,
-                &q
-            )
-            .is_err());
+            assert!(
+                query_collision_mesh_pair_data(&left_pos, &left_tags, &right_pos, &right_tags, &q)
+                    .is_err()
+            );
         }
         for bad_accuracy in [f64::NAN, 0.0, -0.01, f64::INFINITY] {
             let mut q = query(IDENTITY, IDENTITY);
             q.requested_accuracy_mm = Some(bad_accuracy);
-            assert!(query_collision_mesh_pair_data(
+            assert!(
+                query_collision_mesh_pair_data(&left_pos, &left_tags, &right_pos, &right_tags, &q)
+                    .is_err()
+            );
+        }
+        let mut bad_sha = query(IDENTITY, IDENTITY);
+        bad_sha.left.source_sha256 = Some("not-a-sha".into());
+        assert!(
+            query_collision_mesh_pair_data(
                 &left_pos,
                 &left_tags,
                 &right_pos,
                 &right_tags,
-                &q
+                &bad_sha,
             )
-            .is_err());
-        }
-        let mut bad_sha = query(IDENTITY, IDENTITY);
-        bad_sha.left.source_sha256 = Some("not-a-sha".into());
-        assert!(query_collision_mesh_pair_data(
-            &left_pos,
-            &left_tags,
-            &right_pos,
-            &right_tags,
-            &bad_sha,
-        )
-        .is_err());
+            .is_err()
+        );
     }
 
     #[test]

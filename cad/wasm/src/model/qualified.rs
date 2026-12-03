@@ -1,17 +1,17 @@
 //! The only JavaScript evidence authority is a module-issued opaque owner.
-use super::{collision, js_error, set};
+use super::collision;
+use super::common::{js_error, set};
 use boardstudio_cad::qualification::{self as q, PreparedAnalysisMesh, PreparedAnalysisView};
 use boardstudio_contracts::{
-    is_sha256_hex,
+    MAX_SAFE_INTEGER, QualifiedCollisionOperand, QualifiedCollisionQuery, is_sha256_hex,
     qualification::{
         AnalysisRef, Binding, ImportOptions, QualificationContext, QueryQualification, Source,
         derivation_identity,
     },
-    MAX_SAFE_INTEGER, QualifiedCollisionOperand, QualifiedCollisionQuery,
 };
 use js_sys::{Array, ArrayBuffer, Float64Array, Object, Reflect, Uint32Array};
 use serde::Serialize;
-use wasm_bindgen::{prelude::*, JsCast};
+use wasm_bindgen::{JsCast, prelude::*};
 
 // Separate from Source: the provider never authors the worker's generated digest.
 enum Origin {
@@ -98,9 +98,10 @@ fn exact_keys(value: &JsValue, expected: &[&str]) -> Result<(), JsValue> {
     let object = plain_object(value, "qualification expects an object")?;
     let keys = Object::keys(&object);
     if keys.length() as usize != expected.len()
-        || keys
-            .iter()
-            .any(|k| !k.as_string().is_some_and(|name| expected.contains(&name.as_str())))
+        || keys.iter().any(|k| {
+            !k.as_string()
+                .is_some_and(|name| expected.contains(&name.as_str()))
+        })
     {
         return Err(js_error("qualification object has missing or extra keys"));
     }
@@ -109,10 +110,10 @@ fn exact_keys(value: &JsValue, expected: &[&str]) -> Result<(), JsValue> {
 
 fn allowed_keys(value: &JsValue, allowed: &[&str]) -> Result<Object, JsValue> {
     let object = plain_object(value, "qualification expects an object")?;
-    if Object::keys(&object)
-        .iter()
-        .any(|k| !k.as_string().is_some_and(|name| allowed.contains(&name.as_str())))
-    {
+    if Object::keys(&object).iter().any(|k| {
+        !k.as_string()
+            .is_some_and(|name| allowed.contains(&name.as_str()))
+    }) {
         return Err(js_error("qualification object has unexpected keys"));
     }
     Ok(object)
@@ -142,7 +143,10 @@ fn check_strict_keys(actual: &JsValue, expected: &JsValue) -> Result<(), JsValue
             if !Object::has_own(&a, &name) {
                 return Err(js_error("qualification object omitted required key"));
             }
-            check_strict_keys(&Reflect::get(actual, &name)?, &Reflect::get(expected, &name)?)?;
+            check_strict_keys(
+                &Reflect::get(actual, &name)?,
+                &Reflect::get(expected, &name)?,
+            )?;
         }
     } else if expected.is_null() && !actual.is_null() {
         return Err(js_error("qualification requires explicit null"));
@@ -150,9 +154,7 @@ fn check_strict_keys(actual: &JsValue, expected: &JsValue) -> Result<(), JsValue
     Ok(())
 }
 
-fn strict_decode<T: serde::de::DeserializeOwned + Serialize>(
-    value: JsValue,
-) -> Result<T, JsValue> {
+fn strict_decode<T: serde::de::DeserializeOwned + Serialize>(value: JsValue) -> Result<T, JsValue> {
     let decoded: T = serde_wasm_bindgen::from_value(value.clone()).map_err(js_error)?;
     let expected = js_sys::JSON::parse(&serde_json::to_string(&decoded).map_err(js_error)?)?;
     check_strict_keys(&value, &expected)?;
@@ -169,7 +171,9 @@ fn normalize_operand_js(metadata: &JsValue, side: &str) -> Result<JsValue, JsVal
     let has_sha = Object::has_own(&op_obj, &"sourceSha256".into());
     let has_gen = Object::has_own(&op_obj, &"generatedGeometryIdentity".into());
     if has_sha == has_gen {
-        return Err(js_error("operand requires an exclusive source identity key"));
+        return Err(js_error(
+            "operand requires an exclusive source identity key",
+        ));
     }
     let id_key = if has_sha {
         "sourceSha256"
@@ -210,8 +214,16 @@ fn normalize_metadata_js(metadata: &JsValue) -> Result<JsValue, JsValue> {
         return Err(js_error("qualification metadata omitted operand"));
     }
     let normalized = Object::assign(&Object::new(), &meta_obj);
-    Reflect::set(&normalized, &"left".into(), &normalize_operand_js(metadata, "left")?)?;
-    Reflect::set(&normalized, &"right".into(), &normalize_operand_js(metadata, "right")?)?;
+    Reflect::set(
+        &normalized,
+        &"left".into(),
+        &normalize_operand_js(metadata, "left")?,
+    )?;
+    Reflect::set(
+        &normalized,
+        &"right".into(),
+        &normalize_operand_js(metadata, "right")?,
+    )?;
     Ok(normalized.into())
 }
 

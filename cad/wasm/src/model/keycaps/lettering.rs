@@ -1,11 +1,10 @@
 use super::{
-    empty_mesh,
+    MeshData, empty_mesh,
     mesh_template::{add_triangle, dish_sag},
-    MeshData,
 };
 use boardstudio_contracts::KeycapSpec;
 use boardstudio_contracts::{path_contains, path_signed_area};
-use lyon_path::{math::point, Path};
+use lyon_path::{Path, math::point};
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
 };

@@ -3,8 +3,22 @@
 //! for poses. Generated text is compared as exact text, so these must agree with
 //! V8 digit for digit; the recorded vectors in `tests/golden/numeric_vectors.json`
 //! pin that down.
-use crate::is_js_space;
 use std::f64::consts::PI;
+
+/// JavaScript whitespace, shared with [`sexpr`](crate::sexpr).
+pub(crate) fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
 
 /// `String(value)` for a JavaScript number.
 pub fn js_number(value: f64) -> String {

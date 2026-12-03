@@ -1,5 +1,7 @@
 //! Mesh-only keycap display construction. Presets arrive from the Rust core.
-use super::*;
+pub(super) use super::common::MeshData;
+use super::common::{CaseResultData, case_result_to_js, deserialize, js_error};
+use wasm_bindgen::prelude::*;
 
 mod adapter;
 mod lettering;

@@ -1,5 +1,5 @@
 //! Native replacements for source-asset STEP import, bounds, and datum checks.
-use super::vendor_step::{read_step_model_data_for_test, StepTestData};
+use super::vendor_step::{StepTestData, read_step_model_data_for_test};
 
 fn read_step_model_data(input: Vec<u8>) -> Result<StepTestData, String> {
     let digest = sha256(&input);
@@ -156,10 +156,12 @@ fn check_vik_step_mesh(asset: &Value, tight: &Value) {
             serde_json::json!({"x":0,"y":0,"z":0})
         );
         assert_eq!(transform["scale"], serde_json::json!({"x":1,"y":1,"z":1}));
-        assert!(transform["evidence"]["asymmetricFeatures"]
-            .as_str()
-            .unwrap()
-            .contains("H1/H2"));
+        assert!(
+            transform["evidence"]["asymmetricFeatures"]
+                .as_str()
+                .unwrap()
+                .contains("H1/H2")
+        );
         let offset = [
             transform["offset"]["x"].as_f64().unwrap(),
             transform["offset"]["y"].as_f64().unwrap(),

@@ -350,7 +350,7 @@ impl ReadStepAsset {
     }
 
     fn into_js_value(self) -> Result<JsValue, JsValue> {
-        use super::set;
+        use super::common::set;
         let result = Object::new();
         let mesh = Object::new();
         set(
@@ -419,19 +419,19 @@ impl ReadStepAsset {
 fn to_js(value: &impl Serialize) -> Result<JsValue, JsValue> {
     value
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
-        .map_err(super::js_error)
+        .map_err(super::common::js_error)
 }
 
 #[wasm_bindgen]
 pub fn read_step_model(bytes: Uint8Array, options: Option<JsValue>) -> Result<JsValue, JsValue> {
     ReadStepAsset::import(bytes, options)
-        .map_err(super::js_error)?
+        .map_err(super::common::js_error)?
         .into_js_value()
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) struct StepTestData {
-    pub(super) mesh: super::MeshData,
+    pub(super) mesh: super::common::MeshData,
     pub(super) min: [f64; 3],
     pub(super) max: [f64; 3],
 }
@@ -450,7 +450,7 @@ pub(super) fn read_step_model_data_for_test(
         },
     )?;
     Ok(StepTestData {
-        mesh: super::MeshData {
+        mesh: super::common::MeshData {
             positions: asset.mesh.positions,
             normals: asset.mesh.normals,
         },
