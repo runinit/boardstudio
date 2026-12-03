@@ -22,7 +22,7 @@ use boardstudio_web_ui_shared::inspector_fields::{
     CheckboxField, DraftField, NumericField, SelectField,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    DisclosureCard, PanelSection, RelationCard, RelationLine, StatusBadgeTone,
+    PanelAccordion, PanelSection, RelationCard, RelationLine, StatusBadgeTone,
 };
 use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};

@@ -25,8 +25,8 @@ pub(super) fn outline_controls(
     let tag_identity = draft.identity.clone();
     let accepted_margin = outline.margin.map(|v| v.to_string()).unwrap_or_default();
     rsx! {
-        DisclosureCard {
-            title: "Board outline",
+        PanelAccordion {
+            title: "Board outline".to_owned(),
             badge: if placement.outline.excluded { "Excluded" } else { "Included" },
             fieldset { class: "grid min-w-0 gap-[9px] border-0 px-0 pt-0 pb-3", disabled: locked,
                 CheckboxField {

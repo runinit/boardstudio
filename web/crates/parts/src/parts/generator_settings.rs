@@ -612,36 +612,65 @@ fn GeneratorForm(
             default_open: false,
             for group in groups {
                 {
-                    let group_entries = entries.iter().filter(|entry| entry.group == group);
-                    if group_entries.clone().next().is_none() {
+                    let group_entries: Vec<_> = entries
+                        .iter()
+                        .filter(|entry| entry.group == group)
+                        .cloned()
+                        .collect();
+                    if group_entries.is_empty() {
                         rsx! {}
                     } else {
-                        rsx! {
-                            boardstudio_web_ui_shared::inspector_primitives::SubSection {
-                                key: "{group}",
-                                title: group.to_owned(),
-                                fieldset {
-                                    class: "grid gap-2",
-                                    "aria-label": "{group}",
-                                    for entry in group_entries {
-                                        GeneratorParameterField {
-                                            key: "{entry.key}",
-                                            entry: entry.clone(),
-                                            value: edits().get(&entry.key).cloned().unwrap_or(entry.value.clone()),
-                                            on_change: EventHandler::new({ let key = entry.key.clone(); move |value| change_parameter.call((key.clone(), value)) }),
-                                            on_import: import_generator_model,
-                                            busy: model_uploading(),
-                                            feedback: commit
-                                                .error_for(&owner.definition_id)
-                                                .filter(|_| owner_context_is_current(
-                                                    &owner,
-                                                    &runtime,
-                                                    selected,
-                                                    selection_generation(),
-                                                    workspace(),
-                                                )),
-                                        }
+                        let grid_class = if group == "Keycap dimensions" {
+                            "grid min-w-0 grid-cols-2 gap-2"
+                        } else {
+                            "grid min-w-0 gap-2"
+                        };
+                        let collapsible = matches!(
+                            group,
+                            "Connections" | "3D model placement" | "Advanced footprint options"
+                        );
+                        let fields = rsx! {
+                            div {
+                                role: "group",
+                                class: "{grid_class}",
+                                "aria-label": "{group}",
+                                for entry in group_entries.iter() {
+                                    GeneratorParameterField {
+                                        key: "{entry.key}",
+                                        entry: entry.clone(),
+                                        value: edits().get(&entry.key).cloned().unwrap_or_else(|| entry.value.clone()),
+                                        on_change: EventHandler::new({ let key = entry.key.clone(); move |value| change_parameter.call((key.clone(), value)) }),
+                                        on_import: import_generator_model,
+                                        busy: model_uploading(),
+                                        feedback: commit
+                                            .error_for(&owner.definition_id)
+                                            .filter(|_| owner_context_is_current(
+                                                &owner,
+                                                &runtime,
+                                                selected,
+                                                selection_generation(),
+                                                workspace(),
+                                            )),
                                     }
+                                }
+                            }
+                        };
+                        if collapsible {
+                            rsx! {
+                                boardstudio_web_ui_shared::inspector_primitives::PanelAccordion {
+                                    key: "{group}",
+                                    title: group.to_owned(),
+                                    badge: group_entries.len().to_string(),
+                                    default_open: false,
+                                    {fields}
+                                }
+                            }
+                        } else {
+                            rsx! {
+                                boardstudio_web_ui_shared::inspector_primitives::SubSection {
+                                    key: "{group}",
+                                    title: group.to_owned(),
+                                    {fields}
                                 }
                             }
                         }
@@ -697,23 +726,28 @@ fn GeneratorParameterField(
                 .starts_with(&key.replace('_', " ").to_ascii_lowercase())
         });
         return rsx! {
-            div { class: "grid gap-2",
-                p { "{label}: {current}" }
-                FilePickerButton {
-                    label: "Attach STEP / STL / WRL",
-                    accept: ".step,.stp,.stl,.wrl,model/step,model/stl,model/vrml",
-                    disabled: busy,
-                    on_files: move |files: Vec<FileData>| if let Some(file) = files.into_iter().next() {
-                        on_import.call((key.clone(), file));
-                    },
+            div { class: "grid min-w-0 gap-1.5",
+                boardstudio_web_ui_shared::ui::field::FieldLabel { "{label}" }
+                p { class: "m-0 min-w-0 break-all font-mono text-[11px] text-muted-foreground",
+                    if current.is_empty() { "None attached" } else { "{current}" }
                 }
-                if !current.is_empty() {
-                    Button {
-                        variant: ButtonVariant::Default,
-                        class: TOUCH_CLS,
+                div { class: "flex flex-wrap items-center gap-2",
+                    FilePickerButton {
+                        label: "Attach STEP / STL / WRL",
+                        accept: ".step,.stp,.stl,.wrl,model/step,model/stl,model/vrml",
                         disabled: busy,
-                        onclick: move |_| on_change.call(Value::String(String::new())),
-                        "Remove model"
+                        on_files: move |files: Vec<FileData>| if let Some(file) = files.into_iter().next() {
+                            on_import.call((key.clone(), file));
+                        },
+                    }
+                    if !current.is_empty() {
+                        Button {
+                            variant: ButtonVariant::Outline,
+                            class: TOUCH_CLS,
+                            disabled: busy,
+                            onclick: move |_| on_change.call(Value::String(String::new())),
+                            "Remove model"
+                        }
                     }
                 }
                 if let Some(message) = field_error { FieldError { "{message}" } }
@@ -743,15 +777,68 @@ fn GeneratorParameterField(
             }
         },
         "array" | "object" | "anchor" => {
+            let lower_key = key.to_ascii_lowercase();
+            if lower_key.ends_with("_xyz_offset")
+                || lower_key.ends_with("_xyz_rotation")
+                || lower_key.ends_with("_xyz_scale")
+            {
+                let default_axis = if lower_key.ends_with("_xyz_scale") {
+                    1.0
+                } else {
+                    0.0
+                };
+                let axes = value
+                    .as_array()
+                    .and_then(|arr| {
+                        (arr.len() == 3).then(|| {
+                            [
+                                arr[0].as_f64().unwrap_or(default_axis),
+                                arr[1].as_f64().unwrap_or(default_axis),
+                                arr[2].as_f64().unwrap_or(default_axis),
+                            ]
+                        })
+                    })
+                    .unwrap_or([default_axis; 3]);
+                let unit = if lower_key.ends_with("_xyz_offset") {
+                    "mm"
+                } else if lower_key.ends_with("_xyz_rotation") {
+                    "°"
+                } else {
+                    ""
+                };
+                return rsx! {
+                    div { class: "grid min-w-0 gap-1",
+                        boardstudio_web_ui_shared::ui::field::FieldLabel { "{label}" }
+                        div { class: "grid min-w-0 grid-cols-3 gap-1.5",
+                            for (index, axis_name) in [(0, "X"), (1, "Y"), (2, "Z")] {
+                                NumericField {
+                                    key: "{axis_name}",
+                                    label: axis_name.to_owned(),
+                                    unit: unit.to_owned(),
+                                    aria_label: format!("{label} {axis_name}"),
+                                    value: axes[index],
+                                    on_commit: move |next_val: f64| {
+                                        let mut updated = axes;
+                                        updated[index] = next_val;
+                                        on_change.call(serde_json::json!([updated[0], updated[1], updated[2]]));
+                                    },
+                                }
+                            }
+                        }
+                    }
+                };
+            }
             let current = input_value(&value, &entry.kind);
             rsx! {
-                TextareaField {
-                    label: "{label}",
-                    aria_label: Some(key.clone()),
-                    rows: 3,
-                    spellcheck: false,
-                    value: "{current}",
-                    oninput: move |event: FormEvent| on_change.call(Value::String(event.value())),
+                div { class: "min-w-0 w-full",
+                    TextareaField {
+                        label: "{label}",
+                        aria_label: Some(key.clone()),
+                        rows: 3,
+                        spellcheck: false,
+                        value: "{current}",
+                        oninput: move |event: FormEvent| on_change.call(Value::String(event.value())),
+                    }
                 }
             }
         }
@@ -770,12 +857,21 @@ fn GeneratorParameterField(
         _ => {
             let current = input_value(&value, &entry.kind);
             rsx! {
-                TextCommitField {
-                    label: "{label}", aria_label: "{key}", value: "{current}",
-                    on_commit: move |value: String| on_change.call(Value::String(value)),
-                }
-                if !current.is_empty() {
-                    Button { onclick: move |_| on_change.call(Value::String(String::new())), "Clear {label}" }
+                div { class: "grid min-w-0 gap-1",
+                    TextCommitField {
+                        label: "{label}", aria_label: "{key}", value: "{current}",
+                        on_commit: move |value: String| on_change.call(Value::String(value)),
+                    }
+                    if !current.is_empty() {
+                        div { class: "flex justify-end",
+                            Button {
+                                variant: ButtonVariant::Ghost,
+                                class: "h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground",
+                                onclick: move |_| on_change.call(Value::String(String::new())),
+                                "Clear {label}"
+                            }
+                        }
+                    }
                 }
             }
         }

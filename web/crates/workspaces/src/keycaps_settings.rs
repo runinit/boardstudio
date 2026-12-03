@@ -11,7 +11,7 @@ use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TOUCH_CLS, TextCommitField, TextField,
 };
-use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, DisclosureCard, PanelSection};
+use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, PanelAccordion, PanelSection};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -477,7 +477,7 @@ pub fn KeycapsMatrixSettingsEditor(props: KeycapsMatrixSettingsEditorProps) -> E
                 value: profile_str(settings.profile), options: profile_options("Unassigned"),
                 on_commit: move |v: String| a1.commit(m1.clone(), EditOperation::SetMatrixKeycaps { matrix_id: m1.clone(), change: KeycapMatrixChange::Profile { value: parse_profile(&v) } })
             }
-            DisclosureCard { title: "Dimensions & socket".to_owned(), default_open: false,
+            PanelAccordion { title: "Dimensions & socket".to_owned(), default_open: false,
                 div { class: "od-field-row",
                     NumericField { label: "First row".to_owned(), aria_label: format!("First profile row for {mname}"), value: settings.first_row as f64, min: Some(1.0), max: Some(5.0), step: Some(1.0), precision: 0,
                         on_commit: move |v: f64| a2.commit(m2.clone(), EditOperation::SetMatrixKeycaps { matrix_id: m2.clone(), change: KeycapMatrixChange::FirstRow { value: v.round() as u8 } })
@@ -555,7 +555,7 @@ pub fn KeycapsSettingsEditor(props: KeycapsSettingsEditorProps) -> Element {
                 Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| c_inh(KeycapKeyChange::Legend { value: None }), "Use binding" }
                 Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| c_blk(KeycapKeyChange::Legend { value: Some(String::new()) }), "Blank cap" }
             }
-            DisclosureCard { title: "Profile, socket & size".to_owned(), default_open: false,
+            PanelAccordion { title: "Profile, socket & size".to_owned(), default_open: false,
                 SelectField::<String> {
                     label: "Profile".to_owned(), aria_label: format!("Profile override for {}", key.reference),
                     value: profile_str(s.profile), options: profile_options("From matrix"),

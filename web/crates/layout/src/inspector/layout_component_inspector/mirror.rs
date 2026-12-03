@@ -24,8 +24,8 @@ pub(super) fn mirror_controls(
 
     rsx! {
         if let Some(mirrored) = relations.part_mirror {
-            DisclosureCard {
-                title: "Mirrored half",
+            PanelAccordion {
+                title: "Mirrored half".to_owned(),
                 badge: if mirrored { "Both halves" } else { "Local" },
                 CheckboxField {
                     inline: true,
@@ -49,8 +49,8 @@ pub(super) fn mirror_controls(
                 p { "A mirrored part edits both halves together and stops at the split axis." }
             }
         } else if let Some(mirrored_half) = relations.mirrored_half.as_ref() {
-            DisclosureCard {
-                title: "Mirrored half",
+            PanelAccordion {
+                title: "Mirrored half".to_owned(),
                 badge: match mirrored_half.state {
                     HalfExceptionState::Linked => "Linked",
                     HalfExceptionState::Local => "Local",

@@ -309,8 +309,8 @@ pub(super) fn use_constraint_controls(
     let current = draft.read().clone();
 
     rsx! {
-        DisclosureCard {
-            title: "Layout constraint",
+        PanelAccordion {
+            title: "Layout constraint".to_owned(),
             badge: if active_constraint.is_some() { "Active" } else { "Optional" },
             default_open: active_constraint.is_some(),
                 if board_parts.iter().filter(|part| part.id != part_id).count() > 0 {

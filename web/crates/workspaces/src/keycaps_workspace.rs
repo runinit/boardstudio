@@ -34,9 +34,7 @@ use boardstudio_web_ui_shared::{
     },
     dom,
     findings_inspector::{FindingNavigator, current_case_layer_ids},
-    inspector_primitives::{
-        DisclosureCard, KeyValueRow, PanelAccordion, PanelSection, SectionHeading,
-    },
+    inspector_primitives::{KeyValueRow, PanelAccordion, PanelSection, SectionHeading},
     layout_camera::layout_camera_basis,
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
     stage_toolbar::{
@@ -413,7 +411,7 @@ fn KeycapsWorkspaceBody(
                     } else {
                         p { class: "od-hint", "Click a key on the canvas to override its color, legend, or size." }
                     }
-                    DisclosureCard {
+                    PanelAccordion {
                         title: format!("Pick a key ({})", view.keys.len()),
                         default_open: false,
                         KeycapsKeyList { view: view.clone(), selected_key_id, on_select_key }

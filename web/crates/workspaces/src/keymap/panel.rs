@@ -11,7 +11,7 @@ use boardstudio_web_ui_shared::inspector_fields::{
     SelectField, TOUCH_CLS, TextCommitField, TextField,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    DisclosureCard, KeyValueRow, PanelAccordion, PanelSection, StatusBadgeTone,
+    KeyValueRow, PanelAccordion, PanelSection, StatusBadgeTone,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -135,7 +135,7 @@ pub fn KeymapNavigation(
                 } else {
                     p { class: "od-hint", "No macros or rotary encoders configured yet." }
                 }
-                DisclosureCard {
+                PanelAccordion {
                     title: format!("Manage macros ({})", macros.len()),
                     default_open: false,
                     {macros_editor}
