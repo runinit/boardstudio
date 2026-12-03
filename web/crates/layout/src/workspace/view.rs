@@ -58,8 +58,6 @@ use super::{
 };
 
 pub use super::types::LayoutView;
-#[cfg(any(test, feature = "test-support"))]
-pub use super::types::MatrixRelationshipEscape;
 
 #[component]
 pub fn LayoutWorkspace(

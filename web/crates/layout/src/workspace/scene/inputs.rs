@@ -1,29 +1,18 @@
 //! Leaf input and projection structs for the Layout 2D SVG scene.
 
-use crate::objects::{
-    self, LayoutSnapSettings, LayoutWorkspaceState, ScopedTreeContext, TreeContext,
-};
-use crate::presentation::{anchor_badge, outline_snapping, part_rail};
-use crate::workspace::canvas::SpacingGhost;
+use crate::objects::{self, LayoutSnapSettings, LayoutWorkspaceState};
+use crate::presentation::outline_snapping;
 use crate::workspace::canvas_adapter::LayoutPointer;
-use crate::workspace::runtime_providers::LayoutRuntimeBundle;
+pub(crate) use crate::workspace::types::CanvasSelectionState;
+use crate::workspace::types::LayoutRuntimeBundle;
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
-use boardstudio_model::model::{Matrix, MatrixScene, Part, Vec2};
+use boardstudio_model::model::{Part, Vec2};
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_model::selection::SelectionAdapter;
 use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
 use boardstudio_web_ui_shared::canvas_surface::{CanvasEventHandlers, SceneBounds, SvgRef};
 use dioxus::prelude::*;
 use std::rc::Rc;
-
-pub(crate) struct CanvasSelectionState {
-    pub selected_tree_context: Option<ScopedTreeContext>,
-    pub canvas_anchor_badge: Option<anchor_badge::AnchorBadge>,
-    pub spacing_ghost_prop: Option<SpacingGhost>,
-    pub layout_transform_target: Option<(Rc<Matrix>, Rc<MatrixScene>, TreeContext)>,
-    pub part_rail_selection: Option<(String, part_rail::PartRailFacts)>,
-    pub part_rail_snap: Option<objects::GestureSnapInputs>,
-}
 
 pub(crate) struct OutlineOverlay {
     pub outline_pitch: Vec2,

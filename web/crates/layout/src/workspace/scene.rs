@@ -27,7 +27,7 @@ mod stage_3d;
 #[cfg(test)]
 mod stage_tests;
 
-pub(crate) use inputs::{CanvasSelectionState, LayoutCanvasInputs, OutlineOverlay};
+pub(crate) use inputs::{LayoutCanvasInputs, OutlineOverlay};
 use live_hits::layout_live_hit_overlay;
 use overlays::{
     finding_marker_draft, placement_preview, scene_placement_previews, use_layout_rails,

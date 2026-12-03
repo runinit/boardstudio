@@ -1,7 +1,9 @@
 //! Case scene admission, selection, display preferences, and edit gestures.
 
 mod gesture;
+mod selection;
 use gesture::{CaseDrag, handle_case_gesture, retire_drag};
+pub use selection::{CaseSelection, LayerSelection};
 
 use crate::case_live_preview::LiveCallout;
 use boardstudio_web_host::renderer_host::LivePreviewBuffers;
@@ -16,7 +18,7 @@ use crate::shared_viewer::{
     ViewerHandle, ViewerIdentity, ViewerSignalKind, Viewport3D, ViewportSource,
 };
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
-use boardstudio_application::{Scope, SnapshotToken};
+use boardstudio_application::Scope;
 use boardstudio_model::model::MechanicalAssembly;
 use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
 use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
@@ -27,68 +29,7 @@ use boardstudio_web_ui_shared::ui::{
     item::{Item, ItemSize},
 };
 use dioxus::prelude::*;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
-
-pub use boardstudio_web_ui_model::finding_navigation::LayerSelection;
-
-#[derive(Clone, Copy)]
-pub struct CaseSelection {
-    pub layer: Signal<Option<LayerSelection>>,
-    pub display: Signal<BTreeMap<String, CaseDisplay>>,
-}
-
-impl CaseSelection {
-    pub fn layer_id(self, scope: &Scope) -> String {
-        self.layer
-            .read()
-            .as_ref()
-            .filter(|selection| &selection.scope == scope)
-            .map(|selection| selection.id.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn select_layer(mut self, scope: Scope, id: String) {
-        self.layer.set(Some(LayerSelection {
-            scope,
-            id,
-            focus: None,
-        }));
-    }
-
-    pub fn focus_layer(mut self, scope: Scope, token: SnapshotToken, revision: u64, id: String) {
-        self.layer.set(Some(LayerSelection {
-            scope,
-            id,
-            focus: Some((token, revision)),
-        }));
-    }
-
-    pub fn clear_layer_for_scope(mut self, scope: &Scope) {
-        if self
-            .layer
-            .read()
-            .as_ref()
-            .is_some_and(|selection| &selection.scope == scope)
-        {
-            self.layer.set(None);
-        }
-    }
-
-    pub fn display_value(self, scope: &Scope) -> CaseDisplay {
-        let key = crate::case_display::display_storage_key(scope);
-        self.display
-            .read()
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| crate::case_display::load_display(&key))
-    }
-
-    pub fn save_display(mut self, scope: &Scope, display: CaseDisplay) {
-        let key = crate::case_display::display_storage_key(scope);
-        self.display.write().insert(key.clone(), display.clone());
-        crate::case_display::store_display(&key, &display);
-    }
-}
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
 struct CaseKeycapsSource {
@@ -876,6 +817,7 @@ mod tests {
     use super::*;
     use crate::case_generation_lifecycle::CaseSceneFidelity;
     use crate::runtime::CollisionCheckInput;
+    use boardstudio_application::SnapshotToken;
     use boardstudio_model::model::Vec2;
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
     use dioxus::core::{ScopeId, VirtualDom};

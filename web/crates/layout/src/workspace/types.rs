@@ -6,13 +6,93 @@ use crate::inspector::{
     LayoutComponentInspectorAction, LayoutComponentInspectorOwner,
 };
 use crate::objects::{
-    self, LayoutAlignState, LayoutSnapIntent, LayoutTransformActions, TreeContext,
-    TreeSelectRequest,
+    self, GestureSnapInputs, LayoutAlignState, LayoutSnapIntent, LayoutTransformActions,
+    LayoutWorkspaceState, MatrixInspectorHandle, MatrixPlacementSession, MatrixSetupController,
+    MatrixTransformController, MirroredPairCreated, MirroredPairSession, ScopedTreeContext,
+    TreeContext, TreeSelectRequest,
 };
+use crate::outline::{OutlineInspectorData, OutlineUiState};
+use crate::part_placement::PartPlacementSession;
+use crate::presentation::{anchor_badge, part_rail};
+use crate::workspace::canvas::SpacingGhost;
+use crate::workspace::canvas_adapter::AnchorRef;
 use crate::workspace::input::LayoutInput;
-use crate::workspace::scene::CanvasSelectionState;
+use boardstudio_model::model::{Matrix, MatrixScene};
+use boardstudio_web_ui_model::handoffs::LayoutPlacementBridge;
 use dioxus::prelude::*;
 use std::rc::Rc;
+
+pub(crate) struct CanvasSelectionState {
+    pub selected_tree_context: Option<ScopedTreeContext>,
+    pub canvas_anchor_badge: Option<anchor_badge::AnchorBadge>,
+    pub spacing_ghost_prop: Option<SpacingGhost>,
+    pub layout_transform_target: Option<(Rc<Matrix>, Rc<MatrixScene>, TreeContext)>,
+    pub part_rail_selection: Option<(String, part_rail::PartRailFacts)>,
+    pub part_rail_snap: Option<GestureSnapInputs>,
+}
+
+#[derive(Clone)]
+pub struct LayoutRuntimeBundle {
+    pub input: LayoutInput,
+    pub layout_state: LayoutWorkspaceState,
+    pub tree_cell_anchor: AnchorRef,
+    pub matrix_inspector: MatrixInspectorHandle,
+    pub matrix_transform_inspector: MatrixTransformController,
+    pub matrix_setup: MatrixSetupController,
+    pub matrix_placement: MatrixPlacementSession,
+    pub mirrored_pair: MirroredPairSession,
+    pub pair_created_selection: Signal<Option<MirroredPairCreated>>,
+    pub part_placement: PartPlacementSession,
+    pub outline_ui: OutlineUiState,
+    pub outline_inspector: Option<OutlineInspectorData>,
+    pub layout_target: Signal<Option<String>>,
+    pub placement_bridge: LayoutPlacementBridge,
+    pub matrix_count: usize,
+}
+
+// Manual `PartialEq` because `LayoutPlacementBridge` (owned by `ui-model`)
+// does not implement it; every bridge field is a `Signal`/`EventHandler`
+// handle with identity equality, so field-by-field comparison is exact.
+impl PartialEq for LayoutRuntimeBundle {
+    fn eq(&self, other: &Self) -> bool {
+        self.input == other.input
+            && self.layout_state == other.layout_state
+            && Rc::ptr_eq(&self.tree_cell_anchor, &other.tree_cell_anchor)
+            && self.matrix_inspector == other.matrix_inspector
+            && self.matrix_transform_inspector == other.matrix_transform_inspector
+            && self.matrix_setup == other.matrix_setup
+            && self.matrix_placement == other.matrix_placement
+            && self.mirrored_pair == other.mirrored_pair
+            && self.pair_created_selection == other.pair_created_selection
+            && self.part_placement == other.part_placement
+            && self.outline_ui == other.outline_ui
+            && self.outline_inspector == other.outline_inspector
+            && self.layout_target == other.layout_target
+            && self.placement_bridge.busy == other.placement_bridge.busy
+            && self.placement_bridge.error == other.placement_bridge.error
+            && self.placement_bridge.controller_placement_enabled
+                == other.placement_bridge.controller_placement_enabled
+            && self.placement_bridge.controller_back == other.placement_bridge.controller_back
+            && self.placement_bridge.layout_target == other.placement_bridge.layout_target
+            && self.placement_bridge.on_place_component == other.placement_bridge.on_place_component
+            && self.placement_bridge.on_place_controller
+                == other.placement_bridge.on_place_controller
+            && self.placement_bridge.on_choose_controller
+                == other.placement_bridge.on_choose_controller
+            && self.placement_bridge.on_place_assembly == other.placement_bridge.on_place_assembly
+            && self.placement_bridge.on_board_placed == other.placement_bridge.on_board_placed
+            && self.matrix_count == other.matrix_count
+    }
+}
+
+impl LayoutRuntimeBundle {
+    pub fn placement_error(&self) -> Option<String> {
+        self.matrix_placement
+            .error
+            .clone()
+            .or_else(|| self.part_placement.error.clone())
+    }
+}
 
 pub struct LayoutView {
     pub board_inspector: board_inspector::BoardInspectorState,

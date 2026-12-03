@@ -19,11 +19,12 @@ use boardstudio_core_mechanical::mechanical::features;
 use boardstudio_core_mechanical::mechanical::inputs::{MechanicalInputs, effective_inputs};
 /// `MechanicalFeatureMember` is built directly only by the suite (reached through
 /// `use super::*`); production code resolves members through `features::feature_member`.
-#[allow(unused_imports)]
+#[cfg(test)]
+use boardstudio_model::model::MechanicalFeatureMember;
 use boardstudio_model::model::{
     BoardContours, EditCommand, EditOperation, EditPhase, MechanicalConfiguration,
-    MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureMember, MechanicalFeatureState,
-    MechanicalFeatureValue, MechanicalMirrorPair, PartDefinition, Pose2, ProjectDoc, Vec2,
+    MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureState, MechanicalFeatureValue,
+    MechanicalMirrorPair, PartDefinition, Pose2, ProjectDoc, Vec2,
 };
 use boardstudio_web_host::cad_jobs::effective_inputs_cached;
 use std::rc::Rc;
