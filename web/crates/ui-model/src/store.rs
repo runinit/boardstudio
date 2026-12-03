@@ -505,24 +505,6 @@ mod reactive {
             }
         }
 
-        /// Snapshot-derived frame using the current `store.workspace` signal for `owner`.
-        pub fn current_workspace_frame(self, snapshot: &AcceptedSnapshot) -> WorkspaceFrame {
-            let runtime = self.runtime();
-            let model = Rc::new(runtime.model());
-            let document = self.resolved_document_or(snapshot);
-            let scene = model
-                .display_preview
-                .clone()
-                .unwrap_or_else(|| snapshot.scene.clone());
-            let owner = crate::selection::current_layout_owner(&runtime, self.workspace);
-            WorkspaceFrame {
-                model,
-                document,
-                scene,
-                owner,
-            }
-        }
-
         /// Switch the active workspace. Transition side effects (`return_workspace`,
         /// panel defaults, PCB `cancel_scoped`, `CanvasEvent::WorkspaceChanged`) belong
         /// solely to the `WorkbenchApp` shell effect in `web/src/shell.rs`, so

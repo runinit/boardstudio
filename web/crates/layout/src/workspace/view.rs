@@ -88,15 +88,9 @@ fn LayoutWorkspaceBody(
 ) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:layout_mount");
     let store = use_app_store();
-    let _ = store.snapshot_meta.read();
-    let _ = store.document.read();
-    let _ = store.scene.read();
     let _ = store.selection.read();
     let _ = store.display_preview.read();
     let _ = store.snap_guide.read();
-    let _ = store.layers.hidden.read();
-    let _ = store.layers.footprints.read();
-    let _ = store.panels.active.read();
 
     let bundle = use_context::<LayoutRuntimeHandle>().current();
     // Subscribe to camera only when a camera-dependent interactive overlay
@@ -937,6 +931,15 @@ mod stage_chrome_tests {
     #[derive(Clone)]
     struct InspectorSelection(Option<TreeContext>);
 
+    #[derive(Clone, Copy)]
+    struct FixtureHandleState {
+        store: boardstudio_web_ui_model::store::AppStore,
+        mode: Signal<bool>,
+    }
+
+    #[derive(Clone, Default)]
+    struct FixtureHandles(std::rc::Rc<std::cell::RefCell<Option<FixtureHandleState>>>);
+
     fn layout_host() -> Element {
         use boardstudio_web_ui_shared::ui::toast::ToastProvider;
         rsx! { ToastProvider { ChromeFixture {} } }
@@ -949,6 +952,9 @@ mod stage_chrome_tests {
         use_context_provider(|| Assembly3dMode(mode));
         let runtime = use_context::<Rc<crate::runtime::Runtime>>();
         let store = use_app_store_test_provider(runtime.clone());
+        if let Some(handles) = try_use_context::<FixtureHandles>() {
+            *handles.0.borrow_mut() = Some(FixtureHandleState { store, mode });
+        }
         use_context_provider(|| store.panels);
         use_context_provider(|| store.layers);
         use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
@@ -1080,5 +1086,100 @@ mod stage_chrome_tests {
                 projector_attached
             );
         }
+    }
+
+    #[test]
+    fn toggling_panels_active_flips_data_panel_open_and_renders_panels() {
+        use boardstudio_web_ui_model::state::PanelSide;
+        use dioxus::core::{AttributeValue, Mutation};
+
+        let runtime = open_runtime(switch_document("panel-toggle", "Panel toggle", &["part"]));
+        let _ = runtime.select_parts(vec!["part".to_owned()], Vec::new(), SelectionMode::Replace);
+        let handles = FixtureHandles::default();
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context((false, false));
+        dom.provide_root_context(handles.clone());
+        let initial = dom.rebuild_to_vec();
+        assert!(initial.edits.iter().any(|edit| matches!(
+            edit,
+            Mutation::SetAttribute {
+                name: "data-panel-open",
+                value: AttributeValue::Bool(true),
+                ..
+            }
+        )));
+
+        let state = handles.0.borrow().expect("fixture handles captured");
+        let mut panels = state.store.panels.active;
+
+        panels.set(None);
+        let closed_edits = dom.render_immediate_to_vec();
+        assert!(closed_edits.edits.iter().any(|edit| matches!(
+            edit,
+            Mutation::SetAttribute {
+                name: "data-panel-open",
+                value: AttributeValue::Bool(false),
+                ..
+            }
+        )));
+
+        panels.set(Some(PanelSide::Objects));
+        let objects_edits = dom.render_immediate_to_vec();
+        assert!(objects_edits.edits.iter().any(|edit| matches!(
+            edit,
+            Mutation::SetAttribute {
+                name: "data-panel-open",
+                value: AttributeValue::Bool(true),
+                ..
+            }
+        )));
+
+        panels.set(None);
+        let _ = dom.render_immediate_to_vec();
+        panels.set(Some(PanelSide::Inspector));
+        let inspector_edits = dom.render_immediate_to_vec();
+        assert!(inspector_edits.edits.iter().any(|edit| matches!(
+            edit,
+            Mutation::SetAttribute {
+                name: "data-panel-open",
+                value: AttributeValue::Bool(true),
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn toggling_footprints_in_3d_and_returning_to_2d_renders_footprints() {
+        let runtime = open_runtime(switch_document("fp-toggle", "Footprint toggle", &["part"]));
+        let handles = FixtureHandles::default();
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context((true, false));
+        dom.provide_root_context(handles.clone());
+        let _ = dom.rebuild_to_vec();
+
+        let state = handles.0.borrow().expect("fixture handles captured");
+        let mut footprints = state.store.layers.footprints;
+        let mut mode = state.mode;
+        footprints.set(false);
+        let _ = dom.render_immediate_to_vec();
+
+        // Toggle footprints on while in 3D, then return to 2D.
+        footprints.set(true);
+        let _ = dom.render_immediate_to_vec();
+        mode.set(false);
+        let back_to_2d = format!("{:?}", dom.render_immediate_to_vec());
+        assert!(
+            back_to_2d.contains("layout-fp-0"),
+            "expected footprint symbol in 2D after toggling in 3D: {back_to_2d}"
+        );
+
+        // Toggling footprints off and back on in 2D also updates rendered footprints.
+        footprints.set(false);
+        let _ = dom.render_immediate_to_vec();
+        footprints.set(true);
+        let reenabled = format!("{:?}", dom.render_immediate_to_vec());
+        assert!(reenabled.contains("layout-fp-0"));
     }
 }

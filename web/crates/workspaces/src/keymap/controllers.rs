@@ -36,7 +36,7 @@ pub fn use_layer_operations(
     let mut feedback = use_signal(|| None::<KeymapLayerFeedback>);
     let latest_scope = use_hook(|| Rc::new(RefCell::new(None::<Scope>)));
     *latest_scope.borrow_mut() = source.as_ref().map(|s| s.scope.clone());
-    let enabled = workspace() == Workspace::Keymap && admission_current() && source.is_some();
+    let enabled = *workspace.peek() == Workspace::Keymap && admission_current() && source.is_some();
     let on_operation = use_callback(move |op: KeymapLayerOperation| {
         let Some(scope) = latest_scope.borrow().clone() else {
             return;
@@ -153,7 +153,7 @@ pub fn use_binding_operations(
     let mut error = use_signal(|| None::<String>);
     let model = runtime.model();
     let enabled =
-        workspace() == Workspace::Keymap && admission_current() && sources.source.is_some();
+        *workspace.peek() == Workspace::Keymap && admission_current() && sources.source.is_some();
     let encoder_projection = if let (Some(src), Some(snap), Some(_view)) = (
         sources.source.as_ref(),
         model.accepted.as_ref(),
@@ -308,7 +308,7 @@ pub fn use_macro_operations(
     admission_current: Rc<dyn Fn() -> bool>,
 ) -> MacroActions {
     let mut error = use_signal(|| None::<String>);
-    let enabled = workspace() == Workspace::Keymap && admission_current() && source.is_some();
+    let enabled = *workspace.peek() == Workspace::Keymap && admission_current() && source.is_some();
     let macros: Rc<[KeymapMacro]> = runtime
         .model()
         .accepted

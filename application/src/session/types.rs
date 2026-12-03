@@ -70,12 +70,21 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct AcceptedSnapshot {
     pub token: SnapshotToken,
     pub session_epoch: SessionEpoch,
     pub document: Arc<ProjectDoc>,
     pub scene: Arc<SceneDelta>,
+}
+
+impl PartialEq for AcceptedSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.token == other.token
+            && self.session_epoch == other.session_epoch
+            && (Arc::ptr_eq(&self.document, &other.document) || self.document == other.document)
+            && (Arc::ptr_eq(&self.scene, &other.scene) || self.scene == other.scene)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -513,4 +522,69 @@ pub struct MatrixCellSelection {
     pub target_part_id: String,
     pub part_ids: Vec<String>,
     pub mode: SelectionMode,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot_with(
+        token: u64,
+        epoch: u64,
+        document: Arc<ProjectDoc>,
+        scene: Arc<SceneDelta>,
+    ) -> AcceptedSnapshot {
+        AcceptedSnapshot {
+            token: SnapshotToken(token),
+            session_epoch: SessionEpoch(epoch),
+            document,
+            scene,
+        }
+    }
+
+    fn empty_scene() -> SceneDelta {
+        use boardstudio_model::model::Readiness;
+        SceneDelta {
+            module_scenes: vec![],
+            revision: 1,
+            transaction_id: String::new(),
+            changed_ids: vec![],
+            transforms: vec![],
+            matrix_scenes: vec![],
+            contours: vec![],
+            board_contours: vec![],
+            board_readiness: vec![],
+            board_outline_scenes: vec![],
+            finding_markers: vec![],
+            findings: vec![],
+            readiness: Readiness {
+                layout: true,
+                outline: true,
+                pcb: true,
+                case_ready: true,
+            },
+        }
+    }
+
+    #[test]
+    fn accepted_snapshot_eq_handles_shared_and_distinct_arcs() {
+        let doc_a = Arc::new(ProjectDoc::empty("project", "Test"));
+        let doc_b = Arc::new(ProjectDoc::empty("project", "Test"));
+        let doc_different = Arc::new(ProjectDoc::empty("project", "Different"));
+        let scene_a = Arc::new(empty_scene());
+        let scene_b = Arc::new(empty_scene());
+
+        let base = snapshot_with(1, 1, Arc::clone(&doc_a), Arc::clone(&scene_a));
+        let same_arcs = snapshot_with(1, 1, Arc::clone(&doc_a), Arc::clone(&scene_a));
+        let distinct_equal_arcs = snapshot_with(1, 1, doc_b, scene_b);
+        let different_token = snapshot_with(2, 1, Arc::clone(&doc_a), Arc::clone(&scene_a));
+        let different_epoch = snapshot_with(1, 2, Arc::clone(&doc_a), Arc::clone(&scene_a));
+        let different_doc = snapshot_with(1, 1, doc_different, Arc::clone(&scene_a));
+
+        assert_eq!(base, same_arcs);
+        assert_eq!(base, distinct_equal_arcs);
+        assert_ne!(base, different_token);
+        assert_ne!(base, different_epoch);
+        assert_ne!(base, different_doc);
+    }
 }

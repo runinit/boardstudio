@@ -278,3 +278,128 @@ fn path(points: &[Vec2]) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_application::{SessionEpoch, SnapshotToken};
+    use boardstudio_model::model::{CaseOpening, ProjectDoc, ResolvedModule, SceneDelta};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    #[derive(Clone, Default)]
+    struct VisibilityStash(Rc<RefCell<Option<LayerVisibility>>>);
+
+    #[derive(Props, Clone, PartialEq)]
+    struct ModuleFootprintFixtureProps {
+        snapshot: AcceptedSnapshot,
+    }
+
+    #[component]
+    fn ModuleFootprintFixture(props: ModuleFootprintFixtureProps) -> Element {
+        let hidden = use_signal(BTreeSet::new);
+        let modules_hidden = use_signal(default_hidden_layers);
+        let footprints = use_signal(|| true);
+        let visibility = LayerVisibility {
+            hidden,
+            modules_hidden,
+            footprints,
+        };
+        use_context_provider(|| visibility);
+        if let Some(stash) = try_use_context::<VisibilityStash>() {
+            *stash.0.borrow_mut() = Some(visibility);
+        }
+        let on_select = use_callback(|_: String| {});
+        rsx! {
+            svg {
+                ModuleSourceFootprints {
+                    module_id: "mod-1".to_owned(),
+                    snapshot: props.snapshot.clone(),
+                    on_select,
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toggling_modules_hidden_updates_rendered_module_footprints() {
+        use boardstudio_model::model::Readiness;
+        let mut scene = SceneDelta {
+            module_scenes: vec![],
+            revision: 1,
+            transaction_id: String::new(),
+            changed_ids: vec![],
+            transforms: vec![],
+            matrix_scenes: vec![],
+            contours: vec![],
+            board_contours: vec![],
+            board_readiness: vec![],
+            board_outline_scenes: vec![],
+            finding_markers: vec![],
+            findings: vec![],
+            readiness: Readiness {
+                layout: true,
+                outline: true,
+                pcb: true,
+                case_ready: true,
+            },
+        };
+        scene.module_scenes.push(ResolvedModule {
+            id: "mod-1".to_owned(),
+            definition_id: "def-1".to_owned(),
+            at: Vec2::default(),
+            rotation: 0.0,
+            midplane_z: 0.0,
+            flipped: false,
+            board: vec![CaseOpening {
+                points: vec![
+                    Vec2 { x: 0.0, y: 0.0 },
+                    Vec2 { x: 10.0, y: 0.0 },
+                    Vec2 { x: 10.0, y: 10.0 },
+                ],
+                z: 0.0,
+                height: 1.6,
+            }],
+            board_holes: Vec::new(),
+            pcb_source: None,
+            round_drills: Vec::new(),
+            volumes: Vec::new(),
+            openings: Vec::new(),
+            mounts: Vec::new(),
+            mount_supports: Vec::new(),
+            footprints: Vec::new(),
+            models: Vec::new(),
+            gates: Vec::new(),
+        });
+        let snapshot = AcceptedSnapshot {
+            token: SnapshotToken(1),
+            session_epoch: SessionEpoch(1),
+            document: Arc::new(ProjectDoc::empty("pcb-mod", "PCB Module")),
+            scene: Arc::new(scene),
+        };
+        let stash = VisibilityStash::default();
+        let mut dom = VirtualDom::new_with_props(
+            ModuleFootprintFixture,
+            ModuleFootprintFixtureProps { snapshot },
+        );
+        dom.provide_root_context(stash.clone());
+        let initial = format!("{:?}", dom.rebuild_to_vec());
+        assert!(!initial.contains("0,0 10,0 10,10"));
+
+        let visibility = stash.0.borrow().expect("visibility captured");
+        let mut modules_hidden = visibility.modules_hidden;
+        modules_hidden.with_mut(|set| {
+            set.remove("module-outlines");
+        });
+        let shown = format!("{:?}", dom.render_immediate_to_vec());
+        assert!(
+            shown.contains("0,0 10,0 10,10"),
+            "expected module outline polygon after unhiding: {shown}"
+        );
+
+        modules_hidden.with_mut(|set| {
+            set.insert("module-outlines".to_owned());
+        });
+        let hidden_again = format!("{:?}", dom.render_immediate_to_vec());
+        assert!(!hidden_again.contains("0,0 10,0 10,10"));
+    }
+}

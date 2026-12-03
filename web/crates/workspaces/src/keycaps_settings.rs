@@ -210,7 +210,7 @@ pub fn use_keycaps_settings_actions(
     let commit = use_scoped_commit(runtime.clone());
     let current_scope = runtime.scope();
     let source = source.filter(|s| {
-        workspace() == Workspace::Keycaps && current_scope.as_ref() == Some(&s.scope)
+        *workspace.peek() == Workspace::Keycaps && current_scope.as_ref() == Some(&s.scope)
     })?;
     Some(KeycapsSettingsActions {
         runtime,

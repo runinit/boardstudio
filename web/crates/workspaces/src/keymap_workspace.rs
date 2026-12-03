@@ -82,13 +82,7 @@ fn KeymapWorkspaceBody(
 ) -> Element {
     let store = use_app_store();
     let runtime = store.runtime();
-    let _ = store.scope.read();
-    let _ = store.snapshot_meta.read();
-    let _ = store.document.read();
-    let _ = store.layers.footprints.read();
-    let _ = store.layers.hidden.read();
     let _ = store.instance_selection.0.read();
-    let _ = store.workspace.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let wiring = use_context::<SharedPcbWiring>();
@@ -105,8 +99,10 @@ fn KeymapWorkspaceBody(
         move || instance_selection.is_current(&runtime.model())
     });
     let model = runtime.model();
-    let layout_owner =
-        boardstudio_web_ui_model::selection::current_layout_owner(&runtime, workspace);
+    let layout_owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
+        &runtime,
+        Workspace::Keymap,
+    );
     let current_scope = Some(render_scope.clone());
     let fit = use_clearance_assessment(&model, current_scope.as_ref());
     let layer_source = Some(LayerSource {

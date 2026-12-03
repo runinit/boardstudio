@@ -74,17 +74,10 @@ fn PcbWorkspaceBody(
 ) -> Element {
     let store = use_app_store();
     let runtime = store.runtime();
-    let _ = store.snapshot_meta.read();
-    let _ = store.document.read();
     let _ = store.selection.read();
     let _ = store.display_preview.read();
     let _ = store.snap_guide.read();
-    let _ = store.layers.hidden.read();
-    let _ = store.layers.modules_hidden.read();
-    let _ = store.layers.footprints.read();
     let _ = store.instance_selection.0.read();
-    let _ = store.workspace.read();
-    let _ = store.panels.active.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();
@@ -102,7 +95,7 @@ fn PcbWorkspaceBody(
         document,
         scene,
         owner: layout_owner,
-    } = store.current_workspace_frame(&snapshot);
+    } = store.workspace_frame(&snapshot, Workspace::Pcb);
     let on_view_mode = design_consumer_view_mode_handler(
         runtime.clone(),
         store.workspace,
