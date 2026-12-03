@@ -23,9 +23,11 @@ pub(super) fn generate(
         settings,
         spec,
         result,
-        component_volumes,
-        keepouts,
-        accepted_contours,
+        internal::GasketInputs {
+            component_volumes,
+            keepouts,
+            accepted_contours,
+        },
     )
 }
 

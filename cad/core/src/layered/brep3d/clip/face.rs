@@ -2,23 +2,20 @@
 use super::super::{eval_edge_use_point, group_planar_loops, plane_basis, wrap_angle};
 use super::cap::chain_directed_loops;
 use super::edge::{append_directed, edge_midpoint_tangent};
-use super::types::{ClipBuilder, ClippedEdge};
+use super::types::{ClipBuilder, ClipPlane, ClippedEdge};
 use crate::layered::brep::{EdgeCurve, EdgeUse, Face, Point3, Topology, Vector3};
 use cgmath::InnerSpace;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn clip_planar_face(
     face: &Face,
-    f_origin: Point3,
-    u: Vector3,
-    v: Vector3,
+    (f_origin, u, v): (Point3, Vector3, Vector3),
     edge_results: &[ClippedEdge],
     builder: &mut ClipBuilder,
-    origin: Point3,
-    unit_n: Vector3,
+    plane: ClipPlane,
 ) -> Result<Vec<Face>, String> {
+    let ClipPlane { origin, unit_n } = plane;
     let (u_hat, v_hat, n_hat) = plane_basis(u, v)?;
     let line_cross = n_hat.cross(unit_n);
     let line_len = line_cross.magnitude();
@@ -103,20 +100,15 @@ pub(super) fn clip_planar_face(
         .collect())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn clip_round_face(
     face: &Face,
-    c_origin: Point3,
-    axis: Vector3,
-    ref_x: Vector3,
-    radius: f64,
-    outward: bool,
+    (c_origin, axis, ref_x, radius, outward): (Point3, Vector3, Vector3, f64, bool),
     edge_results: &[ClippedEdge],
     builder: &mut ClipBuilder,
     id: &str,
-    origin: Point3,
-    unit_n: Vector3,
+    plane: ClipPlane,
 ) -> Result<Vec<Face>, String> {
+    let ClipPlane { origin, unit_n } = plane;
     let ref_y = axis.cross(ref_x);
     let cyl_normal_at = |p: Point3| {
         let t = (p - c_origin).dot(axis);
@@ -264,13 +256,14 @@ pub(super) fn clip_round_face(
                     add_split_circle_arc(
                         builder,
                         &mut all_uses,
-                        ve,
-                        vn,
-                        c_e,
-                        axis,
-                        ref_x,
-                        radius,
-                        d_theta,
+                        [ve, vn],
+                        SplitCircleArc {
+                            center: c_e,
+                            normal: axis,
+                            ref_x,
+                            radius,
+                            sweep: d_theta,
+                        },
                     );
                 }
             } else {
@@ -297,15 +290,16 @@ pub(super) fn clip_round_face(
                     add_split_ellipse_arc(
                         builder,
                         &mut all_uses,
-                        ve,
-                        vn,
-                        c_e,
-                        ellipse_normal,
-                        major_axis,
-                        major_radius,
-                        minor_radius,
-                        s0,
-                        ds,
+                        [ve, vn],
+                        SplitEllipseArc {
+                            center: c_e,
+                            normal: ellipse_normal,
+                            major_axis,
+                            major_radius,
+                            minor_radius,
+                            start_angle: s0,
+                            sweep: ds,
+                        },
                     );
                 }
             }
@@ -344,53 +338,51 @@ fn compute_anchor_theta(
     sum_sin.atan2(sum_cos)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn add_split_circle_arc(
-    builder: &mut ClipBuilder,
-    out: &mut Vec<EdgeUse>,
-    v_start: usize,
-    v_end: usize,
+struct SplitCircleArc {
     center: Point3,
     normal: Vector3,
     ref_x: Vector3,
     radius: f64,
     sweep: f64,
+}
+
+impl SplitCircleArc {
+    fn curve(&self, sweep: f64) -> EdgeCurve {
+        EdgeCurve::Circle {
+            center: self.center,
+            normal: self.normal,
+            ref_x: self.ref_x,
+            radius: self.radius,
+            sweep,
+        }
+    }
+}
+
+fn add_split_circle_arc(
+    builder: &mut ClipBuilder,
+    out: &mut Vec<EdgeUse>,
+    [v_start, v_end]: [usize; 2],
+    arc: SplitCircleArc,
 ) {
-    if sweep.abs() <= PI + 1e-9 {
-        let idx = builder.add_edge(
-            [v_start, v_end],
-            EdgeCurve::Circle {
-                center,
-                normal,
-                ref_x,
-                radius,
-                sweep,
-            },
-        );
+    if arc.sweep.abs() <= PI + 1e-9 {
+        let idx = builder.add_edge([v_start, v_end], arc.curve(arc.sweep));
         out.push(EdgeUse {
             index: idx,
             forward: true,
         });
         return;
     }
-    let ref_y = normal.cross(ref_x);
-    let d = builder.topology.vertices[v_start] - center;
-    let start = d.dot(ref_y).atan2(d.dot(ref_x));
-    let mid_angle = start + 0.5 * sweep;
-    let p_mid = center + (radius * mid_angle.cos()) * ref_x + (radius * mid_angle.sin()) * ref_y;
+    let ref_y = arc.normal.cross(arc.ref_x);
+    let d = builder.topology.vertices[v_start] - arc.center;
+    let start = d.dot(ref_y).atan2(d.dot(arc.ref_x));
+    let mid_angle = start + 0.5 * arc.sweep;
+    let p_mid = arc.center
+        + (arc.radius * mid_angle.cos()) * arc.ref_x
+        + (arc.radius * mid_angle.sin()) * ref_y;
     let vm = builder.add_vertex(p_mid, true);
-    let half = 0.5 * sweep;
-    for (pair, s) in [([v_start, vm], half), ([vm, v_end], half)] {
-        let idx = builder.add_edge(
-            pair,
-            EdgeCurve::Circle {
-                center,
-                normal,
-                ref_x,
-                radius,
-                sweep: s,
-            },
-        );
+    let half = 0.5 * arc.sweep;
+    for pair in [[v_start, vm], [vm, v_end]] {
+        let idx = builder.add_edge(pair, arc.curve(half));
         out.push(EdgeUse {
             index: idx,
             forward: true,
@@ -398,12 +390,7 @@ fn add_split_circle_arc(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn add_split_ellipse_arc(
-    builder: &mut ClipBuilder,
-    out: &mut Vec<EdgeUse>,
-    v_start: usize,
-    v_end: usize,
+struct SplitEllipseArc {
     center: Point3,
     normal: Vector3,
     major_axis: Vector3,
@@ -411,46 +398,45 @@ fn add_split_ellipse_arc(
     minor_radius: f64,
     start_angle: f64,
     sweep: f64,
+}
+
+impl SplitEllipseArc {
+    fn curve(&self, start_angle: f64, sweep: f64) -> EdgeCurve {
+        EdgeCurve::Ellipse {
+            center: self.center,
+            normal: self.normal,
+            major_axis: self.major_axis,
+            major_radius: self.major_radius,
+            minor_radius: self.minor_radius,
+            start_angle,
+            sweep,
+        }
+    }
+}
+
+fn add_split_ellipse_arc(
+    builder: &mut ClipBuilder,
+    out: &mut Vec<EdgeUse>,
+    [v_start, v_end]: [usize; 2],
+    arc: SplitEllipseArc,
 ) {
-    if sweep.abs() <= PI + 1e-9 {
-        let idx = builder.add_edge(
-            [v_start, v_end],
-            EdgeCurve::Ellipse {
-                center,
-                normal,
-                major_axis,
-                major_radius,
-                minor_radius,
-                start_angle,
-                sweep,
-            },
-        );
+    if arc.sweep.abs() <= PI + 1e-9 {
+        let idx = builder.add_edge([v_start, v_end], arc.curve(arc.start_angle, arc.sweep));
         out.push(EdgeUse {
             index: idx,
             forward: true,
         });
         return;
     }
-    let minor_axis = normal.cross(major_axis);
-    let mid_angle = start_angle + 0.5 * sweep;
-    let p_mid = center
-        + (major_radius * mid_angle.cos()) * major_axis
-        + (minor_radius * mid_angle.sin()) * minor_axis;
+    let minor_axis = arc.normal.cross(arc.major_axis);
+    let mid_angle = arc.start_angle + 0.5 * arc.sweep;
+    let p_mid = arc.center
+        + (arc.major_radius * mid_angle.cos()) * arc.major_axis
+        + (arc.minor_radius * mid_angle.sin()) * minor_axis;
     let vm = builder.add_vertex(p_mid, true);
-    let half = 0.5 * sweep;
-    for ([va, vb], sa) in [([v_start, vm], start_angle), ([vm, v_end], mid_angle)] {
-        let idx = builder.add_edge(
-            [va, vb],
-            EdgeCurve::Ellipse {
-                center,
-                normal,
-                major_axis,
-                major_radius,
-                minor_radius,
-                start_angle: sa,
-                sweep: half,
-            },
-        );
+    let half = 0.5 * arc.sweep;
+    for ([va, vb], sa) in [([v_start, vm], arc.start_angle), ([vm, v_end], mid_angle)] {
+        let idx = builder.add_edge([va, vb], arc.curve(sa, half));
         out.push(EdgeUse {
             index: idx,
             forward: true,

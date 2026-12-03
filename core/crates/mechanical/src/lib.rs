@@ -3,11 +3,9 @@
 
 pub use boardstudio_model::model;
 
-#[allow(unused_imports)]
 pub(crate) use boardstudio_core_kernel::{
     case, generators, geometry, geometry2d, hardware, hash, inputs, matrix,
 };
-#[allow(unused_imports)]
 pub(crate) use boardstudio_model::{electrical_jumpers, electrical_profiles};
 
 pub mod electrical;

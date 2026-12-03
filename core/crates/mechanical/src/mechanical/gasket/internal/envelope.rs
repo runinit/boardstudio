@@ -118,18 +118,28 @@ fn select_closure_screw(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct EnvelopeContext<'a> {
+    pub(super) document: &'a ProjectDoc,
+    pub(super) config: &'a MechanicalConfiguration,
+    pub(super) settings: &'a InternalGasketConfiguration,
+    pub(super) spec: GasketSpec<'a>,
+    pub(super) foam: &'a MechanicalGasketLayout,
+}
+
 pub(super) fn resolve_internal_envelope(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
-    spec: GasketSpec<'_>,
-    foam: &MechanicalGasketLayout,
+    ctx: &EnvelopeContext<'_>,
     result: &MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
     rings: &[Contour],
     tabs: &[PcbTab],
 ) -> Result<(InternalEnvelope, Vec<Vec<Vec2>>), String> {
+    let &EnvelopeContext {
+        document,
+        config,
+        settings,
+        spec,
+        foam,
+    } = ctx;
     let style = spec.style;
     let carrier = effective_carrier(spec);
     let two_piece = spec.two_piece;

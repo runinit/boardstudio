@@ -11,6 +11,39 @@ use crate::layered::brep::{
 use cgmath::InnerSpace;
 use std::f64::consts::PI;
 
+struct BoreSpec<'a> {
+    id: &'a str,
+    origin: Point3,
+    unit_axis: Vector3,
+    u_bore: Vector3,
+    v_bore: Vector3,
+    radius: f64,
+    depth: f64,
+}
+
+struct RoundFaceSpec {
+    origin: Point3,
+    axis: Vector3,
+    ref_x: Vector3,
+    t0: f64,
+    t1: f64,
+    r_max: f64,
+}
+
+struct PlaneFrame {
+    origin: Point3,
+    u_hat: Vector3,
+    v_hat: Vector3,
+}
+
+struct CircleArc {
+    center: Point3,
+    normal: Vector3,
+    ref_x: Vector3,
+    radius: f64,
+    sweep: f64,
+}
+
 pub(super) fn cross_bore_region(
     region: Region,
     id: &str,
@@ -31,23 +64,22 @@ pub(super) fn cross_bore_region(
     }
     let unit_axis = axis / axis_len;
     let (u_bore, v_bore) = orthonormal_frame(unit_axis);
+    let bore = BoreSpec {
+        id,
+        origin,
+        unit_axis,
+        u_bore,
+        v_bore,
+        radius,
+        depth,
+    };
 
     let mut topology = region.topology;
     let mut all_faces = Vec::new();
     let mut pierced_any_shell = false;
 
     for shell in region.shells {
-        let (faces, pierced) = cross_bore_shell(
-            &mut topology,
-            shell,
-            id,
-            origin,
-            unit_axis,
-            u_bore,
-            v_bore,
-            radius,
-            depth,
-        )?;
+        let (faces, pierced) = cross_bore_shell(&mut topology, shell, &bore)?;
         if pierced {
             pierced_any_shell = true;
         }
@@ -63,18 +95,20 @@ pub(super) fn cross_bore_region(
     Region::new(topology, all_faces)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn cross_bore_shell(
     topology: &mut Topology,
     mut faces: Vec<Face>,
-    id: &str,
-    origin: Point3,
-    unit_axis: Vector3,
-    u_bore: Vector3,
-    v_bore: Vector3,
-    radius: f64,
-    depth: f64,
+    bore: &BoreSpec<'_>,
 ) -> Result<(Vec<Face>, bool), String> {
+    let &BoreSpec {
+        id,
+        origin,
+        unit_axis,
+        u_bore,
+        v_bore,
+        radius,
+        depth,
+    } = bore;
     let eps = 1e-6_f64;
 
     // 1. Reject if the bore cylinder intersects any non-planar Support::Round face.
@@ -90,16 +124,15 @@ fn cross_bore_shell(
             && bore_hits_round_face(
                 face,
                 topology,
-                c_orig,
-                c_axis,
-                ref_x,
-                t0,
-                t1,
-                r0.max(r1),
-                origin,
-                unit_axis,
-                radius,
-                depth,
+                RoundFaceSpec {
+                    origin: c_orig,
+                    axis: c_axis,
+                    ref_x,
+                    t0,
+                    t1,
+                    r_max: r0.max(r1),
+                },
+                bore,
                 eps,
             )
         {
@@ -455,20 +488,25 @@ fn parity_inside(p: [f64; 2], polys: &[Vec<[f64; 2]>]) -> bool {
 /// the center, radius, and angular span carry over unchanged and the closest
 /// point is the radial clamp of `q` onto the directed sweep. `None` falls
 /// back to sampling (non-planar edge or degenerate radius).
-#[allow(clippy::too_many_arguments)]
 fn circle_arc_dist_2d(
     q: [f64; 2],
     eu: EdgeUse,
     topology: &Topology,
-    center: Point3,
-    normal: Vector3,
-    ref_x: Vector3,
-    radius: f64,
-    sweep: f64,
-    origin: Point3,
-    u_hat: Vector3,
-    v_hat: Vector3,
+    arc: CircleArc,
+    frame: PlaneFrame,
 ) -> Option<f64> {
+    let CircleArc {
+        center,
+        normal,
+        ref_x,
+        radius,
+        sweep,
+    } = arc;
+    let PlaneFrame {
+        origin,
+        u_hat,
+        v_hat,
+    } = frame;
     if !radius.is_finite() || radius <= 0. || !sweep.is_finite() || sweep == 0. {
         return None;
     }
@@ -589,7 +627,21 @@ fn min_dist_to_face_2d(
                     radius,
                     sweep,
                 } => circle_arc_dist_2d(
-                    q, eu, topology, center, normal, ref_x, radius, sweep, origin, u_hat, v_hat,
+                    q,
+                    eu,
+                    topology,
+                    CircleArc {
+                        center,
+                        normal,
+                        ref_x,
+                        radius,
+                        sweep,
+                    },
+                    PlaneFrame {
+                        origin,
+                        u_hat,
+                        v_hat,
+                    },
                 )
                 .unwrap_or_else(|| sampled_arc_dist_2d(q, eu, topology, origin, u_hat, v_hat)),
                 EdgeCurve::Ellipse { .. } => {
@@ -615,22 +667,25 @@ fn segment_dist_2d(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     (q[0] - px).hypot(q[1] - py)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn bore_hits_round_face(
     face: &Face,
     topology: &Topology,
-    c_orig: Point3,
-    c_axis: Vector3,
-    ref_x: Vector3,
-    t0: f64,
-    t1: f64,
-    r_max: f64,
-    bore_orig: Point3,
-    bore_axis: Vector3,
-    bore_radius: f64,
-    depth: f64,
+    round: RoundFaceSpec,
+    bore: &BoreSpec<'_>,
     eps: f64,
 ) -> bool {
+    let RoundFaceSpec {
+        origin: c_orig,
+        axis: c_axis,
+        ref_x,
+        t0,
+        t1,
+        r_max,
+    } = round;
+    let bore_orig = bore.origin;
+    let bore_axis = bore.unit_axis;
+    let bore_radius = bore.radius;
+    let depth = bore.depth;
     // Quick segment-to-segment distance check between bore axis and cylinder axis.
     let d_axes = segment_segment_dist(
         bore_orig,
@@ -809,8 +864,21 @@ mod tests {
                     // about the same 3D point.
                     let q = [qx, qy * v_hat.y];
                     let closed = circle_arc_dist_2d(
-                        q, eu, &topology, center, normal, ref_x, radius, sweep, origin, u_hat,
-                        v_hat,
+                        q,
+                        eu,
+                        &topology,
+                        CircleArc {
+                            center,
+                            normal,
+                            ref_x,
+                            radius,
+                            sweep,
+                        },
+                        PlaneFrame {
+                            origin,
+                            u_hat,
+                            v_hat,
+                        },
                     )
                     .expect("planar circle arc");
                     let sampled = sampled_arc_dist_2d(q, eu, &topology, origin, u_hat, v_hat);

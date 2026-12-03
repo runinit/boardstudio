@@ -1,6 +1,12 @@
 use super::super::super::bands::canonical_f64_bits;
-use crate::layered::brep::{Edge, EdgeCurve, EdgeUse, Point3, Topology};
+use crate::layered::brep::{Edge, EdgeCurve, EdgeUse, Point3, Topology, Vector3};
 use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+pub(super) struct ClipPlane {
+    pub(super) origin: Point3,
+    pub(super) unit_n: Vector3,
+}
 
 fn point_key(p: Point3) -> [u64; 3] {
     [

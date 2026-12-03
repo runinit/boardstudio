@@ -1,7 +1,7 @@
 //! Edge-level clip operations: signed-distance extrema, single-edge clipping,
 //! and analytic edge tangents.
 use super::super::B_REP_EPS;
-use super::types::{ClipBuilder, ClippedEdge};
+use super::types::{ClipBuilder, ClipPlane, ClippedEdge};
 
 use crate::layered::brep::{Edge, EdgeCurve, EdgeUse, Face, Point3, Topology, Vector3};
 use cgmath::InnerSpace;
@@ -169,19 +169,16 @@ pub(super) fn clip_single_edge(
             let c1 = radius * ref_x.dot(unit_n);
             let c2 = radius * ref_y.dot(unit_n);
             clip_conic_edge(
-                v0_orig,
-                v1_orig,
-                sd0,
-                sd1,
-                start,
-                sweep,
-                c0,
-                c1,
-                c2,
+                ConicClip {
+                    verts: [v0_orig, v1_orig],
+                    sd: [sd0, sd1],
+                    start,
+                    sweep,
+                    coeffs: [c0, c1, c2],
+                },
                 builder,
                 map_vertex,
-                origin,
-                unit_n,
+                ClipPlane { origin, unit_n },
                 |u| {
                     let angle = start + u * sweep;
                     let (sin, cos) = angle.sin_cos();
@@ -210,19 +207,16 @@ pub(super) fn clip_single_edge(
             let c1 = major_radius * major_axis.dot(unit_n);
             let c2 = minor_radius * minor_axis.dot(unit_n);
             clip_conic_edge(
-                v0_orig,
-                v1_orig,
-                sd0,
-                sd1,
-                start_angle,
-                sweep,
-                c0,
-                c1,
-                c2,
+                ConicClip {
+                    verts: [v0_orig, v1_orig],
+                    sd: [sd0, sd1],
+                    start: start_angle,
+                    sweep,
+                    coeffs: [c0, c1, c2],
+                },
                 builder,
                 map_vertex,
-                origin,
-                unit_n,
+                ClipPlane { origin, unit_n },
                 |u| {
                     let angle = start_angle + u * sweep;
                     let (sin, cos) = angle.sin_cos();
@@ -242,24 +236,30 @@ pub(super) fn clip_single_edge(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn clip_conic_edge(
-    v0_orig: usize,
-    v1_orig: usize,
-    sd0: f64,
-    sd1: f64,
+struct ConicClip {
+    verts: [usize; 2],
+    sd: [f64; 2],
     start: f64,
     sweep: f64,
-    c0: f64,
-    c1: f64,
-    c2: f64,
+    coeffs: [f64; 3],
+}
+
+fn clip_conic_edge(
+    conic: ConicClip,
     builder: &mut ClipBuilder,
     map_vertex: &mut impl FnMut(&mut ClipBuilder, usize) -> usize,
-    origin: Point3,
-    unit_n: Vector3,
+    plane: ClipPlane,
     eval_u: impl Fn(f64) -> Point3,
     make_curve: impl Fn(f64, f64) -> EdgeCurve,
 ) -> ClippedEdge {
+    let ConicClip {
+        verts: [v0_orig, v1_orig],
+        sd: [sd0, sd1],
+        start,
+        sweep,
+        coeffs: [c0, c1, c2],
+    } = conic;
+    let ClipPlane { origin, unit_n } = plane;
     let r = c1.hypot(c2);
     if r <= B_REP_EPS {
         if c0.abs() <= B_REP_EPS {

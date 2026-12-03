@@ -191,7 +191,6 @@ pub(in crate::layered) fn point_in_poly_2d(p: [f64; 2], poly: &[[f64; 2]]) -> bo
 }
 
 /// Groups closed planar loops (positive signed area = outer, negative = hole) into `(outer, holes...)` faces.
-#[allow(dead_code)]
 pub(in crate::layered) fn group_planar_loops(
     loops: Vec<Ring>,
     topology: &Topology,

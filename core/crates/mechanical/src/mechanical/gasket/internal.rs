@@ -17,10 +17,16 @@ mod tabs;
 mod validation;
 
 use constants::effective_carrier;
-use envelope::resolve_internal_envelope;
+use envelope::{EnvelopeContext, resolve_internal_envelope};
 use state::InternalGasket;
 use tabs::{placed_pcb_tabs, synthesize_pcb_tabs};
 use validation::{retainer_installation, validate};
+
+pub(super) struct GasketInputs<'a> {
+    pub(super) component_volumes: &'a [(String, CaseOpening)],
+    pub(super) keepouts: &'a KeepoutMap,
+    pub(super) accepted_contours: &'a [Contour],
+}
 
 pub(in crate::mechanical) fn reconcile_installation(config: &mut MechanicalConfiguration) {
     if let Some(installation) = retainer_installation(config)
@@ -30,17 +36,19 @@ pub(in crate::mechanical) fn reconcile_installation(config: &mut MechanicalConfi
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn generate(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
     settings: &InternalGasketConfiguration,
     spec: GasketSpec<'_>,
     result: &mut MechanicalAssembly,
-    component_volumes: &[(String, CaseOpening)],
-    keepouts: &KeepoutMap,
-    accepted_contours: &[Contour],
+    inputs: GasketInputs<'_>,
 ) -> Result<(), String> {
+    let GasketInputs {
+        component_volumes,
+        keepouts,
+        accepted_contours,
+    } = inputs;
     let style = spec.style;
     let carrier = effective_carrier(spec);
     let defaults = fallback_gasket_layout();
@@ -159,11 +167,13 @@ pub(super) fn generate(
         planning_rings = rings.clone();
     }
     let (env, caps) = resolve_internal_envelope(
-        document,
-        config,
-        settings,
-        spec,
-        foam,
+        &EnvelopeContext {
+            document,
+            config,
+            settings,
+            spec,
+            foam,
+        },
         result,
         component_volumes,
         &planning_rings,

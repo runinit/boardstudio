@@ -14,7 +14,7 @@ use self::cap::build_clip_cap;
 use self::edge::{append_directed, clip_single_edge, edge_sd_cached, face_sd_extrema};
 use self::face::{clip_planar_face, clip_round_face};
 use self::periodic::split_cut_periodic_round_faces;
-use self::types::{ClipBuilder, ClippedEdge};
+use self::types::{ClipBuilder, ClipPlane, ClippedEdge};
 use super::B_REP_EPS;
 use crate::layered::brep::{EdgeUse, Face, Point3, Region, Support, Topology, Vector3};
 use cgmath::InnerSpace;
@@ -262,6 +262,7 @@ fn clip_shell(
         }
 
         // Face is transversely cut by the clip plane.
+        let plane = ClipPlane { origin, unit_n };
         match face.support {
             Support::Plane {
                 origin: f_origin,
@@ -270,13 +271,10 @@ fn clip_shell(
             } => {
                 new_faces.extend(clip_planar_face(
                     &face,
-                    f_origin,
-                    u,
-                    v,
+                    (f_origin, u, v),
                     &edge_results,
                     &mut builder,
-                    origin,
-                    unit_n,
+                    plane,
                 )?);
             }
             Support::Round {
@@ -292,16 +290,11 @@ fn clip_shell(
                 }
                 new_faces.extend(clip_round_face(
                     &face,
-                    c_origin,
-                    axis,
-                    ref_x,
-                    r0,
-                    outward,
+                    (c_origin, axis, ref_x, r0, outward),
                     &edge_results,
                     &mut builder,
                     id,
-                    origin,
-                    unit_n,
+                    plane,
                 )?);
             }
         }

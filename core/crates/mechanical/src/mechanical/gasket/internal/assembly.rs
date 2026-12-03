@@ -7,6 +7,16 @@ use crate::mechanical::dfm;
 use crate::mechanical::profiles::plate_case_ir;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
+use std::collections::BTreeMap;
+
+struct ShellAssemblyState {
+    openings: Vec<CaseOpening>,
+    top_openings: Vec<CaseOpening>,
+    bottom_features: Vec<CaseFeature>,
+    top_features: Vec<CaseFeature>,
+    bottom_semantics: BTreeMap<String, FeatureSemantic>,
+    top_semantics: BTreeMap<String, FeatureSemantic>,
+}
 
 impl InternalGasket<'_> {
     /// Floor hard-stop bosses beneath component-free PCB zones. Each stop tops
@@ -145,12 +155,52 @@ impl InternalGasket<'_> {
     pub(super) fn build_case(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        mut openings: Vec<CaseOpening>,
+        openings: Vec<CaseOpening>,
+        result: &mut MechanicalAssembly,
+    ) -> Result<(), String> {
+        self.prepare_plate_for_gasket(chosen, result)?;
+
+        let bottom_semantics = result
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "bottom")
+            .map(|b| b.body.feature_semantics.clone())
+            .unwrap_or_default();
+        let top_semantics = bottom_semantics.clone();
+        let mut shells = ShellAssemblyState {
+            top_openings: openings.clone(),
+            openings,
+            bottom_features: vec![],
+            top_features: vec![],
+            bottom_semantics,
+            top_semantics,
+        };
+        // Round-cord diameter: the compression free thickness when specified,
+        // else the authored layout width, else the Ø2.0 style nominal.
+        let o_ring_cs = match self.compression {
+            Some(compression) => compression.free_thickness_mm.clamp(1.5, 4.0),
+            None if self.config.gasket_layout.is_some() => self.foam.width.clamp(1.5, 4.0),
+            None => 2.0,
+        };
+
+        if self.style == GasketStyle::ORing {
+            self.build_o_ring_pockets(chosen, o_ring_cs, &mut shells)?;
+        } else {
+            self.build_pad_pockets(chosen, &mut shells);
+        }
+        self.assemble_case_shells(shells, result)?;
+        self.build_gasket_elements(chosen, o_ring_cs, result)?;
+        self.finalize_case_stack(chosen, result);
+        Ok(())
+    }
+
+    fn prepare_plate_for_gasket(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let env = self.env;
-        let foam = self.foam;
-        let mut top_openings = openings.clone();
         if self.style != GasketStyle::ORing && self.carrier == GasketCarrier::Plate {
             let tab_extra = if self.style == GasketStyle::GasketSock {
                 2. * SOCK_WALL
@@ -260,196 +310,206 @@ impl InternalGasket<'_> {
             }
             _ => {}
         }
+        Ok(())
+    }
 
-        let mut bottom_features = vec![];
-        let mut top_features = vec![];
-        let mut bottom_semantics = result
-            .case
-            .bodies
-            .iter()
-            .find(|b| b.body.id == "bottom")
-            .map(|b| b.body.feature_semantics.clone())
-            .unwrap_or_default();
-        let mut top_semantics = bottom_semantics.clone();
-        // Round-cord diameter: the compression free thickness when specified,
-        // else the authored layout width, else the Ø2.0 style nominal.
-        let o_ring_cs = match self.compression {
-            Some(compression) => compression.free_thickness_mm.clamp(1.5, 4.0),
-            None if self.config.gasket_layout.is_some() => self.foam.width.clamp(1.5, 4.0),
-            None => 2.0,
-        };
-
-        match self.style {
-            GasketStyle::ORing => {
-                let channel_height = env.parting - env.contact;
-                let top_relief_height =
-                    (env.seam - env.parting) + (o_ring_cs * 0.4).min(env.top_height * 0.5);
-                // Notch the O-ring relief channel around every closure land so closure
-                // bosses remain intact all the way up to the parting (B4), and
-                // around every shell port opening so the groove never breaks a
-                // port wall.
-                for ring in self.rings {
-                    let mut channel = expanded_outline(
-                        std::slice::from_ref(ring),
-                        env.front + o_ring_cs + env.clearance,
-                        self.document.revision,
-                    )?;
-                    for (_, closure) in &self.closures {
-                        let land =
-                            self.closure_land_poly(closure, env.clearance, self.settings.tolerance);
-                        channel = crate::geometry2d::subtract_polygon(&channel, &land);
-                    }
-                    for opening in self.shell_openings {
-                        channel = crate::geometry2d::subtract_polygon(&channel, &opening.points);
-                    }
-                    for contour in channel.into_iter().filter(|c| !c.hole) {
-                        let bottom_idx = openings.len();
-                        openings.push(CaseOpening {
-                            points: contour.points.clone(),
-                            z: env.contact,
-                            height: channel_height,
-                        });
-                        bottom_semantics
-                            .insert(format!("opening:{bottom_idx}"), FeatureSemantic::GasketSeat);
-                        let top_idx = top_openings.len();
-                        top_openings.push(CaseOpening {
-                            points: contour.points,
-                            z: env.parting,
-                            height: top_relief_height,
-                        });
-                        top_semantics
-                            .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
-                    }
-                }
-                // Retainer shelves terminate at `env.contact` so they support the O-ring
-                // from underneath without being sliced by the O-ring channel above them.
-                // A retainer landing in a port cutout is skipped instead of floating.
-                for (id, c, _, _) in chosen {
-                    let shelf = rectangle(
-                        c,
-                        2. * RETAINER_PIN_RADIUS,
-                        -(env.front + o_ring_cs),
-                        env.outer_offset - self.settings.tolerance,
-                    );
-                    if self
-                        .shell_openings
-                        .iter()
-                        .any(|opening| overlaps(&shelf, &opening.points))
-                    {
-                        continue;
-                    }
-                    bottom_features.push(CaseFeature::SupportPrism {
-                        id: format!("retainer:{id}"),
-                        points: shelf,
-                        z: env.floor_z,
-                        height: env.contact - env.floor_z,
-                    });
-                }
+    fn build_o_ring_pockets(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        o_ring_cs: f64,
+        shells: &mut ShellAssemblyState,
+    ) -> Result<(), String> {
+        let env = self.env;
+        let channel_height = env.parting - env.contact;
+        let top_relief_height =
+            (env.seam - env.parting) + (o_ring_cs * 0.4).min(env.top_height * 0.5);
+        // Notch the O-ring relief channel around every closure land so closure
+        // bosses remain intact all the way up to the parting (B4), and
+        // around every shell port opening so the groove never breaks a
+        // port wall.
+        for ring in self.rings {
+            let mut channel = expanded_outline(
+                std::slice::from_ref(ring),
+                env.front + o_ring_cs + env.clearance,
+                self.document.revision,
+            )?;
+            for (_, closure) in &self.closures {
+                let land = self.closure_land_poly(closure, env.clearance, self.settings.tolerance);
+                channel = crate::geometry2d::subtract_polygon(&channel, &land);
             }
-            _ => {
-                let sock_extra = if self.style == GasketStyle::GasketSock {
-                    SOCK_WALL
-                } else {
-                    0.
-                };
-                for (id, c, length, width) in chosen {
-                    bottom_features.push(CaseFeature::SupportPrism {
-                        id: format!("tower:{id}"),
-                        points: rectangle(
-                            c,
-                            *length + 2. * (TAB_MARGIN + sock_extra),
-                            -env.front,
-                            env.outer_offset - self.settings.tolerance,
-                        ),
-                        z: env.floor_z,
-                        height: env.contact - env.floor_z,
+            for opening in self.shell_openings {
+                channel = crate::geometry2d::subtract_polygon(&channel, &opening.points);
+            }
+            for contour in channel.into_iter().filter(|c| !c.hole) {
+                let bottom_idx = shells.openings.len();
+                shells.openings.push(CaseOpening {
+                    points: contour.points.clone(),
+                    z: env.contact,
+                    height: channel_height,
+                });
+                shells
+                    .bottom_semantics
+                    .insert(format!("opening:{bottom_idx}"), FeatureSemantic::GasketSeat);
+                let top_idx = shells.top_openings.len();
+                shells.top_openings.push(CaseOpening {
+                    points: contour.points,
+                    z: env.parting,
+                    height: top_relief_height,
+                });
+                shells
+                    .top_semantics
+                    .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
+            }
+        }
+        // Retainer shelves terminate at `env.contact` so they support the O-ring
+        // from underneath without being sliced by the O-ring channel above them.
+        // A retainer landing in a port cutout is skipped instead of floating.
+        for (id, c, _, _) in chosen {
+            let shelf = rectangle(
+                c,
+                2. * RETAINER_PIN_RADIUS,
+                -(env.front + o_ring_cs),
+                env.outer_offset - self.settings.tolerance,
+            );
+            if self
+                .shell_openings
+                .iter()
+                .any(|opening| overlaps(&shelf, &opening.points))
+            {
+                continue;
+            }
+            shells.bottom_features.push(CaseFeature::SupportPrism {
+                id: format!("retainer:{id}"),
+                points: shelf,
+                z: env.floor_z,
+                height: env.contact - env.floor_z,
+            });
+        }
+        Ok(())
+    }
+
+    fn build_pad_pockets(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        shells: &mut ShellAssemblyState,
+    ) {
+        let env = self.env;
+        let sock_extra = if self.style == GasketStyle::GasketSock {
+            SOCK_WALL
+        } else {
+            0.
+        };
+        for (id, c, length, width) in chosen {
+            shells.bottom_features.push(CaseFeature::SupportPrism {
+                id: format!("tower:{id}"),
+                points: rectangle(
+                    c,
+                    *length + 2. * (TAB_MARGIN + sock_extra),
+                    -env.front,
+                    env.outer_offset - self.settings.tolerance,
+                ),
+                z: env.floor_z,
+                height: env.contact - env.floor_z,
+            });
+            let pocket = rectangle(
+                c,
+                *length + 2. * (TAB_MARGIN + sock_extra + env.clearance),
+                ROOT_OVERLAP,
+                env.pad_inner + *width + TAB_MARGIN + sock_extra + env.clearance,
+            );
+            let opening_idx = shells.openings.len();
+            shells.openings.push(CaseOpening {
+                points: pocket.clone(),
+                z: env.contact,
+                height: env.parting - env.contact,
+            });
+            shells.bottom_semantics.insert(
+                format!("opening:{opening_idx}"),
+                FeatureSemantic::GasketSeat,
+            );
+            // A parting seam below the upper seat splits each pad
+            // pocket across the shells: the lower shell voids up to the
+            // parting, the upper shell voids the remainder up to the
+            // seat (plus each style's own upper relief).
+            let split_void = (env.seam - env.parting).max(0.);
+            match self.style {
+                GasketStyle::GasketSock | GasketStyle::LeafSpring => {
+                    let top_idx = shells.top_openings.len();
+                    shells.top_openings.push(CaseOpening {
+                        points: pocket,
+                        z: env.parting,
+                        height: split_void
+                            + (env.compressed + env.clearance).min(env.top_height * 0.5),
                     });
-                    let pocket = rectangle(
-                        c,
-                        *length + 2. * (TAB_MARGIN + sock_extra + env.clearance),
-                        ROOT_OVERLAP,
-                        env.pad_inner + *width + TAB_MARGIN + sock_extra + env.clearance,
-                    );
-                    let opening_idx = openings.len();
-                    openings.push(CaseOpening {
-                        points: pocket.clone(),
-                        z: env.contact,
-                        height: env.parting - env.contact,
+                    shells
+                        .top_semantics
+                        .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
+                }
+                GasketStyle::Tadpole => {
+                    let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
+                    let seat_dia = (width * 0.75).clamp(1.8, 3.5) + 1.4;
+                    let lower_depth = env
+                        .compressed
+                        .clamp(0.2, (env.contact - env.floor_z).max(0.2));
+                    let lower_id = format!("tadpole-seat-lower:{id}");
+                    shells
+                        .bottom_semantics
+                        .insert(lower_id.clone(), FeatureSemantic::GasketSeat);
+                    shells.bottom_features.push(CaseFeature::RoundSeat {
+                        id: lower_id,
+                        at: pin_at,
+                        z: env.contact - lower_depth,
+                        height: lower_depth,
+                        diameter: seat_dia,
                     });
-                    bottom_semantics.insert(
-                        format!("opening:{opening_idx}"),
-                        FeatureSemantic::GasketSeat,
-                    );
-                    // A parting seam below the upper seat splits each pad
-                    // pocket across the shells: the lower shell voids up to the
-                    // parting, the upper shell voids the remainder up to the
-                    // seat (plus each style's own upper relief).
-                    let split_void = (env.seam - env.parting).max(0.);
-                    match self.style {
-                        GasketStyle::GasketSock | GasketStyle::LeafSpring => {
-                            let top_idx = top_openings.len();
-                            top_openings.push(CaseOpening {
-                                points: pocket,
-                                z: env.parting,
-                                height: split_void
-                                    + (env.compressed + env.clearance).min(env.top_height * 0.5),
-                            });
-                            top_semantics
-                                .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
-                        }
-                        GasketStyle::Tadpole => {
-                            let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
-                            let seat_dia = (width * 0.75).clamp(1.8, 3.5) + 1.4;
-                            let lower_depth = env
-                                .compressed
-                                .clamp(0.2, (env.contact - env.floor_z).max(0.2));
-                            let lower_id = format!("tadpole-seat-lower:{id}");
-                            bottom_semantics.insert(lower_id.clone(), FeatureSemantic::GasketSeat);
-                            bottom_features.push(CaseFeature::RoundSeat {
-                                id: lower_id,
-                                at: pin_at,
-                                z: env.contact - lower_depth,
-                                height: lower_depth,
-                                diameter: seat_dia,
-                            });
-                            let upper_id = format!("tadpole-seat-upper:{id}");
-                            top_semantics.insert(upper_id.clone(), FeatureSemantic::GasketSeat);
-                            top_features.push(CaseFeature::RoundSeat {
-                                id: upper_id,
-                                at: pin_at,
-                                z: env.parting,
-                                height: split_void
-                                    + (env.compressed + 0.3).min(env.top_height * 0.5),
-                                diameter: seat_dia,
-                            });
-                        }
-                        GasketStyle::PoronStrip | GasketStyle::ORing => {
-                            if split_void > 1e-9 {
-                                let top_idx = top_openings.len();
-                                top_openings.push(CaseOpening {
-                                    points: pocket,
-                                    z: env.parting,
-                                    height: split_void,
-                                });
-                                top_semantics.insert(
-                                    format!("opening:{top_idx}"),
-                                    FeatureSemantic::GasketSeat,
-                                );
-                            }
-                        }
+                    let upper_id = format!("tadpole-seat-upper:{id}");
+                    shells
+                        .top_semantics
+                        .insert(upper_id.clone(), FeatureSemantic::GasketSeat);
+                    shells.top_features.push(CaseFeature::RoundSeat {
+                        id: upper_id,
+                        at: pin_at,
+                        z: env.parting,
+                        height: split_void + (env.compressed + 0.3).min(env.top_height * 0.5),
+                        diameter: seat_dia,
+                    });
+                }
+                GasketStyle::PoronStrip | GasketStyle::ORing => {
+                    if split_void > 1e-9 {
+                        let top_idx = shells.top_openings.len();
+                        shells.top_openings.push(CaseOpening {
+                            points: pocket,
+                            z: env.parting,
+                            height: split_void,
+                        });
+                        shells
+                            .top_semantics
+                            .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
                     }
                 }
             }
         }
+    }
+
+    fn assemble_case_shells(
+        &self,
+        mut shells: ShellAssemblyState,
+        result: &mut MechanicalAssembly,
+    ) -> Result<(), String> {
+        let env = self.env;
         if self.is_magnets() {
-            self.build_magnet_features(&mut bottom_features, &mut top_features, result)?;
+            self.build_magnet_features(
+                &mut shells.bottom_features,
+                &mut shells.top_features,
+                result,
+            )?;
         } else {
             self.build_closure_features(
-                &mut bottom_features,
-                &mut top_features,
-                &mut bottom_semantics,
-                &mut top_semantics,
-                &mut openings,
+                &mut shells.bottom_features,
+                &mut shells.top_features,
+                &mut shells.bottom_semantics,
+                &mut shells.top_semantics,
+                &mut shells.openings,
                 result,
             );
         }
@@ -473,9 +533,9 @@ impl InternalGasket<'_> {
             dfm::cavity_corner_radius(self.config, "bottom", env.parting - env.floor_z);
         bottom.body.mounts = None;
         bottom.body.gasket = None;
-        bottom.body.openings = Some(openings);
-        bottom.body.features = Some(bottom_features);
-        bottom.body.feature_semantics = bottom_semantics;
+        bottom.body.openings = Some(shells.openings);
+        bottom.body.features = Some(shells.bottom_features);
+        bottom.body.feature_semantics = shells.bottom_semantics;
         // Stop any sheet-bottom middle-frame ring at the lower gasket seat so it
         // does not intrude into the suspended carrier's downward travel envelope.
         if let Some(middle) = result
@@ -510,303 +570,347 @@ impl InternalGasket<'_> {
         top.body.role = Some(BodyRole::TopCase);
         top.body.cavity_corner_radius =
             dfm::cavity_corner_radius(self.config, "top-case", env.top_height);
-        top.body.features = Some(top_features);
-        top.body.openings = (!top_openings.is_empty()).then_some(top_openings);
-        top.body.feature_semantics = top_semantics;
+        top.body.features = Some(shells.top_features);
+        top.body.openings = (!shells.top_openings.is_empty()).then_some(shells.top_openings);
+        top.body.feature_semantics = shells.top_semantics;
         result.case.bodies.push(top);
         result.stack.push(MechanicalStackLayer {
             id: "top-case".into(),
             z: env.parting,
             thickness: env.top_height,
         });
+        Ok(())
+    }
 
+    fn build_gasket_elements(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        o_ring_cs: f64,
+        result: &mut MechanicalAssembly,
+    ) -> Result<(), String> {
         match self.style {
             GasketStyle::PoronStrip | GasketStyle::LeafSpring => {
-                let (mat_prefix, mat_name, notes) = if self.style == GasketStyle::LeafSpring {
-                    (
-                        "leaf-pad",
-                        Some("Leaf-spring gasket pad".to_string()),
-                        "Leaf-spring relief tab gasket pads.",
-                    )
-                } else {
-                    (
-                        "foam",
-                        foam.material.clone(),
-                        "Free cutting dimensions; preview pads use assembled thickness. Material limits and adhesive inclusion need review.",
-                    )
-                };
-                for (id, c, length, width) in chosen {
-                    result
-                        .generated_materials
-                        .push(MechanicalMaterialSpecification {
-                            adhesive_thickness: foam.adhesive_thickness.unwrap_or(0.),
-                            id: format!("{mat_prefix}:{id}"),
-                            feature_id: id.clone(),
-                            quantity: 2,
-                            size: Vec3 {
-                                x: *length,
-                                y: *width,
-                                z: foam.thickness,
-                            },
-                            preset_id: if self.style == GasketStyle::PoronStrip
-                                && *length == foam.length
-                                && *width == foam.width
-                            {
-                                foam.preset_id.clone()
-                            } else {
-                                None
-                            },
-                            material: mat_name.clone(),
-                            notes: notes.into(),
-                        });
-                    let pad = gasket_pad_footprint(
-                        c.at,
-                        c.tangent,
-                        c.normal,
-                        *length,
-                        *width,
-                        env.pad_inner,
-                    );
-                    push_gasket_pad_bodies(
-                        self.config,
-                        self.document.revision,
-                        result,
-                        id,
-                        pad,
-                        [("lower", env.contact), ("upper", env.carrier_top)],
-                        env.compressed,
-                    );
-                }
+                self.build_strip_gasket_elements(chosen, result);
             }
             GasketStyle::GasketSock => {
-                let sock_thickness = env.seam - env.contact;
-                let carrier_group = match self.carrier {
-                    GasketCarrier::Plate => ExplosionGroup::Plate,
-                    GasketCarrier::Pcb => ExplosionGroup::Pcb,
-                };
-                for (id, c, length, width) in chosen {
-                    let span = *length + 2. * (TAB_MARGIN + SOCK_WALL);
-                    let outer_edge = env.pad_inner + *width + TAB_MARGIN;
-                    let flange = rectangle(c, span, -env.pad_inner, outer_edge + SOCK_WALL);
-                    // Lower and upper flanges wrap the carrier tab without intersecting it (M1).
-                    push_gasket_element_body(
-                        self.config,
-                        self.document.revision,
-                        result,
-                        format!("gasket:{id}:sock"),
-                        env.contact,
-                        env.compressed,
-                        vec![Contour {
-                            hole: false,
-                            points: flange.clone(),
-                        }],
-                    );
-                    tag_last_gasket_body(result, ExplosionGroup::LowerGasket);
-                    push_gasket_element_body(
-                        self.config,
-                        self.document.revision,
-                        result,
-                        format!("gasket:{id}:sock-upper"),
-                        env.carrier_top,
-                        env.compressed,
-                        vec![Contour {
-                            hole: false,
-                            points: flange,
-                        }],
-                    );
-                    tag_last_gasket_body(result, ExplosionGroup::UpperGasket);
-                    let cap = rectangle(c, span, -outer_edge, outer_edge + SOCK_WALL);
-                    push_gasket_element_body(
-                        self.config,
-                        self.document.revision,
-                        result,
-                        format!("gasket:{id}:sock-cap"),
-                        env.carrier_bottom,
-                        env.carrier_top - env.carrier_bottom,
-                        vec![Contour {
-                            hole: false,
-                            points: cap,
-                        }],
-                    );
-                    tag_last_gasket_body(result, carrier_group);
-                    result
-                        .generated_materials
-                        .push(MechanicalMaterialSpecification {
-                            adhesive_thickness: 0.,
-                            id: format!("sock:{id}"),
-                            feature_id: id.clone(),
-                            quantity: 1,
-                            size: Vec3 {
-                                x: span,
-                                y: *width + SOCK_WALL,
-                                z: sock_thickness,
-                            },
-                            preset_id: None,
-                            material: Some("Silicone gasket sock".into()),
-                            notes: "Wrap-around silicone gasket sock.".into(),
-                        });
-                }
+                self.build_sock_gasket_elements(chosen, result);
             }
             GasketStyle::Tadpole => {
-                let pin_height = env.seam - env.contact;
-                let carrier_group = match self.carrier {
-                    GasketCarrier::Plate => ExplosionGroup::Plate,
-                    GasketCarrier::Pcb => ExplosionGroup::Pcb,
-                };
-                for (id, c, _, width) in chosen {
-                    let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
-                    let hole_dia = (width * 0.75).clamp(1.8, 3.5);
-                    let outer_dia = hole_dia + 1.2;
-                    let stem_dia = (hole_dia - 0.1).max(0.8);
-                    let bulb_points = crate::geometry2d::regular_polygon(
-                        pin_at,
-                        outer_dia / 2.,
-                        outer_dia / 2.,
-                        24,
-                        true,
-                    );
-                    let stem_points = crate::geometry2d::regular_polygon(
-                        pin_at,
-                        stem_dia / 2.,
-                        stem_dia / 2.,
-                        24,
-                        true,
-                    );
-                    // Lower bulb, stem fitting strictly inside the carrier hole, and upper bulb (M1).
-                    push_gasket_element_body(
-                        self.config,
-                        self.document.revision,
-                        result,
-                        format!("gasket:{id}:tadpole"),
-                        env.contact,
-                        env.compressed,
-                        vec![Contour {
-                            hole: false,
-                            points: bulb_points.clone(),
-                        }],
-                    );
-                    tag_last_gasket_body(result, ExplosionGroup::LowerGasket);
-                    push_gasket_element_body(
-                        self.config,
-                        self.document.revision,
-                        result,
-                        format!("gasket:{id}:tadpole-stem"),
-                        env.carrier_bottom,
-                        env.carrier_top - env.carrier_bottom,
-                        vec![Contour {
-                            hole: false,
-                            points: stem_points,
-                        }],
-                    );
-                    tag_last_gasket_body(result, carrier_group);
-                    push_gasket_element_body(
-                        self.config,
-                        self.document.revision,
-                        result,
-                        format!("gasket:{id}:tadpole-upper"),
-                        env.carrier_top,
-                        env.compressed,
-                        vec![Contour {
-                            hole: false,
-                            points: bulb_points,
-                        }],
-                    );
-                    tag_last_gasket_body(result, ExplosionGroup::UpperGasket);
-                    result
-                        .generated_materials
-                        .push(MechanicalMaterialSpecification {
-                            adhesive_thickness: 0.,
-                            id: format!("tadpole:{id}"),
-                            feature_id: id.clone(),
-                            quantity: 1,
-                            size: Vec3 {
-                                x: outer_dia,
-                                y: outer_dia,
-                                z: pin_height,
-                            },
-                            preset_id: None,
-                            material: Some("Silicone tadpole pin".into()),
-                            notes: "Silicone tadpole mounting pin.".into(),
-                        });
-                }
+                self.build_tadpole_gasket_elements(chosen, result);
             }
             GasketStyle::ORing => {
-                // Round-cord cross-section: the Ø `o_ring_cs` free cord bites the
-                // carrier edge by the radial interference per side and seats in
-                // the lower groove at `env.contact`, squeezing to the assembled
-                // thickness under preload. One continuous ring per physical half.
-                let o_ring_thickness = env.seam - env.contact;
-                let multi = self.rings.len() > 1;
-                // Inward cord offsets go through `offset_polygon`: the shared
-                // `expanded_outline` preparation rejects negative clearances.
-                let band = |ring: &Contour, amount: f64| {
-                    crate::case::offset_polygon(&ring.points, amount, "o-ring").map(|bands| {
-                        bands
-                            .into_iter()
-                            .map(|points| Contour {
-                                hole: false,
-                                points,
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                };
-                for (index, ring) in self.rings.iter().enumerate() {
-                    let outer_contours = band(ring, o_ring_cs - O_RING_INTERFERENCE_MM)?;
-                    let inner_contours = band(ring, -O_RING_INTERFERENCE_MM)?;
-                    let centerline_contours = band(ring, o_ring_cs / 2. - O_RING_INTERFERENCE_MM)?;
-                    let mut ring_contours = outer_contours;
-                    for mut inner in inner_contours {
-                        inner.hole = true;
-                        inner.points.reverse();
-                        ring_contours.push(inner);
-                    }
-                    let region = region_id(self.document, &self.config.board_id, ring, index);
-                    let body_id = if multi {
-                        format!("gasket:o-ring:{region}")
-                    } else {
-                        "gasket:o-ring".into()
-                    };
-                    push_gasket_element_body(
-                        self.config,
-                        self.document.revision,
-                        result,
-                        body_id.clone(),
-                        env.contact,
-                        o_ring_thickness,
-                        ring_contours,
-                    );
-                    tag_last_gasket_body(result, ExplosionGroup::LowerGasket);
-                    let perimeter: f64 = centerline_contours
-                        .iter()
-                        .filter(|r| !r.hole)
-                        .map(|r| ring_edges(r).1)
-                        .sum();
-                    result
-                        .generated_materials
-                        .push(MechanicalMaterialSpecification {
-                            adhesive_thickness: 0.,
-                            id: if multi {
-                                format!("o-ring:{region}")
-                            } else {
-                                "o-ring:perimeter".into()
-                            },
-                            feature_id: body_id,
-                            quantity: 1,
-                            size: Vec3 {
-                                x: perimeter,
-                                y: o_ring_cs,
-                                z: o_ring_cs,
-                            },
-                            preset_id: None,
-                            material: Some("Silicone O-ring".into()),
-                            notes: format!(
-                                "Round-cord silicone O-ring friction mount: Ø{o_ring_cs:.2} mm free cord, {O_RING_INTERFERENCE_MM:.2} mm/side radial interference, groove seat at {seat:.2} mm.",
-                                seat = env.contact,
-                            ),
-                        });
-                }
+                self.build_o_ring_gasket_elements(o_ring_cs, result)?;
             }
         }
+        Ok(())
+    }
+
+    fn build_strip_gasket_elements(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        result: &mut MechanicalAssembly,
+    ) {
+        let env = self.env;
+        let foam = self.foam;
+        let (mat_prefix, mat_name, notes) = if self.style == GasketStyle::LeafSpring {
+            (
+                "leaf-pad",
+                Some("Leaf-spring gasket pad".to_string()),
+                "Leaf-spring relief tab gasket pads.",
+            )
+        } else {
+            (
+                "foam",
+                foam.material.clone(),
+                "Free cutting dimensions; preview pads use assembled thickness. Material limits and adhesive inclusion need review.",
+            )
+        };
+        for (id, c, length, width) in chosen {
+            result
+                .generated_materials
+                .push(MechanicalMaterialSpecification {
+                    adhesive_thickness: foam.adhesive_thickness.unwrap_or(0.),
+                    id: format!("{mat_prefix}:{id}"),
+                    feature_id: id.clone(),
+                    quantity: 2,
+                    size: Vec3 {
+                        x: *length,
+                        y: *width,
+                        z: foam.thickness,
+                    },
+                    preset_id: if self.style == GasketStyle::PoronStrip
+                        && *length == foam.length
+                        && *width == foam.width
+                    {
+                        foam.preset_id.clone()
+                    } else {
+                        None
+                    },
+                    material: mat_name.clone(),
+                    notes: notes.into(),
+                });
+            let pad =
+                gasket_pad_footprint(c.at, c.tangent, c.normal, *length, *width, env.pad_inner);
+            push_gasket_pad_bodies(
+                self.config,
+                self.document.revision,
+                result,
+                id,
+                pad,
+                [("lower", env.contact), ("upper", env.carrier_top)],
+                env.compressed,
+            );
+        }
+    }
+
+    fn build_sock_gasket_elements(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        result: &mut MechanicalAssembly,
+    ) {
+        let env = self.env;
+        let sock_thickness = env.seam - env.contact;
+        let carrier_group = match self.carrier {
+            GasketCarrier::Plate => ExplosionGroup::Plate,
+            GasketCarrier::Pcb => ExplosionGroup::Pcb,
+        };
+        for (id, c, length, width) in chosen {
+            let span = *length + 2. * (TAB_MARGIN + SOCK_WALL);
+            let outer_edge = env.pad_inner + *width + TAB_MARGIN;
+            let flange = rectangle(c, span, -env.pad_inner, outer_edge + SOCK_WALL);
+            // Lower and upper flanges wrap the carrier tab without intersecting it (M1).
+            push_gasket_element_body(
+                self.config,
+                self.document.revision,
+                result,
+                format!("gasket:{id}:sock"),
+                env.contact,
+                env.compressed,
+                vec![Contour {
+                    hole: false,
+                    points: flange.clone(),
+                }],
+            );
+            tag_last_gasket_body(result, ExplosionGroup::LowerGasket);
+            push_gasket_element_body(
+                self.config,
+                self.document.revision,
+                result,
+                format!("gasket:{id}:sock-upper"),
+                env.carrier_top,
+                env.compressed,
+                vec![Contour {
+                    hole: false,
+                    points: flange,
+                }],
+            );
+            tag_last_gasket_body(result, ExplosionGroup::UpperGasket);
+            let cap = rectangle(c, span, -outer_edge, outer_edge + SOCK_WALL);
+            push_gasket_element_body(
+                self.config,
+                self.document.revision,
+                result,
+                format!("gasket:{id}:sock-cap"),
+                env.carrier_bottom,
+                env.carrier_top - env.carrier_bottom,
+                vec![Contour {
+                    hole: false,
+                    points: cap,
+                }],
+            );
+            tag_last_gasket_body(result, carrier_group);
+            result
+                .generated_materials
+                .push(MechanicalMaterialSpecification {
+                    adhesive_thickness: 0.,
+                    id: format!("sock:{id}"),
+                    feature_id: id.clone(),
+                    quantity: 1,
+                    size: Vec3 {
+                        x: span,
+                        y: *width + SOCK_WALL,
+                        z: sock_thickness,
+                    },
+                    preset_id: None,
+                    material: Some("Silicone gasket sock".into()),
+                    notes: "Wrap-around silicone gasket sock.".into(),
+                });
+        }
+    }
+
+    fn build_tadpole_gasket_elements(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        result: &mut MechanicalAssembly,
+    ) {
+        let env = self.env;
+        let pin_height = env.seam - env.contact;
+        let carrier_group = match self.carrier {
+            GasketCarrier::Plate => ExplosionGroup::Plate,
+            GasketCarrier::Pcb => ExplosionGroup::Pcb,
+        };
+        for (id, c, _, width) in chosen {
+            let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
+            let hole_dia = (width * 0.75).clamp(1.8, 3.5);
+            let outer_dia = hole_dia + 1.2;
+            let stem_dia = (hole_dia - 0.1).max(0.8);
+            let bulb_points = crate::geometry2d::regular_polygon(
+                pin_at,
+                outer_dia / 2.,
+                outer_dia / 2.,
+                24,
+                true,
+            );
+            let stem_points =
+                crate::geometry2d::regular_polygon(pin_at, stem_dia / 2., stem_dia / 2., 24, true);
+            // Lower bulb, stem fitting strictly inside the carrier hole, and upper bulb (M1).
+            push_gasket_element_body(
+                self.config,
+                self.document.revision,
+                result,
+                format!("gasket:{id}:tadpole"),
+                env.contact,
+                env.compressed,
+                vec![Contour {
+                    hole: false,
+                    points: bulb_points.clone(),
+                }],
+            );
+            tag_last_gasket_body(result, ExplosionGroup::LowerGasket);
+            push_gasket_element_body(
+                self.config,
+                self.document.revision,
+                result,
+                format!("gasket:{id}:tadpole-stem"),
+                env.carrier_bottom,
+                env.carrier_top - env.carrier_bottom,
+                vec![Contour {
+                    hole: false,
+                    points: stem_points,
+                }],
+            );
+            tag_last_gasket_body(result, carrier_group);
+            push_gasket_element_body(
+                self.config,
+                self.document.revision,
+                result,
+                format!("gasket:{id}:tadpole-upper"),
+                env.carrier_top,
+                env.compressed,
+                vec![Contour {
+                    hole: false,
+                    points: bulb_points,
+                }],
+            );
+            tag_last_gasket_body(result, ExplosionGroup::UpperGasket);
+            result
+                .generated_materials
+                .push(MechanicalMaterialSpecification {
+                    adhesive_thickness: 0.,
+                    id: format!("tadpole:{id}"),
+                    feature_id: id.clone(),
+                    quantity: 1,
+                    size: Vec3 {
+                        x: outer_dia,
+                        y: outer_dia,
+                        z: pin_height,
+                    },
+                    preset_id: None,
+                    material: Some("Silicone tadpole pin".into()),
+                    notes: "Silicone tadpole mounting pin.".into(),
+                });
+        }
+    }
+
+    fn build_o_ring_gasket_elements(
+        &self,
+        o_ring_cs: f64,
+        result: &mut MechanicalAssembly,
+    ) -> Result<(), String> {
+        let env = self.env;
+        // Round-cord cross-section: the Ø `o_ring_cs` free cord bites the
+        // carrier edge by the radial interference per side and seats in
+        // the lower groove at `env.contact`, squeezing to the assembled
+        // thickness under preload. One continuous ring per physical half.
+        let o_ring_thickness = env.seam - env.contact;
+        let multi = self.rings.len() > 1;
+        // Inward cord offsets go through `offset_polygon`: the shared
+        // `expanded_outline` preparation rejects negative clearances.
+        let band = |ring: &Contour, amount: f64| {
+            crate::case::offset_polygon(&ring.points, amount, "o-ring").map(|bands| {
+                bands
+                    .into_iter()
+                    .map(|points| Contour {
+                        hole: false,
+                        points,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        for (index, ring) in self.rings.iter().enumerate() {
+            let outer_contours = band(ring, o_ring_cs - O_RING_INTERFERENCE_MM)?;
+            let inner_contours = band(ring, -O_RING_INTERFERENCE_MM)?;
+            let centerline_contours = band(ring, o_ring_cs / 2. - O_RING_INTERFERENCE_MM)?;
+            let mut ring_contours = outer_contours;
+            for mut inner in inner_contours {
+                inner.hole = true;
+                inner.points.reverse();
+                ring_contours.push(inner);
+            }
+            let region = region_id(self.document, &self.config.board_id, ring, index);
+            let body_id = if multi {
+                format!("gasket:o-ring:{region}")
+            } else {
+                "gasket:o-ring".into()
+            };
+            push_gasket_element_body(
+                self.config,
+                self.document.revision,
+                result,
+                body_id.clone(),
+                env.contact,
+                o_ring_thickness,
+                ring_contours,
+            );
+            tag_last_gasket_body(result, ExplosionGroup::LowerGasket);
+            let perimeter: f64 = centerline_contours
+                .iter()
+                .filter(|r| !r.hole)
+                .map(|r| ring_edges(r).1)
+                .sum();
+            result
+                .generated_materials
+                .push(MechanicalMaterialSpecification {
+                    adhesive_thickness: 0.,
+                    id: if multi {
+                        format!("o-ring:{region}")
+                    } else {
+                        "o-ring:perimeter".into()
+                    },
+                    feature_id: body_id,
+                    quantity: 1,
+                    size: Vec3 {
+                        x: perimeter,
+                        y: o_ring_cs,
+                        z: o_ring_cs,
+                    },
+                    preset_id: None,
+                    material: Some("Silicone O-ring".into()),
+                    notes: format!(
+                        "Round-cord silicone O-ring friction mount: Ø{o_ring_cs:.2} mm free cord, {O_RING_INTERFERENCE_MM:.2} mm/side radial interference, groove seat at {seat:.2} mm.",
+                        seat = env.contact,
+                    ),
+                });
+        }
+        Ok(())
+    }
+
+    fn finalize_case_stack(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        result: &mut MechanicalAssembly,
+    ) {
+        let env = self.env;
         if let Some(layer) = result.stack.iter_mut().find(|l| l.id == "bottom") {
             layer.z = env.bottom_z;
             layer.thickness = env.floor_z - env.bottom_z;
@@ -834,6 +938,5 @@ impl InternalGasket<'_> {
                 vec![],
             ));
         }
-        Ok(())
     }
 }
