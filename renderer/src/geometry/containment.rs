@@ -57,18 +57,18 @@ impl EdgeIndex {
     }
 
     fn build(edges: &mut [Edge], nodes: &mut Vec<Node>, start: usize) -> usize {
-        let bounds = edges
-            .iter()
-            .map(|edge| edge.bounds)
-            .reduce(|a, b| {
-                [
-                    a[0].min(b[0]),
-                    a[1].min(b[1]),
-                    a[2].max(b[2]),
-                    a[3].max(b[3]),
-                ]
-            })
-            .unwrap();
+        let Some((first, rest)) = edges.split_first() else {
+            return 0;
+        };
+        let bounds = rest.iter().fold(first.bounds, |a, edge| {
+            let b = edge.bounds;
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        });
         let index = nodes.len();
         nodes.push(Node {
             bounds,

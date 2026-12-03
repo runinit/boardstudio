@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 #[cfg(any(target_arch = "wasm32", test))]
 mod aa_size;
 mod assets;

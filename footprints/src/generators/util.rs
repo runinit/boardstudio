@@ -79,7 +79,7 @@ pub(crate) fn xyz(vector: [f64; 3]) -> String {
 
 /// JSON text of a string, as `JSON.stringify` writes it.
 pub(crate) fn json_string(text: &str) -> String {
-    serde_json::to_string(text).expect("strings serialize")
+    crate::sexpr::quote_json_string(text)
 }
 
 /// A bare atom for a token-safe reference, as the point-debugger and switch-reset

@@ -1,5 +1,7 @@
 //! Wire types and lightweight input-topology predicates shared by the document engine and CAD adapter.
 //! No geometry engine, worker, or platform dependencies belong in this crate.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod case;

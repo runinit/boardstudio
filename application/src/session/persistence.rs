@@ -197,13 +197,13 @@ impl Session {
         else {
             return;
         };
-        let revision = self
-            .model
-            .accepted
-            .as_ref()
-            .expect("saving an open project")
-            .document
-            .revision;
+        let Some(accepted) = self.model.accepted.as_ref() else {
+            if let Some(operation) = pending.operation {
+                self.settle(operation, TerminalOutcome::Superseded, effects);
+            }
+            return;
+        };
+        let revision = accepted.document.revision;
         let outcome = match result {
             SaveResult::Committed if pending.revision != revision => {
                 self.start_save(pending.operation, effects);

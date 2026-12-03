@@ -33,11 +33,9 @@ pub fn js_number(value: f64) -> String {
     }
     // Rust's `{:e}` prints the shortest digits that round-trip, as V8 does.
     let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .expect("LowerExp output has an exponent");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let exponent: i32 = exponent.parse().expect("LowerExp exponent is an integer");
+    let exponent: i32 = exponent.parse().unwrap_or(0);
     let k = digits.len() as i32;
     let n = exponent + 1;
     let mut out = String::new();
@@ -75,12 +73,12 @@ pub fn js_to_fixed(value: f64, digits: usize) -> String {
         return js_number(value);
     }
     let expansion = format!("{:.60}", value.abs());
-    let (integer, fraction) = expansion.split_once('.').expect("fixed output has a point");
+    let (integer, fraction) = expansion.split_once('.').unwrap_or((&expansion, ""));
     let mut kept: Vec<u8> = integer
         .bytes()
         .chain(fraction.bytes().take(digits))
         .collect();
-    if fraction.as_bytes()[digits] >= b'5' {
+    if fraction.as_bytes().get(digits).is_some_and(|&b| b >= b'5') {
         let mut index = kept.len();
         loop {
             if index == 0 {
@@ -102,10 +100,10 @@ pub fn js_to_fixed(value: f64, digits: usize) -> String {
     if value < 0.0 {
         out.push('-');
     }
-    out.push_str(std::str::from_utf8(whole).expect("ascii digits"));
+    out.extend(whole.iter().map(|&b| b as char));
     if digits > 0 {
         out.push('.');
-        out.push_str(std::str::from_utf8(part).expect("ascii digits"));
+        out.extend(part.iter().map(|&b| b as char));
     }
     out
 }

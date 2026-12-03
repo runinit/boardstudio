@@ -57,5 +57,8 @@ pub static SPECS: &[&GeneratorSpec] = &[
 /// The registry of bundled generators.
 pub fn bundled() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(|| Registry::new(SPECS).expect("bundled generator declarations are valid"))
+    REGISTRY.get_or_init(|| {
+        Registry::new(SPECS)
+            .unwrap_or_else(|err| panic!("bundled generator declarations are valid: {err}"))
+    })
 }

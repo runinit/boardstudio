@@ -5,6 +5,7 @@
 //! the SPDX identifier and author of its source (MIT or CC-BY-NC-SA-4.0; the
 //! crate as a whole is mixed-licence once they land).
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod build;
 pub mod context;

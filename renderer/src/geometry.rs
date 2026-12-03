@@ -254,6 +254,12 @@ fn hole_key(points: &[[f32; 2]]) -> Vec<[u32; 2]> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct ClipFlags {
+    surface_inside: bool,
+    possible_holes: bool,
+}
+
 pub(crate) struct SurfaceClipper {
     outlines: Vec<ClipRing>,
     holes: Vec<ClipRing>,
@@ -397,8 +403,10 @@ impl SurfaceClipper {
                     Some(index) => index.contains(polygon, &ring.points),
                     None => triangle_fully_inside(polygon, &ring.points),
                 },
-                false,
-                possible_holes,
+                ClipFlags {
+                    surface_inside: false,
+                    possible_holes,
+                },
             );
         }
 
@@ -409,8 +417,10 @@ impl SurfaceClipper {
             self.outlines.iter(),
             |ring| ring,
             |ring, polygon| triangle_fully_inside(polygon, &ring.points),
-            surface_inside,
-            possible_holes,
+            ClipFlags {
+                surface_inside,
+                possible_holes,
+            },
         )?;
         // An exterior-only surface earns no credit, and subdivision cannot count
         // its output as more work than the entire source surface.
@@ -445,7 +455,6 @@ impl SurfaceClipper {
     }
 
     // Specialize once per surface so the linear triangle loop never checks index state.
-    #[allow(clippy::too_many_arguments)]
     fn clip_with<'a, R: Copy>(
         &self,
         mesh: &mut MeshData,
@@ -453,8 +462,7 @@ impl SurfaceClipper {
         outlines: impl Iterator<Item = R> + Clone,
         ring: impl Fn(R) -> &'a ClipRing,
         contains: impl Fn(R, &[[f32; 2]; 3]) -> bool,
-        surface_inside: bool,
-        possible_holes: bool,
+        flags: ClipFlags,
     ) -> Result<(), String> {
         let mut result = MeshData::default();
         let mut overlapping = Vec::new();
@@ -466,15 +474,16 @@ impl SurfaceClipper {
             let positions = triangle.map(|i| mesh.positions[i as usize]);
             let polygon = positions.map(|p| [p[0], p[1]]);
             let bbox = bounds(&polygon);
-            if !surface_inside {
+            if !flags.surface_inside {
                 overlapping.clear();
                 overlapping.extend(outlines.clone().filter(|&r| overlap(bbox, ring(r).bounds)));
                 if overlapping.is_empty() {
                     continue;
                 }
             }
-            let fully_inside = surface_inside || overlapping.iter().any(|&r| contains(r, &polygon));
-            if possible_holes {
+            let fully_inside =
+                flags.surface_inside || overlapping.iter().any(|&r| contains(r, &polygon));
+            if flags.possible_holes {
                 self.collect_overlapping_holes(bbox, &mut hole_indices);
                 if !hole_indices.is_empty() {
                     let triangle_edges = triangle_half_planes(&polygon);
@@ -1561,8 +1570,10 @@ mod tests {
                         clipper.outlines.iter(),
                         |ring| ring,
                         |ring, polygon| triangle_fully_inside(polygon, &ring.points),
-                        false,
-                        true,
+                        ClipFlags {
+                            surface_inside: false,
+                            possible_holes: true,
+                        },
                     )
                     .unwrap();
             }

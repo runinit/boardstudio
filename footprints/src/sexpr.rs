@@ -186,6 +186,11 @@ pub fn parse_forms(source: &str) -> Result<Vec<Expr>> {
     Ok(forms)
 }
 
+/// JSON-quote a string; `&str` serialization is infallible, with a manual escape fallback.
+pub(crate) fn quote_json_string(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| format!("\"{}\"", text.escape_default()))
+}
+
 /// Serialize a node back to text; strings use JSON quoting.
 pub fn serialize(node: &Expr) -> String {
     match node {
@@ -193,7 +198,7 @@ pub fn serialize(node: &Expr) -> String {
             let inner: Vec<String> = items.iter().map(serialize).collect();
             format!("({})", inner.join(" "))
         }
-        Expr::Str(text) => serde_json::to_string(text).expect("strings serialize"),
+        Expr::Str(text) => quote_json_string(text),
         Expr::Atom(text) => text.clone(),
     }
 }

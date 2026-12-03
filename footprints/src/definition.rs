@@ -262,7 +262,7 @@ impl Registry {
                     format!("Cannot catalog {}: {}", spec.source, error.message()),
                 )
             })?
-            .expect("catalogue definitions have a generator");
+            .ok_or(GeneratorError::MissingGenerator)?;
         let port_interfaces = crate::registry::port_interfaces(spec.source, &generator.parameters);
         let mounting_tabs =
             crate::registry::mounting_tab_interfaces(spec.source, &generator.parameters);
@@ -299,7 +299,12 @@ fn keycap_dimensions(spec: &GeneratorSpec, generator: &GeneratorRef) -> Result<O
             .parameters
             .iter()
             .find(|param| param.name == name)
-            .expect("registry validated keycap parameters");
+            .ok_or_else(|| {
+                GeneratorError::Internal(format!(
+                    "{}: missing keycap parameter `{name}`",
+                    spec.source
+                ))
+            })?;
         match generator
             .parameters
             .get(name)

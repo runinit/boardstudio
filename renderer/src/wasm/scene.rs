@@ -180,32 +180,35 @@ fn build_board_local_meshes(
                 .clip_with_tessellator(&mut geometry, &mut fill_tessellator)
                 .map_err(|error| JsValue::from_str(&error))?;
             let color = srgba(color);
-            let batch = batched
+            if let Some(target) = batched
                 .iter_mut()
-                .find(|o| o.groups[1] == kind && o.groups[2] == surface.layer && o.color == color);
-            let target = match batch {
-                Some(target) => target,
-                None => {
-                    let (roughness, metallic) = if kind == "Copper" || kind == "Mask" {
-                        (0.35, 0.65)
-                    } else {
-                        (0.8, 0.0)
-                    };
-                    let mut layer = empty_object("pcb", [1.0; 4], roughness, metallic);
-                    layer.groups = vec!["PCB".into(), kind.into(), surface.layer.clone()];
-                    layer.color = color;
-                    let mesh = Rc::make_mut(&mut layer.mesh);
-                    mesh.indices = Indices::U32(Vec::new());
-                    batched.push(layer);
-                    batched.last_mut().expect("just added a print layer")
-                }
-            };
-            append_print_mesh(
-                Rc::make_mut(&mut target.mesh),
-                geometry.positions.into_iter().map(Vec3::from),
-                geometry.normals.into_iter().map(Vec3::from),
-                geometry.indices,
-            );
+                .find(|o| o.groups[1] == kind && o.groups[2] == surface.layer && o.color == color)
+            {
+                append_print_mesh(
+                    Rc::make_mut(&mut target.mesh),
+                    geometry.positions.into_iter().map(Vec3::from),
+                    geometry.normals.into_iter().map(Vec3::from),
+                    geometry.indices,
+                );
+            } else {
+                let (roughness, metallic) = if kind == "Copper" || kind == "Mask" {
+                    (0.35, 0.65)
+                } else {
+                    (0.8, 0.0)
+                };
+                let mut layer = empty_object("pcb", [1.0; 4], roughness, metallic);
+                layer.groups = vec!["PCB".into(), kind.into(), surface.layer.clone()];
+                layer.color = color;
+                let mesh = Rc::make_mut(&mut layer.mesh);
+                mesh.indices = Indices::U32(Vec::new());
+                append_print_mesh(
+                    mesh,
+                    geometry.positions.into_iter().map(Vec3::from),
+                    geometry.normals.into_iter().map(Vec3::from),
+                    geometry.indices,
+                );
+                batched.push(layer);
+            }
         }
     }
     let mut board_body = data_object("pcb", board_body, BOARD_BODY_COLOR, 0.78, 0.0);

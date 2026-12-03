@@ -115,10 +115,12 @@ fn tokenize(source: &str) -> Vec<String> {
             value if value.is_whitespace() => {}
             value => {
                 let mut token = String::from(value);
-                while chars.peek().is_some_and(|next| {
-                    !next.is_whitespace() && !matches!(next, '{' | '}' | '[' | ']' | ',' | '#')
-                }) {
-                    token.push(chars.next().unwrap());
+                while let Some(&next) = chars.peek() {
+                    if next.is_whitespace() || matches!(next, '{' | '}' | '[' | ']' | ',' | '#') {
+                        break;
+                    }
+                    token.push(next);
+                    chars.next();
                 }
                 result.push(token);
             }
