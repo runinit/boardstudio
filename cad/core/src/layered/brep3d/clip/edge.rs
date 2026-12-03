@@ -1,8 +1,9 @@
 //! Edge-level clip operations: signed-distance extrema, single-edge clipping,
 //! and analytic edge tangents.
-use super::{B_REP_EPS, ClipBuilder, ClippedEdge};
+use super::super::B_REP_EPS;
+use super::types::{ClipBuilder, ClippedEdge};
 
-use crate::layered::brep::{Edge, EdgeCurve, EdgeUse, Point3, Topology, Vector3};
+use crate::layered::brep::{Edge, EdgeCurve, EdgeUse, Face, Point3, Topology, Vector3};
 use cgmath::InnerSpace;
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -419,4 +420,30 @@ pub(super) fn end_tangent(edge_use: EdgeUse, topology: &Topology) -> Vector3 {
 
 pub(super) fn edge_midpoint_tangent(edge_use: EdgeUse, topology: &Topology) -> Vector3 {
     edge_tangent_at(edge_use, topology, 0.5)
+}
+
+pub(super) fn face_sd_extrema(
+    face: &Face,
+    topology: &Topology,
+    origin: Point3,
+    unit_n: Vector3,
+    cache: &mut HashMap<usize, (f64, f64)>,
+) -> (f64, f64) {
+    let mut min_sd = f64::INFINITY;
+    let mut max_sd = f64::NEG_INFINITY;
+    for ring in &face.rings {
+        for edge_use in ring {
+            let (emin, emax) = edge_sd_cached(
+                cache,
+                edge_use.index,
+                &topology.edges[edge_use.index],
+                topology,
+                origin,
+                unit_n,
+            );
+            min_sd = min_sd.min(emin);
+            max_sd = max_sd.max(emax);
+        }
+    }
+    (min_sd, max_sd)
 }

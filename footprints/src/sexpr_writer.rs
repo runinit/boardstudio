@@ -3,9 +3,7 @@
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 use std::fmt::Write as _;
 
-use crate::Result;
 use crate::context::{NetRef, RenderContext};
-use crate::generators::util::{ModelDefaults, ModelParams, infused_model};
 use crate::number::js_number;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -719,26 +717,6 @@ impl SexprWriter {
         rot: [f64; 3],
     ) -> &mut Self {
         self.write_model_body(f, off, rot, None, scale_raw)
-    }
-    pub fn model_inf(
-        &mut self,
-        p: &RenderContext<'_>,
-        pfx: &str,
-        side_param: &str,
-        defaults: ModelDefaults,
-    ) -> Result<&mut Self> {
-        self.out.push_str(&infused_model(
-            p,
-            ModelParams {
-                filename: &format!("{pfx}_3dmodel_filename"),
-                scale: &format!("{pfx}_3dmodel_xyz_scale"),
-                rotation: &format!("{pfx}_3dmodel_xyz_rotation"),
-                offset: &format!("{pfx}_3dmodel_xyz_offset"),
-                side: side_param,
-            },
-            defaults,
-        )?);
-        Ok(self)
     }
 }
 

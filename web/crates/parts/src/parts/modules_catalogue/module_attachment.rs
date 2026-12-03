@@ -1,4 +1,7 @@
-use super::{ModuleEntry, load_horizontal_host_connector_definition};
+use super::super::modules_catalogue_logic::{
+    ModuleEntry, load_horizontal_host_connector_definition,
+};
+use super::super::state::{PartsSelection, PartsSelectionGeneration};
 use crate::parts_custom_definition::replacement_commit;
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
@@ -35,13 +38,13 @@ pub fn ModuleAttachment(
     snapshot: AcceptedSnapshot,
     module: ModuleEntry,
     scope: Option<Scope>,
-    selected: super::super::PartsSelection,
+    selected: PartsSelection,
     on_attached: EventHandler<AttachedModuleNavigation>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let toasts = use_toast();
     let workspace = use_context::<crate::presentation::WorkspaceState>().0;
-    let selection_generation = use_context::<super::super::PartsSelectionGeneration>().0;
+    let selection_generation = use_context::<PartsSelectionGeneration>().0;
     let mut preparing = use_signal(|| false);
     let mut feedback = use_signal(String::new);
     let connectors = eligible_host_connectors(
@@ -309,7 +312,7 @@ pub fn ModuleAttachment(
 fn attachment_owner_current(
     runtime: &Rc<Runtime>,
     scope: &Scope,
-    selected: super::super::PartsSelection,
+    selected: PartsSelection,
     selection_generation: Signal<u64>,
     expected_selection: &(Option<Scope>, String),
     expected_generation: u64,

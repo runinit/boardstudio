@@ -1,6 +1,8 @@
-use super::*;
+use super::types::{DragTarget, LiveClearanceSnapshot, mount_top, sanitized};
 use crate::geometry2d::*;
 use crate::mechanical::keepouts::{mount_radius, mount_z_band};
+use crate::model::*;
+use boardstudio_model::mechanical::change::MechanicalMountCollection;
 
 /// One lowered footprint: polygon plus optional circle fast path over one Z band.
 pub(super) struct LoweredShape {

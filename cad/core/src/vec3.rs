@@ -8,7 +8,13 @@
 //! return types were consolidated; polynomial coefficient arithmetic,
 //! 2D/bulge contour math, and `cgmath` vector code intentionally live elsewhere.
 
-use num_rational::BigRational as Q;
+/// Canonical exact-equality bit key for an `f64` coordinate (`-0.0` maps to `+0.0`).
+///
+/// All layered vertex/edge deduplication maps must use this helper instead of a
+/// local `to_bits` closure so `-0.0` and `+0.0` always share one entry.
+pub(crate) fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0. { 0 } else { value.to_bits() }
+}
 
 /// Floating-point (`[f64; 3]`, by value) vector math.
 pub(crate) mod f64 {
@@ -26,7 +32,7 @@ pub(crate) mod f64 {
 
 /// Exact-rational (`[Q; 3]`, by reference) vector math.
 pub(crate) mod q {
-    use super::Q;
+    use num_rational::BigRational as Q;
 
     pub(crate) fn sub(a: &[Q; 3], b: &[Q; 3]) -> [Q; 3] {
         std::array::from_fn(|i| &a[i] - &b[i])

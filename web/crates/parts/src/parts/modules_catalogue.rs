@@ -1,15 +1,17 @@
 //! Lazy, read-only projection of the packaged VIK module catalogue.
 use super::module_profile_editor::ModuleProfileEditor;
 pub use super::modules_catalogue_logic::{
-    EntrySource, ModuleCatalogueView, ModuleEntry, selected_id,
+    EntrySource, ModuleCatalogueView, ModuleEntry, load_horizontal_host_connector_definition,
+    selected_id,
 };
 use super::modules_catalogue_logic::{
-    ModuleIndex, ModuleVariantChoice, catalogue_view, normalize_host_connector_definition,
+    ModuleVariantChoice, cached_index, catalogue_view, fetch_json, load_index,
 };
+use super::state::{PartsPreviewActivation, PartsSelection, PartsSelectionGeneration};
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_model::model::{HardwareOutput, ModuleDefinition, PartDefinition, Side};
+use boardstudio_model::model::{HardwareOutput, ModuleDefinition, Side};
 use boardstudio_web_ui_shared::dom;
-use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
+use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
 use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 use boardstudio_web_ui_shared::local_pan_zoom::PanZoomSvg;
 use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_joined};
@@ -30,9 +32,7 @@ struct ModuleRecord {
 }
 
 thread_local! {
-    static BUNDLED_INDEX: std::cell::OnceCell<Rc<ModuleIndex>> = const { std::cell::OnceCell::new() };
     static BUNDLED_MODULES: RefCell<HashMap<String, ModuleEntry>> = RefCell::default();
-    static HOST_CONNECTOR: std::cell::OnceCell<PartDefinition> = const { std::cell::OnceCell::new() };
 }
 
 pub fn use_catalogue(
@@ -59,7 +59,7 @@ pub fn use_catalogue(
         .as_ref()
         .filter(|(owner, _)| owner == &request)
         .and_then(|(_, error)| error.clone());
-    let index = BUNDLED_INDEX.with(|cache| cache.get().cloned());
+    let index = cached_index();
     let bundled = cached_module(&id);
     catalogue_view(
         &id,
@@ -100,42 +100,6 @@ async fn load_selection(id: &str, overridden: bool) -> Result<(), String> {
         });
     }
     Ok(())
-}
-
-async fn load_index() -> Result<Rc<ModuleIndex>, String> {
-    if let Some(index) = BUNDLED_INDEX.with(|cache| cache.get().cloned()) {
-        return Ok(index);
-    }
-    let index: ModuleIndex = fetch_json("assets/modules-index.json").await?;
-    if index.format_version != 1 {
-        return Err(format!(
-            "Unsupported VIK module catalogue format version: {}",
-            index.format_version
-        ));
-    }
-    Ok(BUNDLED_INDEX.with(|cache| cache.get_or_init(|| Rc::new(index)).clone()))
-}
-
-async fn fetch_json<T: serde::de::DeserializeOwned>(asset: &str) -> Result<T, String> {
-    let url = crate::runtime::resource_url(asset)?;
-    // The inspector and source preview can request the same asset in one
-    // render; concurrent duplicate fetches are idempotent reads the browser
-    // cache absorbs, so no in-flight dedup is kept.
-    let bytes = dom::fetch_bytes(&url)
-        .await
-        .map_err(|error| format!("Module asset {asset} unavailable: {error}"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Module asset {asset} is invalid: {error}"))
-}
-
-pub async fn load_horizontal_host_connector_definition() -> Result<PartDefinition, String> {
-    if let Some(definition) = HOST_CONNECTOR.with(|cache| cache.get().cloned()) {
-        return Ok(definition);
-    }
-    let index = load_index().await?;
-    let definition =
-        normalize_host_connector_definition(fetch_json(&index.host_connector_asset).await?)?;
-    Ok(HOST_CONNECTOR.with(|cache| cache.get_or_init(|| definition).clone()))
 }
 
 /// Read-only rendering of the selected module snapshot's own board and circuit source geometry.
@@ -233,14 +197,14 @@ pub fn ModuleInspector(
     module: ModuleEntry,
     variants: Vec<ModuleVariantChoice>,
     scope: Option<Scope>,
-    mut selected: super::PartsSelection,
+    mut selected: PartsSelection,
     placement_id: Option<String>,
     on_open_placement: EventHandler<String>,
     on_attached: EventHandler<module_attachment::AttachedModuleNavigation>,
 ) -> Element {
     let definition = &module.definition;
-    let mut selection_generation = use_context::<super::PartsSelectionGeneration>().0;
-    let mut preview_activation = use_context::<super::PartsPreviewActivation>().0;
+    let mut selection_generation = use_context::<PartsSelectionGeneration>().0;
+    let mut preview_activation = use_context::<PartsPreviewActivation>().0;
     let readiness = [
         (HardwareOutput::Footprint, "Footprint"),
         (HardwareOutput::Electrical, "Electrical"),
@@ -279,7 +243,7 @@ pub fn ModuleInspector(
         h2 { "{definition.name}" }
         small { "VIK · {family}" }
         if !variants.is_empty() {
-            super::SelectField::<String> {
+            SelectField::<String> {
                 label: "Variant", aria_label: "Module variant", value: definition.id.clone(),
                 options: variants.iter().map(|variant| (variant.id.clone(), variant.variant.clone())).collect(),
                 on_commit: move |value: String| {

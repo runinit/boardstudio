@@ -16,10 +16,6 @@ fn grow<T: Clone + Default>(values: &mut Vec<T>, index: usize) {
     }
 }
 
-fn finite(value: Vec2) -> bool {
-    value.x.is_finite() && value.y.is_finite()
-}
-
 fn set_stagger(
     layout: &mut Vec<ColumnLayout>,
     columns: u32,
@@ -254,7 +250,7 @@ pub fn update(
                 .find(|cell| cell.row == *row && cell.column == *column);
             match change {
                 MatrixPlacementChange::KeyShift { value, .. } => {
-                    if !finite(*value) {
+                    if !value.is_finite() {
                         return Err("Key Shift must be finite".into());
                     }
                     if current.and_then(|cell| cell.shift).unwrap_or_default() == *value {
@@ -279,7 +275,7 @@ pub fn update(
             }
         }
         MatrixPlacementChange::RowShift { row, value } => {
-            if *row >= matrix.rows || !finite(*value) {
+            if *row >= matrix.rows || !value.is_finite() {
                 return Err("Matrix row Shift must be finite and in bounds".into());
             }
             if matrix
@@ -302,7 +298,7 @@ pub fn update(
             translate_frame(&mut after, *delta, doc)?;
         }
         MatrixPlacementChange::ColumnTranslation { column, delta } => {
-            if !finite(*delta) || *column >= matrix.columns {
+            if !delta.is_finite() || *column >= matrix.columns {
                 return Err("Column translation must be finite and in bounds".into());
             }
             if *delta == Vec2::default() {
@@ -341,7 +337,7 @@ pub fn update(
             if *column >= matrix.columns {
                 return Err("Matrix placement column is out of bounds".into());
             }
-            if !finite(*value) {
+            if !value.is_finite() {
                 return Err("Matrix placement value is not finite".into());
             }
             if after
@@ -360,7 +356,7 @@ pub fn update(
             if *row >= matrix.rows {
                 return Err("Matrix placement row is out of bounds".into());
             }
-            if !finite(*value) {
+            if !value.is_finite() {
                 return Err("Matrix placement value is not finite".into());
             }
             if after
@@ -506,8 +502,8 @@ pub fn validate_translation(
                 y: previous.pose.at.y + movement.y,
             };
             // Translation changes no turn parameters, so the resolved heading must stay exact.
-            if !finite(wanted)
-                || !finite(part.pose.at)
+            if !wanted.is_finite()
+                || !part.pose.at.is_finite()
                 || (part.pose.at.x - wanted.x).abs() > 1e-9
                 || (part.pose.at.y - wanted.y).abs() > 1e-9
                 || part.pose.rotation != previous.pose.rotation
@@ -535,7 +531,7 @@ fn translate_step(
 }
 
 fn translate_frame(matrix: &mut Matrix, delta: Vec2, doc: &ProjectDoc) -> Result<(), String> {
-    if !finite(delta) {
+    if !delta.is_finite() {
         return Err("Matrix translation must be finite".into());
     }
     let local = super::evaluation::origin_delta(matrix, doc, delta)?;

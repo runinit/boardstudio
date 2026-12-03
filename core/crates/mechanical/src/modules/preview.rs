@@ -68,7 +68,7 @@ pub fn prepare_preview(
                     .map_or("Module", |def| def.name.as_str()),
                 if is_board { "PCB" } else { "Assembly volume" }
             );
-            let mut body_ir = crate::mechanical::plate_case_ir(
+            let mut body_ir = crate::mechanical::profiles::plate_case_ir(
                 doc.revision,
                 format!("module-body/{}/{index}", module.id),
                 name,
@@ -94,7 +94,7 @@ pub fn prepare_preview(
             for support in &module.mount_supports {
                 let outer_r = support.outer_diameter / 2.0;
                 let hole_r = support.hole_diameter / 2.0;
-                bodies.push(crate::mechanical::plate_case_ir(
+                bodies.push(crate::mechanical::profiles::plate_case_ir(
                     doc.revision,
                     format!("module-standoff/{}/{}", module.id, support.mount_id),
                     format!("{} · PCB standoff", module.id),

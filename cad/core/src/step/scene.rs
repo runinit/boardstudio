@@ -1,36 +1,15 @@
 //! Complete representation-item traversal, including exact mapped occurrences.
+mod model;
 mod presentation;
-use super::{Matrix4, Vector3};
-use super::{SourceRecords, named_record, parameters, reference, simple_record, source_records};
+use super::records::{Matrix4, OccurrenceBudget, named_record, parameters, reference};
+use crate::layered::brep::Vector3;
 use cgmath::{InnerSpace, SquareMatrix};
-use std::collections::{HashMap, HashSet};
-use step_p21::ast::{Exchange, Parameter, Record};
-
-// shortcut: refuse mapping nesting beyond 128 levels; use an iterative walk if real inputs need more.
-const MAX_MAPPING_DEPTH: usize = 128;
-
-pub(super) struct Scene<'a> {
-    records: SourceRecords<'a>,
-    items: &'a HashMap<u64, Vec<u64>>,
-    units: &'a HashMap<u64, f64>,
-    solids: &'a [u64],
-}
+use model::MAX_MAPPING_DEPTH;
+pub(super) use model::Scene;
+use std::collections::HashSet;
+use step_p21::ast::{Parameter, Record};
 
 impl<'a> Scene<'a> {
-    pub(super) fn new(
-        exchange: &'a Exchange,
-        items: &'a HashMap<u64, Vec<u64>>,
-        units: &'a HashMap<u64, f64>,
-        solids: &'a [u64],
-    ) -> Self {
-        let records = source_records(exchange);
-        Self {
-            records,
-            items,
-            units,
-            solids,
-        }
-    }
     pub(super) fn validate(&self) -> Result<(), String> {
         let mut done = HashSet::new();
         for id in self.items.keys() {
@@ -102,7 +81,7 @@ impl<'a> Scene<'a> {
         &self,
         representation: u64,
         placement: Matrix4,
-        budget: &mut super::OccurrenceBudget,
+        budget: &mut OccurrenceBudget,
     ) -> Result<Vec<(u64, Matrix4, u64)>, String> {
         let mut result = Vec::new();
         self.walk(
@@ -120,7 +99,7 @@ impl<'a> Scene<'a> {
         placement: Matrix4,
         path: &mut HashSet<u64>,
         result: &mut Vec<(u64, Matrix4, u64)>,
-        budget: &mut super::OccurrenceBudget,
+        budget: &mut OccurrenceBudget,
     ) -> Result<(), String> {
         budget.traverse()?;
         if path.len() >= MAX_MAPPING_DEPTH || !path.insert(representation) {
@@ -234,9 +213,6 @@ impl<'a> Scene<'a> {
             .get(&representation)
             .copied()
             .ok_or_else(|| format!("representation #{representation} has no authenticated units"))
-    }
-    fn simple(&self, id: u64) -> Result<&Record, String> {
-        simple_record(&self.records, id)
     }
     fn named(&self, id: u64, name: &str) -> Result<&Record, String> {
         named_record(&self.records, id, name)

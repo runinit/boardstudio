@@ -1,5 +1,10 @@
 //! Authenticated length uncertainty attached to the owning representation context.
-use super::*;
+use super::decode::{
+    UnitKind, checked_records, entity_ref, is_shape_representation_kind, length_measure,
+    list_params, unit_factor_mm, unit_kind,
+};
+use std::collections::HashSet;
+use step_p21::ast::{Exchange, Parameter};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepUncertainty {

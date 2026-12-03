@@ -24,7 +24,7 @@ pub fn compile_authored(
 /// trusting it.
 fn courtyard_diagnostics(definition: &PartDefinition) -> Vec<ArtifactDiagnostic> {
     let source = definition.effective_courtyard(None).source;
-    courtyard_warning(definition, source)
+    boardstudio_model::courtyard::courtyard_warning(definition, source)
         .map(|message| ArtifactDiagnostic {
             kind: ArtifactDiagnosticKind::Approximation,
             message,
@@ -34,15 +34,6 @@ fn courtyard_diagnostics(definition: &PartDefinition) -> Vec<ArtifactDiagnostic>
         })
         .into_iter()
         .collect()
-}
-
-/// The non-blocking warning for an authored footprint whose courtyard is not
-/// authored; utilities never carry a keep-out.
-pub(super) fn courtyard_warning(
-    definition: &PartDefinition,
-    source: CourtyardSource,
-) -> Option<String> {
-    boardstudio_model::courtyard::courtyard_warning(definition, source)
 }
 
 /// `part_keycap` overrides the definition keycap when inferring the courtyard
@@ -248,13 +239,7 @@ fn validate_geometry_for_preview(geometry: &FootprintGeometry) -> Result<(), Str
     Ok(())
 }
 
-fn number(value: f64) -> String {
-    if value == 0.0 {
-        "0".into()
-    } else {
-        value.to_string()
-    }
-}
+use super::number;
 
 fn escape_xml(value: &str) -> String {
     value

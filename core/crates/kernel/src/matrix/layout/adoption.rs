@@ -1,6 +1,6 @@
 //! Half-frame adoption, unadoption and evaluated part poses for linked matrix pairs.
 
-use super::{
+use super::helpers::{
     MIRRORED_COMPONENT_SOURCE, MIRRORED_COMPONENT_SUBSTITUTE, carrier_offset, gap_from_origin,
 };
 use crate::{matrix, model::*};
@@ -316,7 +316,7 @@ pub fn is_member_or_companion(doc: &ProjectDoc, part_id: &str) -> bool {
 /// anchor no longer resolves holds its stored pose; members and companions
 /// never derive.
 pub fn evaluated_part_pose(doc: &ProjectDoc, part: &Part) -> Pose2 {
-    if let Some(derived) = super::super::part_anchors::evaluate(doc, part) {
+    if let Some(derived) = crate::matrix::part_anchors::evaluate(doc, part) {
         return derived;
     }
     match part_half_offset(doc, &part.id) {
@@ -344,6 +344,14 @@ pub fn evaluated_part<'a>(doc: &ProjectDoc, part: &'a Part) -> Cow<'a, Part> {
             ..part.clone()
         })
     }
+}
+
+pub fn stored_part_pose(doc: &ProjectDoc, part_id: &str, mut pose: Pose2) -> Pose2 {
+    if let Some(offset) = part_half_offset(doc, part_id) {
+        pose.at.x -= offset.x;
+        pose.at.y -= offset.y;
+    }
+    pose
 }
 
 #[cfg(test)]
@@ -486,11 +494,11 @@ mod tests {
         assert_eq!(doc.matrices[0].origin.x, -9.0);
         assert_eq!(doc.matrices[1].origin.x, 9.0);
         assert_eq!(
-            super::super::half_offset(&doc, "left_m"),
+            super::super::helpers::half_offset(&doc, "left_m"),
             Some(Vec2 { x: 9.0, y: 0.0 })
         );
         assert_eq!(
-            super::super::half_offset(&doc, "right_m"),
+            super::super::helpers::half_offset(&doc, "right_m"),
             Some(Vec2 { x: 191.0, y: 0.0 })
         );
     }

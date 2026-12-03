@@ -1,6 +1,8 @@
 use crate::{
-    ProfileInput, ProfileKind, ProfileRegion, build_profile, mesh_profile,
-    test_support::{assert_rejected, bounds_of},
+    profile::mesh_profile,
+    test_support::{
+        ProfileInput, ProfileKind, ProfileRegion, assert_rejected, bounds_of, build_profile,
+    },
 };
 use boardstudio_contracts::Vec2;
 use serde_json::Value;
@@ -88,7 +90,7 @@ fn assert_model_matches(
     assert!((bounds[1][2] - z_bounds[1]).abs() < 1.0e-4);
 }
 
-fn assert_mesh_closed_and_oriented(mesh: &crate::MeshBuffers) {
+fn assert_mesh_closed_and_oriented(mesh: &crate::mesh::MeshBuffers) {
     let mut edges = HashMap::<([u32; 3], [u32; 3]), (usize, isize)>::new();
     for triangle in mesh.positions.as_chunks::<9>().0 {
         let point = |index: usize| {
@@ -122,7 +124,7 @@ fn assert_mesh_closed_and_oriented(mesh: &crate::MeshBuffers) {
     }
 }
 
-fn signed_mesh_volume(mesh: &crate::MeshBuffers) -> f64 {
+fn signed_mesh_volume(mesh: &crate::mesh::MeshBuffers) -> f64 {
     mesh.positions
         .as_chunks::<9>()
         .0
@@ -146,7 +148,7 @@ fn signed_mesh_volume(mesh: &crate::MeshBuffers) -> f64 {
         .sum()
 }
 
-fn mesh_bounds(mesh: &crate::MeshBuffers) -> [[f64; 3]; 2] {
+fn mesh_bounds(mesh: &crate::mesh::MeshBuffers) -> [[f64; 3]; 2] {
     bounds_of(mesh.positions.as_chunks::<3>().0.iter().map(|point| {
         [
             f64::from(point[0]),
@@ -368,7 +370,7 @@ fn profile_mesh_preserves_exact_triangles_that_collapse_at_render_precision() {
             .step_by(3)
             .all(|&z| z == base_z as f32)
     );
-    let analysis = crate::mesh_profile_for_analysis(&model, None).unwrap();
+    let analysis = crate::profile::mesh_profile_for_analysis(&model, None).unwrap();
     assert_eq!(analysis.mesh, render);
     assert_eq!(
         analysis.bounds,
@@ -386,7 +388,7 @@ fn render_conversion_rejects_nonzero_triangles_with_reversed_winding() {
         Point3::new(1.0000088214874268, 1.0000065565109253, 0.0),
         Point3::new(0.9999908208847046, 0.9999885747553706, 0.0),
     ];
-    let mut buffers = crate::MeshBuffers::default();
+    let mut buffers = crate::mesh::MeshBuffers::default();
     let error = crate::mesh::push_triangle(&mut buffers, points)
         .expect_err("f32 reverses this counter-clockwise triangle without collapsing it");
     assert!(error.contains("render precision"), "{error}");
@@ -396,7 +398,7 @@ fn plate(
     thickness: f64,
     outer: Vec<Vec2>,
     holes: Vec<Vec<Vec2>>,
-) -> Result<crate::ExactModel, String> {
+) -> Result<crate::profile::ExactModel, String> {
     build_profile(ProfileInput {
         kind: ProfileKind::Plate,
         base_z: 0.,

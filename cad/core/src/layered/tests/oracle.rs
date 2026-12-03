@@ -5,7 +5,7 @@
 use super::super::brep::{self, Support};
 use super::super::tessellation;
 use super::{Point3, Vector3};
-use crate::ExactModel;
+use crate::profile::ExactModel;
 use cgmath::prelude::*;
 use std::collections::BTreeSet;
 

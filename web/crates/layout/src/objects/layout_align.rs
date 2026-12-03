@@ -1,5 +1,5 @@
 //! Layout Align toolbar controls and synchronous alignment execution.
-use super::layout_toolbar::{LayoutCommandMenu, close_layout_command_menu};
+use super::workspace_state::{LayoutCommandMenu, close_layout_command_menu};
 use super::{LayoutWorkspaceState, ScopedTreeContext, TreeContext};
 use crate::runtime::Runtime;
 use boardstudio_application::{

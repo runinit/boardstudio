@@ -1,5 +1,7 @@
 //! Validate authored edge uses before cadmpeg can reorder or omit them.
-use super::*;
+use super::super::records::{SourceRecords, named_record, parameters, reference, simple_record};
+use std::collections::{HashMap, HashSet};
+use step_p21::ast::Parameter;
 
 #[derive(Default)]
 pub(super) struct ShellUses {

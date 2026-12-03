@@ -1,4 +1,4 @@
-use super::LayoutCanvasInputs;
+use super::inputs::LayoutCanvasInputs;
 use crate::canvas_interaction::CanvasMode;
 use crate::objects::{self, TreeContext};
 use crate::workspace::pending_picks::{apply_pending_anchor_pick, apply_pending_splay_origin_pick};

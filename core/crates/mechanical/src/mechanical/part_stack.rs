@@ -202,12 +202,12 @@ pub(in crate::mechanical) fn synthesized_component_volume(
         if crate::geometry2d::is_finite_polygon(&courtyard.points) {
             local_points.extend(courtyard.points.iter().copied());
         }
-        crate::mechanical::transform_part_points(
+        crate::mechanical::profiles::transform_part_points(
             part,
-            &crate::mechanical::convex_envelope(local_points),
+            &crate::geometry2d::convex_hull(local_points),
         )
     } else if crate::geometry2d::is_finite_polygon(&courtyard.points) {
-        crate::mechanical::transform_part_points(part, &courtyard.points)
+        crate::mechanical::profiles::transform_part_points(part, &courtyard.points)
     } else {
         return None;
     };

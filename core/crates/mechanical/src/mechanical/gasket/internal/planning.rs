@@ -1,4 +1,17 @@
-use super::*;
+use super::super::shared::*;
+use super::constants::*;
+use super::envelope::{closure_land, magnet_land};
+use super::placement;
+use super::state::InternalGasket;
+use super::tabs::{candidates, reflect};
+use super::validation::remaining_wall;
+use crate::geometry2d::{
+    add, distance, overlaps, point_segment_distance, points_bounds,
+    polygon_within_contours as contained, scale, sub,
+};
+use crate::mechanical::inputs;
+use crate::mechanical::types::expanded_outline;
+use crate::model::*;
 
 /// Per-closure-architecture parameters for the shared region-resolution
 /// engine below..

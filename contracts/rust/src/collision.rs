@@ -1,58 +1,11 @@
 //! Leaf types and checks shared by the host and the CAD worker for collision queries.
 
 use crate::qualification::{self, AnalysisMesh, AnalysisRef, Limits};
+pub use crate::qualification::{CadStepImportOptions, MAX_SAFE_INTEGER};
 use serde::{Deserialize, Serialize};
-
-/// Maximum integer representable without loss of precision in JavaScript numbers (`2^53 - 1`).
-pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// Aggregate byte cap across transferred triangle + provenance tag buffers (64 MiB).
 pub const MAX_PAIR_BUFFER_BYTES: usize = 64 * 1024 * 1024;
-
-/// Options that choose how a vendor STEP is imported for a collision operand.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CadStepImportOptions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview_repair_budget_mm: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_deflection_mm: Option<f64>,
-}
-
-impl CadStepImportOptions {
-    pub fn validate(self) -> Result<Self, String> {
-        if self
-            .target_deflection_mm
-            .is_some_and(|value| !value.is_finite() || value <= 0.0)
-        {
-            return Err("STEP targetDeflectionMm must be finite and positive".into());
-        }
-        if let Some(budget) = self.preview_repair_budget_mm
-            && (!budget.is_finite() || budget <= 0.0)
-        {
-            return Err("STEP previewRepairBudgetMm must be finite and positive".into());
-        }
-        Ok(self)
-    }
-
-    pub fn same_identity(self, other: Self) -> bool {
-        if self.target_deflection_mm.map(f64::to_bits)
-            != other.target_deflection_mm.map(f64::to_bits)
-            || self.validate().is_err()
-            || other.validate().is_err()
-        {
-            return false;
-        }
-        match (
-            self.preview_repair_budget_mm,
-            other.preview_repair_budget_mm,
-        ) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a.to_bits() == b.to_bits(),
-            _ => false,
-        }
-    }
-}
 
 /// True for a lowercase hexadecimal SHA-256 digest.
 pub fn is_sha256_hex(value: &str) -> bool {

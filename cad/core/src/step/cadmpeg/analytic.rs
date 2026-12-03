@@ -1,22 +1,20 @@
 //! Exact facts read from the decoded source geometry rather than its mesh.
+mod geom;
 mod rational;
 
-use super::*;
-use cadmpeg_ir::eval::{admission::EvaluationAdmission, model_curve_point_by_id};
+use super::super::records::Matrix4;
+use crate::layered::brep::{Point3, Vector3};
 use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
-use cadmpeg_ir::ids::{CoedgeId, CurveId, EdgeId, VertexId};
-use cadmpeg_ir::index::{ModelIndex, StandardIndex};
+use cadmpeg_ir::ids::{CoedgeId, CurveId};
+use cadmpeg_ir::ids::{EdgeId, FaceId};
+use cadmpeg_ir::index::StandardIndex;
 use cadmpeg_ir::topology::Edge;
 use cadmpeg_tessellate::FaceMesh;
+use cgmath::{InnerSpace, Transform};
+pub(super) use geom::Geometry;
+use geom::point3;
+use std::collections::HashSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
-
-pub(super) struct Geometry<'ir> {
-    index: ModelIndex<'ir>,
-}
-
-fn point3(p: cadmpeg_ir::math::Point3) -> Point3 {
-    Point3::new(p.x, p.y, p.z)
-}
 
 /// Wraps an angle difference into (-pi, pi].
 fn wrap(angle: f64) -> f64 {
@@ -25,12 +23,6 @@ fn wrap(angle: f64) -> f64 {
 }
 
 impl<'ir> Geometry<'ir> {
-    pub(super) fn new(ir: &'ir cadmpeg_ir::CadIr) -> Self {
-        Self {
-            index: ModelIndex::new_model_only(ir),
-        }
-    }
-
     fn surface(&self, face: &FaceId) -> Option<&'ir SolvedSurfaceGeometry> {
         let face = self.index.faces(face.as_str(), StandardIndex)?;
         self.index
@@ -49,18 +41,6 @@ impl<'ir> Geometry<'ir> {
             .curves(curve.as_str(), StandardIndex)?
             .geometry
             .solved()
-    }
-
-    fn vertex(&self, vertex: &VertexId) -> Option<Point3> {
-        let vertex = self.index.vertices(vertex.as_str(), StandardIndex)?;
-        let point = self.index.points(vertex.point.as_str(), StandardIndex)?;
-        Some(point3(point.position().get()))
-    }
-
-    fn point(&self, curve: &CurveId, t: f64) -> Option<Point3> {
-        model_curve_point_by_id(EvaluationAdmission::Standard, &self.index, curve, t)
-            .ok()
-            .map(|p| point3(p.get()))
     }
 
     /// A plane bounded only by lines lies on its support exactly when every

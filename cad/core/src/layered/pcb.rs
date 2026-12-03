@@ -1,6 +1,11 @@
 //! Exact authored PCB source; polygon fields are only a compatibility projection.
-use super::{check_ring_coordinates, circle, contours, feature, topology};
-use crate::ExactModel;
+use super::{
+    contours,
+    feature::{circle, feature},
+    topology,
+    validation::check_ring_coordinates,
+};
+use crate::model::ExactModel;
 use boardstudio_contracts::{
     CaseKind, CasePcbCircularSupport, CasePcbSourceContour, CasePcbSourcePrimitive,
     MechanicalShape, PreparedCaseIR, Vec2,

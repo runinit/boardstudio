@@ -9,15 +9,17 @@ use crate::geometry::board_contours;
 use crate::model::*;
 use std::collections::BTreeMap;
 
-use super::change::MechanicalTarget;
+use boardstudio_model::mechanical::change::MechanicalTarget;
 
 mod synthesis;
-pub(super) use synthesis::case_contours;
+pub use contours::mirror_contours;
+use contours::{board_contours_for, declared_contours};
 pub(super) use synthesis::{
-    battery_omitted_finding, fallback_case_contours, fallback_contour_finding,
+    battery_omitted_finding, case_contours, fallback_case_contours, fallback_contour_finding,
     wants_wireless_battery,
 };
 
+mod contours;
 mod pair_findings;
 pub use pair_findings::pair_findings;
 use pair_findings::{destination_contours, scoped_pair_findings};
@@ -85,7 +87,7 @@ pub(super) fn effective_inputs_inner(
     target: &MechanicalTarget,
     resolve_generated: bool,
 ) -> Result<MechanicalInputs, String> {
-    let (board_id, instance) = super::edit::resolve_target(document, target)?;
+    let (board_id, instance) = super::types::resolve_target(document, target)?;
     let thickness = board_thickness(document, &board_id)?;
     let flipped = instance.is_some_and(|instance| instance.flipped);
     let (contours, fallback) = case_contours(document, board_contours, &board_id);
@@ -123,7 +125,7 @@ pub(super) fn effective_inputs_inner(
         None if !disabled
             && (instance.is_none() || contours.iter().any(|contour| !contour.hole)) =>
         {
-            super::edit::default_configuration(document, &board_id)?
+            super::profiles::default_configuration(document, &board_id)?
         }
         None => {
             return Err(format!(
@@ -208,7 +210,7 @@ pub fn resolved_pair_gasket_supports(
     };
     // A support sits on the case's expanded perimeter, not on the bare board outline,
     // so association allows for this half's wall and clearance.
-    let destination = match crate::mechanical::expanded_outline(
+    let destination = match super::types::expanded_outline(
         &destination_contours(board_contours, instance),
         configuration.clearance.max(0.0) + configuration.wall_thickness.max(0.0),
         document.revision,
@@ -264,7 +266,7 @@ pub fn resolved_pair_gasket_supports(
         support.id.clone_from(&member.feature_id);
         support.pair_id = Some(feature.id.clone());
         support.mirror_axis = None;
-        if !destination.is_empty() && !super::inside_outline(support.at, &destination) {
+        if !destination.is_empty() && !crate::geometry2d::inside_outline(support.at, &destination) {
             support.fit_error = Some(
                 "The reflected gasket support does not associate with this half's board outline."
                     .into(),
@@ -352,35 +354,12 @@ fn author_resolved_gasket_assembly(
     }
     #[cfg(test)]
     AUTHOR_GASKET_RESOLVES.with(|count| count.set(count.get() + 1));
-    Ok(crate::mechanical::resolve(&author_document, &contours).gasket_supports)
+    Ok(super::resolve::resolve(&author_document, &contours).gasket_supports)
 }
 
 #[cfg(test)]
 thread_local! {
     static AUTHOR_GASKET_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Recomputes one board's contours when the caller has no accepted projection for it.
-fn board_contours_for(
-    document: &ProjectDoc,
-    cache: &crate::geometry::OutlineCache,
-    board_id: &str,
-) -> Vec<Contour> {
-    crate::geometry::board_contours(document, cache)
-        .0
-        .into_iter()
-        .find(|entry| entry.board_id == board_id)
-        .map(|entry| entry.contours)
-        .unwrap_or_default()
-}
-
-/// The accepted contours of one board, or none when the projection lacks them.
-fn declared_contours(board_contours: &[BoardContours], board_id: &str) -> Vec<Contour> {
-    board_contours
-        .iter()
-        .find(|entry| entry.board_id == board_id)
-        .map(|entry| entry.contours.clone())
-        .unwrap_or_default()
 }
 
 /// The target board's effective parts, mirrored when the target half is flipped.
@@ -456,24 +435,6 @@ pub(super) fn mirror_document_parts(
     }
 }
 
-/// Mirrors accepted board contours into a flipped physical half's Case frame.
-pub fn mirror_contours(mut contours: Vec<Contour>) -> Vec<Contour> {
-    for contour in &mut contours {
-        for point in &mut contour.points {
-            point.x = -point.x;
-        }
-        contour.points.reverse();
-    }
-    contours
-}
-
-/// Projects a pair's linked features into one member's visible configuration.
-///
-/// A linked feature has exactly one authored value, stored on the pair in the
-/// author's Case frame. Each member's visible geometry is derived from it here, so a
-/// `Linked` feature is never also a second writable copy in the member's ordinary
-/// configuration. A `Local` half keeps its own geometry (already in its ordinary
-/// configuration) and an `Omitted` half shows none.
 pub fn project_linked_features(
     hardware: &HardwareConfiguration,
     instance: &PhysicalBoardInstance,
@@ -743,7 +704,7 @@ fn search_battery(
     contours: &[Contour],
     fit: Option<&super::placement::BatteryFit>,
 ) -> Result<Option<MechanicalBattery>, String> {
-    let (_, instance) = super::edit::resolve_target(document, target)?;
+    let (_, instance) = super::types::resolve_target(document, target)?;
     // Mirrored halves' parts are derived, so the search must see them materialized.
     let resolved = boardstudio_core_kernel::outline_edit::resolved_doc(document);
     let mut probe = configuration.clone();
@@ -789,7 +750,7 @@ fn placed_battery(
             )
         });
     }
-    super::preview_automatic_battery(&projected, configuration, contours, fit)
+    super::outline_prep::preview_automatic_battery(&projected, configuration, contours, fit)
 }
 
 fn defaults_for_board(
@@ -857,7 +818,7 @@ pub fn effective_document_with_contours(
 ) -> Result<(ProjectDoc, Vec<Contour>), String> {
     let projected = boardstudio_core_kernel::outline_edit::resolved_doc(document);
     let document = projected.as_ref();
-    let (board_id, instance) = super::edit::resolve_target(document, target)?;
+    let (board_id, instance) = super::types::resolve_target(document, target)?;
     let recomputed;
     let per_board = if accepted.iter().any(|entry| entry.board_id == board_id) {
         accepted

@@ -1,4 +1,4 @@
-use super::LayoutCanvasInputs;
+use super::inputs::LayoutCanvasInputs;
 use crate::screen_scale::px_to_world;
 use boardstudio_application::Scope;
 use boardstudio_model::model::{Part, ProjectDoc, SceneDelta, Vec2};

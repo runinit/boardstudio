@@ -1,5 +1,6 @@
 //! Private canvas composition for the existing mirrored-pair setup form.
-use super::{MirroredPairForm, MirroredPairFormProjection, MirroredPairOwner, MirroredPairRequest};
+use super::super::workspace_state::MirroredPairOwner;
+use super::form::{MirroredPairForm, MirroredPairFormProjection, MirroredPairRequest};
 use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]

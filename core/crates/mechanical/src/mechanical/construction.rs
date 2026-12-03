@@ -8,7 +8,7 @@ pub(super) fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
 }
 
 pub(super) fn finalize_assembly(
-    resolver: &mut super::MechanicalResolver<'_>,
+    resolver: &mut super::types::MechanicalResolver<'_>,
     contours: &[Contour],
     compiled_pcb_requirements: &[super::joints::CompiledPcbRequirement],
     component_volumes: &[(String, CaseOpening)],
@@ -80,7 +80,7 @@ pub(super) fn finalize_assembly(
 }
 
 fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) -> PartDescriptor {
-    use crate::mechanical::change::MechanicalDimension as D;
+    use boardstudio_model::mechanical::change::MechanicalDimension as D;
     let body = &case_ir.body;
     let role = body.effective_role();
     let label = if !body.name.is_empty() && body.name != body.id {

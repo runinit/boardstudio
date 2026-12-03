@@ -62,8 +62,8 @@ enum Direction {
 impl Direction {
     fn point(self, mapping: Pose2, point: Vec2) -> Vec2 {
         match self {
-            Direction::Forward => super::pair::forward(mapping, point),
-            Direction::Inverse => super::pair::inverse(mapping, point),
+            Direction::Forward => boardstudio_model::mechanical::pair::forward(mapping, point),
+            Direction::Inverse => boardstudio_model::mechanical::pair::inverse(mapping, point),
         }
     }
 
@@ -83,7 +83,7 @@ pub use boardstudio_model::mechanical::features::inverse_pose;
 /// `from_instance_id` is the author, the counterpart is the other member and its
 /// geometry is the authored value mapped through the pair map: mounts and closure
 /// mounts map their `at` point, authored openings go through
-/// [`super::pair::reflect_opening`] (vertex ids preserved, winding reversed,
+/// [`boardstudio_model::mechanical::pair::reflect_opening`] (vertex ids preserved, winding reversed,
 /// `z`/`height` preserved), and gasket anchors are carried over unchanged because
 /// their region association is re-derived against the counterpart's own contours.
 /// When `from_instance_id` is the non-authoring linked half, the counterpart is
@@ -179,7 +179,10 @@ fn map_value(
             },
         },
         MechanicalFeatureValue::Opening { opening } => MechanicalFeatureValue::Opening {
-            opening: super::pair::reflect_opening(direction.pose(mapping), opening),
+            opening: boardstudio_model::mechanical::pair::reflect_opening(
+                direction.pose(mapping),
+                opening,
+            ),
         },
         // The anchor keeps its identity, region association and fraction. Its
         // resolved placement is mirrored by `mirror_support` once the counterpart
@@ -203,9 +206,9 @@ pub fn mirror_support(
     support: &MechanicalGasketSupport,
 ) -> MechanicalGasketSupport {
     MechanicalGasketSupport {
-        at: super::pair::forward(mapping, support.at),
-        tangent: super::pair::forward_vector(mapping, support.tangent),
-        normal: super::pair::forward_vector(mapping, support.normal),
+        at: boardstudio_model::mechanical::pair::forward(mapping, support.at),
+        tangent: boardstudio_model::mechanical::pair::forward_vector(mapping, support.tangent),
+        normal: boardstudio_model::mechanical::pair::forward_vector(mapping, support.normal),
         ..support.clone()
     }
 }

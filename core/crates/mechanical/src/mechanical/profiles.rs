@@ -1,5 +1,6 @@
 //! Part profiles, switch families, process defaults, and assembly constructors.
-use super::*;
+use super::rules;
+use crate::model::*;
 
 pub(super) fn switch_mounting_datum(family: MechanicalSwitchFamily) -> f64 {
     match family {
@@ -9,7 +10,7 @@ pub(super) fn switch_mounting_datum(family: MechanicalSwitchFamily) -> f64 {
     }
 }
 
-pub(super) fn inferred_switch_family(
+pub(in crate::mechanical) fn inferred_switch_family(
     part: &Part,
     definition: &PartDefinition,
 ) -> Option<MechanicalSwitchFamily> {
@@ -96,7 +97,7 @@ pub(super) fn is_legacy_mx_stabilizer(profile: &MechanicalPartProfile) -> bool {
         })
 }
 
-pub(super) fn is_switch_position(part: &Part, definition: &PartDefinition) -> bool {
+pub(in crate::mechanical) fn is_switch_position(part: &Part, definition: &PartDefinition) -> bool {
     rules::is_switch_definition(definition, part.generator_parameters.as_ref())
 }
 
@@ -128,7 +129,7 @@ pub fn default_layer_process(
         method,
         thickness,
         profile: None,
-        constraints_version: dfm::LEGACY_VERSION.into(),
+        constraints_version: rules::LEGACY_DFM_VERSION.into(),
     }
 }
 
@@ -211,30 +212,34 @@ pub fn default_internal_gasket() -> InternalGasketConfiguration {
     }
 }
 
-pub(super) fn material_is_valid(part_id: &str, method: &PlateMethod, material: &str) -> bool {
+pub(in crate::mechanical) fn material_is_valid(
+    part_id: &str,
+    method: &PlateMethod,
+    material: &str,
+) -> bool {
     if part_id.ends_with("foam") || *method == PlateMethod::CutSheet {
         return material == default_material(part_id, method);
     }
     ManufacturingProcessProfile::from_material(method, material).is_some()
 }
 
-pub(super) fn normalize_process_profile(process: &mut MechanicalPartProcess) {
-    if process.profile.is_some() || process.constraints_version == dfm::JLC_VERSION {
+pub(in crate::mechanical) fn normalize_process_profile(process: &mut MechanicalPartProcess) {
+    if process.profile.is_some() || process.constraints_version == rules::JLC_DFM_VERSION {
         process.profile =
             ManufacturingProcessProfile::from_material(&process.method, &process.material);
         if process.constraints_version.is_empty()
-            || process.constraints_version == dfm::LEGACY_VERSION
-            || process.constraints_version == dfm::JLC_VERSION
+            || process.constraints_version == rules::LEGACY_DFM_VERSION
+            || process.constraints_version == rules::JLC_DFM_VERSION
         {
             process.constraints_version = if process.profile.is_some() {
-                dfm::JLC_VERSION
+                rules::JLC_DFM_VERSION
             } else {
-                dfm::LEGACY_VERSION
+                rules::LEGACY_DFM_VERSION
             }
             .into();
         }
     } else if process.constraints_version.trim().is_empty() {
-        process.constraints_version = dfm::LEGACY_VERSION.into();
+        process.constraints_version = rules::LEGACY_DFM_VERSION.into();
     }
 }
 
@@ -321,23 +326,6 @@ pub(crate) fn plate_case_ir(
     }
 }
 
-pub(crate) fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
-    placement::MountSearch {
-        material: contours,
-        pcb: None,
-        keepouts: &KeepoutMap::from_configuration(config),
-        clearance: config.clearance,
-        rim_margin: config.clearance.max(0.2),
-        upper_clearance: None,
-    }
-    .mounts(
-        3.,
-        3.,
-        placement::target_count(contours),
-        placement::MOUNT_PROPOSAL_PREFIX,
-    )
-}
-
 pub(super) fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
     MechanicalAssembly {
         finding_markers: vec![],
@@ -364,4 +352,101 @@ pub(super) fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalA
         diagnostics: vec![],
         generation_blocked: false,
     }
+}
+
+pub fn default_configuration(
+    document: &ProjectDoc,
+    board_id: &str,
+) -> Result<MechanicalConfiguration, String> {
+    let board = document
+        .boards
+        .iter()
+        .find(|board| board.id == board_id)
+        .ok_or("Board is unavailable")?;
+    let mut candidates = document
+        .parts
+        .iter()
+        .filter(|part| board.part_ids.contains(&part.id))
+        .filter_map(|part| {
+            let definition = document
+                .definitions
+                .iter()
+                .find(|definition| definition.id == part.definition_id)?;
+            if !is_switch_position(part, definition) {
+                return None;
+            }
+            definition
+                .mechanical_profile
+                .as_ref()
+                .and_then(|profile| profile.switch_family)
+                .or_else(|| inferred_switch_family(part, definition))
+        });
+    let family = candidates
+        .next()
+        .filter(|first| candidates.all(|f| mounting_datum(f) == mounting_datum(*first)))
+        .unwrap_or(MechanicalSwitchFamily::Mx);
+    let plate_thickness = default_plate_thickness(family);
+    let plate_to_pcb = mounting_datum(family) - plate_thickness;
+    let plate_foam_thickness = default_plate_foam_thickness(plate_to_pcb);
+    let pcb_thickness = if board.thickness.is_finite() && board.thickness > 0.0 {
+        board.thickness
+    } else {
+        1.6
+    };
+    let bottom_foam_thickness = DEFAULT_BOTTOM_FOAM_THICKNESS;
+    let bottom_thickness = 3.0;
+    let method = PlateMethod::Printed;
+    let mut part_processes = vec![
+        default_layer_process("plate", method.clone(), plate_thickness),
+        default_layer_process("plate-foam", PlateMethod::CutSheet, plate_foam_thickness),
+        default_layer_process("bottom-foam", PlateMethod::CutSheet, bottom_foam_thickness),
+        default_layer_process("bottom", method.clone(), bottom_thickness),
+    ];
+    for process in &mut part_processes {
+        if process.method == PlateMethod::Printed {
+            process.profile = Some(ManufacturingProcessProfile::Jlc3dpFdm);
+            normalize_process_profile(process);
+        }
+    }
+    Ok(MechanicalConfiguration {
+        internal_gasket: None,
+        gasket_layout: None,
+        hardware: None,
+        critical_fits: None,
+        bottom_style: Some(MechanicalBottomStyle::Shell),
+        middle_frame: Some(false),
+        tray_profile: Some(TrayProfile::Recessed),
+        tray_rim_height: None,
+        gasket_travel: None,
+        openings: None,
+        disabled_auto_ports: Vec::new(),
+        opening_allowance: None,
+        stabilizers: None,
+        part_processes: Some(part_processes),
+        gasket: None,
+        closure_mounts: None,
+        board_id: board_id.to_string(),
+        next_opening_identity: 0,
+        next_critical_fit_identity: 0,
+        next_hardware_identity: 0,
+        next_mount_identity: 0,
+        integrated_plate_frame: false,
+        battery: None,
+        mounts: Vec::new(),
+        method,
+        mount: MechanicalMount::Tray,
+        architecture: None,
+        attachments: ModularAttachments::default(),
+        exterior_profile: ExteriorProfileSpec::default(),
+        plate_thickness,
+        plate_foam_thickness,
+        pcb_thickness,
+        bottom_foam_thickness,
+        battery_height: 0.0,
+        bottom_thickness,
+        plate_to_pcb,
+        wall_thickness: 2.0,
+        clearance: 0.4,
+        profiles: Vec::new(),
+    })
 }

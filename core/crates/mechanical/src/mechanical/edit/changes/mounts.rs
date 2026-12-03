@@ -1,5 +1,16 @@
 //! Mounts, closure mounts and hardware, and critical-fit changes.
-use super::*;
+use super::super::identity::{IdentityFloor, identity_index_for, reserve_identity};
+use super::super::processes::{critical_fit_mut, hardware_mut, resize_closure_insert};
+use super::super::validation::closure_hardware_mut;
+use super::super::validation::{
+    find_item_mut, mount_collection_mut, validate_dimension, validate_mounts,
+};
+use super::types::{MOUNT_UNAVAILABLE, remove_item};
+use crate::model::*;
+use boardstudio_model::mechanical::change::{
+    MechanicalChange, MechanicalCriticalFitTextField, MechanicalDimension,
+    MechanicalHardwareTextField, MechanicalMountCollection,
+};
 
 fn mount_mut<'a>(
     configuration: &'a mut MechanicalConfiguration,
@@ -246,13 +257,13 @@ pub(super) fn try_apply(
                 }
                 configuration
                     .gasket_layout
-                    .get_or_insert_with(crate::mechanical::default_gasket_layout);
+                    .get_or_insert_with(crate::mechanical::profiles::default_gasket_layout);
                 if configuration.internal_gasket.is_none() {
                     configuration.gasket_travel = Some(0.1);
                 }
                 configuration
                     .internal_gasket
-                    .get_or_insert_with(crate::mechanical::default_internal_gasket);
+                    .get_or_insert_with(crate::mechanical::profiles::default_internal_gasket);
                 configuration.integrated_plate_frame = false;
                 configuration.bottom_style = Some(MechanicalBottomStyle::Shell);
                 configuration.middle_frame = Some(false);

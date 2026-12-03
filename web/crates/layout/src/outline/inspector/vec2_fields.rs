@@ -1,4 +1,5 @@
-use super::{OutlineCoordinate, Vec2};
+use super::super::overlays::OutlineCoordinate;
+use boardstudio_model::model::Vec2;
 use dioxus::prelude::*;
 
 pub(super) fn vec2_fields(

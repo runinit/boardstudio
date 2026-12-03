@@ -5,8 +5,14 @@
 
 use boardstudio_application::Scope;
 use boardstudio_model::model::{ModuleDefinition, PartDefinition, PartModel, Vec3};
+use boardstudio_web_ui_shared::dom;
 use serde::Deserialize;
 use std::rc::Rc;
+
+thread_local! {
+    static BUNDLED_INDEX: std::cell::OnceCell<Rc<ModuleIndex>> = const { std::cell::OnceCell::new() };
+    static HOST_CONNECTOR: std::cell::OnceCell<PartDefinition> = const { std::cell::OnceCell::new() };
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModuleEntry {
@@ -193,6 +199,46 @@ pub(crate) fn without_embedded_connector_model(source: &str) -> Result<String, S
         }
     }
     Err("The source VIK host connector has a malformed embedded model form.".into())
+}
+
+pub(crate) fn cached_index() -> Option<Rc<ModuleIndex>> {
+    BUNDLED_INDEX.with(|cache| cache.get().cloned())
+}
+
+pub(crate) async fn fetch_json<T: serde::de::DeserializeOwned>(asset: &str) -> Result<T, String> {
+    let url = crate::runtime::resource_url(asset)?;
+    // The inspector and source preview can request the same asset in one
+    // render; concurrent duplicate fetches are idempotent reads the browser
+    // cache absorbs, so no in-flight dedup is kept.
+    let bytes = dom::fetch_bytes(&url)
+        .await
+        .map_err(|error| format!("Module asset {asset} unavailable: {error}"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Module asset {asset} is invalid: {error}"))
+}
+
+pub(crate) async fn load_index() -> Result<Rc<ModuleIndex>, String> {
+    if let Some(index) = cached_index() {
+        return Ok(index);
+    }
+    let index: ModuleIndex = fetch_json("assets/modules-index.json").await?;
+    if index.format_version != 1 {
+        return Err(format!(
+            "Unsupported VIK module catalogue format version: {}",
+            index.format_version
+        ));
+    }
+    Ok(BUNDLED_INDEX.with(|cache| cache.get_or_init(|| Rc::new(index)).clone()))
+}
+
+pub async fn load_horizontal_host_connector_definition() -> Result<PartDefinition, String> {
+    if let Some(definition) = HOST_CONNECTOR.with(|cache| cache.get().cloned()) {
+        return Ok(definition);
+    }
+    let index = load_index().await?;
+    let definition =
+        normalize_host_connector_definition(fetch_json(&index.host_connector_asset).await?)?;
+    Ok(HOST_CONNECTOR.with(|cache| cache.get_or_init(|| definition).clone()))
 }
 
 #[cfg(test)]

@@ -1,11 +1,11 @@
 //! Exterior housing sculpting compiler: typing-angle wedges, flush angled
 //! underside weights, exterior top/bottom chamfers, front cherry lips, and
 //! horizontal side-panel fastener cross-bores (Wave 6B).
-use super::CompileContext;
 use super::exact_lowering::{
     MountShellSpan, extrude_op, lower_legacy_features_to_ops, lower_mounts_to_ops,
     unique_op_id_in_ops,
 };
+use super::shared::CompileContext;
 use crate::case::offset_polygon;
 use crate::mechanical::datums::shell_stock_bands;
 use crate::model::*;

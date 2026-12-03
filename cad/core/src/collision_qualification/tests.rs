@@ -11,7 +11,7 @@ fn fixture() -> serde_json::Value {
     .unwrap()
 }
 fn capacitor() -> ImportedStep {
-    crate::import_step(
+    crate::step::import_step(
         include_bytes!(
             "../../../../ergogen/library/vendor/infused-kim/3d_models/SMD_0805_Capacitor.step"
         )
@@ -22,7 +22,7 @@ fn capacitor() -> ImportedStep {
 
 #[test]
 fn complete_nonmanifold_surface_preview_has_no_private_source_qualification() {
-    let model = crate::import_step(
+    let model = crate::step::import_step(
         include_bytes!("../../tests/fixtures/touching-unit-boxes.step").to_vec(),
     )
     .unwrap();
@@ -338,7 +338,7 @@ fn original_frame_order_normalization_and_origins_are_independently_checked() {
             "#850=CARTESIAN_POINT('',(0.,0.,0.))",
             "#850=CARTESIAN_POINT('',(3.,4.,0.))",
         );
-    let moved = crate::import_step(moved.into_bytes()).unwrap();
+    let moved = crate::step::import_step(moved.into_bytes()).unwrap();
     let q = qualified(&moved, IDENTITY);
     assert!(q.bound.direct_mm < 1e-10);
     assert!(q.source_hull[0][1] > decimal("3.9").unwrap());

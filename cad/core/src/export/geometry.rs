@@ -1,4 +1,4 @@
-use super::{List, Ref, StepResult, Writer};
+use super::writer::{List, Ref, StepResult, Writer};
 use crate::layered::brep::{Point3, Vector3};
 use boardstudio_contracts::Pose3;
 use std::fmt::{self, Display};

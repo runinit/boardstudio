@@ -2,7 +2,7 @@
 use super::super::{eval_edge_use_point, group_planar_loops, plane_basis, wrap_angle};
 use super::cap::chain_directed_loops;
 use super::edge::{append_directed, edge_midpoint_tangent};
-use super::{ClipBuilder, ClippedEdge};
+use super::types::{ClipBuilder, ClippedEdge};
 use crate::layered::brep::{EdgeCurve, EdgeUse, Face, Point3, Topology, Vector3};
 use cgmath::InnerSpace;
 use std::collections::HashMap;

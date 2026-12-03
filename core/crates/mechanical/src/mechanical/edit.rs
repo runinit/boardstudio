@@ -13,8 +13,8 @@
 //! that needs no initialization is a no-op that reports nothing.
 use crate::model::*;
 
-use super::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 use super::inputs::effective_inputs_inner;
+use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 
 mod changes;
 mod closures;
@@ -22,43 +22,23 @@ mod feature_lifecycle;
 mod identity;
 mod ownership;
 mod processes;
+mod projection;
+mod types;
 mod validation;
 
-use changes::apply_change;
-pub use changes::default_configuration;
-pub use closures::resolve_target;
-use closures::{
-    apply_settings, initialize_target_closures, owner_id, paired_index, target_board_id,
-};
-use feature_lifecycle::{
-    apply_feature_lifecycle, find_feature_value, instance_configuration_mut, pair_at,
-    pair_owner_ids,
-};
+pub use crate::mechanical::types::resolve_target;
+pub use changes::{affects_outline, default_configuration, requires_projection};
+use closures::apply_settings;
+use feature_lifecycle::apply_feature_lifecycle;
 pub use feature_lifecycle::{install_feature, remove_feature};
 pub use identity::{IdentityFloor, MechanicalIdentityLedger};
-use identity::{
-    identity_index_for, identity_reservation_of, merge_identity_floor, reserve_identity,
-    reserve_opening_identity, reserve_vertex_identity, reserved_identity_floor,
-};
 pub use ownership::reconcile_physical_topology;
 use ownership::{
-    disable, enable, initialize_closures, link_mirror_pair, pair_index, persist, persist_edit,
-    remove_physical_instance, unlink_mirror_pair,
+    disable, enable, initialize_closures, link_mirror_pair, remove_physical_instance,
+    unlink_mirror_pair,
 };
-use processes::{
-    closure_hardware_mut, critical_fit_mut, hardware_mut, initial_switch_family, is_process_target,
-    normalize_processes, process_default_thickness, process_mut, profile_family,
-    resize_closure_insert, stabilizer_target_exists,
-};
-use validation::{
-    ProfileTargetKind, mount_collection_mut, set_dimension, valid_profile_polygons,
-    validate_dimension, validate_gasket_support_anchors, validate_mounts, validate_openings,
-    validate_profile_openings, validate_profile_target,
-};
-
-const GENERATED_PART_PREFIX: &str = "case-closure/";
-const GENERATED_DEFINITION_PREFIX: &str = "assembly-closure/definition/";
-const AUTO_CLOSURE_PREFIX: &str = "auto-closure/";
+use projection::target_board_id;
+pub use types::MechanicalEditDisposition;
 
 /// Applies one mechanical edit, returning the changed durable ids.
 ///
@@ -94,21 +74,6 @@ pub fn apply_with_ledger(
     let changed = apply_staged(&mut next, board_contours, edit, identities)?;
     *doc = next;
     Ok(changed)
-}
-
-/// The disposition of a submitted mechanical edit against the accepted document.
-///
-/// The evaluator answers the settlement question the adapter asks before it
-/// commits: does this edit change durable state, does it equal the accepted value,
-/// or has its target gone so the queued intent must retire?
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MechanicalEditDisposition {
-    /// The edit changes durable state.
-    Changed,
-    /// The edit equals the accepted value and needs no initialization.
-    Unchanged,
-    /// The target has vanished or is ineligible, so the queued edit retires.
-    Retire,
 }
 
 /// Evaluates one typed mechanical edit against the accepted document.
@@ -243,61 +208,12 @@ fn apply_staged(
     }
 }
 
-/// Whether a mechanical change can create, move or remove generated clearance
-/// geometry.
-///
-/// Projection rebuilds the generated closure-hole parts, definitions and
-/// memberships. Whenever it is required the caller must supply the normalized
-/// mounting-hole template, because the projected holes and their definitions are
-/// derived from it. Enable/Disable and closure initialization change the closure
-/// mount set itself; openings, mounts and mount collections, closure mounts, the
-/// clearance and the mount dimensions that decide a generated hole diameter,
-/// gasket support placement/reset and profile changes can all move the holes the
-/// projection derives. Pure settings edits (battery, closure hardware, critical
-/// fits, hardware text/quantity, process overrides, method/style switches, mount
-/// type, part socket/stack mounting) leave every generated hole untouched.
-///
-/// The pair lifecycle belongs on the projection side too: linking, unlinking and
-/// the per-feature localize/omit/rejoin actions move mounts, closure mounts,
-/// openings and gasket supports into and out of each half's ordinary
-/// configuration, so the generated holes derived from those features can appear,
-/// disappear or move. Projection therefore always runs for them and the caller
-/// must supply the mounting-hole template.
-///
-/// See `changes::change_effects` for the shared classification table.
-pub fn requires_projection(change: &MechanicalChange) -> bool {
-    changes::change_effects(change).1
-}
-
-/// Whether a mechanical change can alter the inputs the outline composer reads.
-///
-/// Pure settings edits leave every outline input untouched, so the committed
-/// outline cache is reused. Changes that can create, move or remove generated
-/// parts/definitions or closure geometry - enable/disable, closure
-/// initialization, openings, mounts and mount collections, closure clearance and
-/// the dimensions that change generated holes, gasket support placement/reset and
-/// profiles - feed the outline composer and must recompute. That is the
-/// projection classification, plus one exception below.
-///
-/// The pair lifecycle shares that classification: it changes the ordinary
-/// mounts/openings/supports the generated clearance geometry is derived from, so
-/// the composer's generated parts/definitions can change and the outline cache
-/// must recompute.
-///
-/// Exception: switching to a floating-PCB gasket architecture auto-places
-/// editable `BoardStudio:GasketTab` parts (see `changes::construction`), which
-/// union into the PCB outline. It needs no closure-hole projection template, so
-/// `requires_projection` stays false while the outline cache must recompute.
-pub fn affects_outline(change: &MechanicalChange) -> bool {
-    requires_projection(change)
-        || matches!(
-            change,
-            MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
-                carrier: GasketCarrier::Pcb,
-                ..
-            }))
-        )
-}
+#[cfg(test)]
+use feature_lifecycle::find_feature_value;
+#[cfg(test)]
+use identity::merge_identity_floor;
+#[cfg(test)]
+use processes::initial_switch_family;
 
 #[cfg(test)]
 mod tests;

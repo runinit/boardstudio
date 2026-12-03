@@ -1,11 +1,12 @@
 //! Linked-feature lifecycle: local, omitted and rejoined pair feature members.
 
-use super::super::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 use super::super::features;
 use super::super::inputs::effective_inputs;
-use super::closures::project_changed;
+use super::projection::project_changed;
+use super::types::{instance_configuration_mut, pair_at, pair_owner_ids, physical_hardware};
 use super::validation::upsert_item;
 use crate::model::*;
+use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 
 /// Applies one per-feature lifecycle action and projects the result.
 pub(super) fn apply_feature_lifecycle(
@@ -41,15 +42,6 @@ pub(super) fn apply_feature_lifecycle(
 /// Pair edits resolve their index through [`locate_pair_feature`] or the topology
 /// helpers before touching hardware, so a missing pair is a rejected edit rather
 /// than a panic.
-pub(super) fn pair_at(doc: &ProjectDoc, index: usize) -> Result<&MechanicalMirrorPair, String> {
-    doc.hardware
-        .as_ref()
-        .ok_or("Physical instances are unavailable")?
-        .pairs
-        .get(index)
-        .ok_or_else(|| "The mechanical pair is unavailable".into())
-}
-
 /// The mutable linked pair at `index`, or an error when the document has no hardware.
 pub(super) fn pair_mut_at(
     doc: &mut ProjectDoc,
@@ -390,45 +382,6 @@ pub(super) fn feature_visible_value(
 }
 
 /// The pair and both member instances a pair-record change touched.
-pub(super) fn pair_owner_ids(doc: &ProjectDoc, pair_index: usize) -> Result<Vec<String>, String> {
-    let pair = pair_at(doc, pair_index)?;
-    let mut ids = vec![pair.id.clone()];
-    ids.extend(pair.members.iter().cloned());
-    Ok(ids)
-}
-
-/// The durable ids one configuration carries for a feature kind, in stored order.
-pub(super) fn feature_ids(
-    configuration: &MechanicalConfiguration,
-    kind: MechanicalFeatureKind,
-) -> Vec<String> {
-    match kind {
-        MechanicalFeatureKind::Mount => configuration
-            .mounts
-            .iter()
-            .map(|mount| mount.id.clone())
-            .collect(),
-        MechanicalFeatureKind::ClosureMount => configuration
-            .closure_mounts
-            .iter()
-            .flatten()
-            .map(|mount| mount.id.clone())
-            .collect(),
-        MechanicalFeatureKind::Opening => configuration
-            .openings
-            .iter()
-            .flatten()
-            .map(|opening| opening.id.clone())
-            .collect(),
-        MechanicalFeatureKind::GasketSupport => configuration
-            .gasket_layout
-            .iter()
-            .flat_map(|layout| layout.supports.iter())
-            .map(|anchor| anchor.id.clone())
-            .collect(),
-    }
-}
-
 pub(super) fn find_feature_value(
     configuration: &MechanicalConfiguration,
     kind: MechanicalFeatureKind,
@@ -503,7 +456,7 @@ pub fn install_feature(
             anchor.id = feature_id.to_owned();
             let layout = configuration
                 .gasket_layout
-                .get_or_insert_with(crate::mechanical::default_gasket_layout);
+                .get_or_insert_with(crate::mechanical::profiles::default_gasket_layout);
             upsert_item(&mut layout.supports, anchor, |entry| &entry.id);
         }
         _ => {
@@ -540,36 +493,4 @@ pub fn remove_feature(
             }
         }
     }
-}
-
-/// The document's physical halves, or an error when there are none.
-pub(super) fn physical_hardware(doc: &ProjectDoc) -> Result<&HardwareConfiguration, String> {
-    doc.hardware
-        .as_ref()
-        .ok_or_else(|| "Physical instances are unavailable".into())
-}
-
-/// The document's physical halves mutably, or an error when there are none.
-pub(super) fn physical_hardware_mut(
-    doc: &mut ProjectDoc,
-) -> Result<&mut HardwareConfiguration, String> {
-    doc.hardware
-        .as_mut()
-        .ok_or_else(|| "Physical instances are unavailable".into())
-}
-
-/// The mutable stored configuration of one physical instance.
-pub(super) fn instance_configuration_mut<'a>(
-    doc: &'a mut ProjectDoc,
-    instance_id: &str,
-) -> Result<&'a mut MechanicalConfiguration, String> {
-    let hardware = physical_hardware_mut(doc)?;
-    let instance = hardware
-        .instances
-        .iter_mut()
-        .find(|instance| instance.id == instance_id)
-        .ok_or_else(|| format!("Physical instance {instance_id:?} is unavailable."))?;
-    instance.mechanical.as_mut().ok_or_else(|| {
-        format!("Physical instance {instance_id:?} has no stored mechanical configuration.")
-    })
 }

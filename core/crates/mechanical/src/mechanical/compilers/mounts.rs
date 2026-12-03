@@ -1,57 +1,11 @@
 //! Plate-to-case fastening for the two-piece mount architectures.
-use super::two_piece::{PlateMount, build_two_piece, difference, intersection};
-use super::{ArchitectureCompiler, CompileContext, CompiledEnclosure};
+use super::shared::{CompileContext, CompiledEnclosure, PlateMount, difference, intersection};
 use crate::mechanical::{
     clearance::overlaps_pcb,
     joints::{JointHardwareSpec, JointKind, JointSpec},
     placement, rules,
 };
 use crate::model::*;
-
-pub(super) struct TopMountCompiler {
-    pub(super) two_piece: TwoPieceSpec,
-}
-
-impl ArchitectureCompiler for TopMountCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "top-mount"
-    }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        build_two_piece(ctx, &self.two_piece, PlateMount::Top)
-    }
-}
-
-pub(super) struct BottomMountCompiler {
-    pub(super) two_piece: TwoPieceSpec,
-}
-
-impl ArchitectureCompiler for BottomMountCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "bottom-mount"
-    }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        build_two_piece(ctx, &self.two_piece, PlateMount::Bottom)
-    }
-}
-
-pub(super) struct IntegratedPlateCompiler {
-    pub(super) two_piece: TwoPieceSpec,
-}
-
-impl ArchitectureCompiler for IntegratedPlateCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "integrated-plate"
-    }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        build_two_piece(ctx, &self.two_piece, PlateMount::Integrated)
-    }
-}
 
 pub(super) const M2_CLEARANCE: f64 = 2.2;
 pub(super) const INSERT_SEAT_DEPTH: f64 = 3.5;
@@ -463,7 +417,7 @@ mod tests {
         let compiled = compile(
             &doc,
             &pcb,
-            TopMountCompiler {
+            super::super::TopMountCompiler {
                 two_piece: two_piece.clone(),
             },
         );

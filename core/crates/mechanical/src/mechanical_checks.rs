@@ -1,7 +1,6 @@
 //! Local process screening; these checks are not supplier approval.
 use crate::model::{
-    Contour, Finding, ManufacturingProcessProfile, MechanicalAssembly, MechanicalConfiguration,
-    Mount, Scope, Severity, Vec2,
+    Contour, Finding, MechanicalAssembly, MechanicalConfiguration, Mount, Scope, Severity, Vec2,
 };
 use boardstudio_contracts::polygon_contains;
 
@@ -9,33 +8,12 @@ use crate::case::offset_opening;
 use crate::geometry2d::{
     cross, distance, iter_bounds, point_segment_distance, ring_distance, segments_cross,
 };
-use crate::mechanical::dfm::{self, JLC_VERSION, LEGACY_VERSION};
+use crate::mechanical::dfm::{JLC_VERSION, LEGACY_VERSION};
 
 const EPSILON: f64 = 1e-7;
 
-pub(crate) fn bottom_process(
-    config: &MechanicalConfiguration,
-) -> Option<ManufacturingProcessProfile> {
-    config
-        .part_processes
-        .iter()
-        .flatten()
-        .find(|process| process.part_id == "bottom")
-        .and_then(|process| process.profile)
-}
-
-pub(crate) fn minimum_wall(config: &MechanicalConfiguration) -> f64 {
-    dfm::bottom_rules(config)
-        .and_then(|rules| rules.min_wall)
-        .map_or(0.2, |minimum| minimum.0)
-}
-
-pub(crate) fn minimum_web(config: &MechanicalConfiguration) -> f64 {
-    dfm::bottom_rules(config).map_or(0.8, |rules| rules.min_web.0)
-}
-
 pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
-    crate::mechanical::propose_mounts(config, contours)
+    crate::mechanical::placement::propose_mounts(config, contours)
 }
 
 pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut MechanicalAssembly) {
@@ -333,27 +311,6 @@ fn expected_layer_thickness(config: &MechanicalConfiguration, part_id: &str) -> 
     }
 }
 
-pub(crate) fn sharp_corner(points: &[Vec2]) -> bool {
-    if points.len() < 3 {
-        return false;
-    }
-    (0..points.len()).any(|i| {
-        let a = points[(i + points.len() - 1) % points.len()];
-        let b = points[i];
-        let c = points[(i + 1) % points.len()];
-        let u = Vec2 {
-            x: a.x - b.x,
-            y: a.y - b.y,
-        };
-        let v = Vec2 {
-            x: c.x - b.x,
-            y: c.y - b.y,
-        };
-        let lengths = (u.x * u.x + u.y * u.y).sqrt() * (v.x * v.x + v.y * v.y).sqrt();
-        lengths > EPSILON && (u.x * v.x + u.y * v.y) / lengths > -0.5
-    })
-}
-
 pub fn check_specifications(
     config: &MechanicalConfiguration,
     assembly: &crate::model::CaseAssemblyIR,
@@ -420,6 +377,7 @@ pub fn check_specifications(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mechanical::dfm::sharp_corner;
     fn square(x: f64, y: f64, size: f64) -> Vec<Vec2> {
         vec![
             Vec2 { x, y },

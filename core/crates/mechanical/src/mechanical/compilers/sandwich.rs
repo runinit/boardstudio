@@ -1,9 +1,9 @@
 //! Consecutive sandwich layers with a shared through-bolt pattern.
-use super::two_piece::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
-use super::{
+use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
     closure_joint, push_issue,
 };
+use super::two_piece::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
 use crate::mechanical::{joints::JointKind, placement, plate_case_ir};
 use crate::model::*;
 
@@ -85,7 +85,7 @@ impl ArchitectureCompiler for SandwichCompiler {
         });
         // Manual/profile openings do not vary per layer; clip the same set
         // into every overlapping sandwich layer.
-        let (manual_openings, _) = super::enclosure_openings(ctx, false);
+        let (manual_openings, _) = super::shared::enclosure_openings(ctx, false);
 
         for (index, spec) in self.layers.iter().enumerate() {
             let (id, role, inset) = match spec.kind {

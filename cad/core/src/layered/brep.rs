@@ -1,7 +1,20 @@
 //! Exact boundary of generated layer solids. Edge indices belong to one region.
 
-use super::brep3d::{curved_segment_area2, wrap_angle};
 use cgmath::InnerSpace;
+use std::f64::consts::{PI, TAU};
+
+pub(super) fn wrap_angle(angle: f64) -> f64 {
+    let wrapped = angle.rem_euclid(TAU);
+    if wrapped > PI { wrapped - TAU } else { wrapped }
+}
+
+/// Curved-edge contribution `r_a * r_b * (s - sin s)` to `2 * signed_area`.
+///
+/// Shared by `ring_signed_area2_plane` and `brep::shell_signed_volume` so the
+/// exact circle/ellipse segment term cannot drift between the two call sites.
+pub(super) fn curved_segment_area2(radius_product: f64, sweep: f64) -> f64 {
+    radius_product * (sweep - sweep.sin())
+}
 
 pub(crate) type Point3 = cgmath::Point3<f64>;
 pub(crate) type Vector3 = cgmath::Vector3<f64>;

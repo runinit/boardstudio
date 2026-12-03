@@ -291,12 +291,7 @@ async fn load_verified_model_asset(
     Ok(Some(verified))
 }
 
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PreviewPcbCaller {
-    Layout,
-    Case,
-}
+use crate::types::PreviewPcbCaller;
 
 pub(super) struct BoardPreviewTarget<'a> {
     pub(super) request: &'a BoardPreviewRequest,

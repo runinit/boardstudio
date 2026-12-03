@@ -1,14 +1,94 @@
 use super::super::{
-    CaseSceneBase, LivePreviewBuffers, SceneMeshBuffers, SceneMeshEntry, body_patch::BodyPatch,
-    parse_css_color,
+    CaseSceneBase, LivePreviewBuffers, SceneMeshBuffers, SceneMeshEntry, Status,
+    body_patch::BodyPatch, parse_css_color,
 };
-use super::Canvas;
 use crate::dom::js_error;
+use boardstudio_application::Scope;
 use boardstudio_model::model::{Contour, PcbModel, PcbSurface, Pose2, Vec2};
-use js_sys::{Array, Float32Array, JSON, Object, Reflect};
+use js_sys::{Array, Float32Array, Function, JSON, Object, Reflect};
 use serde_json::Value;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use wasm_bindgen::{JsCast, JsValue};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use web_sys::{Event, EventTarget, HtmlCanvasElement, ResizeObserver, Window};
+
+pub(super) type Callback = Closure<dyn FnMut(Event)>;
+pub(super) type Observer = (ResizeObserver, Closure<dyn FnMut()>);
+pub(super) type Frame = Closure<dyn FnMut()>;
+pub(super) type SavedScene = (Value, SceneMeshBuffers, u64);
+
+pub(super) const PACKETS: [&str; 4] = ["setScene", "setState", "setHandles", "setLivePreview"];
+
+pub(super) struct Listener(
+    pub(super) EventTarget,
+    pub(super) &'static str,
+    pub(super) Callback,
+);
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .remove_event_listener_with_callback(self.1, self.2.as_ref().unchecked_ref());
+    }
+}
+
+pub(super) struct Canvas {
+    pub(super) element: HtmlCanvasElement,
+    pub(super) window: Window,
+    pub(super) constructor: Function,
+    pub(super) renderer: RefCell<JsValue>,
+    pub(super) status: RefCell<Status>,
+    // Rebuild typed scene packets from Rust on context restoration. Slot zero
+    // keeps legacy meshless submissions, followed by state, handles and preview.
+    pub(super) saved_scene_source: RefCell<Option<SavedScene>>,
+    pub(super) packets: RefCell<[Option<JsValue>; 4]>,
+    pub(super) scene_base_valid: Cell<bool>,
+    // Last live-preview `proxies` array sent this gesture, re-attached to the
+    // saved replay packet when pose-only wire frames omit it (renderer retains
+    // the upload), so context restoration still replays a self-contained frame.
+    pub(super) live_proxies: RefCell<Option<JsValue>>,
+    // Pointer identity of the last uploaded proxy buffers (positions/normals
+    // data pointers plus ids). Move frames whose proxies are pointer-identical
+    // omit `"proxies"` from the wire packet so GPU buffers are reused with
+    // zero TypedArray copies. Cleared wherever `live_proxies` is.
+    pub(super) live_proxy_ptrs: RefCell<Vec<LiveProxyIdentity>>,
+    // Bumped on every (re-)acquire; only the `RendererPageHost` holding the
+    // current lease may drive, park or dispose this canvas.
+    pub(super) lease: Cell<u64>,
+    // Per-mount caller sequence guard (resets on warm reattach).
+    pub(super) sequence: Cell<u64>,
+    // Strictly monotonic revision stamped for the underlying WASM `Renderer` across warm reattaches.
+    pub(super) renderer_sequence: Cell<u64>,
+    // Identity of the last accepted scene uploaded to this `Renderer`.
+    pub(super) scene_key: RefCell<Option<String>>,
+    // Physical owner of the Case scene currently on this canvas, plus whether
+    // its PCB was complete when uploaded (so draft/incomplete Case mounts still
+    // reuse the parked WebGL2 context + compiled shaders on the next mount
+    // without falsely deferring PCB updates or locking an incomplete camera).
+    pub(super) case_scope: RefCell<Option<Scope>>,
+    pub(super) case_pcb_ready: Cell<bool>,
+    pub(super) disposed: Cell<bool>,
+    pub(super) parked: Cell<bool>,
+    pub(super) lost: Cell<bool>,
+    pub(super) submissions: Cell<u32>,
+    // Accepted full scenes and patches under the current lease.
+    pub(super) scene_submissions: Cell<u32>,
+    pub(super) body_patches: Cell<u32>,
+    pub(super) frame: Cell<Option<i32>>,
+    pub(super) frame_callback: RefCell<Option<Frame>>,
+    pub(super) observer: RefCell<Option<Observer>>,
+    pub(super) listeners: RefCell<Vec<Listener>>,
+    pub(super) dpr: RefCell<Option<Listener>>,
+    pub(super) last_css_size: Cell<(f64, f64)>,
+    /// Last display state accepted by the pooled renderer. A warm reattach
+    /// whose incoming display state matches skips `resetView`'s state wipe
+    /// and the redundant `setState`, so warm mounts cost zero state uploads.
+    pub(super) last_display_state: RefCell<Option<Value>>,
+}
 
 type HighlightColorCache = (String, String, ([f32; 4], [f32; 4]));
 

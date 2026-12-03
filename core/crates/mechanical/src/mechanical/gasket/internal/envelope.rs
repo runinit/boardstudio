@@ -1,4 +1,10 @@
-use super::*;
+use super::super::shared::*;
+use super::constants::*;
+use super::tabs::{PcbTab, keycap_envelopes, required_offset};
+use crate::geometry2d::polygon_within_contours as contained;
+use crate::mechanical::dfm;
+use crate::mechanical::types::expanded_outline;
+use crate::model::*;
 
 pub(super) struct InternalEnvelope {
     pub(super) compressed: f64,

@@ -1,11 +1,18 @@
 //! Parts-owned retained generator settings drafts and their accepted edit boundary.
-use super::{GeneratorDraftStore, GeneratorPreviewDraft};
+use super::state::{
+    GeneratorDraftStore, GeneratorEditOwner, GeneratorPreviewDraft, GeneratorPreviewStatus,
+    PartsSelectionGeneration,
+};
 use crate::parts_custom_definition::{parts_document_owner, parts_scope_is_current};
 use crate::parts_generator_input::{apply_input, effective_value};
-use crate::{presentation::model_asset_import::read_model_file, runtime::Runtime};
+use crate::{
+    presentation::{WorkspaceState, model_asset_import::read_model_file},
+    runtime::Runtime,
+};
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{Asset, PartDefinition};
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_catalogue::catalogue;
+use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
     FilePickerButton, TOUCH_CLS, TextareaField, ToggleField,
 };
@@ -17,6 +24,7 @@ use boardstudio_web_ui_shared::ui::{
     field::FieldError,
     spinner::Spinner,
 };
+use boardstudio_web_ui_shared::use_owner_generation;
 use dioxus::html::FileData;
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -28,35 +36,6 @@ use std::{
 
 mod resolvers;
 pub use resolvers::{generator_apply_resolver, generator_model_upload_resolver};
-
-#[derive(Clone, Debug)]
-pub struct GeneratorEditOwner {
-    pub owner: ScopedOwner,
-    pub captured_scope: Option<Scope>,
-    pub captured_selection: Option<(Option<Scope>, String)>,
-    pub selection_generation: Option<u64>,
-    pub definition_id: String,
-    pub base_definition: PartDefinition,
-    pub source: String,
-    pub generator_version: String,
-    pub project_owned_at_start: bool,
-}
-
-impl PartialEq for GeneratorEditOwner {
-    fn eq(&self, other: &Self) -> bool {
-        self.owner == other.owner
-            && self.definition_id == other.definition_id
-            && self.source == other.source
-            && self.generator_version == other.generator_version
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum GeneratorPreviewStatus {
-    Pending,
-    Ready,
-    Failed(String),
-}
 
 #[derive(Clone, Debug, PartialEq)]
 struct GeneratorParameter {
@@ -252,7 +231,7 @@ pub async fn prepare_generator_candidate(
     edits: BTreeMap<String, Value>,
 ) -> Result<PartDefinition, String> {
     let candidate = apply_input(&definition, &schema, &edits)?;
-    let normalized = super::catalogue::normalize_generator_definition(candidate).await?;
+    let normalized = catalogue::normalize_generator_definition(candidate).await?;
     let Some(_drawings) =
         crate::presentation::footprint_graphics::generator_drawings(normalized.clone(), None, None)
             .await
@@ -272,7 +251,7 @@ pub fn GeneratorSettingsEditor(
     selected: Signal<Option<(Option<Scope>, String)>>,
     definition: PartDefinition,
 ) -> Element {
-    let selection_generation = use_context::<super::PartsSelectionGeneration>().0;
+    let selection_generation = use_context::<PartsSelectionGeneration>().0;
     let owner = make_owner(
         &snapshot,
         scope,
@@ -280,8 +259,7 @@ pub fn GeneratorSettingsEditor(
         &definition,
         selection_generation(),
     );
-    let generation =
-        super::use_owner_generation(&(owner.clone(), selection_generation(), selected()));
+    let generation = use_owner_generation(&(owner.clone(), selection_generation(), selected()));
     rsx! { if let Some(owner) = owner {
         for key in [generation] {
             GeneratorForm { key: "{key}", owner: owner.clone(), definition: definition.clone(), selected, selection_generation }
@@ -298,7 +276,7 @@ fn GeneratorForm(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_context::<GeneratorDraftStore>().0;
-    let workspace = use_context::<super::super::WorkspaceState>().0;
+    let workspace = use_context::<WorkspaceState>().0;
     if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
         let _ = app.document.read();
         let _ = app.scope.read();
@@ -309,7 +287,7 @@ fn GeneratorForm(
         .map(|generator| generator.source.clone())
         .unwrap_or_default();
     let schema = use_resource(use_reactive((&generator_source,), |(source,)| async move {
-        super::catalogue::generator_parameter_schema(&source).await
+        catalogue::generator_parameter_schema(&source).await
     }));
     let schema_result = schema.read().clone();
     let edits = use_signal(BTreeMap::<String, Value>::new);

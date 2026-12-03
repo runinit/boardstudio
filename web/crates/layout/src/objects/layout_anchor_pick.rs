@@ -2,8 +2,8 @@
 //! it; every committable key then draws a pick button, hovering previews the Core-evaluated
 //! post-commit poses, and a click commits one `SetMatrixAnchor` / `SetPartAnchor` Undo
 //! entry. Esc, a second token press or a selection change leaves pick mode without a revision.
-use super::TreeContext;
 use super::layout_rail::{GLYPH_ANCHOR, LayoutTransformRuntime, raise_toast};
+use super::shared_types::TreeContext;
 use crate::anchor_pick::{
     AnchorPickCandidates, PickTarget, anchor_is_target, anchor_key_label, anchor_pick_candidates,
     pick_commit, preview_anchor_poses,

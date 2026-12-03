@@ -1,15 +1,36 @@
 //! Typed consumer side of generated/ANALYSIS_CONTRACT.md qualificationV2.
 //! Reports are accepted only at the worker reply boundary, never in query input.
-use crate::cad_jobs::{
-    CadCollisionMeshPair, CadCollisionOperand, CadCollisionQuery, CadSnapshotIdentity,
-    CadStepImportOptions, MAX_CAD_REVISION, is_sha256_hex, validate_affine_row_transform,
-};
 pub use boardstudio_contracts::qualification::{
     AnalysisMesh, AnalysisRef, Binding, ContactBoxPair, ContactRegion, Containment,
     ContainmentExclusion, ImportOptions, Limits, MeshDistance, MeshSettings, QueryQualification,
     Snapshot, Source, SourceLimits, SourceQualification, WorldSourceBound, derivation_identity,
     is_canonical_u64_decimal,
 };
+use boardstudio_contracts::{
+    CadStepImportOptions, MAX_SAFE_INTEGER as MAX_CAD_REVISION,
+    QualifiedCollisionOperand as CadCollisionOperand, QualifiedCollisionQuery as CadCollisionQuery,
+    is_sha256_hex, validate_affine_row_transform,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CadSnapshotIdentity {
+    pub token: u64,
+    pub session_epoch: u64,
+    pub document_id: String,
+    pub board_id: String,
+    pub instance_id: Option<String>,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CadCollisionMeshPair {
+    pub left_positions_mm_f64: Vec<f64>,
+    pub left_triangle_face_occurrence_indices: Vec<u32>,
+    pub right_positions_mm_f64: Vec<f64>,
+    pub right_triangle_face_occurrence_indices: Vec<u32>,
+}
 
 impl From<&CadSnapshotIdentity> for Snapshot {
     fn from(value: &CadSnapshotIdentity) -> Self {

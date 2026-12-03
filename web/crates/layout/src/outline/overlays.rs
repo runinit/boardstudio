@@ -2,9 +2,8 @@
 use boardstudio_web_layout_core::rail_gesture::grid_step;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
 
-use super::{
-    OutlineAction, OutlineActionEnvelope, OutlineActionKind, OutlineDrawTool, OutlinePointTarget,
-    OutlineSession, commit_outline_action, preview_outline_perimeter,
+use super::state::{
+    OutlineRuntimeHandle, OutlineSession, commit_outline_action, preview_outline_perimeter,
 };
 use crate::canvas_interaction::{
     ActiveOutlineDrag, CanvasEvent, CanvasKey, CanvasMode, GestureSeed, LayoutInteraction,
@@ -12,6 +11,9 @@ use crate::canvas_interaction::{
 };
 use crate::runtime::Runtime;
 use boardstudio_model::model::{EditPhase, Operation, OutlineFeature, Vec2, polygon_signed_area};
+use boardstudio_web_layout_core::outline::{
+    OutlineAction, OutlineActionEnvelope, OutlineActionKind, OutlineDrawTool, OutlinePointTarget,
+};
 use boardstudio_web_ui_shared::dom::{self, SvgElement};
 use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_joined};
 use dioxus::prelude::*;
@@ -24,21 +26,6 @@ struct PointSnapInputs {
     origins: Rc<Vec<crate::presentation::outline_snapping::Origin>>,
     grid: Vec2,
     geometry_snap: bool,
-}
-
-#[derive(Clone)]
-pub struct OutlineRuntimeHandle(pub Rc<Runtime>);
-
-impl OutlineRuntimeHandle {
-    pub fn new(runtime: Rc<Runtime>) -> Self {
-        Self(runtime)
-    }
-}
-
-impl PartialEq for OutlineRuntimeHandle {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 fn snap_options(

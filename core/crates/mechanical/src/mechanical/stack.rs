@@ -1,10 +1,11 @@
 //! Layer profile resolution and the resolved layer stack.
 
-use super::{
-    MechanicalResolver, builtin_profile, inferred_switch_family, is_legacy_mx_stabilizer,
-    is_switch_position, normalized_processes, subtract_foam_exclusions,
+use super::foam::subtract_foam_exclusions;
+use super::profiles::{
+    inferred_switch_family, is_legacy_mx_stabilizer, is_switch_position, normalized_processes,
     supports_both_choc_versions, switch_mounting_datum,
 };
+use super::types::{MechanicalResolver, builtin_profile};
 use crate::model::*;
 
 pub(super) struct ResolutionInputs {

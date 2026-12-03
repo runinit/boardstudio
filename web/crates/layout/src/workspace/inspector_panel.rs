@@ -32,7 +32,7 @@ use boardstudio_web_ui_shared::{
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-use super::view::{
+use super::types::{
     LayoutView, MatrixRelationshipEscape, matrix_relationship_escape_target_is_current,
 };
 

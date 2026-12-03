@@ -65,7 +65,7 @@ fn courtyard_warning(definition: &PartDefinition, part: Option<&Part>) -> Option
     if part.is_some_and(Part::is_visual_only) {
         return None;
     }
-    compile::courtyard_warning(
+    boardstudio_model::courtyard::courtyard_warning(
         definition,
         definition
             .effective_courtyard(part.and_then(|part| part.keycap))

@@ -32,14 +32,15 @@ mod module_profile_editor;
 mod modules_catalogue;
 mod modules_catalogue_logic;
 pub use modules_catalogue::module_attachment::AttachedModuleNavigation;
-mod preview;
+pub(crate) mod preview;
+pub(crate) mod state;
 pub use assembly_editor::MatrixPresetId;
-
-/// Data source for the existing Layout matrix-placement lifecycle. Saved
-/// assembly recipes carry only their source definitions; Core still validates
-/// and commits the matrix plus definition snapshots through SetMatrix.
-#[derive(Clone, Copy)]
-struct AssemblyCreateAction(Signal<Option<(ScopeId, EventHandler<MouseEvent>)>>);
+use state::AssemblyCreateAction;
+pub use state::{
+    GeneratorDraftStore, GeneratorPreviewDraft, GeneratorPreviewStatus, PartsAssemblyOrientation,
+    PartsAssemblySelection, PartsPreviewActivation, PartsQuery, PartsSelection,
+    PartsSelectionGeneration, placement_label,
+};
 
 pub fn use_assembly_action_provider() {
     let action = use_signal(|| None);
@@ -86,7 +87,6 @@ pub fn matrix_setup_preset(
         PartsPreset::ChocHotswapRgb => SetupPreset::ChocHotswapRgb,
     }
 }
-pub use generator_settings::GeneratorPreviewStatus;
 
 pub use preview::PartsPreviewPanel;
 
@@ -98,26 +98,6 @@ use catalogue::{CatalogEntry, catalogue_choices, preferred_label};
 use details::SelectedDefinition;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-
-/// Parent-owned interaction state keeps the reference library query and choice
-/// alive while the editor switches between workspaces.
-pub type PartsQuery = Signal<String>;
-pub type PartsSelection = Signal<Option<(Option<Scope>, String)>>;
-
-#[derive(Clone, Copy)]
-pub struct PartsAssemblySelection(pub Signal<Option<assembly_editor::MatrixPresetId>>);
-
-#[derive(Clone, Copy)]
-pub struct PartsAssemblyOrientation(pub Signal<assembly_editor::SwitchOrientation>);
-
-#[derive(Clone, Copy)]
-pub struct PartsSelectionGeneration(pub Signal<u64>);
-
-/// Explicit catalogue activation resets the local preview mode. Search/filter
-/// changes use `PartsSelectionGeneration` for stale-work admission, but do not
-/// count as a user selecting a catalogue item.
-#[derive(Clone, Copy)]
-pub struct PartsPreviewActivation(pub Signal<u64>);
 
 #[derive(Clone, PartialEq)]
 struct AssemblyRecipeRequest {
@@ -154,15 +134,6 @@ impl AssemblyRecipeRequest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct GeneratorPreviewDraft {
-    owner: generator_settings::GeneratorEditOwner,
-    definition: Option<boardstudio_model::model::PartDefinition>,
-    status: generator_settings::GeneratorPreviewStatus,
-}
-
-#[derive(Clone, Copy)]
-pub struct GeneratorDraftStore(pub Signal<Option<GeneratorPreviewDraft>>);
 /// React's library predicate is advisory; Core remains authoritative when SetMatrix is accepted.
 /// Single host-compatible implementation lives in the catalogue; this re-export keeps
 /// the Parts presentation call sites stable on both targets and in tests.
@@ -191,10 +162,6 @@ thread_local! {
 pub async fn load_horizontal_host_connector_definition()
 -> Result<boardstudio_model::model::PartDefinition, String> {
     modules_catalogue::load_horizontal_host_connector_definition().await
-}
-
-pub fn placement_label(definition: &boardstudio_model::model::PartDefinition) -> &str {
-    preferred_label(definition)
 }
 
 pub use boardstudio_web_catalogue::mirror_pair::has_unique_mirror_board_pair;
@@ -650,7 +617,7 @@ pub fn PartsPreviewWorkspace(
     });
     let preview_definition = generator_draft
         .as_ref()
-        .filter(|draft| draft.status == generator_settings::GeneratorPreviewStatus::Ready)
+        .filter(|draft| draft.status == GeneratorPreviewStatus::Ready)
         .and_then(|draft| draft.definition.as_ref())
         .cloned();
     let request = AssemblyRecipeRequest {

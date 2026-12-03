@@ -1,5 +1,11 @@
 //! Switch, stabilizer and imported-geometry profile assignments.
-use super::*;
+use super::super::processes::{initial_switch_family, profile_family};
+use super::super::validation::{
+    ProfileTargetKind, valid_profile_polygons, validate_profile_openings, validate_profile_target,
+};
+use crate::mechanical::profiles::inferred_switch_family;
+use crate::model::*;
+use boardstudio_model::mechanical::change::MechanicalChange;
 
 /// Applies one change in this domain, or `None` when another domain owns it.
 pub(super) fn try_apply(
@@ -25,14 +31,18 @@ pub(super) fn try_apply(
                 .or_else(|| initial_switch_family(document, &configuration.board_id));
             let family_changed = existing_family != Some(*family);
             let plate_thickness = if family_changed {
-                crate::mechanical::default_plate_thickness(*family)
+                crate::mechanical::profiles::default_plate_thickness(*family)
             } else {
                 configuration.plate_thickness
             };
-            let plate_to_pcb = crate::mechanical::mounting_datum(*family) - plate_thickness;
+            let plate_to_pcb =
+                crate::mechanical::profiles::mounting_datum(*family) - plate_thickness;
             let source = family.builtin_profile();
-            let mut profile =
-                crate::mechanical::builtin_profile(definition_id.clone(), source, plate_to_pcb)?;
+            let mut profile = crate::mechanical::types::builtin_profile(
+                definition_id.clone(),
+                source,
+                plate_to_pcb,
+            )?;
             if profile.definition_id != *definition_id {
                 return Err("Core returned a switch profile for another part type.".into());
             }
@@ -43,7 +53,7 @@ pub(super) fn try_apply(
                 configuration.plate_to_pcb = plate_to_pcb;
                 if configuration.plate_foam_thickness > 0.0 {
                     configuration.plate_foam_thickness =
-                        crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
+                        crate::mechanical::profiles::default_plate_foam_thickness(plate_to_pcb);
                 }
             }
             configuration.profiles.push(profile);
@@ -66,7 +76,7 @@ pub(super) fn try_apply(
                 definition_id,
                 ProfileTargetKind::Stabilizer,
             )?;
-            let mut profile = crate::mechanical::builtin_profile(
+            let mut profile = crate::mechanical::types::builtin_profile(
                 definition_id.clone(),
                 source.clone(),
                 configuration.plate_to_pcb,
@@ -100,7 +110,8 @@ pub(super) fn try_apply(
                 source: format!("KiCad {}", definition.name),
                 cutouts: Vec::new(),
                 plate_to_pcb: family.map_or(configuration.plate_to_pcb, |family| {
-                    crate::mechanical::mounting_datum(family) - configuration.plate_thickness
+                    crate::mechanical::profiles::mounting_datum(family)
+                        - configuration.plate_thickness
                 }),
             });
             changed.push(definition_id.clone());
@@ -200,22 +211,23 @@ pub(super) fn try_apply(
             {
                 return Err("The selected switch profile is no longer available.".into());
             }
-            let plate_thickness = crate::mechanical::default_plate_thickness(*family);
-            let plate_to_pcb = crate::mechanical::mounting_datum(*family) - plate_thickness;
+            let plate_thickness = crate::mechanical::profiles::default_plate_thickness(*family);
+            let plate_to_pcb =
+                crate::mechanical::profiles::mounting_datum(*family) - plate_thickness;
             for profile in &mut configuration.profiles {
                 if profile.definition_id == *definition_id {
                     profile.switch_family = Some(*family);
                     profile.plate_to_pcb = plate_to_pcb;
                 } else if let Some(other_family) = profile.switch_family {
                     profile.plate_to_pcb =
-                        crate::mechanical::mounting_datum(other_family) - plate_thickness;
+                        crate::mechanical::profiles::mounting_datum(other_family) - plate_thickness;
                 }
             }
             configuration.plate_thickness = plate_thickness;
             configuration.plate_to_pcb = plate_to_pcb;
             if configuration.plate_foam_thickness > 0.0 {
                 configuration.plate_foam_thickness =
-                    crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
+                    crate::mechanical::profiles::default_plate_foam_thickness(plate_to_pcb);
             }
             changed.push(definition_id.clone());
         }

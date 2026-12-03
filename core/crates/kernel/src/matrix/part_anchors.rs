@@ -174,17 +174,12 @@ fn solve_for_pose(anchor: &PartAnchor, key: Pose2, board: Pose2) -> PartAnchor {
     }
 }
 
-fn finite(value: f64) -> bool {
-    value.is_finite()
-}
-
 fn finite_anchor(anchor: &PartAnchor) -> bool {
-    finite(anchor.spread)
-        && finite(anchor.stagger)
-        && finite(anchor.splay)
-        && finite(anchor.offset.x)
-        && finite(anchor.offset.y)
-        && finite(anchor.rotation)
+    anchor.spread.is_finite()
+        && anchor.stagger.is_finite()
+        && anchor.splay.is_finite()
+        && anchor.offset.is_finite()
+        && anchor.rotation.is_finite()
 }
 
 fn ensure_unlocked_independent(doc: &ProjectDoc, part: &Part) -> Result<(), String> {

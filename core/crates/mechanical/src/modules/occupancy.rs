@@ -503,7 +503,7 @@ pub fn attach_board_supports(
                 points: circle(support.at, support.hole_diameter, false),
                 hole: true,
             });
-            let mut standoff = crate::mechanical::plate_case_ir(
+            let mut standoff = crate::mechanical::profiles::plate_case_ir(
                 doc.revision,
                 format!("module-standoff/{}/{}", module.id, support.mount_id),
                 format!("{} · PCB standoff", module.id),
@@ -539,7 +539,7 @@ fn module_board_material(revision: u64, board_id: &str, module: &ResolvedModule)
         })
         .collect::<Vec<_>>();
     contours.extend(module.board_holes.clone());
-    Some(crate::mechanical::plate_case_ir(
+    Some(crate::mechanical::profiles::plate_case_ir(
         revision,
         format!("module-board/{}", module.id),
         "Module PCB material",
@@ -629,7 +629,7 @@ fn occupied(volume: &CaseOpening, holes: &[Contour], clearance: f64) -> Result<S
                 .filter(|hole| !hole_collapses_under_clearance(hole, clearance))
                 .cloned(),
         );
-        let mut envelope = crate::mechanical::plate_case_ir(
+        let mut envelope = crate::mechanical::profiles::plate_case_ir(
             0,
             "module-service-envelope",
             "Module service envelope",

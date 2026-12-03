@@ -1,5 +1,10 @@
 //! Gasket support placement and reset changes.
-use super::*;
+use super::super::validation::{
+    upsert_item, validate_dimension, validate_gasket_anchor_selection,
+    validate_gasket_support_anchors,
+};
+use crate::model::*;
+use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalDimension};
 
 fn upsert_gasket_anchors(
     configuration: &mut MechanicalConfiguration,
@@ -13,7 +18,7 @@ fn upsert_gasket_anchors(
     }
     let layout = configuration
         .gasket_layout
-        .get_or_insert_with(crate::mechanical::default_gasket_layout);
+        .get_or_insert_with(crate::mechanical::profiles::default_gasket_layout);
     for source in anchors {
         let mut anchor = source.clone();
         mutate(&mut anchor);
@@ -106,7 +111,7 @@ pub(super) fn try_apply(
             }
             configuration
                 .gasket_layout
-                .get_or_insert_with(crate::mechanical::default_gasket_layout)
+                .get_or_insert_with(crate::mechanical::profiles::default_gasket_layout)
                 .supports
                 .clear();
         }

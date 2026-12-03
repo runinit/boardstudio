@@ -3,9 +3,9 @@
 //! `build_regions`, `build_ops`, and `preview` evaluate the same snapped Z-bands;
 //! the snapping, merging, and connectivity helpers live here so the three
 //! pipelines cannot drift apart.
-use super::Feature;
+use super::feature::Feature;
 
-pub(super) use crate::canonical_f64_bits;
+pub(super) use crate::vec3::canonical_f64_bits;
 
 pub(super) const Z_EPS: f64 = 1e-7;
 

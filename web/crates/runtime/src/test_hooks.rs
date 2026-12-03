@@ -1,10 +1,7 @@
 use super::*;
 use boardstudio_application::Resolution;
 
-pub trait InstalledAdapters: std::any::Any {
-    fn deliver(&self, bytes: &[u8], filename: &str, media_type: Option<&str>);
-    fn take_open_observer(&self) -> Option<futures_channel::oneshot::Sender<()>>;
-}
+pub use crate::types::InstalledAdapters;
 
 pub fn installed(runtime: &Runtime) -> Rc<dyn InstalledAdapters> {
     runtime

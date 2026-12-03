@@ -1,6 +1,6 @@
 //! Pair and linked-feature validation.
 
-use super::*;
+use crate::model::*;
 
 /// Validates every mechanical mirror pair in the document.
 ///
@@ -219,7 +219,7 @@ fn construction_matches(
         expected.tray_rim_height = configuration.tray_rim_height;
         expected.tray_shared = true;
     }
-    shared_construction(configuration) == expected
+    SharedEnclosureSpec::from_configuration(configuration) == expected
 }
 
 fn value_matches_kind(kind: MechanicalFeatureKind, value: &MechanicalFeatureValue) -> bool {

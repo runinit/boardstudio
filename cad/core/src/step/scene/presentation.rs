@@ -1,5 +1,8 @@
 //! Source identity coverage for presentations outside the geometry scene walk.
-use super::*;
+use super::super::records::reference;
+use super::model::{MAX_MAPPING_DEPTH, Scene};
+use std::collections::HashSet;
+use step_p21::ast::{Name, Parameter};
 
 impl Scene<'_> {
     pub(in crate::step) fn require_complete_presentations(
@@ -36,7 +39,7 @@ impl Scene<'_> {
                 let [
                     Parameter::String(_),
                     Parameter::List(items),
-                    Parameter::Ref(super::super::Name::Entity(context)),
+                    Parameter::Ref(Name::Entity(context)),
                 ] = params.as_slice()
                 else {
                     continue;

@@ -1,8 +1,8 @@
 //! Durable identity floors, counters and the mechanical identity ledger.
 
-use super::super::change::MechanicalTarget;
-use super::feature_lifecycle::feature_ids;
+use super::types::feature_ids;
 use crate::model::*;
+use boardstudio_model::mechanical::change::MechanicalTarget;
 use std::collections::BTreeMap;
 
 /// The reserved high-water marks an edit's allocation must not hand out again.

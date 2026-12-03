@@ -1,19 +1,18 @@
-use super::LayoutCanvasInputs;
+use super::inputs::{CanvasSelectionState, LayoutCanvasInputs, OutlineOverlay};
 use super::stage_3d::ProjectedRail;
 use crate::mirrored_pair_geometry;
 use crate::objects::{
     self, LayoutSnapSettings, LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession,
-    ScopedTreeContext, TreeContext,
+    TreeContext,
 };
 use crate::outline::{OutlineDraftCanvasOverlay, OutlineInspectorData, OutlineRuntimeHandle};
-use crate::outline_snapping;
 use crate::part_placement::PartPlacementSession;
 use crate::screen_scale::px_to_world;
 use crate::workspace::canvas::{SpacingGhost, snap_origins};
 use crate::workspace::canvas_adapter::matrix_snap_parameters;
 use crate::{anchor_badge, part_rail};
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
-use boardstudio_model::model::{Matrix, MatrixScene, ProjectDoc, Vec2};
+use boardstudio_model::model::{ProjectDoc, Vec2};
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::finding_navigation::FocusedFinding;
@@ -342,15 +341,6 @@ pub(super) fn finding_marker_draft(
     }
 }
 
-pub(crate) struct CanvasSelectionState {
-    pub selected_tree_context: Option<ScopedTreeContext>,
-    pub canvas_anchor_badge: Option<anchor_badge::AnchorBadge>,
-    pub spacing_ghost_prop: Option<SpacingGhost>,
-    pub layout_transform_target: Option<(Rc<Matrix>, Rc<MatrixScene>, TreeContext)>,
-    pub part_rail_selection: Option<(String, part_rail::PartRailFacts)>,
-    pub part_rail_snap: Option<objects::GestureSnapInputs>,
-}
-
 pub(crate) fn use_canvas_selection_state(
     store: AppStore,
     snapshot: &AcceptedSnapshot,
@@ -532,14 +522,6 @@ pub(crate) fn use_canvas_selection_state(
         part_rail_selection,
         part_rail_snap,
     }
-}
-
-pub(crate) struct OutlineOverlay {
-    pub outline_pitch: Vec2,
-    pub outline_snap_origins: Rc<Vec<outline_snapping::Origin>>,
-    pub outline_snap_settings: LayoutSnapSettings,
-    pub canvas_grid: objects::LayoutCanvasGridStyle,
-    pub outline_overlay_key: Option<String>,
 }
 
 pub(crate) fn use_outline_overlay(

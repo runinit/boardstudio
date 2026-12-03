@@ -1,7 +1,9 @@
 //! Accepted mechanical pair findings for a board or physical half.
 
-use super::*;
+use super::contours::{declared_contours, mirror_contours};
 use crate::geometry2d::{distance, inside_outline, overlaps, point_segment_distance};
+use crate::model::*;
+use boardstudio_model::mechanical::change::MechanicalTarget;
 
 /// The accepted mechanical pair findings that concern one board.
 /// The accepted pair findings that concern one target.

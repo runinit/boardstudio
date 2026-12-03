@@ -1,6 +1,6 @@
 //! Periodic round-face seam splitting before clip-plane trimming.
 use super::super::{B_REP_EPS, eval_edge_point, wrap_angle};
-use super::face_sd_extrema;
+use super::edge::face_sd_extrema;
 use crate::layered::brep::{
     Edge, EdgeCurve, EdgeUse, Face, Point3, Ring, Support, Topology, Vector3,
 };

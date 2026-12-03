@@ -1,5 +1,4 @@
 use super::*;
-use crate::geometry::{polygon_contains, polygon_near_edge};
 
 #[test]
 fn indexed_containment_matches_linear_precision_and_boundaries() {

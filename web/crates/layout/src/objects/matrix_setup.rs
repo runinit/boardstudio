@@ -2,9 +2,10 @@
 use super::matrix_preparation::{
     matrix_source, owner_session_current, prepare_matrix_definitions, reversible_layout_param,
 };
+use super::matrix_preset::SwitchOrientation as MatrixSwitchOrientation;
 use super::matrix_setup_fields::{MatrixAssemblyPicker, MatrixDimensionSliders, MatrixPreview};
 use super::mirrored_pair::MatrixFieldSignals;
-use super::{ScopedTreeContext, TreeContext};
+use super::shared_types::{ScopedTreeContext, TreeContext, resolve_selection, stop_space_pan};
 use crate::matrix_setup_operation::MatrixSetupRequest;
 pub use crate::presentation::parts::MatrixPlacementSource;
 use crate::presentation::parts::{
@@ -95,7 +96,7 @@ pub fn MatrixSetup(props: MatrixSetupProps) -> Element {
     rsx! {
         section {
             class: "absolute inset-x-2 top-[100px] bottom-2 z-6 flex flex-col gap-2.5 overflow-auto rounded-md border border-border-strong bg-card p-3 text-foreground shadow-md [&_form]:grid [&_form]:gap-2 [&_footer]:flex [&_footer]:justify-end [&_footer]:gap-2",
-            aria_label: "New matrix", onkeydown: super::stop_space_pan,
+            aria_label: "New matrix", onkeydown: stop_space_pan,
             header { class: "flex items-baseline justify-between gap-2 [&_h2]:m-0 [&_h2]:text-[16px]!", h2 { "New matrix" } }
             form {
                 onsubmit: move |e: FormEvent| { e.prevent_default(); if let (Ok(rows), Ok(columns)) = (sr.trim().parse(), sc.trim().parse()) { create_cb.call(MatrixSetupCreateRequest { owner: so.clone(), rows, columns, preset }); } },
@@ -333,9 +334,9 @@ fn start_place(c: &PlaceCtx, source: MatrixPlacementSource) {
     }
     let (c, snap) = (c.clone(), snap.clone());
     let orient = if (c.input.assembly_orientation.0)() == SwitchOrientation::South {
-        super::MatrixSwitchOrientation::South
+        MatrixSwitchOrientation::South
     } else {
-        super::MatrixSwitchOrientation::North
+        MatrixSwitchOrientation::North
     };
     spawn(async move {
         let res = prepare_placement(&c.rt, &snap, &owner, source, orient, &c.alive).await;
@@ -408,7 +409,7 @@ fn commit_place(c: &PlaceCtx, m: MatrixPlacementMove) {
     match res {
         Ok(snap) if vis && snap.document.matrices.iter().any(|x| x.id == mid) => {
             let context = TreeContext::Matrix { matrix_id: mid };
-            match super::resolve_selection(&c.rt.model(), &context) {
+            match resolve_selection(&c.rt.model(), &context) {
                 None => {
                     ui.write().error = Some(
                         "The matrix was saved, but its Layout selection could not be restored."
@@ -439,7 +440,7 @@ async fn prepare_placement(
     acc: &AcceptedSnapshot,
     o: &MatrixPlacementOwner,
     src: MatrixPlacementSource,
-    orient: super::MatrixSwitchOrientation,
+    orient: MatrixSwitchOrientation,
     alive: &Cell<bool>,
 ) -> Result<Option<(Matrix, Vec<PartDefinition>, MatrixScene)>, String> {
     let rev = reversible_layout_param(&acc.document);
@@ -474,7 +475,7 @@ async fn prepare_placement(
             else {
                 return Ok(None);
             };
-            let dir = if orient == super::MatrixSwitchOrientation::South {
+            let dir = if orient == MatrixSwitchOrientation::South {
                 "south"
             } else {
                 "north"

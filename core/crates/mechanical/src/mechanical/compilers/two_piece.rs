@@ -1,19 +1,24 @@
 //! Two-piece enclosure geometry shared by the plate mounting architectures.
 
-use super::{
-    ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
-    closure_joint, cnc_body_contours, enclosure_openings, mounts, push_issue, suspension_joint,
+use super::mounts;
+use super::shared::{
+    ArchitectureCompiler, CompileContext, CompiledEnclosure, PlateMount, apply_opening_allowance,
+    closure_joint, cnc_body_contours, difference, enclosure_openings, intersection,
+    profile_overlay, push_issue, suspension_joint,
 };
-use crate::geometry::{BooleanOverlayRule, overlay_fixed_scale, part_to_world};
+use crate::geometry::{BooleanOverlayRule, part_to_world};
 use crate::geometry2d::{
-    add, centered_rect, convex_hull, distance, inside_outline, paths, points_bounds,
-    regular_polygon, scale, shapes_ref_to_contours, sub,
+    add, centered_rect, convex_hull, distance, inside_outline, points_bounds, regular_polygon,
+    scale, sub,
 };
 use crate::mechanical::{
     clearance::overlaps_pcb,
-    dfm, expanded_outline, is_switch_position, joints,
+    dfm, joints,
     keepouts::{KeepoutKind, edge_distance},
-    placement, plate_case_ir, ports, stack,
+    placement, ports,
+    profiles::{is_switch_position, plate_case_ir},
+    stack,
+    types::expanded_outline,
 };
 use crate::model::*;
 
@@ -34,14 +39,6 @@ impl ArchitectureCompiler for TwoPieceCompiler {
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
         build_two_piece(ctx, &self.spec, PlateMount::Separate)
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlateMount {
-    Separate,
-    Top,
-    Bottom,
-    Integrated,
 }
 
 pub(super) fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
@@ -79,23 +76,6 @@ pub(super) fn frame_profile(outer: &[Contour], windows: &[Contour]) -> Vec<Conto
         ring
     }));
     contours
-}
-
-fn profile_overlay(
-    subject: &[Contour],
-    clip: &[Contour],
-    rule: BooleanOverlayRule,
-) -> Result<Vec<Contour>, String> {
-    let shapes = overlay_fixed_scale(&paths(subject), &paths(clip), rule)?;
-    Ok(shapes_ref_to_contours(&shapes))
-}
-
-pub(super) fn intersection(subject: &[Contour], clip: &[Contour]) -> Result<Vec<Contour>, String> {
-    profile_overlay(subject, clip, BooleanOverlayRule::Intersect)
-}
-
-pub(super) fn difference(subject: &[Contour], clip: &[Contour]) -> Result<Vec<Contour>, String> {
-    profile_overlay(subject, clip, BooleanOverlayRule::Difference)
 }
 
 /// Check the whole fastener footprint against the profile without building a
@@ -974,10 +954,10 @@ fn shell_ops(
         } else {
             expanded_outline(outer, 2.0 * lip.radial_clearance, ctx.document.revision)?
         };
-        super::emit_alignment_lip_ops(
+        super::shared::emit_alignment_lip_ops(
             Some(&mut bottom_ops),
             Some(&mut top_ops),
-            &super::AlignmentLipRequest {
+            &super::shared::AlignmentLipRequest {
                 outer,
                 rabbet_rings: &rabbet_rings,
                 seam_z: seam,

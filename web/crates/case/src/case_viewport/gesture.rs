@@ -7,7 +7,6 @@
 //! the exact CAD pipeline hand off; cancel clears every live artifact with
 //! zero revision.
 
-use super::CaseSelection;
 use crate::case_gesture_math::{
     MountMoveConstraints, move_battery, move_case_mount, move_gasket_support,
     supports_equal_positions,
@@ -25,6 +24,7 @@ use crate::mechanical_settings::{
     MechanicalSettingsState as Settings, gasket_anchor,
 };
 use crate::runtime::{CadScene, Runtime};
+use crate::shared_viewer::CaseSelection;
 use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
 use boardstudio_model::model::{

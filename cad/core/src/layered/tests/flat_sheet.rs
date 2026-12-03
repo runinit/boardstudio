@@ -1,4 +1,6 @@
 use super::*;
+use crate::layered::build::{is_pure_flat_sheet, preview_flat_sheet_mesh};
+use crate::mesh::MeshBuffers;
 
 fn sheet() -> PreparedCaseIR {
     let mut input = plate();
@@ -168,10 +170,12 @@ fn fast_preview_matches_exact_sheet_bounds_volume_and_cap_planes() {
     for (input, levels) in [(plate, [0., 4.]), (pad, [0.5, 2.])] {
         let fast = preview_flat_sheet_mesh(&input).unwrap().unwrap();
         assert_eq!(
-            crate::preview_layered_mesh(&input).unwrap(),
+            crate::layered::preview::build(&input).unwrap(),
             Some(fast.clone())
         );
-        let exact = crate::mesh_profile(&crate::build_case(&input).unwrap()).unwrap();
+        let exact =
+            crate::profile::mesh_profile(&crate::layered::build_layered_case(&input).unwrap())
+                .unwrap();
         let triangles = |mesh: &MeshBuffers| {
             mesh.positions
                 .as_chunks::<9>()

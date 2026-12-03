@@ -3,7 +3,7 @@
 //! Session remains the authority for accepting a generation request. This
 //! state only prevents the presentation from repeatedly dispatching the same
 //! request after status notifications.
-use crate::runtime::content_fingerprint;
+use crate::fingerprint::content_fingerprint;
 use boardstudio_application::AcceptedSnapshot;
 use boardstudio_application::{GenerationStatus, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::MechanicalInputs;

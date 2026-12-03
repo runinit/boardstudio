@@ -1,5 +1,16 @@
-use crate::{MAX_MODEL_BYTES, MAX_MODEL_POSITION_FLOATS, ModelMesh};
 use three_d::{Mat4, Vec3, Vec4};
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMesh {
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<f32>>,
+}
+
+pub(crate) const MAX_MODEL_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_MODEL_POSITION_FLOATS: usize = 18_000_000;
 use three_d_asset::{
     Geometry, InnerSpace, Matrix, Positions, Scene, SquareMatrix, TriMesh, io::deserialize,
 };

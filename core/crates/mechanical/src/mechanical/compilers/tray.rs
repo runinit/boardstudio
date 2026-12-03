@@ -1,5 +1,5 @@
 //! Tray-mount enclosure architecture compiler.
-use super::{
+use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, add_tray_plate_driver_holes,
     apply_opening_allowance, build_base_enclosure, emit_suspension_and_closure_joints,
     emit_tray_monolithic_joints, push_spacer_bodies, raise_tray_rim,

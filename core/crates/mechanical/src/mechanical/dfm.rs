@@ -1,6 +1,6 @@
 //! JLCPCB capability screening for the generated case geometry.
 
-use super::default_material;
+use super::profiles::default_material;
 use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
 use crate::geometry2d::{
     bounds_min_distance, cross, distance, point_ring_distance, point_segment_distance,
@@ -285,7 +285,7 @@ impl BodyCheck<'_> {
             );
         } else {
             self.hole(Some(id), width);
-            if self.rules.pocket_tool.is_some() && crate::mechanical_checks::sharp_corner(hole) {
+            if self.rules.pocket_tool.is_some() && sharp_corner(hole) {
                 self.emit("routed-radius", Some(id), Severity::Warning,
                     "CNC through-cut has sharp internal corners. Add tool-radius relief where functional fit allows.".into());
             }
@@ -555,7 +555,7 @@ fn narrow_dimension(points: &[Vec2]) -> f64 {
 // Quantized routed arcs retain their radius in consecutive chord samples.
 // A sharp corner is independently checked so long edges cannot conceal it.
 fn routed_radius(points: &[Vec2]) -> f64 {
-    if crate::mechanical_checks::sharp_corner(points) {
+    if sharp_corner(points) {
         return 0.0;
     }
     let mut radius = f64::INFINITY;
@@ -729,3 +729,45 @@ fn floor_dimension_for_part(
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn sharp_corner(points: &[Vec2]) -> bool {
+    if points.len() < 3 {
+        return false;
+    }
+    (0..points.len()).any(|i| {
+        let a = points[(i + points.len() - 1) % points.len()];
+        let b = points[i];
+        let c = points[(i + 1) % points.len()];
+        let u = Vec2 {
+            x: a.x - b.x,
+            y: a.y - b.y,
+        };
+        let v = Vec2 {
+            x: c.x - b.x,
+            y: c.y - b.y,
+        };
+        let lengths = (u.x * u.x + u.y * u.y).sqrt() * (v.x * v.x + v.y * v.y).sqrt();
+        lengths > 1e-7 && (u.x * v.x + u.y * v.y) / lengths > -0.5
+    })
+}
+
+pub(crate) fn bottom_process(
+    config: &MechanicalConfiguration,
+) -> Option<ManufacturingProcessProfile> {
+    config
+        .part_processes
+        .iter()
+        .flatten()
+        .find(|process| process.part_id == "bottom")
+        .and_then(|process| process.profile)
+}
+
+pub(crate) fn minimum_wall(config: &MechanicalConfiguration) -> f64 {
+    bottom_rules(config)
+        .and_then(|rules| rules.min_wall)
+        .map_or(0.2, |minimum| minimum.0)
+}
+
+pub(crate) fn minimum_web(config: &MechanicalConfiguration) -> f64 {
+    bottom_rules(config).map_or(0.8, |rules| rules.min_web.0)
+}

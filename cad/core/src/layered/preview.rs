@@ -1,15 +1,19 @@
 //! Direct preview of planar bands and trailing half-space cuts.
 use super::{
-    BodyOp, CaseKind, Feature, MeshBuffers, PreparedCaseIR, Z_EPS,
-    bands::canonical_f64_bits,
-    brep3d::orthonormal_frame,
-    case_context, check_coordinates, check_op_span, contours, is_pure_flat_sheet,
-    layered_and_3d_ops, preview_flat_sheet_mesh,
+    bands::{Z_EPS, canonical_f64_bits, snap_heights, snap_spans},
+    brep3d::geom::orthonormal_frame,
+    build::{
+        case_context, is_pure_flat_sheet, layered_and_3d_ops, preview_flat_sheet_mesh,
+        region_features, region_inputs,
+    },
+    contours,
+    feature::Feature,
     region::{self, RingOps},
-    region_features, region_inputs, snap_heights, snap_spans,
     tessellation::{chord_span, triangulate_planar_rings},
+    validation::{check_coordinates, check_op_span},
 };
-use crate::mesh::{Point3, Vector3, place_triangle, push_generated_triangle};
+use crate::mesh::{MeshBuffers, Point3, Vector3, place_triangle, push_generated_triangle};
+use boardstudio_contracts::{BodyOp, CaseKind, PreparedCaseIR};
 use cavalier_contours::{polyline::*, static_aabb2d_index::StaticAABB2DIndex};
 use cgmath::InnerSpace;
 use spade::Point2;
@@ -58,7 +62,10 @@ impl PreviewRing {
         }
         let b = pline.extents()?;
         let bounds = [b.min_x, b.min_y, b.max_x, b.max_y];
-        if !bounds.into_iter().all(super::admissible_coordinate) {
+        if !bounds
+            .into_iter()
+            .all(super::validation::admissible_coordinate)
+        {
             return None;
         }
         Some(Self(Rc::new(RingGeometry {
@@ -1455,7 +1462,7 @@ fn clip(triangles: &mut Vec<Triangle>, origin: Point3, normal: Vector3) -> Resul
     Ok(true)
 }
 
-pub(crate) fn build(input: &PreparedCaseIR) -> Result<Option<MeshBuffers>, String> {
+pub fn build(input: &PreparedCaseIR) -> Result<Option<MeshBuffers>, String> {
     case_context(input, || check_coordinates(input))?;
     if input.body.pcb_source.is_some()
         || input

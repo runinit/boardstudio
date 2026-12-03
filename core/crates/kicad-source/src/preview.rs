@@ -1,9 +1,9 @@
 //! Read-only board projection. Original source remains the export authority.
-use super::mechanical_extract::circular_arc_parameters;
 use super::parsed_board::{BoardParseError, ParsedBoard};
 use super::sexpr::{
     NumberError, arc_subdivision_count, atom, atom_at, chain_loop_from, child, children,
-    decoded_text, field, head, is_back_layer, items, parse_finite, rect_corners, sample_arc,
+    circular_arc_parameters, decoded_text, field, head, is_back_layer, items, parse_finite,
+    rect_corners, sample_arc,
 };
 use crate::geometry2d::{add, distance, polygon_within_contours, regular_polygon, rotate_point};
 use crate::model::*;

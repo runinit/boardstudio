@@ -14,8 +14,7 @@ use super::{
     WARM_POOL_CAPACITY, park_placement, parked_case_hit, parked_scene_hit,
 };
 use crate::dom::js_error;
-use boardstudio_application::Scope;
-use canvas::{Listener, release_context, release_renderer};
+use canvas::{release_context, release_renderer};
 use js_sys::{Array, Function, Object, Reflect};
 pub use module::{RendererModule, cached_renderer_module, renderer_module, renderer_module_js};
 
@@ -24,21 +23,14 @@ pub use module::{RendererModule, cached_renderer_module, renderer_module, render
 pub async fn prewarm_renderer_module() {
     let _ = renderer_module().await;
 }
-use packets::{LiveProxyIdentity, clear_live_proxies};
+use packets::{Canvas, clear_live_proxies};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{Event, HtmlCanvasElement, ResizeObserver, Window};
-
-type Callback = Closure<dyn FnMut(Event)>;
-type Observer = (ResizeObserver, Closure<dyn FnMut()>);
-type Frame = Closure<dyn FnMut()>;
-type SavedScene = (Value, SceneMeshBuffers, u64);
-
-const PACKETS: [&str; 4] = ["setScene", "setState", "setHandles", "setLivePreview"];
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::HtmlCanvasElement;
 
 /// A view's lease on a (possibly pooled) renderer canvas. Parking returns the
 /// canvas to the warm pool; once another view re-acquires it, the canvas lease
@@ -47,60 +39,6 @@ const PACKETS: [&str; 4] = ["setScene", "setState", "setHandles", "setLivePrevie
 pub struct RendererPageHost {
     canvas: Rc<Canvas>,
     lease: u64,
-}
-
-struct Canvas {
-    element: HtmlCanvasElement,
-    window: Window,
-    constructor: Function,
-    renderer: RefCell<JsValue>,
-    status: RefCell<Status>,
-    // Rebuild typed scene packets from Rust on context restoration. Slot zero
-    // keeps legacy meshless submissions, followed by state, handles and preview.
-    saved_scene_source: RefCell<Option<SavedScene>>,
-    packets: RefCell<[Option<JsValue>; 4]>,
-    scene_base_valid: Cell<bool>,
-    // Last live-preview `proxies` array sent this gesture, re-attached to the
-    // saved replay packet when pose-only wire frames omit it (renderer retains
-    // the upload), so context restoration still replays a self-contained frame.
-    live_proxies: RefCell<Option<JsValue>>,
-    // Pointer identity of the last uploaded proxy buffers (positions/normals
-    // data pointers plus ids). Move frames whose proxies are pointer-identical
-    // omit `"proxies"` from the wire packet so GPU buffers are reused with
-    // zero TypedArray copies. Cleared wherever `live_proxies` is.
-    live_proxy_ptrs: RefCell<Vec<LiveProxyIdentity>>,
-    // Bumped on every (re-)acquire; only the `RendererPageHost` holding the
-    // current lease may drive, park or dispose this canvas.
-    lease: Cell<u64>,
-    // Per-mount caller sequence guard (resets on warm reattach).
-    sequence: Cell<u64>,
-    // Strictly monotonic revision stamped for the underlying WASM `Renderer` across warm reattaches.
-    renderer_sequence: Cell<u64>,
-    // Identity of the last accepted scene uploaded to this `Renderer`.
-    scene_key: RefCell<Option<String>>,
-    // Physical owner of the Case scene currently on this canvas, plus whether
-    // its PCB was complete when uploaded (so draft/incomplete Case mounts still
-    // reuse the parked WebGL2 context + compiled shaders on the next mount
-    // without falsely deferring PCB updates or locking an incomplete camera).
-    case_scope: RefCell<Option<Scope>>,
-    case_pcb_ready: Cell<bool>,
-    disposed: Cell<bool>,
-    parked: Cell<bool>,
-    lost: Cell<bool>,
-    submissions: Cell<u32>,
-    // Accepted full scenes and patches under the current lease.
-    scene_submissions: Cell<u32>,
-    body_patches: Cell<u32>,
-    frame: Cell<Option<i32>>,
-    frame_callback: RefCell<Option<Frame>>,
-    observer: RefCell<Option<Observer>>,
-    listeners: RefCell<Vec<Listener>>,
-    dpr: RefCell<Option<Listener>>,
-    last_css_size: Cell<(f64, f64)>,
-    /// Last display state accepted by the pooled renderer. A warm reattach
-    /// whose incoming display state matches skips `resetView`'s state wipe
-    /// and the redundant `setState`, so warm mounts cost zero state uploads.
-    last_display_state: RefCell<Option<Value>>,
 }
 
 thread_local! {

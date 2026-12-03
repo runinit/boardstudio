@@ -1,4 +1,5 @@
 pub(super) use super::brep::{Point3, Vector3};
+use super::build::preview_flat_sheet_mesh;
 use super::*;
 use crate::export_tests::{StepRecords, assert_step_round_trip, id, list, num, step_text};
 use crate::test_support::{
@@ -7,6 +8,7 @@ use crate::test_support::{
     round_seat, step_rabbet, subtract_cone, subtract_cylinder, subtract_prism, union_cylinder,
     union_prism,
 };
+use crate::{mesh::MeshBuffers, profile::ExactModel};
 use boardstudio_contracts::*;
 pub(super) use cgmath::prelude::*;
 pub(super) use oracle::*;
@@ -81,7 +83,8 @@ fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
     )];
 
     let preview = preview_flat_sheet_mesh(&plate).unwrap().unwrap();
-    let exact = crate::mesh_profile(&crate::build_case(&plate).unwrap()).unwrap();
+    let exact =
+        crate::profile::mesh_profile(&crate::layered::build_layered_case(&plate).unwrap()).unwrap();
     let measurements = [&preview, &exact].map(|mesh| {
         let triangles = mesh_buffer_triangles(mesh);
         assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
@@ -111,7 +114,7 @@ fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
         .fold(f64::INFINITY, f64::min);
     holes.push(ExactRing::from_polygon(&rectangle(left, 0., 2., 2.)));
     assert!(preview_flat_sheet_mesh(&plate).unwrap().is_none());
-    let error = crate::build_case(&plate)
+    let error = crate::layered::build_layered_case(&plate)
         .err()
         .expect("exact builder rejects the touching hole");
     assert!(error.contains("Extrude 'compiled-plate'"), "{error}");
@@ -173,7 +176,7 @@ fn assert_solid_volumes(model: &ExactModel, expected: &[f64], tolerance: f64) ->
 /// Check the public analysis rolls up exactly the direct shell emission in
 /// native face order, so a vendor fallback cannot pass an analytic fixture.
 pub(super) fn direct_analysis(model: &ExactModel, target: Option<f64>) -> Vec<Vec<PolygonMesh>> {
-    let analysis = crate::mesh_profile_for_analysis(model, target).unwrap();
+    let analysis = crate::profile::mesh_profile_for_analysis(model, target).unwrap();
     assert!(analysis.mesh_closed_oriented);
     assert_eq!(analysis.analysis_error_bound_mm, None);
     assert_eq!(
@@ -185,7 +188,7 @@ pub(super) fn direct_analysis(model: &ExactModel, target: Option<f64>) -> Vec<Ve
             .collect::<Vec<_>>()
     );
     if target.is_none() {
-        assert_eq!(crate::mesh_profile(model).unwrap(), analysis.mesh);
+        assert_eq!(crate::profile::mesh_profile(model).unwrap(), analysis.mesh);
     }
 
     let mut triangles = analysis
@@ -311,7 +314,7 @@ fn one_periodic_cylindrical_hole_face_is_closed_meshable_and_exact_step() {
         "{} != {expected}",
         mesh.volume()
     );
-    crate::mesh_profile(&model).expect("production mesh path");
+    crate::profile::mesh_profile(&model).expect("production mesh path");
     let step = step_text(&model);
     assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 1, "{step}");
     assert!(!step.contains("B_SPLINE_SURFACE"));
@@ -366,7 +369,7 @@ fn verify(
     samples: &[([f64; 3], bool)],
     cylinders: usize,
     cones: usize,
-) -> (crate::ExactModel, String) {
+) -> (crate::profile::ExactModel, String) {
     if std::env::var_os("LAYERED_013_EVIDENCE_OUTPUT").is_some() {
         retain_evidence(
             &format!("workloads/verified-{}.json", expected.to_bits()),
@@ -403,7 +406,7 @@ fn verify(
     for &(point, inside) in samples {
         material(&mesh, point, inside);
     }
-    crate::mesh_profile(&model).expect("existing production mesh path");
+    crate::profile::mesh_profile(&model).expect("existing production mesh path");
     let step = step_text(&model);
     retain_evidence(
         &format!("fixture-{}.step", expected.to_bits()),
@@ -490,7 +493,7 @@ fn direct_band_walls_follow_independent_boss_hole_and_cone_sections() {
             ],
         ),
     ] {
-        let model = crate::build_case(&input).unwrap();
+        let model = crate::layered::build_layered_case(&input).unwrap();
         let coarse = direct_analysis(&model, None);
         let tolerance = 0.0005;
         let fine = direct_analysis(&model, Some(tolerance));
@@ -552,7 +555,8 @@ fn opening_subdivides_a_boss_arc_and_its_horizontal_caps() {
     set_boss(&mut input, 6.);
     input.body.openings = Some(vec![wall_opening(11., 4., 4., 8., 5., 1.)]);
 
-    let model = crate::build_case(&input).expect("opening clips the circular wall in one band");
+    let model = crate::layered::build_layered_case(&input)
+        .expect("opening clips the circular wall in one band");
     let solids = direct_analysis(&model, Some(0.0005));
     let [faces] = solids.as_slice() else {
         panic!("expected one material solid");
@@ -574,7 +578,7 @@ fn opening_subdivides_a_boss_arc_and_its_horizontal_caps() {
 
     // One sub-angular arc and its chord bound each cap in this thin cut.
     input.body.openings.as_mut().unwrap()[0].points = rectangle(6., 10.95, 8., 4.);
-    let thin = crate::build_case(&input).unwrap();
+    let thin = crate::layered::build_layered_case(&input).unwrap();
     let direct = direct_analysis(&thin, None);
     assert_eq!(direct.len(), 1);
     assert!(mesh_winding(&direct[0], Point3::new(10., 10.975, 4.5)) > 0.999);
@@ -843,7 +847,7 @@ fn ring_island_input() -> PreparedCaseIR {
 fn adoption_clipped_cone_retains_closed_exact_topology_and_native_geometry() {
     let input: PreparedCaseIR =
         prepared_input!("../../tests/fixtures/adoption/cone-clipped-height.json");
-    let model = crate::build_case(&input).expect("height-clipped exact cone");
+    let model = crate::layered::build_layered_case(&input).expect("height-clipped exact cone");
     assert_solid_volumes(&model, &[1280. - 112. * std::f64::consts::PI / 3.], 0.065);
 }
 
@@ -902,7 +906,7 @@ fn adoption_ring_island_product_removes_only_the_authored_blind_union() {
             .clone(),
     )
     .unwrap();
-    let baseline = crate::build_case(&baseline).unwrap();
+    let baseline = crate::layered::build_layered_case(&baseline).unwrap();
     assert_eq!(baseline.test_solids().len(), 1);
     let baseline_volume = shell_to_polygon_strict(&baseline.test_solids()[0].boundaries()[0], 1e-3)
         .unwrap()
@@ -929,7 +933,8 @@ fn adoption_ring_island_through_cut_reports_two_explicit_material_solids() {
         opening.z = 0.;
         opening.height = 4.;
     }
-    let model = crate::build_case(&input).expect("legitimate post-opening material split");
+    let model =
+        crate::layered::build_layered_case(&input).expect("legitimate post-opening material split");
     assert_solid_volumes(&model, &[128., 824.], 1e-8);
     let step = step_text(&model);
     assert_eq!(step.matches("MANIFOLD_SOLID_BREP(").count(), 2);
@@ -1108,7 +1113,11 @@ fn cylinder_senses(text: &str) -> Vec<(f64, bool)> {
 }
 /// Asserts the exact merged-cylinder senses of a built case's STEP text.
 #[track_caller]
-fn assert_cylinder_senses(model: &crate::ExactModel, expected: &[(f64, bool)], context: &str) {
+fn assert_cylinder_senses(
+    model: &crate::profile::ExactModel,
+    expected: &[(f64, bool)],
+    context: &str,
+) {
     assert_eq!(
         cylinder_senses(&step_text(model)),
         expected.to_vec(),
@@ -1219,7 +1228,7 @@ fn near_coincident_feature_and_body_tops_make_one_cap_level() {
     assert!(matches!(caps[0].support, brep::Support::Plane { origin, .. } if origin.z == top));
     assert_eq!(caps[0].rings.len(), 2, "seat opens through the top cap");
     assert!(
-        crate::mesh_profile_for_analysis(&model, None)
+        crate::profile::mesh_profile_for_analysis(&model, None)
             .unwrap()
             .mesh_closed_oriented
     );
@@ -1285,7 +1294,7 @@ fn opening_that_clips_a_conical_wall_identifies_both_features() {
         input.body.openings = Some(vec![opening]);
         let model = build_layered_case(&input).expect("opening leaves the cone intact");
         assert!(
-            crate::mesh_profile_for_analysis(&model, None)
+            crate::profile::mesh_profile_for_analysis(&model, None)
                 .unwrap()
                 .mesh_closed_oriented
         );
@@ -1753,14 +1762,14 @@ fn brep3d_clip_and_cross_bore_validation_and_hollowed_cavity_cut() {
         false,
     ))
     .expect("deep oblique wedge cutting into cavity");
-    let (_, stl) = crate::export_stl_with_report(
+    let (_, stl) = crate::export::export_stl_with_report(
         &hollowed,
         boardstudio_contracts::ExportMeshOptions::default(),
     )
     .unwrap();
     assert!(stl.watertight_f32 && stl.manifold_f32);
     let step = step_text(&hollowed);
-    let imported = crate::import_step(step.into_bytes()).unwrap();
+    let imported = crate::step::import_step(step.into_bytes()).unwrap();
     assert_eq!(imported.solid_count(), 1);
 }
 
@@ -1910,7 +1919,7 @@ fn choc_top_mount_skirt_bezel_and_blind_seat_form_one_oriented_shell() {
         false,
     );
     input.body.id = "top-case".into();
-    let model = crate::build_case(&input).expect("Top Mount top-case");
+    let model = crate::layered::build_layered_case(&input).expect("Top Mount top-case");
     let solids = model.test_solids();
     assert_eq!(solids.len(), 1);
     check_solid(solids[0]);
@@ -1935,7 +1944,7 @@ fn preview_cone_clip_plane_fallback_matches_exact_trim_rejection() {
         ],
         false,
     );
-    assert!(crate::preview_layered_mesh(&cut).unwrap().is_none());
+    assert!(crate::layered::preview::build(&cut).unwrap().is_none());
     assert!(
         build_layered_case(&cut)
             .err()
@@ -1952,10 +1961,11 @@ fn preview_cone_clip_plane_fallback_matches_exact_trim_rejection() {
         ],
         false,
     );
-    let preview = crate::preview_layered_mesh(&kept)
+    let preview = crate::layered::preview::build(&kept)
         .unwrap()
         .expect("far plane keeps the fast preview");
-    let exact = crate::mesh_profile(&crate::build_case(&kept).unwrap()).unwrap();
+    let exact =
+        crate::profile::mesh_profile(&crate::layered::build_layered_case(&kept).unwrap()).unwrap();
     let exact_volume =
         crate::profile::shell_signed_volume(mesh_buffer_triangles(&exact).into_iter());
     assert!(exact_volume > 0.);
@@ -2021,7 +2031,7 @@ fn preview_step_rabbet_inner_hole_matches_exact() {
         ),
     ];
     for (input, expected_volume, probes) in cases {
-        let preview = crate::preview_layered_mesh(&input)
+        let preview = crate::layered::preview::build(&input)
             .unwrap()
             .expect("rabbet keeps the fast preview");
         let model = build_layered_case(&input).unwrap();

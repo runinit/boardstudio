@@ -1,22 +1,15 @@
 use super::geometry::centroid;
 use super::lowering::valid_band;
-use super::*;
-use crate::mechanical::{
-    self,
-    keepouts::{KeepoutKind, KeepoutMap},
-};
-
-/// One retained keepout in a snapshot.
-#[derive(Clone, Debug)]
-pub(super) struct SnapshotKeepout {
-    pub(super) owner: String,
-    pub(super) kind: KeepoutKind,
-    pub(super) points: Vec<Vec2>,
-    pub(super) bounds: (Vec2, Vec2),
-    pub(super) circle: Option<(Vec2, f64)>,
-    pub(super) z_range: (f64, f64),
-    pub(super) courtyard_only: bool,
-}
+use super::types::{LiveClearanceSnapshot, SUPPORT_END_GAP_MM, SnapshotKeepout, sanitized};
+use crate::mechanical::gasket::shared as gasket;
+use crate::mechanical::inputs::MechanicalInputs;
+use crate::mechanical::keepouts::KeepoutMap;
+use crate::mechanical::outline_prep::{self, gasket_board_outline};
+use crate::mechanical::profiles::{default_internal_gasket, empty_assembly};
+use crate::mechanical::stack;
+use crate::mechanical::types::{MechanicalResolver, expanded_outline};
+use crate::model::*;
+use boardstudio_model::mechanical::change::MechanicalMountCollection;
 
 /// Cached, immutable clearance context for one accepted `(scope, revision)`.
 pub(super) fn build_live_snapshot_impl(
@@ -24,7 +17,7 @@ pub(super) fn build_live_snapshot_impl(
     inputs: &MechanicalInputs,
     assembly: &MechanicalAssembly,
 ) -> LiveClearanceSnapshot {
-    let config = mechanical::stack::resolve_profiles(document, &inputs.configuration)
+    let config = stack::resolve_profiles(document, &inputs.configuration)
         .map(|stage| stage.config)
         .unwrap_or_else(|| inputs.configuration.clone());
     let board = document.boards.iter().find(|b| b.id == config.board_id);
@@ -32,7 +25,7 @@ pub(super) fn build_live_snapshot_impl(
     // keepouts, base rings, and the frame all see the compiler's contours.
     let effective;
     let contours: &[Contour] = match board {
-        Some(board) => match mechanical::gasket_board_outline(document, &config, board, None) {
+        Some(board) => match gasket_board_outline(document, &config, board, None) {
             Ok(Some(outline)) => {
                 effective = outline.board_contours;
                 &effective
@@ -43,18 +36,17 @@ pub(super) fn build_live_snapshot_impl(
     };
     let (keepout_map, frame) = match board {
         Some(board) => {
-            let mut resolver = mechanical::MechanicalResolver {
+            let mut resolver = MechanicalResolver {
                 document,
                 config: &config,
-                result: mechanical::empty_assembly(document.revision, contours),
+                result: empty_assembly(document.revision, contours),
             };
             let frame = resolver.resolve_frame_contours(contours);
-            let built =
-                mechanical::keepouts::build_keepouts(&mut resolver, board, contours, &frame);
+            let built = outline_prep::build_keepouts(&mut resolver, board, contours, &frame);
             (built.keepouts, frame)
         }
         None => {
-            let frame = mechanical::expanded_outline(
+            let frame = expanded_outline(
                 contours,
                 config.wall_thickness + config.clearance,
                 document.revision,
@@ -95,7 +87,7 @@ pub(super) fn build_live_snapshot_impl(
     let settings = match config.internal_gasket.as_ref() {
         Some(settings) => settings,
         None => {
-            default_settings = mechanical::default_internal_gasket();
+            default_settings = default_internal_gasket();
             &default_settings
         }
     };
@@ -151,7 +143,7 @@ pub(super) fn build_live_snapshot_impl(
         let travel = sanitized(
             config
                 .gasket_travel
-                .unwrap_or(mechanical::gasket::INTERNAL_GASKET_TRAVEL),
+                .unwrap_or(gasket::INTERNAL_GASKET_TRAVEL),
         );
         (travel, travel, sanitized(settings.tolerance))
     };
@@ -160,8 +152,8 @@ pub(super) fn build_live_snapshot_impl(
         None => config.mount == MechanicalMount::Tray,
     };
     let tray_driver_radius = if is_tray {
-        let radius = mechanical::compilers::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
-            + crate::mechanical_checks::minimum_web(&config);
+        let radius = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
+            + crate::mechanical::dfm::minimum_web(&config);
         (radius.is_finite() && radius > 0.0).then_some(radius)
     } else {
         None

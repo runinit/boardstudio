@@ -6,7 +6,17 @@
 //! orchestration in [`super::resolve`] stays a readable stage pipeline.
 //! Diagnostic content and ordering are unchanged: helpers push the same
 //! findings the inline blocks produced.
-use super::*;
+use super::compilers::shared as compilers;
+use super::construction;
+use super::datums;
+use super::inputs;
+use super::keepouts::{KeepoutKind, KeepoutMap};
+use super::outline_prep::PlacementGeometry;
+use super::placement;
+use super::profiles::empty_assembly;
+use super::stack::{frame_dimensions_are_valid, resolve_profiles};
+use super::types::MechanicalResolver;
+use crate::model::*;
 
 /// Resolve the effective configuration from authored part profiles,
 /// returning the config plus any incompatible-switch family reports.

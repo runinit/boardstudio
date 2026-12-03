@@ -1,7 +1,24 @@
 //! The board-outline (non-perimeter) section of the outline Inspector.
-use super::super::OutlineActionKind;
+use super::super::overlays::OutlineDimension;
+use super::super::state::{OutlineInspectorData, OutlineSession};
 use super::vec2_fields::vec2_fields;
-use super::*;
+use crate::outline_settings::OutlineEdit;
+use boardstudio_model::model::{
+    Contour, CornerStyle, Operation, OutlineControlPoint, OutlineFeature, Side, Vec2,
+    polygon_signed_area,
+};
+use boardstudio_web_layout_core::outline::{
+    OutlineActionKind, OutlineDrawTool, OutlineVersionOwnership, PerimeterAnchor,
+    attach_connection_point, connection_point_world, move_connection_point,
+};
+use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
+use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
+use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
+use boardstudio_web_ui_shared::ui::checkbox::{Checkbox, CheckboxState};
+use boardstudio_web_ui_shared::ui::field::FieldError;
+use boardstudio_web_ui_shared::ui::label::Label;
+use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
+use dioxus::prelude::*;
 
 mod connections;
 mod drawing;
@@ -168,6 +185,57 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
             {
                 Alert { variant: AlertVariant::Destructive,AlertDescription {  "Outline change failed: {message}"  } }
             }
+        }
+    }
+}
+
+fn contour_preview(contours: &[Contour]) -> Option<(String, Vec<(String, bool)>)> {
+    let mut points = contours.iter().flat_map(|contour| &contour.points);
+    let first = points.next()?;
+    let (min_x, max_x, min_y, max_y) = points.fold(
+        (first.x, first.x, first.y, first.y),
+        |(min_x, max_x, min_y, max_y), point| {
+            (
+                min_x.min(point.x),
+                max_x.max(point.x),
+                min_y.min(point.y),
+                max_y.max(point.y),
+            )
+        },
+    );
+    let width = (max_x - min_x).max(1.0);
+    let height = (max_y - min_y).max(1.0);
+    let padding = width.max(height) * 0.08;
+    let view_box = format!(
+        "{} {} {} {}",
+        min_x - padding,
+        -(max_y + padding),
+        width + padding * 2.0,
+        height + padding * 2.0,
+    );
+    let paths = contours
+        .iter()
+        .map(|contour| {
+            (
+                boardstudio_web_ui_shared::svg_points::polygon_points(&contour.points),
+                contour.hole,
+            )
+        })
+        .collect();
+    Some((view_box, paths))
+}
+
+/// The Inspector's one-line ownership summary for the selected outline.
+fn ownership_summary(ownership: OutlineVersionOwnership) -> &'static str {
+    match ownership {
+        OutlineVersionOwnership::Generated => {
+            "Generated follows your keycaps and included components."
+        }
+        OutlineVersionOwnership::Linked => {
+            "Linked refinement: it follows the board's current components and its settings stay editable. Freeze makes a separate edited copy and keeps this link."
+        }
+        OutlineVersionOwnership::Edited => {
+            "Edited outline: an authored, fixed copy. Its geometry stays put when components move."
         }
     }
 }

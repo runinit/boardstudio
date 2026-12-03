@@ -1,5 +1,8 @@
 //! Recover direct surface fills suppressed by a STEP style override.
-use super::*;
+use super::super::records::{SourceRecords, named_record, parameters, reference, simple_record};
+use super::super::scene;
+use std::collections::{HashMap, HashSet};
+use step_p21::ast::Parameter;
 
 pub(super) fn suppressed_fills(records: &SourceRecords<'_>) -> HashMap<u64, [f32; 4]> {
     let mut overridden_targets = HashSet::new();

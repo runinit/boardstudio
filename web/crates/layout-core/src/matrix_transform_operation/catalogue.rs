@@ -2,6 +2,7 @@
 
 use super::{MatrixTransformField, MatrixTransformValue};
 use boardstudio_model::model::PartDefinition;
+use boardstudio_web_catalogue::catalogue::is_assembly_snapshot;
 
 /// Produce the choices for one attached-component selector while preserving
 /// only its own assembly snapshot from the accepted document.
@@ -20,58 +21,6 @@ pub fn attachment_component_choices(
         })
         .map(|definition| (definition.id.clone(), definition.name.clone()))
         .collect()
-}
-
-fn is_assembly_snapshot(definition: &PartDefinition) -> bool {
-    if definition.kicad_source.is_some() {
-        return false;
-    }
-    const PREFIX: &str = "assembly-";
-    const MARKER: &[u8] = b"/definition/";
-    let id = definition.id.as_str();
-    let bytes = id.as_bytes();
-    let has_assembly_prefix = id
-        .get(..PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX));
-    if has_assembly_prefix
-        && bytes
-            .windows(MARKER.len())
-            .enumerate()
-            .any(|(position, candidate)| {
-                position > PREFIX.len()
-                    && candidate.eq_ignore_ascii_case(MARKER)
-                    && id
-                        .get(PREFIX.len()..position)
-                        .is_some_and(js_regex_dot_matches)
-            })
-    {
-        return true;
-    }
-    bytes
-        .windows(MARKER.len())
-        .enumerate()
-        .any(|(position, candidate)| {
-            position == 36
-                && candidate.eq_ignore_ascii_case(MARKER)
-                && id.get(..position).is_some_and(is_uuid)
-        })
-}
-
-fn js_regex_dot_matches(text: &str) -> bool {
-    !text
-        .chars()
-        .any(|character| matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
-}
-
-fn is_uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
 }
 
 /// Whether an assembly edit may proceed with the accepted document's available definitions.

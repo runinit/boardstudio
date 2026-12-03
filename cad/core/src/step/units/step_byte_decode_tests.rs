@@ -1,4 +1,4 @@
-use super::decode_step_bytes;
+use super::decode::decode_step_bytes;
 
 #[test]
 fn ascii_and_valid_utf8_are_preserved_byte_for_byte_as_text() {

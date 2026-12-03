@@ -1,4 +1,9 @@
-use super::*;
+use super::super::shared::*;
+use super::constants::effective_carrier;
+use super::state::InternalGasket;
+use crate::geometry2d::{overlaps, point_segment_distance};
+use crate::mechanical::dfm;
+use crate::model::*;
 
 pub(super) fn remaining_wall(pocket: &[Vec2], outer: &[Contour]) -> f64 {
     let mut minimum = f64::INFINITY;
@@ -36,17 +41,6 @@ pub(super) fn retainer_installation(
         PlateMethod::Printed => Some(InsertInstallation::HeatSet),
         PlateMethod::Cnc => Some(InsertInstallation::Tapped),
         _ => None,
-    }
-}
-
-/// The suspension datum carrier after orthogonal-axis resolution: a plateless
-/// O-ring has no switch plate, so the cord suspends the PCB directly even when
-/// `carrier` still reads `Plate`.
-pub(super) fn effective_carrier(spec: GasketSpec<'_>) -> GasketCarrier {
-    if spec.plate_mode == PlateMode::Plateless && spec.style == GasketStyle::ORing {
-        GasketCarrier::Pcb
-    } else {
-        spec.carrier
     }
 }
 

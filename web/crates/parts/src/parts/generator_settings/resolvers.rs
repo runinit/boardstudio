@@ -1,4 +1,4 @@
-use super::GeneratorEditOwner;
+use super::super::state::GeneratorEditOwner;
 use crate::parts_custom_definition::replacement_commit;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{Asset, EditOperation, Net, PartDefinition, Pin};

@@ -224,9 +224,9 @@ fn prepared_internal_gasket_inventory() {
                                     input.body.id
                                 );
                             }
-                            crate::mesh_profile(&model).expect("existing mesh path");
-                            let step =
-                                crate::export_step(&model).expect("existing exact STEP path");
+                            crate::profile::mesh_profile(&model).expect("existing mesh path");
+                            let step = crate::export::export_step(&model)
+                                .expect("existing exact STEP path");
                             retain_evidence(
                                 &format!(
                                     "internal-step/{name}-{}.step",
@@ -368,6 +368,6 @@ fn rotated_notched_wall_is_one_authored_plane() {
         1,
         0,
     );
-    let exact = crate::export_step(&model).unwrap();
+    let exact = crate::export::export_step(&model).unwrap();
     retain_evidence("rotated-step.step", &exact);
 }

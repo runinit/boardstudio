@@ -85,14 +85,7 @@ fn AssemblySetupBody(
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct CaseWorkspaceState {
-    selection: CaseSelection,
-    tree_expanded: Signal<BTreeSet<String>>,
-    edit_mode: Signal<Option<usize>>,
-    request_sequence: CopyValue<u64>,
-    feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
-}
+pub use tree::CaseWorkspaceState;
 
 fn use_case_workspace_state_signals() -> CaseWorkspaceState {
     let target = try_use_context::<CaseTargetSelection>();

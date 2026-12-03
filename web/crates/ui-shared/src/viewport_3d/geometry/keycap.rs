@@ -1,5 +1,41 @@
-use super::PrismPlacement;
-use boardstudio_model::model::KeycapProfile;
+use boardstudio_model::model::{KeycapProfile, Vec2};
+
+#[derive(Clone, Copy)]
+pub(in crate::viewport_3d) struct PrismPlacement {
+    pub(in crate::viewport_3d) center: Vec2,
+    pub(in crate::viewport_3d) rotation_deg: f64,
+    pub(in crate::viewport_3d) reference: Option<(Vec2, f64, f32)>,
+}
+
+impl PrismPlacement {
+    pub(in crate::viewport_3d) fn apply(self, lx: f32, ly: f32, z: f32) -> [f32; 3] {
+        let (sin, cos) = (self.rotation_deg as f32).to_radians().sin_cos();
+        let x = self.center.x as f32 + lx * cos - ly * sin;
+        let y = self.center.y as f32 + lx * sin + ly * cos;
+        let Some((at, rotation, elevation)) = self.reference else {
+            return [x, y, z];
+        };
+        let (sin, cos) = (rotation as f32).to_radians().sin_cos();
+        [
+            at.x as f32 + x * cos - y * sin,
+            at.y as f32 + x * sin + y * cos,
+            z + elevation,
+        ]
+    }
+
+    /// Transform a local-space direction (e.g. a smooth surface normal) by the
+    /// same Z rotations as `apply`.
+    pub(super) fn apply_normal(self, nx: f32, ny: f32, nz: f32) -> [f32; 3] {
+        let (sin, cos) = (self.rotation_deg as f32).to_radians().sin_cos();
+        let x = nx * cos - ny * sin;
+        let y = nx * sin + ny * cos;
+        let Some((_, rotation, _)) = self.reference else {
+            return [x, y, nz];
+        };
+        let (sin, cos) = (rotation as f32).to_radians().sin_cos();
+        [x * cos - y * sin, x * sin + y * cos, nz]
+    }
+}
 
 fn push_quad_flat(
     positions: &mut Vec<f32>,

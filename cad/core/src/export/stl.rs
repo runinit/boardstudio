@@ -1,8 +1,7 @@
 use crate::{
-    ExactModel,
     layered::{brep::Point3, tessellation},
     mesh::{closed_oriented_edges_iter, degraded_triangle_normal, place_triangle},
-    profile::shell_signed_volume,
+    model::{ExactModel, shell_signed_volume},
 };
 use boardstudio_contracts::{ExportMeshOptions, StlVerificationReport};
 use std::collections::{HashMap, HashSet};

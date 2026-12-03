@@ -235,6 +235,29 @@ pub fn replace_spans(source: &str, replacements: Vec<(Span, String)>) -> Option<
     Some(output)
 }
 
+pub fn circular_arc_parameters(
+    start: Vec2,
+    mid: Option<Vec2>,
+    end: Vec2,
+    legacy_sweep_degrees: Option<f64>,
+) -> Result<(Vec2, f64, f64, f64), crate::model::ArtifactError> {
+    let validation = |message: &str| {
+        crate::model::ArtifactError::new(crate::model::ArtifactErrorCode::Validation, message)
+    };
+    let (center, first, sweep, radius) = if let (Some(mid), None) = (mid, legacy_sweep_degrees) {
+        three_point_arc(start, mid, end, 1e-12)
+            .ok_or_else(|| validation("Degenerate plate-cutout arc"))?
+    } else if let (None, Some(degrees)) = (mid, legacy_sweep_degrees) {
+        super::legacy_arc_parameters(start, end, degrees)
+            .ok_or_else(|| validation("Degenerate legacy plate-cutout arc"))?
+    } else {
+        return Err(validation(
+            "Arc must have either a midpoint or legacy sweep",
+        ));
+    };
+    Ok((center, first, sweep, radius))
+}
+
 /// Circumcenter and radius of the circle through three points.
 ///
 /// Returns `None` when the doubled signed area falls below `degenerate_below`;

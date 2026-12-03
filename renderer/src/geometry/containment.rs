@@ -1,7 +1,4 @@
-use super::{
-    CONTAINMENT_TOLERANCE, edge_crosses_ray, edge_near_point, segments_cross, triangle_fully_inside,
-};
-
+pub(super) const CONTAINMENT_TOLERANCE: f32 = 0.00001;
 const LEAF: usize = 8;
 const TOLERANCE_SQ: f32 = CONTAINMENT_TOLERANCE * CONTAINMENT_TOLERANCE;
 
@@ -212,6 +209,91 @@ impl Side {
         let [x_lo, x_hi] = term(self.dy, self.a[0], b[0], b[2]);
         !((y_lo - x_hi) >= 0.0 || (y_hi - x_lo) <= 0.0)
     }
+}
+
+// Kept apart from `boardstudio_contracts::path_contains`: this works in f32 render space and
+// the renderer does not depend on contracts.
+#[inline(always)]
+pub(super) fn polygon_contains(point: [f32; 2], polygon: &[[f32; 2]]) -> bool {
+    if polygon.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    for (index, a) in polygon.iter().enumerate() {
+        let b = edge_end(polygon, index);
+        if edge_crosses_ray(*a, b, point) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+#[inline(always)]
+pub(super) fn edge_crosses_ray(a: [f32; 2], b: [f32; 2], [x, y]: [f32; 2]) -> bool {
+    (a[1] > y) != (b[1] > y) && x < edge_ray_x(a, b, y)
+}
+
+#[inline(always)]
+pub(super) fn edge_ray_x(a: [f32; 2], b: [f32; 2], y: f32) -> f32 {
+    (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
+}
+
+#[inline(always)]
+pub(super) fn polygon_near_edge(point: [f32; 2], polygon: &[[f32; 2]], tolerance: f32) -> bool {
+    let tolerance_squared = tolerance * tolerance;
+    polygon.iter().enumerate().any(|(index, a)| {
+        let b = edge_end(polygon, index);
+        edge_near_point(*a, b, point, tolerance_squared)
+    })
+}
+
+#[inline(always)]
+pub(super) fn edge_near_point(
+    a: [f32; 2],
+    b: [f32; 2],
+    point: [f32; 2],
+    tolerance_squared: f32,
+) -> bool {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let length_squared = dx * dx + dy * dy;
+    if length_squared <= f32::EPSILON {
+        let ox = point[0] - a[0];
+        let oy = point[1] - a[1];
+        return ox * ox + oy * oy <= tolerance_squared;
+    }
+    let t = (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length_squared).clamp(0.0, 1.0);
+    let ox = point[0] - (a[0] + t * dx);
+    let oy = point[1] - (a[1] + t * dy);
+    ox * ox + oy * oy <= tolerance_squared
+}
+
+#[inline(always)]
+pub(super) fn edge_end(ring: &[[f32; 2]], start: usize) -> [f32; 2] {
+    let next = start + 1;
+    ring[if next == ring.len() { 0 } else { next }]
+}
+
+pub(super) fn triangle_fully_inside(polygon: &[[f32; 2]; 3], outline: &[[f32; 2]]) -> bool {
+    polygon.iter().all(|p| {
+        polygon_contains(*p, outline) || polygon_near_edge(*p, outline, CONTAINMENT_TOLERANCE)
+    }) && !outline.iter().enumerate().any(|(i, a)| {
+        let b = edge_end(outline, i);
+        (0..3).any(|j| segments_cross(*a, b, polygon[j], polygon[(j + 1) % 3]))
+    })
+}
+
+// Keep the original per-edge arithmetic in the linear loop when the index also uses it.
+#[inline(always)]
+pub(super) fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    let cross = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let ab_c = cross(a, b, c);
+    let ab_d = cross(a, b, d);
+    let cd_a = cross(c, d, a);
+    let cd_b = cross(c, d, b);
+    ab_c * ab_d < 0.0 && cd_a * cd_b < 0.0
 }
 
 #[cfg(test)]

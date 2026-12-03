@@ -1,11 +1,10 @@
 //! Per-part footprint geometry and battery space collection.
 
 use super::clearance;
-use super::{
-    FoamClearanceCache, MechanicalResolver, add_foam_clearance, builtin_profile, convex_envelope,
-    fallback_foam_geometry, inside_outline, is_switch_position, same_ring,
-    supports_both_choc_versions, transform_part_points,
-};
+use super::foam::{FoamClearanceCache, add_foam_clearance, fallback_foam_geometry};
+use super::profiles::{is_switch_position, supports_both_choc_versions, transform_part_points};
+use super::types::{MechanicalResolver, builtin_profile};
+use crate::geometry2d::{convex_hull as convex_envelope, inside_outline, same_ring};
 use crate::hash::sha256_hex;
 use crate::model::*;
 

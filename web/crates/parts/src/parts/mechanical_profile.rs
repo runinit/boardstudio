@@ -166,7 +166,8 @@ impl LibrarySocketChoice {
 
 pub(crate) mod ui {
     use super::*;
-    use crate::parts::{GeneratorPreviewDraft, PartsPreviewPanel, PartsSelectionGeneration};
+    use crate::parts::preview::PartsPreviewPanel;
+    use crate::parts::state::{GeneratorPreviewDraft, PartsSelectionGeneration};
     use crate::{WorkspaceState, runtime::Runtime};
     use boardstudio_model::model::{
         MechanicalGeometry, MechanicalPurpose, MechanicalPurposeMapping, Vec2,

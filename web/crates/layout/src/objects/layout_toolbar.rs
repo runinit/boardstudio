@@ -7,7 +7,6 @@ pub use boardstudio_web_layout_core::layout_toolbar_logic::{
 };
 pub use boardstudio_web_ui_model::state::{LayoutSnapSettings, TreeCellAnchor};
 use boardstudio_web_ui_shared::{
-    dom,
     stage_toolbar::{StageToolbarConfig, StageToolbarGroup, render_stage_toolbar},
     ui::toggle_group::{ToggleGroup, ToggleItem},
 };
@@ -17,43 +16,10 @@ use std::collections::HashSet;
 use super::layout_align::{LayoutAlignState, LayoutAlignToolbar};
 use super::layout_rail_menu::{LayoutTransformActions, LayoutTransformToolbar};
 pub use super::workspace_state::LayoutCommandMenu;
+pub(crate) use super::workspace_state::close_layout_command_menu;
 pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 
 const SHELF_ID: &str = "m1-layout-toolbar-shelf";
-
-impl LayoutCommandMenu {
-    const fn trigger_meta(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Add => ("add", "Add", "m1-layout-add-trigger"),
-            Self::Select => ("select", "Select", "m1-layout-select-trigger"),
-            Self::Align => ("align", "Align", "m1-layout-align-trigger"),
-            Self::Transform => ("transform", "Transform", "m1-layout-transform-trigger"),
-            Self::Snap => ("snap", "Snap", "m1-layout-snap-trigger"),
-            Self::View => ("view", "View", "m1-layout-view-trigger"),
-        }
-    }
-
-    fn from_group_id(id: &str) -> Option<Self> {
-        match id {
-            "add" => Some(Self::Add),
-            "select" => Some(Self::Select),
-            "align" => Some(Self::Align),
-            "transform" => Some(Self::Transform),
-            "snap" => Some(Self::Snap),
-            "view" => Some(Self::View),
-            _ => None,
-        }
-    }
-}
-
-pub(crate) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {
-    if let Some(menu) = *open_menu.peek()
-        && let Some(trigger) = dom::get_element_by_id(menu.trigger_meta().2)
-    {
-        dom::focus(&trigger);
-    }
-    open_menu.set(None);
-}
 
 fn in_flow_toolbar(triggers: Element, shelf: Option<Element>, shelf_open: bool) -> Element {
     rsx! {

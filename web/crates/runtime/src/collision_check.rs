@@ -1,80 +1,47 @@
 //! Complete collision checks over captured Case inputs. Runtime owns execution and
 //! currency; the Case view owns controls, presentation and view lifetime.
-use super::{CadScene, Runtime};
-use crate::case_preview::NativePreviewSnapshot;
+use super::Runtime;
 use crate::model_delivery::{
-    CadCollisionPairFinding, CadCollisionSubject, ModelDeliveryRows,
-    physical_pcb_model_row_transform_f64,
+    CadCollisionPairFinding, CadCollisionSubject, physical_pcb_model_row_transform_f64,
 };
+use crate::types::{CollisionCheckInput, CollisionCheckReport};
 use std::rc::Rc;
 
-/// The accepted scene, native preview and delivered model rows captured for one check.
-#[derive(Clone, PartialEq)]
-pub struct CollisionCheckInput {
-    scene: Rc<CadScene>,
-    preview: Option<Rc<NativePreviewSnapshot>>,
-    rows: Option<ModelDeliveryRows>,
+fn collision_input_is_current(input: &CollisionCheckInput, runtime: &Runtime) -> bool {
+    runtime.scope().as_ref() == Some(&input.scene.scope)
+        && runtime.model().accepted.is_some_and(|accepted| {
+            accepted.token == input.scene.token
+                && accepted.document.revision == input.scene.snapshot.document.revision
+        })
+        && runtime
+            .cad_scene()
+            .is_some_and(|scene| Rc::ptr_eq(&scene, &input.scene))
+        && input.preview.as_ref().is_none_or(|expected| {
+            runtime
+                .native_case_preview()
+                .is_some_and(|current| current == *expected)
+                && runtime.native_model_delivery(expected) == input.rows
+        })
 }
 
-impl CollisionCheckInput {
-    /// Capture the source inputs displayed by the Case view.
-    pub fn new(
-        scene: Rc<CadScene>,
-        preview: Option<Rc<NativePreviewSnapshot>>,
-        rows: Option<ModelDeliveryRows>,
-    ) -> Self {
-        Self {
-            scene,
-            preview,
-            rows,
-        }
-    }
-
-    fn is_current(&self, runtime: &Runtime) -> bool {
-        runtime.scope().as_ref() == Some(&self.scene.scope)
-            && runtime.model().accepted.is_some_and(|accepted| {
-                accepted.token == self.scene.token
-                    && accepted.document.revision == self.scene.snapshot.document.revision
-            })
-            && runtime
-                .cad_scene()
-                .is_some_and(|scene| Rc::ptr_eq(&scene, &self.scene))
-            && self.preview.as_ref().is_none_or(|expected| {
-                runtime
-                    .native_case_preview()
-                    .is_some_and(|current| current == *expected)
-                    && runtime.native_model_delivery(expected) == self.rows
-            })
-    }
-
-    fn is_ready(&self, runtime: &Runtime) -> bool {
-        self.scene.is_exact()
-            && self.is_current(runtime)
-            && (self
-                .preview
+fn collision_input_is_ready(input: &CollisionCheckInput, runtime: &Runtime) -> bool {
+    input.scene.is_exact()
+        && collision_input_is_current(input, runtime)
+        && (input
+            .preview
+            .as_ref()
+            .is_none_or(|preview| preview.pcb.preview().models.is_empty())
+            || input
+                .rows
                 .as_ref()
-                .is_none_or(|preview| preview.pcb.preview().models.is_empty())
-                || self
-                    .rows
-                    .as_ref()
-                    .is_some_and(|rows| rows.pending.is_empty()))
-    }
-}
-
-/// One settled collision check: the findings for every unordered pair attempted, the
-/// errors that did not stop the remaining pairs, and the fewer-than-two-operands note.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CollisionCheckReport {
-    pub findings: Vec<CadCollisionPairFinding>,
-    pub errors: Vec<String>,
-    pub message: Option<String>,
+                .is_some_and(|rows| rows.pending.is_empty()))
 }
 
 impl Runtime {
     /// Whether this captured input is the current exact assembly with no pending model
     /// work, so a check may start now.
     pub fn collision_check_ready(&self, input: &CollisionCheckInput) -> bool {
-        input.is_ready(self)
+        collision_input_is_ready(input, self)
     }
 
     /// Run one complete collision check over `input`. The runtime retires the previous
@@ -96,7 +63,8 @@ impl Runtime {
         }
         self.cancel_collision_checks();
         let expected = input.clone();
-        let input_is_current = self.weak_guard(move |runtime| expected.is_current(runtime));
+        let input_is_current =
+            self.weak_guard(move |runtime| collision_input_is_current(&expected, runtime));
         let current = self
             .collision
             .current_guard(Rc::new(move || is_view_current() && input_is_current()));

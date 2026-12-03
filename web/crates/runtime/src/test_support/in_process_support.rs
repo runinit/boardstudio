@@ -9,7 +9,7 @@
 //! same adapter saves through IndexedDB on wasm and through memory natively.
 
 use crate::platform::{DocumentStore, SaveError, StorageToken};
-use crate::runtime::{DocumentPersistence, test_hooks::InstalledAdapters};
+use crate::types::{DocumentPersistence, InstalledAdapters};
 use boardstudio_application::{
     AcceptedSnapshot, Completion, Effect, OperationId, SaveResult, Scope, Session,
 };

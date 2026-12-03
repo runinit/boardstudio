@@ -14,6 +14,7 @@ mod keycap;
 mod legend;
 
 use boardstudio_model::keycaps::resolve_keycap_colors;
+pub(super) use keycap::PrismPlacement;
 use keycap::{
     procedural_keycap_color, procedural_keycap_shape, push_keycap_mesh, push_tapered_prism,
 };
@@ -227,43 +228,6 @@ pub fn procedural_part_for_pick(
 
 /// Board-local part placement, then the board reference (rotation about Z,
 /// translation and elevation) exactly as `physical_pcb_transform` applies it.
-#[derive(Clone, Copy)]
-pub(super) struct PrismPlacement {
-    pub(super) center: Vec2,
-    pub(super) rotation_deg: f64,
-    pub(super) reference: Option<(Vec2, f64, f32)>,
-}
-
-impl PrismPlacement {
-    pub(super) fn apply(self, lx: f32, ly: f32, z: f32) -> [f32; 3] {
-        let (sin, cos) = (self.rotation_deg as f32).to_radians().sin_cos();
-        let x = self.center.x as f32 + lx * cos - ly * sin;
-        let y = self.center.y as f32 + lx * sin + ly * cos;
-        let Some((at, rotation, elevation)) = self.reference else {
-            return [x, y, z];
-        };
-        let (sin, cos) = (rotation as f32).to_radians().sin_cos();
-        [
-            at.x as f32 + x * cos - y * sin,
-            at.y as f32 + x * sin + y * cos,
-            z + elevation,
-        ]
-    }
-
-    /// Transform a local-space direction (e.g. a smooth surface normal) by the
-    /// same Z rotations as `apply`.
-    pub(super) fn apply_normal(self, nx: f32, ny: f32, nz: f32) -> [f32; 3] {
-        let (sin, cos) = (self.rotation_deg as f32).to_radians().sin_cos();
-        let x = nx * cos - ny * sin;
-        let y = nx * sin + ny * cos;
-        let Some((_, rotation, _)) = self.reference else {
-            return [x, y, nz];
-        };
-        let (sin, cos) = (rotation as f32).to_radians().sin_cos();
-        [x * cos - y * sin, x * sin + y * cos, nz]
-    }
-}
-
 /// Subtle neutral slate for switch housings and non-keycap component placeholders.
 fn procedural_housing_color(theme: &str) -> &'static str {
     if theme == "dark" {

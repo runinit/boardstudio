@@ -7,65 +7,7 @@ use super::*;
 
 /// Keycap fit reads board-space parts, matrix membership, legend bindings and
 /// the effective switch-family override when a definition supplies no family.
-pub fn keycaps_input_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<[u8; 32]> {
-    let captured =
-        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(snapshot, scope).ok()?;
-    let document = &captured.0;
-    let keycaps = document.keycaps.as_ref()?;
-    let board = document
-        .boards
-        .iter()
-        .find(|board| board.id == scope.board_id)?;
-    let parts: Vec<_> = document
-        .parts
-        .iter()
-        .filter(|part| board.part_ids.contains(&part.id))
-        .map(|part| {
-            let definition = document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == part.definition_id);
-            let switch_family_override = definition.and_then(|definition| {
-                if definition
-                    .mechanical_profile
-                    .as_ref()
-                    .is_some_and(|profile| profile.switch_family.is_some())
-                {
-                    return None;
-                }
-                document
-                    .mechanical
-                    .as_ref()?
-                    .profiles
-                    .iter()
-                    .find(|profile| profile.definition_id == definition.id)?
-                    .switch_family
-            });
-            let matrix = document
-                .matrices
-                .iter()
-                .find(|matrix| matrix.part_ids.contains(&part.id));
-            (
-                part,
-                boardstudio_core::evaluated_part_pose(document, part),
-                definition,
-                switch_family_override,
-                matrix.map(|matrix| &matrix.id),
-            )
-        })
-        .collect();
-    let base = document
-        .keymap
-        .as_ref()
-        .and_then(|keymap| keymap.layers.first())
-        .map(|layer| &layer.bindings);
-    let legacy = document
-        .hardware
-        .as_ref()
-        .and_then(|hardware| hardware.board(&scope.board_id))
-        .map(|board| &board.key_bindings);
-    content_fingerprint(&(keycaps, board.thickness, parts, base, legacy))
-}
+use crate::types::keycaps_input_fingerprint;
 
 impl Runtime {
     /// Memoized `keycaps_input_fingerprint`: warm tab switches re-resolve the
@@ -707,6 +649,3 @@ mod tests {
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod accepted_mechanical;
-
-#[cfg(target_arch = "wasm32")]
-pub(super) use accepted_mechanical::MechanicalWorkerLane;

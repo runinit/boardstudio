@@ -184,24 +184,6 @@ pub fn matrix_with_preset(
     replacement
 }
 
-fn is_assembly_snapshot(id: &str, has_kicad_source: bool) -> bool {
-    if has_kicad_source {
-        return false;
-    }
-    let Some((prefix, _)) = id.split_once("/definition/") else {
-        return false;
-    };
-    prefix.starts_with("assembly-")
-        || (prefix.len() == 36
-            && prefix.bytes().enumerate().all(|(index, byte)| {
-                if matches!(index, 8 | 13 | 18 | 23) {
-                    byte == b'-'
-                } else {
-                    byte.is_ascii_hexdigit()
-                }
-            }))
-}
-
 /// The switch footprints a matrix can use: catalogue templates overlaid by the document's own
 /// definitions, always including the current one.
 pub fn switch_choices(
@@ -223,7 +205,7 @@ pub fn switch_choices(
         .into_iter()
         .filter(|definition| {
             definition.id == current_id
-                || (!is_assembly_snapshot(&definition.id, definition.kicad_source.is_some())
+                || (!boardstudio_web_catalogue::catalogue::is_assembly_snapshot(definition)
                     && matrix_input_available(definition))
         })
         .map(|definition| {

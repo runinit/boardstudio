@@ -4,8 +4,8 @@
 //! board/layout memberships are not another authoritative set of pair
 //! relationships.
 
-use super::MechanicalTarget;
 use crate::model::*;
+use boardstudio_model::mechanical::change::MechanicalTarget;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 

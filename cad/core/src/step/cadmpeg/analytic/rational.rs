@@ -1,5 +1,6 @@
 //! Extrema of finite rational Bézier spans, in world coordinates.
-use super::{Geometry, Matrix4, point3};
+use super::super::super::records::Matrix4;
+use super::geom::{Geometry, point3};
 use cadmpeg_ir::geometry::nurbs::NurbsCurve;
 use cadmpeg_ir::ids::CurveId;
 use cadmpeg_ir::topology::Edge;

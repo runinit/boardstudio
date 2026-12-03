@@ -6,11 +6,11 @@
 //! metadata keep the legacy source table below. Openings that straddle the
 //! parting seam of a multi-body enclosure split across the straddled bodies.
 
-use super::compilers::{LegacyCutDedup, push_prism_cut};
 use super::datums::{body_z_span, enclosure_wall_top};
+use super::dfm::minimum_web;
 use super::keepouts::{Band, KeepoutKind, KeepoutMap, component_band};
+use super::types::{LegacyCutDedup, push_prism_cut};
 use crate::geometry2d::{add, distance, points_bounds, scale, sub};
-use crate::mechanical_checks::minimum_web;
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use std::borrow::Cow;

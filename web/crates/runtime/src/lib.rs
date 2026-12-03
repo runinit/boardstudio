@@ -23,6 +23,7 @@ pub mod gate_driver;
 pub(crate) mod keycap_package;
 pub mod layout_viewer_source;
 pub(crate) mod mechanical_package;
+pub(crate) mod mechanical_worker;
 pub mod model_delivery;
 pub(crate) mod native_model_mapping;
 #[cfg(test)]
@@ -39,6 +40,7 @@ mod qualification_assessment_tests;
 mod source_pcb_export_tests;
 
 pub mod export_footprints;
+pub(crate) mod fingerprint;
 pub mod firmware_request_adapter;
 pub mod pcb_handoff;
 pub mod renderer_host_page;
@@ -46,5 +48,6 @@ pub mod runtime;
 pub use runtime::MechanicalPackageScope;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub(crate) mod types;
 
 mod runtime_report;

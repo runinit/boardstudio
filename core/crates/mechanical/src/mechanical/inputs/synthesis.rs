@@ -24,7 +24,7 @@ pub(in crate::mechanical) fn case_contours(
 fn recompute_contours(document: &ProjectDoc, board_id: &str) -> Vec<Contour> {
     let projected = boardstudio_core_kernel::outline_edit::resolved_doc(document);
     let (cache, _, _) = crate::geometry::outlines(&projected, None, &[]);
-    super::board_contours_for(&projected, &cache, board_id)
+    super::contours::board_contours_for(&projected, &cache, board_id)
 }
 
 pub(in crate::mechanical) fn fallback_case_contours(

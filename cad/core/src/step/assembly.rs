@@ -4,8 +4,15 @@
 //! NEXT_ASSEMBLY_USAGE_OCCURRENCE an edge placed by its context-dependent
 //! ITEM_DEFINED_TRANSFORMATION. Every path prefix from a top node is visited in
 //! source-id order, so the occurrence order is deterministic.
-use super::*;
+use super::records::{
+    OccurrenceBudget, SourceRecords, named_record, reference, validate_assembly_completeness,
+    validate_occurrence_identity,
+};
+use super::scene;
+use super::units;
 use cgmath::{InnerSpace, Matrix4, SquareMatrix, Vector3};
+use std::collections::{HashMap, HashSet};
+use step_p21::ast::{Parameter, Record};
 
 const MIN_DIRECTION_SINE: f64 = 1e-12;
 

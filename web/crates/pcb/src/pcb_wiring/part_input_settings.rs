@@ -3,9 +3,35 @@
 //! through the inspector's plain edit handlers.
 use super::part_connections::{board_nets, net_on_board};
 use super::part_input_projection::{binding_schema, project, validate_parameter_value};
-use super::{PartNetEditAction, PartNetEditRequest, PcbWiringSource};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
 use boardstudio_model::model::{EditOperation, PressScanMode};
+use boardstudio_web_ui_model::wiring::PcbWiringSource;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PartNetEditAction {
+    AssignPads {
+        pad_ids: Vec<String>,
+        net_id: Option<String>,
+    },
+    CreateNet {
+        name: String,
+    },
+}
+
+/// One part-net edit bound to the rendered snapshot/scope/selection identity;
+/// the handler verifies currency before and after async generator classification,
+/// and the resolver revalidates the definition against the accepted document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartNetEditRequest {
+    pub ui_scope: Scope,
+    pub board_id: String,
+    pub part_id: String,
+    pub definition_id: String,
+    pub generator_source: Option<String>,
+    pub token: SnapshotToken,
+    pub revision: u64,
+    pub action: PartNetEditAction,
+}
 use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TOUCH_CLS, TextField,

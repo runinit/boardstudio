@@ -18,7 +18,8 @@ fn verify_adoption_pcb_cut(json: &str, cylinders: &[([f64; 2], f64)]) {
         .iter()
         .find(|entry| entry["id"] == input.body.id)
         .unwrap();
-    let model = crate::build_case(&input).expect("complete authored PCB cutter composition");
+    let model = crate::layered::build_layered_case(&input)
+        .expect("complete authored PCB cutter composition");
     assert_eq!(model.test_solids().len(), 1);
     let solid = &model.test_solids()[0];
     assert_eq!(solid.boundaries().len(), 1);
@@ -68,7 +69,7 @@ fn verify_adoption_pcb_cut(json: &str, cylinders: &[([f64; 2], f64)]) {
         actual, expected,
         "complete native authored circular cut boundary"
     );
-    crate::mesh_profile(&model).expect("production PCB preview mesh");
+    crate::profile::mesh_profile(&model).expect("production PCB preview mesh");
 }
 
 #[test]
@@ -99,7 +100,8 @@ fn source_circle_metadata_is_authoritative_through_public_build_case() {
     .unwrap();
     let mut polygon_only = input.clone();
     polygon_only.body.pcb_source = None;
-    let legacy = crate::build_case(&polygon_only).expect("unchanged polygon-only input");
+    let legacy =
+        crate::layered::build_layered_case(&polygon_only).expect("unchanged polygon-only input");
     let legacy_mesh =
         shell_to_polygon_strict(&legacy.test_solids()[0].boundaries()[0], 1e-5).unwrap();
     assert!(
@@ -107,7 +109,7 @@ fn source_circle_metadata_is_authoritative_through_public_build_case() {
         "diamond control"
     );
 
-    let model = crate::build_case(&input).expect("authored circular PCB source");
+    let model = crate::layered::build_layered_case(&input).expect("authored circular PCB source");
     let step = step_text(&model);
     assert_eq!(
         step.matches("CYLINDRICAL_SURFACE(").count(),
@@ -128,7 +130,7 @@ fn source_circle_metadata_is_authoritative_through_public_build_case() {
     let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
     let expected = 8. * std::f64::consts::PI;
     assert!((mesh.volume() - expected).abs() < 0.065);
-    let buffers = crate::mesh_profile(&model).expect("complete existing mesh path");
+    let buffers = crate::profile::mesh_profile(&model).expect("complete existing mesh path");
     assert!(!buffers.positions.is_empty());
     assert_eq!(buffers.positions.len(), buffers.normals.len());
     assert_eq!(buffers.positions.len() % 9, 0);
@@ -223,7 +225,7 @@ fn source_line_arc_loop_is_authoritative_through_public_build_case() {
         "../../tests/fixtures/pcb-source/line-arc-tracer.json"
     ))
     .unwrap();
-    let model = crate::build_case(&input).expect("authored line/arc half disc");
+    let model = crate::layered::build_layered_case(&input).expect("authored line/arc half disc");
     assert_eq!(model.test_solids().len(), 1);
     let solid = &model.test_solids()[0];
     check_solid(solid);
@@ -235,7 +237,7 @@ fn source_line_arc_loop_is_authoritative_through_public_build_case() {
     let step = step_text(&model);
     assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 1);
     assert_eq!(step.matches("PLANE(").count(), 3);
-    let buffers = crate::mesh_profile(&model).unwrap();
+    let buffers = crate::profile::mesh_profile(&model).unwrap();
     assert!(!buffers.positions.is_empty());
     assert_eq!(buffers.positions.len(), buffers.normals.len());
     assert!(
@@ -266,7 +268,7 @@ fn direct_pcb_reflex_arc_covers_the_major_segment() {
     };
     *start = end;
 
-    let model = crate::build_case(&input).unwrap();
+    let model = crate::layered::build_layered_case(&input).unwrap();
     super::tests::direct_analysis(&model, None);
     let fine = super::tests::direct_analysis(&model, Some(0.0005));
     let [faces] = fine.as_slice() else {
@@ -299,7 +301,8 @@ fn source_body_round_drills_do_not_use_polygon_region_filtering() {
         height: None,
     }]);
     assert!(input.regions[0].mounts.is_empty());
-    let model = crate::build_case(&input).expect("complete authored body drill inventory");
+    let model =
+        crate::layered::build_layered_case(&input).expect("complete authored body drill inventory");
     assert_eq!(model.test_solids().len(), 1);
     let solid = &model.test_solids()[0];
     check_solid(solid);
@@ -373,7 +376,8 @@ fn source_vik_splitter_public_prepare_fixture_preserves_all_authored_geometry() 
         );
         expected_cylinders.push(([drill.at.x, drill.at.y], drill.hole_diameter / 2.));
     }
-    let model = crate::build_case(&input).expect("actual Core PrepareCase VIK source fixture");
+    let model = crate::layered::build_layered_case(&input)
+        .expect("actual Core PrepareCase VIK source fixture");
     assert_eq!(model.test_solids().len(), 1);
     let solid = &model.test_solids()[0];
     check_solid(solid);
@@ -417,7 +421,7 @@ fn source_vik_splitter_public_prepare_fixture_preserves_all_authored_geometry() 
             "each authored support has exactly one native cylindrical face: {expected:?}"
         );
     }
-    let buffers = crate::mesh_profile(&model).unwrap();
+    let buffers = crate::profile::mesh_profile(&model).unwrap();
     assert!(!buffers.positions.is_empty());
     assert_eq!(buffers.positions.len(), buffers.normals.len());
     assert_eq!(buffers.positions.len() % 9, 0);
@@ -478,7 +482,7 @@ fn source_contour_hole_ownership_is_preserved() {
         end.x = 10.5;
     }
     source.contours.push(hole);
-    let model = crate::build_case(&input).expect("source-declared owned hole");
+    let model = crate::layered::build_layered_case(&input).expect("source-declared owned hole");
     assert_eq!(model.test_solids().len(), 1);
     let solid = &model.test_solids()[0];
     check_solid(solid);
@@ -492,7 +496,7 @@ fn source_contour_hole_ownership_is_preserved() {
     for owner in ["missing-owner", "owned-hole"] {
         let mut invalid = input.clone();
         invalid.body.pcb_source.as_mut().unwrap().contours[1].outer_id = Some(owner.into());
-        let error = crate::build_case(&invalid)
+        let error = crate::layered::build_layered_case(&invalid)
             .err()
             .expect("invalid ownership must reject");
         assert!(error.contains("owned-hole"), "{error}");
@@ -525,7 +529,8 @@ fn slot_geometry(
     faces: usize,
     cylinder_count: usize,
 ) -> String {
-    let model = crate::build_case(input).expect("reflected rotated authored oval slot");
+    let model =
+        crate::layered::build_layered_case(input).expect("reflected rotated authored oval slot");
     assert_eq!(model.test_solids().len(), 1);
     let solid = &model.test_solids()[0];
     check_solid(solid);
@@ -563,7 +568,7 @@ fn slot_geometry(
             1
         );
     }
-    let buffers = crate::mesh_profile(&model).unwrap();
+    let buffers = crate::profile::mesh_profile(&model).unwrap();
     assert!(!buffers.positions.is_empty());
     assert_eq!(buffers.positions.len(), buffers.normals.len());
     assert!(
@@ -606,7 +611,7 @@ fn source_declared_owner_is_not_silently_reassigned_to_nested_island() {
         make("island", None, 1.),
         make("island-hole", Some("outer"), 0.25),
     ];
-    let error = crate::build_case(&input)
+    let error = crate::layered::build_layered_case(&input)
         .err()
         .expect("contradictory explicit hole ownership");
     assert!(
@@ -622,12 +627,13 @@ fn source_declared_owner_is_not_silently_reassigned_to_nested_island() {
         boss_diameter: None,
         height: None,
     }]);
-    let error = crate::build_case(&erased)
+    let error = crate::layered::build_layered_case(&erased)
         .err()
         .expect("source ownership must be checked before cuts");
     assert!(error.contains("contradicts declared owner"), "{error}");
     input.body.pcb_source.as_mut().unwrap().contours[3].outer_id = Some("island".into());
-    let model = crate::build_case(&input).expect("correctly owned nested island and hole");
+    let model =
+        crate::layered::build_layered_case(&input).expect("correctly owned nested island and hole");
     assert_eq!(model.test_solids().len(), 2);
     let mut volume = 0.;
     for solid in model.test_solids() {
@@ -657,12 +663,13 @@ fn source_crossing_and_tangent_drills_are_named_refusals() {
             height: None,
         }]);
         if tangent {
-            let error = crate::build_case(&input)
+            let error = crate::layered::build_layered_case(&input)
                 .err()
                 .expect("point-tangent hole is nonmanifold");
             assert!(error.contains("boundary-drill"), "{error}");
         } else {
-            let model = crate::build_case(&input).expect("regular circular edge cut");
+            let model =
+                crate::layered::build_layered_case(&input).expect("regular circular edge cut");
             assert_eq!(model.test_solids().len(), 1);
             let solid = &model.test_solids()[0];
             check_solid(solid);
@@ -694,8 +701,8 @@ fn adoption_pcb_slot_preserves_both_material_components() {
         unreachable!()
     };
     *size = boardstudio_contracts::Vec2 { x: 2., y: 20. };
-    let model =
-        crate::build_case(&input).expect("through-slot splits the PCB into two material solids");
+    let model = crate::layered::build_layered_case(&input)
+        .expect("through-slot splits the PCB into two material solids");
     assert_eq!(model.test_solids().len(), 2);
     let mut extents = Vec::new();
     for solid in model.test_solids() {
@@ -741,7 +748,7 @@ fn adoption_pcb_cuts_cannot_return_empty_success() {
     ))
     .unwrap();
     input.body.mounts.as_mut().unwrap()[0].hole_diameter = 100.;
-    let error = crate::build_case(&input)
+    let error = crate::layered::build_layered_case(&input)
         .err()
         .expect("whole-board removal must refuse");
     assert!(
@@ -824,7 +831,7 @@ fn actual_pcb_contours_require_structural_circle_and_arc_support() {
         include_str!("../../tests/fixtures/pcb-source/line-arc-tracer.json"),
     ] {
         let mut input: PreparedCaseIR = serde_json::from_str(json).unwrap();
-        crate::build_case(&input).expect("authored circular carrier");
+        crate::layered::build_layered_case(&input).expect("authored circular carrier");
         let primitives = &mut input.body.pcb_source.as_mut().unwrap().contours[0].primitives;
         let primitive = primitives
             .iter_mut()
@@ -832,7 +839,7 @@ fn actual_pcb_contours_require_structural_circle_and_arc_support() {
             .unwrap();
         let id = primitive.source_id.clone();
         primitive.curve_support = None;
-        let error = crate::build_case(&input)
+        let error = crate::layered::build_layered_case(&input)
             .err()
             .expect("missing structural support");
         assert!(error.contains(&id) && error.contains("support"), "{error}");
@@ -860,8 +867,8 @@ fn close_concentric_boundaries_refine_the_cap_and_wall_chords_together() {
         support.center.y,
         2. * 11.67,
     )]);
-    let model = crate::build_case(&input).unwrap();
-    let analysis = crate::mesh_profile_for_analysis(&model, None).unwrap();
+    let model = crate::layered::build_layered_case(&input).unwrap();
+    let analysis = crate::profile::mesh_profile_for_analysis(&model, None).unwrap();
     assert!(analysis.mesh_closed_oriented);
     // Coarse semicircles would have 14 exterior steps and 13 interior steps.
     // Their chords cross, so each cap needs more than their 54 boundary samples.
@@ -886,7 +893,7 @@ fn pcb_line_arc_loop_allows_only_one_ulp_of_endpoint_roundoff() {
         "../../tests/fixtures/pcb-source/line-arc-tracer.json"
     ))
     .unwrap();
-    let original = crate::build_case(&input).unwrap();
+    let original = crate::layered::build_layered_case(&input).unwrap();
     let shift = |input: &mut PreparedCaseIR| {
         let geometry =
             &mut input.body.pcb_source.as_mut().unwrap().contours[0].primitives[0].geometry;
@@ -896,14 +903,14 @@ fn pcb_line_arc_loop_allows_only_one_ulp_of_endpoint_roundoff() {
         end.y = end.y.next_up();
     };
     shift(&mut input);
-    let joined = crate::build_case(&input).unwrap();
+    let joined = crate::layered::build_layered_case(&input).unwrap();
     assert_eq!(
-        crate::mesh_profile(&original).unwrap(),
-        crate::mesh_profile(&joined).unwrap()
+        crate::profile::mesh_profile(&original).unwrap(),
+        crate::profile::mesh_profile(&joined).unwrap()
     );
     shift(&mut input);
     crate::test_support::assert_rejected(
-        crate::build_case(&input),
+        crate::layered::build_layered_case(&input),
         "open loop",
         "two-ULP arc join",
     );
@@ -1028,9 +1035,10 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
                 mounts: vec![],
             }],
         };
-        let model = crate::build_case(&input)
+        let model = crate::layered::build_layered_case(&input)
             .unwrap_or_else(|e| panic!("rotation step {step} ({angle} rad) failed: {e}"));
-        crate::mesh_profile(&model).unwrap_or_else(|e| panic!("mesh step {step} failed: {e}"));
+        crate::profile::mesh_profile(&model)
+            .unwrap_or_else(|e| panic!("mesh step {step} failed: {e}"));
     }
 }
 
@@ -1173,9 +1181,9 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
                 mounts: vec![],
             }],
         };
-        let model = crate::build_case(&input)
+        let model = crate::layered::build_layered_case(&input)
             .unwrap_or_else(|e| panic!("KiCad rounded {w}x{h} failed: {e}"));
-        crate::mesh_profile(&model)
+        crate::profile::mesh_profile(&model)
             .unwrap_or_else(|e| panic!("KiCad rounded mesh {w}x{h} failed: {e}"));
     }
 }

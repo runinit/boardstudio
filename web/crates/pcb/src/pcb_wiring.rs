@@ -3,7 +3,7 @@
 //! The inspector is one declarative component: every control commits a
 //! plain board/part edit synchronously through `Runtime::commit`, and each
 //! resolver revalidates against the accepted document it receives.
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, EditResolver};
 use boardstudio_core_mechanical::electrical::{ElectricalMode, ElectricalPlan};
 
 use boardstudio_model::model::{Board, Net, PartDefinition, PartKind, ProjectDoc};
@@ -33,33 +33,9 @@ mod pins;
 use crate::runtime::Runtime;
 pub(crate) use mode::{current_plan_for, ready_snapshot};
 use part_connections::PartNetIntent;
-pub use part_input_settings::{PartInputEditRequest, PartInputIntent};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PartNetEditAction {
-    AssignPads {
-        pad_ids: Vec<String>,
-        net_id: Option<String>,
-    },
-    CreateNet {
-        name: String,
-    },
-}
-
-/// One part-net edit bound to the rendered snapshot/scope/selection identity;
-/// the handler verifies currency before and after async generator classification,
-/// and the resolver revalidates the definition against the accepted document.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PartNetEditRequest {
-    pub ui_scope: Scope,
-    pub board_id: String,
-    pub part_id: String,
-    pub definition_id: String,
-    pub generator_source: Option<String>,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub action: PartNetEditAction,
-}
+pub use part_input_settings::{
+    PartInputEditRequest, PartInputIntent, PartNetEditAction, PartNetEditRequest,
+};
 
 /// A synchronous edit may land only while the PCB workspace and its physical
 /// instance selection are still the ones the inspector rendered for.

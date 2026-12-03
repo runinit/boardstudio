@@ -1,136 +1,26 @@
 //! Default configurations and application of one typed mechanical change.
-use super::super::change::{
-    MechanicalChange, MechanicalCriticalFitTextField, MechanicalDimension,
-    MechanicalHardwareTextField, MechanicalMountCollection, MechanicalTarget,
+use boardstudio_model::mechanical::change::{
+    MechanicalChange, MechanicalDimension, MechanicalTarget,
 };
-use super::super::inferred_switch_family;
-use super::validation::{
-    dimension_skips_process_normalization, find_item_mut, upsert_item,
-    validate_gasket_anchor_selection,
-};
-use super::{
-    IdentityFloor, ProfileTargetKind, closure_hardware_mut, critical_fit_mut, hardware_mut,
-    identity_index_for, initial_switch_family, is_process_target, mount_collection_mut,
-    normalize_processes, process_default_thickness, process_mut, profile_family, reserve_identity,
-    reserve_opening_identity, reserve_vertex_identity, resize_closure_insert, set_dimension,
-    stabilizer_target_exists, valid_profile_polygons, validate_dimension,
-    validate_gasket_support_anchors, validate_mounts, validate_openings, validate_profile_openings,
-    validate_profile_target,
-};
-use crate::model::*;
 
-const OPENING_UNAVAILABLE: &str = "The selected access opening is no longer available.";
-const VERTEX_UNAVAILABLE: &str = "The selected opening vertex is no longer available.";
-const MOUNT_UNAVAILABLE: &str = "The selected mount is no longer available.";
+use super::identity::IdentityFloor;
+use super::processes::{initial_switch_family, normalize_processes, profile_family};
+use super::validation::dimension_skips_process_normalization;
+pub use crate::mechanical::profiles::default_configuration;
+use crate::model::*;
 
 pub(super) mod construction;
 pub(super) mod gaskets;
 pub(super) mod mounts;
 pub(super) mod openings;
 pub(super) mod profiles;
-
-fn remove_item<T>(
-    items: Option<&mut Vec<T>>,
-    matches: impl FnMut(&T) -> bool,
-    unavailable: &str,
-) -> Result<T, String> {
-    let items = items.ok_or(unavailable)?;
-    let index = items.iter().position(matches).ok_or(unavailable)?;
-    Ok(items.remove(index))
-}
+pub(super) mod types;
 
 /// Reference defaults for a board that has no stored configuration.
 ///
 /// Ports the adapter's `case_settings::initial_settings` family selection, plate
 /// and foam derivation, board thickness and standard process overrides onto the
 /// Core-owned default helpers.
-pub fn default_configuration(
-    document: &ProjectDoc,
-    board_id: &str,
-) -> Result<MechanicalConfiguration, String> {
-    let board = document
-        .boards
-        .iter()
-        .find(|board| board.id == board_id)
-        .ok_or("Board is unavailable")?;
-    let family = initial_switch_family(document, board_id).unwrap_or(MechanicalSwitchFamily::Mx);
-    let plate_thickness = crate::mechanical::default_plate_thickness(family);
-    let plate_to_pcb = crate::mechanical::mounting_datum(family) - plate_thickness;
-    // Acoustic foam is optional but on by default for new cases; setting a
-    // thickness to `0.0` omits that layer (plateless gasket builds also drop
-    // the plate foam with the plate itself).
-    let plate_foam_thickness = crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
-    let pcb_thickness = if board.thickness.is_finite() && board.thickness > 0.0 {
-        board.thickness
-    } else {
-        1.6
-    };
-    let bottom_foam_thickness = crate::mechanical::DEFAULT_BOTTOM_FOAM_THICKNESS;
-    let bottom_thickness = 3.0;
-    let method = PlateMethod::Printed;
-    let mut part_processes = vec![
-        crate::mechanical::default_layer_process("plate", method.clone(), plate_thickness),
-        crate::mechanical::default_layer_process(
-            "plate-foam",
-            PlateMethod::CutSheet,
-            plate_foam_thickness,
-        ),
-        crate::mechanical::default_layer_process(
-            "bottom-foam",
-            PlateMethod::CutSheet,
-            bottom_foam_thickness,
-        ),
-        crate::mechanical::default_layer_process("bottom", method.clone(), bottom_thickness),
-    ];
-    for process in &mut part_processes {
-        if process.method == PlateMethod::Printed {
-            process.profile = Some(ManufacturingProcessProfile::Jlc3dpFdm);
-            super::super::normalize_process_profile(process);
-        }
-    }
-    Ok(MechanicalConfiguration {
-        internal_gasket: None,
-        gasket_layout: None,
-        hardware: None,
-        critical_fits: None,
-        bottom_style: Some(MechanicalBottomStyle::Shell),
-        middle_frame: Some(false),
-        tray_profile: Some(TrayProfile::Recessed),
-        tray_rim_height: None,
-        gasket_travel: None,
-        openings: None,
-        disabled_auto_ports: Vec::new(),
-        opening_allowance: None,
-        stabilizers: None,
-        part_processes: Some(part_processes),
-        gasket: None,
-        closure_mounts: None,
-        board_id: board_id.to_string(),
-        next_opening_identity: 0,
-        next_critical_fit_identity: 0,
-        next_hardware_identity: 0,
-        next_mount_identity: 0,
-        integrated_plate_frame: false,
-        battery: None,
-        mounts: Vec::new(),
-        method,
-        mount: MechanicalMount::Tray,
-        architecture: None,
-        attachments: ModularAttachments::default(),
-        exterior_profile: ExteriorProfileSpec::default(),
-        plate_thickness,
-        plate_foam_thickness,
-        pcb_thickness,
-        bottom_foam_thickness,
-        battery_height: 0.0,
-        bottom_thickness,
-        plate_to_pcb,
-        wall_thickness: 2.0,
-        clearance: 0.4,
-        profiles: Vec::new(),
-    })
-}
-
 pub(super) fn apply_change(
     configuration: &mut MechanicalConfiguration,
     change: &MechanicalChange,
@@ -140,7 +30,7 @@ pub(super) fn apply_change(
     identity_floor: IdentityFloor,
     changed: &mut Vec<String>,
 ) -> Result<(), String> {
-    let board_id = &super::target_board_id(document, target)?;
+    let board_id = &super::projection::target_board_id(document, target)?;
     let previous = configuration.clone();
     // Each domain owns its variants; exactly one handles the change. Anything
     // else is a lifecycle change, which the staged apply routes elsewhere.
@@ -180,9 +70,10 @@ pub(super) fn apply_change(
     if let Some(new_plate_thickness) = new_plate_thickness
         && let Some(family) = family
     {
-        let previous_gap = crate::mechanical::mounting_datum(family) - previous.plate_thickness;
+        let previous_gap =
+            crate::mechanical::profiles::mounting_datum(family) - previous.plate_thickness;
         configuration.plate_to_pcb =
-            crate::mechanical::mounting_datum(family) - new_plate_thickness;
+            crate::mechanical::profiles::mounting_datum(family) - new_plate_thickness;
         for profile in &mut configuration.profiles {
             if profile.switch_family == Some(family) {
                 profile.plate_to_pcb = configuration.plate_to_pcb;
@@ -190,12 +81,14 @@ pub(super) fn apply_change(
         }
         if previous.plate_foam_thickness > 0.0
             && (previous.plate_foam_thickness
-                - crate::mechanical::default_plate_foam_thickness(previous_gap))
+                - crate::mechanical::profiles::default_plate_foam_thickness(previous_gap))
             .abs()
                 < 0.001
         {
             configuration.plate_foam_thickness =
-                crate::mechanical::default_plate_foam_thickness(configuration.plate_to_pcb);
+                crate::mechanical::profiles::default_plate_foam_thickness(
+                    configuration.plate_to_pcb,
+                );
         }
     }
     // A change that leaves the effective configuration untouched is a no-op, so the
@@ -320,4 +213,19 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
 
 pub(super) fn skip_process_normalization(change: &MechanicalChange) -> bool {
     !change_effects(change).0
+}
+
+pub fn requires_projection(change: &MechanicalChange) -> bool {
+    change_effects(change).1
+}
+
+pub fn affects_outline(change: &MechanicalChange) -> bool {
+    requires_projection(change)
+        || matches!(
+            change,
+            MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
+                carrier: GasketCarrier::Pcb,
+                ..
+            }))
+        )
 }

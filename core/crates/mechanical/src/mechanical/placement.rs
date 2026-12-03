@@ -1,6 +1,6 @@
 //! Deterministic placement in the material left after reserving fixed interfaces.
 
-use super::gasket::ring_edges;
+use super::gasket::shared::ring_edges;
 use super::keepouts::{Keepout, KeepoutKind, KeepoutMap, edge_distance};
 use super::part_geometry::{battery_keepout, mount_hits_battery_access};
 use crate::geometry2d::{contour_bounds, distance, points_bounds, polygon_within_contours};
@@ -513,8 +513,8 @@ pub(super) fn tray_suspension_mounts(
     const HOLE_DIAMETER: f64 = 2.2;
     let setback = config.clearance.max(0.2);
     let radius = HOLE_DIAMETER / 2.0 + radial_wall(config);
-    let driver_upper = crate::mechanical::compilers::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
-        + crate::mechanical_checks::minimum_web(config);
+    let driver_upper = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
+        + crate::mechanical::dfm::minimum_web(config);
     let fallback_upper = HOLE_DIAMETER / 2.0 + setback;
     let mut mounts = Vec::new();
     for (region, ring) in contours.iter().filter(|ring| !ring.hole).enumerate() {
@@ -618,7 +618,7 @@ pub(super) fn closures_with_cache(
         clearance: config.clearance,
         rim_margin: config
             .clearance
-            .max(crate::mechanical_checks::minimum_wall(config)),
+            .max(crate::mechanical::dfm::minimum_wall(config)),
         upper_clearance: None,
     };
     let count = target_count(pcb);
@@ -626,7 +626,7 @@ pub(super) fn closures_with_cache(
     let z_range = keepouts.occupied_range();
     // Legacy configurations used M2 clearance. A declared process
     // authorizes the larger tier, with M2 as the compact fallback.
-    let tiers: &[f64] = if crate::mechanical_checks::bottom_process(config).is_some() {
+    let tiers: &[f64] = if crate::mechanical::dfm::bottom_process(config).is_some() {
         &[2.7, 2.2]
     } else {
         &[2.2]
@@ -689,6 +689,18 @@ pub(super) fn closures_with_cache(
         cache.0 = Some((key.into_boxed_slice(), best.clone()));
     }
     best
+}
+
+pub(crate) fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
+    MountSearch {
+        material: contours,
+        pcb: None,
+        keepouts: &super::keepouts::KeepoutMap::from_configuration(config),
+        clearance: config.clearance,
+        rim_margin: config.clearance.max(0.2),
+        upper_clearance: None,
+    }
+    .mounts(3., 3., target_count(contours), MOUNT_PROPOSAL_PREFIX)
 }
 
 #[cfg(test)]

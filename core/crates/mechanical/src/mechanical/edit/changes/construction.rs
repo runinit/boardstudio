@@ -1,10 +1,17 @@
 //! Case-body construction, battery, process and profile-engagement changes.
-use super::*;
-use crate::mechanical::gasket::{canonical_tab_sites, outer_rings};
+use super::super::processes::{
+    is_process_target, process_default_thickness, process_mut, stabilizer_target_exists,
+};
+use super::super::validation::{set_dimension, upsert_item, validate_dimension};
+use crate::mechanical::gasket::shared::{canonical_tab_sites, outer_rings};
 use crate::mechanical::inputs::fit_battery;
-use crate::mechanical::material_is_valid;
+use crate::mechanical::part_geometry::resized_battery_exit;
 use crate::mechanical::placement::BatteryFit;
-use crate::mechanical::resized_battery_exit;
+use crate::mechanical::profiles::material_is_valid;
+use crate::model::*;
+use boardstudio_model::mechanical::change::{
+    MechanicalChange, MechanicalDimension, MechanicalTarget,
+};
 use std::collections::BTreeSet;
 
 /// Applies one change in this domain, or `None` when another domain owns it.
@@ -226,7 +233,7 @@ pub(super) fn try_apply(
             configuration
                 .part_processes
                 .get_or_insert_with(Vec::new)
-                .push(crate::mechanical::default_layer_process(
+                .push(crate::mechanical::profiles::default_layer_process(
                     part_id, method, thickness,
                 ));
             changed.push(part_id.clone());
@@ -255,7 +262,8 @@ pub(super) fn try_apply(
                 if previous_method != *method
                     && !material_is_valid(part_id, method, &process.material)
                 {
-                    process.material = crate::mechanical::default_material(part_id, method).into();
+                    process.material =
+                        crate::mechanical::profiles::default_material(part_id, method).into();
                 }
             }
             changed.push(part_id.clone());
@@ -269,7 +277,7 @@ pub(super) fn try_apply(
             let selected = ManufacturingProcessProfile::from_material(&process.method, material);
             let default = ManufacturingProcessProfile::from_material(
                 &process.method,
-                crate::mechanical::default_material(part_id, &process.method),
+                crate::mechanical::profiles::default_material(part_id, &process.method),
             );
             if process.profile.is_some() || selected != default {
                 process.profile = selected;
@@ -314,7 +322,7 @@ pub(super) fn try_apply(
             changed.push(part_id.clone());
         }
         MechanicalChange::SetAutoPortEnabled { part_id, enabled } => {
-            if !crate::mechanical::auto_port_candidates(document, board_id)
+            if !crate::mechanical::ports::auto_port_candidates(document, board_id)
                 .any(|(part, _)| part.id == *part_id)
             {
                 return Err("The selected automatic port is no longer available.".into());

@@ -1,4 +1,10 @@
-use super::*;
+use super::super::shared::*;
+use super::constants::*;
+use crate::geometry2d::{add, distance, inside_outline, overlaps, points_bounds, scale, sub};
+use crate::mechanical::keepouts::KeepoutMap;
+use crate::mechanical::profiles::transform_part_points;
+use crate::mechanical::types::expanded_outline;
+use crate::model::*;
 
 pub(super) fn candidates(ring: &Contour, margin: f64) -> Vec<Candidate> {
     let (lengths, perimeter) = ring_edges(ring);

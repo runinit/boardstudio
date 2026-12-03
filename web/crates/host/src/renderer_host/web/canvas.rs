@@ -1,21 +1,10 @@
 use super::super::{CaseCanvasScene, RendererStatus};
-use super::packets::scene_packet;
-use super::{Callback, Canvas, Frame, PACKETS};
+use super::packets::{Callback, Canvas, Frame, Listener, PACKETS, scene_packet};
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Reflect};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Event, EventTarget, HtmlCanvasElement, ResizeObserver};
-
-pub(super) struct Listener(pub(super) EventTarget, &'static str, Callback);
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        let _ = self
-            .0
-            .remove_event_listener_with_callback(self.1, self.2.as_ref().unchecked_ref());
-    }
-}
 
 impl Canvas {
     pub(super) fn has_case_scene(&self, scene: CaseCanvasScene<'_>) -> bool {

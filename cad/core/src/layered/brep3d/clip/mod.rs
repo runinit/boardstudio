@@ -8,77 +8,17 @@ pub(super) mod cap;
 pub(super) mod edge;
 pub(super) mod face;
 pub(super) mod periodic;
+mod types;
 
 use self::cap::build_clip_cap;
-use self::edge::{append_directed, clip_single_edge, edge_sd_cached};
+use self::edge::{append_directed, clip_single_edge, edge_sd_cached, face_sd_extrema};
 use self::face::{clip_planar_face, clip_round_face};
 use self::periodic::split_cut_periodic_round_faces;
-use super::super::bands::canonical_f64_bits;
+use self::types::{ClipBuilder, ClippedEdge};
 use super::B_REP_EPS;
-use crate::layered::brep::{
-    Edge, EdgeCurve, EdgeUse, Face, Point3, Region, Support, Topology, Vector3,
-};
+use crate::layered::brep::{EdgeUse, Face, Point3, Region, Support, Topology, Vector3};
 use cgmath::InnerSpace;
 use std::collections::HashMap;
-
-fn point_key(p: Point3) -> [u64; 3] {
-    [
-        canonical_f64_bits(p.x),
-        canonical_f64_bits(p.y),
-        canonical_f64_bits(p.z),
-    ]
-}
-
-struct ClipBuilder {
-    topology: Topology,
-    vertex_map: HashMap<[u64; 3], usize>,
-    on_plane: Vec<bool>,
-}
-
-impl ClipBuilder {
-    fn new() -> Self {
-        Self {
-            topology: Topology::default(),
-            vertex_map: HashMap::new(),
-            on_plane: Vec::new(),
-        }
-    }
-
-    fn add_vertex(&mut self, p: Point3, is_on_plane: bool) -> usize {
-        let p = Point3::new(
-            if p.x == 0. { 0. } else { p.x },
-            if p.y == 0. { 0. } else { p.y },
-            if p.z == 0. { 0. } else { p.z },
-        );
-        let key = point_key(p);
-        if let Some(&idx) = self.vertex_map.get(&key) {
-            if is_on_plane {
-                self.on_plane[idx] = true;
-            }
-            return idx;
-        }
-        let idx = self.topology.vertices.len();
-        self.topology.vertices.push(p);
-        self.on_plane.push(is_on_plane);
-        self.vertex_map.insert(key, idx);
-        idx
-    }
-
-    fn add_edge(&mut self, vertices: [usize; 2], curve: EdgeCurve) -> usize {
-        let idx = self.topology.edges.len();
-        self.topology.edges.push(Edge { vertices, curve });
-        idx
-    }
-}
-
-#[derive(Clone)]
-
-enum ClippedEdge {
-    Discarded,
-    OnPlane(usize),
-    Kept(usize),
-    Split(Vec<EdgeUse>),
-}
 
 pub(super) fn clip_region(
     region: Region,
@@ -372,30 +312,4 @@ fn clip_shell(
     new_faces.extend(cap_faces);
 
     Ok((builder.topology, new_faces))
-}
-
-fn face_sd_extrema(
-    face: &Face,
-    topology: &Topology,
-    origin: Point3,
-    unit_n: Vector3,
-    cache: &mut HashMap<usize, (f64, f64)>,
-) -> (f64, f64) {
-    let mut min_sd = f64::INFINITY;
-    let mut max_sd = f64::NEG_INFINITY;
-    for ring in &face.rings {
-        for edge_use in ring {
-            let (emin, emax) = edge_sd_cached(
-                cache,
-                edge_use.index,
-                &topology.edges[edge_use.index],
-                topology,
-                origin,
-                unit_n,
-            );
-            min_sd = min_sd.min(emin);
-            max_sd = max_sd.max(emax);
-        }
-    }
-    (min_sd, max_sd)
 }

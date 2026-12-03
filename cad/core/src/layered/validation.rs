@@ -2,7 +2,7 @@
 //!
 //! Every coordinate, span, and op check lives here so `layered.rs`, `pcb.rs`,
 //! and `preview.rs` share one contract before calling planar predicates.
-use super::contours::Ring;
+use super::contours::ring::Ring;
 use boardstudio_contracts::{
     BodyOp, CaseFeature, CaseKind, ExactRing, MechanicalShape, Mount, Pose3, PreparedCaseIR,
     RingSegment, Vec2,

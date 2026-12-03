@@ -1,7 +1,4 @@
-use super::{
-    AssemblyView, CameraViewPreset, CaseDisplay, RenderMode, TransientView, ViewerCanvasContext,
-    Viewport3dCommand, ViewportHandle,
-};
+use crate::case_display::CaseDisplay;
 use crate::inspector_fields::{SelectField, ToggleField};
 use crate::inspector_primitives::DisclosureCard;
 use crate::ui::{
@@ -18,9 +15,126 @@ use crate::ui::{
 use crate::viewport_3d::assembly_layers::{
     CaseAssemblyLayer, CaseAssemblyLayers, CaseComponentLayer,
 };
+use crate::viewport_3d::bridge::{CameraViewPreset, Viewport3dCommand};
 use crate::viewport_3d::camera::CameraDragTool;
 use boardstudio_web_host::renderer_host::RendererPageHost;
 use dioxus::prelude::*;
+
+/// Geometry-only edit handle projected into the renderer. Workspaces keep
+/// their own typed handle targets and map them onto `edit_group`, the
+/// edit-mode toggle index that reveals the handle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewportHandle {
+    pub id: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub tangent_x: f32,
+    pub tangent_y: f32,
+    pub normal_x: f32,
+    pub normal_y: f32,
+    pub length: f32,
+    pub invalid: bool,
+    pub edit_group: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+pub enum AssemblyView {
+    Assembled,
+    Exploded,
+    Section,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+pub enum RenderMode {
+    Shaded,
+    Wireframe,
+    Hybrid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransientView {
+    pub assembly: AssemblyView,
+    pub mode: RenderMode,
+    pub explode_amount: f32,
+    pub section_plane: &'static str,
+    pub section_position: f32,
+    pub show_section_plane: bool,
+    pub show_hidden: bool,
+}
+
+impl Default for TransientView {
+    fn default() -> Self {
+        Self {
+            assembly: AssemblyView::Assembled,
+            mode: RenderMode::Hybrid,
+            explode_amount: 1.0,
+            section_plane: "YZ",
+            section_position: 0.0,
+            show_section_plane: true,
+            show_hidden: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewerCanvasContext {
+    Case,
+    Parts,
+    Layout,
+    Pcb,
+    Keymap,
+    Keycaps,
+}
+
+impl ViewerCanvasContext {
+    pub(crate) fn accessible_name(self) -> &'static str {
+        match self {
+            Self::Case => {
+                "Interactive 3D Case preview. Click a visible body to select its current mapped item; use the controls to navigate and change display."
+            }
+            Self::Parts => {
+                "Interactive 3D Parts sample preview. Navigate the isolated read-only sample; it cannot edit the active project."
+            }
+            Self::Layout => {
+                "Interactive 3D Layout PCB assembly. Click a visible component to select its current Layout part; use the controls to navigate and change display."
+            }
+            Self::Pcb => {
+                "Interactive 3D PCB assembly. Click a visible component to select its current PCB part; use the controls to navigate and change display."
+            }
+            Self::Keymap => {
+                "Interactive 3D Keymap board preview. Click a visible current-board component or key to select it."
+            }
+            Self::Keycaps => {
+                "Interactive 3D Keycaps board preview. Click a visible current-board component or key to select it."
+            }
+        }
+    }
+
+    pub(crate) fn fit_label(self) -> &'static str {
+        match self {
+            Self::Parts => "Fit sample",
+            Self::Case => "Fit case",
+            Self::Layout => "Fit layout",
+            Self::Pcb => "Fit PCB",
+            Self::Keymap => "Fit Keymap",
+            Self::Keycaps => "Fit Keycaps",
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Parts => "Parts sample",
+            Self::Case => "Case",
+            Self::Layout => "Layout",
+            Self::Pcb => "PCB",
+            Self::Keymap => "Keymap",
+            Self::Keycaps => "Keycaps",
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct ViewerOverlayConfig {

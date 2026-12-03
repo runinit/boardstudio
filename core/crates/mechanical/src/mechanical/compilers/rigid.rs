@@ -1,5 +1,5 @@
 //! Rigid-mount enclosure architecture compiler (integrated plate frame, middle frame, sheet spacers).
-use super::{
+use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
     build_base_enclosure, effective_rigid_flags, emit_suspension_and_closure_joints,
     push_spacer_bodies,

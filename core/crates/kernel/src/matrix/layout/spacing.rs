@@ -1,6 +1,8 @@
 //! Adaptive spacing between linked halves: envelope extents, gaps and clearance deficits.
 
-use super::{adopt_half_frames, axis_mapping, evaluated_part_pose, implied_gap, reflected};
+use super::adoption::{adopt_half_frames, evaluated_part_pose};
+use super::helpers::{axis_mapping, implied_gap};
+use super::reflection::reflected;
 use crate::{matrix, model::*};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -337,8 +339,8 @@ pub(super) fn collect_sides(
             let evaluated = matrix::evaluated(matrix, doc)?;
             let members = matrix::cell_members(matrix);
             let edge = matrix.edge_gap.unwrap_or(Vec2 {
-                x: super::super::DEFAULT_EDGE_GAP_MM,
-                y: super::super::DEFAULT_EDGE_GAP_MM,
+                x: crate::matrix::DEFAULT_EDGE_GAP_MM,
+                y: crate::matrix::DEFAULT_EDGE_GAP_MM,
             });
             let size = Vec2 {
                 x: matrix.pitch.x - edge.x,

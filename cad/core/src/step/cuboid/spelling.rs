@@ -1,5 +1,14 @@
 //! Borrow numeric spellings from already parsed STEP bytes; never rebuild entity ASTs.
 
+use step_p21::ast::{EntityInstance, Record};
+
+pub(in crate::step) fn parts(instance: &EntityInstance) -> (u64, &[Record]) {
+    match instance {
+        EntityInstance::Simple { id, record } => (*id, std::slice::from_ref(record)),
+        EntityInstance::Complex { id, subsuper } => (*id, &subsuper.0),
+    }
+}
+
 pub(in crate::step) fn separators(mut input: &[u8]) -> Option<&[u8]> {
     loop {
         input = input.trim_ascii_start();

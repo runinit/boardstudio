@@ -1,57 +1,26 @@
 //! Versioned internal plate-tab construction. Legacy projects never enter this path.
-use super::*;
-use crate::geometry2d::{
-    point_segment_distance, points_bounds, polygon_within_contours as contained,
-};
+use super::shared::*;
+use crate::geometry2d::polygon_within_contours as contained;
+use crate::mechanical::dfm;
 use crate::mechanical::keepouts::KeepoutMap;
+use crate::mechanical::types::expanded_outline;
+use crate::model::*;
 mod assembly;
+mod constants;
 mod envelope;
 mod motion;
 mod placement;
 mod planning;
+mod state;
 mod styles;
 mod tabs;
 mod validation;
 
-use envelope::{
-    InternalEnvelope, closure_land, inset_plate_contours, magnet_land, resolve_internal_envelope,
-    tag_last_gasket_body,
-};
-use tabs::{
-    PcbTab, candidates, keycap_envelopes, nearest, placed_pcb_tabs, reflect, required_offset,
-    synthesize_pcb_tabs,
-};
-use validation::{effective_carrier, remaining_wall, retainer_installation, validate};
-
-const MAX_SUPPORTS: usize = 64;
-const CLOSURE_SPACING_MM: f64 = 120.;
-const MAX_AUTOMATIC_CLOSURES: usize = 64;
-const CLOSURE_END_PREFERENCE_MM: f64 = 20.;
-const TAB_MARGIN: f64 = 0.5;
-const ROOT_OVERLAP: f64 = 0.6;
-const SOCK_WALL: f64 = 0.4;
-const RETAINER_PIN_RADIUS: f64 = 1.0;
-const LEAF_SLOT_WIDTH: f64 = 1.0;
-const LEAF_SLOT_INWARD: f64 = 1.0;
-// The preparer quantizes both boundaries to 0.001 mm; reserve both roundings.
-const OFFSET_GRID_ALLOWANCE: f64 = 0.002;
-// Default bezel top (from `pcb_top`) for floating-gasket builds without an
-// explicit `TwoPieceSpec`: plated frames the switches, plateless sits lower.
-const PLATED_BEZEL_TOP_MM: f64 = 8.5;
-const PLATELESS_BEZEL_TOP_MM: f64 = 8.0;
-// O-ring cord bites the carrier edge by this radial interference per side
-// (plan §2.9: 0.25–0.40 mm/side).
-const O_RING_INTERFERENCE_MM: f64 = 0.3;
-// Magnet pocket diametral glue/fit allowance (plan §3.4: Ø3.1 pockets for
-// Ø3 mm magnets).
-const MAGNET_POCKET_ALLOWANCE_MM: f64 = 0.1;
-// Minimum solid wall around a magnet pocket and blind roof over one.
-const MAGNET_MIN_WALL_MM: f64 = 1.0;
-// Synthesized PCB tab contact pad inside the shared canonical tab solid.
-const SYNTH_TAB_PAD_LENGTH_MM: f64 = 12.0;
-const SYNTH_TAB_PAD_WIDTH_MM: f64 = 3.0;
-// Floor hard-stop boss footprint diameter.
-const HARD_STOP_DIAMETER_MM: f64 = 6.0;
+use constants::effective_carrier;
+use envelope::resolve_internal_envelope;
+use state::InternalGasket;
+use tabs::{placed_pcb_tabs, synthesize_pcb_tabs};
+use validation::{retainer_installation, validate};
 
 pub(in crate::mechanical) fn reconcile_installation(config: &mut MechanicalConfiguration) {
     if let Some(installation) = retainer_installation(config)
@@ -59,30 +28,6 @@ pub(in crate::mechanical) fn reconcile_installation(config: &mut MechanicalConfi
     {
         settings.hardware.installation = installation;
     }
-}
-
-struct InternalGasket<'a> {
-    document: &'a ProjectDoc,
-    config: &'a MechanicalConfiguration,
-    settings: &'a InternalGasketConfiguration,
-    style: GasketStyle,
-    carrier: GasketCarrier,
-    plate_mode: PlateMode,
-    closure: Option<&'a CaseClosureSpec>,
-    compression: Option<&'a GasketCompressionSpec>,
-    foam: &'a MechanicalGasketLayout,
-    nominal: &'a [Contour],
-    rings: &'a [Contour],
-    /// Pre-tab base rings: tower footprints overlap the tab solids they carry
-    /// by design, so concavity checks run against the base outline instead.
-    base_rings: &'a [Contour],
-    outer: &'a [Contour],
-    top_opening: &'a [Contour],
-    keepouts: &'a KeepoutMap,
-    closures: Vec<(String, Candidate)>,
-    pcb_tabs: &'a [PcbTab],
-    shell_openings: &'a [CaseOpening],
-    env: &'a InternalEnvelope,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -119,7 +64,7 @@ pub(super) fn generate(
         None => base_foam,
     };
     let mut reconciled;
-    let mut default = crate::mechanical::default_internal_gasket().hardware;
+    let mut default = crate::mechanical::profiles::default_internal_gasket().hardware;
     default.installation = settings.hardware.installation.clone();
     let settings = if settings.hardware == default {
         reconciled = settings.clone();

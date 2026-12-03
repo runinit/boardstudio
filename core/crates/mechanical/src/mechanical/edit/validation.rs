@@ -1,8 +1,17 @@
 //! Profile, mount, opening and dimension validation.
 
 use super::super::change::{MechanicalDimension, MechanicalMountCollection};
-use super::closure_hardware_mut;
 use crate::model::*;
+
+pub(super) fn closure_hardware_mut(
+    configuration: &mut MechanicalConfiguration,
+) -> Result<&mut InternalClosureHardware, String> {
+    configuration
+        .internal_gasket
+        .as_mut()
+        .map(|settings| &mut settings.hardware)
+        .ok_or_else(|| "Internal gasket closure hardware is no longer available.".into())
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ProfileTargetKind {

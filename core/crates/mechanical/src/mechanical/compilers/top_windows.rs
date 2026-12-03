@@ -16,10 +16,10 @@
 
 use super::super::clearance::resolve_top_interfaces;
 use super::super::datums::body_z_span;
-use super::super::gasket::case_finding;
+use super::super::gasket::shared::case_finding;
 use super::super::keepouts::edge_distance;
-use super::super::transform_part_points;
-use super::{LegacyCutDedup, push_prism_cut};
+use super::super::profiles::transform_part_points;
+use super::shared::{LegacyCutDedup, push_prism_cut};
 use crate::model::*;
 
 /// Minimum plate clearance ring around a top-interface body (mm).

@@ -155,7 +155,7 @@ pub fn is_switch_definition(
     part_parameters: Option<&BTreeMap<String, serde_json::Value>>,
 ) -> bool {
     matches!(definition.kind, PartKind::Switch)
-        || super::generator_switch_family(definition, part_parameters).is_some()
+        || super::profiles::generator_switch_family(definition, part_parameters).is_some()
         || definition
             .generator
             .as_ref()
@@ -253,8 +253,8 @@ pub fn mx_stabilizer_candidates(
                 return None;
             }
             let family = configuration.map_or_else(
-                || super::inferred_switch_family(part, definition),
-                |cfg| super::effective_family(cfg, part, definition),
+                || super::profiles::inferred_switch_family(part, definition),
+                |cfg| super::profiles::effective_family(cfg, part, definition),
             );
             if family != Some(MechanicalSwitchFamily::Mx) {
                 return None;

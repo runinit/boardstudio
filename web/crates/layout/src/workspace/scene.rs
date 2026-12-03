@@ -1,17 +1,13 @@
 //! Layout 2D SVG scene composition, rails, outline overlays, spacing ghost, and 3D toggle.
 
-use crate::objects::{self, LayoutWorkspaceState, TreeContext};
+use crate::objects::{self, TreeContext};
 use crate::outline::{OutlineInspectorData, OutlinePointCanvasOverlay, OutlineRuntimeHandle};
 use crate::workspace::canvas::{LayoutCanvasScene, SceneHighlights, SceneLayers, SceneViewport};
-use crate::workspace::canvas_adapter::LayoutPointer;
-use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
-use boardstudio_model::model::{OutlineBridge, Part, SceneDelta};
-use boardstudio_web_ui_model::AppStore;
+use boardstudio_application::ReadModel;
+use boardstudio_model::model::{OutlineBridge, SceneDelta};
 use boardstudio_web_ui_model::finding_navigation::FocusedFinding;
-use boardstudio_web_ui_model::selection::SelectionAdapter;
 use boardstudio_web_ui_model::split_focus;
 use boardstudio_web_ui_model::state::LayerVisibility;
-use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::viewport_3d::morph::render_morphed_stage;
 use boardstudio_web_ui_shared::viewport_3d::morph::use_stage_morph;
@@ -24,19 +20,20 @@ use boardstudio_web_ui_shared::{
 use dioxus::prelude::*;
 use std::rc::Rc;
 
+mod inputs;
 mod live_hits;
 mod overlays;
 mod stage_3d;
 #[cfg(test)]
 mod stage_tests;
 
+pub(crate) use inputs::{CanvasSelectionState, LayoutCanvasInputs, OutlineOverlay};
 use live_hits::layout_live_hit_overlay;
 use overlays::{
     finding_marker_draft, placement_preview, scene_placement_previews, use_layout_rails,
 };
 use stage_3d::{LayoutMorphProps, use_layout_assembly, use_projected_rail};
 
-pub(crate) use overlays::{CanvasSelectionState, OutlineOverlay};
 pub(crate) use overlays::{use_canvas_selection_state, use_outline_overlay};
 #[cfg(test)]
 pub(crate) use stage_3d::{Layout3dViewerInput, ProjectedStagePoint};
@@ -55,26 +52,6 @@ pub(crate) fn scene_layers(
         keycaps: !hidden.contains("Keycaps"),
         footprints: footprints && !hidden.contains("Footprints"),
     }
-}
-
-pub(crate) struct LayoutCanvasInputs<'a> {
-    pub store: AppStore,
-    pub layout_state: LayoutWorkspaceState,
-    pub scope: &'a Scope,
-    pub snapshot: &'a AcceptedSnapshot,
-    pub model: &'a ReadModel,
-    pub owner: &'a LayoutOwnerIdentity,
-    pub adapter: &'a SelectionAdapter,
-    pub camera: &'a SceneBounds,
-    pub svg: &'a SvgRef,
-    pub zoom_surface_size: Signal<(f64, f64)>,
-    pub handlers: &'a CanvasEventHandlers,
-    pub pointer: &'a LayoutPointer,
-    pub bundle: &'a crate::workspace::runtime_providers::LayoutRuntimeBundle,
-    pub overlay: &'a OutlineOverlay,
-    pub selection: &'a CanvasSelectionState,
-    pub canvas_aria_label: &'a str,
-    pub visible: &'a [&'a Part],
 }
 
 pub(crate) fn render_layout_canvas(

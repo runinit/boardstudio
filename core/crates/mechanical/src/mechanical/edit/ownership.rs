@@ -1,18 +1,20 @@
 //! Edit persistence and mirror-pair ownership: enable, disable, link, unlink and topology repair.
 
-use super::super::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 use super::super::features;
 use super::super::inputs::{effective_document_with_contours, effective_inputs_inner};
-use super::closures::{closure_proposals, project_changed, validate_supplied_template};
-use super::feature_lifecycle::{
-    feature_ids, pair_mut_at, physical_hardware, physical_hardware_mut,
+use super::feature_lifecycle::{find_feature_value, pair_mut_at, remove_feature};
+use super::identity::{identity_reservation_of, merge_identity_floor, reserved_identity_floor};
+use super::projection::{
+    closure_proposals, initialize_target_closures, owner_id, paired_index, project_changed,
+    validate_supplied_template,
 };
-use super::{
-    default_configuration, find_feature_value, identity_reservation_of, initialize_target_closures,
-    instance_configuration_mut, merge_identity_floor, owner_id, pair_at, pair_owner_ids,
-    paired_index, remove_feature, reserved_identity_floor,
+use super::types::{
+    feature_ids, instance_configuration_mut, pair_at, pair_index, pair_owner_ids,
+    physical_hardware, physical_hardware_mut,
 };
+use crate::mechanical::profiles::default_configuration;
 use crate::model::*;
+use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 
 /// Writes the effective configuration back to the target's stored slot.
 ///
@@ -299,7 +301,7 @@ pub(super) fn disable(
     board_id: &str,
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
-    let (_, instance) = super::resolve_target(doc, target)?;
+    let (_, instance) = crate::mechanical::types::resolve_target(doc, target)?;
     let already_disabled = match instance {
         Some(instance) => instance.mechanical_disabled && instance.mechanical.is_none(),
         None => {
@@ -374,7 +376,7 @@ pub(super) fn initialize_closures(
 ) -> Result<Vec<String>, String> {
     let inputs = effective_inputs_inner(doc, board_contours, target, false)?;
     let (effective, contours) = effective_document_with_contours(doc, target, board_contours)?;
-    let assembly = crate::mechanical::resolve(&effective, &contours);
+    let assembly = crate::mechanical::resolve::resolve(&effective, &contours);
     if (inputs.configuration.closure_mounts.is_some()
         || inputs.configuration.mount == MechanicalMount::Gasket)
         && !assembly.closure_holes_blocking_fabrication()
@@ -846,14 +848,6 @@ pub(super) fn unlink_mirror_pair(
 }
 
 /// The index of the mechanical pair that owns `instance_id`, if any.
-pub(super) fn pair_index(doc: &ProjectDoc, instance_id: &str) -> Option<usize> {
-    doc.hardware
-        .as_ref()?
-        .pairs
-        .iter()
-        .position(|pair| pair.members.iter().any(|member| member == instance_id))
-}
-
 /// Materializes both halves' visible models locally and clears their pair.
 ///
 /// Shared by explicit Unlink and by disabling a paired half, so both preserve the

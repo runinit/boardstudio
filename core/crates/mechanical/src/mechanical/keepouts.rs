@@ -1,9 +1,8 @@
 //! Board-space occupancy shared by the automatic case placement stages.
 
-use super::{
-    datums::EnclosureDatums, effective_family, is_switch_position, part_geometry::battery_keepout,
-    transform_part_points,
-};
+use super::datums::EnclosureDatums;
+use super::part_geometry::battery_keepout;
+use super::profiles::{effective_family, is_switch_position, transform_part_points};
 use crate::geometry2d::{centered_rect, overlaps, points_bounds, rect_corners};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
@@ -334,77 +333,6 @@ pub(crate) fn mount_z_band(mount: &Mount, top: f64, stack_range: (f64, f64)) -> 
             (top - height, top)
         }
         _ => stack_range,
-    }
-}
-
-/// The exact keepout-build sequence of the compiler's placement stage,
-/// shared with `live_interference::build_live_snapshot` so the live
-/// evaluator can never drift from the compiler (plan §3.2).
-pub(crate) fn build_keepouts(
-    resolver: &mut super::MechanicalResolver<'_>,
-    board: &Board,
-    contours: &[Contour],
-    frame_contours: &[Contour],
-) -> super::PlacementGeometry {
-    let pcb_bottom = -resolver.config.pcb_thickness;
-    let bottom_foam_z = pcb_bottom - resolver.config.bottom_foam_thickness;
-    let mut keepouts = KeepoutMap::from_configuration(resolver.config);
-    let mut geometry =
-        super::part_geometry::collect_part_geometry(resolver, board, contours, &mut keepouts);
-    let component_volumes = &mut geometry.component_volumes;
-    let profile_openings = &mut geometry.profile_openings;
-    let module_resolution = crate::modules::resolve(resolver.document, &resolver.config.board_id);
-    let part_volume_count = component_volumes.len();
-    let module_floor = resolver.collect_module_and_hardware(
-        board,
-        &module_resolution,
-        component_volumes,
-        profile_openings,
-        &mut keepouts,
-    );
-    for (index, (owner, volume)) in component_volumes.iter().enumerate() {
-        let kind = if index < part_volume_count {
-            KeepoutKind::ComponentBody
-        } else {
-            KeepoutKind::ModuleVolume
-        };
-        keepouts.add_volume(owner, kind, volume, resolver.config);
-    }
-    for opening in profile_openings {
-        keepouts.add_volume(
-            "",
-            KeepoutKind::PortAccessCorridor,
-            opening,
-            resolver.config,
-        );
-    }
-    let mut floor_z = bottom_foam_z.min(module_floor);
-    if super::dfm::bottom_rules(resolver.config).is_some() {
-        // Reserve room for sockets and trimmed leads even when a footprint
-        // supplies no vertical envelope. Deeper authored volumes lower it further.
-        const MIN_UNDER_PCB_CLEARANCE: f64 = 2.5;
-        floor_z = floor_z.min(pcb_bottom - MIN_UNDER_PCB_CLEARANCE);
-    }
-    floor_z = component_volumes
-        .iter()
-        .map(|(_, volume)| volume.z)
-        .fold(floor_z, f64::min);
-    let auto_openings = super::ports::openings(
-        resolver.document,
-        resolver.config,
-        frame_contours,
-        &mut floor_z,
-        &mut keepouts,
-        &mut resolver.result.diagnostics,
-    );
-
-    super::PlacementGeometry {
-        keepouts,
-        part_geometry: geometry,
-        part_volume_count,
-        modules: module_resolution,
-        auto_openings,
-        floor_z,
     }
 }
 

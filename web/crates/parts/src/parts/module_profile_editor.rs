@@ -3,7 +3,7 @@ use super::model_transform::{
     ModelTransformFieldset, ModelVector, model_transform_is_valid, model_vector, new_model,
     set_model_axis,
 };
-use super::{PartsSelection, PartsSelectionGeneration};
+use super::state::{PartsSelection, PartsSelectionGeneration};
 use crate::parts_custom_definition::{CapturedPartsOwner, replacement_commit};
 use crate::{presentation::WorkspaceState, runtime::Runtime};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope};

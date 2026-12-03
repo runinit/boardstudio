@@ -4,6 +4,7 @@ use crate::geometry2d::{polygon_distance, ring_distance as edge_distance, segmen
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 mod edits;
+use edits::color_valid;
 pub(crate) use edits::{apply_edit, apply_key_edit};
 
 fn mount_for_family(family: MechanicalSwitchFamily) -> Option<KeycapMount> {
@@ -28,9 +29,6 @@ fn finding(id: String, message: String, targets: Vec<String>, severity: Severity
         severity,
         scope: Scope::Case,
     }
-}
-fn color_valid(value: &str) -> bool {
-    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|c| c.is_ascii_hexdigit())
 }
 pub(crate) fn binding_legend(binding: &str) -> String {
     let Some(code) = binding.strip_prefix("&kp ") else {

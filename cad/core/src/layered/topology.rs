@@ -1,12 +1,10 @@
 use super::bands::canonical_f64_bits;
-use super::brep::{Point3, Vector3};
-use super::{
-    Feature,
-    brep::{
-        self, Edge, EdgeCurve, EdgeUse, Face, Region, Ring as EdgeRing, Strip, Support, Topology,
-    },
-    contours::{self, Profile, Ring},
+use super::brep::{
+    self, Edge, EdgeCurve, EdgeUse, Face, Point3, Region, Ring as EdgeRing, Strip, Support,
+    Topology, Vector3,
 };
+use super::contours::{self, Profile, Ring};
+use super::feature::Feature;
 use cavalier_contours::polyline::*;
 use cgmath::{EuclideanSpace, InnerSpace};
 use std::{
@@ -1061,8 +1059,8 @@ mod tests {
 
     #[test]
     fn conical_partitions_keep_an_existing_exact_vertex_on_each_radius() {
-        let lower = super::super::circle([0., 0.], 4., "cone");
-        let upper = super::super::circle([0., 0.], 2., "cone");
+        let lower = super::super::feature::circle([0., 0.], 4., "cone");
+        let upper = super::super::feature::circle([0., 0.], 2., "cone");
         let profile = |ring| contours::from_rings(vec![(ring, true)]).unwrap();
         let band = Band {
             low: 1.,
@@ -1113,8 +1111,8 @@ mod tests {
     #[test]
     fn partition_points_merge_shared_xy_with_different_circle_sources() {
         // Two circles through (2,0) with different centers and radii.
-        let outer = super::super::circle([0., 0.], 2., "outer");
-        let inner = super::super::circle([1., 0.], 1., "inner");
+        let outer = super::super::feature::circle([0., 0.], 2., "outer");
+        let inner = super::super::feature::circle([1., 0.], 1., "inner");
         let index = partition_points(&[cap_at(0., outer), cap_at(2., inner)], &[]);
         let shared = index.points.iter().find(|p| p.xy == [2., 0.]).unwrap();
         assert!(shared.lines.is_empty());

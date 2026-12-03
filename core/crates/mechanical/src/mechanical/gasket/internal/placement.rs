@@ -1,5 +1,9 @@
 //! Plan support groups on usable straight runs, independently of compass-side quotas.
-use super::*;
+use super::super::shared::*;
+use super::constants::*;
+use super::tabs::nearest;
+use crate::geometry2d::{distance, scale};
+use crate::model::*;
 
 const STRAIGHTNESS_TOLERANCE: f64 = 0.1;
 /// Slack for comparing accumulated run lengths, so a one-ulp coordinate change cannot flip a threshold.

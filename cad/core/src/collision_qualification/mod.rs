@@ -5,34 +5,18 @@ mod query;
 mod source;
 #[cfg(test)]
 mod tests;
+mod types;
 
-use crate::ImportedStep;
+use crate::step::ImportedStep;
 use exact::*;
 use num_rational::BigRational as Q;
 use num_traits::{Signed, Zero};
 use std::collections::{BTreeMap, BTreeSet};
+use types::{QualifiedSurface, SurfaceBound};
 
 const IDENTITY: [f64; 16] = [
     1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
 ];
-
-#[derive(Debug)]
-struct SurfaceBound {
-    direct_mm: f64,
-    precision_mm: f64,
-    total_mm: f64,
-}
-struct QualifiedSurface {
-    triangles: Vec<FTriangle>,
-    #[cfg(test)]
-    tags: Vec<usize>,
-    bound: SurfaceBound,
-    source_hull: [Point; 2],
-    #[cfg(test)]
-    transform_rounding_mm: f64,
-    #[cfg(test)]
-    repair_displacement_mm: Option<f64>,
-}
 fn transform(p: &Point, m: &[Q; 16]) -> Point {
     std::array::from_fn(|i| &m[i] * &p[0] + &m[i + 4] * &p[1] + &m[i + 8] * &p[2] + &m[i + 12])
 }
@@ -213,15 +197,17 @@ pub(crate) fn asset_bound(model: &ImportedStep) -> Result<[f64; 3], Vec<String>>
     .map_err(|reason| vec![reason.into()])
 }
 
-fn local_positions(owner: &crate::qualification::PreparedAnalysisMesh) -> &[FPoint] {
-    use crate::qualification::PreparedAnalysisView;
+fn local_positions(owner: &crate::qualification::types::PreparedAnalysisMesh) -> &[FPoint] {
+    use crate::qualification::types::PreparedAnalysisView;
     match owner.export_view() {
         PreparedAnalysisView::Generated(view) => view.emission.positions_mm_f64.as_chunks::<3>().0,
         PreparedAnalysisView::Vendor(view) => view.positions_mm_f64,
     }
 }
-fn final_triangle_count(owner: &crate::qualification::PreparedAnalysisMesh) -> Option<usize> {
-    use crate::qualification::PreparedAnalysisView;
+fn final_triangle_count(
+    owner: &crate::qualification::types::PreparedAnalysisMesh,
+) -> Option<usize> {
+    use crate::qualification::types::PreparedAnalysisView;
     let (positions, tags) = match owner.export_view() {
         PreparedAnalysisView::Generated(view) => (
             view.emission.positions_mm_f64.len(),
@@ -235,14 +221,14 @@ fn final_triangle_count(owner: &crate::qualification::PreparedAnalysisMesh) -> O
     (positions != 0 && positions.is_multiple_of(9) && tags == positions / 9).then_some(tags)
 }
 fn world_surface(
-    owner: &crate::qualification::PreparedAnalysisMesh,
+    owner: &crate::qualification::types::PreparedAnalysisMesh,
     row: [f64; 16],
     world: &[FPoint],
 ) -> Check<(
-    crate::qualification::WorldSourceBound,
+    crate::qualification::types::WorldSourceBound,
     Option<QualifiedSurface>,
 )> {
-    use crate::qualification::{SourceQualification, WorldSourceBound};
+    use crate::qualification::types::{SourceQualification, WorldSourceBound};
     let (matrix, norm_squared) = affine(row)?;
     // prepared_pair checked the local, row and world coordinate ranges. Once
     // the row passes affine validation, only a bounded source needs rounding.
@@ -315,11 +301,11 @@ fn world_surface(
     Ok((report, Some(source)))
 }
 pub(crate) fn prepared_pair(
-    owners: [&crate::qualification::PreparedAnalysisMesh; 2],
+    owners: [&crate::qualification::types::PreparedAnalysisMesh; 2],
     rows: [[f64; 16]; 2],
-    limits: crate::qualification::Limits,
-) -> crate::qualification::QueryEvidence {
-    use crate::qualification::{
+    limits: crate::qualification::types::Limits,
+) -> crate::qualification::types::QueryEvidence {
+    use crate::qualification::types::{
         ContactBoxPair, ContactRegion, Containment, MeshDistance, QueryEvidence, WorldSourceBound,
     };
     let unknown = |reason: &str| QueryEvidence {
@@ -405,8 +391,8 @@ pub(crate) fn prepared_pair(
             right_lower,
         }) = query::slab(a, b)
         {
-            report.containment = crate::qualification::Containment::RuledOut {
-                evidence: crate::qualification::ContainmentExclusion::Slab {
+            report.containment = crate::qualification::types::Containment::RuledOut {
+                evidence: crate::qualification::types::ContainmentExclusion::Slab {
                     axis: axis as u32,
                     left_upper_mm: left_upper,
                     right_lower_mm: right_lower,

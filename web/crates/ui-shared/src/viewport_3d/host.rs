@@ -6,7 +6,9 @@ mod interaction;
 mod scene;
 
 use canvas::*;
+pub(crate) use controls::ViewerCanvasContext;
 use controls::ViewerOverlayConfig;
+pub use controls::{AssemblyView, RenderMode, TransientView, ViewportHandle};
 pub(super) use scene::layout_delivered_parts;
 use scene::*;
 
@@ -44,24 +46,6 @@ pub struct ViewerFocusRequest {
     pub revision: u64,
     pub navigation_id: u64,
     pub target_ids: Vec<String>,
-}
-
-/// Geometry-only edit handle projected into the renderer. Workspaces keep
-/// their own typed handle targets and map them onto `edit_group`, the
-/// edit-mode toggle index that reveals the handle.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ViewportHandle {
-    pub id: String,
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub tangent_x: f32,
-    pub tangent_y: f32,
-    pub normal_x: f32,
-    pub normal_y: f32,
-    pub length: f32,
-    pub invalid: bool,
-    pub edit_group: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -627,63 +611,6 @@ pub enum ViewportSource {
     Parts(Rc<PartsPreviewSnapshot>, Option<Element>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ViewerCanvasContext {
-    Case,
-    Parts,
-    Layout,
-    Pcb,
-    Keymap,
-    Keycaps,
-}
-
-impl ViewerCanvasContext {
-    fn accessible_name(self) -> &'static str {
-        match self {
-            Self::Case => {
-                "Interactive 3D Case preview. Click a visible body to select its current mapped item; use the controls to navigate and change display."
-            }
-            Self::Parts => {
-                "Interactive 3D Parts sample preview. Navigate the isolated read-only sample; it cannot edit the active project."
-            }
-            Self::Layout => {
-                "Interactive 3D Layout PCB assembly. Click a visible component to select its current Layout part; use the controls to navigate and change display."
-            }
-            Self::Pcb => {
-                "Interactive 3D PCB assembly. Click a visible component to select its current PCB part; use the controls to navigate and change display."
-            }
-            Self::Keymap => {
-                "Interactive 3D Keymap board preview. Click a visible current-board component or key to select it."
-            }
-            Self::Keycaps => {
-                "Interactive 3D Keycaps board preview. Click a visible current-board component or key to select it."
-            }
-        }
-    }
-
-    pub(crate) fn fit_label(self) -> &'static str {
-        match self {
-            Self::Parts => "Fit sample",
-            Self::Case => "Fit case",
-            Self::Layout => "Fit layout",
-            Self::Pcb => "Fit PCB",
-            Self::Keymap => "Fit Keymap",
-            Self::Keycaps => "Fit Keycaps",
-        }
-    }
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Parts => "Parts sample",
-            Self::Case => "Case",
-            Self::Layout => "Layout",
-            Self::Pcb => "PCB",
-            Self::Keymap => "Keymap",
-            Self::Keycaps => "Keycaps",
-        }
-    }
-}
-
 pub(crate) const fn layout_viewer_context(workspace: Workspace) -> ViewerCanvasContext {
     match workspace {
         Workspace::Pcb => ViewerCanvasContext::Pcb,
@@ -892,47 +819,6 @@ impl ViewportSource {
                 preview.lease.matches(&preview.owner)
                     && runtime.parts_preview_snapshot_is_current(preview)
             }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
-#[strum(serialize_all = "lowercase")]
-pub enum AssemblyView {
-    Assembled,
-    Exploded,
-    Section,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
-#[strum(serialize_all = "lowercase")]
-pub enum RenderMode {
-    Shaded,
-    Wireframe,
-    Hybrid,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TransientView {
-    pub assembly: AssemblyView,
-    pub mode: RenderMode,
-    pub explode_amount: f32,
-    pub section_plane: &'static str,
-    pub section_position: f32,
-    pub show_section_plane: bool,
-    pub show_hidden: bool,
-}
-
-impl Default for TransientView {
-    fn default() -> Self {
-        Self {
-            assembly: AssemblyView::Assembled,
-            mode: RenderMode::Hybrid,
-            explode_amount: 1.0,
-            section_plane: "YZ",
-            section_position: 0.0,
-            show_section_plane: true,
-            show_hidden: false,
         }
     }
 }

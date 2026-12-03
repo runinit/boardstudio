@@ -5,11 +5,11 @@
 //! owner while retaining their existing, distinct Core preview producers.
 
 use crate::bundled_models::model_extension;
+use crate::fingerprint::content_fingerprint;
 use crate::model_delivery::{
     PreviewLease, PreviewSlot, capture_board_contours, capture_board_preview_request,
     impl_preview_snapshot,
 };
-use crate::runtime::content_fingerprint;
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::Contour;
 use boardstudio_model::model::{Part, PcbPreview, ProjectDoc, Transform, Vec2};
@@ -667,11 +667,20 @@ mod native_preview_pick_tests {
             request_token: "request-9".into(),
         };
         let lease = CasePreviewOwnerLease::new(owner.clone());
+        let empty_scene: std::sync::Arc<boardstudio_model::model::SceneDelta> = std::sync::Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "revision": 0, "transactionId": "fixture", "changedIds": [],
+                "transforms": [], "matrixScenes": [], "contours": [], "boardContours": [],
+                "boardReadiness": [], "findings": [],
+                "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
+            }))
+            .unwrap(),
+        );
         let preview = NativePreviewSnapshot {
             content_fingerprint: [0; 32],
             owner,
             lease,
-            inputs: Rc::new((document, crate::test_support::empty_scene(0))),
+            inputs: Rc::new((document, empty_scene)),
             path_assets: BTreeMap::new(),
             pcb: Rc::new(CaseSceneBase::new(board_preview, vec![], None)),
         };
@@ -705,7 +714,6 @@ mod capture_error_tests {
 
     #[test]
     fn missing_board_source_only_reports_to_the_captured_owner() {
-        let runtime = crate::runtime::Runtime::new().unwrap();
         let (mut document, _) = super::native_preview_pick_tests::source();
         document.parts.clear();
         document.boards[0].part_ids.clear();
@@ -721,9 +729,37 @@ mod capture_error_tests {
             elevation: 0.0,
             model_assets: Default::default(),
         });
-        runtime.open_project(document);
-        let snapshot = runtime.model().accepted.unwrap();
-        let scope = runtime.scope().unwrap();
+        let board_id = document.boards[0].id.clone();
+        let document_id = document.id.clone();
+        let session_epoch = boardstudio_application::SessionEpoch(1);
+        let empty_scene: Arc<boardstudio_model::model::SceneDelta> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "revision": document.revision,
+                "transactionId": "fixture",
+                "changedIds": [],
+                "transforms": [],
+                "matrixScenes": [],
+                "contours": [],
+                "boardContours": [],
+                "boardReadiness": [],
+                "findings": [],
+                "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
+            }))
+            .unwrap(),
+        );
+        let snapshot = AcceptedSnapshot {
+            token: SnapshotToken(1),
+            session_epoch,
+            document: Arc::new(document),
+            scene: empty_scene,
+        };
+        let scope = Scope {
+            session_epoch,
+            scope_epoch: 0,
+            document_id,
+            board_id,
+            instance_id: None,
+        };
         let error = capture_native_preview(&snapshot, &scope, 1, "capture".into())
             .err()
             .unwrap();

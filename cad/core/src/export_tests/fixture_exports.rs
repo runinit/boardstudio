@@ -1,9 +1,10 @@
 //! Reference faces constructed from authored geometry, never from the emitted STEP or a mesh.
+use crate::export::{StepBody, export_step, export_step_bodies};
+use crate::layered::build_layered_case as build_case;
 use crate::step_accuracy::{
     FixtureEdge as Edge, FixtureFace as Face, FixtureSurface as Surface, compare_fixture,
     direct_product_solid_counts,
 };
-use crate::{StepBody, build_case, export_step, export_step_bodies};
 use boardstudio_contracts::{PreparedCaseAssemblyIR, PreparedCaseIR};
 use std::f64::consts::PI;
 
@@ -298,19 +299,19 @@ fn circle_and_half_disc_emitted_faces_match_analytic_trims() {
     )];
     let text = step(&half);
     compare_fixture(&text, &reference).unwrap();
-    let records = super::StepRecords::parse(&text);
+    let records = super::helpers::StepRecords::parse(&text);
     assert_eq!(records.named("CIRCLE").count(), 2);
     let (_, circle) = records.named("CIRCLE").next().unwrap();
-    let placement = records.args(super::id(&circle[1]), "AXIS2_PLACEMENT_3D");
-    let axis = super::id(&placement[2]);
+    let placement = records.args(super::helpers::id(&circle[1]), "AXIS2_PLACEMENT_3D");
+    let axis = super::helpers::id(&placement[2]);
     let z = records.xyz(axis, "DIRECTION")[2];
     let opposite =
-        super::replace_record(&text, axis, &format!("DIRECTION('', (0., 0., {:?}));", -z));
+        super::helpers::replace_record(&text, axis, &format!("DIRECTION('', (0., 0., {:?}));", -z));
     assert!(
         compare_fixture(&opposite, &reference).is_err(),
         "opposite half of the circle"
     );
-    let imported = super::assert_step_round_trip(&text, [[0., -2., 0.], [2., 2., 2.]], 4);
+    let imported = super::helpers::assert_step_round_trip(&text, [[0., -2., 0.], [2., 2., 2.]], 4);
     assert!(imported.accuracy().mesh_closed_oriented);
 }
 #[test]
@@ -333,7 +334,7 @@ fn curved_products_keep_identity_without_widening_planar_reader() {
         .unwrap(),
     )
     .unwrap();
-    let children = super::assembly_child_geometry(&text);
+    let children = super::helpers::assembly_child_geometry(&text);
     compare_fixture(
         &children,
         &[("vik", vik_reference()), ("slot", slot_reference())],
@@ -466,7 +467,7 @@ fn current_assembled_gasket_pair_keeps_placed_faces_and_material() {
         ("gasket-tray", gasket_reference()),
         ("gasket-lid", gasket_lid_reference()),
     ];
-    let imported = crate::import_step(text.as_bytes().to_vec()).unwrap();
+    let imported = crate::step::import_step(text.as_bytes().to_vec()).unwrap();
     assert_eq!(imported.bounds(), [[0., 0., 0.], [60., 40., 20.]]);
     assert_eq!(imported.occurrence_count(), 2);
     assert_eq!(
@@ -476,7 +477,7 @@ fn current_assembled_gasket_pair_keeps_placed_faces_and_material() {
             .map(|(_, faces)| faces.len())
             .sum::<usize>(),
     );
-    let children = super::assembly_child_geometry(&text);
+    let children = super::helpers::assembly_child_geometry(&text);
     compare_fixture(&children, &reference).unwrap();
     assert_eq!(
         direct_product_solid_counts(&children).unwrap(),
@@ -502,12 +503,12 @@ fn current_assembled_gasket_pair_keeps_placed_faces_and_material() {
             assert_eq!(solid.contains(point), material);
         }
     }
-    let shifted = super::map_points(&children, |mut p| {
+    let shifted = super::helpers::map_points(&children, |mut p| {
         p[2] += 1.;
         p
     });
     assert!(compare_fixture(&shifted, &reference).is_err());
-    let wrong_depth = super::map_points(&children, |mut p| {
+    let wrong_depth = super::helpers::map_points(&children, |mut p| {
         if p[2] == 7.5 {
             p[2] = 7.25;
         }

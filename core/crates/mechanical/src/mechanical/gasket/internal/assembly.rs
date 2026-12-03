@@ -1,4 +1,12 @@
-use super::*;
+use super::super::shared::*;
+use super::constants::*;
+use super::envelope::{inset_plate_contours, tag_last_gasket_body};
+use super::state::InternalGasket;
+use crate::geometry2d::{add, inside_outline, overlaps, points_bounds, scale};
+use crate::mechanical::dfm;
+use crate::mechanical::profiles::plate_case_ir;
+use crate::mechanical::types::expanded_outline;
+use crate::model::*;
 
 impl InternalGasket<'_> {
     /// Floor hard-stop bosses beneath component-free PCB zones. Each stop tops

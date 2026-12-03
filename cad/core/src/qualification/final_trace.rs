@@ -1,6 +1,6 @@
 //! Generated qualification in body-local coordinates, including native elevation and placement.
 
-use crate::profile::{ExactModel, GeneratedAnalysisMesh};
+use crate::model::{ExactModel, GeneratedAnalysisMesh};
 
 mod cylinder_proof;
 

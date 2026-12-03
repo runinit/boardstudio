@@ -1,5 +1,5 @@
-use super::QualifiedSurface;
 use super::exact::*;
+use super::types::QualifiedSurface;
 use num_rational::BigRational as Q;
 use num_traits::{ToPrimitive, Zero};
 use std::cmp::Ordering;

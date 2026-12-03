@@ -39,21 +39,13 @@ use boardstudio_model::model::{
     PrepareExportRequest, PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc,
 };
 
-use crate::platform::{
-    self, CadWorker, DocumentStore, Files as _, SaveError, SavedProject, Scheduler as _,
-    StorageToken,
-};
+use crate::platform::{self, CadWorker, DocumentStore, Files as _, SavedProject, Scheduler as _};
 use boardstudio_web_host::cad_jobs::{
     CadCollisionQuery, CadGeneratedAnalysis, CadGeneratedAnalysisRequest, CadJobError,
     CadOperation, CadRequest, CadResult, CadSnapshotIdentity, CadStepImportOptions, CadVendorStep,
     MAX_SAFE_INTEGER, captured_case_inputs_cached, captured_pcb_source, prepare_captured_case,
     validate_reply,
 };
-
-pub(crate) fn content_fingerprint(input: &impl serde::Serialize) -> Option<[u8; 32]> {
-    let bytes = serde_json::to_vec(input).ok()?;
-    Some(boardstudio_core_kernel::hash::sha256_bytes(&bytes))
-}
 
 fn new_cad_worker() -> Result<Rc<CadWorker>, String> {
     platform::new_cad_worker().map(Rc::new)
@@ -116,7 +108,7 @@ struct PhysicalStepAssembly {
 
 pub use crate::case_generation_lifecycle::CadScene;
 pub use crate::case_preview::NativeCasePreviewKey;
-pub use sources::keycaps_input_fingerprint;
+pub use crate::types::keycaps_input_fingerprint;
 
 #[derive(Clone, Debug)]
 pub struct KeycapsPreviewInput {
@@ -148,7 +140,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
-    pin::Pin,
     rc::{Rc, Weak},
 };
 
@@ -218,42 +209,7 @@ fn pcb_wiring_is_applied(document: &ProjectDoc, plan: &ElectricalPlan) -> bool {
             .all(|net| current.contains(&net) && board.net_ids.contains(&net.id))
 }
 
-/// The document persistence port: the save Runtime performs for Session `Persist` effects.
-/// Loading, listing, deleting and the active-project preference stay on the browser store.
-/// Production saves through IndexedDB; tests install the in-process memory adapter from
-/// `in_process_support`.
-pub trait DocumentPersistence {
-    fn observed_token(&self, id: &str) -> Option<StorageToken>;
-    fn observe_token(&self, id: String, token: StorageToken);
-
-    fn save_document<'a>(
-        &'a self,
-        document: &'a ProjectDoc,
-        assets: &'a BTreeMap<String, Vec<u8>>,
-        expected: Option<&'a StorageToken>,
-    ) -> Pin<Box<dyn Future<Output = Result<StorageToken, SaveError>> + 'a>>;
-}
-
-impl DocumentPersistence for DocumentStore {
-    fn observed_token(&self, id: &str) -> Option<StorageToken> {
-        DocumentStore::observed_token(self, id)
-    }
-
-    fn observe_token(&self, id: String, token: StorageToken) {
-        DocumentStore::observe_token(self, id, token);
-    }
-
-    fn save_document<'a>(
-        &'a self,
-        document: &'a ProjectDoc,
-        assets: &'a BTreeMap<String, Vec<u8>>,
-        expected: Option<&'a StorageToken>,
-    ) -> Pin<Box<dyn Future<Output = Result<StorageToken, SaveError>> + 'a>> {
-        Box::pin(async move {
-            DocumentStore::save_document_expected(self, document, assets, expected).await
-        })
-    }
-}
+pub use crate::types::DocumentPersistence;
 
 impl PartialEq for CadScene {
     fn eq(&self, other: &Self) -> bool {
@@ -338,7 +294,7 @@ pub struct Runtime {
     storage: state::StorageState,
     workers: state::CadWorkerPool,
     #[cfg(target_arch = "wasm32")]
-    mechanical_worker: sources::MechanicalWorkerLane,
+    mechanical_worker: crate::mechanical_worker::MechanicalWorkerLane,
     previews: state::PreviewState,
     collision: state::CollisionState,
     #[cfg(any(test, feature = "test-support"))]
@@ -913,7 +869,7 @@ impl Drop for Runtime {
 #[path = "collision_check.rs"]
 mod collision_check;
 
-pub use collision_check::{CollisionCheckInput, CollisionCheckReport};
+pub use crate::types::{CollisionCheckInput, CollisionCheckReport};
 
 pub fn deployment_prefix() -> Result<&'static str, String> {
     platform::deployment_prefix()

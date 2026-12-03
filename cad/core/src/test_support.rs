@@ -1,6 +1,6 @@
 //! Fixtures that build prepared cases the way Core hands them to the kernel, so kernel
 //! tests exercise `build_case` and not a second builder.
-use crate::{ExactModel, build_case};
+use crate::{layered::build_layered_case as build_case, profile::ExactModel};
 use boardstudio_contracts::{
     BodyOp, CaseBody, CaseFeature, CaseKind, ExactRing, Mount, MountKind, PreparedCaseIR,
     PreparedCaseRegion, RingSegment, Vec2, Vec3,

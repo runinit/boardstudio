@@ -206,3 +206,26 @@ pub(crate) fn infused_model(
         xyz(rotation),
     ))
 }
+
+impl SexprWriter {
+    pub fn model_inf(
+        &mut self,
+        p: &RenderContext<'_>,
+        pfx: &str,
+        side_param: &str,
+        defaults: ModelDefaults,
+    ) -> Result<&mut Self> {
+        self.raw(&infused_model(
+            p,
+            ModelParams {
+                filename: &format!("{pfx}_3dmodel_filename"),
+                scale: &format!("{pfx}_3dmodel_xyz_scale"),
+                rotation: &format!("{pfx}_3dmodel_xyz_rotation"),
+                offset: &format!("{pfx}_3dmodel_xyz_offset"),
+                side: side_param,
+            },
+            defaults,
+        )?);
+        Ok(self)
+    }
+}

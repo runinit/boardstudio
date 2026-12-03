@@ -1,5 +1,9 @@
 //! Access-opening and opening-vertex changes.
-use super::*;
+use super::super::identity::{IdentityFloor, reserve_opening_identity, reserve_vertex_identity};
+use super::super::validation::{find_item_mut, validate_dimension, validate_openings};
+use super::types::{OPENING_UNAVAILABLE, VERTEX_UNAVAILABLE, remove_item};
+use crate::model::*;
+use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalDimension};
 
 fn opening_mut<'a>(
     openings: &'a mut [MechanicalOpening],

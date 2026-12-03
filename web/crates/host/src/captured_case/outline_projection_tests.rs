@@ -1,8 +1,9 @@
 use super::tests::wire;
 use super::*;
 use boardstudio_core_kernel::{generators, geometry};
-use boardstudio_core_mechanical::mechanical;
+use boardstudio_core_mechanical::mechanical::{self, ClosureProposalCache};
 use boardstudio_model::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
+use boardstudio_web_worker_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
 use serde_json::json;
 
 fn tabbed_board() -> ProjectDoc {

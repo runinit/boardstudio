@@ -1,8 +1,8 @@
 //! Tessellate the validated layer boundaries in model coordinates.
 use super::bands::canonical_f64_bits;
+use super::brep::wrap_angle;
 use super::brep::{EdgeCurve, EdgeUse, Face, Point3, Strip, Support, Topology, Vector3};
-use super::brep3d::wrap_angle;
-use crate::profile::closed_oriented_shell_triangle_iter;
+use crate::model::closed_oriented_shell_triangle_iter;
 use boardstudio_contracts::{ExportMeshOptions, Pose3};
 use cgmath::InnerSpace;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
@@ -525,7 +525,7 @@ fn triangulate_2d(
 
 /// Extrudes a CCW exterior with CW holes, keeping cap and wall vertices identical.
 pub(super) fn append_sheet(
-    mesh: &mut crate::MeshBuffers,
+    mesh: &mut crate::mesh::MeshBuffers,
     rings: Vec<Vec<Point2<f64>>>,
     low: f64,
     high: f64,

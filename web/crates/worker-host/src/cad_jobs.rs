@@ -2,6 +2,7 @@
 use crate::cad_qualification::{
     self, AnalysisMesh, AnalysisRef, SourceQualification, ValidatedQueryQualification,
 };
+pub use crate::cad_qualification::{CadCollisionMeshPair, CadSnapshotIdentity};
 pub use boardstudio_contracts::{
     CadStepImportOptions, ClosestPointsWitness as CadClosestPointsWitness,
     ContactWitness as CadContactWitness, ExportMeshOptions, ExportMeshQuality,
@@ -16,17 +17,6 @@ use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CadSnapshotIdentity {
-    pub token: u64,
-    pub session_epoch: u64,
-    pub document_id: String,
-    pub board_id: String,
-    pub instance_id: Option<String>,
-    pub revision: u64,
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum CadOperation {
@@ -38,14 +28,6 @@ pub enum CadOperation {
     ReadStep,
     AnalyzeGeneratedBody,
     CollisionQuery,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CadCollisionMeshPair {
-    pub left_positions_mm_f64: Vec<f64>,
-    pub left_triangle_face_occurrence_indices: Vec<u32>,
-    pub right_positions_mm_f64: Vec<f64>,
-    pub right_triangle_face_occurrence_indices: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

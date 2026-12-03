@@ -780,7 +780,7 @@ fn is_vik_part(definition: &PartDefinition) -> bool {
             .is_some_and(|profile| profile.vik_role.is_some())
 }
 
-fn is_assembly_snapshot(definition: &PartDefinition) -> bool {
+pub fn is_assembly_snapshot(definition: &PartDefinition) -> bool {
     if definition.kicad_source.is_some() {
         return false;
     }

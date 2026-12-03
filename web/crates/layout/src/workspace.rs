@@ -11,6 +11,7 @@ mod pending_picks;
 mod runtime_providers;
 mod scene;
 mod selection_handlers;
+mod types;
 mod view;
 
 #[cfg(any(test, feature = "test-support"))]

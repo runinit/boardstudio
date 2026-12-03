@@ -1,122 +1,20 @@
+use crate::export::export_step;
+use crate::test_support::{ProfileInput, ProfileKind, ProfileRegion, build_profile};
 use crate::test_support::{
     bounds_of, clip_plane, cross_bore, exact_rect, exact_rounded_rect, extrude, extrude_holed,
     ops_case, rectangle as rect_poly, step_rabbet, subtract_cone, subtract_cylinder,
     subtract_prism, union_cylinder,
 };
-use crate::{ProfileInput, ProfileKind, ProfileRegion, build_profile, export_step};
 use boardstudio_contracts::{
     ExportMeshOptions, MAX_COORDINATE_MM, Pose3, StlVerificationReport, Vec2, Vec3,
 };
-use std::collections::{BTreeMap, BTreeSet};
-use step_p21::ast::{EntityInstance, Exchange, Name, Parameter, Record};
-
-pub(crate) struct StepRecords(BTreeMap<u64, Vec<Record>>);
-
-impl StepRecords {
-    pub(crate) fn parse(text: &str) -> Self {
-        let exchange: Exchange = text.parse().expect("valid independent Part 21 parse");
-        Self(
-            exchange
-                .data
-                .into_iter()
-                .flat_map(|section| section.entities)
-                .map(|entity| match entity {
-                    EntityInstance::Simple { id, record } => (id, vec![record]),
-                    EntityInstance::Complex { id, subsuper } => (id, subsuper.0),
-                })
-                .collect(),
-        )
-    }
-
-    pub(crate) fn named<'a>(
-        &'a self,
-        name: &'a str,
-    ) -> impl Iterator<Item = (u64, &'a [Parameter])> {
-        self.0.iter().filter_map(move |(&id, records)| {
-            records
-                .iter()
-                .find(|record| record.name.as_str() == name)
-                .map(|record| (id, list(&record.parameter)))
-        })
-    }
-
-    pub(crate) fn args(&self, id: u64, name: &str) -> &[Parameter] {
-        let record = self.0[&id]
-            .iter()
-            .find(|record| record.name.as_str() == name)
-            .unwrap_or_else(|| panic!("required {name} at #{id}"));
-        list(&record.parameter)
-    }
-
-    pub(crate) fn xyz(&self, id: u64, name: &str) -> [f64; 3] {
-        let coordinates = list(&self.args(id, name)[1]);
-        assert_eq!(coordinates.len(), 3);
-        std::array::from_fn(|axis| num(&coordinates[axis]))
-    }
-}
-
-pub(crate) fn list(p: &Parameter) -> &[Parameter] {
-    match p {
-        Parameter::List(p) => p,
-        _ => panic!("expected Part 21 list"),
-    }
-}
-
-pub(crate) fn id(p: &Parameter) -> u64 {
-    match p {
-        Parameter::Ref(Name::Entity(id)) => *id,
-        _ => panic!("expected Part 21 reference"),
-    }
-}
-
-pub(crate) fn num(p: &Parameter) -> f64 {
-    match p {
-        Parameter::Real(v) => *v,
-        Parameter::Integer(v) => *v as f64,
-        _ => panic!("expected Part 21 number"),
-    }
-}
-
-pub(crate) fn step_text(model: &crate::ExactModel) -> String {
-    String::from_utf8(export_step(model).expect("exact STEP export")).unwrap()
-}
-
-pub(crate) fn assert_step_round_trip(
-    text: &str,
-    bounds: [[f64; 3]; 2],
-    faces: usize,
-) -> crate::ImportedStep {
-    let imported = crate::import_step(text.as_bytes().to_vec()).expect("generated STEP round-trip");
-    assert_eq!(imported.solid_count(), 1);
-    assert_eq!(imported.occurrence_count(), 1);
-    assert_eq!(imported.source_faces().len(), faces);
-    assert_eq!(imported.face_occurrences().len(), faces);
-    assert_eq!(
-        imported
-            .triangle_faces()
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len(),
-        faces,
-    );
-    assert!(imported.accuracy().bounds_from_source_geometry);
-    for (actual, expected) in imported
-        .bounds()
-        .into_iter()
-        .flatten()
-        .zip(bounds.into_iter().flatten())
-    {
-        assert!(
-            (actual - expected).abs() < 1.0e-6,
-            "bound {actual} != {expected}"
-        );
-    }
-    imported
-}
+mod helpers;
+pub(crate) use helpers::*;
+use step_p21::ast::{Exchange, Parameter};
 
 #[test]
 fn step_holed_caps_label_only_the_exterior_as_outer() {
-    let model = crate::build_case(&crate::test_support::plate()).unwrap();
+    let model = crate::layered::build_layered_case(&crate::test_support::plate()).unwrap();
     let text = step_text(&model);
     let records = StepRecords::parse(&text);
     assert_eq!(
@@ -151,7 +49,11 @@ fn rectangle(x: f64, y: f64, width: f64, height: f64) -> ProfileRegion {
     }
 }
 
-fn plate_profile(base_z: f64, thickness: f64, regions: Vec<ProfileRegion>) -> crate::ExactModel {
+fn plate_profile(
+    base_z: f64,
+    thickness: f64,
+    regions: Vec<ProfileRegion>,
+) -> crate::profile::ExactModel {
     build_profile(ProfileInput {
         kind: ProfileKind::Plate,
         base_z,
@@ -192,7 +94,7 @@ fn posed_mesh_and_stl_share_world_geometry_and_keep_stl_watertight() {
     };
     let model = plate_profile(0., 2., vec![rectangle(0., 0., 8., 5.)]);
     let options = ExportMeshOptions::default();
-    let (_, local_stl) = crate::export_stl_with_report(&model, options).unwrap();
+    let (_, local_stl) = crate::export::export_stl_with_report(&model, options).unwrap();
     let model = model.with_pose(pose);
     // A quarter turn about Z after tilting about local X. Extrema come from box corners.
     let world = [
@@ -200,8 +102,8 @@ fn posed_mesh_and_stl_share_world_geometry_and_keep_stl_watertight() {
         [40. + sin * 2., -5., 7. + sin * 5. + cos * 2.],
     ];
     let quantized = world.map(|point| point.map(|coordinate| f64::from(coordinate as f32)));
-    let preview = crate::mesh_profile(&model).unwrap();
-    let analysis = crate::mesh_profile_for_analysis(&model, None).unwrap();
+    let preview = crate::profile::mesh_profile(&model).unwrap();
+    let analysis = crate::profile::mesh_profile_for_analysis(&model, None).unwrap();
     assert_eq!(analysis.bounds, world);
     assert!(analysis.mesh_closed_oriented);
     assert_eq!(preview, analysis.mesh);
@@ -217,7 +119,7 @@ fn posed_mesh_and_stl_share_world_geometry_and_keep_stl_watertight() {
         quantized,
     );
 
-    let (bytes, stl) = crate::export_stl_with_report(&model, options).unwrap();
+    let (bytes, stl) = crate::export::export_stl_with_report(&model, options).unwrap();
     assert!(stl.watertight_f32 && stl.manifold_f32);
     assert_eq!(stl.triangles, local_stl.triangles);
     assert!((stl.volume_cm3 - local_stl.volume_cm3).abs() * 1000. < 1e-2);
@@ -303,9 +205,9 @@ fn invalid_poses_are_rejected_by_preview_analysis_stl_and_step() {
     for (pose, expected) in cases {
         let model = plate_profile(0., 2., vec![rectangle(0., 0., 8., 5.)]).with_pose(pose);
         for error in [
-            crate::mesh_profile(&model).unwrap_err(),
-            crate::mesh_profile_for_analysis(&model, None).unwrap_err(),
-            crate::export_stl(&model, ExportMeshOptions::default()).unwrap_err(),
+            crate::profile::mesh_profile(&model).unwrap_err(),
+            crate::profile::mesh_profile_for_analysis(&model, None).unwrap_err(),
+            crate::export::export_stl(&model, ExportMeshOptions::default()).unwrap_err(),
             export_step(&model).unwrap_err(),
         ] {
             assert!(error.contains(expected), "{error}");
@@ -319,12 +221,12 @@ fn step_assembly_round_trips_local_breps_at_their_exact_world_placements() {
     let fixed = build();
     let placed = build().with_pose(quarter_turn_pose());
     let bodies = [
-        crate::StepBody {
+        crate::export::StepBody {
             id: "fixed",
             name: "Fixed",
             model: &fixed,
         },
-        crate::StepBody {
+        crate::export::StepBody {
             id: "placed",
             name: "Placed",
             model: &placed,
@@ -334,7 +236,7 @@ fn step_assembly_round_trips_local_breps_at_their_exact_world_placements() {
         (&bodies[..], [[0., -13., 0.], [40., 5., 9.]]),
         (&bodies[1..], [[35., -13., 7.], [40., -5., 9.]]),
     ] {
-        let bytes = crate::export_step_bodies(bodies).unwrap();
+        let bytes = crate::export::export_step_bodies(bodies).unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
         let records = StepRecords::parse(text);
         let (_, assembly) = records.named("SHAPE_REPRESENTATION").next().unwrap();
@@ -364,7 +266,7 @@ fn step_assembly_round_trips_local_breps_at_their_exact_world_placements() {
                 .iter()
                 .all(|solid| solid.bounds == [[0.; 3], [8., 5., 2.]])
         );
-        let imported = crate::import_step(bytes).unwrap();
+        let imported = crate::step::import_step(bytes).unwrap();
         assert!(imported.accuracy().bounds_from_source_geometry);
         assert_eq!(imported.bounds(), world);
         assert_eq!(imported.solid_count(), bodies.len());
@@ -372,46 +274,6 @@ fn step_assembly_round_trips_local_breps_at_their_exact_world_placements() {
         assert_eq!(imported.source_faces().len(), 6 * bodies.len());
         assert_eq!(imported.face_occurrences().len(), 6 * bodies.len());
     }
-}
-
-// The independent direct-solid oracle measures the actual child records in isolation.
-// Assembly placement is authenticated separately by importing the original STEP.
-fn assembly_child_geometry(text: &str) -> String {
-    let records = StepRecords::parse(text);
-    let mut removed: BTreeSet<_> = [
-        "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
-        "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
-        "ITEM_DEFINED_TRANSFORMATION",
-        "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
-    ]
-    .into_iter()
-    .flat_map(|name| records.named(name).map(|(entity, _)| entity))
-    .collect();
-    for (shape, args) in records.named("PRODUCT_DEFINITION_SHAPE") {
-        if removed.contains(&id(&args[2])) {
-            removed.insert(shape);
-        }
-    }
-    for (assembly_rep, _) in records.named("SHAPE_REPRESENTATION") {
-        let (sdr, args) = records
-            .named("SHAPE_DEFINITION_REPRESENTATION")
-            .find(|(_, args)| id(&args[1]) == assembly_rep)
-            .unwrap();
-        let shape = id(&args[0]);
-        let definition = id(&records.args(shape, "PRODUCT_DEFINITION_SHAPE")[2]);
-        let formation = id(&records.args(definition, "PRODUCT_DEFINITION")[2]);
-        let product = id(&records.args(formation, "PRODUCT_DEFINITION_FORMATION")[2]);
-        removed.extend([assembly_rep, sdr, shape, definition, formation, product]);
-    }
-    text.split_inclusive('\n')
-        .filter(|line| {
-            !line
-                .strip_prefix('#')
-                .and_then(|line| line.split_once(" = "))
-                .and_then(|(id, _)| id.parse::<u64>().ok())
-                .is_some_and(|id| removed.contains(&id))
-        })
-        .collect()
 }
 
 #[test]
@@ -431,7 +293,7 @@ fn exact_step_exports_one_mm_solid() {
 
 #[test]
 fn named_step_keeps_body_identity_and_all_disconnected_solids() {
-    use crate::{StepBody, export_step_bodies};
+    use crate::export::{StepBody, export_step_bodies};
     let build = |regions| plate_profile(4.0, 2.0, regions);
     let first = build(vec![rectangle(3.0, -5.0, 20.0, 10.0)]);
     let second = build(vec![
@@ -588,7 +450,7 @@ fn prepared_holed_plate_keeps_the_kernel_acceptance_reference() {
 
 #[test]
 fn offset_products_keep_existing_compound_volume_and_placements() {
-    use crate::{StepBody, export_step_bodies};
+    use crate::export::{StepBody, export_step_bodies};
     let model = |z| plate_profile(z, 2.0, vec![rectangle(0.0, 0.0, 20.0, 20.0)]);
     let lower = model(0.0);
     let upper = model(8.0);
@@ -625,42 +487,10 @@ fn offset_products_keep_existing_compound_volume_and_placements() {
     );
 }
 
-fn map_points(step: &str, transform: impl Fn([f64; 3]) -> [f64; 3]) -> String {
-    const OPEN: &str = "CARTESIAN_POINT(";
-    let mut changed = 0;
-    let result = step
-        .lines()
-        .map(|line| {
-            let Some(args) = line.find(OPEN).map(|i| i + OPEN.len()) else {
-                return line.to_owned();
-            };
-            let start = line[args..].find('(').unwrap() + args + 1;
-            let end = line[start..].find(')').unwrap() + start;
-            let coordinates = line[start..end]
-                .split(',')
-                .map(|s| s.trim().parse::<f64>().unwrap())
-                .collect::<Vec<_>>();
-            if coordinates.len() != 3 {
-                return line.to_owned();
-            }
-            changed += 1;
-            let [x, y, z] = transform(coordinates.try_into().unwrap());
-            format!(
-                "{}{x:.17E},{y:.17E},{z:.17E}{}",
-                &line[..start],
-                &line[end..]
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    assert!(changed > 0, "control must actually rewrite geometry");
-    result
-}
-
 #[test]
 fn empty_body_geometry_is_refused_without_silently_dropping_identity() {
-    use crate::{ExactModel, StepBody, export_step_bodies};
+    use crate::export::{StepBody, export_step_bodies};
+    use crate::profile::ExactModel;
     let empty = ExactModel::empty();
     assert!(export_step(&empty).is_err());
     assert!(export_step_bodies(&[]).is_err());
@@ -676,7 +506,7 @@ fn empty_body_geometry_is_refused_without_silently_dropping_identity() {
 
 #[test]
 fn caller_identity_is_encoded_as_part21_strings() {
-    use crate::{StepBody, export_step_bodies};
+    use crate::export::{StepBody, export_step_bodies};
     let model = plate_profile(0.0, 2.0, vec![rectangle(0.0, 0.0, 2.0, 1.0)]);
     let bytes = export_step_bodies(&[StepBody {
         id: "plate's",
@@ -786,26 +616,9 @@ fn current_profiles_export_all_concavity_holes_and_separate_regions() {
     }
 }
 
-fn edit_record(step: &str, entity: u64, from: &str, to: &str) -> String {
-    let prefix = format!("#{entity} = ");
-    let record = step.lines().find(|line| line.starts_with(&prefix)).unwrap();
-    assert!(record.contains(from), "control must edit {record}");
-    step.replacen(record, &record.replacen(from, to, 1), 1)
-}
-
-fn replace_record(step: &str, entity: u64, contents: &str) -> String {
-    let prefix = format!("#{entity} = ");
-    let old = step
-        .lines()
-        .find_map(|line| line.strip_prefix(&prefix))
-        .unwrap();
-    assert_ne!(old, contents);
-    edit_record(step, entity, old, contents)
-}
-
 #[test]
 fn original_standoff_keeps_authored_96_gon_drill_and_existing_tolerances() {
-    use crate::{StepBody, export_step_bodies};
+    use crate::export::{StepBody, export_step_bodies};
     let polygon = |radius: f64| -> Vec<Vec2> {
         (0..96)
             .map(|index| {
@@ -882,7 +695,7 @@ fn original_standoff_keeps_authored_96_gon_drill_and_existing_tolerances() {
 
 #[test]
 fn original_holed_and_large_plate_manifests_keep_all_authored_holes() {
-    use crate::{StepBody, export_step_bodies};
+    use crate::export::{StepBody, export_step_bodies};
     let manifest: serde_json::Value =
         serde_json::from_str(include_str!("../../test/fixtures/manifest.json")).unwrap();
     let followup: serde_json::Value =
@@ -1041,16 +854,16 @@ fn body_ops_exact_ring_and_posed_assembly_roundtrip() {
         },
     };
 
-    let bottom_model = crate::build_case(&base_ir).expect("build bottom ops");
-    let weight_model = crate::build_case(&weight_ir).expect("build weight ops");
+    let bottom_model = crate::layered::build_layered_case(&base_ir).expect("build bottom ops");
+    let weight_model = crate::layered::build_layered_case(&weight_ir).expect("build weight ops");
 
     // Watertight STL verification on both models.
     let (_, bottom_stl) =
-        crate::export_stl_with_report(&bottom_model, ExportMeshOptions::default())
+        crate::export::export_stl_with_report(&bottom_model, ExportMeshOptions::default())
             .expect("bottom STL");
     assert!(bottom_stl.watertight_f32 && bottom_stl.manifold_f32);
     let (_, weight_stl) =
-        crate::export_stl_with_report(&weight_model, ExportMeshOptions::default())
+        crate::export::export_stl_with_report(&weight_model, ExportMeshOptions::default())
             .expect("weight STL");
     assert!(weight_stl.watertight_f32 && weight_stl.manifold_f32);
     assert!(
@@ -1060,13 +873,13 @@ fn body_ops_exact_ring_and_posed_assembly_roundtrip() {
     );
 
     // Multi-body STEP AP214 assembly with analytic cylindrical surfaces and explicit placement.
-    let step_bytes = crate::export_step_bodies(&[
-        crate::StepBody {
+    let step_bytes = crate::export::export_step_bodies(&[
+        crate::export::StepBody {
             id: "bottom-ops",
             name: "Bottom Ops",
             model: &bottom_model,
         },
-        crate::StepBody {
+        crate::export::StepBody {
             id: "weight-ops",
             name: "Weight",
             model: &weight_model,
@@ -1078,7 +891,7 @@ fn body_ops_exact_ring_and_posed_assembly_roundtrip() {
     assert!(step_text.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE"));
     assert!(step_text.contains("ITEM_DEFINED_TRANSFORMATION"));
 
-    let imported = crate::import_step(step_bytes).expect("re-import STEP assembly");
+    let imported = crate::step::import_step(step_bytes).expect("re-import STEP assembly");
     let bounds = imported.bounds();
     assert!(
         bounds[0][2] < -1.9,
@@ -1092,24 +905,24 @@ fn body_ops_exact_ring_and_posed_assembly_roundtrip() {
     );
 }
 
-fn ops_model(ops: Vec<boardstudio_contracts::BodyOp>) -> crate::ExactModel {
+fn ops_model(ops: Vec<boardstudio_contracts::BodyOp>) -> crate::profile::ExactModel {
     let mut ir = ops_case(ops, false);
     ir.body.id = "tier-b".into();
     ir.body.name = "Tier B".into();
     ir.body.kind = boardstudio_contracts::CaseKind::Tray;
     ir.body.thickness = 20.0;
-    crate::build_case(&ir).expect("build tier-b ops")
+    crate::layered::build_layered_case(&ir).expect("build tier-b ops")
 }
 
 #[track_caller]
 fn assert_stl_and_step_roundtrip(
-    model: &crate::ExactModel,
+    model: &crate::profile::ExactModel,
     options: ExportMeshOptions,
     expected_solids: usize,
     expected_bounds: Option<[[f64; 3]; 2]>,
     expected_faces: Option<usize>,
-) -> (StlVerificationReport, String, crate::ImportedStep) {
-    let (_, stl) = crate::export_stl_with_report(model, options).unwrap();
+) -> (StlVerificationReport, String, crate::step::ImportedStep) {
+    let (_, stl) = crate::export::export_stl_with_report(model, options).unwrap();
     assert!(stl.watertight_f32 && stl.manifold_f32);
     let step = step_text(model);
     let imported = if let Some(faces) = expected_faces {
@@ -1119,7 +932,7 @@ fn assert_stl_and_step_roundtrip(
             faces,
         )
     } else {
-        let imported = crate::import_step(step.as_bytes().to_vec()).expect("STEP round-trip");
+        let imported = crate::step::import_step(step.as_bytes().to_vec()).expect("STEP round-trip");
         assert_eq!(imported.solid_count(), expected_solids);
         if let Some(expected_bounds) = expected_bounds {
             for (actual, expected) in imported
@@ -1155,7 +968,8 @@ fn clip_plane_typing_angle_wedge_rectangular_and_rounded_tray_round_trip() {
     ];
     let unclipped_rect = ops_model(rect_base_ops.clone());
     let (_, unclipped_stl) =
-        crate::export_stl_with_report(&unclipped_rect, ExportMeshOptions::default()).unwrap();
+        crate::export::export_stl_with_report(&unclipped_rect, ExportMeshOptions::default())
+            .unwrap();
 
     let mut rect_wedge_ops = rect_base_ops;
     rect_wedge_ops.push(clip_wedge.clone());
@@ -1186,7 +1000,8 @@ fn clip_plane_typing_angle_wedge_rectangular_and_rounded_tray_round_trip() {
     ];
     let unclipped_round = ops_model(round_base_ops.clone());
     let (_, unclipped_round_stl) =
-        crate::export_stl_with_report(&unclipped_round, ExportMeshOptions::default()).unwrap();
+        crate::export::export_stl_with_report(&unclipped_round, ExportMeshOptions::default())
+            .unwrap();
 
     let mut round_wedge_ops = round_base_ops;
     round_wedge_ops.push(clip_wedge);
@@ -1245,7 +1060,7 @@ fn cross_bore_blind_and_through_planar_wall_round_trip() {
         angular_rad: 0.04,
     };
     let base = ops_model(base_ops.clone());
-    let (_, base_stl) = crate::export_stl_with_report(&base, fine).unwrap();
+    let (_, base_stl) = crate::export::export_stl_with_report(&base, fine).unwrap();
     let (base_top, base_faces) = base.shells().next().unwrap();
     let base_exact_vol = crate::layered::brep::shell_signed_volume(base_top, base_faces).unwrap();
 
@@ -1332,7 +1147,7 @@ fn multi_shell_clip_plane_and_cross_bore_preserve_all_shells() {
     ir.body.id = "multi-3d".into();
     ir.body.name = "Multi 3D".into();
     ir.body.thickness = 14.0;
-    let model = crate::build_case(&ir).expect("multi-shell 3D ops build");
+    let model = crate::layered::build_layered_case(&ir).expect("multi-shell 3D ops build");
     assert_eq!(model.shells().count(), 2, "both split shells must survive");
     assert_stl_and_step_roundtrip(&model, ExportMeshOptions::default(), 2, None, None);
 }
@@ -1433,7 +1248,7 @@ fn cross_bore_rejects_tilted_face_at_rim_overhang() {
     ir.body.name = "Tilted Rim".into();
     ir.body.thickness = 12.0;
     crate::test_support::assert_rejected(
-        crate::build_case(&ir),
+        crate::layered::build_layered_case(&ir),
         "non-orthogonal planar face",
         "expected non-orthogonal rim hit to fail",
     );
@@ -1464,7 +1279,7 @@ fn lowered_lid_matches_legacy_lid_volume_and_accepts_top_chamfers() {
             mounts: vec![],
         }],
     };
-    let legacy = crate::build_case(&legacy_ir).expect("build legacy lid");
+    let legacy = crate::layered::build_layered_case(&legacy_ir).expect("build legacy lid");
     let (lt, lf) = legacy.shells().next().unwrap();
     let legacy_vol = crate::layered::brep::shell_signed_volume(lt, lf).unwrap();
 
@@ -1492,10 +1307,10 @@ fn lowered_lid_matches_legacy_lid_volume_and_accepts_top_chamfers() {
         (legacy_vol - lowered_vol).abs() < 1e-9,
         "lowered lid volume {lowered_vol} != legacy lid volume {legacy_vol}"
     );
-    let legacy_bounds = crate::import_step(step_text(&legacy).into_bytes())
+    let legacy_bounds = crate::step::import_step(step_text(&legacy).into_bytes())
         .unwrap()
         .bounds();
-    let lowered_bounds = crate::import_step(step_text(&lowered).into_bytes())
+    let lowered_bounds = crate::step::import_step(step_text(&lowered).into_bytes())
         .unwrap()
         .bounds();
     assert_eq!(legacy_bounds, lowered_bounds);

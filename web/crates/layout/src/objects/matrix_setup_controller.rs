@@ -3,7 +3,7 @@ use super::matrix_preparation::{
     fail_creation, matrix_dimensions_valid, matrix_source, owner_source_matches,
     prepare_matrix_definitions, prepared_definitions_error, reversible_layout_param,
 };
-use super::{ScopedTreeContext, TreeContext};
+use super::shared_types::{ScopedTreeContext, TreeContext, resolve_selection};
 use crate::{
     matrix_setup_operation::{MatrixSetupPreset, MatrixSetupRequest, next_matrix_id},
     runtime::Runtime,
@@ -330,8 +330,7 @@ pub fn use_matrix_setup(
                             let context = TreeContext::Matrix {
                                 matrix_id: matrix_id.clone(),
                             };
-                            let Some(ids) = super::resolve_selection(&runtime.model(), &context)
-                            else {
+                            let Some(ids) = resolve_selection(&runtime.model(), &context) else {
                                 error.set(Some(
                                     "The new matrix could not be selected from the saved board."
                                         .into(),

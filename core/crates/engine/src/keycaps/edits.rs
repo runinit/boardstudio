@@ -1,5 +1,8 @@
-use super::color_valid;
 use crate::model::*;
+
+pub(super) fn color_valid(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|c| c.is_ascii_hexdigit())
+}
 
 /// Apply field edits to the current document, preserving unrelated configuration.
 pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec<String>, String> {

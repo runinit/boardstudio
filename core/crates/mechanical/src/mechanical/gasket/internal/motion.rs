@@ -1,10 +1,15 @@
 //! Clearance of vertically swept moving bodies against finalized case material.
-use super::*;
+use super::super::shared::*;
+use super::constants::*;
 use crate::geometry::BooleanOverlayRule::{self, Difference, Intersect, Union};
 use crate::geometry2d::{
-    aabbs_overlap, contour_bounds, convex_hull, iter_bounds, points_bounds, polygon_path,
-    regular_polygon,
+    FloatPath, aabbs_overlap, contour_bounds, convex_hull, iter_bounds, points_bounds,
+    polygon_path, regular_polygon,
 };
+use crate::mechanical::foam::subtract_foam_exclusions;
+use crate::mechanical::profiles::transform_part_points;
+use crate::mechanical::types::expanded_outline;
+use crate::model::*;
 use boardstudio_contracts::Vec3;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -1359,14 +1364,14 @@ fn check_case(
     Ok(())
 }
 
-impl crate::mechanical::MechanicalResolver<'_> {
+impl crate::mechanical::types::MechanicalResolver<'_> {
     pub(in crate::mechanical) fn validate_gasket_motion(
         &mut self,
         components: &[(String, CaseOpening)],
         prepared: &PreparedCaseAssemblyIR,
     ) {
         if self.result.generation_blocked
-            || !crate::mechanical::compilers::is_gasket_architecture(self.config)
+            || !crate::mechanical::compilers::shared::is_gasket_architecture(self.config)
         {
             return;
         }
@@ -1517,6 +1522,7 @@ pub(super) fn clear_foam(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry2d::inside_outline;
 
     fn rectangle_build() -> (ProjectDoc, Vec<Contour>) {
         let input: serde_json::Value = serde_json::from_str(include_str!(

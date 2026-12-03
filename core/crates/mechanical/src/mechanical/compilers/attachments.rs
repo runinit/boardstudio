@@ -7,12 +7,14 @@
 //! `out.extra_ports`; port-insert shells stay empty until Stage 3 settles them.
 use super::super::datums::body_z_span;
 use super::super::joints::{JointKind, JointSpec};
-use super::super::plate_case_ir;
 use super::super::ports::{
     AutoPort, THROUGH_WALL as PORT_THROUGH_WALL, daughterboard_port_interface,
     is_walled_enclosure_body, straddled_bodies,
 };
-use super::{CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut};
+use super::super::profiles::plate_case_ir;
+use super::shared::{
+    CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut,
+};
 use crate::geometry2d::{add, centered_rect, contour_bounds, inside_outline};
 use crate::model::*;
 
@@ -815,7 +817,7 @@ fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
             );
             continue;
         }
-        if super::is_gasket_architecture(ctx.config) {
+        if super::shared::is_gasket_architecture(ctx.config) {
             push_issue(
                 out,
                 "port-insert-gasket",

@@ -1,10 +1,9 @@
 //! Bind the generated B-rep and the delivered analysis triangles directly.
 
-use super::*;
+use super::proof::*;
 use crate::{
-    ExactModel,
     layered::brep::{EdgeCurve, Face, Ring, Support, Topology, Vector3},
-    profile::{GeneratedAnalysisMesh, closed_oriented_shell_triangles},
+    model::{ExactModel, GeneratedAnalysisMesh, closed_oriented_shell_triangles},
 };
 
 pub(crate) fn qualify(model: &ExactModel, mesh: &GeneratedAnalysisMesh) -> GeneratedQualification {
@@ -355,10 +354,13 @@ mod tests {
     use crate::test_support::round_seat;
     use crate::{
         layered::brep::EdgeUse,
-        mesh_profile_for_analysis,
+        profile::mesh_profile_for_analysis,
         qualification::{
-            Limits, PreparedAnalysisMesh, PreparedAnalysisView, SourceQualification,
-            WorldSourceBound, prepare_generated_analysis, verify_analysis_pair,
+            api::{prepare_generated_analysis, verify_analysis_pair},
+            types::{
+                Limits, PreparedAnalysisMesh, PreparedAnalysisView, SourceQualification,
+                WorldSourceBound,
+            },
         },
     };
     use boardstudio_contracts::{CaseFeature, MountKind, PreparedCaseIR, Vec2};
@@ -470,7 +472,7 @@ mod tests {
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_cylinder_encloses_the_whole_final_chord() {
         let input = drilled_plate();
-        let model = crate::build_case(&input).unwrap();
+        let model = crate::layered::build_layered_case(&input).unwrap();
         let mut bounds = Vec::new();
         for target in [None, Some(0.01)] {
             let mesh = mesh_profile_for_analysis(&model, target).unwrap();
@@ -505,7 +507,7 @@ mod tests {
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_pcb_circular_exterior_and_drill_preserve_authored_elevation() {
         let input = circular_drilled_input(1.6, 7.);
-        let model = crate::build_case(&input).unwrap();
+        let model = crate::layered::build_layered_case(&input).unwrap();
         let mesh = mesh_profile_for_analysis(&model, None).unwrap();
         assert_eq!([mesh.bounds[0][2], mesh.bounds[1][2]], [7., 7. + 1.6]);
         let coarse = bounded(&model, None);
@@ -526,7 +528,7 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_final_triangle_census_and_geometry_fail_closed() {
-        let model = crate::build_case(&drilled_plate()).unwrap();
+        let model = crate::layered::build_layered_case(&drilled_plate()).unwrap();
         let mesh = mesh_profile_for_analysis(&model, None).unwrap();
         assert!(matches!(
             qualify(&model, &mesh),
@@ -604,7 +606,7 @@ mod tests {
     fn native_same_support_sub_f32_break_retessellates_and_a_real_shallow_cut_keeps_its_floor() {
         let mut input = drilled_plate();
         input.body.thickness = 8.;
-        let original = crate::build_case(&input).unwrap();
+        let original = crate::layered::build_layered_case(&input).unwrap();
         let original_mesh = mesh_profile_for_analysis(&original, None).unwrap();
         let top = 8.0_f64;
         // Distinct authored elevations beyond the Z snap budget, all within one f32 rounding interval.
@@ -614,7 +616,7 @@ mod tests {
         // Two outside cutters introduce consecutive collapsed strips without
         // changing material. Both rectangle walls and the bore traverse them.
         input.body.features = Some(breaks.map(|z| cut(40., z)).into());
-        let split = crate::build_case(&input).unwrap();
+        let split = crate::layered::build_layered_case(&input).unwrap();
         let (topology, faces) = split.shells().next().unwrap();
         for round in [true, false] {
             assert!(
@@ -647,7 +649,7 @@ mod tests {
 
         // A cutter inside adds a real floor and a cylindrical wall that survives in f64.
         input.body.features = Some(vec![cut(5., breaks[0])]);
-        let deformed = crate::build_case(&input).unwrap();
+        let deformed = crate::layered::build_layered_case(&input).unwrap();
         let mesh = mesh_profile_for_analysis(&deformed, None).unwrap();
         assert!(mesh.mesh_closed_oriented);
         assert!(
@@ -676,7 +678,7 @@ mod tests {
             2.,
             2.,
         )]);
-        let model = crate::build_case(&input).unwrap();
+        let model = crate::layered::build_layered_case(&input).unwrap();
         let (topology, faces) = model.shells().next().unwrap();
         let prepared = prepare_generated_analysis(&model, Some(0.01)).unwrap();
         let bound = prepared.source_qualification().total_bound_mm().unwrap();
@@ -787,7 +789,7 @@ mod tests {
     fn native_narrow_hole_refuses_coarse_band_and_publishes_refined_bound() {
         let mut input = drilled_plate();
         input.regions[0].mounts[0].at.x = 1.03125;
-        let model = crate::build_case(&input).unwrap();
+        let model = crate::layered::build_layered_case(&input).unwrap();
         let coarse = prepare_generated_analysis(&model, None).unwrap();
         assert!(emission(&coarse).mesh_closed_oriented);
         assert!(matches!(
@@ -801,7 +803,7 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_xy_change_charges_a_witness_on_the_closed_final_surface() {
-        let model = crate::build_case(&drilled_plate()).unwrap();
+        let model = crate::layered::build_layered_case(&drilled_plate()).unwrap();
         let prepared = prepare_generated_analysis(&model, None).unwrap();
         let original = prepared.source_qualification().total_bound_mm().unwrap();
         let mut mesh = emission(&prepared).clone();
@@ -812,7 +814,7 @@ mod tests {
                 heights.insert(xyz[2].to_bits());
             }
         }
-        mesh.mesh = crate::MeshBuffers::default();
+        mesh.mesh = crate::mesh::MeshBuffers::default();
         for tri in mesh.positions_mm_f64.as_chunks::<9>().0 {
             let p =
                 std::array::from_fn(|i| Point3::new(tri[i * 3], tri[i * 3 + 1], tri[i * 3 + 2]));
@@ -845,7 +847,7 @@ mod tests {
                 .map(|x| round_seat(&format!("seat-{x}"), x, 8., 1., 1., 2.))
                 .into(),
         );
-        let model = crate::build_case(&input).unwrap();
+        let model = crate::layered::build_layered_case(&input).unwrap();
         let prepared = prepare_generated_analysis(&model, None).unwrap();
         assert!(prepared.source_qualification().total_bound_mm().is_some());
         let (topology, faces) = model.shells().next().unwrap();
@@ -901,7 +903,7 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_retraced_unmatched_and_split_source_rings_refuse_closed_mesh() {
-        let model = || crate::build_case(&drilled_plate()).unwrap();
+        let model = || crate::layered::build_layered_case(&drilled_plate()).unwrap();
         let baseline = model();
         let prepared = prepare_generated_analysis(&baseline, None).unwrap();
         assert!(prepared.source_qualification().total_bound_mm().is_some());
@@ -1019,7 +1021,7 @@ mod tests {
             p.x += 32.;
         }
         input.regions.push(other);
-        let model = crate::build_case(&input).unwrap();
+        let model = crate::layered::build_layered_case(&input).unwrap();
         assert_eq!(model.shells().count(), 2);
         let prepared = prepare_generated_analysis(&model, None).unwrap();
         assert_eq!(prepared.source_qualification().total_bound_mm(), Some(0.));
@@ -1041,7 +1043,7 @@ mod tests {
             diameter: 4.,
             end_diameter: 2.,
         }]);
-        let cone = crate::build_case(&input).unwrap();
+        let cone = crate::layered::build_layered_case(&input).unwrap();
         let prepared = prepare_generated_analysis(&cone, None).unwrap();
         assert!(emission(&prepared).mesh_closed_oriented);
         assert!(matches!(
@@ -1055,7 +1057,7 @@ mod tests {
     fn native_nonzero_source_bound_scales_in_reflected_translated_world_row() {
         let mut input = drilled_plate();
         input.body.z = Some(7.);
-        let model = crate::build_case(&input).unwrap();
+        let model = crate::layered::build_layered_case(&input).unwrap();
         let prepared = prepare_generated_analysis(&model, Some(0.01)).unwrap();
         let local = prepared.source_qualification().total_bound_mm().unwrap();
         assert!(local > 0.);
@@ -1123,7 +1125,8 @@ mod tests {
         ))
         .unwrap();
         let prepared =
-            prepare_generated_analysis(&crate::build_case(&input).unwrap(), None).unwrap();
+            prepare_generated_analysis(&crate::layered::build_layered_case(&input).unwrap(), None)
+                .unwrap();
         assert!(matches!(
             prepared.source_qualification(),
             SourceQualification::Unknown { .. }

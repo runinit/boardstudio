@@ -1,10 +1,17 @@
 //! Read-only, source-backed 2D preview for the selected Parts definition.
-use super::{GeneratorPreviewDraft, GeneratorPreviewStatus};
+use super::state::{
+    GeneratorPreviewDraft, GeneratorPreviewStatus, PartsPreviewActivation,
+    PartsSelectionGeneration, placement_label,
+};
 use crate::footprint_graphics::Shape;
-use crate::presentation::footprint_graphics::{self, GraphicElement};
+use crate::presentation::{
+    ResolvedAppearance,
+    footprint_graphics::{self, GraphicElement},
+};
 use crate::preview_logic::*;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{Pad, PartDefinition, Side, Vec2};
+use boardstudio_web_catalogue::catalogue::preferred_label;
 use boardstudio_web_ui_model::PtrRc;
 use boardstudio_web_ui_shared::canvas_layers::{LayerPanel, LayerToggleButton};
 use boardstudio_web_ui_shared::local_pan_zoom::PanZoomSvg;
@@ -52,8 +59,8 @@ pub fn PartsPreviewPanel(
     #[props(default = false)] start_in_3d: bool,
 ) -> Element {
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-    let selection_generation = use_context::<super::PartsSelectionGeneration>().0;
-    let preview_activation = use_context::<super::PartsPreviewActivation>().0;
+    let selection_generation = use_context::<PartsSelectionGeneration>().0;
+    let preview_activation = use_context::<PartsPreviewActivation>().0;
     let use_fallback_recipe = recipe.is_empty() && recipe_error.is_none() && !recipe_pending;
     let definition_key = definition.clone().map(PtrRc);
     let preview_input = use_memo(use_reactive(
@@ -434,7 +441,7 @@ pub fn PartsPreviewPanel(
     );
     rsx! {
         section { class: "relative order-2 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl bg-card shadow-sm [section[aria-roledescription=carousel]_&]:order-none [section[aria-roledescription=carousel]_&]:min-h-[260px] [section[aria-roledescription=carousel]_&]:h-[320px] [section[aria-roledescription=carousel]_&]:p-3 [section[aria-roledescription=carousel]_&]:bg-canvas", "aria-label": "Parts footprint preview",
-            h2 { class: "display-font flex-none min-h-[72px] m-0 pt-5 pr-[120px] pb-5 pl-4 text-[17px] font-normal [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:p-0 [section[aria-roledescription=carousel]_&]:text-base", "{preview_title.as_deref().map(str::to_owned).unwrap_or_else(|| super::placement_label(&definition).to_owned())}" }
+            h2 { class: "display-font flex-none min-h-[72px] m-0 pt-5 pr-[120px] pb-5 pl-4 text-[17px] font-normal [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:p-0 [section[aria-roledescription=carousel]_&]:text-base", "{preview_title.as_deref().map(str::to_owned).unwrap_or_else(|| placement_label(&definition).to_owned())}" }
             if !dock_driven && (!show_3d() || recipe_pending || sample_failed) {
                 div { class: "absolute right-3 top-3 z-10 [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:my-2 [section[aria-roledescription=carousel]_&]:self-start", {view_controls.clone()} }
             }
@@ -466,7 +473,7 @@ fn PartsSampleViewer(
     #[props(default = rsx! {})] view_controls: Element,
 ) -> Element {
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-    let theme = use_context::<super::super::ResolvedAppearance>().0;
+    let theme = use_context::<ResolvedAppearance>().0;
     let mut display = use_signal(boardstudio_web_ui_shared::case_display::CaseDisplay::default);
     let is_current: Rc<dyn Fn(&boardstudio_web_ui_shared::viewport_3d::ViewerIdentity) -> bool> = {
         let runtime = runtime.clone();
@@ -580,7 +587,7 @@ async fn load_recipe_preview(
         for mut layer in content.layers {
             if layer.id == "part:0" {
                 layer.id = format!("part:{index}");
-                layer.label = super::catalogue::preferred_label(&source.definition).to_owned();
+                layer.label = preferred_label(&source.definition).to_owned();
             }
             if !layers
                 .iter()

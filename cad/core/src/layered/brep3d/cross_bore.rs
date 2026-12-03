@@ -1,11 +1,12 @@
 //! Exact planar-wall cylindrical cross-bore subtraction (`BodyOp::CrossBore`).
 
-use super::{
+use super::geom::{
     B_REP_EPS, eval_edge_use_point, orthonormal_frame, plane_basis, point_in_poly_2d, project_2d,
-    sample_ring_2d, wrap_angle,
+    sample_ring_2d,
 };
 use crate::layered::brep::{
     self, Edge, EdgeCurve, EdgeUse, Face, Point3, Region, Strip, Support, Topology, Vector3,
+    wrap_angle,
 };
 use cgmath::InnerSpace;
 use std::f64::consts::PI;

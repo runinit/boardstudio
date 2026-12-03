@@ -1,6 +1,6 @@
 //! Contextual transform controls for the Layout shelf and the PCB inline lane.
 use super::layout_rail::LayoutTransformTool;
-use super::layout_toolbar::{LayoutCommandMenu, close_layout_command_menu};
+use super::workspace_state::{LayoutCommandMenu, close_layout_command_menu};
 use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 use dioxus::prelude::*;
 

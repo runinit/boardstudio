@@ -1,5 +1,15 @@
 //! Finite source LINE presentation, kept separate from surface triangles.
-use super::*;
+use super::assembly;
+use super::records::{
+    Matrix4, SourceRecords, named_record, parameters as record_parameters, reference,
+    simple_record, source_records,
+};
+use super::units;
+use super::units::precision::StepPrecision;
+use crate::layered::brep::{Point3, Vector3};
+use cgmath::{InnerSpace, Transform};
+use std::collections::{HashMap, HashSet};
+use step_p21::ast::{Exchange, Parameter};
 
 // The original typed point/vector frame and scalar trim are retained. An
 // endpoint-pair line would lose that frame when q - p cancels at a large origin.
@@ -129,7 +139,7 @@ impl Wireframe {
         }
         let mut result = Self::default();
         for (set_id, placement, representation_id) in occurrences {
-            super::units::validate_placement_matrix(*placement)?;
+            units::validate_placement_matrix(*placement)?;
             let factor = *units
                 .get(representation_id)
                 .ok_or("wireframe representation lacks units")?;
@@ -138,7 +148,7 @@ impl Wireframe {
             }
             if !result._sets.contains_key(set_id) {
                 let parameters =
-                    parameters(named_record(&records, *set_id, "GEOMETRIC_CURVE_SET")?, 2)?;
+                    record_parameters(named_record(&records, *set_id, "GEOMETRIC_CURVE_SET")?, 2)?;
                 let Parameter::List(elements) = &parameters[1] else {
                     return Err("source curve set lacks its member SET".into());
                 };
@@ -250,7 +260,7 @@ impl Wireframe {
 }
 
 fn read_vec3(records: &SourceRecords<'_>, id: u64, kind: &str) -> Result<Vector3, String> {
-    let values = super::parameters(named_record(records, id, kind)?, 2)?;
+    let values = record_parameters(named_record(records, id, kind)?, 2)?;
     let Parameter::List(values) = &values[1] else {
         return Err(format!("{kind} #{id} lacks values"));
     };
@@ -282,17 +292,17 @@ fn curve_set_member(records: &SourceRecords<'_>, id: u64) -> Result<CurveSetMemb
 }
 
 fn source_line(records: &SourceRecords<'_>, id: u64) -> Result<SourceLine, String> {
-    let parameters = parameters(named_record(records, id, "TRIMMED_CURVE")?, 6)?;
+    let parameters = record_parameters(named_record(records, id, "TRIMMED_CURVE")?, 6)?;
     if !matches!(&parameters[0], Parameter::String(_))
         || !matches!(&parameters[5], Parameter::Enumeration(kind) if kind == "PARAMETER")
     {
         return Err("only authored finite PARAMETER line trims are supported".into());
     }
     let basis_id = reference(&parameters[1])?;
-    let line = super::parameters(named_record(records, basis_id, "LINE")?, 3)?;
+    let line = record_parameters(named_record(records, basis_id, "LINE")?, 3)?;
     let origin = read_vec3(records, reference(&line[1])?, "CARTESIAN_POINT")?;
     let vector_record =
-        super::parameters(named_record(records, reference(&line[2])?, "VECTOR")?, 3)?;
+        record_parameters(named_record(records, reference(&line[2])?, "VECTOR")?, 3)?;
     let direction = read_vec3(records, reference(&vector_record[1])?, "DIRECTION")?;
     let magnitude = match &vector_record[2] {
         Parameter::Real(v) => *v,

@@ -1,8 +1,17 @@
 //! Case Objects tree, visibility/color actions, and tree admission helpers.
-use super::CaseWorkspaceState;
 use crate::case_display::{is_visible, preference_ids};
+use crate::mechanical_settings::MechanicalSettingsFeedback;
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{CaseDisplay, CaseSelection};
+
+#[derive(Clone, Copy)]
+pub struct CaseWorkspaceState {
+    pub(super) selection: CaseSelection,
+    pub(super) tree_expanded: Signal<BTreeSet<String>>,
+    pub(super) edit_mode: Signal<Option<usize>>,
+    pub(super) request_sequence: CopyValue<u64>,
+    pub(super) feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
+}
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::{
     BodyRole, MechanicalAssembly, MechanicalGasketSupport, PartDescriptor, ProjectDoc,

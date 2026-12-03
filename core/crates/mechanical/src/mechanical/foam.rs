@@ -1,7 +1,9 @@
 //! Foam layer geometry: fallback contours, clearances and exclusion subtraction.
 
-use super::{FloatPath, FloatShapes, expanded_outline, transform_part_points};
+use super::profiles::transform_part_points;
+use super::types::expanded_outline;
 use crate::geometry::{self, BooleanOverlayRule};
+use crate::geometry2d::{FloatPath, FloatShapes};
 use crate::model::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;

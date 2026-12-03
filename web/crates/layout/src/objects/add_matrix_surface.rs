@@ -77,7 +77,7 @@ pub fn AddMatrixSurface(props: AddMatrixSurfaceProps) -> Element {
     rsx! {
         div { class: "contents",
             div { class: "absolute top-2 left-2 z-13 flex gap-1 rounded-md bg-card p-1 shadow-md", role: "group", aria_label: "Add matrix mode",
-                onkeydown: super::stop_space_pan,
+                onkeydown: super::shared_types::stop_space_pan,
                 Button {
                     variant: ButtonVariant::Secondary,
                     button_type: "button",

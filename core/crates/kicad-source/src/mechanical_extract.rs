@@ -5,6 +5,7 @@
 //! assigned a mechanical purpose unless a caller explicitly maps it.
 
 use super::sexpr;
+pub use super::sexpr::circular_arc_parameters;
 use crate::hash::sha256_hex;
 use crate::model::{ArtifactError, ArtifactErrorCode, MechanicalDrillShape as DrillShape, Vec2};
 pub use crate::model::{
@@ -358,26 +359,6 @@ fn tessellate_drill(
 
 /// Center, start angle, signed sweep, and radius of a three-point or legacy
 /// KiCad arc. Shared by the mechanical, footprint, and board projections.
-pub fn circular_arc_parameters(
-    start: Vec2,
-    mid: Option<Vec2>,
-    end: Vec2,
-    legacy_sweep_degrees: Option<f64>,
-) -> Result<(Vec2, f64, f64, f64), ArtifactError> {
-    let (center, first, sweep, radius) = if let (Some(mid), None) = (mid, legacy_sweep_degrees) {
-        sexpr::three_point_arc(start, mid, end, 1e-12)
-            .ok_or_else(|| validation("Degenerate plate-cutout arc"))?
-    } else if let (None, Some(degrees)) = (mid, legacy_sweep_degrees) {
-        super::legacy_arc_parameters(start, end, degrees)
-            .ok_or_else(|| validation("Degenerate legacy plate-cutout arc"))?
-    } else {
-        return Err(validation(
-            "Arc must have either a midpoint or legacy sweep",
-        ));
-    };
-    Ok((center, first, sweep, radius))
-}
-
 fn tessellate_arc(
     start: Vec2,
     mid: Option<Vec2>,

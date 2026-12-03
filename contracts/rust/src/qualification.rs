@@ -1,8 +1,55 @@
 //! Canonical qualificationV2 wire types and pure boundary validators shared
 //! across `cad/core`, `cad/wasm`, and `web/crates/worker-host`.
 
-use crate::collision::{CadStepImportOptions, MAX_SAFE_INTEGER};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Maximum integer representable without loss of precision in JavaScript numbers (`2^53 - 1`).
+pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// Options that choose how a vendor STEP is imported for a collision operand.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CadStepImportOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_repair_budget_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_deflection_mm: Option<f64>,
+}
+
+impl CadStepImportOptions {
+    pub fn validate(self) -> Result<Self, String> {
+        if self
+            .target_deflection_mm
+            .is_some_and(|value| !value.is_finite() || value <= 0.0)
+        {
+            return Err("STEP targetDeflectionMm must be finite and positive".into());
+        }
+        if let Some(budget) = self.preview_repair_budget_mm
+            && (!budget.is_finite() || budget <= 0.0)
+        {
+            return Err("STEP previewRepairBudgetMm must be finite and positive".into());
+        }
+        Ok(self)
+    }
+
+    pub fn same_identity(self, other: Self) -> bool {
+        if self.target_deflection_mm.map(f64::to_bits)
+            != other.target_deflection_mm.map(f64::to_bits)
+            || self.validate().is_err()
+            || other.validate().is_err()
+        {
+            return false;
+        }
+        match (
+            self.preview_repair_budget_mm,
+            other.preview_repair_budget_mm,
+        ) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.to_bits() == b.to_bits(),
+            _ => false,
+        }
+    }
+}
 
 /// Deserializes a required field whose value may be `null` (rejected when key is omitted).
 pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(

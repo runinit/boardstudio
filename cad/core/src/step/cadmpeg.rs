@@ -2,11 +2,27 @@
 mod analytic;
 mod styles;
 mod topology;
-use super::*;
+use super::assembly;
+use super::cuboid;
+use super::records::{named_record, parameters, reference, source_occurrence_ids, source_records};
+use super::scene;
+use super::types::{
+    ImportedStep, PREVIEW_DECLARED_MULTIPLIER, PREVIEW_FLOOR_MM, StepAccuracy, StepFaceOccurrence,
+    StepImportOptions, StepSourceFace, closed_oriented_mesh,
+    fallback_triangle_has_representable_area, push_render_degraded_triangle, repair_allowance,
+};
+use super::units;
+use super::units::precision::StepPrecision;
+use super::wireframe;
+use crate::layered::brep::Point3;
+use crate::mesh::MeshBuffers;
 use cadmpeg_codec_step::StepCodec;
 use cadmpeg_ir::{Codec, DecodeOptions, ids::FaceId};
 use cadmpeg_tessellate::{Options, Tessellator};
+use cgmath::{InnerSpace, SquareMatrix, Transform};
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
+use step_p21::ast::{Exchange, Parameter};
 
 pub(super) fn build(
     bytes: Vec<u8>,

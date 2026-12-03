@@ -1,27 +1,14 @@
 //! Key moves, assembly placements, exception transitions and linked matrix removal.
 
-use super::{exception_state, omitted, partner, retune_driven_constraint, stored_part_pose, sync};
+use super::adoption::{evaluated_part_pose, stored_part_pose};
+use super::helpers::{companion_mode, partner, primary_member, retune_driven_constraint};
+use super::reflection::{exception_state, omitted, sync};
 use crate::{matrix, model::*};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether `id` is a matrix key: the primary member of a cell, never a companion of one.
 pub fn is_matrix_key(doc: &ProjectDoc, id: &str) -> bool {
     primary_member(doc, id).is_some()
-}
-
-pub(super) fn primary_member<'a>(doc: &'a ProjectDoc, id: &str) -> Option<(&'a Matrix, u32, u32)> {
-    for matrix in &doc.matrices {
-        if !matrix.part_ids.iter().any(|part| part == id) {
-            continue;
-        }
-        if let Some(((row, column), _)) = matrix::cell_members(matrix)
-            .into_iter()
-            .find(|(_, member)| member == id)
-        {
-            return Some((matrix, row, column));
-        }
-    }
-    None
 }
 
 /// Numeric moves and keyboard nudges must update the same parametric geometry
@@ -142,7 +129,7 @@ pub fn move_keys(
             .parts
             .iter()
             .find(|part| part.id == id)
-            .map(|part| pose.rotation - super::evaluated_part_pose(doc, part).rotation);
+            .map(|part| pose.rotation - evaluated_part_pose(doc, part).rotation);
         retune_driven_constraint(doc, &id, pose, turn)?;
         let stored = stored_part_pose(doc, &id, pose);
         if let Some(part) = doc.parts.iter_mut().find(|part| part.id == id) {
@@ -170,33 +157,6 @@ pub struct AssemblyPlacement {
     pub local_pose: Pose2,
     pub authored_pose: Option<Pose2>,
     pub mode: MatrixCompanionMode,
-}
-
-/// Classify a generated companion the same way the solver places it: an explicit
-/// constraint wins, then an authored pose, otherwise the companion follows its
-/// key. The placement solver and the scene projection both read this mode, so the
-/// precedence rule has one source.
-pub fn companion_mode(doc: &ProjectDoc, companion_id: &str) -> MatrixCompanionMode {
-    if let Some(constraint) = doc.constraint_driving_part(companion_id).ok().flatten() {
-        return MatrixCompanionMode::Constrained {
-            constraint_id: constraint.id().to_string(),
-            source_part_id: constraint.source().to_string(),
-        };
-    }
-    let authored = doc
-        .parts
-        .iter()
-        .find(|part| part.id == companion_id)
-        .is_some_and(|part| {
-            part.properties.as_ref().is_some_and(|properties| {
-                properties.get(matrix::OVERRIDE) == Some(&serde_json::json!(1))
-            })
-        });
-    if authored {
-        MatrixCompanionMode::Authored
-    } else {
-        MatrixCompanionMode::Follows
-    }
 }
 
 pub fn assembly_placements(

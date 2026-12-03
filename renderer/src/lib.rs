@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 #[cfg(any(target_arch = "wasm32", test))]
 mod aa_size;
 mod assets;
@@ -25,17 +23,9 @@ pub use assets::decode_stl;
 pub use math::{mat4_to_f64_cols, pcb_model_transform, physical_pcb_transform, transform_point};
 pub use wrl::decode_wrl;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelMesh {
-    pub positions: Vec<f32>,
-    pub normals: Vec<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub colors: Option<Vec<f32>>,
-}
-
-const MAX_MODEL_BYTES: usize = 32 * 1024 * 1024;
-const MAX_MODEL_POSITION_FLOATS: usize = 18_000_000;
+#[cfg(test)]
+use assets::MAX_MODEL_BYTES;
+pub use assets::ModelMesh;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn is_stale_scene_revision(current: u64, incoming: u64) -> bool {

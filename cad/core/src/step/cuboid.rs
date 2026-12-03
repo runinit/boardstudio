@@ -6,7 +6,11 @@
 mod lexemes;
 mod spelling;
 
-use super::*;
+use super::records::Matrix4;
+use super::types::ImportedStep;
+use crate::layered::brep::Vector3;
+use cgmath::SquareMatrix;
+use step_p21::ast::{EntityInstance, Exchange, Name, Parameter, Record};
 
 type Point = [f64; 3];
 type FaceLoop = (u64, bool, [(u64, bool); 4]);
@@ -177,12 +181,7 @@ impl<'a> Document<'a> {
     }
 }
 
-fn parts(instance: &EntityInstance) -> (u64, &[Record]) {
-    match instance {
-        EntityInstance::Simple { id, record } => (*id, std::slice::from_ref(record)),
-        EntityInstance::Complex { id, subsuper } => (*id, &subsuper.0),
-    }
-}
+use spelling::parts;
 
 fn list(p: &Parameter) -> Option<&[Parameter]> {
     if let Parameter::List(values) = p {
@@ -636,7 +635,10 @@ impl Cuboid {
 
 #[cfg(test)]
 mod tests {
+    use super::super::import_step_with_options;
+    use super::super::types::StepImportOptions;
     use super::*;
+    use step_p21::parser;
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

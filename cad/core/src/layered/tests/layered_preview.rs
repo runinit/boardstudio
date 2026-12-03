@@ -1,5 +1,9 @@
 use super::*;
-use crate::{build_case, mesh_profile, preview_layered_mesh};
+use crate::mesh::MeshBuffers;
+use crate::{
+    layered::{build_layered_case as build_case, preview::build as preview_layered_mesh},
+    profile::mesh_profile,
+};
 
 fn parity(input: &PreparedCaseIR) {
     let exact = mesh_profile(&build_case(input).unwrap()).unwrap();

@@ -63,6 +63,41 @@ mod command_menu_tests {
     }
 }
 
+impl LayoutCommandMenu {
+    pub(crate) const fn trigger_meta(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Add => ("add", "Add", "m1-layout-add-trigger"),
+            Self::Select => ("select", "Select", "m1-layout-select-trigger"),
+            Self::Align => ("align", "Align", "m1-layout-align-trigger"),
+            Self::Transform => ("transform", "Transform", "m1-layout-transform-trigger"),
+            Self::Snap => ("snap", "Snap", "m1-layout-snap-trigger"),
+            Self::View => ("view", "View", "m1-layout-view-trigger"),
+        }
+    }
+
+    pub(crate) fn from_group_id(id: &str) -> Option<Self> {
+        match id {
+            "add" => Some(Self::Add),
+            "select" => Some(Self::Select),
+            "align" => Some(Self::Align),
+            "transform" => Some(Self::Transform),
+            "snap" => Some(Self::Snap),
+            "view" => Some(Self::View),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {
+    if let Some(menu) = *open_menu.peek()
+        && let Some(trigger) =
+            boardstudio_web_ui_shared::dom::get_element_by_id(menu.trigger_meta().2)
+    {
+        boardstudio_web_ui_shared::dom::focus(&trigger);
+    }
+    open_menu.set(None);
+}
+
 /// The selection a transform edit or armed canvas pick belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixTransformInspectorOwner {

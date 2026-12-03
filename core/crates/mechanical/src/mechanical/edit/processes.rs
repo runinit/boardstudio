@@ -153,16 +153,6 @@ pub(super) fn initial_switch_family(
         .then_some(first)
 }
 
-pub(super) fn closure_hardware_mut(
-    configuration: &mut MechanicalConfiguration,
-) -> Result<&mut InternalClosureHardware, String> {
-    configuration
-        .internal_gasket
-        .as_mut()
-        .map(|settings| &mut settings.hardware)
-        .ok_or_else(|| "Internal gasket closure hardware is no longer available.".into())
-}
-
 pub(super) fn critical_fit_mut<'a>(
     configuration: &'a mut MechanicalConfiguration,
     fit_id: &str,

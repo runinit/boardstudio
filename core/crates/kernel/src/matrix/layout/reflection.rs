@@ -1,6 +1,6 @@
 //! Reflection of companions and the pair sync/resolve pass.
 
-use super::{axis_mapping, companion_mode, pair_gap, partner, validate};
+use super::helpers::{axis_mapping, companion_mode, half_offset, pair_gap, partner, validate};
 use crate::{matrix, model::*};
 use boardstudio_model::mechanical::pair;
 use std::collections::BTreeMap;
@@ -469,7 +469,7 @@ pub fn resolve(doc: &mut ProjectDoc) -> Result<(), String> {
         matrix::valid_projection_matrix(matrix)?;
         // World evaluation repeats the validated projection unless the document
         // contributes an anchor context or a half-frame offset.
-        if matrix.anchor.is_some() || super::half_offset(doc, &matrix.id).is_some() {
+        if matrix.anchor.is_some() || half_offset(doc, &matrix.id).is_some() {
             matrix::evaluated(matrix, doc)?;
         }
     }
@@ -597,31 +597,6 @@ pub fn part_correspondence(doc: &ProjectDoc, part_id: &str) -> Option<(String, L
 /// Whether `definition_id` names a controller: controllers keep the plain
 /// reflected heading so both halves share the world rotation.
 /// Ticket 12: evaluation offset of a layout record: the split axis offset by
-/// half the current spacing on the record's side. `None` for unlinked layouts
-/// and legacy pairs without a stored gap. Neither record needs to be in the
-/// document yet, so SetLayout can reframe against the incoming record.
-pub(super) fn carrier_offset(doc: &ProjectDoc, layout: &Layout) -> Option<Vec2> {
-    // A layout carrying the mirror link is always the mirror side: a link
-    // source never carries a link of its own.
-    if let Some(link) = layout.mirror_link.as_ref() {
-        let gap = link.spacing.or(link.split_gap)?;
-        return Some(Vec2 {
-            x: link.axis_x + gap / 2.0,
-            y: 0.0,
-        });
-    }
-    let link = doc
-        .layouts
-        .iter()
-        .filter_map(|other| other.mirror_link.as_ref())
-        .find(|link| link.source_id == layout.id)?;
-    let gap = link.spacing.or(link.split_gap)?;
-    Some(Vec2 {
-        x: link.axis_x - gap / 2.0,
-        y: 0.0,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

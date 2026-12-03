@@ -2,9 +2,11 @@
 //!
 //! These constructors run before any Boolean evaluation; the planar predicates
 //! in `super` only ever see validated, winding-normalized `Ring`s.
-use super::super::{Vec2, admissible_coordinate};
-use super::POSITION_EPS;
-use super::{CircleSource, Ring, Source, along, ccw, cross, dot, line_ring, sub, validate};
+use super::ring::{
+    CircleSource, POSITION_EPS, Ring, Source, along, ccw, cross, dot, line_ring, sub, validate,
+};
+use crate::layered::validation::admissible_coordinate;
+use boardstudio_contracts::Vec2;
 use boardstudio_contracts::{ExactRing, RingSegment};
 use cavalier_contours::polyline::*;
 

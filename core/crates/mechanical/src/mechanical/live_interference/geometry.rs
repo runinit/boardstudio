@@ -1,7 +1,11 @@
 use super::lowering::{Lowered, LoweredShape, is_self_or_pair, lower, support_points, valid_band};
-use super::*;
+use super::types::{
+    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
+    MarkerPose, SUPPORT_END_GAP_MM, mount_top,
+};
 use crate::geometry2d::*;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
+use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 
 /// Z-overlap epsilon, matching `Keepout::intersects_z_range`.

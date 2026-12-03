@@ -1,0 +1,31 @@
+//! Shared state for internal gasket construction.
+
+use super::super::shared::Candidate;
+use super::envelope::InternalEnvelope;
+use super::tabs::PcbTab;
+use crate::mechanical::keepouts::KeepoutMap;
+use crate::model::*;
+
+pub(super) struct InternalGasket<'a> {
+    pub(super) document: &'a ProjectDoc,
+    pub(super) config: &'a MechanicalConfiguration,
+    pub(super) settings: &'a InternalGasketConfiguration,
+    pub(super) style: GasketStyle,
+    pub(super) carrier: GasketCarrier,
+    pub(super) plate_mode: PlateMode,
+    pub(super) closure: Option<&'a CaseClosureSpec>,
+    pub(super) compression: Option<&'a GasketCompressionSpec>,
+    pub(super) foam: &'a MechanicalGasketLayout,
+    pub(super) nominal: &'a [Contour],
+    pub(super) rings: &'a [Contour],
+    /// Pre-tab base rings: tower footprints overlap the tab solids they carry
+    /// by design, so concavity checks run against the base outline instead.
+    pub(super) base_rings: &'a [Contour],
+    pub(super) outer: &'a [Contour],
+    pub(super) top_opening: &'a [Contour],
+    pub(super) keepouts: &'a KeepoutMap,
+    pub(super) closures: Vec<(String, Candidate)>,
+    pub(super) pcb_tabs: &'a [PcbTab],
+    pub(super) shell_openings: &'a [CaseOpening],
+    pub(super) env: &'a InternalEnvelope,
+}

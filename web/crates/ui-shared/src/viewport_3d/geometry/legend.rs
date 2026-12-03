@@ -1,5 +1,5 @@
-use super::keycap::{KEYCAP_TOP_GRID, KeycapTop};
-use super::{PrismPlacement, glyph};
+use super::glyph;
+use super::keycap::{KEYCAP_TOP_GRID, KeycapTop, PrismPlacement};
 use boardstudio_model::model::{KeyBinding, KeycapKeySettings, ProjectDoc};
 use std::{borrow::Cow, collections::BTreeMap};
 

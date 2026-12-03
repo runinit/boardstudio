@@ -47,19 +47,19 @@ pub(super) fn plate_stock_range(body: &CaseBody) -> (f64, f64) {
 
 /// Canonical gasket travel envelope `(down, up, tolerance)` shared by port
 /// sweeps and attachment clearance checks, anchored to
-/// [`INTERNAL_GASKET_TRAVEL`](super::gasket::INTERNAL_GASKET_TRAVEL) and the
+/// [`INTERNAL_GASKET_TRAVEL`](super::gasket::shared::INTERNAL_GASKET_TRAVEL) and the
 /// internal-gasket tolerance (falling back to the default internal gasket
 /// tolerance when no custom internal gasket is configured).
 pub(super) fn effective_gasket_travel(config: &MechanicalConfiguration) -> (f64, f64, f64) {
     let travel = config
         .gasket_travel
-        .unwrap_or(super::gasket::INTERNAL_GASKET_TRAVEL)
+        .unwrap_or(super::gasket::shared::INTERNAL_GASKET_TRAVEL)
         .max(0.0);
     let tolerance = config
         .internal_gasket
         .as_ref()
         .map(|settings| settings.tolerance)
-        .unwrap_or_else(|| super::default_internal_gasket().tolerance)
+        .unwrap_or_else(|| super::profiles::default_internal_gasket().tolerance)
         .max(0.0);
     (travel, travel, tolerance)
 }
@@ -142,13 +142,11 @@ pub(super) fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
                 plate_top
             }
         }
-        Some(EnclosureArchitecture::Tray) | None
-            if super::compilers::is_monolithic_tray(config) =>
-        {
+        Some(EnclosureArchitecture::Tray) | None if super::types::is_monolithic_tray(config) => {
             match config.tray_profile.unwrap_or_default() {
                 TrayProfile::Recessed => config
                     .tray_rim_height
-                    .unwrap_or(super::compilers::TRAY_RECESSED_RIM_TOP_MM),
+                    .unwrap_or(super::types::TRAY_RECESSED_RIM_TOP_MM),
                 TrayProfile::LowProfile => config
                     .tray_rim_height
                     .unwrap_or((plate_top - 0.5).max(config.plate_to_pcb)),
@@ -235,7 +233,7 @@ impl EnclosureDatums {
         let gasket_travel = if is_gasket {
             config
                 .gasket_travel
-                .unwrap_or(super::gasket::INTERNAL_GASKET_TRAVEL)
+                .unwrap_or(super::gasket::shared::INTERNAL_GASKET_TRAVEL)
         } else {
             0.0
         };
@@ -249,7 +247,7 @@ impl EnclosureDatums {
             let settings = match config.internal_gasket.as_ref() {
                 Some(settings) => settings,
                 None => {
-                    default_settings = super::default_internal_gasket();
+                    default_settings = super::profiles::default_internal_gasket();
                     &default_settings
                 }
             };
@@ -257,7 +255,7 @@ impl EnclosureDatums {
             let foam = match config.gasket_layout.as_ref() {
                 Some(foam) => foam,
                 None => {
-                    default_foam = super::default_gasket_layout();
+                    default_foam = super::profiles::default_gasket_layout();
                     &default_foam
                 }
             };
@@ -344,11 +342,11 @@ impl EnclosureDatums {
     }
 
     pub(super) fn enclosure_top_for_config(&self, config: &MechanicalConfiguration) -> f64 {
-        if crate::mechanical::compilers::is_monolithic_tray(config) {
+        if crate::mechanical::types::is_monolithic_tray(config) {
             let rim = match config.tray_profile.unwrap_or_default() {
                 TrayProfile::Recessed => config
                     .tray_rim_height
-                    .unwrap_or(crate::mechanical::compilers::TRAY_RECESSED_RIM_TOP_MM),
+                    .unwrap_or(crate::mechanical::types::TRAY_RECESSED_RIM_TOP_MM),
                 TrayProfile::LowProfile => config
                     .tray_rim_height
                     .unwrap_or((self.plate_top - 0.5).max(self.plate_bottom)),
@@ -500,8 +498,8 @@ mod tests {
             cfg.mount = mount.clone();
             if mount == MechanicalMount::Gasket {
                 cfg.gasket_travel = Some(0.2);
-                cfg.gasket_layout = Some(super::super::default_gasket_layout());
-                cfg.internal_gasket = Some(super::super::default_internal_gasket());
+                cfg.gasket_layout = Some(super::super::profiles::default_gasket_layout());
+                cfg.internal_gasket = Some(super::super::profiles::default_internal_gasket());
             }
             doc.mechanical = Some(cfg.clone());
             let assembly = super::super::resolve(&doc, &contours);

@@ -107,13 +107,7 @@ fn dxf(contours: &[Contour]) -> String {
     format!("{}\n", rows.join("\n"))
 }
 
-fn number(value: f64) -> String {
-    if value == 0.0 {
-        "0".into()
-    } else {
-        value.to_string()
-    }
-}
+use super::number;
 
 pub fn export_outline(request: OutlineExportRequest) -> Result<ArtifactFile, ArtifactError> {
     validate(&request.contours)?;

@@ -1,5 +1,5 @@
 //! Gasket-mount enclosure architecture compiler (delegates to internal gasket generator).
-use super::{
+use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, build_base_enclosure, closure_joint,
 };
 use crate::model::{CaseClosureSpec, Finding, PlateMode, Scope, Severity};
@@ -27,7 +27,8 @@ impl ArchitectureCompiler for GasketCompiler {
 
         build_base_enclosure(ctx, true, integrated, sheet_bottom, middle_frame, &mut out);
 
-        let mut staging = super::super::empty_assembly(ctx.document.revision, ctx.plate_contours);
+        let mut staging =
+            super::super::profiles::empty_assembly(ctx.document.revision, ctx.plate_contours);
         staging.case.bodies = std::mem::take(&mut out.bodies);
         staging.stack = std::mem::take(&mut out.stack);
         staging.diagnostics = std::mem::take(&mut out.diagnostics);
@@ -38,7 +39,7 @@ impl ArchitectureCompiler for GasketCompiler {
             && let Err(message) = super::super::gasket::generate(
                 ctx.document,
                 ctx.config,
-                super::super::gasket::GasketSpec {
+                super::super::gasket::shared::GasketSpec {
                     style: self.style,
                     carrier: self.carrier,
                     plate_mode: self.plate_mode,
@@ -146,7 +147,7 @@ impl ArchitectureCompiler for GasketCompiler {
 fn exact_shell_ops_for_lip_step(
     compiler: &GasketCompiler,
     ctx: &CompileContext<'_>,
-    staging: &crate::mechanical::MechanicalAssembly,
+    staging: &crate::model::MechanicalAssembly,
     out: &mut CompiledEnclosure,
 ) -> Result<(), String> {
     use crate::model::{BodyOp, ExactRing};
@@ -268,10 +269,10 @@ fn exact_shell_ops_for_lip_step(
             semantic: None,
         });
     }
-    super::emit_alignment_lip_ops(
+    super::shared::emit_alignment_lip_ops(
         Some(&mut bottom_ops),
         None,
-        &super::AlignmentLipRequest {
+        &super::shared::AlignmentLipRequest {
             outer: &outer,
             rabbet_rings: &[],
             seam_z: parting,
@@ -286,7 +287,11 @@ fn exact_shell_ops_for_lip_step(
     let rabbet_rings = if step.radial_clearance == 0.0 {
         outer.clone()
     } else {
-        super::super::expanded_outline(&outer, 2.0 * step.radial_clearance, ctx.document.revision)?
+        super::super::types::expanded_outline(
+            &outer,
+            2.0 * step.radial_clearance,
+            ctx.document.revision,
+        )?
     };
     let top_holes: Vec<ExactRing> = top
         .contours
@@ -321,7 +326,7 @@ fn exact_shell_ops_for_lip_step(
     let depth = step.height + step.vertical_clearance;
     let groove_inner_offset = (wall + step.radial_clearance).max(inset + 0.4);
     for (index, ring) in rabbet_rings.iter().enumerate() {
-        top_ops.push(super::alignment_rabbet_op(
+        top_ops.push(super::shared::alignment_rabbet_op(
             index, ring, parting, depth, inset,
         ));
         // Restore the interior solid inside the annular tongue groove so upper

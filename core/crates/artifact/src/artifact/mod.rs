@@ -20,6 +20,14 @@ use crate::model::{
     ModuleDefinition, PartDefinition, PcbPreview, Pose2, ProjectDoc, Vec2,
 };
 
+pub(super) fn number(value: f64) -> String {
+    if value == 0.0 {
+        "0".into()
+    } else {
+        value.to_string()
+    }
+}
+
 pub fn read_board_source(
     source: &str,
     placement: Pose2,

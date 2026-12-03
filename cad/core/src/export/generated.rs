@@ -1,4 +1,5 @@
-use super::{List, Ref, StepResult, Writer, geometry::Real, logical};
+use super::geometry::Real;
+use super::writer::{List, Ref, StepResult, Writer, logical};
 use crate::layered::brep::{EdgeCurve, Face, Support, Topology, shell_signed_volume};
 use cgmath::InnerSpace;
 
@@ -237,7 +238,7 @@ mod tests {
             "../../tests/fixtures/adoption/cone-clipped-height.json"
         ))
         .unwrap();
-        let mut model = crate::build_case(&input).unwrap();
+        let mut model = crate::layered::build_layered_case(&input).unwrap();
         let (topology, faces) = model.shells().next().unwrap();
         let expected = 1280. - 112. * std::f64::consts::PI / 3.;
         assert!((shell_signed_volume(topology, faces).unwrap() - expected).abs() < 1e-10);
@@ -245,7 +246,7 @@ mod tests {
             face.forward = !face.forward;
         }
         assert!(
-            crate::export_step(&model)
+            crate::export::step::export_step(&model)
                 .unwrap_err()
                 .contains("nonpositive signed shell volume")
         );
@@ -258,7 +259,7 @@ mod tests {
             if origin.z == 0. && u.z == 0. && v.z == 0.)
         });
         assert!(
-            crate::export_step(&model)
+            crate::export::step::export_step(&model)
                 .unwrap_err()
                 .contains("open or inconsistently oriented exact shell")
         );

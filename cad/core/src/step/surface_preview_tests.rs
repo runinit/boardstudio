@@ -1,6 +1,10 @@
 //! Complete source surfaces are not automatically eligible solid boundaries.
-use super::*;
+use super::records::{reference, source_records};
+use super::{ImportedStep, import_step};
+use crate::layered::brep::Point3;
+use cgmath::InnerSpace;
 use std::collections::{BTreeMap, BTreeSet};
+use step_p21::{ast::Parameter, parser};
 
 const BOXES: &[u8] = include_bytes!("../../tests/fixtures/touching-unit-boxes.step");
 const PANASONIC: &[u8] = include_bytes!(
