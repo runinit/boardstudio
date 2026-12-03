@@ -35,7 +35,7 @@ Status: **Done** (`22f7af2eb`, `8c596ee85`, `b56a4ff6b` — `codegraph cycles` r
 
 ## Wave 2 — Panic Safety (`unwrap_used`/`expect_used` Deny Expansion) & Lint/Dead-Code Hygiene
 
-Status: **In Progress**
+Status: **Done** (`2d38d5b4c`, `ad9e21759`, `4ee07b0b8` — all first-party workspace crates deny `unwrap_used`/`expect_used`; `codegraph cycles` 0; `check.py repo tooling lint typecheck` passed)
 
 | Lane | Provider / Model | Owned Paths (Disjoint) | Scope & Done Conditions |
 | --- | --- | --- | --- |
@@ -49,7 +49,7 @@ Status: **In Progress**
 
 ## Wave 3 — Decompose Oversized Modules, God Functions & `too_many_arguments` Hotspots
 
-Status: **Pending**
+Status: **In Progress**
 
 | Lane | Provider / Model | Owned Paths (Disjoint) | Scope & Done Conditions |
 | --- | --- | --- | --- |
