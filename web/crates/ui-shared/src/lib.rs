@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 //! Page UI shared by several workspaces: panels, canvas layers, the layout camera,
 //! footprint graphics, geometry scripts, model import and board-reference effects.
 //! Depends on `ui-model` only, never on a workspace crate or the page shell.

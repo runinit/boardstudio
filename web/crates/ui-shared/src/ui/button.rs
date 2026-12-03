@@ -29,7 +29,6 @@ pub enum ButtonVariant {
     Link,
 }
 
-#[allow(dead_code)]
 #[derive(Default, Clone, PartialEq, Eq)]
 pub enum ButtonSize {
     #[default]

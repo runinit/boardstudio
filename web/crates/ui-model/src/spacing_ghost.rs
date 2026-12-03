@@ -159,17 +159,16 @@ pub fn advance_spacing_ghost(
     current: &AcceptedView,
     ghost: Option<&SpacingGhostState>,
 ) -> GhostAdvance {
-    let seen_matches = seen.is_some_and(|seen| {
-        seen.revision == current.revision && seen.transaction == current.transaction
-    });
-    if seen_matches {
+    if let Some(matched_seen) = seen
+        .filter(|seen| seen.revision == current.revision && seen.transaction == current.transaction)
+    {
         let selection_moved = ghost.is_some_and(|ghost| {
             ghost.selected_ids != current.selected_ids
                 || ghost.selected_context != current.selected_context
         });
         if selection_moved {
             return GhostAdvance::Set {
-                seen: seen.expect("matched seen is present").clone(),
+                seen: matched_seen.clone(),
                 ghost: None,
             };
         }

@@ -83,9 +83,10 @@ pub fn scope_cache_prefix(scope_url: &str) -> Result<String, String> {
         return Err("service worker scope URL must have a slash-terminated path".into());
     }
     let mut encoded = String::with_capacity(scope_path.len() * 2);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     for byte in scope_path.bytes() {
-        use std::fmt::Write as _;
-        write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
     }
     Ok(format!("boardstudio-m1-offline-path-{encoded}-"))
 }

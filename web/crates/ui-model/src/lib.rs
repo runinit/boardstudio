@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 //! UI vocabulary shared by the page's presentation crates: tree contexts, selection,
 //! workspace and view state, and canvas interaction ownership. Feature crates depend
 //! on this crate instead of on each other or on the page shell, so it holds types and

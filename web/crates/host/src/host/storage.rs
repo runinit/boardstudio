@@ -181,20 +181,20 @@ impl BrowserStore {
             .iter()
             .map(|asset| asset.sha256.clone())
             .collect();
-        let key = JsValue::from_str(&document.id);
+        let project_id = document.id.clone();
+        let key = JsValue::from_str(&project_id);
         let expected = expected.cloned();
         let store = self.clone();
         storage_task(async move {
             store
                 .change_project(
-                    key.clone(),
+                    key,
                     Some(expected),
                     Some((stored, Some(token.clone()))),
                     required_assets,
                     assets,
                 )
                 .await?;
-            let project_id = key.as_string().expect("document id is a string");
             if let Ok(window) = window()
                 && let Ok(Some(storage)) = window.local_storage()
             {

@@ -21,12 +21,12 @@ pub struct UnreadableProject {
 /// Opaque saved-record key: the IndexedDB key on wasm. Never constructed
 /// natively because the memory store only holds decoded documents.
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct RawProjectKey {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     inner: wasm_bindgen::JsValue,
 }
 
-#[allow(dead_code)]
+#[cfg(target_arch = "wasm32")]
 impl RawProjectKey {
     pub(crate) fn from_js(key: wasm_bindgen::JsValue) -> Self {
         Self { inner: key }

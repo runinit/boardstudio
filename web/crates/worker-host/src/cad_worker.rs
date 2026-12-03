@@ -813,6 +813,8 @@ pub fn start_cad_worker(
             }
         });
         target.set_onmessage(Some(callback.as_ref().unchecked_ref()));
+        // Registered once for the lifetime of this DedicatedWorkerGlobalScope; the worker
+        // runs until terminated by the host page.
         callback.forget();
         let _ = target.post_message(&worker_message("ready", ""));
     });
@@ -858,9 +860,10 @@ impl Default for WorkerQueue {
     fn default() -> Self {
         let generation = Function::new_no_args("return crypto.randomUUID()")
             .call0(&JsValue::NULL)
-            .expect("worker UUID source")
-            .as_string()
-            .expect("worker UUID");
+            .ok()
+            .and_then(|value| value.as_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| format!("cad-worker-{:.0}", js_sys::Date::now()));
         Self {
             fatal: None,
             worker_scope: None,

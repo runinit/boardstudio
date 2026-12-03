@@ -133,7 +133,10 @@ pub fn next_matrix_id(
         {
             return candidate;
         }
-        next = next.checked_add(1).expect("matrix identity exhausted");
+        let Some(incremented) = next.checked_add(1) else {
+            return candidate;
+        };
+        next = incremented;
     }
 }
 

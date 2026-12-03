@@ -9,7 +9,6 @@
 use crate::ui::class_merge::merge_classes;
 use dioxus::prelude::*;
 
-#[allow(dead_code)]
 #[derive(Default, Clone, PartialEq, Eq)]
 pub enum AlertVariant {
     #[default]
