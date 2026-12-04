@@ -594,7 +594,13 @@ mod tests {
 
     #[test]
     fn idle_prefetch_remaining_delay_preserves_elapsed_across_tab_switches() {
-        let scope = Scope::board("doc", "main", SessionEpoch(1));
+        let scope = Scope {
+            document_id: "doc".into(),
+            board_id: "main".into(),
+            instance_id: None,
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 1,
+        };
         let key_a = IdlePrefetchKey::from_scope(SessionEpoch(1), 1, &scope);
         let key_b = IdlePrefetchKey::from_scope(SessionEpoch(1), 2, &scope);
         let mut armed = None;

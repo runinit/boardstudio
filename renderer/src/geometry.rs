@@ -2211,8 +2211,16 @@ mod tests {
         let canonical = |segs: Vec<[[f32; 3]; 2]>| {
             let mut set = std::collections::BTreeSet::new();
             for [a, b] in segs {
-                let ka = [quantize_coord(a[0]), quantize_coord(a[1]), quantize_coord(a[2])];
-                let kb = [quantize_coord(b[0]), quantize_coord(b[1]), quantize_coord(b[2])];
+                let ka = [
+                    quantize_coord(a[0]),
+                    quantize_coord(a[1]),
+                    quantize_coord(a[2]),
+                ];
+                let kb = [
+                    quantize_coord(b[0]),
+                    quantize_coord(b[1]),
+                    quantize_coord(b[2]),
+                ];
                 set.insert(if ka <= kb { (ka, kb) } else { (kb, ka) });
             }
             set

@@ -243,7 +243,11 @@ fn build_board_local_meshes(
             }
         }
         if surfaces_origin >= 0.0 {
-            perf_measure_range("bs:board_surfaces", surfaces_origin, surfaces_origin + surfaces_ms);
+            perf_measure_range(
+                "bs:board_surfaces",
+                surfaces_origin,
+                surfaces_origin + surfaces_ms,
+            );
             perf_measure_range("bs:board_clip", surfaces_origin, surfaces_origin + clip_ms);
             perf_measure_range("bs:board_text", surfaces_origin, surfaces_origin + text_ms);
         }

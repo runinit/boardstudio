@@ -890,13 +890,15 @@ fn complete_case_scene_survives_a_same_location_incomplete_projection() {
 fn cold_acquire_applies_initial_display_state_before_set_scene_and_warm_reuse_skips_it() {
     clear_warm_pool();
     let fixture = Fixture::new("");
+    let module = RendererModule::for_tests(fixture.module.clone());
+    let slots = Slots::new(&[(320, 200)]);
     let state = serde_json::json!({"mode": "hybrid", "view": "assembled"});
     let host = RendererPageHost::acquire_pooled_with_meshes(
-        fixture.module.clone(),
-        Element::from(fixture.slot.clone()),
+        &module,
+        Element::from(slots.0[0].clone()),
         CanvasAttributes {
-            aria_label: "Case 3D view",
-            case_viewport: true,
+            accessible_name: "Case 3D view",
+            case_viewer: true,
         },
         boardstudio_web_host::renderer_host::PooledSceneRequest {
             input: serde_json::json!({}),
@@ -911,7 +913,16 @@ fn cold_acquire_applies_initial_display_state_before_set_scene_and_warm_reuse_sk
     )
     .unwrap();
     assert!(host.display_matches(&state));
-    let log = fixture.call_names(1);
+    let log: Vec<String> = fixture
+        .log
+        .iter()
+        .filter_map(|entry| {
+            let entry = Array::from(&entry);
+            (entry.get(0).as_f64() == Some(1.0))
+                .then(|| entry.get(1).as_string())
+                .flatten()
+        })
+        .collect();
     let set_state_pos = log.iter().position(|name| name == "setState");
     let set_scene_pos = log.iter().position(|name| name == "setScene");
     assert_eq!(
@@ -927,11 +938,11 @@ fn cold_acquire_applies_initial_display_state_before_set_scene_and_warm_reuse_sk
 
     // Warm reuse must not issue any additional setState.
     let reused = RendererPageHost::acquire_pooled_with_meshes(
-        fixture.module.clone(),
-        Element::from(fixture.slot.clone()),
+        &module,
+        Element::from(slots.0[0].clone()),
         CanvasAttributes {
-            aria_label: "Case 3D view",
-            case_viewport: true,
+            accessible_name: "Case 3D view",
+            case_viewer: true,
         },
         boardstudio_web_host::renderer_host::PooledSceneRequest {
             input: serde_json::json!({}),
