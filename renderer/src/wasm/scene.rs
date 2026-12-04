@@ -107,18 +107,25 @@ fn build_board_local_meshes(
             .map(|hole| polygon_area(hole))
             .sum::<f32>();
     let board_area = board_area.max(1.0);
-    let board_body = board_body_mesh(
-        &contour_refs,
-        board.thickness,
-        Mat4::identity(),
-        board_style,
-        theme,
-    )?;
+    let board_body = {
+        let _body_span = PerfSpan::new("bs:board_body_mesh");
+        board_body_mesh(
+            &contour_refs,
+            board.thickness,
+            Mat4::identity(),
+            board_style,
+            theme,
+        )?
+    };
     let mut batched: Vec<SceneObject> = Vec::new();
     if board_style != "layout" && !board.surfaces.is_empty() {
         let clipper = SurfaceClipper::new(&contour_refs, &board.holes);
         let mut fill_tessellator = FillTessellator::new();
         let mut stroke_tessellator = StrokeTessellator::new();
+        let mut surfaces_ms = 0.0_f64;
+        let mut clip_ms = 0.0_f64;
+        let mut text_ms = 0.0_f64;
+        let surfaces_origin = perf_now();
         for surface in &board.surfaces {
             let kind = if surface.layer.ends_with(".Cu") {
                 "Copper"
@@ -152,6 +159,7 @@ fn build_board_local_meshes(
             } else {
                 [0.0, 0.0, 1.0]
             };
+            let t0 = perf_now();
             let mut geometry = if !surface.text.is_empty() {
                 text_mesh(
                     &surface.text,
@@ -167,6 +175,14 @@ fn build_board_local_meshes(
                 stroke_mesh_with(&mut stroke_tessellator, points, surface.width, z, normal)
             }
             .map_err(|error| JsValue::from_str(&error))?;
+            let t1 = perf_now();
+            if t0 >= 0.0 && t1 >= t0 {
+                if !surface.text.is_empty() {
+                    text_ms += t1 - t0;
+                } else {
+                    surfaces_ms += t1 - t0;
+                }
+            }
             let color = if covered_copper {
                 [0.14, 0.40, 0.25, 1.0]
             } else {
@@ -176,9 +192,14 @@ fn build_board_local_meshes(
                     _ => [0.10, 0.30, 0.21, 1.0],
                 }
             };
+            let c0 = perf_now();
             clipper
                 .clip_with_tessellator(&mut geometry, &mut fill_tessellator)
                 .map_err(|error| JsValue::from_str(&error))?;
+            let c1 = perf_now();
+            if c0 >= 0.0 && c1 >= c0 {
+                clip_ms += c1 - c0;
+            }
             let color = srgba(color);
             if let Some(target) = batched
                 .iter_mut()
@@ -209,6 +230,11 @@ fn build_board_local_meshes(
                 );
                 batched.push(layer);
             }
+        }
+        if surfaces_origin >= 0.0 {
+            perf_measure_range("bs:board_surfaces", surfaces_origin, surfaces_origin + surfaces_ms);
+            perf_measure_range("bs:board_clip", surfaces_origin, surfaces_origin + clip_ms);
+            perf_measure_range("bs:board_text", surfaces_origin, surfaces_origin + text_ms);
         }
     }
     let mut board_body = data_object("pcb", board_body, BOARD_BODY_COLOR, 0.78, 0.0);

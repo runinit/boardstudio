@@ -30,55 +30,58 @@ impl Renderer {
                     .push(index);
             }
         }
-        self.objects = items
-            .objects
-            .into_iter()
-            .enumerate()
-            .map(|(slot, item)| {
-                if let Some(old) = retained.remove(&slot) {
-                    return accepted_placement(old, item);
-                }
-                let fingerprint = mesh_fingerprint(&item);
-                let reuse = previous_by_id.get_mut(item.id.as_str()).and_then(|bucket| {
-                    bucket
-                        .iter()
-                        .rposition(|&index| {
-                            previous[index].as_ref().is_some_and(|old| {
-                                old.groups == item.groups
-                                    && old.fingerprint.same_upload(fingerprint)
+        self.objects = {
+            let _upload_span = PerfSpan::new("bs:accept_upload");
+            items
+                .objects
+                .into_iter()
+                .enumerate()
+                .map(|(slot, item)| {
+                    if let Some(old) = retained.remove(&slot) {
+                        return accepted_placement(old, item);
+                    }
+                    let fingerprint = mesh_fingerprint(&item);
+                    let reuse = previous_by_id.get_mut(item.id.as_str()).and_then(|bucket| {
+                        bucket
+                            .iter()
+                            .rposition(|&index| {
+                                previous[index].as_ref().is_some_and(|old| {
+                                    old.groups == item.groups
+                                        && old.fingerprint.same_upload(fingerprint)
+                                })
                             })
-                        })
-                        .map(|position| bucket.swap_remove(position))
-                        .and_then(|index| previous[index].take())
-                });
-                if let Some(mut old) = reuse {
-                    update_reused_material(&self.context, &mut old, &item, fingerprint);
-                    accepted_placement(old, item)
-                } else {
-                    let mut uploaded = self.upload(item, fingerprint);
-                    // A changed vertex buffer can still reuse feature edges
-                    // when its positions and topology match.
-                    if uploaded.edges_pending
-                        && let Some(bucket) = previous_by_id.get_mut(uploaded.id.as_str())
-                    {
-                        let hit = bucket.iter().rposition(|&index| {
-                            previous[index].as_ref().is_some_and(|old| {
-                                old.edges.is_some()
-                                    && old.fingerprint.geometry == fingerprint.geometry
-                            })
-                        });
-                        if let Some(position) = hit {
-                            let index = bucket.swap_remove(position);
-                            if let Some(old) = previous[index].take() {
-                                uploaded.edges = old.edges;
-                                uploaded.edges_pending = old.edges_pending;
+                            .map(|position| bucket.swap_remove(position))
+                            .and_then(|index| previous[index].take())
+                    });
+                    if let Some(mut old) = reuse {
+                        update_reused_material(&self.context, &mut old, &item, fingerprint);
+                        accepted_placement(old, item)
+                    } else {
+                        let mut uploaded = self.upload(item, fingerprint);
+                        // A changed vertex buffer can still reuse feature edges
+                        // when its positions and topology match.
+                        if uploaded.edges_pending
+                            && let Some(bucket) = previous_by_id.get_mut(uploaded.id.as_str())
+                        {
+                            let hit = bucket.iter().rposition(|&index| {
+                                previous[index].as_ref().is_some_and(|old| {
+                                    old.edges.is_some()
+                                        && old.fingerprint.geometry == fingerprint.geometry
+                                })
+                            });
+                            if let Some(position) = hit {
+                                let index = bucket.swap_remove(position);
+                                if let Some(old) = previous[index].take() {
+                                    uploaded.edges = old.edges;
+                                    uploaded.edges_pending = old.edges_pending;
+                                }
                             }
                         }
+                        uploaded
                     }
-                    uploaded
-                }
-            })
-            .collect();
+                })
+                .collect()
+        };
         self.revision = items.revision;
         self.board_base = items.board_base;
         self.mechanical_stack = items.mechanical_stack;
@@ -500,21 +503,25 @@ impl Renderer {
             None
         };
         self.section_clip = clip;
-        for item in self
-            .objects
-            .iter_mut()
-            .chain(self.transient_board.iter_mut().flatten())
         {
-            ensure_edges(&self.context, item, &self.state, true);
-            let highlight = self.live_highlights.get(&item.id).copied();
-            apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
-        }
-        for item in self.handles.iter_mut().chain(&mut self.proxies) {
-            ensure_edges(&self.context, item, &self.state, false);
-            let highlight = self.live_highlights.get(&item.id).copied();
-            apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
+            let _edges_span = PerfSpan::new("bs:apply_state_edges");
+            for item in self
+                .objects
+                .iter_mut()
+                .chain(self.transient_board.iter_mut().flatten())
+            {
+                ensure_edges(&self.context, item, &self.state, true);
+                let highlight = self.live_highlights.get(&item.id).copied();
+                apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
+            }
+            for item in self.handles.iter_mut().chain(&mut self.proxies) {
+                ensure_edges(&self.context, item, &self.state, false);
+                let highlight = self.live_highlights.get(&item.id).copied();
+                apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
+            }
         }
         if update_shadows {
+            let _shadows_span = PerfSpan::new("bs:apply_state_shadows");
             self.update_shadows();
         }
     }

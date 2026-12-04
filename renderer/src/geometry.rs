@@ -1924,4 +1924,70 @@ mod tests {
             samples.len()
         );
     }
+
+    /// Native board-body + feature-edge + surface timing harness at Split 42 and Studio 60 scale.
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn board_build_and_edges_timing_bench() {
+        use std::{hint::black_box, time::Instant};
+        let polygon = |x: f32, y: f32, radius: f32, segments| {
+            (0..segments)
+                .map(|segment| {
+                    let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
+                    [x + radius * angle.cos(), y + radius * angle.sin()]
+                })
+                .collect::<Vec<_>>()
+        };
+        let left = [[-170., -11.5], [-26., -11.5], [-26., 49.5], [-170., 49.5]];
+        let right = left.map(|[x, y]| [x + 210., y]);
+        let center = |i: usize| {
+            [
+                left[0][0] + (i / 65) as f32 * 210. + 8. + (i % 13) as f32 * 10.,
+                -5. + (i % 65 / 13) as f32 * 11.,
+            ]
+        };
+        for (name, hole_count) in [("Split 42 scale", 129usize), ("Studio 60 scale", 6usize)] {
+            let holes = (0..hole_count)
+                .map(|i| {
+                    let [x, y] = center(i);
+                    polygon(x, y, 0.75 + 0.1 * (i % 5) as f32, 24)
+                })
+                .collect::<Vec<_>>();
+            let mut contours = vec![
+                BoardContour {
+                    points: &left,
+                    hole: false,
+                },
+                BoardContour {
+                    points: &right,
+                    hole: false,
+                },
+            ];
+            for hole in &holes {
+                contours.push(BoardContour {
+                    points: hole,
+                    hole: true,
+                });
+            }
+            let t0 = Instant::now();
+            let mesh = board_mesh(&contours, 1.6).unwrap();
+            let body_ms = t0.elapsed().as_secs_f64() * 1000.;
+            let triangles: Vec<[[f32; 3]; 3]> = mesh
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| t.map(|j| mesh.positions[j as usize]))
+                .collect();
+            let t1 = Instant::now();
+            let edges = feature_edges_from_triangles(triangles.iter().copied(), triangles.len());
+            let edges_ms = t1.elapsed().as_secs_f64() * 1000.;
+            black_box(&edges);
+            println!(
+                "{name}: board_mesh={body_ms:.3} ms ({} tris), feature_edges_from_triangles={edges_ms:.3} ms ({} edges)",
+                triangles.len(),
+                edges.len()
+            );
+        }
+    }
 }

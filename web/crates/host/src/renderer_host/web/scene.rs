@@ -10,7 +10,50 @@ use super::{RendererPageHost, apply_canvas_attrs};
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Object, Reflect};
 use std::{cell::Cell, rc::Rc};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+
+#[wasm_bindgen(inline_js = r#"
+export function bsHostPerfNow() {
+    const p = globalThis.performance;
+    return p && typeof p.now === 'function' ? p.now() : -1;
+}
+export function bsHostPerfMeasure(name, start) {
+    if (!(start >= 0)) return;
+    const p = globalThis.performance;
+    if (!p || typeof p.measure !== 'function') return;
+    try {
+        p.measure(name, { start });
+    } catch (_) {}
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = bsHostPerfNow)]
+    fn perf_now() -> f64;
+    #[wasm_bindgen(js_name = bsHostPerfMeasure)]
+    fn perf_measure(name: &str, start: f64);
+}
+
+struct PerfSpan {
+    name: &'static str,
+    start: f64,
+}
+
+impl PerfSpan {
+    #[inline]
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            start: perf_now(),
+        }
+    }
+}
+
+impl Drop for PerfSpan {
+    #[inline]
+    fn drop(&mut self) {
+        perf_measure(self.name, self.start);
+    }
+}
 
 impl RendererPageHost {
     /// Keep the canvas's accessible name and Case marker in step with the view
@@ -108,7 +151,10 @@ impl RendererPageHost {
         let accepted = if patched || retained {
             true
         } else {
-            let packet = scene_packet(&input, meshes, renderer_sequence, &[])?;
+            let packet = {
+                let _span = PerfSpan::new("bs:scene_packet");
+                scene_packet(&input, meshes, renderer_sequence, &[])?
+            };
             let reply = self.call("setScene", std::slice::from_ref(&packet))?;
             full_packet = Some(packet);
             reply

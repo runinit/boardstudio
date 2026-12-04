@@ -63,6 +63,14 @@ export function bsRendererPerfMeasure(name, start) {
         p.measure(name, { start });
     } catch (_) {}
 }
+export function bsRendererPerfMeasureRange(name, start, end) {
+    if (!(start >= 0) || !(end >= start)) return;
+    const p = globalThis.performance;
+    if (!p || typeof p.measure !== 'function') return;
+    try {
+        p.measure(name, { start, end });
+    } catch (_) {}
+}
 export function bsRendererPackPointRing(points) {
     if (!Array.isArray(points)) return undefined;
     const packed = new Float32Array(points.length * 2);
@@ -83,6 +91,8 @@ extern "C" {
     fn perf_now() -> f64;
     #[wasm_bindgen(js_name = bsRendererPerfMeasure)]
     fn perf_measure(name: &str, start: f64);
+    #[wasm_bindgen(js_name = bsRendererPerfMeasureRange)]
+    fn perf_measure_range(name: &str, start: f64, end: f64);
     #[wasm_bindgen(catch, js_name = bsRendererPackPointRing)]
     fn pack_point_ring(points: &JsValue) -> Result<Option<Float32Array>, JsValue>;
 }
