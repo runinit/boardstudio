@@ -564,11 +564,14 @@ def run(
     include_open=False,
     trace_target=None,
     trace_out=None,
+    expect_gpu=False,
 ):
     browser.get(url + "/boardstudio/")
     browser.execute_sync(INSTALL_LOAF_OBSERVER)
     gl_renderer = browser.execute_sync(QUERY_GL_RENDERER)
     print(f"[bench] demo={demo_name!r} glRenderer={gl_renderer!r}", file=sys.stderr)
+    if expect_gpu and "SwiftShader" in str(gl_renderer):
+        raise RuntimeError(f"--gpu requested but Chrome fell back to {gl_renderer!r}")
     demo = 'button[aria-controls="library-demo-tray"]'
     measure(browser, None, demo)
     if not browser.execute_sync(
@@ -845,6 +848,7 @@ def benchmark(
             include_open=include_open,
             trace_target=trace_target,
             trace_out=trace_out,
+            expect_gpu=not use_swiftshader,
         )
         browser.check_page_errors()
         return results
@@ -858,7 +862,7 @@ def main():
     parser.add_argument("--settle-ms", type=int, default=0, help="milliseconds to settle after each action (default: 0)")
     parser.add_argument("--repeats", type=int, default=1, help="fresh-browser runs per demo; >1 prints per-row medians (default: 1)")
     parser.add_argument("--disable-gpu-rasterization", action="store_true", help="launch Chrome with --disable-gpu-rasterization (CPU 2D Skia)")
-    parser.add_argument("--gpu", action="store_true", help="use real GPU instead of SwiftShader (omits --use-angle=swiftshader)")
+    parser.add_argument("--gpu", action="store_true", help="use real GPU instead of SwiftShader (omits --use-angle=swiftshader, adds --ignore-gpu-blocklist --enable-gpu; fails on SwiftShader fallback)")
     parser.add_argument("--warm-profile", action="store_true", help="run a throwaway warmup session to populate a reused Chrome profile")
     parser.add_argument("--trace", metavar="ACTION", help="capture Chrome trace events for one matching action (phase:action or substring)")
     parser.add_argument("--trace-out", type=Path, help="output path for --trace JSON (default: .evidence/trace-<slug>.json)")
@@ -871,6 +875,10 @@ def main():
         parser.error(f"packaged site missing under {site}; run python3 scripts/build-web.py first")
     demos = list(DEMOS) if args.all_demos else (args.demo or ["Split 42"])
     chrome_args = ("--disable-gpu-rasterization",) if args.disable_gpu_rasterization else ()
+    if args.gpu:
+        # Headless Chrome under ChromeDriver blocklists/disables real GPUs and
+        # silently falls back to SwiftShader without both switches.
+        chrome_args += ("--ignore-gpu-blocklist", "--enable-gpu")
     use_swiftshader = not args.gpu
     handler = importlib.import_module("serve-web").handler_for(site)
 

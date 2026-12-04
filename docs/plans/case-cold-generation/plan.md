@@ -8,7 +8,7 @@ Reviewed by Claude Opus 5.5 (High), read-only — verdict on v1: do not approve 
 
 Cut cold 3D case generation latency — first Case visit (to exact scene) and first STEP/STL export in a fresh session — without changing generated geometry beyond explicitly budgeted items (Phase 7), weakening exact-STEP correctness ([ADR-0015](../adr/0015-exact-generated-cad-and-mesh-preview-scope.md)), or coupling export validity to preview currency ([ADR-0016](../adr/0016-export-ownership-is-separate-from-preview-currency.md)).
 
-Measured Phase 0 baseline (SwiftShader, release `build-web.py` build, medians of `--repeats 3`; `--gpu` also resolved to SwiftShader in this headless environment; `contentMs` = Case canvas selector ready, `stableMs` = scene settled):
+Measured Phase 0 baseline (SwiftShader, release `build-web.py` build, medians of `--repeats 3`; note Phase 0 `--gpu` had fallen back to SwiftShader before `scripts/bench-workspaces.py` added `--ignore-gpu-blocklist --enable-gpu` — real AMD Radeon 780M GPU measurements added in [Validation Plan](#validation-plan); `contentMs` = Case canvas selector ready, `stableMs` = scene settled):
 
 | Demo | Settle | Cold content | Cold stable | Stable subs | Warm content | Warm stable | 3D Case mech RTT |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -107,7 +107,11 @@ No B-rep/Boolean engine change, no full `BodyOp` cutover, no renderer changes, n
 
 ### [ ] Phase 8 — Decision gate (awaiting user decision — no code unless approved)
 
-- Compare results against Success Criteria. With CAD off the cold critical path (`61.5 ms` Split 42 / `16.7 ms` Studio 60), further cold Case latency reductions require addressing main-thread/GPU work exposed by Phase 6 spans (`bs:canvas_init` `181 ms`, `bs:renderer_display` `66–74 ms`, dual draft+exact SwiftShader draws) rather than `core/` CAD density (where dense-outline work can still defer to option (b) / `BodyOp` cutover). Do not start either without explicit approval.
+- Real-GPU measurements (`AMD Radeon 780M Graphics (radeonsi phoenix ACO), OpenGL ES 3.2`) confirm CAD is no longer the bottleneck: on Split 42 at `--settle-ms 0`, `bs:cad_body_total:w0` finishes in `59.3 ms` at `291.4 ms` (`~142 ms` *before* `bs:canvas_init` finishes at `433.2 ms`), while main-thread/renderer mount work drives `contentMs` (`632.0 ms`) / `stableMs` (`677.7 ms`):
+  1. **Draw exact first when CAD is already done** (skip draft upload + `patch_bodies` + 2nd draw when `w0` finishes before canvas init; est. ~100–150 ms).
+  2. **Cut or overlap canvas mount setup** (`bs:canvas_init` `184.1 ms`, incl. `bs:build_board_meshes` `70.7 ms` / `bs:set_scene` `130.0 ms`).
+  3. **Trim synchronous display update** (`bs:renderer_display` `69.3 ms`).
+  - Dense-outline CAD work remains deferred behind option `(b)` (`BodyOp` cutover). Do not start either without explicit approval.
 
 ## Validation Plan
 
@@ -121,7 +125,16 @@ No B-rep/Boolean engine change, no full `BodyOp` cutover, no renderer changes, n
 | Studio 60 | 0 ms | 519.6 / 559.8 ms (`1`) | 301.3 / 760.0 ms (`2`) | 212.7 → 51.8 ms | 200.6/244.5 → 159.5/194.7 ms | 21.3 → 17.7 ms |
 | Studio 60 | 1000 ms | 301.1 / 753.5 ms (`2`) | 318.7 / 739.1 ms (`2`) | 54.6 → 51.1 ms | 44.4/201.5 → 46.9/187.0 ms | 0.0 → 0.0 ms |
 
-*(Post-paint CAD worker totals at `settle = 1000 ms`: Split 42 `bs:cad_body_total:w0 = 61.5 ms` [`cad_pre = 4.8 ms`, `cad_fast = 56.7 ms`, `cad_build = 0.0 ms`, `cad_tessellate = 0.0 ms`], finishing `+66.7 ms` post-paint; Studio 60 `bs:cad_body_total:w0 = 16.7 ms` [`cad_pre = 3.1 ms`, `cad_fast = 13.6 ms`], finishing `+19.8 ms` post-paint. Evidence: `.evidence/phase6b-bench-settle{0,1000}.json`.)*
+*(Post-paint CAD worker totals at `settle = 1000 ms` on SwiftShader: Split 42 `bs:cad_body_total:w0 = 61.5 ms` [`cad_pre = 4.8 ms`, `cad_fast = 56.7 ms`, `cad_build = 0.0 ms`, `cad_tessellate = 0.0 ms`], finishing `+66.7 ms` post-paint; Studio 60 `bs:cad_body_total:w0 = 16.7 ms` [`cad_pre = 3.1 ms`, `cad_fast = 13.6 ms`], finishing `+19.8 ms` post-paint. Evidence: `.evidence/phase6b-bench-settle{0,1000}.json`.)*
+
+- [x] Real-GPU (`AMD Radeon 780M Graphics`, `--gpu` with `--ignore-gpu-blocklist --enable-gpu` in `scripts/bench-workspaces.py`, `--repeats 3`, base `ef76f32b8` vs tip `.evidence/gpu-{base,tip}-settle{0,1000}.json`):
+
+| Demo | Settle | Base `ef76f32b8` content / stable | Tip `content` / `stable` (`stable` Δ) | Cold `maxLoaf` Base → Tip |
+| --- | ---: | ---: | ---: | ---: |
+| Split 42 | 0 ms | 627.8 / 743.9 ms | 632.0 / 677.7 ms (`-8.9%`) | 337.4 → 333.8 ms |
+| Split 42 | 1000 ms | 467.9 / 531.3 ms | 464.2 / 514.1 ms (`-3.2%`) | 334.3 → 341.1 ms |
+| Studio 60 | 0 ms | 279.6 / 327.8 ms | 358.0 / 406.1 ms *(+1/3 vs +2/3 ~90 ms mech RTT runs)* | 0.0 → 125.4 ms |
+| Studio 60 | 1000 ms | 254.4 / 301.0 ms | 247.2 / 288.3 ms (`-4.2%`) | 138.8 → 0.0 ms |
 
 - [x] Behavior proof beyond perf: `cad/wasm` `repeat_manufacturing_exports_hit_export_cache_without_rebuilding`, `case_reliability_tests` (incl. `cancel_waiting_export_leaves_active_export_and_worker_alive`, `prewarm_case_preview_worker_does_not_evict_mismatched_scope_pool`), `exports.rs` LPT/cold-slot tests, `mechanical_worker` `foreground_request_joins_matching_in_flight_background_mechanical_job`.
 - [x] Final branch validation (`8145bc1ae`): read-only Opus 5.5 (High) sign-off (`"all resolved, ready for the Phase 8 decision"`), `scripts/check.py lint` (`test-css` + native & `wasm32` `--all-targets -D warnings`), `cargo nextest run -p boardstudio-web-runtime` (`116/116`), `boardstudio-cad-wasm` wasm clippy, `cad/scripts/test-cad.py` (`114/114` CAD), `test-cad-provider.py`, and `test-cad-browser.py` (`8a1983a14`). Earlier full `check.py --keep-going` on `109bd6c8b` (`.evidence/final-check2.log`) also passed `repo`, `tooling`, and all `2,318` workspace native tests; `browser` failed on pre-existing `renderer_host_tests.rs:307` (`49/50` pass) and an unexplained `run-drag-browser.py` `Live preview checkbox` timeout after `collision` (open question; detached base probe was cancelled before finishing).
