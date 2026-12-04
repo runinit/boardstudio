@@ -501,6 +501,7 @@ fn use_renderer_mount(
                 )
             }) {
                 Ok(host) => {
+                    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:canvas_post_init");
                     // A warm scene reuse changes nothing the bridge
                     // subscribers can see (camera, scene and display state are
                     // preserved), so it reports ready without a revision bump;
@@ -630,6 +631,7 @@ fn use_renderer_updates(
                 let Some(host) = interaction.host.borrow().clone() else {
                     return;
                 };
+                let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_updates");
                 let identity = &projection.identity;
                 let result = (|| {
                     if submitted.get() < identity.renderer_sequence {
@@ -671,6 +673,8 @@ fn use_renderer_updates(
                         transient,
                     );
                     if applied_display_inputs.borrow().as_ref() != Some(&display_inputs) {
+                        let _span =
+                            boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_display");
                         let state =
                             display_state(&display, &layer, &selected_ids, &theme, transient)?;
                         let previous = applied_display.borrow().clone();
@@ -700,6 +704,8 @@ fn use_renderer_updates(
                         Vec::new()
                     };
                     if applied_handles_inputs.borrow().as_ref() != Some(&handles) {
+                        let _span =
+                            boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_handles");
                         let handles_value = handles_value(&handles)?;
                         if applied_handles.borrow().as_ref() != Some(&handles_value) {
                             host.set_handles(handles_value.clone())?;
