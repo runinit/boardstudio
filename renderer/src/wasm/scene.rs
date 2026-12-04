@@ -160,6 +160,7 @@ fn build_board_local_meshes(
                 [0.0, 0.0, 1.0]
             };
             let t0 = perf_now();
+            let mut fast_clipped = false;
             let mut geometry = if !surface.text.is_empty() {
                 text_mesh(
                     &surface.text,
@@ -170,7 +171,15 @@ fn build_board_local_meshes(
                     z,
                 )
             } else if surface.filled {
-                surface_mesh_with(&mut fill_tessellator, points, z, normal)
+                if let Some(mesh) = clipper
+                    .try_tessellate_filled_with_holes(points, z, normal, &mut fill_tessellator)
+                    .map_err(|error| JsValue::from_str(&error))?
+                {
+                    fast_clipped = true;
+                    Ok(mesh)
+                } else {
+                    surface_mesh_with(&mut fill_tessellator, points, z, normal)
+                }
             } else {
                 stroke_mesh_with(&mut stroke_tessellator, points, surface.width, z, normal)
             }
@@ -192,13 +201,15 @@ fn build_board_local_meshes(
                     _ => [0.10, 0.30, 0.21, 1.0],
                 }
             };
-            let c0 = perf_now();
-            clipper
-                .clip_with_tessellator(&mut geometry, &mut fill_tessellator)
-                .map_err(|error| JsValue::from_str(&error))?;
-            let c1 = perf_now();
-            if c0 >= 0.0 && c1 >= c0 {
-                clip_ms += c1 - c0;
+            if !fast_clipped {
+                let c0 = perf_now();
+                clipper
+                    .clip_with_tessellator(&mut geometry, &mut fill_tessellator)
+                    .map_err(|error| JsValue::from_str(&error))?;
+                let c1 = perf_now();
+                if c0 >= 0.0 && c1 >= c0 {
+                    clip_ms += c1 - c0;
+                }
             }
             let color = srgba(color);
             if let Some(target) = batched
@@ -239,6 +250,8 @@ fn build_board_local_meshes(
     }
     let mut board_body = data_object("pcb", board_body, BOARD_BODY_COLOR, 0.78, 0.0);
     board_body.groups.push("PCB".into());
+    let analytic_edges = crate::geometry::board_mesh_feature_edges(&contour_refs, board.thickness);
+    board_body.precomputed_edges = Some(Rc::new(edge_mesh_from_segments(&analytic_edges)));
     let mut selection_strokes =
         board_selection_meshes(&board.contours, board.thickness, Mat4::identity())?
             .into_iter()
@@ -972,6 +985,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
         cached_fingerprint: None,
         model: None,
         retain_model: false,
+        precomputed_edges: None,
     }
 }
 

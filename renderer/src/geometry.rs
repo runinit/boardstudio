@@ -360,6 +360,76 @@ impl SurfaceClipper {
         self.clip_with_tessellator(mesh, &mut FillTessellator::new())
     }
 
+    /// Fast path for a filled surface (e.g. a THT pad) that lies strictly inside
+    /// a board outline and strictly contains every overlapping drill hole.
+    /// Tessellates the single surface plus its own contained holes in one
+    /// EvenOdd lyon pass instead of running a full boolean clip. Returns `None`
+    /// when any hole partially overlaps or when multiple overlapping holes meet.
+    pub(crate) fn try_tessellate_filled_with_holes(
+        &self,
+        points: &[[f32; 2]],
+        z: f32,
+        normal: [f32; 3],
+        tessellator: &mut FillTessellator,
+    ) -> Result<Option<MeshData>, String> {
+        if self.outlines.is_empty() || points.len() < 3 {
+            return Ok(None);
+        }
+        let bbox = bounds(points);
+        if !bbox.iter().all(|v| v.is_finite()) {
+            return Ok(None);
+        }
+        let inside_outline = self.outlines.iter().any(|ring| {
+            ring.points.len() >= 3
+                && strictly_contains(ring.bounds, bbox)
+                && ring_strictly_contains_ring(&ring.points, points)
+        });
+        if !inside_outline {
+            return Ok(None);
+        }
+        let mut overlapping = Vec::new();
+        self.collect_overlapping_holes(bbox, &mut overlapping);
+        if overlapping.is_empty() {
+            return surface_mesh_with(tessellator, points, z, normal).map(Some);
+        }
+        // Only apply when every overlapping hole is strictly inside this single
+        // surface (and for >1 holes, pairwise disjoint by bbox).
+        for (i, &hole_idx) in overlapping.iter().enumerate() {
+            let hole = &self.holes[hole_idx];
+            if hole.points.len() < 3
+                || !strictly_contains(bbox, hole.bounds)
+                || !ring_strictly_contains_ring(points, &hole.points)
+            {
+                return Ok(None);
+            }
+            for &other_idx in &overlapping[i + 1..] {
+                if overlap(hole.bounds, self.holes[other_idx].bounds) {
+                    return Ok(None);
+                }
+            }
+        }
+        let mut contours = Vec::with_capacity(1 + overlapping.len());
+        contours.push(BoardContour {
+            points,
+            hole: false,
+        });
+        for hole_idx in overlapping {
+            contours.push(BoardContour {
+                points: &self.holes[hole_idx].points,
+                hole: true,
+            });
+        }
+        let buffers = tessellate_contours_with(
+            tessellator,
+            &contours,
+            FillRule::EvenOdd,
+            "PCB surface-with-holes tessellation",
+        )?;
+        let mut mesh = MeshData::default();
+        append_layer(&mut mesh, &buffers, z, normal);
+        Ok(Some(mesh))
+    }
+
     pub(crate) fn clip_with_tessellator(
         &self,
         mesh: &mut MeshData,
@@ -771,6 +841,45 @@ fn strictly_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
     outer[0] < inner[0] && outer[1] < inner[1] && outer[2] > inner[2] && outer[3] > inner[3]
 }
 
+fn ring_strictly_contains_ring(outer: &[[f32; 2]], inner: &[[f32; 2]]) -> bool {
+    const EDGE_TOLERANCE: f32 = 0.00001;
+    let first = inner[0];
+    if !polygon_contains(first, outer) {
+        return false;
+    }
+    let inner_bbox = bounds(inner);
+    let expanded = [
+        inner_bbox[0] - EDGE_TOLERANCE,
+        inner_bbox[1] - EDGE_TOLERANCE,
+        inner_bbox[2] + EDGE_TOLERANCE,
+        inner_bbox[3] + EDGE_TOLERANCE,
+    ];
+    for j in 0..outer.len() {
+        let c = outer[j];
+        let d = edge_end(outer, j);
+        // Reject outer edges far from `inner` in O(1) before touching inner vertices/edges.
+        if !overlap(expanded, bounds(&[c, d])) {
+            continue;
+        }
+        if containment::polygon_near_edge(c, inner, EDGE_TOLERANCE) {
+            return false;
+        }
+        for i in 0..inner.len() {
+            let a = inner[i];
+            let b = edge_end(inner, i);
+            if segments_cross(a, b, c, d) {
+                return false;
+            }
+        }
+        for &p in inner {
+            if containment::polygon_near_edge(p, &[c, d], EDGE_TOLERANCE) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn outline_contains_surface(bbox: [f32; 4], outline: &[[f32; 2]], mesh: &MeshData) -> bool {
     let [left, bottom, right, top] = bbox;
     let mut inside = false;
@@ -943,6 +1052,79 @@ pub(crate) fn board_mesh(
         }
     }
     Ok(mesh)
+}
+
+/// Analytic feature edges for an extruded `board_mesh`.
+///
+/// Matches `feature_edges_from_triangles(&board_mesh(contours, thickness))`
+/// without hashing every cap and wall triangle: every non-degenerate contour
+/// segment produces a 90° top and bottom cap/wall crease, and every vertex
+/// whose adjacent wall normals have dot product `< 0.866` produces a vertical
+/// crease seam.
+pub(crate) fn board_mesh_feature_edges(
+    contours: &[BoardContour<'_>],
+    thickness: f32,
+) -> Vec<[[f32; 3]; 2]> {
+    let key = |p: [f32; 3]| {
+        [
+            quantize_coord(p[0]),
+            quantize_coord(p[1]),
+            quantize_coord(p[2]),
+        ]
+    };
+    let mut seen: std::collections::HashSet<([i32; 3], [i32; 3]), FxBuildHasher> =
+        std::collections::HashSet::with_hasher(FxBuildHasher);
+    let mut edges = Vec::new();
+    let mut push = |mut a: [f32; 3], mut b: [f32; 3]| {
+        let (mut ka, mut kb) = (key(a), key(b));
+        if ka == kb {
+            return;
+        }
+        if ka > kb {
+            std::mem::swap(&mut a, &mut b);
+            std::mem::swap(&mut ka, &mut kb);
+        }
+        if seen.insert((ka, kb)) {
+            edges.push([a, b]);
+        }
+    };
+    let has_height = thickness.abs() > 1e-6;
+    for contour in contours.iter().filter(|contour| contour.points.len() >= 2) {
+        let pts = contour.points;
+        let n = pts.len();
+        // Collect unit 2D tangents for each segment to test vertical creases.
+        let mut tangents: Vec<Option<[f32; 2]>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let len = dx.hypot(dy);
+            if len > 1e-6 {
+                tangents.push(Some([dx / len, dy / len]));
+                push([a[0], a[1], 0.0], [b[0], b[1], 0.0]);
+                if has_height {
+                    push([a[0], a[1], thickness], [b[0], b[1], thickness]);
+                }
+            } else {
+                tangents.push(None);
+            }
+        }
+        if has_height {
+            for i in 0..n {
+                let prev = tangents[(i + n - 1) % n];
+                let next = tangents[i];
+                if let (Some(p), Some(q)) = (prev, next) {
+                    let dot = p[0] * q[0] + p[1] * q[1];
+                    if dot < 0.866 {
+                        let v = pts[i];
+                        push([v[0], v[1], 0.0], [v[0], v[1], thickness]);
+                    }
+                }
+            }
+        }
+    }
+    edges
 }
 
 #[cfg(test)]
@@ -1989,5 +2171,109 @@ mod tests {
                 edges.len()
             );
         }
+    }
+
+    #[test]
+    fn board_mesh_feature_edges_match_triangle_extraction() {
+        let polygon = |x: f32, y: f32, radius: f32, segments| {
+            (0..segments)
+                .map(|segment| {
+                    let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
+                    [x + radius * angle.cos(), y + radius * angle.sin()]
+                })
+                .collect::<Vec<_>>()
+        };
+        let outer = [[0., 0.], [40., 0.], [40., 20.], [0., 20.]];
+        let hole_round = polygon(10., 10., 1.5, 24);
+        let hole_slot = [[20., 8.], [26., 8.], [26., 12.], [20., 12.]];
+        let contours = [
+            BoardContour {
+                points: &outer,
+                hole: false,
+            },
+            BoardContour {
+                points: &hole_round,
+                hole: true,
+            },
+            BoardContour {
+                points: &hole_slot,
+                hole: true,
+            },
+        ];
+        let mesh = board_mesh(&contours, 1.6).unwrap();
+        let triangles: Vec<[[f32; 3]; 3]> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| t.map(|j| mesh.positions[j as usize]))
+            .collect();
+        let canonical = |segs: Vec<[[f32; 3]; 2]>| {
+            let mut set = std::collections::BTreeSet::new();
+            for [a, b] in segs {
+                let ka = [quantize_coord(a[0]), quantize_coord(a[1]), quantize_coord(a[2])];
+                let kb = [quantize_coord(b[0]), quantize_coord(b[1]), quantize_coord(b[2])];
+                set.insert(if ka <= kb { (ka, kb) } else { (kb, ka) });
+            }
+            set
+        };
+        let extracted = canonical(feature_edges_from_triangles(
+            triangles.iter().copied(),
+            triangles.len(),
+        ));
+        let analytic = canonical(board_mesh_feature_edges(&contours, 1.6));
+        assert_eq!(analytic, extracted);
+    }
+
+    #[test]
+    fn pad_with_drill_fast_path_matches_clip_area() {
+        let polygon = |x: f32, y: f32, radius: f32, segments| {
+            (0..segments)
+                .map(|segment| {
+                    let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
+                    [x + radius * angle.cos(), y + radius * angle.sin()]
+                })
+                .collect::<Vec<_>>()
+        };
+        let outer = [[0., 0.], [20., 0.], [20., 20.], [0., 20.]];
+        let hole = polygon(10., 10., 0.8, 24);
+        let pad = polygon(10., 10., 1.6, 24);
+        let contours = [BoardContour {
+            points: &outer,
+            hole: false,
+        }];
+        let holes = [hole];
+        let clipper = SurfaceClipper::new(&contours, &holes);
+        let mut fill = FillTessellator::new();
+
+        let fast = clipper
+            .try_tessellate_filled_with_holes(&pad, 1.6, [0., 0., 1.], &mut fill)
+            .unwrap()
+            .expect("pad strictly inside outline containing its drill must use fast path");
+        let mut slow = surface_mesh_with(&mut fill, &pad, 1.6, [0., 0., 1.]).unwrap();
+        clipper.clip_with_tessellator(&mut slow, &mut fill).unwrap();
+
+        let area = |m: &MeshData| -> f64 {
+            m.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|j| m.positions[j as usize].map(f64::from));
+                    ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+                })
+                .sum()
+        };
+        let fast_area = area(&fast);
+        let slow_area = area(&slow);
+        let analytic_area = f64::from(polygon_area(&pad) - polygon_area(&holes[0]));
+        assert!(
+            (fast_area - analytic_area).abs() < 1e-4,
+            "fast_area={fast_area} analytic_area={analytic_area}"
+        );
+        assert!(
+            (fast_area - slow_area).abs() < 0.1,
+            "fast_area={fast_area} slow_area={slow_area}"
+        );
     }
 }

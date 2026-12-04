@@ -4,7 +4,7 @@ use super::super::{
 };
 use crate::dom::js_error;
 use boardstudio_application::Scope;
-use boardstudio_model::model::{Contour, PcbModel, PcbSurface, Pose2, Vec2};
+use boardstudio_model::model::{PcbModel, Pose2, Vec2};
 use js_sys::{Array, Float32Array, Function, JSON, Object, Reflect};
 use serde_json::Value;
 use std::{
@@ -317,12 +317,9 @@ impl CaseSceneBase {
             return Ok(object.clone());
         }
         #[derive(serde::Serialize)]
-        struct Board<'a> {
-            contours: &'a [Contour],
-            holes: &'a [Vec<Vec2>],
+        struct BoardMeta<'a> {
             models: &'a [PcbModel],
             revision: u64,
-            surfaces: &'a [PcbSurface],
             thickness: f64,
         }
         #[derive(serde::Serialize)]
@@ -332,20 +329,25 @@ impl CaseSceneBase {
         }
         #[derive(serde::Serialize)]
         #[serde(rename_all = "camelCase")]
-        struct Base<'a> {
-            board: Board<'a>,
+        struct BaseMeta<'a> {
+            board: BoardMeta<'a>,
             module_bodies: [(); 0],
             reference: Option<Reference>,
         }
-        // Stream the typed board into one string and parse it on the JS side.
-        // The cached object is released with the PCB that owns it.
-        let json = serde_json::to_string(&Base {
-            board: Board {
-                contours: self.contours(),
-                holes: &self.preview.holes,
+        // Pack 2D point rings directly into Float32Arrays instead of
+        // JSON-serializing tens of thousands of `{x, y}` objects.
+        let pack_ring = |points: &[Vec2]| -> Float32Array {
+            let mut flat = Vec::with_capacity(points.len() * 2);
+            for p in points {
+                flat.push(p.x as f32);
+                flat.push(p.y as f32);
+            }
+            Float32Array::from(flat.as_slice())
+        };
+        let json = serde_json::to_string(&BaseMeta {
+            board: BoardMeta {
                 models: &self.preview.models,
                 revision: 0,
-                surfaces: &self.preview.surfaces,
                 thickness: self.preview.thickness,
             },
             module_bodies: [],
@@ -359,6 +361,53 @@ impl CaseSceneBase {
             .map_err(js_error)?
             .dyn_into::<Object>()
             .map_err(|_| "Renderer base scene packet must be an object")?;
+        let board = Reflect::get(&object, &"board".into())
+            .map_err(js_error)?
+            .dyn_into::<Object>()
+            .map_err(|_| "Renderer base scene board must be an object")?;
+
+        let contours = self.contours();
+        let js_contours = Array::new_with_length(contours.len() as u32);
+        for (i, contour) in contours.iter().enumerate() {
+            let entry = Object::new();
+            Reflect::set(&entry, &"hole".into(), &contour.hole.into()).map_err(js_error)?;
+            Reflect::set(&entry, &"points".into(), &pack_ring(&contour.points))
+                .map_err(js_error)?;
+            js_contours.set(i as u32, entry.into());
+        }
+        Reflect::set(&board, &"contours".into(), &js_contours).map_err(js_error)?;
+
+        let js_holes = Array::new_with_length(self.preview.holes.len() as u32);
+        for (i, hole) in self.preview.holes.iter().enumerate() {
+            js_holes.set(i as u32, pack_ring(hole).into());
+        }
+        Reflect::set(&board, &"holes".into(), &js_holes).map_err(js_error)?;
+
+        let js_surfaces = Array::new_with_length(self.preview.surfaces.len() as u32);
+        for (i, surface) in self.preview.surfaces.iter().enumerate() {
+            let entry = Object::new();
+            Reflect::set(&entry, &"layer".into(), &surface.layer.as_str().into())
+                .map_err(js_error)?;
+            Reflect::set(&entry, &"width".into(), &surface.width.into()).map_err(js_error)?;
+            Reflect::set(&entry, &"filled".into(), &surface.filled.into()).map_err(js_error)?;
+            if !surface.text.is_empty() {
+                Reflect::set(&entry, &"text".into(), &surface.text.as_str().into())
+                    .map_err(js_error)?;
+            }
+            if surface.rotation != 0.0 {
+                Reflect::set(&entry, &"rotation".into(), &surface.rotation.into())
+                    .map_err(js_error)?;
+            }
+            if surface.text_size != 0.0 {
+                Reflect::set(&entry, &"textSize".into(), &surface.text_size.into())
+                    .map_err(js_error)?;
+            }
+            Reflect::set(&entry, &"points".into(), &pack_ring(&surface.points))
+                .map_err(js_error)?;
+            js_surfaces.set(i as u32, entry.into());
+        }
+        Reflect::set(&board, &"surfaces".into(), &js_surfaces).map_err(js_error)?;
+
         Ok(self.object.get_or_init(|| object).clone())
     }
 }

@@ -203,6 +203,12 @@ struct Vec2Input {
 
 fn point_ring<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<[f32; 2]>, D::Error> {
     let value: JsValue = serde_wasm_bindgen::preserve::deserialize(de)?;
+    // Already-packed Float32Array from host avoids JS-side object iteration.
+    if let Some(packed) = value.dyn_ref::<Float32Array>() {
+        let mut points = vec![[0.0; 2]; packed.length() as usize / 2];
+        packed.copy_to(points.as_flattened_mut());
+        return Ok(points);
+    }
     // Packed on the JS side so an ordinary point array crosses as one buffer.
     // Keep serde's defaults and type checks for other accepted representations.
     if let Ok(Some(packed)) = pack_point_ring(&value) {
@@ -430,6 +436,9 @@ struct SceneObject {
     cached_fingerprint: Option<MeshFingerprint>,
     model: Option<ModelPlacement>,
     retain_model: bool,
+    /// Analytic feature-edge ribbon mesh (e.g. extruded board body), cached
+    /// across canvases so `ensure_edges` skips triangle-hash extraction.
+    precomputed_edges: Option<Rc<MeshData>>,
 }
 
 /// One chunk of a large object's triangle soup with its local-space bounds,
@@ -591,6 +600,7 @@ struct RenderObject {
     lines: Option<Gm<WorldLines, SectionMaterial>>,
     edges: Option<Gm<Mesh, SectionMaterial>>,
     edges_pending: bool,
+    precomputed_edges: Option<Rc<MeshData>>,
     object: Gm<Mesh, SectionMaterial>,
     /// Accepted board/object placement kept off the vertex buffer so Z-shifts
     /// and board-local mesh caches stay invariant to placement changes.
@@ -1751,13 +1761,17 @@ fn hash_vectors(hash: &mut impl Hasher, points: &[Vec3]) {
 fn edge_mesh_from_triangles(triangles: &[[Vec3; 3]]) -> MeshData {
     let iter = triangles.iter().map(|tri| tri.map(|p| [p.x, p.y, p.z]));
     let edges = feature_edges_from_triangles(iter, triangles.len());
+    edge_mesh_from_segments(&edges)
+}
+
+pub(super) fn edge_mesh_from_segments(edges: &[[[f32; 3]; 2]]) -> MeshData {
     // Every edge expands to a fixed 8-vertex / 12-index ribbon pair, so the
     // buffers below never reallocate while the ribbons are pushed.
     let mut result = MeshData::default();
     result.positions.reserve(edges.len() * 8);
     result.normals.reserve(edges.len() * 8);
     result.indices.reserve(edges.len() * 12);
-    for [a, b] in edges {
+    for &[a, b] in edges {
         let a = Vec3::from(a);
         let b = Vec3::from(b);
         let direction = (b - a).normalize();

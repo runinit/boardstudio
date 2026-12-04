@@ -730,6 +730,7 @@ impl Renderer {
             lines,
             edges: None,
             edges_pending,
+            precomputed_edges: item.precomputed_edges,
             object: Gm::new(geometry, material),
             base_transform: item.base_transform,
             pcb_placed: item.pcb_placed,
@@ -850,7 +851,13 @@ fn ensure_edges(
         return;
     }
     item.edges_pending = false;
-    let edge_data = edge_mesh_from_triangles(item.triangles());
+    let extracted;
+    let edge_data: &MeshData = if let Some(precomputed) = item.precomputed_edges.as_deref() {
+        precomputed
+    } else {
+        extracted = edge_mesh_from_triangles(item.triangles());
+        &extracted
+    };
     if edge_data.indices.is_empty() {
         return;
     }
@@ -872,7 +879,7 @@ fn ensure_edges(
     );
     let edge_cpu = CpuMesh {
         positions: Positions::F32(positions),
-        indices: Indices::U32(edge_data.indices),
+        indices: Indices::U32(edge_data.indices.clone()),
         normals: Some(normals),
         ..CpuMesh::default()
     };
