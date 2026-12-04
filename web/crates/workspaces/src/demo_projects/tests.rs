@@ -1119,15 +1119,19 @@ fn worker_board_packets_round_trip_the_two_case_demos() {
     }
 }
 
-/// Writes the accepted-mechanical resolver inputs for the two Case demos to
-/// `$BOARDSTUDIO_MECH_BENCH_DIR/{split-42,studio-60}.json` so the native
+/// Writes the accepted-mechanical resolver inputs for the Case demos to
+/// `$BOARDSTUDIO_MECH_BENCH_DIR/{split-42,studio-60,macro-12}.json` so the native
 /// `boardstudio-core-mechanical` finalize-stage bench can replay them without
 /// building the web crates in release.
 #[test]
 #[ignore = "manual fixture export for the native mechanical finalize bench"]
 fn export_case_demo_mechanical_bench_inputs() {
     let dir = std::env::var("BOARDSTUDIO_MECH_BENCH_DIR").expect("BOARDSTUDIO_MECH_BENCH_DIR");
-    for (name, file) in [("Split 42", "split-42"), ("Studio 60", "studio-60")] {
+    for (name, file) in [
+        ("Split 42", "split-42"),
+        ("Studio 60", "studio-60"),
+        ("Macro 12", "macro-12"),
+    ] {
         let doc = build_demo(name);
         let (effective, contours) =
             boardstudio_core_mechanical::mechanical::inputs::effective_document(

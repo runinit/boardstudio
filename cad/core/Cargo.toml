@@ -7,6 +7,9 @@ publish = false
 [lib]
 crate-type = ["rlib"]
 
+[features]
+bench-timing = []
+
 [dependencies]
 cadmpeg-codec-step = "=0.6.12"
 cadmpeg-ir = "=0.6.12"

@@ -192,6 +192,8 @@ struct PartitionIndex {
     by_circle: HashMap<[u64; 3], Vec<[f64; 2]>>,
 }
 fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::PartitionIndex);
     let mut by_z: BTreeMap<u64, Vec<PartitionPoint>> = BTreeMap::new();
     let profiles = caps.iter().map(|cap| (cap.z, &cap.profile)).chain(
         bands
@@ -258,6 +260,8 @@ fn partitions(
     source: Option<&contours::Source>,
     index: &PartitionIndex,
 ) -> Vec<(f64, [f64; 2])> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Partitions);
     // Endpoints outrank authored junctions, which outrank geometric matches.
     let mut values = vec![(0., [a.x, a.y], 2), (1., [b.x, b.y], 2)];
     if a.bulge == 0. {
@@ -331,6 +335,8 @@ fn partitions(
     values.into_iter().map(|(t, xy, _)| (t, xy)).collect()
 }
 fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], features: &[Feature]) {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::PartitionIndex);
     for (feature_index, feature) in features.iter().enumerate() {
         let Some((center, _, _)) = feature.cone else {
             continue;
@@ -394,6 +400,8 @@ fn ring_wire(cache: &mut Cache, ring: &Ring, z: f64, points: &PartitionIndex) ->
     Ok(edges)
 }
 fn caps(bands: &[Band], features: &[Feature]) -> Result<Vec<Cap>> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Caps);
     let mut caps = vec![];
     for i in 0..=bands.len() {
         let below = if i == 0 {
@@ -524,6 +532,8 @@ fn wall_patches(
     points: &PartitionIndex,
     cache: &mut Cache,
 ) -> Result<BTreeMap<SurfaceKey, Vec<Patch>>> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::WallPatches);
     let mut groups: BTreeMap<SurfaceKey, Vec<Patch>> = BTreeMap::new();
     for band in bands {
         let lower = rings(&band.lower);
@@ -645,6 +655,8 @@ fn wall_patches(
     Ok(groups)
 }
 fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Merge);
     // Single-patch fast path: one quad closes on itself, so skip the
     // adjacency map, candidate heap, and boundary re-chaining entirely.
     if let [patch] = patches.as_slice() {

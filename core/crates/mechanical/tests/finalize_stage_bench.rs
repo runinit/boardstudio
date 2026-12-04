@@ -48,7 +48,7 @@ fn finalize_stage_bench() {
             t.outline_and_placement_ms + t.compile_ms + t.joints_and_ports_ms + t.finalize_ms
         }),
     ];
-    for name in ["split-42", "studio-60"] {
+    for name in ["split-42", "studio-60", "macro-12"] {
         let input: serde_json::Value =
             serde_json::from_slice(&std::fs::read(format!("{dir}/{name}.json")).expect("input"))
                 .expect("json");

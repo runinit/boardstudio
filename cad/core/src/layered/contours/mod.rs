@@ -380,6 +380,8 @@ pub(super) fn pair(
     Ok((pos, neg, r.result_info))
 }
 fn contained(outer: &Ring, inner: &Ring) -> Result<bool, String> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Contained);
     let (_, _, info) = pair(outer, inner, BooleanOp::And)?;
     Ok(matches!(info, BooleanResultInfo::Pline2InsidePline1))
 }
@@ -440,6 +442,8 @@ impl region::RingOps for Ring {
 }
 
 fn assemble_regions(outers: Vec<Ring>, holes: Vec<Ring>) -> Result<Profile, String> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::AssembleRegions);
     for ring in outers.iter().chain(&holes) {
         validate(ring)?;
     }

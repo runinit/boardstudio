@@ -1,6 +1,9 @@
 //! Generated case and PCB profiles and vendor STEP import.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+#[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+pub mod bench_timing;
+
 mod export;
 pub use export::{StepBody, export_step, export_step_bodies, export_stl, export_stl_with_report};
 

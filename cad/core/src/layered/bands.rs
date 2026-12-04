@@ -94,6 +94,12 @@ pub(super) fn prefix_profile<P: Clone, E>(
         .rev()
         .find_map(|(n, &i)| cache.get(prefix(i)).map(|hit| (Rc::clone(hit), n + 1)))
         .unwrap_or_else(|| (base(), 0));
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    if start > 0 {
+        use crate::bench_timing::{Stage, count};
+        count(Stage::PrefixHit, 1);
+        count(Stage::PrefixFeaturesReused, start);
+    }
     for &i in &active[start..] {
         profile = Rc::new(apply(&profile, i)?);
         cache.insert(prefix(i).to_vec(), Rc::clone(&profile));

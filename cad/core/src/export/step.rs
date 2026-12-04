@@ -20,6 +20,8 @@ pub fn export_step(model: &ExactModel) -> Result<Vec<u8>, String> {
 
 /// Writes one STEP product per body and records body placements as assembly occurrences.
 pub fn export_step_bodies(bodies: &[StepBody<'_>]) -> Result<Vec<u8>, String> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::StepWriter);
     if bodies.is_empty() || bodies.iter().any(|body| body.model.is_empty()) {
         return Err("STEP export requires at least one exact solid per body".into());
     }

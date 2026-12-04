@@ -131,6 +131,8 @@ fn widen(triangle: Triangle) -> [Point3; 3] {
 }
 
 fn manifold_vertices(triangles: impl Iterator<Item = [VertexKey; 3]> + Clone) -> bool {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::ManifoldVertices);
     // Oriented edge incidence makes each vertex link a union of cycles.
     // Visit one cycle per vertex so shells touching only at a vertex are refused.
     let corners = || {

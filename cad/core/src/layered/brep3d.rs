@@ -14,6 +14,8 @@ pub(super) use geom::{
 };
 
 pub(super) fn apply_op(region: Region, op: &BodyOp) -> Result<Region, String> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Brep3d);
     match op {
         BodyOp::ClipPlane {
             id, origin, normal, ..

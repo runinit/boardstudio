@@ -505,6 +505,15 @@ fn apply_feature(
     z: f64,
     region_index: Option<usize>,
 ) -> Result<Profile, String> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = {
+        use crate::bench_timing::{Stage, Timer};
+        Timer::start(match (f.add, f.profile.is_some()) {
+            (true, _) => Stage::Union,
+            (false, true) => Stage::Subtract,
+            (false, false) => Stage::Difference,
+        })
+    };
     if f.cone.is_some() {
         let cone_prefix = if region_index.is_some() {
             "Conical seat"
@@ -545,6 +554,8 @@ fn apply_features(
 fn sweep_bands(
     cfg: &SweepConfig<'_>,
 ) -> Result<(Vec<topology::Band>, Vec<topology::Band>), String> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Sweep);
     let mut bands = Vec::with_capacity(cfg.heights.len().saturating_sub(1));
     let mut before = Vec::new();
     // Shared feature prefixes across bands; openings extend the before-openings prefix.

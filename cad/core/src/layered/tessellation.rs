@@ -382,6 +382,8 @@ impl EdgeSamples {
 }
 
 fn walls(strips: &[Strip], samples: &EdgeSamples) -> Result<FaceMesh> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::WallTriangulation);
     let mut positions = Vec::new();
     let mut triangles = Vec::new();
     for strip in strips {
@@ -431,6 +433,14 @@ impl From<String> for CapError {
 }
 
 fn unstripped_face(face: &Face, samples: &EdgeSamples) -> std::result::Result<FaceMesh, CapError> {
+    #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
+    let _timer = {
+        use crate::bench_timing::{Stage, Timer};
+        Timer::start(match face.support {
+            Support::Plane { .. } => Stage::CapTriangulation,
+            Support::Round { .. } => Stage::WallTriangulation,
+        })
+    };
     match face.support {
         Support::Plane { origin, u, v } => {
             let horizontal = u == Vector3::unit_x()
