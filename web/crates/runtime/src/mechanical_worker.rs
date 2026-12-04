@@ -43,6 +43,10 @@ pub(crate) struct PreviewPcbJob {
     pub(crate) caller: Option<PreviewPcbCaller>,
     pub(crate) is_current: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) reply: oneshot::Sender<PreviewPcbResult>,
+    /// Ask the worker for metadata plus prebuilt board meshes instead of surfaces.
+    /// The reply carries no surfaces, and the meshes land in the page-side cache.
+    pub(crate) prebuilt: bool,
+    /// The Case caller's first-message channel for a prebuilt request.
     #[cfg(target_arch = "wasm32")]
     pub(crate) early: Option<RefCell<Option<oneshot::Sender<EarlyPreview>>>>,
 }
@@ -100,19 +104,19 @@ impl WorkerJob for PreviewPcbJob {
     }
 
     fn key(&self) -> Option<Self::Key> {
-        // A streaming Case reply cannot satisfy a Layout or prefetch waiter.
-        #[cfg(target_arch = "wasm32")]
-        if self.early.is_some() {
+        // A metadata-only prebuilt reply cannot satisfy a surfaces waiter.
+        if self.prebuilt {
             return None;
         }
         self.cache_key
     }
 
     fn is_still_current(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        if self.early.is_some() {
-            // The ordinary reply receiver leaves when the Case gets its first message.
-            return self.is_current.as_ref().is_some_and(|check| check());
+        if self.prebuilt {
+            // The Case reply receiver leaves when the Case gets its first message.
+            // A prefetch stays useful after its waiter leaves: its meshes fill the
+            // page-side cache that the next Case visit reads.
+            return self.is_current.as_ref().is_none_or(|check| check());
         }
         !self.reply.is_canceled() && self.is_current.as_ref().is_none_or(|check| check())
     }

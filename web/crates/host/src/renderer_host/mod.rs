@@ -196,6 +196,17 @@ impl PendingBoardMeshes {
         Self(reply.shared())
     }
 
+    /// Meshes already in hand, such as a cache hit. They read as ready at once.
+    pub fn ready(reply: BoardMeshReply) -> Self {
+        use futures_util::FutureExt as _;
+        let (send, receive) = futures_channel::oneshot::channel();
+        let _ = send.send(Ok(reply));
+        let meshes = Self::new(receive);
+        // `Shared::peek` reports the output only after a poll completes it.
+        let _ = meshes.0.clone().now_or_never();
+        meshes
+    }
+
     fn result(&self) -> Result<&BoardMeshReply, String> {
         self.0
             .peek()

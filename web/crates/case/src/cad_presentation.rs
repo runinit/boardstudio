@@ -838,6 +838,7 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
     let preview = store.previews.native_case_preview.read().clone();
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let current_scene = runtime.cad_scene();
+    let preview_pending = preview.pending;
     let accepted_preview = preview.snapshot.map(|snapshot| snapshot.0);
     // The single live-preview switch lives in `automatic_generation.enabled`;
     // reading the signal here subscribes this panel to toggle changes.
@@ -881,6 +882,7 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
             &has_reusable_result,
             &generation_busy,
             &has_prior_scene,
+            &preview_pending,
         ),
         {
             let runtime = runtime.clone();
@@ -891,6 +893,7 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                 has_reusable_result,
                 generation_busy,
                 has_prior_scene,
+                preview_pending,
             )| {
                 let sequence = automatic_generation.peek().supersede_pending();
                 let Some(owner) = owner else { return };
@@ -901,10 +904,15 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                                 && accepted.document.revision == owner.revision
                         })
                     });
+                // While the board preview is prepared, the canvas has nothing to
+                // upload, and a timer started now can land CAD mid canvas init as
+                // a second scene submission. This effect re-runs once the preview
+                // publishes or fails.
                 if !automatic_generation.peek().enabled()
                     || !live
                     || !accepted_is_current
                     || generation_busy
+                    || preview_pending
                 {
                     return;
                 }
@@ -1922,6 +1930,77 @@ mod tests {
             1,
             "no-op automatic_generation observations must not dirty subscribers"
         );
+    }
+
+    #[component]
+    fn AutomaticGenerationHost(
+        slices: PtrRc<Cell<Option<PreviewSlices>>>,
+        owner: CaseGenerationOwner,
+    ) -> Element {
+        slices.0.set(Some(use_panel_host_contexts()));
+        let automatic_generation = use_signal(AutomaticCaseGeneration::new);
+        let actions = use_test_case_actions(automatic_generation, Some(owner), true, false);
+        rsx! {
+            CasePanelBody {
+                actions: CasePanelBodyActions(actions),
+                show_inline_controls: false,
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_generation_waits_for_the_pending_board_preview() {
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-auto-waits-for-preview")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+            .build();
+        runtime.open_project(document).unwrap();
+        let snapshot = runtime.model().accepted.unwrap();
+        let owner = CaseGenerationOwner {
+            scope: runtime.scope().unwrap(),
+            token: snapshot.token,
+            revision: snapshot.document.revision,
+        };
+        let slices = PtrRc(Rc::new(Cell::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            AutomaticGenerationHost,
+            AutomaticGenerationHostProps {
+                slices: slices.clone(),
+                owner,
+            },
+        );
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+        runtime.unsubscribe();
+        let mut slices = slices.0.get().unwrap();
+        // Run queued effects and spawned tasks, as the browser's event loop would.
+        let run_tasks = |dom: &mut VirtualDom| {
+            for _ in 0..4 {
+                dom.render_immediate_to_vec();
+                let mut work = std::pin::pin!(dom.wait_for_work());
+                let _ = std::future::Future::poll(
+                    work.as_mut(),
+                    &mut std::task::Context::from_waker(std::task::Waker::noop()),
+                );
+            }
+        };
+
+        // While the board preview is prepared, CAD must not start, or the exact
+        // scene lands mid canvas init as a second scene submission.
+        slices.native_case_preview.set(NativeCasePreviewSlice {
+            pending: true,
+            ..Default::default()
+        });
+        run_tasks(&mut dom);
+        assert_eq!(runtime.model().generation, GenerationStatus::Idle);
+
+        // A published or failed preview settles the gate and generation starts.
+        slices
+            .native_case_preview
+            .set(NativeCasePreviewSlice::default());
+        run_tasks(&mut dom);
+        assert_ne!(runtime.model().generation, GenerationStatus::Idle);
     }
 
     #[component]

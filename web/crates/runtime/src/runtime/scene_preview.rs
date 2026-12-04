@@ -609,8 +609,8 @@ impl Runtime {
         }
     }
 
-    /// Whether the mechanical assembly (and canonical PCB preview when shared)
-    /// for `(accepted, case_scope)` is already warm in cache.
+    /// Whether the mechanical assembly (and the authored Case board meshes)
+    /// for `(accepted, case_scope)` are already warm in cache.
     pub fn has_cached_case_prefetch(
         &self,
         accepted: &AcceptedSnapshot,
@@ -627,27 +627,22 @@ impl Runtime {
         {
             return false;
         }
-        let is_flipped = case_scope.instance_id.as_deref().is_some_and(|id| {
-            accepted
-                .document
-                .hardware
-                .as_ref()
-                .is_some_and(|hardware| hardware.is_flipped(id))
-        });
         let has_imported_board = accepted
             .document
             .board_references
             .iter()
             .any(|reference| reference.board_id == case_scope.board_id && reference.enabled);
-        if is_flipped || has_imported_board {
+        if has_imported_board {
             return true;
         }
+        // Case reads only prebuilt meshes, flipped halves included. A surfaces
+        // preview cached by Layout must not stop the idle prefetch that warms them.
         let Some(cached_fp) = self
             .previews
-            .last_pcb_preview
+            .last_prebuilt_board
             .borrow()
             .as_ref()
-            .map(|(fp, _)| *fp)
+            .map(|cached| cached.key)
         else {
             return false;
         };
@@ -666,21 +661,16 @@ impl Runtime {
         {
             return;
         }
-        let is_flipped = scope.instance_id.as_deref().is_some_and(|id| {
-            accepted
-                .document
-                .hardware
-                .as_ref()
-                .is_some_and(|hardware| hardware.is_flipped(id))
-        });
-        if is_flipped || self.worker_lanes.preview.has_foreground() {
+        // The prebuilt cache is keyed by content, flip included, and Case never
+        // shares it with Layout, so flipped halves prefetch too.
+        if self.worker_lanes.preview.has_foreground() {
             return;
         }
         let Some(fingerprint) = pcb_preview_fingerprint(&accepted, &scope) else {
             return;
         };
         if self
-            .cached_pcb_preview(fingerprint, accepted.document.revision)
+            .cached_prebuilt_board(fingerprint, accepted.document.revision)
             .is_some()
         {
             return;
@@ -716,6 +706,41 @@ impl Runtime {
         Some(preview)
     }
 
+    /// The cached Case board meshes for `cache_key`, with their metadata rebound
+    /// to `expected_revision` like `cached_pcb_preview`.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::runtime) fn cached_prebuilt_board(
+        &self,
+        cache_key: [u8; 32],
+        expected_revision: u64,
+    ) -> Option<(
+        PcbPreview,
+        Rc<boardstudio_web_host::renderer_host::BoardMeshes>,
+    )> {
+        let borrowed = self.previews.last_prebuilt_board.borrow();
+        let cached = borrowed.as_ref().filter(|cached| cached.key == cache_key)?;
+        let mut preview = cached.preview.clone();
+        preview.revision = expected_revision;
+        Some((preview, cached.board.clone()))
+    }
+
+    /// A worker reply may outlive its project. Cache it only for the open one.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn worker_preview_project_current(&self, accepted: &AcceptedSnapshot) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.ensure_preview_pcb_project_current(accepted).is_ok()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.with_model(|model| {
+            model.lifecycle != Lifecycle::Closed
+                && model
+                    .accepted
+                    .as_ref()
+                    .is_some_and(|live| live.session_epoch == accepted.session_epoch)
+        })
+    }
+
     #[cfg(any(target_arch = "wasm32", test))]
     pub(in crate::runtime) fn cache_worker_pcb_preview(
         &self,
@@ -727,23 +752,31 @@ impl Runtime {
         let Some(cache_key) = cache_key else {
             return false;
         };
-        if preview.revision != expected_revision {
-            return false;
-        }
-        #[cfg(target_arch = "wasm32")]
-        let current = self.ensure_preview_pcb_project_current(accepted).is_ok();
-        #[cfg(not(target_arch = "wasm32"))]
-        let current = self.with_model(|model| {
-            model.lifecycle != Lifecycle::Closed
-                && model
-                    .accepted
-                    .as_ref()
-                    .is_some_and(|live| live.session_epoch == accepted.session_epoch)
-        });
-        if !current {
+        if preview.revision != expected_revision || !self.worker_preview_project_current(accepted) {
             return false;
         }
         *self.previews.last_pcb_preview.borrow_mut() = Some((cache_key, preview.clone()));
+        true
+    }
+
+    /// Keep one worker-built Case board, from an idle prefetch or a Case visit.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::runtime) fn cache_prebuilt_board(
+        &self,
+        accepted: &AcceptedSnapshot,
+        cache_key: [u8; 32],
+        expected_revision: u64,
+        preview: &PcbPreview,
+        board: Rc<boardstudio_web_host::renderer_host::BoardMeshes>,
+    ) -> bool {
+        if preview.revision != expected_revision || !self.worker_preview_project_current(accepted) {
+            return false;
+        }
+        *self.previews.last_prebuilt_board.borrow_mut() = Some(super::state::CachedPrebuiltBoard {
+            key: cache_key,
+            preview: preview.clone(),
+            board,
+        });
         true
     }
 
@@ -1146,6 +1179,68 @@ mod tests {
     }
 
     #[test]
+    fn prefetched_prebuilt_board_serves_later_case_visits_until_the_project_changes() {
+        use boardstudio_web_host::renderer_host::BoardMeshes;
+
+        let runtime = new_native_runtime();
+        let (doc, board_id) = split_case_doc();
+        block_on(open_document(&runtime, doc));
+        let accepted = runtime.accepted_snapshot().unwrap();
+        let revision = accepted.document.revision;
+        let left_scope = boardstudio_application::Scope {
+            instance_id: Some("left".into()),
+            ..runtime.scope().unwrap()
+        };
+        let key = super::pcb_preview_fingerprint(&accepted, &left_scope).unwrap();
+        let metadata = boardstudio_model::model::PcbPreview {
+            revision,
+            thickness: 1.6,
+            contours: Vec::new(),
+            surfaces: Vec::new(),
+            holes: Vec::new(),
+            models: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        let board = |name: &str| Rc::new(BoardMeshes { key: name.into() });
+
+        assert!(!runtime.cache_prebuilt_board(&accepted, key, revision + 1, &metadata, board("x")));
+        assert!(runtime.cached_prebuilt_board(key, revision).is_none());
+
+        // An idle prefetch from Layout scope survives the switch to the Case half.
+        let prefetched = board("prefetched");
+        assert!(runtime.cache_prebuilt_board(
+            &accepted,
+            key,
+            revision,
+            &metadata,
+            prefetched.clone()
+        ));
+        runtime.navigate(board_id, Some("left".into())).unwrap();
+        let (preview, hit) = runtime.cached_prebuilt_board(key, revision + 2).unwrap();
+        assert!(
+            Rc::ptr_eq(&hit, &prefetched),
+            "Case reads the prefetched buffer"
+        );
+        assert_eq!(preview.revision, revision + 2);
+        assert!(runtime.cached_prebuilt_board([255; 32], revision).is_none());
+
+        // A surfaces-only cache never stands in for the prebuilt board.
+        runtime.previews.last_prebuilt_board.borrow_mut().take();
+        assert!(runtime.cache_worker_pcb_preview(&accepted, Some(key), revision, &metadata));
+        assert!(runtime.cached_prebuilt_board(key, revision).is_none());
+        assert!(runtime.cache_prebuilt_board(&accepted, key, revision, &metadata, prefetched));
+
+        // Another project drops the board and rejects the old project's replies.
+        let (doc2, _) = split_case_doc();
+        runtime.open_project(doc2).unwrap();
+        block_on(crate::test_support::project_name_test_support::run_pending(
+            &runtime,
+        ));
+        assert!(runtime.cached_prebuilt_board(key, revision).is_none());
+        assert!(!runtime.cache_prebuilt_board(&accepted, key, revision, &metadata, board("late")));
+    }
+
+    #[test]
     fn has_cached_case_prefetch_tracks_mechanical_and_shared_pcb_caches() {
         let runtime = new_native_runtime();
         let (doc, _) = split_case_doc();
@@ -1164,7 +1259,7 @@ mod tests {
 
         assert!(!runtime.has_cached_case_prefetch(&accepted, &left_scope));
         boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&accepted, &left_scope).unwrap();
-        // Unflipped half still requires `last_pcb_preview` before prefetch is complete.
+        // Unflipped half still requires its prebuilt board before prefetch is complete.
         assert!(!runtime.has_cached_case_prefetch(&accepted, &left_scope));
 
         let key = super::pcb_preview_fingerprint(&accepted, &left_scope).unwrap();
@@ -1177,11 +1272,21 @@ mod tests {
             models: Vec::new(),
             diagnostics: Vec::new(),
         };
+        // Case reads only prebuilt meshes, so a surfaces preview cached by Layout
+        // must leave the idle prefetch to run.
         assert!(runtime.cache_worker_pcb_preview(
             &accepted,
             Some(key),
             accepted.document.revision,
             &sample
+        ));
+        assert!(!runtime.has_cached_case_prefetch(&accepted, &left_scope));
+        assert!(runtime.cache_prebuilt_board(
+            &accepted,
+            key,
+            accepted.document.revision,
+            &sample,
+            Rc::new(boardstudio_web_host::renderer_host::BoardMeshes { key: "left".into() }),
         ));
         assert!(runtime.has_cached_case_prefetch(&accepted, &left_scope));
 
@@ -1192,10 +1297,22 @@ mod tests {
         };
         assert!(runtime.has_cached_case_prefetch(&accepted, &bumped_left));
 
-        // Flipped half does not share `last_pcb_preview`, so mechanical resolution suffices.
+        // The flipped half needs its own prebuilt board, not the left half's.
         assert!(!runtime.has_cached_case_prefetch(&accepted, &right_scope));
         boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&accepted, &right_scope)
             .unwrap();
+        assert!(!runtime.has_cached_case_prefetch(&accepted, &right_scope));
+        let right_key = super::pcb_preview_fingerprint(&accepted, &right_scope).unwrap();
+        assert_ne!(right_key, key);
+        assert!(runtime.cache_prebuilt_board(
+            &accepted,
+            right_key,
+            accepted.document.revision,
+            &sample,
+            Rc::new(boardstudio_web_host::renderer_host::BoardMeshes {
+                key: "right".into()
+            }),
+        ));
         assert!(runtime.has_cached_case_prefetch(&accepted, &right_scope));
 
         // Advancing the document revision invalidates the cached prefetch check.

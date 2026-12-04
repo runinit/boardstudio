@@ -622,6 +622,14 @@ pub(super) struct CachedCaseBodyMesh {
     pub(super) fast_preview: bool,
 }
 
+/// Worker-built Case board meshes with their surface-free preview metadata.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(super) struct CachedPrebuiltBoard {
+    pub(super) key: [u8; 32],
+    pub(super) preview: PcbPreview,
+    pub(super) board: Rc<boardstudio_web_host::renderer_host::BoardMeshes>,
+}
+
 #[derive(Default)]
 pub(super) struct PreviewState {
     pub(super) last_session_epoch: Cell<Option<boardstudio_application::SessionEpoch>>,
@@ -631,6 +639,9 @@ pub(super) struct PreviewState {
     pub(super) keycaps_fingerprint_cache: RefCell<Vec<KeycapsFingerprintEntry>>,
     pub(super) keycaps_resolution_cache: RefCell<Vec<KeycapsResolutionEntry>>,
     pub(super) last_pcb_preview: RefCell<Option<([u8; 32], PcbPreview)>>,
+    /// Content-fingerprinted like `last_pcb_preview`, so an idle prefetch serves
+    /// the next Case visit without a worker round-trip.
+    pub(super) last_prebuilt_board: RefCell<Option<CachedPrebuiltBoard>>,
     pub(super) native_case_preview: NativePreviewState,
     pub(super) case_model_delivery: ModelDeliveryAdapter,
     pub(super) native_model_delivery: RefCell<NativeModelDeliveryState>,
@@ -695,11 +706,13 @@ impl PreviewState {
                     previews_changed = true;
                 }
                 self.last_pcb_preview.borrow_mut().take();
+                self.last_prebuilt_board.borrow_mut().take();
             } else if scope_changed {
                 // Intra-project scope switch (e.g. Split 42 Layout/Keycaps <-> Case):
                 // cancel any pending prepare for the previous scope, but retain a
                 // completed NativePreviewSnapshot + delivered models and the
-                // content-fingerprinted `last_pcb_preview` so switching between
+                // content-fingerprinted `last_pcb_preview` and
+                // `last_prebuilt_board` so switching between
                 // Layout (`instance_id: None`) and an unflipped Case half reuses
                 // the cached `PcbPreview` with zero `preview_pcb` rework.
                 if !native_has_published && self.native_case_preview.is_stale(|_| false) {
@@ -708,8 +721,9 @@ impl PreviewState {
                 }
             } else {
                 let has_native_owner = self.native_case_preview.with_owner(|_| ()).is_some();
-                let need_pcb_fingerprint =
-                    has_native_owner || self.last_pcb_preview.borrow().is_some();
+                let need_pcb_fingerprint = has_native_owner
+                    || self.last_pcb_preview.borrow().is_some()
+                    || self.last_prebuilt_board.borrow().is_some();
                 let accepted = need_pcb_fingerprint.then(|| {
                     let session = session.borrow();
                     (session.scope(), session.read_model().accepted.clone())
@@ -726,13 +740,17 @@ impl PreviewState {
                     self.cancel_native_case_preview(workers);
                     previews_changed = true;
                 }
+                let stale = |fingerprint: &[u8; 32]| {
+                    current_fp
+                        .as_ref()
+                        .is_none_or(|current| fingerprint != current)
+                };
                 self.last_pcb_preview
                     .borrow_mut()
-                    .take_if(|(fingerprint, _)| {
-                        current_fp
-                            .as_ref()
-                            .is_none_or(|current| fingerprint != current)
-                    });
+                    .take_if(|(fingerprint, _)| stale(fingerprint));
+                self.last_prebuilt_board
+                    .borrow_mut()
+                    .take_if(|cached| stale(&cached.key));
             }
             if self.layout_preview.is_stale(|owner| {
                 !closed

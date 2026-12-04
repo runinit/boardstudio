@@ -412,4 +412,16 @@ mod tests {
         ));
         assert_eq!(buffer.byte_length(), 128);
     }
+
+    #[wasm_bindgen_test]
+    fn cached_prebuilt_board_is_ready_without_awaiting() {
+        let board = Rc::new(BoardMeshes {
+            key: "cached-board".into(),
+            buffer: js_sys::ArrayBuffer::new(16),
+        });
+        let meshes = PendingBoardMeshes::ready(BoardMeshReply::Prebuilt(board));
+        let base = CaseSceneBase::outline(1.6, vec![]).with_board_meshes(Some(meshes));
+        // A cache hit must take the canvas's immediate mount path.
+        assert!(!base.board_meshes_pending());
+    }
 }

@@ -161,10 +161,18 @@ impl Runtime {
         if !is_current() {
             return Err("Accepted board preview source became stale".into());
         }
+        let prebuilt = caller == PreviewPcbCaller::Case && cache_key.is_some();
+        // An idle prefetch (or an earlier visit) already holds this board.
+        if let Some(cache_key) = cache_key.filter(|_| prebuilt)
+            && let Some((preview, board)) =
+                self.cached_prebuilt_board(cache_key, request.expected_revision)
+        {
+            let meshes = PendingBoardMeshes::ready(BoardMeshReply::Prebuilt(board));
+            return Ok((preview, Some(meshes)));
+        }
         let (reply, receive) = oneshot::channel();
         let (early, first) = oneshot::channel();
-        let early = (caller == PreviewPcbCaller::Case && cache_key.is_some())
-            .then(|| RefCell::new(Some(early)));
+        let early = prebuilt.then(|| RefCell::new(Some(early)));
         self.worker_lanes.preview.submit(
             true,
             PreviewPcbJob {
@@ -175,6 +183,7 @@ impl Runtime {
                 caller: Some(caller),
                 is_current: Some(is_current),
                 reply,
+                prebuilt,
                 early,
             },
         );
@@ -202,7 +211,6 @@ impl Runtime {
             return Err("Foreground PCB preview is active".into());
         }
         let (reply, receive) = oneshot::channel();
-        let early = cache_key.map(|_| RefCell::new(Some(oneshot::channel().0)));
         if !lane.submit(
             false,
             PreviewPcbJob {
@@ -213,7 +221,8 @@ impl Runtime {
                 caller: None,
                 is_current: None,
                 reply,
-                early,
+                prebuilt: cache_key.is_some(),
+                early: None,
             },
         ) {
             return Err("Foreground PCB preview is active".into());
@@ -387,11 +396,11 @@ impl Runtime {
             Ok(())
         };
         ensure_current()?;
-        let early = job
-            .early
-            .as_ref()
-            .and_then(|reply| reply.borrow_mut().take());
-        if let (Some(cache_key), Some(early)) = (job.cache_key, early) {
+        if let Some(cache_key) = job.cache_key.filter(|_| job.prebuilt) {
+            let early = job
+                .early
+                .as_ref()
+                .and_then(|reply| reply.borrow_mut().take());
             return self
                 .run_prebuilt_preview(job, cache_key, early, ensure_current)
                 .await;
@@ -403,11 +412,27 @@ impl Runtime {
         &self,
         job: &PreviewPcbJob,
         cache_key: [u8; 32],
-        early: oneshot::Sender<crate::mechanical_worker::EarlyPreview>,
+        early: Option<oneshot::Sender<crate::mechanical_worker::EarlyPreview>>,
         ensure_current: impl Fn() -> Result<(), String>,
     ) -> PreviewPcbResult {
         use std::fmt::Write as _;
 
+        // A Case request queued behind the idle prefetch for its board reads the
+        // prefetch's meshes instead of building them again.
+        if let Some((preview, board)) =
+            self.cached_prebuilt_board(cache_key, job.request.expected_revision)
+        {
+            if let Some(early) = early {
+                let meshes = PendingBoardMeshes::ready(BoardMeshReply::Prebuilt(board));
+                let _ = early.send((preview.clone(), meshes));
+            }
+            return Ok(preview);
+        }
+        // One cached board at a time: free its retained slot for this one.
+        self.previews
+            .last_prebuilt_board
+            .borrow_mut()
+            .take_if(|cached| cached.key != cache_key);
         let mut key = String::with_capacity(64);
         for byte in cache_key {
             let _ = write!(key, "{byte:02x}");
@@ -432,7 +457,9 @@ impl Runtime {
                 && preview.revision == revision
             {
                 *first_preview.borrow_mut() = Some(preview.clone());
-                let _ = early.send((preview, pending));
+                if let Some(early) = early {
+                    let _ = early.send((preview, pending));
+                }
             }
         };
         let frame = {
@@ -497,8 +524,15 @@ impl Runtime {
         )
         .await;
         match (metadata, result) {
-            (Some(metadata), Ok(reply @ BoardMeshReply::Prebuilt(_))) => {
-                let _ = send_board.send(Ok(reply));
+            (Some(metadata), Ok(BoardMeshReply::Prebuilt(board))) => {
+                self.cache_prebuilt_board(
+                    &job.accepted,
+                    cache_key,
+                    revision,
+                    &metadata,
+                    board.clone(),
+                );
+                let _ = send_board.send(Ok(BoardMeshReply::Prebuilt(board)));
                 Ok(metadata)
             }
             (_, Ok(BoardMeshReply::Surfaces(preview))) => {
@@ -607,7 +641,7 @@ fn prebuilt_packet_key(buffer: &js_sys::ArrayBuffer) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mechanical_worker::{MechanicalWorkerPort, WorkerLane, WorkerLanes};
+    use crate::mechanical_worker::{MechanicalWorkerPort, WorkerJob, WorkerLane, WorkerLanes};
     use crate::test_support::in_process_support::opened_session;
     use boardstudio_application::SessionEpoch;
     use std::{
@@ -808,6 +842,7 @@ mod tests {
                 caller,
                 is_current: None,
                 reply,
+                prebuilt: false,
                 #[cfg(target_arch = "wasm32")]
                 early: None,
                 #[cfg(target_arch = "wasm32")]
@@ -1065,6 +1100,50 @@ mod tests {
         }));
         assert!(case_rx.try_recv().is_err());
         assert!(matches!(layout2_rx.try_recv(), Ok(Some(Err(_)))));
+    }
+
+    #[test]
+    fn prebuilt_prefetch_runs_after_its_waiter_leaves_and_never_serves_surfaces_waiters() {
+        let (_, accepted, scope) = opened_session();
+        let key = [7; 32];
+        let lane = WorkerLane::<FakeWorker, PreviewPcbJob>::default();
+        let (mut prefetch, prefetch_rx) = preview_job(&accepted, &scope.board_id, None);
+        prefetch.cache_key = Some(key);
+        prefetch.prebuilt = true;
+        // The router cancels its idle task on the Case click. The prefetch's
+        // meshes still fill the page-side cache that the Case request reads.
+        drop(prefetch_rx);
+        assert!(prefetch.is_still_current());
+        assert_eq!(prefetch.key(), None, "metadata-only reply has no surfaces");
+        assert!(lane.submit(false, prefetch));
+        let runs = Cell::new(0);
+        crate::test_support::block_on(lane.drain(async |job, foreground| {
+            assert!(!foreground && job.prebuilt);
+            runs.set(runs.get() + 1);
+            Err("fake worker reply".into())
+        }));
+        assert_eq!(runs.get(), 1);
+
+        // A surfaces prefetch whose waiter left is still dropped unrun.
+        let (mut surfaces, surfaces_rx) = preview_job(&accepted, &scope.board_id, None);
+        surfaces.cache_key = Some(key);
+        drop(surfaces_rx);
+        assert!(!surfaces.is_still_current());
+        assert_eq!(surfaces.key(), Some(key));
+
+        // A Case request stays current only while its owner does.
+        let (mut case, _case_rx) =
+            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case));
+        case.cache_key = Some(key);
+        case.prebuilt = true;
+        let live = Rc::new(Cell::new(true));
+        case.is_current = Some({
+            let live = live.clone();
+            Rc::new(move || live.get())
+        });
+        assert!(case.is_still_current());
+        live.set(false);
+        assert!(!case.is_still_current());
     }
 
     #[test]
