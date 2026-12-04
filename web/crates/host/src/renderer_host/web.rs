@@ -357,15 +357,23 @@ impl RendererPageHost {
             scene_key,
             case_scene,
             initial_pose,
-            initial_display_state: _,
+            initial_display_state,
         } = request;
         let retain_case = self.canvas.defer_case_scene(case_scene);
         if reuse_scene || retain_case {
             self.canvas.sequence.set(sequence);
-        } else if !self
-            .submit_scene_with_meshes_keyed(input, meshes, sequence, scene_key, case_scene)?
-        {
-            return Err("The renderer rejected its initial scene".into());
+        } else {
+            // Apply the initial display state on an empty renderer before
+            // `setScene` so `accept_scene` runs `apply_state` once in the real
+            // mode instead of twice (default state then `use_renderer_updates`).
+            if let Some(state) = initial_display_state {
+                self.set_display_state(state)?;
+            }
+            if !self
+                .submit_scene_with_meshes_keyed(input, meshes, sequence, scene_key, case_scene)?
+            {
+                return Err("The renderer rejected its initial scene".into());
+            }
         }
         // Zero-reflow warm mount: a reused scene keeps its valid backing
         // buffer, so skip the synchronous `resize()` here. The installed

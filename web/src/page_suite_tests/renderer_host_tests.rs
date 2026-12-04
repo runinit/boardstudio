@@ -885,3 +885,72 @@ fn complete_case_scene_survives_a_same_location_incomplete_projection() {
     let cold = acquire_case(1, "outline-after-eviction", &revisit, false);
     assert_eq!(cold.scene_key().as_deref(), Some("outline-after-eviction"));
 }
+
+#[wasm_bindgen_test]
+fn cold_acquire_applies_initial_display_state_before_set_scene_and_warm_reuse_skips_it() {
+    clear_warm_pool();
+    let fixture = Fixture::new("");
+    let state = serde_json::json!({"mode": "hybrid", "view": "assembled"});
+    let host = RendererPageHost::acquire_pooled_with_meshes(
+        fixture.module.clone(),
+        Element::from(fixture.slot.clone()),
+        CanvasAttributes {
+            aria_label: "Case 3D view",
+            case_viewport: true,
+        },
+        boardstudio_web_host::renderer_host::PooledSceneRequest {
+            input: serde_json::json!({}),
+            meshes: None,
+            sequence: 1,
+            scene_key: Some("phase-b-key".into()),
+            case_scene: None,
+            initial_pose: None,
+            initial_display_state: Some(state.clone()),
+        },
+        Rc::new(|_| {}),
+    )
+    .unwrap();
+    assert!(host.display_matches(&state));
+    let log = fixture.call_names(1);
+    let set_state_pos = log.iter().position(|name| name == "setState");
+    let set_scene_pos = log.iter().position(|name| name == "setScene");
+    assert_eq!(
+        fixture.calls(1, "setState").len(),
+        1,
+        "cold acquire must issue exactly one setState"
+    );
+    assert!(
+        set_state_pos.zip(set_scene_pos).is_some_and(|(a, b)| a < b),
+        "cold acquire must call setState before setScene: {log:?}"
+    );
+    host.park().unwrap();
+
+    // Warm reuse must not issue any additional setState.
+    let reused = RendererPageHost::acquire_pooled_with_meshes(
+        fixture.module.clone(),
+        Element::from(fixture.slot.clone()),
+        CanvasAttributes {
+            aria_label: "Case 3D view",
+            case_viewport: true,
+        },
+        boardstudio_web_host::renderer_host::PooledSceneRequest {
+            input: serde_json::json!({}),
+            meshes: None,
+            sequence: 1,
+            scene_key: Some("phase-b-key".into()),
+            case_scene: None,
+            initial_pose: None,
+            initial_display_state: Some(state.clone()),
+        },
+        Rc::new(|_| {}),
+    )
+    .unwrap();
+    assert!(reused.reused_initial_scene());
+    assert!(reused.display_matches(&state));
+    assert_eq!(
+        fixture.calls(1, "setState").len(),
+        1,
+        "warm reuse must not issue a second setState"
+    );
+    reused.dispose().unwrap();
+}
