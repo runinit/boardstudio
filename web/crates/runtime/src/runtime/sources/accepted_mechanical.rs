@@ -1,8 +1,11 @@
 use super::*;
-use crate::mechanical_worker::{MechanicalRequestJob, PreviewPcbJob, WorkerJob};
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::mechanical_worker::{MechanicalRequestJob, PreviewPcbJob, PreviewPcbResult, Resolution};
 #[cfg(target_arch = "wasm32")]
-use crate::mechanical_worker::{MechanicalWorker, WorkerSlot};
+use crate::mechanical_worker::{MechanicalWorker, WorkerJob, WorkerLane};
+#[cfg(any(target_arch = "wasm32", test))]
 use crate::types::PreviewPcbCaller;
+#[cfg(any(target_arch = "wasm32", test))]
 use futures_channel::oneshot;
 #[cfg(target_arch = "wasm32")]
 use {
@@ -15,9 +18,7 @@ use {
     std::borrow::Cow,
 };
 
-type Resolution = Result<Rc<MechanicalAssembly>, String>;
-type PreviewPcbResult = Result<PcbPreview, String>;
-
+#[cfg(any(target_arch = "wasm32", test))]
 fn mechanical_reply_error_alert(
     foreground: bool,
     in_flight_foreground: bool,
@@ -39,7 +40,7 @@ impl Runtime {
 #[cfg(target_arch = "wasm32")]
 impl Runtime {
     pub fn has_prewarmed_mechanical_worker(&self) -> bool {
-        self.mechanical_worker.worker.borrow().is_some()
+        self.worker_lanes.mechanical.has_worker()
     }
 
     /// Boot and park the mechanical worker in the background once the active
@@ -48,63 +49,37 @@ impl Runtime {
         if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
             return;
         }
-        let mut slot = self.mechanical_worker.worker.borrow_mut();
-        if slot.is_some() {
-            return;
-        }
-        if let Ok(worker) = MechanicalWorker::new() {
-            *slot = Some(WorkerSlot {
-                in_flight_epoch: None,
-                worker: Rc::new(worker),
-            });
-        }
+        self.worker_lanes
+            .mechanical
+            .prewarm_worker(MechanicalWorker::new);
     }
 
-    fn ensure_worker_loop(self: &Rc<Self>) {
-        let lane = &self.mechanical_worker;
-        if lane.running.replace(true) {
+    fn ensure_mechanical_worker_loop(self: &Rc<Self>) {
+        if self.worker_lanes.mechanical.running.replace(true) {
             return;
         }
         let runtime = self.clone();
         crate::platform::spawn_detached(async move {
-            let lane = &runtime.mechanical_worker;
-            loop {
-                let next = lane.pending.borrow_mut().pop_next();
-                let Some(job) = next else {
-                    break;
-                };
-                match job {
-                    WorkerJob::Mechanical { foreground, job } => {
-                        if job.reply.is_canceled() {
-                            continue;
-                        }
-                        lane.begin_in_flight_mechanical(&job.accepted, &job.scope, foreground);
-                        let result = runtime.resolve_mechanical_in_worker(&job, foreground).await;
-                        let (_, joined) = lane.finish_in_flight_mechanical();
-                        for waiter in joined {
-                            let _ = waiter.send(result.clone());
-                        }
-                        let _ = job.reply.send(result);
-                    }
-                    WorkerJob::PreviewPcb { foreground, job } => {
-                        if !job.is_still_current() {
-                            continue;
-                        }
-                        lane.begin_in_flight_preview_pcb(
-                            job.accepted.session_epoch,
-                            job.cache_key,
-                            foreground,
-                        );
-                        let result = runtime.run_pcb_preview_in_worker(&job, foreground).await;
-                        let (_, joined) = lane.finish_in_flight_preview_pcb();
-                        for waiter in joined {
-                            let _ = waiter.send(result.clone());
-                        }
-                        let _ = job.reply.send(result);
-                    }
-                }
-            }
-            lane.in_flight_foreground.set(false);
+            let lane = &runtime.worker_lanes.mechanical;
+            lane.drain(async |job, foreground| {
+                runtime.resolve_mechanical_in_worker(job, foreground).await
+            })
+            .await;
+            lane.running.set(false);
+        });
+    }
+
+    fn ensure_pcb_preview_worker_loop(self: &Rc<Self>) {
+        if self.worker_lanes.preview.running.replace(true) {
+            return;
+        }
+        let runtime = self.clone();
+        crate::platform::spawn_detached(async move {
+            let lane = &runtime.worker_lanes.preview;
+            lane.drain(async |job, foreground| {
+                runtime.run_pcb_preview_in_worker(job, foreground).await
+            })
+            .await;
             lane.running.set(false);
         });
     }
@@ -121,20 +96,15 @@ impl Runtime {
         }
 
         let (reply, receive) = oneshot::channel();
-        if let Err(reply) = self
-            .mechanical_worker
-            .try_join_in_flight_mechanical(&accepted, &scope, true, reply)
-        {
-            let _ = self.mechanical_worker.enqueue_mechanical(
-                true,
-                MechanicalRequestJob {
-                    accepted: accepted.clone(),
-                    scope: scope.clone(),
-                    reply,
-                },
-            );
-            self.ensure_worker_loop();
-        }
+        self.worker_lanes.mechanical.submit(
+            true,
+            MechanicalRequestJob {
+                accepted: accepted.clone(),
+                scope: scope.clone(),
+                reply,
+            },
+        );
+        self.ensure_mechanical_worker_loop();
         let assembly = receive
             .await
             .map_err(|_| "Mechanical request was superseded".to_owned())??;
@@ -154,27 +124,22 @@ impl Runtime {
             .ensure_accepted_mechanical_project_current(&accepted)
             .is_err()
             || try_resolved_mechanical_cached(&accepted, &scope).is_some()
-            || self.mechanical_worker.has_foreground()
+            || self.worker_lanes.mechanical.has_foreground()
         {
             return;
         }
         let (reply, receive) = oneshot::channel();
-        if let Err(reply) = self
-            .mechanical_worker
-            .try_join_in_flight_mechanical(&accepted, &scope, false, reply)
-        {
-            if !self.mechanical_worker.enqueue_mechanical(
-                false,
-                MechanicalRequestJob {
-                    accepted,
-                    scope,
-                    reply,
-                },
-            ) {
-                return;
-            }
-            self.ensure_worker_loop();
+        if !self.worker_lanes.mechanical.submit(
+            false,
+            MechanicalRequestJob {
+                accepted,
+                scope,
+                reply,
+            },
+        ) {
+            return;
         }
+        self.ensure_mechanical_worker_loop();
         let _ = receive.await;
     }
 
@@ -191,27 +156,18 @@ impl Runtime {
             return Err("Accepted board preview source became stale".into());
         }
         let (reply, receive) = oneshot::channel();
-        let reply = match cache_key {
-            Some(key) => self
-                .mechanical_worker
-                .try_join_in_flight_preview_pcb(accepted.session_epoch, key, true, reply)
-                .err(),
-            None => Some(reply),
-        };
-        if let Some(reply) = reply {
-            let _ = self.mechanical_worker.enqueue_preview_pcb(
-                true,
-                PreviewPcbJob {
-                    accepted,
-                    request,
-                    cache_key,
-                    caller: Some(caller),
-                    is_current: Some(is_current),
-                    reply,
-                },
-            );
-            self.ensure_worker_loop();
-        }
+        self.worker_lanes.preview.submit(
+            true,
+            PreviewPcbJob {
+                accepted,
+                request,
+                cache_key,
+                caller: Some(caller),
+                is_current: Some(is_current),
+                reply,
+            },
+        );
+        self.ensure_pcb_preview_worker_loop();
         receive
             .await
             .map_err(|_| "PCB preview request was superseded".to_owned())?
@@ -224,44 +180,36 @@ impl Runtime {
         cache_key: Option<[u8; 32]>,
     ) -> PreviewPcbResult {
         self.ensure_accepted_mechanical_project_current(&accepted)?;
-        if self.mechanical_worker.has_foreground() {
-            return Err("Foreground mechanical work is active".into());
+        let lane = &self.worker_lanes.preview;
+        if lane.has_foreground() {
+            return Err("Foreground PCB preview is active".into());
         }
         let (reply, receive) = oneshot::channel();
-        let reply = match cache_key {
-            Some(key) => self
-                .mechanical_worker
-                .try_join_in_flight_preview_pcb(accepted.session_epoch, key, false, reply)
-                .err(),
-            None => Some(reply),
-        };
-        if let Some(reply) = reply {
-            if !self.mechanical_worker.enqueue_preview_pcb(
-                false,
-                PreviewPcbJob {
-                    accepted,
-                    request,
-                    cache_key,
-                    caller: None,
-                    is_current: None,
-                    reply,
-                },
-            ) {
-                return Err("Foreground mechanical work is active".into());
-            }
-            self.ensure_worker_loop();
+        if !lane.submit(
+            false,
+            PreviewPcbJob {
+                accepted,
+                request,
+                cache_key,
+                caller: None,
+                is_current: None,
+                reply,
+            },
+        ) {
+            return Err("Foreground PCB preview is active".into());
         }
+        self.ensure_pcb_preview_worker_loop();
         receive
             .await
             .map_err(|_| "PCB preview prefetch was superseded".to_owned())?
     }
 
-    async fn call_worker_json<Resp: serde::de::DeserializeOwned>(
-        &self,
+    async fn call_worker_json<J: WorkerJob, Resp: serde::de::DeserializeOwned>(
+        lane: &WorkerLane<MechanicalWorker, J>,
         session_epoch: boardstudio_application::SessionEpoch,
         (encode_span, rtt_span, decode_span): (&'static str, &'static str, &'static str),
         decode_error: &'static str,
-        alert_on_reply_error: impl Fn() -> Option<&'static str>,
+        alert_on_reply_error: impl Fn(&str),
         encode: impl FnOnce() -> Result<Vec<u8>, String>,
         ensure_current: impl Fn() -> Result<(), String>,
     ) -> Result<(Resp, f64, f64), String> {
@@ -272,28 +220,22 @@ impl Runtime {
         let rtt_start = crate::perf::now();
         let (worker, reply) = {
             let _span = crate::perf::PerfSpan::new(rtt_span);
-            let worker = self
-                .mechanical_worker
-                .acquire_worker(session_epoch, MechanicalWorker::new)?;
+            let worker = lane.acquire_worker(session_epoch, MechanicalWorker::new)?;
             let reply = worker.resolve(bytes).await;
             (worker, reply)
         };
         let rtt_end = crate::perf::now();
-        self.mechanical_worker.finish_worker(&worker, reply.is_ok());
+        lane.finish_worker(&worker, reply.is_ok());
         // The worker handles one frame at a time. Reject superseded replies before
         // copying them into page WASM or decoding them. A still-current result
         // can also satisfy Export if the Case component unmounted in the meantime.
         ensure_current()?;
-        let buffer = reply.inspect_err(|error| {
-            if let Some(prefix) = alert_on_reply_error() {
-                self.alert(format!("{prefix}: {error}"));
-            }
-        })?;
+        let buffer = reply.inspect_err(|error| alert_on_reply_error(error))?;
         let response = {
             let _span = crate::perf::PerfSpan::new(decode_span);
             let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
             serde_json::from_slice(&bytes).map_err(|error| {
-                self.mechanical_worker.finish_worker(&worker, false);
+                lane.finish_worker(&worker, false);
                 format!("{decode_error}: {error}")
             })?
         };
@@ -317,20 +259,23 @@ impl Runtime {
         if let Some((assembly, _)) = try_resolved_mechanical_cached(accepted, scope) {
             return Ok(assembly);
         }
-        let (resolution, rtt_start, rtt_end): (MechanicalResolution, f64, f64) = self
-            .call_worker_json(
+        let (resolution, rtt_start, rtt_end): (MechanicalResolution, f64, f64) =
+            Self::call_worker_json(
+                &self.worker_lanes.mechanical,
                 accepted.session_epoch,
                 ("bs:mech_encode", "bs:mech_rtt", "bs:mech_decode"),
                 "Invalid mechanical worker output",
-                || {
-                    mechanical_reply_error_alert(
+                |error| {
+                    if let Some(prefix) = mechanical_reply_error_alert(
                         foreground,
-                        self.mechanical_worker.in_flight_foreground.get(),
+                        self.worker_lanes.mechanical.in_flight_foreground(),
                         foreground
                             || self
                                 .ensure_accepted_mechanical_source_current(accepted, scope)
                                 .is_ok(),
-                    )
+                    ) {
+                        self.alert(format!("{prefix}: {error}"));
+                    }
                 },
                 || {
                     let captured = captured_case_inputs_cached(accepted, scope)
@@ -428,23 +373,23 @@ impl Runtime {
         {
             return Ok(cached);
         }
-        let (preview, _, _): (PcbPreview, f64, f64) = self
-            .call_worker_json(
-                accepted.session_epoch,
-                (
-                    "bs:preview_pcb_encode",
-                    "bs:preview_pcb_worker_rtt",
-                    "bs:preview_pcb_decode",
-                ),
-                "Invalid mechanical worker PCB preview output",
-                || None,
-                || {
-                    serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(request)))
-                        .map_err(|error| error.to_string())
-                },
-                ensure_current,
-            )
-            .await?;
+        let (preview, _, _): (PcbPreview, f64, f64) = Self::call_worker_json(
+            &self.worker_lanes.preview,
+            accepted.session_epoch,
+            (
+                "bs:preview_pcb_encode",
+                "bs:preview_pcb_worker_rtt",
+                "bs:preview_pcb_decode",
+            ),
+            "Invalid mechanical worker PCB preview output",
+            |_| {},
+            || {
+                serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(request)))
+                    .map_err(|error| error.to_string())
+            },
+            ensure_current,
+        )
+        .await?;
         if preview.revision != request.expected_revision {
             return Err("Core returned a board preview for another revision".into());
         }
@@ -461,14 +406,24 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mechanical_worker::{MechanicalWorkerPort, WorkerLane};
+    use crate::mechanical_worker::{MechanicalWorkerPort, WorkerLane, WorkerLanes};
     use crate::test_support::in_process_support::opened_session;
     use boardstudio_application::SessionEpoch;
-    use std::cell::Cell;
+    use std::{
+        cell::Cell,
+        future::{Future, pending, poll_fn},
+        pin::{Pin, pin},
+        task::{Context, Poll},
+    };
+
+    fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(std::task::Waker::noop()))
+    }
 
     struct FakeWorker {
         id: usize,
         aborted: Cell<bool>,
+        requests: Cell<usize>,
     }
 
     impl FakeWorker {
@@ -476,7 +431,22 @@ mod tests {
             Self {
                 id,
                 aborted: Cell::new(false),
+                requests: Cell::new(0),
             }
+        }
+
+        async fn resolve<T>(&self, ready: &Cell<bool>) -> Result<T, String> {
+            self.requests.set(self.requests.get() + 1);
+            poll_fn(|_| {
+                if self.aborted.get() {
+                    Poll::Ready(Err("fake worker aborted".into()))
+                } else if ready.get() {
+                    Poll::Ready(Err("fake worker reply".into()))
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await
         }
     }
 
@@ -489,7 +459,7 @@ mod tests {
     #[test]
     fn idle_worker_stays_warm_across_project_switches_and_closes() {
         let (_, accepted, scope) = opened_session();
-        let lane = WorkerLane::<FakeWorker>::default();
+        let lane = WorkerLane::<FakeWorker, MechanicalRequestJob>::default();
         let spawns = Cell::new(0);
         let spawn = || {
             let next = spawns.get() + 1;
@@ -505,10 +475,9 @@ mod tests {
         // Stale pending requests for the old project are still discarded, while the
         // idle worker stays warm across close (`None`) and open (`Some(2)`).
         let (job, mut rx) = mech_job(&accepted, &scope);
-        assert!(lane.enqueue_mechanical(true, job));
+        assert!(lane.submit(true, job));
         lane.retire_other_project(None);
         assert!(rx.try_recv().is_err());
-        assert!(lane.pending.borrow_mut().pop_next().is_none());
         assert!(!first.aborted.get());
 
         lane.retire_other_project(Some(SessionEpoch(2)));
@@ -522,7 +491,7 @@ mod tests {
 
     #[test]
     fn in_flight_worker_is_terminated_only_for_a_different_project_epoch() {
-        let lane = WorkerLane::<FakeWorker>::default();
+        let lane = WorkerLane::<FakeWorker, MechanicalRequestJob>::default();
         let spawns = Cell::new(0);
         let spawn = || {
             let next = spawns.get() + 1;
@@ -603,99 +572,132 @@ mod tests {
     }
 
     #[test]
-    fn foreground_requests_preempt_background_prefetch_and_never_get_overwritten() {
+    fn foreground_requests_preempt_background_prefetch_in_their_lane() {
         let (_, accepted, scope) = opened_session();
-        let lane = WorkerLane::<FakeWorker>::default();
-
-        // Background mechanical prefetch is superseded by foreground mechanical.
+        let lanes = WorkerLanes::<FakeWorker>::default();
         let (bg_job, mut bg_mech_rx) = mech_job(&accepted, &scope);
-        assert!(lane.enqueue_mechanical(false, bg_job));
         let (fg_job, _fg_mech_rx) = mech_job(&accepted, &scope);
-        assert!(lane.enqueue_mechanical(true, fg_job));
+        assert!(lanes.mechanical.submit(false, bg_job));
+        assert!(lanes.mechanical.submit(true, fg_job));
         assert!(bg_mech_rx.try_recv().is_err());
-        assert!(lane.has_foreground());
+        assert!(
+            !lanes
+                .mechanical
+                .submit(false, mech_job(&accepted, &scope).0)
+        );
 
-        // Background prefetches never overwrite or queue behind pending foreground work.
-        assert!(!lane.enqueue_mechanical(false, mech_job(&accepted, &scope).0));
-        assert!(!lane.enqueue_preview_pcb(false, preview_job(&accepted, &scope.board_id, None).0));
-
-        // Foreground PreviewPcb coexists with foreground Mechanical without clobbering it.
-        assert!(lane.enqueue_preview_pcb(
-            true,
-            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case)).0,
-        ));
-        assert!(matches!(
-            lane.pending.borrow_mut().pop_next(),
-            Some(WorkerJob::Mechanical {
-                foreground: true,
-                ..
-            })
-        ));
-        assert!(matches!(
-            lane.pending.borrow_mut().pop_next(),
-            Some(WorkerJob::PreviewPcb {
-                foreground: true,
-                ..
-            })
-        ));
-        assert!(lane.pending.borrow_mut().pop_next().is_none());
-
-        // Foreground work also skips background enqueue while in_flight_foreground is true.
-        lane.in_flight_foreground.set(true);
-        assert!(!lane.enqueue_preview_pcb(false, preview_job(&accepted, &scope.board_id, None).0));
-        lane.in_flight_foreground.set(false);
-
-        // Background PreviewPcb yields to a later foreground Mechanical request.
-        assert!(lane.enqueue_preview_pcb(false, preview_job(&accepted, &scope.board_id, None).0));
-        assert!(lane.enqueue_mechanical(true, mech_job(&accepted, &scope).0));
-        assert!(matches!(
-            lane.pending.borrow_mut().pop_next(),
-            Some(WorkerJob::Mechanical {
-                foreground: true,
-                ..
-            })
-        ));
-        assert!(matches!(
-            lane.pending.borrow_mut().pop_next(),
-            Some(WorkerJob::PreviewPcb {
-                foreground: false,
-                ..
-            })
-        ));
+        let (bg_job, mut bg_preview_rx) = preview_job(&accepted, &scope.board_id, None);
+        let (fg_job, _fg_preview_rx) =
+            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case));
+        assert!(lanes.preview.submit(false, bg_job));
+        assert!(lanes.preview.submit(true, fg_job));
+        assert!(bg_preview_rx.try_recv().is_err());
+        assert!(
+            !lanes
+                .preview
+                .submit(false, preview_job(&accepted, &scope.board_id, None).0)
+        );
     }
 
     #[test]
-    fn retire_other_project_clears_foreground_and_background_queues() {
+    fn foreground_mechanical_does_not_block_preview_prefetch() {
         let (_, accepted, scope) = opened_session();
-        let lane = WorkerLane::<FakeWorker>::default();
+        let lanes = WorkerLanes::<FakeWorker>::default();
+        let (mechanical, mut mechanical_rx) = mech_job(&accepted, &scope);
+        let mechanical_ready = Cell::new(false);
+        let preview_ready = Cell::new(false);
+        assert!(lanes.mechanical.submit(true, mechanical));
+        let mut mechanical_task = pin!(lanes.mechanical.drain(async |job, _| {
+            let worker = lanes
+                .mechanical
+                .acquire_worker(job.accepted.session_epoch, || Ok(FakeWorker::new(1)))?;
+            worker.resolve(&mechanical_ready).await
+        }));
+        assert!(poll_once(mechanical_task.as_mut()).is_pending());
+        assert!(lanes.mechanical.has_foreground());
 
-        for (foreground, caller, other_epoch) in [
-            (false, None, None),
-            (
-                true,
-                Some(PreviewPcbCaller::Layout),
-                Some(SessionEpoch(accepted.session_epoch.0 + 1)),
-            ),
-        ] {
-            let (mech, mut mech_rx) = mech_job(&accepted, &scope);
-            let (pcb, mut pcb_rx) = preview_job(&accepted, &scope.board_id, caller);
-            assert!(lane.enqueue_mechanical(foreground, mech));
-            assert!(lane.enqueue_preview_pcb(foreground, pcb));
+        let (preview, mut preview_rx) = preview_job(&accepted, &scope.board_id, None);
+        assert!(!lanes.preview.has_foreground());
+        assert!(lanes.preview.submit(false, preview));
+        let mut preview_task = pin!(lanes.preview.drain(async |job, _| {
+            let worker = lanes
+                .preview
+                .acquire_worker(job.accepted.session_epoch, || Ok(FakeWorker::new(2)))?;
+            assert_eq!(worker.id, 2);
+            worker.resolve(&preview_ready).await
+        }));
+        assert!(poll_once(preview_task.as_mut()).is_pending());
 
-            lane.retire_other_project(Some(accepted.session_epoch));
-            if foreground {
-                assert!(lane.has_foreground());
-            } else {
-                assert!(lane.pending.borrow().background_mechanical.is_some());
-                assert!(lane.pending.borrow().background_preview_pcb.is_some());
-            }
+        preview_ready.set(true);
+        assert!(poll_once(preview_task.as_mut()).is_ready());
+        assert!(matches!(preview_rx.try_recv(), Ok(Some(Err(_)))));
+        assert!(matches!(mechanical_rx.try_recv(), Ok(None)));
+        assert!(poll_once(mechanical_task.as_mut()).is_pending());
+        mechanical_ready.set(true);
+        assert!(poll_once(mechanical_task.as_mut()).is_ready());
+    }
 
-            lane.retire_other_project(other_epoch);
-            assert!(!lane.has_foreground());
-            assert!(lane.pending.borrow_mut().pop_next().is_none());
-            assert!(mech_rx.try_recv().is_err());
-            assert!(pcb_rx.try_recv().is_err());
-        }
+    #[test]
+    fn epoch_change_aborts_both_workers_and_drops_stale_queues() {
+        let (_, accepted, scope) = opened_session();
+        let lanes = WorkerLanes::<FakeWorker>::default();
+        let epoch = accepted.session_epoch;
+        let mechanical = lanes
+            .mechanical
+            .acquire_worker(epoch, || Ok(FakeWorker::new(1)))
+            .unwrap();
+        let preview = lanes
+            .preview
+            .acquire_worker(epoch, || Ok(FakeWorker::new(2)))
+            .unwrap();
+        let ready = Cell::new(false);
+
+        let (active_mechanical, mut active_mechanical_rx) = mech_job(&accepted, &scope);
+        let (active_preview, mut active_preview_rx) = preview_job(&accepted, &scope.board_id, None);
+        assert!(lanes.mechanical.submit(true, active_mechanical));
+        assert!(lanes.preview.submit(false, active_preview));
+        let mut mechanical_task = pin!(
+            lanes
+                .mechanical
+                .drain(async |_, _| mechanical.resolve(&ready).await)
+        );
+        let mut preview_task = pin!(
+            lanes
+                .preview
+                .drain(async |_, _| preview.resolve(&ready).await)
+        );
+        assert!(poll_once(mechanical_task.as_mut()).is_pending());
+        assert!(poll_once(preview_task.as_mut()).is_pending());
+
+        let (queued_mechanical, mut queued_mechanical_rx) = mech_job(
+            &accepted,
+            &Scope {
+                instance_id: Some("other".into()),
+                ..scope.clone()
+            },
+        );
+        let (queued_preview, mut queued_preview_rx) = preview_job(&accepted, &scope.board_id, None);
+        assert!(lanes.mechanical.submit(true, queued_mechanical));
+        assert!(lanes.preview.submit(false, queued_preview));
+
+        lanes.retire_other_project(Some(epoch));
+        assert!(!mechanical.aborted.get());
+        assert!(!preview.aborted.get());
+        assert!(matches!(queued_mechanical_rx.try_recv(), Ok(None)));
+        assert!(matches!(queued_preview_rx.try_recv(), Ok(None)));
+
+        lanes.retire_other_project(Some(SessionEpoch(epoch.0 + 1)));
+        assert!(queued_mechanical_rx.try_recv().is_err());
+        assert!(queued_preview_rx.try_recv().is_err());
+        assert!(poll_once(mechanical_task.as_mut()).is_ready());
+        assert!(poll_once(preview_task.as_mut()).is_ready());
+        assert_eq!(
+            active_mechanical_rx.try_recv().unwrap(),
+            Some(Err("fake worker aborted".into()))
+        );
+        assert!(
+            matches!(active_preview_rx.try_recv(), Ok(Some(Err(error))) if error == "fake worker aborted")
+        );
     }
 
     #[test]
@@ -787,235 +789,117 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_foreground_preview_pcb_requests_dedupe_per_caller_and_prune_stale() {
+    fn queued_foreground_previews_dedupe_per_caller_and_skip_stale_jobs() {
         let (_, accepted, scope) = opened_session();
-        let lane = WorkerLane::<FakeWorker>::default();
-        let (mut layout1_job, mut layout1_rx) =
+        let lane = WorkerLane::<FakeWorker, PreviewPcbJob>::default();
+        let (layout1, mut layout1_rx) =
             preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Layout));
-        layout1_job.request.snapshot_token = "layout-nudge-1".into();
-        layout1_job.cache_key = Some([1; 32]);
-        layout1_job.is_current = Some(Rc::new(|| true));
-
-        let (mut layout2_job, mut layout2_rx) =
+        let (mut layout2, mut layout2_rx) =
             preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Layout));
-        layout2_job.request.snapshot_token = "layout-nudge-2".into();
-        layout2_job.cache_key = Some([3; 32]);
-        layout2_job.is_current = Some(Rc::new(|| true));
-
-        let case_live = Rc::new(Cell::new(true));
-        let (mut case_job, mut case_rx) =
+        layout2.request.snapshot_token = "layout-nudge-2".into();
+        let (mut case, mut case_rx) =
             preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case));
-        case_job.request.snapshot_token = "case-preview".into();
-        case_job.cache_key = Some([2; 32]);
-        case_job.is_current = Some({
+        let case_live = Rc::new(Cell::new(true));
+        case.is_current = Some({
             let case_live = case_live.clone();
             Rc::new(move || case_live.get())
         });
 
-        assert!(lane.enqueue_preview_pcb(true, layout1_job));
-        assert!(lane.enqueue_preview_pcb(true, case_job));
-        // Distinct callers coexist without superseding each other.
-        assert!(matches!(layout1_rx.try_recv(), Ok(None)));
-        assert!(matches!(case_rx.try_recv(), Ok(None)));
-
-        // A second Layout request supersedes the queued Layout nudge while
-        // preserving the live Case request.
-        assert!(lane.enqueue_preview_pcb(true, layout2_job));
+        assert!(lane.submit(true, layout1));
+        assert!(lane.submit(true, case));
+        assert!(lane.submit(true, layout2));
         assert!(layout1_rx.try_recv().is_err());
-        assert!(matches!(layout2_rx.try_recv(), Ok(None)));
         assert!(matches!(case_rx.try_recv(), Ok(None)));
 
-        // Marking the Case lease stale makes `is_still_current()` false even
-        // while `case_rx` is still held alive by the awaiting future.
         case_live.set(false);
-        let first = lane.pending.borrow_mut().pop_next();
-        let second = lane.pending.borrow_mut().pop_next();
-        assert!(matches!(
-            first,
-            Some(WorkerJob::PreviewPcb {
-                foreground: true,
-                ref job
-            }) if job.request.snapshot_token == "case-preview" && !job.is_still_current()
-        ));
-        assert!(matches!(
-            second,
-            Some(WorkerJob::PreviewPcb {
-                foreground: true,
-                ref job
-            }) if job.request.snapshot_token == "layout-nudge-2" && job.is_still_current()
-        ));
-        assert!(lane.pending.borrow_mut().pop_next().is_none());
+        crate::test_support::block_on(lane.drain(async |job, foreground| {
+            assert!(foreground);
+            assert_eq!(job.request.snapshot_token, "layout-nudge-2");
+            Err("fake worker reply".into())
+        }));
+        assert!(case_rx.try_recv().is_err());
+        assert!(matches!(layout2_rx.try_recv(), Ok(Some(Err(_)))));
     }
 
     #[test]
-    fn canceled_background_preview_pcb_is_observable_before_dispatch_and_retains_cache_key() {
+    fn concurrent_matching_preview_callers_issue_one_worker_request() {
         let (_, accepted, scope) = opened_session();
-        let lane = WorkerLane::<FakeWorker>::default();
-        let (mut bg_job, bg_rx) = preview_job(&accepted, &scope.board_id, None);
-        let cache_key = [7_u8; 32];
-        bg_job.cache_key = Some(cache_key);
-        assert!(lane.enqueue_preview_pcb(false, bg_job));
-        drop(bg_rx);
-        let popped = lane.pending.borrow_mut().pop_next();
-        assert!(matches!(
-            popped,
-            Some(WorkerJob::PreviewPcb {
-                foreground: false,
-                ref job
-            }) if !job.is_still_current() && job.cache_key == Some(cache_key)
-        ));
-    }
-
-    #[test]
-    fn foreground_request_joins_matching_in_flight_background_mechanical_job() {
-        let (_, accepted, scope) = opened_session();
-        let lane = WorkerLane::<FakeWorker>::default();
-
-        // Start a background mechanical job and pop it into flight.
-        let (bg_job, mut bg_rx) = mech_job(&accepted, &scope);
-        assert!(lane.enqueue_mechanical(false, bg_job));
-        let popped = lane.pending.borrow_mut().pop_next();
-        let Some(WorkerJob::Mechanical {
-            foreground: false,
-            job: active_job,
-        }) = popped
-        else {
-            panic!("expected background mechanical job");
-        };
-        lane.begin_in_flight_mechanical(&active_job.accepted, &active_job.scope, false);
-        assert!(!lane.has_foreground());
-
-        // A matching foreground request joins the in-flight job instead of
-        // enqueuing a duplicate job, and upgrades in_flight_foreground.
-        let (fg_reply, mut fg_rx) = oneshot::channel();
-        assert!(
-            lane.try_join_in_flight_mechanical(&accepted, &scope, true, fg_reply)
-                .is_ok()
-        );
+        let lane = WorkerLane::<FakeWorker, PreviewPcbJob>::default();
+        let (mut background, mut background_rx) = preview_job(&accepted, &scope.board_id, None);
+        let (mut foreground, mut foreground_rx) =
+            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case));
+        background.cache_key = Some([7; 32]);
+        foreground.cache_key = background.cache_key;
+        let ready = Cell::new(false);
+        let worker = lane
+            .acquire_worker(accepted.session_epoch, || Ok(FakeWorker::new(1)))
+            .unwrap();
+        assert!(lane.submit(false, background));
+        let mut task = pin!(lane.drain(async |_, _| worker.resolve(&ready).await));
+        assert!(poll_once(task.as_mut()).is_pending());
+        assert!(lane.submit(true, foreground));
         assert!(lane.has_foreground());
-        assert!(lane.pending.borrow_mut().pop_next().is_none());
 
-        // Mismatched scope does not join and must enqueue separately.
+        ready.set(true);
+        assert!(poll_once(task.as_mut()).is_ready());
+        assert_eq!(worker.requests.get(), 1);
+        for receiver in [&mut background_rx, &mut foreground_rx] {
+            assert!(
+                matches!(receiver.try_recv(), Ok(Some(Err(error))) if error == "fake worker reply")
+            );
+        }
+    }
+
+    #[test]
+    fn foreground_mechanical_joins_matching_in_flight_job_and_retires_with_epoch() {
+        let (_, accepted, scope) = opened_session();
+        let lane = WorkerLane::<FakeWorker, MechanicalRequestJob>::default();
+        let (background, _background_rx) = mech_job(&accepted, &scope);
+        let (foreground, mut foreground_rx) = mech_job(&accepted, &scope);
         let other_scope = Scope {
             instance_id: Some("other".into()),
             ..scope.clone()
         };
-        let (other_reply, _other_rx) = oneshot::channel();
-        let returned = lane
-            .try_join_in_flight_mechanical(&accepted, &other_scope, true, other_reply)
-            .expect_err("mismatched scope should not join");
-        assert!(lane.enqueue_mechanical(
-            true,
-            MechanicalRequestJob {
-                accepted: accepted.clone(),
-                scope: other_scope,
-                reply: returned,
-            },
-        ));
-        assert!(lane.pending.borrow_mut().pop_next().is_some());
+        let (other, mut other_rx) = mech_job(&accepted, &other_scope);
 
-        // Completing the in-flight job fans out the result to joined waiters
-        // and reports that the run was upgraded to foreground.
-        let (was_foreground, joined) = lane.finish_in_flight_mechanical();
-        assert!(was_foreground);
-        assert!(!lane.in_flight_foreground.get());
-        assert_eq!(joined.len(), 1);
-        let err_result: Resolution = Err("boom".into());
-        for waiter in joined {
-            let _ = waiter.send(err_result.clone());
-        }
-        let _ = active_job.reply.send(err_result);
-        assert_eq!(bg_rx.try_recv().unwrap(), Some(Err("boom".into())));
-        assert_eq!(fg_rx.try_recv().unwrap(), Some(Err("boom".into())));
-
-        // Retiring another project drops joined waiters for the old epoch.
-        lane.begin_in_flight_mechanical(&accepted, &scope, false);
-        let (joined_reply, mut joined_rx) = oneshot::channel();
-        assert!(
-            lane.try_join_in_flight_mechanical(&accepted, &scope, true, joined_reply)
-                .is_ok()
-        );
-        lane.retire_other_project(Some(accepted.session_epoch));
-        assert!(matches!(joined_rx.try_recv(), Ok(None)));
-        lane.retire_other_project(Some(SessionEpoch(accepted.session_epoch.0 + 1)));
-        assert!(joined_rx.try_recv().is_err());
+        assert!(lane.submit(false, background));
+        let mut task = pin!(lane.drain(async |_, _| pending().await));
+        assert!(poll_once(task.as_mut()).is_pending());
         assert!(!lane.has_foreground());
-        assert!(!lane.in_flight_foreground.get());
-        let (was_foreground, remaining) = lane.finish_in_flight_mechanical();
-        assert!(!was_foreground);
-        assert!(remaining.is_empty());
+        assert!(lane.submit(true, foreground));
+        assert!(lane.in_flight_foreground());
+        assert!(lane.submit(true, other));
+
+        lane.retire_other_project(Some(accepted.session_epoch));
+        assert!(matches!(foreground_rx.try_recv(), Ok(None)));
+        assert!(matches!(other_rx.try_recv(), Ok(None)));
+        lane.retire_other_project(Some(SessionEpoch(accepted.session_epoch.0 + 1)));
+        assert!(foreground_rx.try_recv().is_err());
+        assert!(other_rx.try_recv().is_err());
+        assert!(!lane.has_foreground());
     }
 
     #[test]
     fn joined_background_mechanical_alerts_only_when_foreground_and_current() {
-        use crate::test_support::{
-            in_process_support::board_document, new_native_runtime,
-            project_name_test_support::open_document,
-        };
+        let (_, accepted, scope) = opened_session();
+        let lane = WorkerLane::<FakeWorker, MechanicalRequestJob>::default();
+        let (background, _background_rx) = mech_job(&accepted, &scope);
+        let (foreground, _foreground_rx) = mech_job(&accepted, &scope);
+        assert!(lane.submit(false, background));
+        let mut task = pin!(lane.drain(async |_, _| pending().await));
+        assert!(poll_once(task.as_mut()).is_pending());
+        let reply_alert =
+            |current| mechanical_reply_error_alert(false, lane.in_flight_foreground(), current);
+        assert_eq!(reply_alert(true), None);
 
-        let runtime = new_native_runtime();
-        crate::test_support::block_on(open_document(&runtime, board_document()));
-        let scope = runtime.scope().unwrap();
-        let accepted = runtime.accepted_snapshot().unwrap();
-        let lane = WorkerLane::<FakeWorker>::default();
-
+        assert!(lane.submit(true, foreground));
         assert_eq!(
-            mechanical_reply_error_alert(
-                false,
-                lane.in_flight_foreground.get(),
-                runtime
-                    .ensure_accepted_mechanical_source_current(&accepted, &scope)
-                    .is_ok(),
-            ),
-            None
-        );
-
-        lane.begin_in_flight_mechanical(&accepted, &scope, false);
-        let (fg_reply, _fg_rx) = oneshot::channel();
-        assert!(
-            lane.try_join_in_flight_mechanical(&accepted, &scope, true, fg_reply)
-                .is_ok()
-        );
-        // Active foreground join on current Case source raises the alert prefix on reply error.
-        assert_eq!(
-            mechanical_reply_error_alert(
-                false,
-                lane.in_flight_foreground.get(),
-                runtime
-                    .ensure_accepted_mechanical_source_current(&accepted, &scope)
-                    .is_ok(),
-            ),
+            reply_alert(true),
             Some("Could not resolve the accepted Case")
         );
+        assert_eq!(reply_alert(false), None);
 
-        // Switching scope away from the joined Case source suppresses spurious background alerts.
-        let other_scope = Scope {
-            instance_id: Some("other".into()),
-            ..scope.clone()
-        };
-        assert_eq!(
-            mechanical_reply_error_alert(
-                false,
-                lane.in_flight_foreground.get(),
-                runtime
-                    .ensure_accepted_mechanical_source_current(&accepted, &other_scope)
-                    .is_ok(),
-            ),
-            None
-        );
-
-        // Retiring the project clears `in_flight_foreground` as well as joined waiters.
         lane.retire_other_project(Some(SessionEpoch(accepted.session_epoch.0 + 1)));
-        assert!(!lane.has_foreground());
-        assert_eq!(
-            mechanical_reply_error_alert(
-                false,
-                lane.in_flight_foreground.get(),
-                runtime
-                    .ensure_accepted_mechanical_source_current(&accepted, &scope)
-                    .is_ok(),
-            ),
-            None
-        );
+        assert_eq!(reply_alert(true), None);
     }
 }

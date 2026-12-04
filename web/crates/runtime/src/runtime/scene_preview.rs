@@ -668,7 +668,7 @@ impl Runtime {
                 .as_ref()
                 .is_some_and(|hardware| hardware.is_flipped(id))
         });
-        if is_flipped || self.mechanical_worker.has_foreground() {
+        if is_flipped || self.worker_lanes.preview.has_foreground() {
             return;
         }
         let Some(fingerprint) = pcb_preview_fingerprint(&accepted, &scope) else {

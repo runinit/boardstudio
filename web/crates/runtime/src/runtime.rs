@@ -295,7 +295,7 @@ pub struct Runtime {
     storage: state::StorageState,
     workers: state::CadWorkerPool,
     #[cfg(target_arch = "wasm32")]
-    mechanical_worker: crate::mechanical_worker::MechanicalWorkerLane,
+    worker_lanes: crate::mechanical_worker::WorkerLanes<crate::mechanical_worker::MechanicalWorker>,
     previews: state::PreviewState,
     collision: state::CollisionState,
     #[cfg(any(test, feature = "test-support"))]
@@ -595,7 +595,7 @@ impl Runtime {
             storage,
             workers: Default::default(),
             #[cfg(target_arch = "wasm32")]
-            mechanical_worker: Default::default(),
+            worker_lanes: Default::default(),
             previews: Default::default(),
             collision: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
