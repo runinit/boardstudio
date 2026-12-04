@@ -670,12 +670,13 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
         run([str(tools[0]), "-i", "tailwind.css", "-o", "assets/tailwind.css"], cwd=WEB)
     for route in routes:
         public = PAGE_TARGET / route / "public" if tools else ROOT / f"target/dx/boardstudio-web/{profile}/web/public"
-        # dx builds every route into one directory, so record which base path the dx page was built for.
+        # dx builds every route and release/bench profile into one directory, so record both.
         dx_route = None if tools else public.parent / ".boardstudio-route"
+        route_tag = f"{route}:{'bench' if bench else profile}"
         if reuse_page:
             if not (public / "index.html").is_file() or (dx_route and not (
-                    dx_route.is_file() and dx_route.read_text() == route)):
-                raise FileNotFoundError(f"--reuse-page needs a prior {route} page build at {public}")
+                    dx_route.is_file() and dx_route.read_text() == route_tag)):
+                raise FileNotFoundError(f"--reuse-page needs a prior {route_tag} page build at {public}")
             print(f"build-web: reusing page {public}", flush=True)
         elif tools:
             plain_page(route, tools, public)
@@ -684,7 +685,7 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
             if public.exists():
                 shutil.rmtree(public)
             run(dx_command(route, release=release, fast=fast, bench=bench), cwd=WEB)
-            dx_route.write_text(route)
+            dx_route.write_text(route_tag)
         site = package_route(output, public, route, fast=fast)
         if max_page_wasm_bytes is not None:
             check_page_wasm_budget(site, max_page_wasm_bytes)

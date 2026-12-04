@@ -163,11 +163,11 @@ impl Runtime {
         if !is_current() {
             return Err("Accepted board preview source became stale".into());
         }
+        let expected_revision = request.expected_revision;
         let prebuilt = caller == PreviewPcbCaller::Case && cache_key.is_some();
         // An idle prefetch (or an earlier visit) already holds this board.
         if let Some(cache_key) = cache_key.filter(|_| prebuilt)
-            && let Some((preview, board)) =
-                self.cached_prebuilt_board(cache_key, request.expected_revision)
+            && let Some((preview, board)) = self.cached_prebuilt_board(cache_key, expected_revision)
         {
             let meshes = PendingBoardMeshes::ready(BoardMeshReply::Prebuilt(board));
             return Ok((preview, Some(meshes)));
@@ -197,13 +197,21 @@ impl Runtime {
         self.ensure_pcb_preview_worker_loop();
         use futures_util::future::{Either, select};
         let complete = match select(first, receive).await {
-            Either::Left((Ok((preview, meshes)), _)) => return Ok((preview, Some(meshes))),
+            Either::Left((Ok((mut preview, meshes)), _)) => {
+                // Rebind revision when joining an in-flight prefetch started at an
+                // earlier revision with the same board content fingerprint.
+                preview.revision = expected_revision;
+                return Ok((preview, Some(meshes)));
+            }
             Either::Left((Err(_), receive)) => receive.await,
             Either::Right((complete, _)) => complete,
         };
         complete
             .map_err(|_| "PCB preview request was superseded".to_owned())?
-            .map(|preview| (preview, None))
+            .map(|mut preview| {
+                preview.revision = expected_revision;
+                (preview, None)
+            })
     }
 
     pub(in crate::runtime) async fn prefetch_pcb_preview_in_worker(

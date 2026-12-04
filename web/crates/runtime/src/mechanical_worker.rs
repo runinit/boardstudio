@@ -98,6 +98,11 @@ pub(crate) trait WorkerJob {
     fn blocks_background(&self) -> bool {
         self.is_still_current()
     }
+
+    /// Whether later matching jobs may join this job while it is in flight.
+    fn can_be_joined(&self) -> bool {
+        true
+    }
 }
 
 impl WorkerJob for MechanicalRequestJob {
@@ -150,6 +155,13 @@ impl WorkerJob for PreviewPcbJob {
         // A metadata-only prebuilt reply cannot satisfy a surfaces waiter, so
         // only jobs of the same kind join each other.
         self.cache_key.map(|key| (key, self.prebuilt))
+    }
+
+    fn can_be_joined(&self) -> bool {
+        // Only prefetches (which have no per-caller staleness check) may be
+        // joined, so a current foreground Case never inherits a stale job's
+        // liveness check.
+        self.is_current.is_none()
     }
 
     fn is_still_current(&self) -> bool {
@@ -323,7 +335,7 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
             }
             *self.in_flight.borrow_mut() = Some(InFlight {
                 epoch: job.epoch(),
-                key: job.key(),
+                key: job.can_be_joined().then(|| job.key()).flatten(),
                 foreground,
                 joint: job.joint(),
                 joined: Vec::new(),

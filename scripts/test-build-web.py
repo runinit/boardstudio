@@ -384,27 +384,30 @@ class BuildWebTests(unittest.TestCase):
              patch.object(BUILD, "package_route", return_value=root / "site") as package:
             def build(routes=("subpath",)):
                 BUILD.build(root / "output", routes=routes, reuse_page=True)
-            with self.assertRaisesRegex(FileNotFoundError, "--reuse-page needs a prior subpath page build"):
+            with self.assertRaisesRegex(FileNotFoundError, "--reuse-page needs a prior subpath:release page build"):
                 build()
             self.write("target/dx/boardstudio-web/release/web/public/index.html", b"page")
             with self.assertRaises(FileNotFoundError):
                 build()  # a dx page without its route record could carry another base path
-            (public.parent / ".boardstudio-route").write_text("root")
+            (public.parent / ".boardstudio-route").write_text("root:release")
             with self.assertRaises(FileNotFoundError):
                 build()
-            (public.parent / ".boardstudio-route").write_text("subpath")
+            (public.parent / ".boardstudio-route").write_text("subpath:bench")
+            with self.assertRaises(FileNotFoundError):
+                build()
+            (public.parent / ".boardstudio-route").write_text("subpath:release")
             build()
             run.assert_not_called()
             package.assert_called_with(root / "output", public, "subpath", fast=False)
             self.assertEqual((public / "index.html").read_bytes(), b"page")
-            self.assertEqual(providers.call_count, 4)
+            self.assertEqual(providers.call_count, 5)
 
             def dx(command, *, cwd):
                 public.mkdir(parents=True, exist_ok=True)
                 (public / "index.html").write_text("root page")
             run.side_effect = dx
             BUILD.build(root / "output", routes=("root",))
-            self.assertEqual((public.parent / ".boardstudio-route").read_text(), "root")
+            self.assertEqual((public.parent / ".boardstudio-route").read_text(), "root:release")
             build(("root",))
             self.assertEqual(run.call_count, 1)
 
