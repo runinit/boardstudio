@@ -67,6 +67,15 @@ pub(crate) fn tessellate(
     deflection: f64,
     angular: f64,
 ) -> Result<Vec<FaceMesh>> {
+    tessellate_with_retries(topology, faces, deflection, angular).map(|(faces, _)| faces)
+}
+
+pub(crate) fn tessellate_with_retries(
+    topology: &Topology,
+    faces: &[Face],
+    deflection: f64,
+    angular: f64,
+) -> Result<(Vec<FaceMesh>, u32)> {
     let cap_levels: HashSet<_> = faces
         .iter()
         .filter(|face| face.strips.is_empty())
@@ -122,7 +131,7 @@ pub(crate) fn tessellate(
         .chain(&unstripped_edges)
         .any(|&edge| !matches!(topology.edges[edge].curve, EdgeCurve::Line));
     let mut deflection = deflection;
-    let mut attempts = 0;
+    let mut attempts: u32 = 0;
     let faces = loop {
         let mut samples = EdgeSamples::default();
         let mut groups = HashSet::new();
@@ -197,7 +206,7 @@ pub(crate) fn tessellate(
     ) {
         return Err("Layered tessellation has an open or inconsistently wound shell".into());
     }
-    Ok(faces)
+    Ok((faces, attempts))
 }
 
 // Both f64 analysis and f32 rendering use these strips. An internal Z break

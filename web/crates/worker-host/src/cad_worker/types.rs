@@ -46,6 +46,8 @@ pub struct WireReply {
     pub outcome: crate::cad_jobs::CadReplyOutcome,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings: Option<crate::cad_jobs::CadTimingReport>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -178,4 +180,31 @@ pub(super) fn js_message_or(value: JsValue, fallback: &str) -> String {
 
 pub(super) fn js_error(error: JsValue) -> CadWorkerError {
     CadWorkerError(js_message_or(error, "JavaScript CAD worker failure"))
+}
+
+pub(super) fn perf_now() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wasm_perf::perf_now()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        -1.0
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_perf {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(inline_js = r#"
+export function bsCadWorkerPerfNow() {
+    const p = globalThis.performance;
+    return p && typeof p.now === 'function' ? p.now() : -1;
+}
+"#)]
+    extern "C" {
+        #[wasm_bindgen(js_name = bsCadWorkerPerfNow)]
+        pub(super) fn perf_now() -> f64;
+    }
 }

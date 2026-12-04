@@ -32,6 +32,7 @@ fn success_reply(request: &CadRequest, result: Option<CadResult>) -> CadReply {
         outcome: CadReplyOutcome::Completed,
         result,
         error: None,
+        timings: None,
     }
 }
 

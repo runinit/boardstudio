@@ -14,16 +14,26 @@ const MAX_REVISION: u64 = 9_007_199_254_740_991;
 #[path = "generated/cache.rs"]
 mod cache;
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssemblyTiming {
+    bodies: Vec<cache::BodyTiming>,
+    export_ms: f64,
+}
+
 /// Returns the verified STL bytes as `stl: Uint8Array` and their `report`.
 #[wasm_bindgen]
 pub fn export_stl_body(input: JsValue, options: JsValue) -> Result<JsValue, JsValue> {
+    let pre_start = cache::now_ms();
     let ir: PreparedCaseIR = deserialize(input)?;
     let options = if options.is_undefined() || options.is_null() {
         ExportMeshOptions::default()
     } else {
         deserialize(options)?
     };
-    let (stl, report) = export_stl_body_data(&ir, options).map_err(js_error)?;
+    let parse_ms = (cache::now_ms() - pre_start).max(0.0);
+    let (stl, report, mut timing) = export_stl_body_data_timed(&ir, options).map_err(js_error)?;
+    timing.pre_ms += parse_ms;
     let result = Object::new();
     set(&result, "stl", &Uint8Array::from(stl.as_slice()))?;
     set(
@@ -31,16 +41,32 @@ pub fn export_stl_body(input: JsValue, options: JsValue) -> Result<JsValue, JsVa
         "report",
         &serde_wasm_bindgen::to_value(&report).map_err(js_error)?,
     )?;
+    set(
+        &result,
+        "timing",
+        &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
+    )?;
     Ok(result.into())
 }
 
+#[cfg(test)]
 fn export_stl_body_data(
     ir: &PreparedCaseIR,
     options: ExportMeshOptions,
 ) -> Result<(Vec<u8>, StlVerificationReport), String> {
-    let model = cache::manufacturing_model(ir)?;
-    boardstudio_cad::export_stl_with_report(&model, options)
-        .map_err(|error| format!("Case body '{}': {error}", ir.body.id))
+    export_stl_body_data_timed(ir, options).map(|(stl, report, _)| (stl, report))
+}
+
+fn export_stl_body_data_timed(
+    ir: &PreparedCaseIR,
+    options: ExportMeshOptions,
+) -> Result<(Vec<u8>, StlVerificationReport, cache::BodyTiming), String> {
+    let (model, mut timing) = cache::manufacturing_model_timed(ir)?;
+    let export_start = cache::now_ms();
+    let (stl, report) = boardstudio_cad::export_stl_with_report(&model, options)
+        .map_err(|error| format!("Case body '{}': {error}", ir.body.id))?;
+    timing.export_ms = (cache::now_ms() - export_start).max(0.0);
+    Ok((stl, report, timing))
 }
 
 /// Preview one case body from an already-serialized `PreparedCaseIR` JSON string.
@@ -51,20 +77,28 @@ pub fn preview_body_json(
     progress: js_sys::Function,
     allow_fast_preview: Option<bool>,
 ) -> Result<JsValue, JsValue> {
+    let pre_start = cache::now_ms();
     let ir: PreparedCaseIR = deserialize_json(input_json)?;
-    let (mesh, exact) =
-        preview_body_data(&ir, &key, allow_fast_preview.unwrap_or(false), |phase| {
+    let parse_ms = (cache::now_ms() - pre_start).max(0.0);
+    let (mesh, exact, mut timing) =
+        preview_body_data_timed(&ir, &key, allow_fast_preview.unwrap_or(false), |phase| {
             progress
                 .call1(&JsValue::NULL, &JsValue::from_str(phase))
                 .map(|_| ())
                 .map_err(|_| "Progress callback failed".to_string())
         })
         .map_err(js_error)?;
+    timing.pre_ms += parse_ms;
     let result = mesh_to_js(&mesh)?;
     Reflect::set(
         &result,
         &JsValue::from_str("exact"),
         &JsValue::from_bool(exact),
+    )?;
+    Reflect::set(
+        &result,
+        &JsValue::from_str("timing"),
+        &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
     )?;
     Ok(result)
 }
@@ -75,35 +109,56 @@ pub fn preview_body_json(
 /// while `export_cached_assembly_json` still hits fully warm entries.
 #[wasm_bindgen]
 pub fn warm_exact_body_json(input_json: &str, key: String) -> Result<JsValue, JsValue> {
+    let pre_start = cache::now_ms();
     let ir: PreparedCaseIR = deserialize_json(input_json)?;
-    cache::body(&ir, &key, true, &mut |_| Ok(())).map_err(js_error)?;
-    Ok(JsValue::from_bool(true))
+    let parse_ms = (cache::now_ms() - pre_start).max(0.0);
+    let (_, mut timing) = cache::body_timed(&ir, &key, true, &mut |_| Ok(())).map_err(js_error)?;
+    timing.pre_ms += parse_ms;
+    let result = Object::new();
+    set(&result, "warmed", &JsValue::from_bool(true))?;
+    set(
+        &result,
+        "timing",
+        &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
+    )?;
+    Ok(result.into())
 }
 
+#[cfg(test)]
 fn preview_body_data(
     ir: &PreparedCaseIR,
     key: &str,
     allow_fast_preview: bool,
-    mut progress: impl FnMut(&'static str) -> Result<(), String>,
+    progress: impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<(std::rc::Rc<MeshData>, bool), String> {
-    let entry = if allow_fast_preview {
-        cache::preview_mesh_only(ir, key, &mut progress)?
+    preview_body_data_timed(ir, key, allow_fast_preview, progress)
+        .map(|(mesh, exact, _)| (mesh, exact))
+}
+
+fn preview_body_data_timed(
+    ir: &PreparedCaseIR,
+    key: &str,
+    allow_fast_preview: bool,
+    mut progress: impl FnMut(&'static str) -> Result<(), String>,
+) -> Result<(std::rc::Rc<MeshData>, bool, cache::BodyTiming), String> {
+    let (entry, timing) = if allow_fast_preview {
+        cache::preview_mesh_only_timed(ir, key, &mut progress)?
     } else {
-        cache::body(ir, key, true, &mut progress)?
+        cache::body_timed(ir, key, true, &mut progress)?
     };
     entry
         .mesh
         .as_ref()
         .cloned()
-        .map(|mesh| (mesh, entry.model.is_some()))
+        .map(|mesh| (mesh, entry.model.is_some(), timing))
         .ok_or_else(|| "Case preview has no mesh".into())
 }
 
-fn assembly_entries(
+fn assembly_entries_timed(
     ir: &PreparedCaseAssemblyIR,
     keys: &[String],
     want_mesh: bool,
-) -> Result<Vec<std::rc::Rc<cache::CachedBody>>, String> {
+) -> Result<(Vec<std::rc::Rc<cache::CachedBody>>, Vec<cache::BodyTiming>), String> {
     if ir.bodies.is_empty() {
         return Err("Case assembly requires at least one body".into());
     }
@@ -116,11 +171,14 @@ fn assembly_entries(
     if ir.bodies.iter().any(|body| body.revision != ir.revision) {
         return Err("Case assembly contains a stale body revision".into());
     }
-    ir.bodies
-        .iter()
-        .zip(keys)
-        .map(|(body, key)| cache::body(body, key, want_mesh, &mut |_| Ok(())))
-        .collect()
+    let mut entries = Vec::with_capacity(ir.bodies.len());
+    let mut timings = Vec::with_capacity(ir.bodies.len());
+    for (body, key) in ir.bodies.iter().zip(keys) {
+        let (entry, timing) = cache::body_timed(body, key, want_mesh, &mut |_| Ok(()))?;
+        entries.push(entry);
+        timings.push(timing);
+    }
+    Ok((entries, timings))
 }
 
 fn assembly_step(
@@ -142,12 +200,22 @@ fn assembly_step(
     boardstudio_cad::export_step_bodies(&bodies)
 }
 
+#[cfg(test)]
 fn full_assembly_data(
     ir: &PreparedCaseAssemblyIR,
     keys: &[String],
 ) -> Result<CaseResultData, String> {
-    let entries = assembly_entries(ir, keys, true)?;
+    full_assembly_data_timed(ir, keys).map(|(data, _)| data)
+}
+
+fn full_assembly_data_timed(
+    ir: &PreparedCaseAssemblyIR,
+    keys: &[String],
+) -> Result<(CaseResultData, AssemblyTiming), String> {
+    let (entries, body_timings) = assembly_entries_timed(ir, keys, true)?;
+    let export_start = cache::now_ms();
     let step = assembly_step(ir, &entries)?;
+    let export_ms = (cache::now_ms() - export_start).max(0.0);
     let bodies = ir
         .bodies
         .iter()
@@ -173,15 +241,29 @@ fn full_assembly_data(
         mesh.positions.extend_from_slice(&body.mesh.positions);
         mesh.normals.extend_from_slice(&body.mesh.normals);
     }
-    Ok(CaseResultData {
-        revision: ir.revision,
-        step,
-        mesh,
-        bodies: Some(bodies),
-    })
+    Ok((
+        CaseResultData {
+            revision: ir.revision,
+            step,
+            mesh,
+            bodies: Some(bodies),
+        },
+        AssemblyTiming {
+            bodies: body_timings,
+            export_ms,
+        },
+    ))
 }
 
+#[cfg(test)]
 fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, Vec<u8>), String> {
+    step_only_data_timed(ir, keys).map(|(rev, step, _)| (rev, step))
+}
+
+fn step_only_data_timed(
+    ir: &PreparedCaseAssemblyIR,
+    keys: &[String],
+) -> Result<(u64, Vec<u8>, AssemblyTiming), String> {
     // Cold STEP exports reuse warm exact models but never publish new entries,
     // so manufacturing exports cannot evict warm previews.
     if ir.bodies.is_empty() {
@@ -196,11 +278,13 @@ fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, 
     if ir.bodies.iter().any(|body| body.revision != ir.revision) {
         return Err("Case assembly contains a stale body revision".into());
     }
-    let models = ir
-        .bodies
-        .iter()
-        .map(cache::manufacturing_model)
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut models = Vec::with_capacity(ir.bodies.len());
+    let mut body_timings = Vec::with_capacity(ir.bodies.len());
+    for body in &ir.bodies {
+        let (model, timing) = cache::manufacturing_model_timed(body)?;
+        models.push(model);
+        body_timings.push(timing);
+    }
     let bodies = ir
         .bodies
         .iter()
@@ -213,7 +297,17 @@ fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, 
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok((ir.revision, boardstudio_cad::export_step_bodies(&bodies)?))
+    let export_start = cache::now_ms();
+    let step = boardstudio_cad::export_step_bodies(&bodies)?;
+    let export_ms = (cache::now_ms() - export_start).max(0.0);
+    Ok((
+        ir.revision,
+        step,
+        AssemblyTiming {
+            bodies: body_timings,
+            export_ms,
+        },
+    ))
 }
 
 /// Export a prepared case assembly from already-serialized JSON payloads.
@@ -223,15 +317,35 @@ pub fn export_cached_assembly_json(
     keys_json: &str,
     step_only: bool,
 ) -> Result<JsValue, JsValue> {
+    let pre_start = cache::now_ms();
     let ir: PreparedCaseAssemblyIR = deserialize_json(input_json)?;
     let keys: Vec<String> = deserialize_json(keys_json)?;
+    let parse_ms = (cache::now_ms() - pre_start).max(0.0);
     if !step_only {
-        return case_result_to_js(full_assembly_data(&ir, &keys).map_err(js_error)?);
+        let (data, mut timing) = full_assembly_data_timed(&ir, &keys).map_err(js_error)?;
+        if let Some(first) = timing.bodies.first_mut() {
+            first.pre_ms += parse_ms;
+        }
+        let result = case_result_to_js(data)?;
+        Reflect::set(
+            &result,
+            &JsValue::from_str("timing"),
+            &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
+        )?;
+        return Ok(result);
     }
-    let (revision, step) = step_only_data(&ir, &keys).map_err(js_error)?;
+    let (revision, step, mut timing) = step_only_data_timed(&ir, &keys).map_err(js_error)?;
+    if let Some(first) = timing.bodies.first_mut() {
+        first.pre_ms += parse_ms;
+    }
     let result = Object::new();
     set(&result, "revision", &JsValue::from_f64(revision as f64))?;
     set(&result, "step", &Uint8Array::from(step.as_slice()))?;
+    set(
+        &result,
+        "timing",
+        &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
+    )?;
     Ok(result.into())
 }
 

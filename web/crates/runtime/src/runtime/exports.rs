@@ -357,6 +357,13 @@ impl Runtime {
                         worker.close();
                         CadJobError::Failed(error.to_string())
                     })?;
+                    if let Some((start, duration_ms)) = worker.take_ready_timing() {
+                        crate::perf::record_duration(
+                            &format!("bs:cad_worker_ready:w{slot}"),
+                            start,
+                            duration_ms,
+                        );
+                    }
                     guard()?;
                     if failed.get() {
                         return Err(CadJobError::Cancelled);
@@ -371,10 +378,57 @@ impl Runtime {
                             bodies,
                         },
                     );
+                    let rtt_start = crate::perf::now();
                     let reply = worker.request(&request).await.map_err(|error| {
                         worker.close();
                         CadJobError::Failed(error.to_string())
                     })?;
+                    let rtt_end = crate::perf::now();
+                    if let Some(timings) = reply.timings.as_ref()
+                        && rtt_start >= 0.0
+                        && rtt_end >= rtt_start
+                    {
+                        let mut cursor = rtt_start;
+                        let emit = |cursor: &mut f64, segment: &str, dur: f64| -> (f64, f64) {
+                            let start = *cursor;
+                            if dur > 0.0 {
+                                let end = (*cursor + dur).min(rtt_end);
+                                let clamped = (end - *cursor).max(0.0);
+                                crate::perf::record_duration(
+                                    &format!("bs:cad_{segment}:w{slot}"),
+                                    *cursor,
+                                    clamped,
+                                );
+                                *cursor = end;
+                                (start, clamped)
+                            } else {
+                                (start, 0.0)
+                            }
+                        };
+                        for body in &timings.bodies {
+                            let body_start = cursor;
+                            emit(&mut cursor, "pre", body.pre_ms);
+                            emit(&mut cursor, "fast", body.fast_ms);
+                            emit(&mut cursor, "build", body.build_ms);
+                            let (tess_start, tess_dur) =
+                                emit(&mut cursor, "tessellate", body.tessellate_ms);
+                            if body.tessellate_retries > 0 {
+                                crate::perf::record_duration(
+                                    &format!("bs:cad_tessellate_retry:w{slot}"),
+                                    tess_start,
+                                    tess_dur,
+                                );
+                            }
+                            let body_dur = (cursor - body_start).max(0.0);
+                            if body_dur > 0.0 {
+                                crate::perf::record_duration(
+                                    &format!("bs:cad_body_total:w{slot}"),
+                                    body_start,
+                                    body_dur,
+                                );
+                            }
+                        }
+                    }
                     guard()?;
                     // A correlated provider refusal leaves the worker and its cache usable.
                     let provider_refused = reply.outcome == CadReplyOutcome::Failed;
@@ -559,6 +613,7 @@ mod tests {
                 outcome: CadReplyOutcome::Completed,
                 result: Some(result),
                 error: None,
+                timings: None,
             })
         }))
     }

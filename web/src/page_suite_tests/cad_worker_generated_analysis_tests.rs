@@ -106,6 +106,7 @@ fn generated_analysis_shared_contract_decodes_and_rejects_mutated_identity_prove
                 outcome: CadReplyOutcome::Completed,
                 result: Some(result),
                 error: None,
+                timings: None,
             },
             &identity,
         )
@@ -538,6 +539,7 @@ fn worker_watchdog_tracks_only_started_requests_and_terminates_on_stall() {
             },
             outcome: CadReplyOutcome::Cancelled,
             error: None,
+            timings: None,
         })
         .unwrap(),
     );

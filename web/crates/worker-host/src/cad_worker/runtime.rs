@@ -102,6 +102,7 @@ pub fn receive_worker_message(
                     header,
                     outcome: CadReplyOutcome::Failed,
                     error: Some(error.to_string()),
+                    timings: None,
                 },
                 None,
                 Array::new(),
@@ -115,6 +116,7 @@ pub fn receive_worker_message(
                 header: request.header(),
                 outcome: CadReplyOutcome::Failed,
                 error: Some(message.into()),
+                timings: None,
             },
             None,
             Array::new(),
@@ -137,6 +139,7 @@ pub fn receive_worker_message(
                 header: request.header(),
                 outcome: CadReplyOutcome::Failed,
                 error: Some("CAD revision is outside the exact JavaScript integer range".into()),
+                timings: None,
             },
             None,
             Array::new(),
@@ -158,6 +161,7 @@ pub fn receive_worker_message(
                         header: request.header(),
                         outcome: CadReplyOutcome::Failed,
                         error: Some(error),
+                        timings: None,
                     },
                     None,
                     Array::new(),
@@ -247,6 +251,7 @@ fn pump_worker(
                         CadReplyOutcome::Failed
                     },
                     error: Some(reason),
+                    timings: None,
                 };
                 post_reply(&scope, metadata, None, Array::new())
             }

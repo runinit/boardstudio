@@ -1,7 +1,7 @@
 use super::protocol::{collision_mesh_buffers, decode_result};
 use super::types::{
     CadWorkerError, KeycapsInput, MAX_KEYCAPS_PER_REQUEST, MAX_STEP_BYTES, READY_TIMEOUT_MS,
-    REQUEST_TIMEOUT_MS, WireReply, WireRequest, js_error, js_message_or,
+    REQUEST_TIMEOUT_MS, WireReply, WireRequest, js_error, js_message_or, perf_now,
 };
 use crate::cad_jobs::{
     CadCollisionMeshPair, CadOperation, CadReply, CadReplyError, CadReplyOutcome, CadRequest,
@@ -29,6 +29,8 @@ struct ClientState {
     worker: Worker,
     ready: bool,
     closed: bool,
+    created_at_ms: f64,
+    ready_timing: Option<(f64, f64)>,
     ready_waiters: Vec<oneshot::Sender<Result<(), CadWorkerError>>>,
     pending: BTreeMap<String, Pending>,
 }
@@ -55,6 +57,8 @@ impl CadWorker {
             worker: worker.clone(),
             ready: false,
             closed: false,
+            created_at_ms: perf_now(),
+            ready_timing: None,
             ready_waiters: vec![],
             pending: BTreeMap::new(),
         }));
@@ -93,6 +97,11 @@ impl CadWorker {
     /// Whether this worker has failed or been closed and cannot serve requests.
     pub fn is_closed(&self) -> bool {
         self.state.borrow().closed
+    }
+
+    /// Returns `(created_at_ms, ready_duration_ms)` once after the worker's first `ready` frame.
+    pub fn take_ready_timing(&self) -> Option<(f64, f64)> {
+        self.state.borrow_mut().ready_timing.take()
     }
 
     pub async fn ready(&self) -> Result<(), CadWorkerError> {
@@ -509,6 +518,12 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
             if state.closed {
                 return;
             }
+            if !state.ready {
+                let now = perf_now();
+                if state.created_at_ms >= 0.0 && now >= state.created_at_ms {
+                    state.ready_timing = Some((state.created_at_ms, now - state.created_at_ms));
+                }
+            }
             state.ready = true;
             for waiter in state.ready_waiters.drain(..) {
                 let _ = waiter.send(Ok(()));
@@ -584,6 +599,7 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
                     outcome: wire.outcome,
                     result,
                     error: wire.error,
+                    timings: wire.timings,
                 });
                 if let Err(error) = &reply {
                     fail_all(state, error.clone());

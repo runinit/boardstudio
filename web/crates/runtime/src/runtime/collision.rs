@@ -25,6 +25,9 @@ impl Runtime {
     async fn model_worker(&self, scope: &Scope) -> Result<Rc<CadWorker>, String> {
         let worker = self.workers.model_worker(scope)?;
         worker.ready().await.map_err(|error| error.to_string())?;
+        if let Some((start, duration_ms)) = worker.take_ready_timing() {
+            crate::perf::record_duration("bs:cad_model_ready", start, duration_ms);
+        }
         Ok(worker)
     }
 
@@ -105,6 +108,7 @@ impl Runtime {
             input_bytes: bytes.bytes().to_vec(),
             ..self.model_request(prefix, &identity, CadOperation::ReadStep)
         };
+        let rtt_start = crate::perf::now();
         let reply = self
             .run_tracked_cad_job(
                 &worker,
@@ -115,6 +119,17 @@ impl Runtime {
                 || is_current() && self.scope().as_ref() == Some(&scope),
             )
             .await?;
+        let rtt_end = crate::perf::now();
+        if rtt_start >= 0.0 && rtt_end >= rtt_start {
+            let dur = reply
+                .timings
+                .as_ref()
+                .map(|t| t.operation_ms)
+                .filter(|&d| d > 0.0)
+                .unwrap_or(rtt_end - rtt_start)
+                .min(rtt_end - rtt_start);
+            crate::perf::record_duration("bs:cad_read_step", rtt_start, dur);
+        }
         let result = validate_reply(&request, reply, &identity).map_err(|error| {
             let _ = worker.cancel(&request.job_id);
             error.to_string()
@@ -284,6 +299,7 @@ impl Runtime {
                 CadOperation::CollisionQuery,
             )
         };
+        let rtt_start = crate::perf::now();
         let reply = self
             .run_tracked_cad_job(
                 &worker,
@@ -298,6 +314,17 @@ impl Runtime {
                 },
             )
             .await?;
+        let rtt_end = crate::perf::now();
+        if rtt_start >= 0.0 && rtt_end >= rtt_start {
+            let dur = reply
+                .timings
+                .as_ref()
+                .map(|t| t.operation_ms)
+                .filter(|&d| d > 0.0)
+                .unwrap_or(rtt_end - rtt_start)
+                .min(rtt_end - rtt_start);
+            crate::perf::record_duration("bs:cad_collision_query", rtt_start, dur);
+        }
         let (result, validated) = validate_collision_reply(
             &request,
             reply,

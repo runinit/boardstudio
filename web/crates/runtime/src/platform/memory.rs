@@ -478,6 +478,10 @@ impl CadWorker {
         }
     }
 
+    pub fn take_ready_timing(&self) -> Option<(f64, f64)> {
+        None
+    }
+
     pub async fn ready(&self) -> Result<(), String> {
         #[cfg(test)]
         if !self.is_closed() {

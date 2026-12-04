@@ -3,6 +3,37 @@ use boardstudio_cad::ExactModel;
 use boardstudio_contracts::{CaseBody, PreparedCaseIR};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(inline_js = r#"
+export function cadPerfNow() {
+    const p = globalThis.performance;
+    return p && typeof p.now === 'function' ? p.now() : 0;
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = cadPerfNow)]
+    pub(super) fn now_ms() -> f64;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn now_ms() -> f64 {
+    0.0
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BodyTiming {
+    pub(super) body_id: String,
+    pub(super) pre_ms: f64,
+    pub(super) fast_ms: f64,
+    pub(super) build_ms: f64,
+    pub(super) tessellate_ms: f64,
+    pub(super) export_ms: f64,
+    pub(super) tessellate_retries: u32,
+    pub(super) cache_hit: bool,
+    pub(super) fast_preview: bool,
+}
+
 pub(super) struct CachedBody {
     geometry: PreparedCaseIR,
     scope: String,
@@ -214,43 +245,85 @@ fn remember(entry: Rc<CachedBody>) {
     });
 }
 
+#[cfg(test)]
 pub(super) fn body(
     ir: &PreparedCaseIR,
     scope: &str,
     want_mesh: bool,
     progress: &mut impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<Rc<CachedBody>, String> {
-    load(ir, Some(scope), want_mesh, false, progress)
+    body_timed(ir, scope, want_mesh, progress).map(|(entry, _)| entry)
 }
 
+pub(super) fn body_timed(
+    ir: &PreparedCaseIR,
+    scope: &str,
+    want_mesh: bool,
+    progress: &mut impl FnMut(&'static str) -> Result<(), String>,
+) -> Result<(Rc<CachedBody>, BodyTiming), String> {
+    load_timed(ir, Some(scope), want_mesh, false, progress)
+}
+
+#[cfg(test)]
 pub(super) fn preview_mesh_only(
     ir: &PreparedCaseIR,
     scope: &str,
     progress: &mut impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<Rc<CachedBody>, String> {
-    load(ir, Some(scope), true, true, progress)
+    preview_mesh_only_timed(ir, scope, progress).map(|(entry, _)| entry)
+}
+
+pub(super) fn preview_mesh_only_timed(
+    ir: &PreparedCaseIR,
+    scope: &str,
+    progress: &mut impl FnMut(&'static str) -> Result<(), String>,
+) -> Result<(Rc<CachedBody>, BodyTiming), String> {
+    load_timed(ir, Some(scope), true, true, progress)
 }
 
 pub(super) fn analysis_body(ir: &PreparedCaseIR) -> Result<Rc<CachedBody>, String> {
     // Analysis can consume identical exact geometry warmed under any preview scope.
-    load(ir, None, false, false, &mut |_| Ok(()))
+    load_timed(ir, None, false, false, &mut |_| Ok(())).map(|(entry, _)| entry)
 }
 
+#[cfg(test)]
 pub(super) fn manufacturing_model(ir: &PreparedCaseIR) -> Result<Rc<ExactModel>, String> {
+    manufacturing_model_timed(ir).map(|(model, _)| model)
+}
+
+pub(super) fn manufacturing_model_timed(
+    ir: &PreparedCaseIR,
+) -> Result<(Rc<ExactModel>, BodyTiming), String> {
+    let mut timing = BodyTiming {
+        body_id: ir.body.id.clone(),
+        ..BodyTiming::default()
+    };
+    let pre_start = now_ms();
     check_revision(ir)?;
     // A cold manufacturing export should not displace warm previews.
-    let Some(cached) = lookup(ir, None) else {
-        return boardstudio_cad::build_case(ir).map(Rc::new);
+    let cached = lookup(ir, None);
+    timing.pre_ms = (now_ms() - pre_start).max(0.0);
+    let Some(cached) = cached else {
+        let build_start = now_ms();
+        let model = boardstudio_cad::build_case(ir).map(Rc::new)?;
+        timing.build_ms = (now_ms() - build_start).max(0.0);
+        return Ok((model, timing));
     };
     if let Some(model) = &cached.model {
-        return Ok(Rc::clone(model));
+        timing.cache_hit = true;
+        return Ok((Rc::clone(model), timing));
     }
     let geometry = geometry_key(ir);
-    let entry = load_exact(ir, &cached.scope, geometry, None, false, &mut |_| Ok(()))?;
-    entry
+    let (entry, exact_timing) =
+        load_exact_timed(ir, &cached.scope, geometry, None, false, &mut |_| Ok(()))?;
+    timing.build_ms = exact_timing.build_ms;
+    timing.tessellate_ms = exact_timing.tessellate_ms;
+    timing.tessellate_retries = exact_timing.tessellate_retries;
+    let model = entry
         .model
         .clone()
-        .ok_or_else(|| "Manufacturing export requires an exact model".into())
+        .ok_or_else(|| "Manufacturing export requires an exact model".to_string())?;
+    Ok((model, timing))
 }
 
 fn check_revision(ir: &PreparedCaseIR) -> Result<(), String> {
@@ -294,66 +367,90 @@ fn lookup(ir: &PreparedCaseIR, scope: Option<&str>) -> Option<Rc<CachedBody>> {
     })
 }
 
-fn load(
+fn load_timed(
     ir: &PreparedCaseIR,
     scope: Option<&str>,
     want_mesh: bool,
     allow_fast_preview: bool,
     progress: &mut impl FnMut(&'static str) -> Result<(), String>,
-) -> Result<Rc<CachedBody>, String> {
+) -> Result<(Rc<CachedBody>, BodyTiming), String> {
+    let mut timing = BodyTiming {
+        body_id: ir.body.id.clone(),
+        ..BodyTiming::default()
+    };
+    let pre_start = now_ms();
     check_revision(ir)?;
     let cached = lookup(ir, scope);
+    timing.pre_ms = (now_ms() - pre_start).max(0.0);
     if let Some(entry) = cached.as_ref().filter(|entry| {
         (allow_fast_preview || entry.model.is_some()) && (!want_mesh || entry.mesh.is_some())
     }) {
-        return Ok(Rc::clone(entry));
+        timing.cache_hit = true;
+        timing.fast_preview = entry.model.is_none();
+        return Ok((Rc::clone(entry), timing));
     }
     let scope = scope
         .or_else(|| cached.as_ref().map(|entry| entry.scope.as_str()))
         .unwrap_or_default();
-    if allow_fast_preview
-        && cached.is_none()
-        && let Some(mesh) = boardstudio_cad::preview_layered_mesh(ir)?
-    {
-        progress("tessellating")?;
-        return Ok(store(geometry_key(ir), scope, None, Some(mesh)));
+    if allow_fast_preview && cached.is_none() {
+        let fast_start = now_ms();
+        let fast_mesh = boardstudio_cad::preview_layered_mesh(ir)?;
+        timing.fast_ms = (now_ms() - fast_start).max(0.0);
+        if let Some(mesh) = fast_mesh {
+            timing.fast_preview = true;
+            progress("tessellating")?;
+            return Ok((store(geometry_key(ir), scope, None, Some(mesh)), timing));
+        }
     }
     // Only cache misses clone the caller input into a stripped geometry key.
-    load_exact(
+    let (entry, exact_timing) = load_exact_timed(
         ir,
         scope,
         geometry_key(ir),
         cached.as_deref(),
         want_mesh,
         progress,
-    )
+    )?;
+    timing.build_ms = exact_timing.build_ms;
+    timing.tessellate_ms = exact_timing.tessellate_ms;
+    timing.tessellate_retries = exact_timing.tessellate_retries;
+    Ok((entry, timing))
 }
 
-fn load_exact(
+fn load_exact_timed(
     ir: &PreparedCaseIR,
     scope: &str,
     geometry: PreparedCaseIR,
     cached: Option<&CachedBody>,
     want_mesh: bool,
     progress: &mut impl FnMut(&'static str) -> Result<(), String>,
-) -> Result<Rc<CachedBody>, String> {
+) -> Result<(Rc<CachedBody>, BodyTiming), String> {
+    let mut timing = BodyTiming {
+        body_id: ir.body.id.clone(),
+        ..BodyTiming::default()
+    };
     let model = if let Some(model) = cached.and_then(|entry| entry.model.as_ref()) {
         Rc::clone(model)
     } else {
         progress("building")?;
-        Rc::new(boardstudio_cad::build_case(ir)?)
+        let build_start = now_ms();
+        let model = Rc::new(boardstudio_cad::build_case(ir)?);
+        timing.build_ms = (now_ms() - build_start).max(0.0);
+        model
     };
     let mesh = if want_mesh {
         progress("tessellating")?;
-        Some(
-            boardstudio_cad::mesh_profile(&model)
-                .map_err(|error| format!("Case body '{}': {error}", ir.body.id))?,
-        )
+        let tess_start = now_ms();
+        let (mesh, retries) = boardstudio_cad::mesh_profile_with_retries(&model)
+            .map_err(|error| format!("Case body '{}': {error}", ir.body.id))?;
+        timing.tessellate_ms = (now_ms() - tess_start).max(0.0);
+        timing.tessellate_retries = retries;
+        Some(mesh)
     } else {
         None
     };
     // Rebuild display tessellation from the exact model even if a fast mesh was cached.
-    Ok(store(geometry, scope, Some(model), mesh))
+    Ok((store(geometry, scope, Some(model), mesh), timing))
 }
 
 fn store(

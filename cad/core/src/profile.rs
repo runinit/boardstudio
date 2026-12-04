@@ -19,6 +19,11 @@ pub fn mesh_profile(model: &ExactModel) -> Result<MeshBuffers, String> {
     mesh_with_options(model, PREVIEW_MESH_OPTIONS)
 }
 
+/// Tessellates exact profile solids and returns the total tessellation retry count across shells.
+pub fn mesh_profile_with_retries(model: &ExactModel) -> Result<(MeshBuffers, u32), String> {
+    mesh_with_options_and_retries(model, PREVIEW_MESH_OPTIONS)
+}
+
 /// Tessellates profile solids at the requested manufacturing tolerances.
 pub fn mesh_profile_for_export(
     model: &ExactModel,
@@ -32,12 +37,25 @@ fn mesh_with_options(
     model: &ExactModel,
     options: ExportMeshOptions,
 ) -> Result<MeshBuffers, String> {
+    mesh_with_options_and_retries(model, options).map(|(mesh, _)| mesh)
+}
+
+fn mesh_with_options_and_retries(
+    model: &ExactModel,
+    options: ExportMeshOptions,
+) -> Result<(MeshBuffers, u32), String> {
     let pose = model.tessellation_pose()?;
     let mut result = MeshBuffers::default();
+    let mut retries: u32 = 0;
     for (shell, (topology, faces)) in model.shells().enumerate() {
-        let meshes =
-            tessellation::tessellate(topology, faces, options.deflection_mm, options.angular_rad)
-                .map_err(|error| format!("Generated shell {shell}: {error}"))?;
+        let (meshes, shell_retries) = tessellation::tessellate_with_retries(
+            topology,
+            faces,
+            options.deflection_mm,
+            options.angular_rad,
+        )
+        .map_err(|error| format!("Generated shell {shell}: {error}"))?;
+        retries = retries.saturating_add(shell_retries);
         let tri_count: usize = meshes.iter().map(|m| m.triangles.len()).sum();
         result.positions.reserve(tri_count * 9);
         result.normals.reserve(tri_count * 9);
@@ -51,7 +69,7 @@ fn mesh_with_options(
     if result.positions.is_empty() {
         return Err("Generated case produced an empty mesh".into());
     }
-    Ok(result)
+    Ok((result, retries))
 }
 
 /// Tessellates exact generated case/PCB solids into f64 analysis buffers with per-face

@@ -5,11 +5,11 @@ use super::protocol::{
 use super::queue::WorkerQueue;
 use super::types::{
     CadEnvelope, KEYCAPS_PREVIEW_BATCH_SIZE, MAX_STEP_BYTES, OwnedAnalysis, WireReply, WireRequest,
-    js_message,
+    js_message, perf_now,
 };
 use crate::cad_jobs::{
-    CadOperation, CadReplyOutcome, CadSnapshotIdentity, CadStepImportOptions,
-    validate_collision_query,
+    CadBodyTiming, CadOperation, CadReplyOutcome, CadSnapshotIdentity, CadStepImportOptions,
+    CadTimingReport, validate_collision_query,
 };
 use crate::cad_qualification::{self as qualification, Source};
 use boardstudio_core_kernel::hash::sha256_hex;
@@ -35,9 +35,18 @@ pub async fn run_request(
 ) -> Result<(WireReply, JsValue), (CadEnvelope, String, bool)> {
     let mut staged = None;
     let mut pinned = Vec::new();
+    let mut timings = None;
     let result = async {
-        let result =
-            execute_operation(queue, module, &request, &bytes, &mut staged, &mut pinned).await?;
+        let result = execute_operation(
+            queue,
+            module,
+            &request,
+            &bytes,
+            &mut staged,
+            &mut pinned,
+            &mut timings,
+        )
+        .await?;
         // Let queued cancel messages run after synchronous CAD calls before publishing.
         yield_to_worker().await;
         if queue.borrow().cancelled.contains(&request.job_id) {
@@ -84,9 +93,27 @@ pub async fn run_request(
             header: request.header(),
             outcome: CadReplyOutcome::Completed,
             error: None,
+            timings,
         },
         result,
     ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
+struct JsAssemblyTiming {
+    bodies: Vec<CadBodyTiming>,
+    export_ms: f64,
+}
+
+fn decode_timing_field<T: serde::de::DeserializeOwned>(value: &JsValue) -> Option<T> {
+    let field = Reflect::get(value, &JsValue::from_str("timing")).ok()?;
+    if field.is_undefined() || field.is_null() {
+        return None;
+    }
+    let text = js_sys::JSON::stringify(&field).ok()?.as_string()?;
+    serde_json::from_str(&text).ok()
 }
 
 async fn execute_operation(
@@ -96,6 +123,7 @@ async fn execute_operation(
     bytes: &[u8],
     staged: &mut Option<Rc<OwnedAnalysis>>,
     pinned: &mut Vec<Rc<OwnedAnalysis>>,
+    timings: &mut Option<CadTimingReport>,
 ) -> Result<JsValue, OperationError> {
     let identity = &request.identity;
     let check_cancelled = || {
@@ -225,6 +253,7 @@ async fn execute_operation(
                 {
                     return Err(failed("prepared case does not match captured revision"));
                 }
+                let mut body_timings = Vec::with_capacity(prepared.bodies.len());
                 for body in &prepared.bodies {
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, body).map_err(failed)?;
@@ -243,6 +272,9 @@ async fn execute_operation(
                             JsValue::from_bool(request.operation == CadOperation::Preview),
                         ],
                     )?;
+                    if let Some(timing) = decode_timing_field::<CadBodyTiming>(&output) {
+                        body_timings.push(timing);
+                    }
                     let exact = get(&output, "exact")
                         .ok()
                         .and_then(|value| value.as_bool())
@@ -259,6 +291,12 @@ async fn execute_operation(
                     bodies.push(&object);
                     yield_to_worker().await;
                     queue.borrow().notify_progress(&request.request_id);
+                }
+                if !body_timings.is_empty() {
+                    *timings = Some(CadTimingReport {
+                        bodies: body_timings,
+                        ..CadTimingReport::default()
+                    });
                 }
                 check_cancelled()?;
                 prepared.revision
@@ -278,18 +316,27 @@ async fn execute_operation(
             if prepared.revision != identity.revision || body.revision != identity.revision {
                 return Err(failed("prepared STL body does not match captured revision"));
             }
-            invoke(
+            let output = invoke(
                 "export_stl_body",
                 &[
                     json_to_js(body)?,
                     json_to_js(&request.stl_options.unwrap_or_default())?,
                 ],
-            )?
+            )?;
+            if let Some(timing) = decode_timing_field::<CadBodyTiming>(&output) {
+                *timings = Some(CadTimingReport {
+                    export_ms: timing.export_ms,
+                    bodies: vec![timing],
+                    ..CadTimingReport::default()
+                });
+            }
+            output
         }
         CadOperation::Exact | CadOperation::ExportStep => {
             let prepared = prepare()?;
             let step_only = request.operation == CadOperation::ExportStep;
             let mut keys: Vec<String> = Vec::new();
+            let mut body_timings: Vec<CadBodyTiming> = Vec::new();
             if !step_only {
                 // Warm each body through the same per-body cache keys `Preview` uses,
                 // yielding between bodies so queued cancels land before more CAD runs.
@@ -306,7 +353,11 @@ async fn execute_operation(
                     // is built for this warm-up call.
                     let json =
                         serde_json::to_string(body).map_err(|error| failed(error.to_string()))?;
-                    invoke("warm_exact_body_json", &[JsValue::from_str(&json), key_js])?;
+                    let warmed =
+                        invoke("warm_exact_body_json", &[JsValue::from_str(&json), key_js])?;
+                    if let Some(timing) = decode_timing_field::<CadBodyTiming>(&warmed) {
+                        body_timings.push(timing);
+                    }
                     yield_to_worker().await;
                     queue.borrow().notify_progress(&request.request_id);
                 }
@@ -323,16 +374,32 @@ async fn execute_operation(
                 serde_json::to_string(prepared).map_err(|error| failed(error.to_string()))?;
             let keys_json =
                 serde_json::to_string(&keys).map_err(|error| failed(error.to_string()))?;
-            invoke(
+            let output = invoke(
                 "export_cached_assembly_json",
                 &[
                     JsValue::from_str(&input_json),
                     JsValue::from_str(&keys_json),
                     JsValue::from_bool(step_only),
                 ],
-            )?
+            )?;
+            let mut export_ms = 0.0;
+            if let Some(asm_timing) = decode_timing_field::<JsAssemblyTiming>(&output) {
+                export_ms = asm_timing.export_ms;
+                if body_timings.is_empty() {
+                    body_timings = asm_timing.bodies;
+                }
+            }
+            if !body_timings.is_empty() || export_ms > 0.0 {
+                *timings = Some(CadTimingReport {
+                    bodies: body_timings,
+                    export_ms,
+                    ..CadTimingReport::default()
+                });
+            }
+            output
         }
         CadOperation::ReadStep => {
+            let op_start = perf_now();
             if bytes.is_empty() || bytes.len() > MAX_STEP_BYTES {
                 return Err(failed("STEP import failed: invalid file size"));
             }
@@ -388,11 +455,19 @@ async fn execute_operation(
                 .map_err(failed)?,
             );
             exact_fields(&result, &["mesh", "bounds", "vendorStep"]).map_err(failed)?;
+            if op_start >= 0.0 {
+                let elapsed = (perf_now() - op_start).max(0.0);
+                *timings = Some(CadTimingReport {
+                    operation_ms: elapsed,
+                    ..CadTimingReport::default()
+                });
+            }
             // Single validation lives on the main thread (`validate_completed_reply`);
             // the worker only checks the reply shape here before forwarding.
             result
         }
         CadOperation::CollisionQuery => {
+            let op_start = perf_now();
             let query = request
                 .collision_query
                 .as_ref()
@@ -475,6 +550,13 @@ async fn execute_operation(
                 result.into()
             };
             exact_fields(&result, &["observation", "queryQualification"]).map_err(failed)?;
+            if op_start >= 0.0 {
+                let elapsed = (perf_now() - op_start).max(0.0);
+                *timings = Some(CadTimingReport {
+                    operation_ms: elapsed,
+                    ..CadTimingReport::default()
+                });
+            }
             result
         }
     })

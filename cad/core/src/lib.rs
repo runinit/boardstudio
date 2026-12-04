@@ -11,7 +11,7 @@ mod profile;
 pub use mesh::MeshBuffers;
 pub use profile::{
     ExactModel, GeneratedAnalysisMesh, GeneratedSourceFace, mesh_profile,
-    mesh_profile_for_analysis, mesh_profile_for_export,
+    mesh_profile_for_analysis, mesh_profile_for_export, mesh_profile_with_retries,
 };
 
 #[cfg(test)]

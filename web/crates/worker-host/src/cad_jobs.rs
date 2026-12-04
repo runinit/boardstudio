@@ -269,6 +269,35 @@ pub struct CadGeneratedFaceOccurrence {
     pub solid_occurrence_index: u32,
 }
 
+fn is_zero_f64(value: &f64) -> bool {
+    *value == 0.0
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CadBodyTiming {
+    pub body_id: String,
+    pub pre_ms: f64,
+    pub fast_ms: f64,
+    pub build_ms: f64,
+    pub tessellate_ms: f64,
+    pub export_ms: f64,
+    pub tessellate_retries: u32,
+    pub cache_hit: bool,
+    pub fast_preview: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CadTimingReport {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<CadBodyTiming>,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub export_ms: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub operation_ms: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CadReply {
@@ -281,6 +310,8 @@ pub struct CadReply {
     pub result: Option<CadResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings: Option<CadTimingReport>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -1132,6 +1163,7 @@ mod tests {
                 ..CadResult::default()
             }),
             error: None,
+            timings: None,
         };
         assert!(validate_reply(&request, reply.clone(), &identity).is_ok());
 
@@ -1198,6 +1230,7 @@ mod tests {
                 ..CadResult::default()
             }),
             error: None,
+            timings: None,
         };
         let decoded: CadReply =
             serde_json::from_value(serde_json::to_value(reply).unwrap()).unwrap();
@@ -1312,6 +1345,7 @@ mod tests {
                 ..CadResult::default()
             }),
             error: None,
+            timings: None,
         };
         assert!(validate_reply(&request, reply.clone(), &request.identity).is_ok());
         let mut missing_vendor_step = reply.clone();
@@ -1398,6 +1432,7 @@ mod tests {
                 ..CadResult::default()
             }),
             error: None,
+            timings: None,
         };
         assert!(validate_reply(&request, reply.clone(), &identity).is_ok());
         for other_revision in [0, 6, 8] {
@@ -1458,6 +1493,7 @@ mod tests {
                 ..CadResult::default()
             }),
             error: None,
+            timings: None,
         };
 
         assert!(validate_reply(&request, reply.clone(), &identity).is_ok());
