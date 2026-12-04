@@ -1,4 +1,4 @@
-use super::bands::{snap_heights, snap_spans};
+use super::bands::{PrefixCache, prefix_profile, snap_heights, snap_spans};
 use super::brep3d;
 use super::contours::{self, Profile, Ring, difference, from_rings, polygon, union};
 use super::feature::{Feature, circle, circular_feature, feature};
@@ -11,7 +11,7 @@ use boardstudio_contracts::{
     BodyOp, CaseFeature, CaseKind, FeatureSemantic, MountKind, PreparedCaseIR, RingSegment, Vec2,
 };
 use cavalier_contours::polyline::PlineSource;
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 /// Minimum solid material between a blind bore end and an exterior face (mm).
 const MIN_BLIND_ROOF_MM: f64 = 1.5;
@@ -498,6 +498,34 @@ struct SweepConfig<'a> {
     region_index: Option<usize>,
 }
 
+fn apply_feature(
+    p: &Profile,
+    f: &Feature,
+    [low, high]: [f64; 2],
+    z: f64,
+    region_index: Option<usize>,
+) -> Result<Profile, String> {
+    if f.cone.is_some() {
+        let cone_prefix = if region_index.is_some() {
+            "Conical seat"
+        } else {
+            "SubtractCone"
+        };
+        contours::check_contained_cone(p, f, low, high)
+            .map_err(|e| format!("{cone_prefix} '{}': {e}", f.id))?;
+    }
+    match (&f.profile, f.add) {
+        (Some(profile), true) => contours::union_profile(p, profile),
+        (Some(profile), false) => contours::subtract_profile(p, profile),
+        (None, true) => union(p, &f.at(z)),
+        (None, false) => difference(p, &f.at(z)),
+    }
+    .map_err(|e| match region_index {
+        Some(index) => format!("Region {index}, feature '{}' at z={z}: {e}", f.id),
+        None => format!("Op '{}' at z={z}: {e}", f.id),
+    })
+}
+
 fn apply_features(
     mut p: Profile,
     low: f64,
@@ -506,29 +534,10 @@ fn apply_features(
     slice: &[Feature],
     region_index: Option<usize>,
 ) -> Result<Profile, String> {
-    let cone_prefix = if region_index.is_some() {
-        "Conical seat"
-    } else {
-        "SubtractCone"
-    };
     for f in slice {
-        if !(low >= f.low && high <= f.high) {
-            continue;
+        if low >= f.low && high <= f.high {
+            p = apply_feature(&p, f, [low, high], z, region_index)?;
         }
-        if f.cone.is_some() {
-            contours::check_contained_cone(&p, f, low, high)
-                .map_err(|e| format!("{cone_prefix} '{}': {e}", f.id))?;
-        }
-        p = match (&f.profile, f.add) {
-            (Some(profile), true) => contours::union_profile(&p, profile),
-            (Some(profile), false) => contours::subtract_profile(&p, profile),
-            (None, true) => union(&p, &f.at(z)),
-            (None, false) => difference(&p, &f.at(z)),
-        }
-        .map_err(|e| match region_index {
-            Some(index) => format!("Region {index}, feature '{}' at z={z}: {e}", f.id),
-            None => format!("Op '{}' at z={z}: {e}", f.id),
-        })?;
     }
     Ok(p)
 }
@@ -538,7 +547,8 @@ fn sweep_bands(
 ) -> Result<(Vec<topology::Band>, Vec<topology::Band>), String> {
     let mut bands = Vec::with_capacity(cfg.heights.len().saturating_sub(1));
     let mut before = Vec::new();
-    let mut profiles = HashMap::<(bool, Vec<bool>), Rc<Profile>>::new();
+    // Shared feature prefixes across bands; openings extend the before-openings prefix.
+    let mut profiles = PrefixCache::<Profile>::new();
     let (before_features, openings) = cfg.features.split_at(cfg.before_openings);
     for window in cfg.heights.windows(2) {
         let [low, high] = [window[0], window[1]];
@@ -562,23 +572,25 @@ fn sweep_bands(
                     .map_or_else(Vec::new, |(_, profile)| profile.clone()),
             )
         };
-        let mut profile_at =
-            |z, base: Rc<Profile>, slice, mask: &[bool]| -> Result<Rc<Profile>, String> {
-                // Cone containment and radii both depend on this band's endpoints.
-                if has_cone || !mask.iter().any(|&active| active) {
-                    return apply_features((*base).clone(), low, high, z, slice, cfg.region_index)
-                        .map(Rc::new);
-                }
-                match profiles.entry((has_initial, mask.to_vec())) {
-                    std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        let profile =
-                            apply_features((*base).clone(), low, high, z, slice, cfg.region_index)?;
-                        Ok(entry.insert(Rc::new(profile)).clone())
-                    }
-                }
-            };
-        let lower_before = profile_at(low, base_profile(), before_features, active_before)?;
+        // Cone containment and radii both depend on this band's endpoints, so
+        // conical bands bypass the shared prefix cache.
+        let mut cached = |mask: &[bool]| {
+            prefix_profile(&mut profiles, has_initial, mask, base_profile, |p, i| {
+                apply_feature(p, &cfg.features[i], [low, high], low, cfg.region_index)
+            })
+        };
+        let lower_before = if has_cone {
+            Rc::new(apply_features(
+                (*base_profile()).clone(),
+                low,
+                high,
+                low,
+                before_features,
+                cfg.region_index,
+            )?)
+        } else {
+            cached(active_before)?
+        };
         let upper_before = if has_cone {
             Rc::new(apply_features(
                 (*base_profile()).clone(),
@@ -627,20 +639,16 @@ fn sweep_bands(
                     }
                 }
             }
-            let lower = profile_at(low, lower_before, openings, &active)?;
-            let upper = if has_cone {
-                Rc::new(apply_features(
-                    (*upper_before).clone(),
-                    low,
-                    high,
-                    high,
-                    openings,
-                    cfg.region_index,
-                )?)
+            if has_cone {
+                let at = |z, profile: &Profile| {
+                    apply_features(profile.clone(), low, high, z, openings, cfg.region_index)
+                        .map(Rc::new)
+                };
+                (at(low, &lower_before)?, at(high, &upper_before)?)
             } else {
-                lower.clone()
-            };
-            (lower, upper)
+                let lower = cached(&active)?;
+                (lower.clone(), lower)
+            }
         } else {
             (lower_before, upper_before)
         };

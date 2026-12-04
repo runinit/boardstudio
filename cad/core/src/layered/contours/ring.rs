@@ -19,6 +19,8 @@ pub(in crate::layered) enum Source {
 // The polyline, lineage, cached bounds, and segment index share one `Rc` so
 // cloning a `Ring` (profiles clone rings freely) never copies vertices, and
 // every mutation goes through `inner_mut`, which drops the derived caches.
+// `validated` memoizes a successful `validate`, so a Boolean result that is an
+// unchanged input ring (shared backing) skips the self-intersection rescan.
 #[derive(Clone)]
 pub(in crate::layered) struct Ring {
     inner: Rc<RingInner>,
@@ -29,6 +31,7 @@ struct RingInner {
     sources: Vec<Option<Source>>,
     bounds: OnceCell<Option<[f64; 4]>>,
     index: OnceCell<StaticAABB2DIndex<f64>>,
+    validated: OnceCell<()>,
 }
 
 /// Manual `Clone`: a clone only ever happens inside `Rc::make_mut` on the
@@ -41,6 +44,7 @@ impl Clone for RingInner {
             sources: self.sources.clone(),
             bounds: OnceCell::new(),
             index: OnceCell::new(),
+            validated: OnceCell::new(),
         }
     }
 }
@@ -71,6 +75,7 @@ impl Ring {
                 sources,
                 bounds: OnceCell::new(),
                 index: OnceCell::new(),
+                validated: OnceCell::new(),
             }),
         }
     }
@@ -105,6 +110,7 @@ impl Ring {
         let inner = Rc::make_mut(&mut self.inner);
         inner.bounds = OnceCell::new();
         inner.index = OnceCell::new();
+        inner.validated = OnceCell::new();
         inner
     }
 
@@ -194,6 +200,11 @@ pub(in crate::layered) fn collapse_micro_segments(ring: &mut Ring) {
 }
 
 pub(in crate::layered) fn validate(r: &Ring) -> Result<(), String> {
+    // Validation is a pure function of the immutable backing store; only
+    // success is memoized, so failures still report on every call.
+    if r.inner.validated.get().is_some() {
+        return Ok(());
+    }
     if r.sources().len() != r.vertex_count() {
         return Err("contour is missing structural segment sources".into());
     }
@@ -227,6 +238,7 @@ pub(in crate::layered) fn validate(r: &Ring) -> Result<(), String> {
             r.cached_bounds()
         ));
     }
+    let _ = r.inner.validated.set(());
     Ok(())
 }
 

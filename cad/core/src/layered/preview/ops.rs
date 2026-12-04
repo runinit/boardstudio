@@ -1,6 +1,6 @@
 //! Feature-to-band evaluation and region/op preview builders.
 use super::super::{
-    bands::{snap_heights, snap_spans},
+    bands::{PrefixCache, prefix_profile, snap_heights, snap_spans},
     build::{region_features, region_inputs},
     contours,
     feature::Feature,
@@ -14,7 +14,7 @@ use super::ring::{
 use super::surface::{Components, surface_components};
 use boardstudio_contracts::{BodyOp, CaseKind, PreparedCaseIR};
 use cavalier_contours::polyline::{BooleanOp, BooleanResultInfo, PlineSource};
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 struct Cone {
@@ -66,13 +66,12 @@ struct FeatureOp {
 }
 
 fn apply(
-    initial: &[PreviewRegion],
+    mut result: Profile,
     features: &[FeatureOp],
     mask: &[bool],
     band: [f64; 2],
     z: f64,
 ) -> Option<Profile> {
-    let mut result = initial.to_vec();
     let mut active_cones: Vec<ActiveCone> = vec![];
     for (feature, &active) in features.iter().zip(mask) {
         if !active {
@@ -184,7 +183,7 @@ fn bands(
     // length as the full pass's — a sliced list made every shared-cache
     // key miss (Vec<bool> length mismatch).
     limit: usize,
-    profiles: &mut HashMap<(bool, Vec<bool>), Rc<Profile>>,
+    profiles: &mut PrefixCache<Profile>,
 ) -> Option<Vec<Band>> {
     let mut bands: Vec<Band> = vec![];
     for window in heights.windows(2) {
@@ -199,26 +198,23 @@ fn bands(
             .iter()
             .zip(&mask)
             .any(|(f, &active)| active && matches!(f.operation, Operation::Taper(_)));
-        let at = |z, mask| {
-            apply(
-                base.map_or(&[], |(_, profile)| profile),
-                features,
-                mask,
-                [low, high],
-                z,
-            )
-            .map(Rc::new)
-        };
+        let initial = || base.map_or(&[][..], |(_, profile)| profile).to_vec();
         let (lower, upper) = if cone {
-            (at(low, &mask)?, at(high, &mask)?)
+            let at = |z| apply(initial(), features, &mask, [low, high], z).map(Rc::new);
+            (at(low)?, at(high)?)
         } else {
-            let profile = match profiles.entry((base.is_some(), mask)) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let profile = at(low, &entry.key().1)?;
-                    entry.insert(profile).clone()
-                }
-            };
+            // No cone is active, so each feature applies independently of `z`
+            // and of the cone checks: reuse the longest shared feature prefix.
+            let profile = prefix_profile(
+                profiles,
+                base.is_some(),
+                &mask,
+                || Rc::new(initial()),
+                |profile, i| {
+                    apply(profile.clone(), &features[i..=i], &[true], [low, high], low).ok_or(())
+                },
+            )
+            .ok()?;
             if let Some(last) = bands.last_mut()
                 && Rc::ptr_eq(&last.lower, &last.upper)
                 && (Rc::ptr_eq(&last.lower, &profile) || same_profile(&last.lower, &profile))
@@ -295,7 +291,7 @@ pub(super) fn preview_regions(input: &PreparedCaseIR) -> Option<Vec<Triangle>> {
         let stock = Some((span, initial.as_slice()));
         // One shared profile cache: the pre-opening connectivity bands reuse the
         // full pass's `apply` evaluations instead of re-running 2D CSG per Z-span.
-        let mut profiles = HashMap::new();
+        let mut profiles = PrefixCache::new();
         let layers = bands(&heights, stock, &features, features.len(), &mut profiles)?;
         if !input.body.allow_multi_shell
             && before_openings < features.len()
@@ -473,7 +469,7 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
     for (feature, span) in features.iter_mut().zip(spans) {
         feature.span = span;
     }
-    let mut profiles = HashMap::new();
+    let mut profiles = PrefixCache::new();
     let layers = bands(&heights, None, &features, features.len(), &mut profiles)?;
     let mut triangles = vec![];
     mesh_bands(&layers, &mut triangles)?;
