@@ -211,7 +211,15 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
     drop(store.scene.read());
     drop(store.previews.cad_scene.read());
     let durability = (store.durability)();
-    let generation_status = (store.generation)();
+    // Memoized so Preparing -> Running (and `AutomaticCaseGeneration` writes that
+    // leave `enabled` unchanged) never re-render the whole Case workspace.
+    let generation_status = store.generation;
+    let generation_busy = use_memo(move || {
+        matches!(
+            generation_status(),
+            GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
+        )
+    })();
     let current_scope = (store.scope)();
     let snapshot_meta = (store.snapshot_meta)();
     let saved = snapshot_meta.is_some_and(|meta| {
@@ -239,11 +247,7 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
                 model.generation.clone(),
             )
         });
-    let generation_busy = matches!(
-        generation_status,
-        GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
-    );
-    let generation_enabled = automatic_generation.read().enabled();
+    let generation_enabled = use_memo(move || automatic_generation.read().enabled())();
 
     // Guarded action callbacks close over render-time context only; every guard
     // re-validates live runtime state at click time (ADR-0016).
@@ -727,6 +731,26 @@ pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
     }
 }
 
+/// Yield past first paint, then give the canvas upload its own frame budget.
+async fn after_first_paint() {
+    platform::yield_for_paint().await;
+    #[cfg(target_arch = "wasm32")]
+    platform::sleep(120).await;
+}
+
+/// Waits for the published Case preview's worker-built board meshes, if any are
+/// still pending. Returns whether it waited.
+async fn wait_for_pending_board_meshes(runtime: &Runtime) -> bool {
+    let Some(preview) = runtime
+        .native_case_preview()
+        .filter(|preview| preview.pcb.board_meshes_pending())
+    else {
+        return false;
+    };
+    preview.pcb.wait_for_board_meshes().await;
+    true
+}
+
 fn start_automatic_generation(
     runtime: &Rc<Runtime>,
     mut generation: Signal<AutomaticCaseGeneration>,
@@ -817,17 +841,20 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
     let accepted_preview = preview.snapshot.map(|snapshot| snapshot.0);
     // The single live-preview switch lives in `automatic_generation.enabled`;
     // reading the signal here subscribes this panel to toggle changes.
-    let live_preview = automatic_generation.read().enabled();
+    let live_preview = use_memo(move || automatic_generation.read().enabled())();
     let has_prior_scene = generation_owner
         .as_ref()
         .zip(current_scene.as_deref())
         .is_some_and(|(owner, scene)| scene.is_exact() && scene.scope == owner.scope);
-    let generation_failed = matches!(
-        (store.generation)(),
-        GenerationStatus::Blocked { .. }
-            | GenerationStatus::Failed { .. }
-            | GenerationStatus::Cancelled { .. }
-    );
+    let generation_status = store.generation;
+    let generation_failed = use_memo(move || {
+        matches!(
+            generation_status(),
+            GenerationStatus::Blocked { .. }
+                | GenerationStatus::Failed { .. }
+                | GenerationStatus::Cancelled { .. }
+        )
+    })();
     let mechanical_settings =
         try_use_context::<crate::mechanical_settings::MechanicalSettingsSlot>()
             .map(|slot| slot.current());
@@ -896,11 +923,15 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                 // saturate `cad-worker`.
                 spawn(async move {
                     if delay_ms == 0 {
-                        platform::yield_for_paint().await;
-                        #[cfg(target_arch = "wasm32")]
-                        platform::sleep(120).await;
+                        after_first_paint().await;
                     } else {
                         platform::sleep(delay_ms).await;
+                    }
+                    // A cold Case canvas holds its first upload until the worker
+                    // finishes the board meshes. Start CAD after that upload so the
+                    // exact scene cannot land mid-init as a second scene submission.
+                    if wait_for_pending_board_meshes(&runtime).await {
+                        after_first_paint().await;
                     }
                     start_automatic_generation(&runtime, automatic_generation, owner, sequence);
                 });
@@ -1891,6 +1922,65 @@ mod tests {
             1,
             "no-op automatic_generation observations must not dirty subscribers"
         );
+    }
+
+    #[component]
+    fn GenerationNarrowingHost(
+        renders: PtrRc<Cell<usize>>,
+        generation: PtrRc<Cell<Option<Signal<GenerationStatus>>>>,
+    ) -> Element {
+        renders.0.set(renders.0.get() + 1);
+        let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+        use_context_provider(|| store.instance_selection);
+        use_test_case_generation_state();
+        generation.0.set(Some(store.generation));
+        let _ = compute_case_actions(true);
+        rsx! {}
+    }
+
+    #[test]
+    fn generation_progress_rerenders_the_workspace_only_when_busy_flips() {
+        use boardstudio_application::JobId;
+
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-generation-narrowing")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+            .build();
+        runtime.open_project(document).unwrap();
+        let renders = PtrRc(Rc::new(Cell::new(0)));
+        let generation = PtrRc(Rc::new(Cell::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            GenerationNarrowingHost,
+            GenerationNarrowingHostProps {
+                renders: renders.clone(),
+                generation: generation.clone(),
+            },
+        );
+        dom.provide_root_context(runtime);
+        dom.rebuild_to_vec();
+        let mut status = generation.0.get().expect("host exposed the store signal");
+        let job_id = JobId(1);
+
+        let idle = renders.0.get();
+        status.set(GenerationStatus::Preparing { job_id });
+        dom.render_immediate_to_vec();
+        assert_eq!(renders.0.get(), idle + 1, "Idle -> Preparing flips busy");
+
+        status.set(GenerationStatus::Running { job_id });
+        dom.render_immediate_to_vec();
+        assert_eq!(
+            renders.0.get(),
+            idle + 1,
+            "Preparing -> Running keeps busy and must not re-render the workspace"
+        );
+
+        status.set(GenerationStatus::Ready {
+            job_id,
+            exact: true,
+        });
+        dom.render_immediate_to_vec();
+        assert_eq!(renders.0.get(), idle + 2, "Running -> Ready clears busy");
     }
 
     type DebounceActions = (Signal<AutomaticCaseGeneration>, Callback<()>);
