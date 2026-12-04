@@ -13,16 +13,29 @@ pub(super) fn finalize_assembly(
     compiled_pcb_requirements: &[super::joints::CompiledPcbRequirement],
     component_volumes: &[(String, CaseOpening)],
     retain_prepared: bool,
+    now_ms: &dyn Fn() -> f64,
+    timings: &mut super::resolve::MechanicalStageTimings,
 ) -> Option<PreparedCaseAssemblyIR> {
     let (document, config) = (resolver.document, resolver.config);
+    let mut mark = now_ms();
+    let mut lap = || {
+        let now = now_ms();
+        let elapsed = (now - mark).max(0.0);
+        mark = now;
+        elapsed
+    };
     // Stage 4: Single preparation, DFM screening, module case findings, and mechanical checks.
-    let prepared = match crate::case::prepare(&resolver.result.case) {
+    let prepared = crate::case::prepare(&resolver.result.case);
+    timings.finalize_case_preparation_ms = lap();
+    let prepared = match prepared {
         Ok(prepared) => {
             resolver.validate_gasket_motion(component_volumes, &prepared);
+            timings.finalize_gasket_motion_ms = lap();
             let result = &mut resolver.result;
             let (dfm_findings, quick_fixes) = dfm::check_with_fixes(config, result, &prepared);
             result.diagnostics.extend(dfm_findings);
             result.dfm_quick_fixes = quick_fixes;
+            timings.finalize_manufacturing_checks_ms = lap();
             let (findings, markers) = crate::modules::case_findings(
                 document,
                 &config.board_id,
@@ -32,6 +45,7 @@ pub(super) fn finalize_assembly(
             result.generation_blocked |= !findings.is_empty();
             result.diagnostics.extend(findings);
             result.finding_markers.extend(markers);
+            timings.finalize_module_findings_ms = lap();
             retain_prepared.then_some(prepared)
         }
         Err(message) => {
@@ -62,6 +76,7 @@ pub(super) fn finalize_assembly(
         .diagnostics
         .iter()
         .any(|d| d.severity == Severity::Error);
+    timings.finalize_mechanical_checks_ms = lap();
 
     // Stage 5: Part descriptors (purely from BodyRole + CaseBody) and PCB mount requirements.
     result.part_descriptors = result
@@ -76,6 +91,7 @@ pub(super) fn finalize_assembly(
         config,
         compiled_pcb_requirements,
     );
+    timings.finalize_descriptors_and_requirements_ms = lap();
     prepared.filter(|_| !result.generation_blocked)
 }
 

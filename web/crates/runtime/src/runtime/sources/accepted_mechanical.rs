@@ -380,6 +380,48 @@ impl Runtime {
                                     stage_cursor,
                                     stage_clamped,
                                 );
+                                if stage_name == "bs:mech_worker_stage_finalize" {
+                                    let mut sub_cursor = stage_cursor;
+                                    for (sub_name, sub_dur) in [
+                                        (
+                                            "bs:mech_worker_finalize_case_preparation",
+                                            timings.finalize_case_preparation_ms,
+                                        ),
+                                        (
+                                            "bs:mech_worker_finalize_gasket_motion",
+                                            timings.finalize_gasket_motion_ms,
+                                        ),
+                                        (
+                                            "bs:mech_worker_finalize_manufacturing_checks",
+                                            timings.finalize_manufacturing_checks_ms,
+                                        ),
+                                        (
+                                            "bs:mech_worker_finalize_module_findings",
+                                            timings.finalize_module_findings_ms,
+                                        ),
+                                        (
+                                            "bs:mech_worker_finalize_mechanical_checks",
+                                            timings.finalize_mechanical_checks_ms,
+                                        ),
+                                        (
+                                            "bs:mech_worker_finalize_descriptors_requirements",
+                                            timings.finalize_descriptors_and_requirements_ms,
+                                        ),
+                                        (
+                                            "bs:mech_worker_finalize_plate",
+                                            timings.finalize_plate_ms,
+                                        ),
+                                    ] {
+                                        let sub_end =
+                                            (sub_cursor + sub_dur.max(0.0)).min(stage_end);
+                                        crate::perf::record_duration(
+                                            sub_name,
+                                            sub_cursor,
+                                            (sub_end - sub_cursor).max(0.0),
+                                        );
+                                        sub_cursor = sub_end;
+                                    }
+                                }
                                 stage_cursor = stage_end;
                             }
                         }
