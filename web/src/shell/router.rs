@@ -103,6 +103,31 @@ fn idle_prefetch_delay_ms(
     }
 }
 
+/// Preserve elapsed dwell time across tab switches that share the same
+/// `IdlePrefetchKey` so rapid non-Case navigation does not starve the 80 ms
+/// idle prefetch timer, while still cancelling each delayed task on workspace
+/// change.
+fn remaining_idle_prefetch_delay_ms(
+    armed_at: &mut Option<(IdlePrefetchKey, f64)>,
+    key: &IdlePrefetchKey,
+    target_delay_ms: u32,
+    now_ms: f64,
+) -> u32 {
+    if now_ms < 0.0 {
+        return target_delay_ms;
+    }
+    match armed_at {
+        Some((armed_key, start_ms)) if armed_key == key && now_ms >= *start_ms => {
+            let elapsed = (now_ms - *start_ms).max(0.0).floor() as u32;
+            target_delay_ms.saturating_sub(elapsed)
+        }
+        _ => {
+            *armed_at = Some((key.clone(), now_ms));
+            target_delay_ms
+        }
+    }
+}
+
 fn should_skip_idle_prefetch(
     prefetched: Option<&IdlePrefetchKey>,
     key: &IdlePrefetchKey,
@@ -185,6 +210,7 @@ fn WorkspaceRouter() -> Element {
     let prewarm_task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
     let prefetched_key = use_hook(|| Rc::new(RefCell::new(None::<IdlePrefetchKey>)));
     let initial_prefetch_location = use_hook(|| Rc::new(RefCell::new(None::<IdlePrefetchKey>)));
+    let armed_at = use_hook(|| Rc::new(RefCell::new(None::<(IdlePrefetchKey, f64)>)));
     use_effect({
         let runtime = runtime.clone();
         let workspace = store.workspace;
@@ -194,6 +220,7 @@ fn WorkspaceRouter() -> Element {
         let prewarm_task = prewarm_task.clone();
         let prefetched_key = prefetched_key.clone();
         let initial_prefetch_location = initial_prefetch_location.clone();
+        let armed_at = armed_at.clone();
         move || {
             let active_workspace = workspace();
             let in_assembly_3d = (assembly_3d.0)();
@@ -218,8 +245,14 @@ fn WorkspaceRouter() -> Element {
             ) else {
                 return;
             };
-            let delay_ms =
+            let target_delay_ms =
                 idle_prefetch_delay_ms(&mut initial_prefetch_location.borrow_mut(), &initial_key);
+            let delay_ms = remaining_idle_prefetch_delay_ms(
+                &mut armed_at.borrow_mut(),
+                &initial_key,
+                target_delay_ms,
+                boardstudio_web_runtime::perf::now(),
+            );
             // Only do the O(1) key comparison synchronously before paint; avoid
             // calling `has_cached_case_prefetch` (which can compute
             // `pcb_preview_fingerprint` on a cache miss) until after paint.
@@ -231,7 +264,9 @@ fn WorkspaceRouter() -> Element {
             prewarm_task.set(Some(spawn(async move {
                 boardstudio_web_runtime::platform::yield_for_paint().await;
                 #[cfg(target_arch = "wasm32")]
-                boardstudio_web_runtime::platform::sleep(delay_ms).await;
+                if delay_ms > 0 {
+                    boardstudio_web_runtime::platform::sleep(delay_ms).await;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 let _ = delay_ms;
                 if *(workspace.peek()) == Workspace::Case
@@ -554,6 +589,31 @@ mod tests {
         assert_eq!(
             idle_prefetch_delay_ms(&mut initial, &next_project),
             INITIAL_IDLE_PREFETCH_DELAY_MS
+        );
+    }
+
+    #[test]
+    fn idle_prefetch_remaining_delay_preserves_elapsed_across_tab_switches() {
+        let scope = Scope::board("doc", "main", SessionEpoch(1));
+        let key_a = IdlePrefetchKey::from_scope(SessionEpoch(1), 1, &scope);
+        let key_b = IdlePrefetchKey::from_scope(SessionEpoch(1), 2, &scope);
+        let mut armed = None;
+        assert_eq!(
+            remaining_idle_prefetch_delay_ms(&mut armed, &key_a, 80, 100.0),
+            80
+        );
+        assert_eq!(
+            remaining_idle_prefetch_delay_ms(&mut armed, &key_a, 80, 145.0),
+            35
+        );
+        assert_eq!(
+            remaining_idle_prefetch_delay_ms(&mut armed, &key_a, 80, 190.0),
+            0
+        );
+        // Key change resets the clock.
+        assert_eq!(
+            remaining_idle_prefetch_delay_ms(&mut armed, &key_b, 80, 200.0),
+            80
         );
     }
 }
