@@ -138,6 +138,53 @@ impl Frame {
 /// `beforeunload` guard while a save is in flight.
 pub type BeforeUnload = wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>;
 
+/// RAII timer handle for idle worker eviction; dropping cancels the timeout.
+pub struct IdleTimer {
+    _timeout: gloo_timers::callback::Timeout,
+}
+
+pub fn start_idle_timer(ms: u32, on_fire: impl FnOnce() + 'static) -> Option<IdleTimer> {
+    Some(IdleTimer {
+        _timeout: gloo_timers::callback::Timeout::new(ms, on_fire),
+    })
+}
+
+/// RAII `document` `visibilitychange` listener; dropping removes the listener.
+pub struct VisibilityListener {
+    document: web_sys::Document,
+    listener: Closure<dyn FnMut(web_sys::Event)>,
+}
+
+impl Drop for VisibilityListener {
+    fn drop(&mut self) {
+        let _ = self.document.remove_event_listener_with_callback(
+            "visibilitychange",
+            self.listener.as_ref().unchecked_ref(),
+        );
+    }
+}
+
+pub fn is_document_hidden() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden())
+}
+
+pub fn attach_visibility_hidden_listener(
+    mut on_hidden: impl FnMut() + 'static,
+) -> Option<VisibilityListener> {
+    let document = web_sys::window().and_then(|window| window.document())?;
+    let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |_event: web_sys::Event| {
+        if is_document_hidden() {
+            on_hidden();
+        }
+    });
+    document
+        .add_event_listener_with_callback("visibilitychange", listener.as_ref().unchecked_ref())
+        .ok()?;
+    Some(VisibilityListener { document, listener })
+}
+
 pub fn detach_before_unload(slot: &mut Option<BeforeUnload>) {
     if let Some(listener) = slot.take()
         && let Some(window) = web_sys::window()

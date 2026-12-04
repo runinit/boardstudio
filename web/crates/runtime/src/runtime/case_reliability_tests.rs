@@ -560,9 +560,11 @@ fn mechanical_packages_export_only_the_requested_process_from_an_incomplete_snap
                 ],
             }
         );
-        assert!(worker.is_closed());
+        assert!(!worker.is_closed());
         assert!(runtime.cad_scene().is_none());
         assert_eq!(runtime.accepted_snapshot().unwrap().token, snapshot.token);
+        runtime.workers.close_all();
+        assert!(worker.is_closed());
     }
 }
 
@@ -897,4 +899,194 @@ fn non_draft_kicad_handoff_rejects_unsaved_pcb_holes_on_sibling_instance_of_same
     );
     runtime.export_kicad_board(true);
     assert_eq!(runtime.files.take_downloads().len(), 1);
+}
+
+#[test]
+fn retained_export_worker_reuses_across_exports_and_closes_on_epoch_and_close_all() {
+    let runtime = open(generated_case_document());
+    let (worker, seen) = recording_package_worker();
+    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+
+    runtime.export_mechanical_package(MechanicalPackageScope::Jlc3dpStl);
+    assert_eq!(runtime.files.take_downloads().len(), 1);
+    let first_count = seen.borrow().len();
+    assert!(first_count > 0);
+    assert!(!worker.is_closed());
+    assert!(
+        runtime
+            .workers
+            .retained_export_worker()
+            .is_some_and(|retained| Rc::ptr_eq(&retained, &worker))
+    );
+
+    // Intra-project scope switch does not close the retained export worker.
+    let board_id = runtime.scope().unwrap().board_id;
+    runtime.navigate(board_id, None).unwrap();
+    assert!(!worker.is_closed());
+
+    // Sequential export reuses the exact same retained export worker.
+    runtime.export_mechanical_package(MechanicalPackageScope::Jlc3dpStl);
+    assert_eq!(runtime.files.take_downloads().len(), 1);
+    assert!(seen.borrow().len() > first_count);
+    assert!(!worker.is_closed());
+    assert!(
+        runtime
+            .workers
+            .retained_export_worker()
+            .is_some_and(|retained| Rc::ptr_eq(&retained, &worker))
+    );
+
+    // Opening another project (session_epoch change) closes the retained export worker.
+    runtime
+        .open_project(generated_case_document())
+        .expect("second project opens");
+    assert!(worker.is_closed());
+    assert!(runtime.workers.retained_export_worker().is_none());
+
+    // A fresh export after epoch change installs a new worker, which close_all() closes.
+    let (worker2, _) = recording_package_worker();
+    *runtime.test.export_worker.borrow_mut() = Some(worker2.clone());
+    runtime.export_mechanical_package(MechanicalPackageScope::Jlc3dpStl);
+    assert_eq!(runtime.files.take_downloads().len(), 1);
+    assert!(!worker2.is_closed());
+    runtime.workers.close_all();
+    assert!(worker2.is_closed());
+    assert!(runtime.workers.retained_export_worker().is_none());
+}
+
+#[test]
+fn overlapping_exports_serialize_on_retained_export_worker() {
+    let runtime = open(generated_case_document());
+    let (worker, _) = recording_package_worker();
+    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+
+    let (gate_tx, gate_rx) = futures_channel::oneshot::channel::<()>();
+    let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let worker_ptrs = Rc::new(RefCell::new(Vec::<*const CadWorker>::new()));
+    let results = Rc::new(RefCell::new(Vec::<Result<(), String>>::new()));
+
+    {
+        let task = runtime.clone();
+        let events = events.clone();
+        let worker_ptrs = worker_ptrs.clone();
+        let results = results.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(101), async |w| {
+                    events.borrow_mut().push("first-enter");
+                    worker_ptrs.borrow_mut().push(w as *const CadWorker);
+                    let _ = gate_rx.await;
+                    events.borrow_mut().push("first-exit");
+                    Ok(())
+                })
+                .await;
+            results.borrow_mut().push(res);
+        });
+    }
+    {
+        let task = runtime.clone();
+        let events = events.clone();
+        let worker_ptrs = worker_ptrs.clone();
+        let results = results.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(102), async |w| {
+                    events.borrow_mut().push("second-enter");
+                    worker_ptrs.borrow_mut().push(w as *const CadWorker);
+                    Ok(())
+                })
+                .await;
+            results.borrow_mut().push(res);
+        });
+    }
+
+    runtime.scheduler.pump();
+    assert_eq!(*events.borrow(), vec!["first-enter"]);
+
+    gate_tx.send(()).unwrap();
+    runtime.scheduler.pump();
+
+    assert_eq!(
+        *events.borrow(),
+        vec!["first-enter", "first-exit", "second-enter"]
+    );
+    assert_eq!(results.borrow().as_slice(), &[Ok(()), Ok(())]);
+    let ptrs = worker_ptrs.borrow();
+    assert_eq!(ptrs.len(), 2);
+    assert_eq!(ptrs[0], ptrs[1]);
+    assert!(!worker.is_closed());
+}
+
+#[test]
+fn cancel_export_closes_shared_worker_and_fails_other_exports_retryably() {
+    let runtime = open(generated_case_document());
+    let (worker, _) = recording_package_worker();
+    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+
+    let (gate_tx, gate_rx) = futures_channel::oneshot::channel::<()>();
+    let first_result = Rc::new(RefCell::new(None::<Result<(), String>>));
+    let second_result = Rc::new(RefCell::new(None::<Result<(), String>>));
+
+    {
+        let task = runtime.clone();
+        let first_result = first_result.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(201), async |_w| {
+                    let _ = gate_rx.await;
+                    Ok(())
+                })
+                .await;
+            *first_result.borrow_mut() = Some(res);
+        });
+    }
+    {
+        let task = runtime.clone();
+        let second_result = second_result.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(202), async |_w| Ok(()))
+                .await;
+            *second_result.borrow_mut() = Some(res);
+        });
+    }
+
+    runtime.scheduler.pump();
+    assert!(!worker.is_closed());
+
+    runtime.workers.cancel_export(OperationId(201));
+    assert!(worker.is_closed());
+    assert!(runtime.workers.retained_export_worker().is_none());
+
+    let _ = gate_tx.send(());
+    runtime.scheduler.pump();
+
+    let first_err = first_result.borrow().clone().unwrap().unwrap_err();
+    let second_err = second_result.borrow().clone().unwrap().unwrap_err();
+    assert!(
+        first_err.to_ascii_lowercase().contains("retry"),
+        "expected retryable error, got: {first_err}"
+    );
+    assert!(
+        second_err.to_ascii_lowercase().contains("retry"),
+        "expected retryable error, got: {second_err}"
+    );
+
+    // Subsequent export recovers with a fresh worker.
+    let (fresh_worker, _) = recording_package_worker();
+    *runtime.test.export_worker.borrow_mut() = Some(fresh_worker.clone());
+    let third_result = Rc::new(RefCell::new(None::<Result<(), String>>));
+    {
+        let task = runtime.clone();
+        let third_result = third_result.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(203), async |_w| Ok(()))
+                .await;
+            *third_result.borrow_mut() = Some(res);
+        });
+    }
+    runtime.scheduler.pump();
+    assert_eq!(*third_result.borrow(), Some(Ok(())));
+    assert!(!fresh_worker.is_closed());
 }

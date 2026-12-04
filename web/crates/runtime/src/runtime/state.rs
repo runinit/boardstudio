@@ -53,6 +53,51 @@ impl StorageState {
 
 type CasePreviewSlots = Vec<Option<Rc<CadWorker>>>;
 
+const EXPORT_WORKER_IDLE_TIMEOUT_MS: u32 = 60_000;
+const EXPORT_CANCELLED_RETRY_MESSAGE: &str = "Export cancelled; please retry.";
+
+enum ExportWaitOutcome {
+    Acquired,
+    Cancelled(&'static str),
+}
+
+struct ExportWaiter {
+    operation_id: OperationId,
+    tx: futures_channel::oneshot::Sender<ExportWaitOutcome>,
+}
+
+#[derive(Default)]
+struct ExportWorkerSlot {
+    worker: Option<Rc<CadWorker>>,
+    active: Option<OperationId>,
+    active_cancel_reason: Option<&'static str>,
+    waiters: VecDeque<ExportWaiter>,
+    idle_generation: u64,
+    idle_timer: Option<platform::IdleTimer>,
+    visibility_guard: Option<platform::VisibilityListener>,
+}
+
+impl ExportWorkerSlot {
+    fn close_idle_worker(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.close();
+        }
+        self.idle_timer = None;
+        self.visibility_guard = None;
+        self.idle_generation = self.idle_generation.wrapping_add(1);
+    }
+
+    fn close_and_fail_waiters(&mut self, reason: &'static str) {
+        if self.active.is_some() {
+            self.active_cancel_reason = Some(reason);
+        }
+        self.close_idle_worker();
+        while let Some(waiter) = self.waiters.pop_front() {
+            let _ = waiter.tx.send(ExportWaitOutcome::Cancelled(reason));
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CadWorkerPool {
     case_preview_pool: RefCell<Option<(Scope, CasePreviewSlots)>>,
@@ -62,7 +107,7 @@ pub(super) struct CadWorkerPool {
     active_keycaps_preview: Cell<Option<u64>>,
     dispatched_keycaps_preview: Cell<Option<u64>>,
     keycaps_preview_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
-    pub(super) export_workers: RefCell<BTreeMap<OperationId, Rc<CadWorker>>>,
+    export_slot: Rc<RefCell<ExportWorkerSlot>>,
     pub(super) latest_firmware_export: Cell<Option<OperationId>>,
     pub(super) exports: RefCell<BTreeMap<OperationId, ExportState>>,
 }
@@ -80,6 +125,17 @@ impl CadWorkerPool {
             .as_ref()
             .filter(|(current, _)| current.same_location(scope))
             .map_or_else(platform::cad_pool_size, |(_, slots)| slots.len())
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(super) fn has_prewarmed_case_preview_worker(&self, scope: &Scope) -> bool {
+        self.case_preview_pool
+            .borrow()
+            .as_ref()
+            .filter(|(current, _)| current.same_location(scope))
+            .and_then(|(_, slots)| slots.first())
+            .and_then(Option::as_ref)
+            .is_some_and(|worker| !worker.is_closed())
     }
 
     pub(super) fn case_preview_worker(
@@ -248,10 +304,128 @@ impl CadWorkerPool {
         self.keycaps_preview_worker.borrow().is_none()
     }
 
+    pub(super) async fn acquire_export_slot(
+        &self,
+        operation_id: OperationId,
+    ) -> Result<(), String> {
+        let rx = {
+            let mut slot = self.export_slot.borrow_mut();
+            if slot.active.is_none() {
+                slot.active = Some(operation_id);
+                slot.active_cancel_reason = None;
+                slot.idle_timer = None;
+                slot.idle_generation = slot.idle_generation.wrapping_add(1);
+                return Ok(());
+            }
+            let (tx, rx) = futures_channel::oneshot::channel();
+            slot.waiters.push_back(ExportWaiter { operation_id, tx });
+            rx
+        };
+        match rx.await {
+            Ok(ExportWaitOutcome::Acquired) => Ok(()),
+            Ok(ExportWaitOutcome::Cancelled(reason)) => Err(reason.to_owned()),
+            Err(_) => Err(EXPORT_CANCELLED_RETRY_MESSAGE.to_owned()),
+        }
+    }
+
+    pub(super) fn get_or_create_export_worker(
+        &self,
+        create: impl FnOnce() -> Result<Rc<CadWorker>, String>,
+    ) -> Result<Rc<CadWorker>, String> {
+        let mut slot = self.export_slot.borrow_mut();
+        if let Some(worker) = slot.worker.as_ref().filter(|worker| !worker.is_closed()) {
+            return Ok(worker.clone());
+        }
+        slot.worker = None;
+        let worker = create()?;
+        slot.worker = Some(worker.clone());
+        if slot.visibility_guard.is_none() {
+            let weak = Rc::downgrade(&self.export_slot);
+            slot.visibility_guard = platform::attach_visibility_hidden_listener(move || {
+                if let Some(slot_rc) = weak.upgrade() {
+                    let mut slot = slot_rc.borrow_mut();
+                    if slot.active.is_none() && slot.waiters.is_empty() {
+                        slot.close_idle_worker();
+                    }
+                }
+            });
+        }
+        Ok(worker)
+    }
+
+    pub(super) fn release_export_slot(
+        &self,
+        operation_id: OperationId,
+        worker: Option<&Rc<CadWorker>>,
+        evict_worker: bool,
+    ) -> Option<&'static str> {
+        let mut slot = self.export_slot.borrow_mut();
+        let cancel_reason = if slot.active == Some(operation_id) {
+            slot.active_cancel_reason.take()
+        } else {
+            None
+        };
+        if let Some(worker) = worker
+            && (evict_worker || worker.is_closed())
+            && slot
+                .worker
+                .as_ref()
+                .is_some_and(|retained| Rc::ptr_eq(retained, worker))
+        {
+            slot.close_idle_worker();
+        }
+        if slot.active == Some(operation_id) {
+            slot.active = None;
+            while let Some(waiter) = slot.waiters.pop_front() {
+                if waiter.tx.send(ExportWaitOutcome::Acquired).is_ok() {
+                    slot.active = Some(waiter.operation_id);
+                    return cancel_reason;
+                }
+            }
+            if platform::is_document_hidden() {
+                slot.close_idle_worker();
+            } else if slot.worker.is_some() {
+                slot.idle_generation = slot.idle_generation.wrapping_add(1);
+                let generation = slot.idle_generation;
+                let weak = Rc::downgrade(&self.export_slot);
+                slot.idle_timer =
+                    platform::start_idle_timer(EXPORT_WORKER_IDLE_TIMEOUT_MS, move || {
+                        if let Some(slot_rc) = weak.upgrade() {
+                            let mut slot = slot_rc.borrow_mut();
+                            if slot.idle_generation == generation
+                                && slot.active.is_none()
+                                && slot.waiters.is_empty()
+                            {
+                                slot.close_idle_worker();
+                            }
+                        }
+                    });
+            }
+        }
+        cancel_reason
+    }
+
+    pub(super) fn close_export_worker(&self) {
+        self.export_slot
+            .borrow_mut()
+            .close_and_fail_waiters(EXPORT_CANCELLED_RETRY_MESSAGE);
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn retained_export_worker(&self) -> Option<Rc<CadWorker>> {
+        self.export_slot.borrow().worker.clone()
+    }
+
     pub(super) fn cancel_export(&self, operation_id: OperationId) {
         self.exports.borrow_mut().remove(&operation_id);
-        if let Some(worker) = self.export_workers.borrow_mut().remove(&operation_id) {
-            worker.close();
+        let mut slot = self.export_slot.borrow_mut();
+        let owns_or_waits = slot.active == Some(operation_id)
+            || slot
+                .waiters
+                .iter()
+                .any(|waiter| waiter.operation_id == operation_id);
+        if owns_or_waits {
+            slot.close_and_fail_waiters(EXPORT_CANCELLED_RETRY_MESSAGE);
         }
     }
 
@@ -259,9 +433,7 @@ impl CadWorkerPool {
         self.cancel_keycaps_preview();
         Self::close_slot(&self.keycaps_preview_worker);
         self.close_case_workers();
-        for (_, worker) in std::mem::take(&mut *self.export_workers.borrow_mut()) {
-            worker.close();
-        }
+        self.close_export_worker();
     }
 }
 
@@ -422,6 +594,7 @@ impl PreviewState {
         if scope_changed || snapshot_changed {
             let native_has_published = self.native_case_preview.published().is_some();
             if project_changed {
+                workers.close_export_worker();
                 if self.native_case_preview.is_stale(|_| false) {
                     self.cancel_native_case_preview(workers);
                     previews_changed = true;

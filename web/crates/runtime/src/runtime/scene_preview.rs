@@ -592,6 +592,18 @@ impl Runtime {
             })
     }
 
+    /// Warm CAD preview worker slot 0 for `case_scope` (slots 1..capacity stay lazy).
+    pub fn prewarm_case_preview_worker(&self, case_scope: &Scope) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = self.workers.case_preview_worker(case_scope, 0);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = case_scope;
+        }
+    }
+
     /// Whether the mechanical assembly (and canonical PCB preview when shared)
     /// for `(accepted, case_scope)` is already warm in cache.
     pub fn has_cached_case_prefetch(
@@ -600,7 +612,9 @@ impl Runtime {
         case_scope: &Scope,
     ) -> bool {
         #[cfg(target_arch = "wasm32")]
-        if !self.has_prewarmed_mechanical_worker() {
+        if !self.has_prewarmed_mechanical_worker()
+            || !self.workers.has_prewarmed_case_preview_worker(case_scope)
+        {
             return false;
         }
         if boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached(accepted, case_scope)

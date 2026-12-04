@@ -202,6 +202,12 @@ thread_local! {
             totals: [0; 3],
         })
     };
+    static EXPORT_CACHE: RefCell<CacheState> = const {
+        RefCell::new(CacheState {
+            entries: VecDeque::new(),
+            totals: [0; 3],
+        })
+    };
 }
 
 fn geometry_key(ir: &PreparedCaseIR) -> PreparedCaseIR {
@@ -215,34 +221,60 @@ fn geometry_key(ir: &PreparedCaseIR) -> PreparedCaseIR {
     geometry
 }
 
-fn remember(entry: Rc<CachedBody>) {
-    if entry.complexity.1 > CACHE_ENTRY_TOPOLOGY || exceeds_budget(entry.cost()) {
-        return;
-    }
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some(index) = cache
+impl CacheState {
+    fn remember(&mut self, entry: Rc<CachedBody>) {
+        if entry.complexity.1 > CACHE_ENTRY_TOPOLOGY || exceeds_budget(entry.cost()) {
+            return;
+        }
+        if let Some(index) = self
             .entries
             .iter()
             .position(|old| old.scope == entry.scope && old.geometry == entry.geometry)
         {
-            if entry.model.is_none() && cache.entries[index].model.is_some() {
+            if entry.model.is_none() && self.entries[index].model.is_some() {
                 return;
             }
-            if let Some(old) = cache.entries.remove(index) {
-                sub_cost(&mut cache.totals, old.cost());
+            if let Some(old) = self.entries.remove(index) {
+                sub_cost(&mut self.totals, old.cost());
             }
         }
-        add_cost(&mut cache.totals, entry.cost());
-        cache.entries.push_back(entry);
-        while cache.entries.len() > CACHE_ENTRIES || exceeds_budget(cache.totals) {
-            if let Some(old) = cache.entries.pop_front() {
-                sub_cost(&mut cache.totals, old.cost());
+        add_cost(&mut self.totals, entry.cost());
+        self.entries.push_back(entry);
+        while self.entries.len() > CACHE_ENTRIES || exceeds_budget(self.totals) {
+            if let Some(old) = self.entries.pop_front() {
+                sub_cost(&mut self.totals, old.cost());
             } else {
                 break;
             }
         }
-    });
+    }
+
+    fn lookup(&mut self, ir: &PreparedCaseIR, scope: Option<&str>) -> Option<Rc<CachedBody>> {
+        let index = match scope {
+            // The <=64-entry cache scans directly with a cheap scalar prefilter
+            // before the zero-clone structural comparison.
+            Some(scope) => self
+                .entries
+                .iter()
+                .rposition(|entry| entry.scope == scope && matches_candidate(entry, ir)),
+            None => self
+                .entries
+                .iter()
+                .rposition(|entry| entry.model.is_some() && matches_candidate(entry, ir))
+                .or_else(|| {
+                    self.entries
+                        .iter()
+                        .rposition(|entry| matches_candidate(entry, ir))
+                }),
+        }?;
+        let entry = self.entries.remove(index)?;
+        self.entries.push_back(Rc::clone(&entry));
+        Some(entry)
+    }
+}
+
+fn remember(entry: Rc<CachedBody>) {
+    CACHE.with(|cache| cache.borrow_mut().remember(entry));
 }
 
 #[cfg(test)]
@@ -302,17 +334,26 @@ pub(super) fn manufacturing_model_timed(
     check_revision(ir)?;
     // A cold manufacturing export should not displace warm previews.
     let cached = lookup(ir, None);
+    if let Some(cached) = &cached
+        && let Some(model) = &cached.model
+    {
+        timing.pre_ms = (now_ms() - pre_start).max(0.0);
+        timing.cache_hit = true;
+        return Ok((Rc::clone(model), timing));
+    }
+    if let Some(model) = lookup_export(ir) {
+        timing.pre_ms = (now_ms() - pre_start).max(0.0);
+        timing.cache_hit = true;
+        return Ok((model, timing));
+    }
     timing.pre_ms = (now_ms() - pre_start).max(0.0);
     let Some(cached) = cached else {
         let build_start = now_ms();
         let model = boardstudio_cad::build_case(ir).map(Rc::new)?;
         timing.build_ms = (now_ms() - build_start).max(0.0);
+        store_export(geometry_key(ir), Rc::clone(&model));
         return Ok((model, timing));
     };
-    if let Some(model) = &cached.model {
-        timing.cache_hit = true;
-        return Ok((Rc::clone(model), timing));
-    }
     let geometry = geometry_key(ir);
     let (entry, exact_timing) =
         load_exact_timed(ir, &cached.scope, geometry, None, false, &mut |_| Ok(()))?;
@@ -341,29 +382,15 @@ fn matches_candidate(entry: &CachedBody, ir: &PreparedCaseIR) -> bool {
 }
 
 fn lookup(ir: &PreparedCaseIR, scope: Option<&str>) -> Option<Rc<CachedBody>> {
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let index = match scope {
-            // The <=64-entry cache scans directly with a cheap scalar prefilter
-            // before the zero-clone structural comparison.
-            Some(scope) => cache
-                .entries
-                .iter()
-                .rposition(|entry| entry.scope == scope && matches_candidate(entry, ir)),
-            None => cache
-                .entries
-                .iter()
-                .rposition(|entry| entry.model.is_some() && matches_candidate(entry, ir))
-                .or_else(|| {
-                    cache
-                        .entries
-                        .iter()
-                        .rposition(|entry| matches_candidate(entry, ir))
-                }),
-        }?;
-        let entry = cache.entries.remove(index)?;
-        cache.entries.push_back(Rc::clone(&entry));
-        Some(entry)
+    CACHE.with(|cache| cache.borrow_mut().lookup(ir, scope))
+}
+
+fn lookup_export(ir: &PreparedCaseIR) -> Option<Rc<ExactModel>> {
+    EXPORT_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .lookup(ir, None)
+            .and_then(|entry| entry.model.clone())
     })
 }
 
@@ -453,7 +480,7 @@ fn load_exact_timed(
     Ok((store(geometry, scope, Some(model), mesh), timing))
 }
 
-fn store(
+fn make_entry(
     geometry: PreparedCaseIR,
     scope: &str,
     model: Option<Rc<ExactModel>>,
@@ -470,14 +497,28 @@ fn store(
             normals: mesh.normals,
         })
     });
-    let entry = Rc::new(CachedBody {
+    Rc::new(CachedBody {
         geometry,
         scope: scope.to_owned(),
         key_bytes,
         model,
         mesh,
         complexity,
-    });
+    })
+}
+
+fn store(
+    geometry: PreparedCaseIR,
+    scope: &str,
+    model: Option<Rc<ExactModel>>,
+    mesh: Option<boardstudio_cad::MeshBuffers>,
+) -> Rc<CachedBody> {
+    let entry = make_entry(geometry, scope, model, mesh);
     remember(Rc::clone(&entry));
     entry
+}
+
+fn store_export(geometry: PreparedCaseIR, model: Rc<ExactModel>) {
+    let entry = make_entry(geometry, "", Some(model), None);
+    EXPORT_CACHE.with(|cache| cache.borrow_mut().remember(entry));
 }

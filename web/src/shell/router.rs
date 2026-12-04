@@ -258,6 +258,7 @@ fn WorkspaceRouter() -> Element {
                     return;
                 }
                 runtime.prewarm_mechanical_worker();
+                runtime.prewarm_case_preview_worker(&case_scope);
                 runtime
                     .prefetch_accepted_mechanical_settings(accepted.clone(), case_scope.clone())
                     .await;

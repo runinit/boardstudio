@@ -1,5 +1,5 @@
 //! STEP, keycap STL and firmware artifact bytes.
-use super::*;
+use super::{state::CadWorkerPool, *};
 
 impl Runtime {
     pub(super) async fn with_export_worker<T>(
@@ -7,25 +7,74 @@ impl Runtime {
         operation: OperationId,
         build: impl AsyncFnOnce(&CadWorker) -> Result<T, String>,
     ) -> Result<T, String> {
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        let worker = self
-            .test
-            .export_worker
-            .borrow_mut()
-            .take()
-            .map_or_else(new_cad_worker, Ok)?;
-        #[cfg(not(all(test, not(target_arch = "wasm32"))))]
-        let worker = new_cad_worker()?;
-        self.workers
-            .export_workers
-            .borrow_mut()
-            .insert(operation, worker.clone());
+        struct ExportSlotGuard<'a> {
+            workers: &'a CadWorkerPool,
+            operation: OperationId,
+            worker: Option<Rc<CadWorker>>,
+            evict_worker: bool,
+            released: bool,
+        }
+
+        impl ExportSlotGuard<'_> {
+            fn release(mut self) -> Option<&'static str> {
+                self.released = true;
+                self.workers.release_export_slot(
+                    self.operation,
+                    self.worker.as_ref(),
+                    self.evict_worker,
+                )
+            }
+        }
+
+        impl Drop for ExportSlotGuard<'_> {
+            fn drop(&mut self) {
+                if !self.released {
+                    let _ = self.workers.release_export_slot(
+                        self.operation,
+                        self.worker.as_ref(),
+                        self.evict_worker,
+                    );
+                }
+            }
+        }
+
+        self.workers.acquire_export_slot(operation).await?;
+        let mut guard = ExportSlotGuard {
+            workers: &self.workers,
+            operation,
+            worker: None,
+            evict_worker: false,
+            released: false,
+        };
+        let worker = self.workers.get_or_create_export_worker(|| {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            {
+                self.test
+                    .export_worker
+                    .borrow_mut()
+                    .take()
+                    .map_or_else(new_cad_worker, Ok)
+            }
+            #[cfg(not(all(test, not(target_arch = "wasm32"))))]
+            {
+                new_cad_worker()
+            }
+        })?;
+        guard.worker = Some(worker.clone());
         let result = match worker.ready().await {
             Ok(()) => build(&worker).await,
-            Err(error) => Err(error.to_string()),
+            Err(error) => {
+                guard.evict_worker = true;
+                Err(error.to_string())
+            }
         };
-        self.workers.export_workers.borrow_mut().remove(&operation);
-        worker.close();
+        if result.is_err() && worker.is_closed() {
+            guard.evict_worker = true;
+        }
+        let cancel_reason = guard.release();
+        if let Some(reason) = cancel_reason {
+            return Err(reason.to_owned());
+        }
         result
     }
 

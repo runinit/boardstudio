@@ -662,6 +662,26 @@ impl Frame {
 /// No unload guard natively.
 pub struct BeforeUnload;
 
+/// No-op idle timer handle on native.
+pub struct IdleTimer;
+
+pub fn start_idle_timer(_ms: u32, _on_fire: impl FnOnce() + 'static) -> Option<IdleTimer> {
+    None
+}
+
+/// No-op `visibilitychange` listener handle on native.
+pub struct VisibilityListener;
+
+pub fn is_document_hidden() -> bool {
+    false
+}
+
+pub fn attach_visibility_hidden_listener(
+    _on_hidden: impl FnMut() + 'static,
+) -> Option<VisibilityListener> {
+    None
+}
+
 pub fn detach_before_unload(slot: &mut Option<BeforeUnload>) {
     *slot = None;
 }

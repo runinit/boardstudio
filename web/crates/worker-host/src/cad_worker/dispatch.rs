@@ -363,9 +363,10 @@ async fn execute_operation(
                 }
                 check_cancelled()?;
             } else {
-                // ADR-0016: STEP-only export runs independently and deliberately misses.
-                for _ in &prepared.bodies {
-                    keys.push("m1-independent-step-cache-miss".to_owned());
+                // ADR-0016: STEP-only export runs in the isolated export worker and
+                // uses its export-local manufacturing cache (never displacing preview entries).
+                for body in &prepared.bodies {
+                    keys.push(body.body.id.clone());
                 }
             }
             // JSON-string entrypoint with `step_only` as a direct parameter:

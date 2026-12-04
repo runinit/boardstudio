@@ -887,3 +887,96 @@ fn pcb_source_preview_changes_cannot_reuse_a_polygon_only_cache_entry() {
         .0;
     assert!(std::rc::Rc::ptr_eq(&first, &reused));
 }
+
+#[test]
+fn repeat_manufacturing_exports_hit_export_cache_without_rebuilding() {
+    let mut body = holed_plate();
+    body.body.z = Some(11.0);
+    body.body.id = "export-cache-hit".into();
+    body.body.name = "Export Cache Hit".into();
+
+    let (first_model, first_timing) = cache::manufacturing_model_timed(&body).unwrap();
+    assert!(!first_timing.cache_hit);
+
+    // Identity-only changes still hit EXPORT_CACHE with the exact same Rc<ExactModel>.
+    let mut renamed = body.clone();
+    renamed.revision = 5;
+    renamed.body.id = "export-cache-hit-renamed".into();
+    renamed.body.name = "Export Cache Hit Renamed".into();
+    let (second_model, second_timing) = cache::manufacturing_model_timed(&renamed).unwrap();
+    assert!(second_timing.cache_hit);
+    assert_eq!(second_timing.build_ms, 0.0);
+    assert!(std::rc::Rc::ptr_eq(&first_model, &second_model));
+
+    // STEP-only and STL exports for the same geometry also hit EXPORT_CACHE and produce identical bytes.
+    let assembly = PreparedCaseAssemblyIR {
+        revision: body.revision,
+        bodies: vec![body.clone()],
+    };
+    let keys = ["export-cache-key".to_string()];
+    let (rev_a, step_a, step_timing_a) = step_only_data_timed(&assembly, &keys).unwrap();
+    let (rev_b, step_b, step_timing_b) = step_only_data_timed(&assembly, &keys).unwrap();
+    assert_eq!(rev_a, rev_b);
+    assert_eq!(step_a, step_b);
+    assert!(step_timing_a.bodies[0].cache_hit);
+    assert_eq!(step_timing_a.bodies[0].build_ms, 0.0);
+    assert!(step_timing_b.bodies[0].cache_hit);
+    assert_eq!(step_timing_b.bodies[0].build_ms, 0.0);
+
+    let options = ExportMeshOptions::default();
+    let (stl_a, report_a, stl_timing_a) = export_stl_body_data_timed(&body, options).unwrap();
+    let (stl_b, report_b, stl_timing_b) = export_stl_body_data_timed(&body, options).unwrap();
+    assert_eq!(stl_a, stl_b);
+    assert_eq!(report_a, report_b);
+    assert!(stl_timing_a.cache_hit);
+    assert_eq!(stl_timing_a.build_ms, 0.0);
+    assert!(stl_timing_b.cache_hit);
+    assert_eq!(stl_timing_b.build_ms, 0.0);
+}
+
+#[test]
+fn export_cache_misses_on_geometry_edit_and_stays_invisible_to_preview_and_analysis() {
+    let mut body = holed_plate();
+    body.body.z = Some(13.0);
+    body.body.id = "export-isolated".into();
+
+    let (first_model, first_timing) = cache::manufacturing_model_timed(&body).unwrap();
+    assert!(!first_timing.cache_hit);
+
+    // Geometry edit misses EXPORT_CACHE and builds a distinct ExactModel.
+    let mut edited = body.clone();
+    edited.body.thickness = 3.5;
+    let (edited_model, edited_timing) = cache::manufacturing_model_timed(&edited).unwrap();
+    assert!(!edited_timing.cache_hit);
+    assert!(!std::rc::Rc::ptr_eq(&first_model, &edited_model));
+
+    // EXPORT_CACHE is invisible to preview_mesh_only (still builds fast preview).
+    let mut fast_phases = Vec::new();
+    let fast_entry = cache::preview_mesh_only(&body, "export-invisible-fast", &mut |phase| {
+        fast_phases.push(phase);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(fast_phases, ["tessellating"]);
+    assert!(fast_entry.model.is_none());
+
+    // EXPORT_CACHE is invisible to analysis_body (builds a distinct ExactModel in CACHE).
+    let analysis_entry = cache::analysis_body(&edited).unwrap();
+    assert!(!std::rc::Rc::ptr_eq(
+        &edited_model,
+        analysis_entry.model.as_ref().unwrap()
+    ));
+
+    // EXPORT_CACHE is invisible to cache::body (still runs "building" on a fresh scope).
+    let mut body_phases = Vec::new();
+    let exact_entry = cache::body(&body, "export-invisible-exact", false, &mut |phase| {
+        body_phases.push(phase);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(body_phases, ["building"]);
+    assert!(!std::rc::Rc::ptr_eq(
+        &first_model,
+        exact_entry.model.as_ref().unwrap()
+    ));
+}
