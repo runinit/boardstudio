@@ -294,15 +294,14 @@ fn WorkspaceRouter() -> Element {
                 }
                 runtime.prewarm_mechanical_worker();
                 runtime.prewarm_case_preview_worker(&case_scope);
-                runtime
-                    .prefetch_accepted_mechanical_settings(accepted.clone(), case_scope.clone())
-                    .await;
-                if !idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted) {
-                    return;
-                }
-                runtime
-                    .prefetch_pcb_preview(accepted.clone(), case_scope.clone())
-                    .await;
+                futures_util::future::join(
+                    runtime.prefetch_pcb_preview(accepted.clone(), case_scope.clone()),
+                    runtime.prefetch_accepted_mechanical_settings(
+                        accepted.clone(),
+                        case_scope.clone(),
+                    ),
+                )
+                .await;
                 if !idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted) {
                     return;
                 }

@@ -235,7 +235,7 @@ impl Runtime {
                 self.cancel_collision_checks();
             }
             #[cfg(target_arch = "wasm32")]
-            self.mechanical_worker
+            self.worker_lanes
                 .retire_other_project(self.with_model(|model| {
                     model
                         .accepted

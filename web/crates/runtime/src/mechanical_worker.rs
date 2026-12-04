@@ -1,12 +1,14 @@
-//! Worker lane queue and wasm32 worker transport for accepted mechanical and
-//! PCB-preview jobs. Extracted from `runtime::sources::accepted_mechanical` so
-//! `runtime.rs` can own `MechanicalWorkerLane` without importing `sources`.
+//! Independent worker lanes for accepted mechanical and PCB-preview jobs.
+
+#![cfg(any(target_arch = "wasm32", test))]
 
 use crate::types::PreviewPcbCaller;
 use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_model::model::{MechanicalAssembly, PcbPreview, PrepareExportRequest};
 use futures_channel::oneshot;
-use std::cell::{Cell, RefCell};
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -21,142 +23,110 @@ pub(crate) type Resolution = Result<Rc<MechanicalAssembly>, String>;
 pub(crate) type PreviewPcbResult = Result<PcbPreview, String>;
 
 pub(crate) struct MechanicalRequestJob {
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) accepted: AcceptedSnapshot,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) scope: Scope,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) reply: oneshot::Sender<Resolution>,
 }
 
 pub(crate) struct PreviewPcbJob {
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) accepted: AcceptedSnapshot,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) request: PrepareExportRequest,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) cache_key: Option<[u8; 32]>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) caller: Option<PreviewPcbCaller>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) is_current: Option<Rc<dyn Fn() -> bool>>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) reply: oneshot::Sender<PreviewPcbResult>,
 }
 
-impl PreviewPcbJob {
-    pub(crate) fn is_still_current(&self) -> bool {
+pub(crate) trait WorkerJob {
+    type Key: PartialEq;
+    type Reply: Clone;
+
+    fn epoch(&self) -> SessionEpoch;
+    fn key(&self) -> Option<Self::Key>;
+    fn is_still_current(&self) -> bool;
+    fn supersedes(&self, queued: &Self) -> bool;
+    fn into_reply(self) -> oneshot::Sender<Self::Reply>;
+
+    fn blocks_background(&self) -> bool {
+        self.is_still_current()
+    }
+}
+
+impl WorkerJob for MechanicalRequestJob {
+    type Key = (SnapshotToken, Scope);
+    type Reply = Resolution;
+
+    fn epoch(&self) -> SessionEpoch {
+        self.accepted.session_epoch
+    }
+
+    fn key(&self) -> Option<Self::Key> {
+        Some((self.accepted.token, self.scope.clone()))
+    }
+
+    fn is_still_current(&self) -> bool {
+        !self.reply.is_canceled()
+    }
+
+    fn supersedes(&self, _queued: &Self) -> bool {
+        true
+    }
+
+    fn blocks_background(&self) -> bool {
+        true
+    }
+
+    fn into_reply(self) -> oneshot::Sender<Self::Reply> {
+        self.reply
+    }
+}
+
+impl WorkerJob for PreviewPcbJob {
+    type Key = [u8; 32];
+    type Reply = PreviewPcbResult;
+
+    fn epoch(&self) -> SessionEpoch {
+        self.accepted.session_epoch
+    }
+
+    fn key(&self) -> Option<Self::Key> {
+        self.cache_key
+    }
+
+    fn is_still_current(&self) -> bool {
         !self.reply.is_canceled() && self.is_current.as_ref().is_none_or(|check| check())
     }
+
+    fn supersedes(&self, queued: &Self) -> bool {
+        // Layout and Case foreground requests can coexist. Keep the latest per caller.
+        !queued.is_still_current() || (self.caller.is_some() && self.caller == queued.caller)
+    }
+
+    fn into_reply(self) -> oneshot::Sender<Self::Reply> {
+        self.reply
+    }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) enum WorkerJob {
-    Mechanical {
-        foreground: bool,
-        job: MechanicalRequestJob,
-    },
-    PreviewPcb {
-        foreground: bool,
-        job: PreviewPcbJob,
-    },
+struct PendingJobs<J> {
+    foreground: VecDeque<J>,
+    background: Option<J>,
 }
 
-#[derive(Default)]
-pub(crate) struct PendingJobs {
-    pub(crate) foreground_mechanical: Option<MechanicalRequestJob>,
-    // Foreground PCB preview requests can arrive from both Layout and Case
-    // concurrently; keep at most one latest-wins entry per caller so rapid
-    // edit bursts supersede stale jobs from the same caller without dropping
-    // the other caller's request.
-    pub(crate) foreground_preview_pcb: VecDeque<PreviewPcbJob>,
-    pub(crate) background_mechanical: Option<MechanicalRequestJob>,
-    pub(crate) background_preview_pcb: Option<PreviewPcbJob>,
-}
-
-impl PendingJobs {
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn has_foreground(&self) -> bool {
-        self.foreground_mechanical.is_some()
-            || self
-                .foreground_preview_pcb
-                .iter()
-                .any(PreviewPcbJob::is_still_current)
+impl<J: WorkerJob> PendingJobs<J> {
+    fn has_foreground(&self) -> bool {
+        self.foreground.iter().any(J::blocks_background)
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn retire_other_project(&mut self, epoch: Option<SessionEpoch>) {
-        let is_other = |accepted: &AcceptedSnapshot| Some(accepted.session_epoch) != epoch;
-        self.foreground_mechanical
-            .take_if(|job| is_other(&job.accepted));
-        self.foreground_preview_pcb
-            .retain(|job| !is_other(&job.accepted));
-        self.background_mechanical
-            .take_if(|job| is_other(&job.accepted));
-        self.background_preview_pcb
-            .take_if(|job| is_other(&job.accepted));
+    fn pop_next(&mut self) -> Option<(bool, J)> {
+        self.foreground
+            .pop_front()
+            .map(|job| (true, job))
+            .or_else(|| self.background.take().map(|job| (false, job)))
     }
 
-    pub(crate) fn enqueue_mechanical(
-        &mut self,
-        foreground: bool,
-        job: MechanicalRequestJob,
-    ) -> bool {
-        if foreground {
-            self.background_mechanical = None;
-            self.foreground_mechanical = Some(job);
-            true
-        } else if self.has_foreground() {
-            false
-        } else {
-            self.background_mechanical = Some(job);
-            true
-        }
-    }
-
-    pub(crate) fn enqueue_preview_pcb(&mut self, foreground: bool, job: PreviewPcbJob) -> bool {
-        if foreground {
-            self.background_preview_pcb = None;
-            let caller = job.caller;
-            self.foreground_preview_pcb.retain(|existing| {
-                existing.is_still_current() && (caller.is_none() || existing.caller != caller)
-            });
-            self.foreground_preview_pcb.push_back(job);
-            true
-        } else if self.has_foreground() {
-            false
-        } else {
-            self.background_preview_pcb = Some(job);
-            true
-        }
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn pop_next(&mut self) -> Option<WorkerJob> {
-        if let Some(job) = self.foreground_mechanical.take() {
-            return Some(WorkerJob::Mechanical {
-                foreground: true,
-                job,
-            });
-        }
-        if let Some(job) = self.foreground_preview_pcb.pop_front() {
-            return Some(WorkerJob::PreviewPcb {
-                foreground: true,
-                job,
-            });
-        }
-        if let Some(job) = self.background_mechanical.take() {
-            return Some(WorkerJob::Mechanical {
-                foreground: false,
-                job,
-            });
-        }
-        self.background_preview_pcb
-            .take()
-            .map(|job| WorkerJob::PreviewPcb {
-                foreground: false,
-                job,
-            })
+    fn retire_other_project(&mut self, epoch: Option<SessionEpoch>) {
+        self.foreground.retain(|job| Some(job.epoch()) == epoch);
+        self.background.take_if(|job| Some(job.epoch()) != epoch);
     }
 }
 
@@ -165,200 +135,137 @@ pub(crate) trait MechanicalWorkerPort {
     fn abort(&self);
 }
 
-pub(crate) struct WorkerSlot<W> {
-    // Only set while a request is awaiting a reply from `worker`. An idle worker
-    // (`in_flight_epoch == None`) stays warm across project switches; the worker's
-    // own `PROPOSALS` cache resets when `(session_epoch, document.id)` changes.
-    pub(crate) in_flight_epoch: Option<SessionEpoch>,
-    pub(crate) worker: Rc<W>,
+struct WorkerSlot<W> {
+    // Idle workers stay warm across project switches. The worker's own
+    // PROPOSALS cache resets when (session_epoch, document.id) changes.
+    in_flight_epoch: Option<SessionEpoch>,
+    worker: Rc<W>,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) struct InFlightMechanical {
-    pub(crate) token: SnapshotToken,
-    pub(crate) session_epoch: SessionEpoch,
-    pub(crate) scope: Scope,
-    pub(crate) joined: Vec<oneshot::Sender<Resolution>>,
+struct InFlight<J: WorkerJob> {
+    epoch: SessionEpoch,
+    key: Option<J::Key>,
+    foreground: bool,
+    joined: Vec<oneshot::Sender<J::Reply>>,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) struct InFlightPreviewPcb {
-    pub(crate) session_epoch: SessionEpoch,
-    pub(crate) cache_key: [u8; 32],
-    pub(crate) joined: Vec<oneshot::Sender<PreviewPcbResult>>,
+pub(crate) struct WorkerLanes<W> {
+    pub(crate) mechanical: WorkerLane<W, MechanicalRequestJob>,
+    pub(crate) preview: WorkerLane<W, PreviewPcbJob>,
 }
 
-/// Queues foreground/background mechanical and PCB-preview jobs onto a single warm worker.
-pub(crate) struct WorkerLane<W> {
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) running: Cell<bool>,
-    pub(crate) in_flight_foreground: Cell<bool>,
-    pub(crate) in_flight_mechanical: RefCell<Option<InFlightMechanical>>,
-    pub(crate) in_flight_preview_pcb: RefCell<Option<InFlightPreviewPcb>>,
-    pub(crate) pending: RefCell<PendingJobs>,
-    pub(crate) worker: RefCell<Option<WorkerSlot<W>>>,
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) type MechanicalWorkerLane = WorkerLane<MechanicalWorker>;
-
-impl<W> Default for WorkerLane<W> {
+impl<W> Default for WorkerLanes<W> {
     fn default() -> Self {
         Self {
+            mechanical: WorkerLane::default(),
+            preview: WorkerLane::default(),
+        }
+    }
+}
+
+impl<W: MechanicalWorkerPort> WorkerLanes<W> {
+    pub(crate) fn retire_other_project(&self, epoch: Option<SessionEpoch>) {
+        self.mechanical.retire_other_project(epoch);
+        self.preview.retire_other_project(epoch);
+    }
+}
+
+/// Queues one kind of job onto a warm worker.
+pub(crate) struct WorkerLane<W, J: WorkerJob> {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) running: Cell<bool>,
+    in_flight: RefCell<Option<InFlight<J>>>,
+    pending: RefCell<PendingJobs<J>>,
+    worker: RefCell<Option<WorkerSlot<W>>>,
+}
+
+impl<W, J: WorkerJob> Default for WorkerLane<W, J> {
+    fn default() -> Self {
+        Self {
+            #[cfg(target_arch = "wasm32")]
             running: Cell::new(false),
-            in_flight_foreground: Cell::new(false),
-            in_flight_mechanical: RefCell::new(None),
-            in_flight_preview_pcb: RefCell::new(None),
-            pending: RefCell::new(PendingJobs::default()),
+            in_flight: RefCell::new(None),
+            pending: RefCell::new(PendingJobs {
+                foreground: VecDeque::new(),
+                background: None,
+            }),
             worker: RefCell::new(None),
         }
     }
 }
 
-impl<W: MechanicalWorkerPort> WorkerLane<W> {
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
+    pub(crate) fn in_flight_foreground(&self) -> bool {
+        self.in_flight
+            .borrow()
+            .as_ref()
+            .is_some_and(|active| active.foreground)
+    }
+
     pub(crate) fn has_foreground(&self) -> bool {
-        self.in_flight_foreground.get() || self.pending.borrow().has_foreground()
+        self.in_flight_foreground() || self.pending.borrow().has_foreground()
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn enqueue_mechanical(&self, foreground: bool, job: MechanicalRequestJob) -> bool {
-        if !foreground && self.in_flight_foreground.get() {
-            return false;
-        }
-        self.pending
-            .borrow_mut()
-            .enqueue_mechanical(foreground, job)
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn enqueue_preview_pcb(&self, foreground: bool, job: PreviewPcbJob) -> bool {
-        if !foreground && self.in_flight_foreground.get() {
-            return false;
-        }
-        self.pending
-            .borrow_mut()
-            .enqueue_preview_pcb(foreground, job)
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn begin_in_flight_mechanical(
-        &self,
-        accepted: &AcceptedSnapshot,
-        scope: &Scope,
-        foreground: bool,
-    ) {
-        self.in_flight_foreground.set(foreground);
-        *self.in_flight_mechanical.borrow_mut() = Some(InFlightMechanical {
-            token: accepted.token,
-            session_epoch: accepted.session_epoch,
-            scope: scope.clone(),
-            joined: Vec::new(),
-        });
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn try_join_in_flight_mechanical(
-        &self,
-        accepted: &AcceptedSnapshot,
-        scope: &Scope,
-        foreground: bool,
-        reply: oneshot::Sender<Resolution>,
-    ) -> Result<(), oneshot::Sender<Resolution>> {
-        let mut active = self.in_flight_mechanical.borrow_mut();
-        if let Some(in_flight) = active.as_mut()
-            && in_flight.token == accepted.token
-            && in_flight.session_epoch == accepted.session_epoch
-            && in_flight.scope == *scope
+    pub(crate) fn submit(&self, foreground: bool, job: J) -> bool {
+        let mut active = self.in_flight.borrow_mut();
+        let mut pending = self.pending.borrow_mut();
+        if let Some(active) = active.as_mut()
+            && active.epoch == job.epoch()
+            && active.key.is_some()
+            && active.key == job.key()
         {
-            in_flight.joined.push(reply);
+            active.joined.push(job.into_reply());
             if foreground {
-                self.in_flight_foreground.set(true);
-                self.pending.borrow_mut().background_mechanical = None;
+                active.foreground = true;
+                pending.background = None;
             }
-            return Ok(());
+            return true;
         }
-        Err(reply)
-    }
 
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn finish_in_flight_mechanical(&self) -> (bool, Vec<oneshot::Sender<Resolution>>) {
-        let was_foreground = self.in_flight_foreground.replace(false);
-        let joined = self
-            .in_flight_mechanical
-            .borrow_mut()
-            .take()
-            .map_or_else(Vec::new, |active| active.joined);
-        (was_foreground, joined)
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn begin_in_flight_preview_pcb(
-        &self,
-        session_epoch: SessionEpoch,
-        cache_key: Option<[u8; 32]>,
-        foreground: bool,
-    ) {
-        self.in_flight_foreground.set(foreground);
-        *self.in_flight_preview_pcb.borrow_mut() = cache_key.map(|cache_key| InFlightPreviewPcb {
-            session_epoch,
-            cache_key,
-            joined: Vec::new(),
-        });
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn try_join_in_flight_preview_pcb(
-        &self,
-        session_epoch: SessionEpoch,
-        cache_key: [u8; 32],
-        foreground: bool,
-        reply: oneshot::Sender<PreviewPcbResult>,
-    ) -> Result<(), oneshot::Sender<PreviewPcbResult>> {
-        let mut active = self.in_flight_preview_pcb.borrow_mut();
-        if let Some(in_flight) = active.as_mut()
-            && in_flight.session_epoch == session_epoch
-            && in_flight.cache_key == cache_key
-        {
-            in_flight.joined.push(reply);
-            if foreground {
-                self.in_flight_foreground.set(true);
-                self.pending.borrow_mut().background_preview_pcb = None;
+        if foreground {
+            pending.background = None;
+            pending.foreground.retain(|queued| !job.supersedes(queued));
+            pending.foreground.push_back(job);
+        } else {
+            if active.as_ref().is_some_and(|active| active.foreground) || pending.has_foreground() {
+                return false;
             }
-            return Ok(());
+            pending.background = Some(job);
         }
-        Err(reply)
+        true
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn finish_in_flight_preview_pcb(
-        &self,
-    ) -> (bool, Vec<oneshot::Sender<PreviewPcbResult>>) {
-        let was_foreground = self.in_flight_foreground.replace(false);
-        let joined = self
-            .in_flight_preview_pcb
-            .borrow_mut()
-            .take()
-            .map_or_else(Vec::new, |active| active.joined);
-        (was_foreground, joined)
+    pub(crate) async fn drain(&self, mut resolve: impl AsyncFnMut(&J, bool) -> J::Reply) {
+        loop {
+            let next = self.pending.borrow_mut().pop_next();
+            let Some((foreground, job)) = next else {
+                return;
+            };
+            if !job.is_still_current() {
+                continue;
+            }
+            *self.in_flight.borrow_mut() = Some(InFlight {
+                epoch: job.epoch(),
+                key: job.key(),
+                foreground,
+                joined: Vec::new(),
+            });
+            let result = resolve(&job, foreground).await;
+            let active = self.in_flight.borrow_mut().take();
+            if let Some(active) = active {
+                for waiter in active.joined {
+                    let _ = waiter.send(result.clone());
+                }
+            }
+            let _ = job.into_reply().send(result);
+        }
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn retire_other_project(&self, epoch: Option<SessionEpoch>) {
         self.pending.borrow_mut().retire_other_project(epoch);
-        if self
-            .in_flight_mechanical
+        self.in_flight
             .borrow_mut()
-            .take_if(|active| Some(active.session_epoch) != epoch)
-            .is_some()
-            || self
-                .in_flight_preview_pcb
-                .borrow_mut()
-                .take_if(|active| Some(active.session_epoch) != epoch)
-                .is_some()
-        {
-            self.in_flight_foreground.set(false);
-        }
+            .take_if(|active| Some(active.epoch) != epoch);
         if let Some(slot) = self.worker.borrow_mut().take_if(|slot| {
             slot.in_flight_epoch
                 .is_some_and(|owner| Some(owner) != epoch)
@@ -367,7 +274,24 @@ impl<W: MechanicalWorkerPort> WorkerLane<W> {
         }
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn has_worker(&self) -> bool {
+        self.worker.borrow().is_some()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn prewarm_worker(&self, spawn: impl FnOnce() -> Result<W, String>) {
+        let mut slot = self.worker.borrow_mut();
+        if slot.is_none()
+            && let Ok(worker) = spawn()
+        {
+            *slot = Some(WorkerSlot {
+                in_flight_epoch: None,
+                worker: Rc::new(worker),
+            });
+        }
+    }
+
     pub(crate) fn acquire_worker(
         &self,
         epoch: SessionEpoch,
@@ -398,7 +322,6 @@ impl<W: MechanicalWorkerPort> WorkerLane<W> {
         Ok(worker)
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn finish_worker(&self, worker: &Rc<W>, healthy: bool) {
         let mut slot = self.worker.borrow_mut();
         let Some(existing) = slot.as_mut() else {
