@@ -76,6 +76,7 @@ fn cad_request(
         identity: identity.clone(),
         operation,
         prepared: None,
+        body_digests: Vec::new(),
         source_sha256: None,
         step_import_options: None,
         stl_options: None,

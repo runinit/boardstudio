@@ -6,8 +6,8 @@ use super::types::{
 use crate::cad_jobs::{
     CadCollisionMeshPair, CadOperation, CadReply, CadReplyError, CadReplyOutcome, CadRequest,
     CadResult, CadSnapshotIdentity, MAX_CAD_REVISION, is_sha256_hex, valid_body_meshes,
-    validate_collision_mesh_pair, validate_collision_query, validate_completed_reply,
-    validate_generated_analysis_request,
+    validate_body_digests, validate_collision_mesh_pair, validate_collision_query,
+    validate_completed_reply, validate_generated_analysis_request,
 };
 use boardstudio_model::model::{KeycapSpec, PreparedCaseAssemblyIR};
 use futures_channel::oneshot;
@@ -160,6 +160,7 @@ impl CadWorker {
             identity: request.identity.clone(),
             operation: request.operation,
             prepared: request.prepared.as_ref(),
+            body_digests: request.body_digests.clone(),
             source_sha256: request.source_sha256.clone(),
             step_import_options: request.step_import_options,
             stl_options: request.stl_options,
@@ -245,6 +246,7 @@ impl CadWorker {
             identity: identity.clone(),
             operation,
             prepared: None,
+            body_digests: Vec::new(),
             source_sha256: None,
             step_import_options: None,
             stl_options: None,
@@ -511,7 +513,17 @@ fn validate_request(request: &CadRequest) -> Result<(), CadWorkerError> {
             "unexpected byte payload for case CAD request".into(),
         )),
         _ => Ok(()),
-    }
+    }?;
+    validate_body_digests(
+        request.operation,
+        false,
+        request
+            .prepared
+            .as_ref()
+            .map_or(0, |prepared| prepared.bodies.len()),
+        &request.body_digests,
+    )
+    .map_err(CadWorkerError)
 }
 
 fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {

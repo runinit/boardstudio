@@ -63,6 +63,8 @@ pub struct WireRequest<P = PreparedCaseAssemblyIR> {
     pub operation: CadOperation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<P>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_digests: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

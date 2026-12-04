@@ -46,6 +46,7 @@ fn generated_analysis_shared_contract_decodes_and_rejects_mutated_identity_prove
             revision: body.revision,
             bodies: vec![body],
         }),
+        body_digests: vec![],
         generated_analysis_request: Some(metadata),
         source_sha256: None,
         step_import_options: None,
@@ -343,12 +344,14 @@ async fn raw_worker_preview_without_prepared_or_keycap_input_fails_cleanly_and_w
         }),
     )
     .unwrap();
+    let digest = boardstudio_web_host::cad_jobs::body_geometry_digest(&body).unwrap();
     let case_frame = serde_json::json!({
         "requestId": "raw-preview-case",
         "jobId": "job-case",
         "identity": identity,
         "operation": "preview",
-        "prepared": { "revision": 7, "bodies": [body] }
+        "prepared": { "revision": 7, "bodies": [body] },
+        "bodyDigests": [digest]
     })
     .to_string();
     receive_worker_message(
@@ -492,6 +495,7 @@ fn worker_watchdog_tracks_only_started_requests_and_terminates_on_stall() {
             revision: 1,
             bodies: vec![],
         }),
+        body_digests: vec![],
         generated_analysis_request: None,
         source_sha256: None,
         step_import_options: None,

@@ -157,6 +157,7 @@ pub(super) fn analysis_request(
             revision: body.revision,
             bodies: vec![body],
         }),
+        body_digests: vec![],
         source_sha256: None,
         step_import_options: None,
         stl_options: None,

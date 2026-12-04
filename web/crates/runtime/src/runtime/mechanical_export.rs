@@ -620,6 +620,23 @@ async fn request_mechanical_cad(
         operation,
         prepared,
     );
+    if operation == CadOperation::Exact {
+        request.body_digests = request
+            .prepared
+            .as_ref()
+            .map(|assembly| {
+                assembly
+                    .bodies
+                    .iter()
+                    .map(|body| {
+                        boardstudio_web_host::cad_jobs::body_geometry_digest(body)
+                            .ok_or_else(|| "body geometry is not fingerprintable".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+    }
     if operation == CadOperation::ExportStl {
         request.stl_options = Some(ExportMeshQuality::StandardPrint.options());
     }

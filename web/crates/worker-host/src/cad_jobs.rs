@@ -131,6 +131,8 @@ pub struct CadRequest {
     pub operation: CadOperation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<PreparedCaseAssemblyIR>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_digests: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -639,6 +641,46 @@ pub fn body_geometry_fingerprint(body: &PreparedCaseIR) -> Option<[u8; 32]> {
     Some(digest)
 }
 
+/// Formats a 32-byte SHA-256 fingerprint as a canonical 64-character lowercase hex digest.
+pub fn format_body_digest(fingerprint: [u8; 32]) -> String {
+    let mut digest = String::with_capacity(64);
+    for byte in fingerprint {
+        use std::fmt::Write as _;
+        let _ = write!(digest, "{byte:02x}");
+    }
+    digest
+}
+
+/// Convenience helper returning the canonical lowercase hex digest for a prepared case body.
+pub fn body_geometry_digest(body: &PreparedCaseIR) -> Option<String> {
+    body_geometry_fingerprint(body).map(format_body_digest)
+}
+
+/// Validates pass-through `body_digests` against the operation and prepared body count.
+///
+/// `Preview` (non-keycap) and `Exact` require one canonical SHA-256 hex digest per
+/// prepared body; all other operations (and keycap previews) reject non-empty digests.
+pub fn validate_body_digests(
+    operation: CadOperation,
+    has_keycaps: bool,
+    body_count: usize,
+    body_digests: &[String],
+) -> Result<(), String> {
+    if matches!(operation, CadOperation::Preview | CadOperation::Exact) && !has_keycaps {
+        if body_digests.len() != body_count {
+            return Err("CAD request body digests must match prepared body count".into());
+        }
+        if !body_digests.iter().all(|digest| is_sha256_hex(digest)) {
+            return Err("CAD request body digest must be a canonical SHA-256".into());
+        }
+        Ok(())
+    } else if !body_digests.is_empty() {
+        Err("unexpected body digests for CAD operation".into())
+    } else {
+        Ok(())
+    }
+}
+
 /// Shares the production generated geometry cache's m1 revision. Include the
 /// complete prepared body, rather than presentation meshes or a STEP source hash.
 pub fn generated_geometry_identity(body: &PreparedCaseIR) -> Result<String, String> {
@@ -1143,6 +1185,7 @@ mod tests {
             identity: identity.clone(),
             operation: CadOperation::ExportStep,
             prepared: None,
+            body_digests: vec![],
             source_sha256: None,
             step_import_options: None,
             stl_options: None,
@@ -1196,6 +1239,7 @@ mod tests {
             identity: identity.clone(),
             operation: CadOperation::ExportStl,
             prepared: None,
+            body_digests: vec![],
             source_sha256: None,
             step_import_options: None,
             stl_options: Some(ExportMeshQuality::Fine.options()),
@@ -1404,6 +1448,7 @@ mod tests {
             identity: identity.clone(),
             operation: CadOperation::ReadStep,
             prepared: None,
+            body_digests: vec![],
             source_sha256: Some(sha.into()),
             step_import_options: None,
             stl_options: None,
@@ -1460,6 +1505,7 @@ mod tests {
             identity: identity.clone(),
             operation: CadOperation::Exact,
             prepared: None,
+            body_digests: vec![],
             source_sha256: None,
             step_import_options: None,
             stl_options: None,
@@ -1620,6 +1666,59 @@ mod generated_collision_identity_tests {
             query(operand).is_err(),
             "generated geometry cannot carry STEP repair settings"
         );
+    }
+
+    #[test]
+    fn body_digests_validation_checks_length_hex_and_operation() {
+        let digest = format_body_digest([0xab; 32]);
+        assert!(is_sha256_hex(&digest));
+        assert_eq!(digest, "ab".repeat(32));
+
+        for op in [CadOperation::Preview, CadOperation::Exact] {
+            assert!(validate_body_digests(op, false, 2, &[digest.clone(), digest.clone()]).is_ok());
+            assert!(
+                validate_body_digests(op, false, 2, std::slice::from_ref(&digest)).is_err(),
+                "mismatched digest count must be rejected"
+            );
+            assert!(
+                validate_body_digests(op, false, 1, &[digest.clone(), digest.clone()]).is_err(),
+                "extra digest must be rejected"
+            );
+            assert!(
+                validate_body_digests(op, false, 1, &["not-a-sha256".into()]).is_err(),
+                "non-hex digest must be rejected"
+            );
+            assert!(
+                validate_body_digests(op, false, 1, &["AB".repeat(32)]).is_err(),
+                "uppercase hex digest must be rejected"
+            );
+        }
+
+        // Keycap preview and non-Preview/Exact operations must reject non-empty digests.
+        assert!(validate_body_digests(CadOperation::Preview, true, 0, &[]).is_ok());
+        assert!(
+            validate_body_digests(
+                CadOperation::Preview,
+                true,
+                0,
+                std::slice::from_ref(&digest)
+            )
+            .is_err()
+        );
+        for op in [
+            CadOperation::ExportStep,
+            CadOperation::ExportStl,
+            CadOperation::ReadStep,
+            CadOperation::CollisionQuery,
+            CadOperation::AnalyzeGeneratedBody,
+            CadOperation::PrintKeycaps,
+        ] {
+            assert!(validate_body_digests(op, false, 1, &[]).is_ok());
+            assert!(
+                validate_body_digests(op, false, 1, std::slice::from_ref(&digest)).is_err(),
+                "unexpected body_digests on {op:?} must be rejected"
+            );
+        }
     }
 }
 

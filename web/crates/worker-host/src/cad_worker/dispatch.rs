@@ -9,11 +9,10 @@ use super::types::{
 };
 use crate::cad_jobs::{
     CadBodyTiming, CadOperation, CadReplyOutcome, CadSnapshotIdentity, CadStepImportOptions,
-    CadTimingReport, validate_collision_query,
+    CadTimingReport, validate_body_digests, validate_collision_query,
 };
 use crate::cad_qualification::{self as qualification, Source};
 use boardstudio_core_kernel::hash::sha256_hex;
-use boardstudio_model::model::PreparedCaseIR;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use serde::Serialize;
 use std::{cell::RefCell, rc::Rc};
@@ -134,6 +133,19 @@ async fn execute_operation(
         }
     };
     check_cancelled()?;
+    if !matches!(
+        request.operation,
+        CadOperation::Preview | CadOperation::Exact
+    ) || request.keycaps.is_some()
+    {
+        validate_body_digests(
+            request.operation,
+            request.keycaps.is_some(),
+            0,
+            &request.body_digests,
+        )
+        .map_err(failed)?;
+    }
     let get = |value: &JsValue, field: &str| js_get(value, field).map_err(failed);
     let invoke = |name: &str, args: &[JsValue]| {
         if let Some(reason) = &queue.borrow().fatal {
@@ -253,11 +265,18 @@ async fn execute_operation(
                 {
                     return Err(failed("prepared case does not match captured revision"));
                 }
+                validate_body_digests(
+                    request.operation,
+                    false,
+                    prepared.bodies.len(),
+                    &request.body_digests,
+                )
+                .map_err(failed)?;
                 let mut body_timings = Vec::with_capacity(prepared.bodies.len());
                 let mut last_yield_ms = perf_now();
-                for body in &prepared.bodies {
+                for (body, digest) in prepared.bodies.iter().zip(&request.body_digests) {
                     check_cancelled()?;
-                    let key = prepared_body_cache_key(identity, body).map_err(failed)?;
+                    let key = prepared_body_cache_key(identity, digest);
                     let progress = Closure::<dyn FnMut(JsValue, JsValue)>::new(|_, _| {});
                     // JSON-string entrypoint: the CAD side deserializes with
                     // `serde_json` directly, skipping the `JSON.parse` +
@@ -339,13 +358,20 @@ async fn execute_operation(
             let mut keys: Vec<String> = Vec::new();
             let mut body_timings: Vec<CadBodyTiming> = Vec::new();
             if !step_only {
+                validate_body_digests(
+                    request.operation,
+                    false,
+                    prepared.bodies.len(),
+                    &request.body_digests,
+                )
+                .map_err(failed)?;
                 // Warm each body through the same per-body cache keys `Preview` uses,
                 // yielding between bodies (time-boxed) so queued cancels land before more CAD runs.
                 // `export_cached_assembly` then hits the warm cache and validates STEP.
                 let mut last_yield_ms = perf_now();
-                for body in &prepared.bodies {
+                for (body, digest) in prepared.bodies.iter().zip(&request.body_digests) {
                     check_cancelled()?;
-                    let key = prepared_body_cache_key(identity, body).map_err(failed)?;
+                    let key = prepared_body_cache_key(identity, digest);
                     let key_js = JsValue::from_str(&key);
                     keys.push(key);
                     // Pass the body as a JSON string: the CAD side deserializes
@@ -565,26 +591,14 @@ async fn execute_operation(
     })
 }
 
-fn prepared_body_cache_key(
-    identity: &CadSnapshotIdentity,
-    body: &PreparedCaseIR,
-) -> Result<String, String> {
-    // Share the main-thread geometry digest so metadata edits reuse warm
-    // meshes on both sides of the worker boundary (same strip set).
-    let fingerprint = crate::cad_jobs::body_geometry_fingerprint(body)
-        .ok_or_else(|| "body geometry is not fingerprintable".to_string())?;
-    let mut digest = String::with_capacity(64);
-    for byte in fingerprint {
-        use std::fmt::Write as _;
-        let _ = write!(digest, "{byte:02x}");
-    }
-    Ok(format!(
+fn prepared_body_cache_key(identity: &CadSnapshotIdentity, digest: &str) -> String {
+    format!(
         "m1/{}/{}/{}/{}/{digest}",
         identity.session_epoch,
         identity.document_id,
         identity.board_id,
         identity.instance_id.as_deref().unwrap_or("board"),
-    ))
+    )
 }
 
 fn js_set(target: &JsValue, field: &str, value: &JsValue) -> Result<(), OperationError> {

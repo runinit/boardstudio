@@ -3,8 +3,9 @@ use super::state::{CachedCaseBodyMesh, WorkerSlotState};
 use super::*;
 use crate::case_generation_lifecycle::CaseSceneFidelity;
 use boardstudio_model::model::{BodyOp, BodyRole};
-use boardstudio_web_host::cad_jobs::CadReplyOutcome;
-use boardstudio_web_host::cad_jobs::body_geometry_fingerprint;
+use boardstudio_web_host::cad_jobs::{
+    CadReplyOutcome, body_geometry_fingerprint, format_body_digest,
+};
 use std::{future::poll_fn, task::Poll};
 
 const CASE_BODY_MESH_CACHE_CAPACITY: usize = 64;
@@ -343,22 +344,27 @@ impl Runtime {
             .map(|slot_indices| {
                 let mut indices = Vec::with_capacity(slot_indices.len());
                 let mut bodies = Vec::with_capacity(slot_indices.len());
+                let mut body_digests = Vec::with_capacity(slot_indices.len());
                 for miss_idx in slot_indices {
                     if let Some(&(body_index, fingerprint, body)) = misses.get(miss_idx) {
+                        let digest = fingerprint.map(format_body_digest).ok_or_else(|| {
+                            CadJobError::Failed("body geometry is not fingerprintable".into())
+                        })?;
                         indices.push((body_index, fingerprint));
                         bodies.push(body.clone());
+                        body_digests.push(digest);
                     }
                 }
-                (indices, bodies)
+                Ok((indices, bodies, body_digests))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, CadJobError>>()?;
 
         let failed = Cell::new(false);
         let mut tasks = batches
             .into_iter()
             .enumerate()
-            .filter(|(_, (_, bodies))| !bodies.is_empty())
-            .map(|(slot, (indices, bodies))| {
+            .filter(|(_, (_, bodies, _))| !bodies.is_empty())
+            .map(|(slot, (indices, bodies, body_digests))| {
                 let failed = &failed;
                 Some(Box::pin(async move {
                     if failed.get() {
@@ -384,7 +390,7 @@ impl Runtime {
                     if failed.get() {
                         return Err(CadJobError::Cancelled);
                     }
-                    let request = prepared_cad_request(
+                    let mut request = prepared_cad_request(
                         format!("{job}-Preview-w{slot}"),
                         job.to_owned(),
                         identity,
@@ -394,6 +400,7 @@ impl Runtime {
                             bodies,
                         },
                     );
+                    request.body_digests = body_digests;
                     let rtt_start = crate::perf::now();
                     let reply = worker.request(&request).await.map_err(|error| {
                         worker.close();
@@ -1120,5 +1127,77 @@ mod tests {
                 WorkerSlotState::Cold,
             ]
         );
+    }
+
+    #[test]
+    fn generate_preview_batches_populates_matching_body_digests() {
+        let runtime = crate::runtime::test_hooks::new_runtime().unwrap();
+        runtime.open_project(case_document("body-digests")).unwrap();
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        let mut capture = prepare_captured_case(&snapshot, &scope, false).unwrap();
+        let template = capture.prepared.bodies[0].clone();
+        capture.prepared.bodies = ["case-bottom", "plate", "top-case"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let mut ir = template.clone();
+                ir.body.id = id.into();
+                ir.body.name = id.into();
+                ir.body.thickness += i as f64;
+                ir
+            })
+            .collect();
+
+        let observed = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+        let observed_ref = observed.clone();
+        let worker = Rc::new(CadWorker::mock(move |request| {
+            let prepared = request.prepared.as_ref().unwrap();
+            assert_eq!(request.body_digests.len(), prepared.bodies.len());
+            for (body, digest) in prepared.bodies.iter().zip(&request.body_digests) {
+                assert_eq!(
+                    Some(digest.as_str()),
+                    boardstudio_web_host::cad_jobs::body_geometry_digest(body).as_deref()
+                );
+                observed_ref
+                    .borrow_mut()
+                    .push((body.body.id.clone(), digest.clone()));
+            }
+            Ok(CadReply {
+                request_id: request.request_id.clone(),
+                job_id: request.job_id.clone(),
+                identity: request.identity.clone(),
+                operation: request.operation,
+                outcome: CadReplyOutcome::Completed,
+                result: Some(CadResult {
+                    revision: request.identity.revision,
+                    bodies: prepared
+                        .bodies
+                        .iter()
+                        .map(|body| CadBodyMesh {
+                            id: body.body.id.clone(),
+                            name: body.body.name.clone(),
+                            positions: Rc::from([0.0_f32; 9]),
+                            normals: Rc::from([0.0_f32, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
+                        })
+                        .collect(),
+                    ..CadResult::default()
+                }),
+                error: None,
+                timings: None,
+            })
+        }));
+        runtime.workers.inject_case_worker(&scope, worker);
+
+        let result = block_on(runtime.generate_preview_batches(
+            &scope,
+            "digests-job",
+            &capture.identity,
+            &capture.prepared,
+            &|| Ok(()),
+        ))
+        .unwrap();
+        assert_eq!(result.bodies.len(), 3);
+        assert_eq!(observed.borrow().len(), 3);
     }
 }
