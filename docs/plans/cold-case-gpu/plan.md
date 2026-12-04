@@ -87,3 +87,20 @@ Each phase is one commit, in order. Gate every phase with the **bench protocol**
 
 ## Critical files
 `renderer/src/wasm.rs` (`set_state`, `render`, `DisplayState`), `renderer/src/wasm/render.rs` (`accept_scene`, `apply_state_inner`, `ensure_edges`, `upload`), `renderer/src/wasm/scene.rs` (`build_board_local_meshes`, `BOARD_MESH_CACHE`), `renderer/src/geometry.rs` (`board_mesh`, `feature_edges_from_triangles`, `SurfaceClipper`), `web/crates/host/src/renderer_host/web.rs` (`start`, `take_warm`, `acquire_pooled_with_meshes`) and `web/scene.rs`, `web/crates/ui-shared/src/viewport_3d/host/canvas.rs` (`use_renderer_mount`, `use_renderer_updates`), `web/crates/case/src/cad_presentation.rs` (`CasePanelBody` auto-gen effect), `web/src/shell/router.rs` (idle prefetch), `web/crates/runtime/src/runtime/scene_preview.rs` (`prefetch_pcb_preview`, `prepare_native_case_preview_for_key`).
+
+## 4. Achieved results (AMD Radeon 780M, 3-run medians)
+
+| Demo / Scenario | Baseline (Phase A) content / stable / maxLoaf | Final (Phase F) content / stable / maxLoaf | Delta (content / maxLoaf) |
+|---|---|---|---|
+| **Split 42 `settle=0`** | 628.0 / 689.2 / 333.3 ms | **493.1 / 561.3 / 201.8 ms** | **−134.9 ms (−21.5%) / −131.5 ms (−39.5%)** |
+| **Split 42 `settle=1000`** | 465.6 / 532.1 / 338.3 ms | **301.8 / 354.3 / 187.8 ms** | **−163.8 ms (−35.2%) / −150.5 ms (−44.5%)** |
+| **Studio 60 `settle=0`** | 362.9 / 409.5 / 126.8 ms | **175.6 / 276.3 / 0.0 ms** | **−187.3 ms (−51.6%) / −126.8 ms (−100%)** |
+| **Studio 60 `settle=1000`** | 247.5 / 289.6 / 133.6 ms | **161.4 / 204.4 / 0.0 ms** | **−86.1 ms (−34.8%) / −133.6 ms (−100%)** |
+
+### Phase-by-phase outcomes
+- **Phase A (`09a27b7`)**: Attribution spans confirmed `bs:apply_state_edges` = 99.6% of `bs:renderer_display` (68.2 / 68.4 ms), `bs:board_clip` = 32.9–35.8 ms, and `bs:scene_packet + bs:set_scene_deserialize` = 37.5 ms (≥ 25 ms C3 gate).
+- **Phase B (`860ba3d`)**: Honoring `initial_display_state` before `setScene` on cold start eliminated the second `apply_state` pass (`bs:renderer_display` 68.7 → 0.02 ms).
+- **Phase C (`423c349`)**: Analytic `board_mesh_feature_edges` (`bs:apply_state_edges` 69.9 → 21.9 ms), pad-with-drill `try_tessellate_filled_with_holes` (`bs:board_clip` 36.9 → 6.0 ms), and packed `Float32Array` board rings (`bs:scene_packet` 25.8 → 7.2 ms) cut Split 42 `settle=1000` by −81.5 ms (`contentMs`) and −76.5 ms (`maxLoafMs`).
+- **Phase D (`95e6a05`)**: `warmPrograms()` + unkeyed scratch canvas prewarm in `WARM_POOL` cut `bs:first_draw` from 70–76 ms to 9–10 ms on both demos (−84 to −90 ms `contentMs`, −46 to −80 ms `maxLoafMs`).
+- **Phase E (reverted per hard-abort gate)**: Skipping `sleep(120)` while no canvas had mounted regressed `settle=1000` on both demos (Split 42 302.1 → 348.4 ms, Studio 60 155.7 → 175.3 ms) and nudged Split 42 `settle=0` (489.3 → 492.6 ms); reverted cleanly.
+- **Phase F (`88727aa`)**: Preserving elapsed `armed_at` per `IdlePrefetchKey` across tab switches (while keeping workspace-change task cancellation) cut Studio 60 `settle=0` from 310.0 → 175.6 ms with 0.0 ms `maxLoafMs` and zero non-Case regressions.
