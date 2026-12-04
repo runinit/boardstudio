@@ -751,9 +751,11 @@ fn finish_ring(
         while sweep < -std::f64::consts::PI {
             sweep += std::f64::consts::TAU;
         }
+        let step = 2.0 * (1.0 - chord_error / r).clamp(-1.0, 1.0).acos();
+        let segments = ((sweep.abs() / step).ceil() as usize).clamp(1, max_segments);
         emit_corner(
             start,
-            (start != end).then_some(RingSegment::Arc {
+            (start != end && segments > 1).then_some(RingSegment::Arc {
                 end: Vec2 {
                     x: end[0],
                     y: end[1],
@@ -765,8 +767,6 @@ fn finish_ring(
                 ccw: sweep > 0.0,
             }),
         );
-        let step = 2.0 * (1.0 - chord_error / r).clamp(-1.0, 1.0).acos();
-        let segments = ((sweep.abs() / step).ceil() as usize).clamp(1, max_segments);
         for j in 0..=segments {
             let angle = a0 + sweep * j as f64 / segments as f64;
             out.push([center[0] + r * angle.cos(), center[1] + r * angle.sin()]);

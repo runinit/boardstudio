@@ -16,7 +16,34 @@ impl FilletOps {
         if let Some(replacements) = self.0.get(&body.id) {
             for replacement in replacements {
                 if let Some(op) = body.ops.iter_mut().find(|op| op.id() == replacement.id()) {
-                    *op = replacement.clone();
+                    match (op, replacement) {
+                        (
+                            BodyOp::Extrude { outer, holes, .. },
+                            BodyOp::Extrude {
+                                outer: exact_outer,
+                                holes: exact_holes,
+                                ..
+                            },
+                        ) => {
+                            *outer = exact_outer.clone();
+                            *holes = exact_holes.clone();
+                        }
+                        (
+                            BodyOp::UnionPrism { ring, .. },
+                            BodyOp::UnionPrism {
+                                ring: exact_ring, ..
+                            },
+                        )
+                        | (
+                            BodyOp::SubtractPrism { ring, .. },
+                            BodyOp::SubtractPrism {
+                                ring: exact_ring, ..
+                            },
+                        ) => {
+                            *ring = exact_ring.clone();
+                        }
+                        (op, replacement) => *op = replacement.clone(),
+                    }
                 }
             }
         }

@@ -971,48 +971,52 @@ fn shell_ops(
         // The lower bezel's polygon Boolean snaps the cavity to the shared grid.
         // Match complete rings after the same normalization before restoring arcs.
         for (polygon, _) in &mut exact_cuts {
-            if let [normalized] = difference(std::slice::from_ref(polygon), &[])?.as_slice() {
+            if let Ok(normalized) = difference(std::slice::from_ref(polygon), &[])
+                && let [normalized] = normalized.as_slice()
+            {
                 *polygon = normalized.clone();
             }
         }
     }
-    for op in top_ops.iter().filter(|_| !exact_cuts.is_empty()) {
-        let BodyOp::Extrude { id, holes, .. } = op else {
-            continue;
-        };
-        if !(id.starts_with("lower-bezel:") || id.starts_with("lower-skirt:")) {
-            continue;
-        }
-        let mut replacement = op.clone();
-        let BodyOp::Extrude {
-            holes: exact_holes, ..
-        } = &mut replacement
-        else {
-            continue;
-        };
-        let mut changed = false;
-        for (hole, exact) in holes.iter().zip(exact_holes) {
-            let polygon = Contour {
-                points: hole
-                    .segments
-                    .iter()
-                    .filter_map(|segment| match segment {
-                        RingSegment::Line { end } => Some(*end),
-                        RingSegment::Arc { .. } => None,
-                    })
-                    .collect(),
-                hole: false,
+    if !exact_cuts.is_empty() {
+        for op in &top_ops {
+            let BodyOp::Extrude { id, holes, .. } = op else {
+                continue;
             };
-            if let Some((_, ring)) = exact_cuts
-                .iter()
-                .find(|(sampled, _)| same_ring(sampled, &polygon))
-            {
-                *exact = ring.clone();
-                changed = true;
+            if !(id.starts_with("lower-bezel:") || id.starts_with("lower-skirt:")) {
+                continue;
             }
-        }
-        if changed {
-            fillet_ops.push(&top.body.id, replacement);
+            let mut replacement = op.clone();
+            let BodyOp::Extrude {
+                holes: exact_holes, ..
+            } = &mut replacement
+            else {
+                continue;
+            };
+            let mut changed = false;
+            for (hole, exact) in holes.iter().zip(exact_holes) {
+                let polygon = Contour {
+                    points: hole
+                        .segments
+                        .iter()
+                        .filter_map(|segment| match segment {
+                            RingSegment::Line { end } => Some(*end),
+                            RingSegment::Arc { .. } => None,
+                        })
+                        .collect(),
+                    hole: false,
+                };
+                if let Some((_, ring)) = exact_cuts
+                    .iter()
+                    .find(|(sampled, _)| same_ring(sampled, &polygon))
+                {
+                    *exact = ring.clone();
+                    changed = true;
+                }
+            }
+            if changed {
+                fillet_ops.push(&top.body.id, replacement);
+            }
         }
     }
 
