@@ -166,7 +166,6 @@ impl CadWorkerPool {
         }
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(super) fn has_prewarmed_case_preview_worker(&self, scope: &Scope) -> bool {
         self.case_preview_pool
             .borrow()
@@ -175,6 +174,19 @@ impl CadWorkerPool {
             .and_then(|(_, slots)| slots.first())
             .and_then(Option::as_ref)
             .is_some_and(|worker| !worker.is_closed())
+    }
+
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    pub(super) fn prewarm_case_preview_worker(&self, scope: &Scope) {
+        if self
+            .case_preview_pool
+            .borrow()
+            .as_ref()
+            .is_some_and(|(current, _)| !current.same_location(scope))
+        {
+            return;
+        }
+        let _ = self.case_preview_worker(scope, 0);
     }
 
     pub(super) fn case_preview_worker(
@@ -346,7 +358,7 @@ impl CadWorkerPool {
     pub(super) async fn acquire_export_slot(
         &self,
         operation_id: OperationId,
-    ) -> Result<(), String> {
+    ) -> Result<ExportSlotGuard<'_>, String> {
         let rx = {
             let mut slot = self.export_slot.borrow_mut();
             if slot.active.is_none() {
@@ -354,14 +366,15 @@ impl CadWorkerPool {
                 slot.active_cancel_reason = None;
                 slot.idle_timer = None;
                 slot.idle_generation = slot.idle_generation.wrapping_add(1);
-                return Ok(());
+                return Ok(ExportSlotGuard::new(self, operation_id));
             }
             let (tx, rx) = futures_channel::oneshot::channel();
             slot.waiters.push_back(ExportWaiter { operation_id, tx });
             rx
         };
+        let guard = ExportSlotGuard::new(self, operation_id);
         match rx.await {
-            Ok(ExportWaitOutcome::Acquired) => Ok(()),
+            Ok(ExportWaitOutcome::Acquired) => Ok(guard),
             Ok(ExportWaitOutcome::Cancelled(reason)) => Err(reason.to_owned()),
             Err(_) => Err(EXPORT_CANCELLED_RETRY_MESSAGE.to_owned()),
         }
@@ -458,13 +471,17 @@ impl CadWorkerPool {
     pub(super) fn cancel_export(&self, operation_id: OperationId) {
         self.exports.borrow_mut().remove(&operation_id);
         let mut slot = self.export_slot.borrow_mut();
-        let owns_or_waits = slot.active == Some(operation_id)
-            || slot
-                .waiters
-                .iter()
-                .any(|waiter| waiter.operation_id == operation_id);
-        if owns_or_waits {
+        if slot.active == Some(operation_id) {
             slot.close_and_fail_waiters(EXPORT_CANCELLED_RETRY_MESSAGE);
+        } else if let Some(pos) = slot
+            .waiters
+            .iter()
+            .position(|waiter| waiter.operation_id == operation_id)
+            && let Some(waiter) = slot.waiters.remove(pos)
+        {
+            let _ = waiter
+                .tx
+                .send(ExportWaitOutcome::Cancelled(EXPORT_CANCELLED_RETRY_MESSAGE));
         }
     }
 
@@ -473,6 +490,44 @@ impl CadWorkerPool {
         Self::close_slot(&self.keycaps_preview_worker);
         self.close_case_workers();
         self.close_export_worker();
+    }
+}
+
+pub(super) struct ExportSlotGuard<'a> {
+    workers: &'a CadWorkerPool,
+    operation: OperationId,
+    pub(super) worker: Option<Rc<CadWorker>>,
+    pub(super) evict_worker: bool,
+    released: bool,
+}
+
+impl<'a> ExportSlotGuard<'a> {
+    fn new(workers: &'a CadWorkerPool, operation: OperationId) -> Self {
+        Self {
+            workers,
+            operation,
+            worker: None,
+            evict_worker: false,
+            released: false,
+        }
+    }
+
+    pub(super) fn release(mut self) -> Option<&'static str> {
+        self.released = true;
+        self.workers
+            .release_export_slot(self.operation, self.worker.as_ref(), self.evict_worker)
+    }
+}
+
+impl Drop for ExportSlotGuard<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            let _ = self.workers.release_export_slot(
+                self.operation,
+                self.worker.as_ref(),
+                self.evict_worker,
+            );
+        }
     }
 }
 

@@ -118,16 +118,18 @@ impl Runtime {
             let _ = self.mechanical_worker.enqueue_mechanical(
                 true,
                 MechanicalRequestJob {
-                    accepted,
-                    scope,
+                    accepted: accepted.clone(),
+                    scope: scope.clone(),
                     reply,
                 },
             );
             self.ensure_worker_loop();
         }
-        receive
+        let assembly = receive
             .await
-            .map_err(|_| "Mechanical request was superseded".to_owned())?
+            .map_err(|_| "Mechanical request was superseded".to_owned())??;
+        self.ensure_accepted_mechanical_source_current(&accepted, &scope)?;
+        Ok(assembly)
     }
 
     /// Background mechanical prefetch for the predicted Case scope while the user

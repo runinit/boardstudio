@@ -1081,3 +1081,97 @@ fn cancel_export_closes_shared_worker_and_fails_other_exports_retryably() {
     assert_eq!(*third_result.borrow(), Some(Ok(())));
     assert!(!fresh_worker.is_closed());
 }
+
+#[test]
+fn cancel_waiting_export_leaves_active_export_and_worker_alive() {
+    let runtime = open(generated_case_document());
+    let (worker, _) = recording_package_worker();
+    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+
+    let (gate_tx, gate_rx) = futures_channel::oneshot::channel::<()>();
+    let first_result = Rc::new(RefCell::new(None::<Result<(), String>>));
+    let second_result = Rc::new(RefCell::new(None::<Result<(), String>>));
+
+    {
+        let task = runtime.clone();
+        let first_result = first_result.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(301), async |_w| {
+                    let _ = gate_rx.await;
+                    Ok(())
+                })
+                .await;
+            *first_result.borrow_mut() = Some(res);
+        });
+    }
+    {
+        let task = runtime.clone();
+        let second_result = second_result.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(302), async |_w| Ok(()))
+                .await;
+            *second_result.borrow_mut() = Some(res);
+        });
+    }
+
+    runtime.scheduler.pump();
+    assert!(!worker.is_closed());
+
+    // Cancel only the waiting export (302); active export (301) and shared worker stay alive.
+    runtime.workers.cancel_export(OperationId(302));
+    assert!(!worker.is_closed());
+    assert!(
+        runtime
+            .workers
+            .retained_export_worker()
+            .is_some_and(|retained| Rc::ptr_eq(&retained, &worker))
+    );
+
+    runtime.scheduler.pump();
+    let second_err = second_result.borrow().clone().unwrap().unwrap_err();
+    assert!(
+        second_err.to_ascii_lowercase().contains("retry"),
+        "expected retryable cancellation error for waiting export, got: {second_err}"
+    );
+    assert!(first_result.borrow().is_none());
+
+    let _ = gate_tx.send(());
+    runtime.scheduler.pump();
+    assert_eq!(*first_result.borrow(), Some(Ok(())));
+    assert!(!worker.is_closed());
+    assert!(
+        runtime
+            .workers
+            .retained_export_worker()
+            .is_some_and(|retained| Rc::ptr_eq(&retained, &worker))
+    );
+}
+
+#[test]
+fn prewarm_case_preview_worker_does_not_evict_mismatched_scope_pool() {
+    let runtime = open(generated_case_document());
+    let base_scope = runtime.scope().unwrap();
+    let scope_a = Scope {
+        instance_id: Some("left".into()),
+        ..base_scope.clone()
+    };
+    let scope_b = Scope {
+        instance_id: Some("right".into()),
+        ..base_scope
+    };
+    let worker_a = Rc::new(CadWorker::mock(|request| Ok(preview_reply(request))));
+    runtime
+        .workers
+        .inject_case_worker(&scope_a, worker_a.clone());
+    assert!(runtime.has_prewarmed_case_preview_worker(&scope_a));
+    assert!(!runtime.has_prewarmed_case_preview_worker(&scope_b));
+
+    runtime.workers.prewarm_case_preview_worker(&scope_b);
+    assert!(!worker_a.is_closed());
+    assert!(runtime.has_prewarmed_case_preview_worker(&scope_a));
+    assert!(!runtime.has_prewarmed_case_preview_worker(&scope_b));
+    let reused = runtime.workers.case_preview_worker(&scope_a, 0).unwrap();
+    assert!(Rc::ptr_eq(&worker_a, &reused));
+}

@@ -638,8 +638,9 @@ pub(super) fn estimate_body_cost_ms(body: &PreparedCaseIR) -> f64 {
 /// Sorts `bodies` descending by estimated cost (deterministic affinity + index tiebreak)
 /// and assigns each body to the slot with the lowest effective completion time:
 /// - `Ready` and `Warming` slots start at `0.0` ms queued work (`Ready` preferred on tie).
-/// - `Cold` slots start at `startup_ms` so light/medium workloads stay on already-warm
-///   slots and only spill to cold slots when queued work on warm slots exceeds `startup_ms`.
+/// - `Cold` slots start at `startup_ms * 2.0` when at least one warm (`Ready`/`Warming`)
+///   slot exists (or `startup_ms` when all slots are cold), so light/medium workloads
+///   stay on already-warm slots and only heavy workloads spill to cold slots.
 /// - On equal load and readiness, role affinity breaks ties for warm-cache hits across edits.
 pub(super) fn plan_preview_batches(
     bodies: &[&PreparedCaseIR],
@@ -673,10 +674,18 @@ pub(super) fn plan_preview_batches(
             .then_with(|| a.0.cmp(&b.0))
     });
 
+    let has_warm_slot = slot_states
+        .iter()
+        .any(|state| matches!(state, WorkerSlotState::Ready | WorkerSlotState::Warming));
+    let cold_startup_ms = if has_warm_slot {
+        startup_ms * 2.0
+    } else {
+        startup_ms
+    };
     let mut loads = (0..capacity)
         .map(|slot| match slot_states.get(slot).copied() {
             Some(WorkerSlotState::Ready | WorkerSlotState::Warming) => 0.0,
-            Some(WorkerSlotState::Cold) | None => startup_ms,
+            Some(WorkerSlotState::Cold) | None => cold_startup_ms,
         })
         .collect::<Vec<_>>();
     let readiness_rank = |slot: usize| match slot_states.get(slot).copied() {
@@ -1070,21 +1079,41 @@ mod tests {
             assert!(planned[2].is_empty(), "cold slot 2 should not be spawned");
         }
 
-        // Heavy workload exceeding 50 ms startup cost spills onto cold slots.
-        let heavy_bodies = (0..10)
-            .map(|i| synthetic_body(&format!("heavy-{i}"), BodyRole::BottomCase, 1000))
+        // Medium workload (~80 ms, e.g. Split 42) stays on warm slot 0 because
+        // cold-slot spill requires exceeding 2 * startup_ms (100 ms) when a warm slot exists.
+        let medium_bodies = (0..20)
+            .map(|i| synthetic_body(&format!("medium-{i}"), BodyRole::GasketElement, 200))
             .collect::<Vec<_>>();
-        let heavy_refs = heavy_bodies.iter().collect::<Vec<_>>();
+        let medium_refs = medium_bodies.iter().collect::<Vec<_>>();
+        let medium_total: f64 = medium_refs.iter().map(|b| estimate_body_cost_ms(b)).sum();
+        assert!(
+            medium_total > 50.0 && medium_total < 100.0,
+            "expected ~80 ms medium workload, got {medium_total}"
+        );
         let slots = [
             WorkerSlotState::Ready,
             WorkerSlotState::Cold,
             WorkerSlotState::Cold,
         ];
+        let planned = plan_preview_batches(&medium_refs, &slots, 50.0);
+        assert_eq!(
+            planned[0].len(),
+            medium_bodies.len(),
+            "medium workload (~80 ms) should stay on warm slot 0"
+        );
+        assert!(planned[1].is_empty(), "cold slot 1 should not be spawned");
+        assert!(planned[2].is_empty(), "cold slot 2 should not be spawned");
+
+        // Heavy workload exceeding 2 * startup_ms (100 ms) spills onto cold slots.
+        let heavy_bodies = (0..10)
+            .map(|i| synthetic_body(&format!("heavy-{i}"), BodyRole::BottomCase, 1000))
+            .collect::<Vec<_>>();
+        let heavy_refs = heavy_bodies.iter().collect::<Vec<_>>();
         let planned = plan_preview_batches(&heavy_refs, &slots, 50.0);
         assert!(!planned[0].is_empty());
         assert!(
             !planned[1].is_empty() || !planned[2].is_empty(),
-            "heavy workload exceeding startup cost should spill onto cold slots"
+            "heavy workload exceeding 2 * startup_ms should spill onto cold slots"
         );
     }
 

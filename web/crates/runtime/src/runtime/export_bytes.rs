@@ -1,5 +1,5 @@
 //! STEP, keycap STL and firmware artifact bytes.
-use super::{state::CadWorkerPool, *};
+use super::*;
 
 impl Runtime {
     pub(super) async fn with_export_worker<T>(
@@ -7,45 +7,7 @@ impl Runtime {
         operation: OperationId,
         build: impl AsyncFnOnce(&CadWorker) -> Result<T, String>,
     ) -> Result<T, String> {
-        struct ExportSlotGuard<'a> {
-            workers: &'a CadWorkerPool,
-            operation: OperationId,
-            worker: Option<Rc<CadWorker>>,
-            evict_worker: bool,
-            released: bool,
-        }
-
-        impl ExportSlotGuard<'_> {
-            fn release(mut self) -> Option<&'static str> {
-                self.released = true;
-                self.workers.release_export_slot(
-                    self.operation,
-                    self.worker.as_ref(),
-                    self.evict_worker,
-                )
-            }
-        }
-
-        impl Drop for ExportSlotGuard<'_> {
-            fn drop(&mut self) {
-                if !self.released {
-                    let _ = self.workers.release_export_slot(
-                        self.operation,
-                        self.worker.as_ref(),
-                        self.evict_worker,
-                    );
-                }
-            }
-        }
-
-        self.workers.acquire_export_slot(operation).await?;
-        let mut guard = ExportSlotGuard {
-            workers: &self.workers,
-            operation,
-            worker: None,
-            evict_worker: false,
-            released: false,
-        };
+        let mut guard = self.workers.acquire_export_slot(operation).await?;
         let worker = self.workers.get_or_create_export_worker(|| {
             #[cfg(all(test, not(target_arch = "wasm32")))]
             {

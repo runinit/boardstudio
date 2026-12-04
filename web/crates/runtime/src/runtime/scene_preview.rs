@@ -596,12 +596,16 @@ impl Runtime {
     pub fn prewarm_case_preview_worker(&self, case_scope: &Scope) {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = self.workers.case_preview_worker(case_scope, 0);
+            self.workers.prewarm_case_preview_worker(case_scope);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = case_scope;
         }
+    }
+
+    pub fn has_prewarmed_case_preview_worker(&self, scope: &Scope) -> bool {
+        self.workers.has_prewarmed_case_preview_worker(scope)
     }
 
     /// Whether the mechanical assembly (and canonical PCB preview when shared)
