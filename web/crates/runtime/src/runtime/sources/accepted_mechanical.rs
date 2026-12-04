@@ -202,6 +202,7 @@ impl Runtime {
             return Err("Foreground PCB preview is active".into());
         }
         let (reply, receive) = oneshot::channel();
+        let early = cache_key.map(|_| RefCell::new(Some(oneshot::channel().0)));
         if !lane.submit(
             false,
             PreviewPcbJob {
@@ -212,7 +213,7 @@ impl Runtime {
                 caller: None,
                 is_current: None,
                 reply,
-                early: None,
+                early,
             },
         ) {
             return Err("Foreground PCB preview is active".into());
