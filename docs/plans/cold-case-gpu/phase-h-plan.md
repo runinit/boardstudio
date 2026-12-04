@@ -107,6 +107,13 @@ Goal: the PCB preview never waits behind a mechanical job. Lands before Wave 2, 
 4. **`apply_state_shadows`** (8.8 ms Split 42 vs 3.4 Studio 60): check whether caster selection or contact-shadow rasterization still walks print-layer or board triangles.
 5. **Two-task `canvas_init`** (packet + build, then upload + edges + first draw), only if JSON `maxLoafMs`, `settleMaxLoafMs` and next-tab `ms` all hold (AGENTS; Phase E's revert is the precedent).
 
+**Landed (unmeasured, pending the Radeon 780M run):**
+- `warm_programs` is now `warmProgramsStep(0..8)` (setup, shadow depth, ground, two solid programs, edges, lines, blit/reset); `prewarm_scratch_canvas` yields between steps. `warmPrograms()` stays as the one-call form.
+- Edges are instanced (`renderer/src/wasm/edges.rs`): 24 B per segment, no CPU ribbon. The worker packet drops the ribbon sections (`encode`/`decode_board_local_geometry` lose the ribbon).
+- Scene meshes use `GpuMesh` (`renderer/src/wasm/gpu_mesh.rs`): u16 indices below 65,535 vertices, no normal buffer for flat meshes (print layers), u8 vertex colours linearized in the shader.
+- Contact shadows skip extruded wall triangles of lazily expanded dense bodies (zero projected area, same footprint).
+- Not done: pre-linking programs through raw GL with `KHR_parallel_shader_compile`, and the two-task `canvas_init` split.
+
 ### Wave 4 — Case mount churn (−15 to −25 ms on both demos)
 
 1. Remove duplicate passes: `draft_case_scene` ×2 and `viewport_project_scene` ×2 before `canvas_init`; `case_scene_build`, `case_panel_build`, `case_workspace_render` ×6 each in the content window. Find the signals that re-trigger them and memoize; no new caching layers.

@@ -1,4 +1,6 @@
 mod aa;
+mod edges;
+mod gpu_mesh;
 mod ground;
 mod render;
 mod scene;
@@ -7,6 +9,8 @@ mod scene;
 mod live_preview_tests;
 
 use aa::SupersamplePass;
+use edges::{EdgeInstances, EdgeTemplate};
+use gpu_mesh::GpuMesh;
 use ground::GroundStage;
 use render::{build_live_proxies, shows_all_edges, validate_live_highlights};
 use scene::{
@@ -43,8 +47,13 @@ use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 const WORLD_LINES_GEOMETRY_ID: GeometryId = GeometryId(1);
+const EDGE_INSTANCES_GEOMETRY_ID: GeometryId = GeometryId(2);
+const SLIM_MESH_GEOMETRY_ID: GeometryId = GeometryId(3);
+const SLIM_MESH_COLORED_GEOMETRY_ID: GeometryId = GeometryId(4);
 const GROUND_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4752);
 const SUPERSAMPLE_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4001);
+/// Steps of `warmProgramsStep`; each compiles at most a couple of programs.
+const WARM_PROGRAM_STEPS: u32 = 8;
 
 #[wasm_bindgen(inline_js = r#"
 export function bsRendererPerfNow() {
@@ -419,11 +428,10 @@ struct ModelPlacement {
     color: [u8; 4],
 }
 
+/// Analytic feature-edge segments, shared across canvases and expanded to
+/// quads on the GPU (`EdgeInstances`).
 #[derive(Clone)]
-enum BoardEdges {
-    Segments(Rc<Vec<[[f32; 3]; 2]>>),
-    Ribbon(Rc<CpuMesh>),
-}
+struct BoardEdges(Rc<Vec<[[f32; 3]; 2]>>);
 
 #[derive(Clone)]
 struct SceneObject {
@@ -447,8 +455,8 @@ struct SceneObject {
     model: Option<ModelPlacement>,
     retain_model: bool,
     /// Analytic feature-edge segments (e.g. extruded board body), cached
-    /// across canvases so `ensure_edges` builds the ribbon lazily in one pass
-    /// without triangle-hash extraction.
+    /// across canvases so `ensure_edges` only uploads the instances without
+    /// triangle-hash extraction.
     precomputed_edges: Option<BoardEdges>,
 }
 
@@ -605,14 +613,17 @@ struct RenderObject {
     triangles: RenderTriangles,
     /// Lazily built 64-triangle AABB chunks for objects over 500 triangles.
     pick_chunks: std::cell::OnceCell<Vec<PickChunk>>,
+    /// Walls-free copy of lazily expanded dense meshes for the contact-shadow
+    /// raster (see `shadow_triangles`).
+    shadow_triangles: std::cell::OnceCell<Vec<[Vec3; 3]>>,
     shadow_footprint: std::cell::RefCell<Option<crate::contact_shadow::ShadowFootprint>>,
     local_aabb: Option<(Vec3, Vec3)>,
     finite_shadow_vertices: bool,
     lines: Option<Gm<WorldLines, SectionMaterial>>,
-    edges: Option<Gm<Mesh, SectionMaterial>>,
+    edges: Option<Gm<EdgeInstances, SectionMaterial>>,
     edges_pending: bool,
     precomputed_edges: Option<BoardEdges>,
-    object: Gm<Mesh, SectionMaterial>,
+    object: Gm<GpuMesh, SectionMaterial>,
     /// Accepted board/object placement kept off the vertex buffer so Z-shifts
     /// and board-local mesh caches stay invariant to placement changes.
     base_transform: Mat4,
@@ -637,6 +648,20 @@ impl RenderObject {
             RenderTriangles::PickOnly(mesh, triangles) => {
                 triangles.get_or_init(|| mesh_triangles(mesh))
             }
+        }
+    }
+
+    /// Triangles for the contact-shadow raster of a translation-only pose.
+    /// Lazily expanded dense meshes (the board body) skip triangles with two
+    /// vertices sharing an XY position: extruded walls project to zero area
+    /// and the raster culls them anyway, so the footprint is unchanged while
+    /// roughly half the body is never copied or walked.
+    fn shadow_triangles(&self) -> &[[Vec3; 3]] {
+        match &self.triangles {
+            RenderTriangles::Ready(triangles) => triangles,
+            RenderTriangles::PickOnly(mesh, _) => self
+                .shadow_triangles
+                .get_or_init(|| mesh_triangles_without_walls(mesh)),
         }
     }
 }
@@ -758,6 +783,8 @@ pub struct Renderer {
     section_clip: Option<Vec4>,
     /// Cached vertex shader for `WorldLines`, built once so uploads never allocate a dummy mesh.
     line_vertex_shader: String,
+    /// Corner/index buffers shared by every instanced edge object.
+    edge_template: Rc<EdgeTemplate>,
     /// Set once an explicit pose, preset, orbit, pan or zoom places the camera, so a
     /// `keepCamera` scene that replaces an empty one keeps that pose instead of
     /// re-fitting (the 2D<->3D morph places its pose before the first scene lands).
@@ -804,6 +831,7 @@ impl Renderer {
             },
         )
         .vertex_shader_source();
+        let edge_template = Rc::new(EdgeTemplate::new(&context));
         let mut renderer = Renderer {
             light: DirectionalLight::new(
                 &context,
@@ -884,6 +912,7 @@ impl Renderer {
             live_preview_active: false,
             section_clip: None,
             line_vertex_shader,
+            edge_template,
             camera_placed: false,
             has_rendered: false,
         };
@@ -1178,13 +1207,63 @@ impl Renderer {
         Ok(true)
     }
 
-    /// Compile and link the WebGL2 shader programs on a fresh context using a
-    /// tiny 8×8 synthetic scene (vertex-colored board, opaque/transparent
-    /// bodies, edge ribbon, WorldLines, ground contact shadow, directional
-    /// shadow map, and supersample blit), then reset the renderer to empty.
+    /// Compile and link every WebGL2 shader program on a fresh context in one
+    /// call by running all [`Self::warm_programs_step`] steps back to back.
+    /// Prefer stepping with a yield between calls: the single-call form is one
+    /// ~80 ms main-thread task.
     #[wasm_bindgen(js_name = warmPrograms)]
     pub fn warm_programs(&mut self) -> Result<(), JsValue> {
+        for step in 0..WARM_PROGRAM_STEPS {
+            self.warm_programs_step(step)?;
+        }
+        Ok(())
+    }
+
+    /// Run one step (`0..WARM_PROGRAM_STEPS`, in order) of the program warm-up
+    /// on a tiny 8×8 synthetic scene (vertex-coloured board, opaque and
+    /// transparent bodies, instanced edges, WorldLines, ground contact shadow,
+    /// directional shadow map and the supersample blit), then reset the
+    /// renderer to empty after the last step. Each step compiles at most a
+    /// couple of programs so a caller that yields between steps never holds the
+    /// main thread for the whole warm-up. Returns whether more steps remain.
+    #[wasm_bindgen(js_name = warmProgramsStep)]
+    pub fn warm_programs_step(&mut self, step: u32) -> Result<bool, JsValue> {
         let _span = PerfSpan::new("bs:warm_programs");
+        match step {
+            0 => self.warm_stage_scene()?,
+            1 => self.flush_directional_shadow(),
+            2 => {
+                let target = RenderTarget::screen(&self.context, self.width, self.height);
+                let scissor = self.camera.viewport().into();
+                target.clear_partially(scissor, ClearState::color_and_depth(0., 0., 0., 0., 1.));
+                self.ground
+                    .render(&target, &self.camera, self.fov_y_degrees);
+            }
+            // Vertex-coloured board, then the plain bodies: two solid programs.
+            3 | 4 => {
+                let solids = self
+                    .objects
+                    .iter()
+                    .filter(|o| o.object.geometry.has_colors() == (step == 3))
+                    .map(|o| &o.object);
+                self.warm_draw(solids);
+            }
+            5 => self.warm_draw(self.objects.iter().filter_map(|o| o.edges.as_ref()).take(1)),
+            6 => self.warm_draw(self.objects.iter().filter_map(|o| o.lines.as_ref())),
+            _ => self.warm_finish(),
+        }
+        Ok(step + 1 < WARM_PROGRAM_STEPS)
+    }
+
+    /// Draw `objects` once into the canvas with the scene lights.
+    fn warm_draw<'a>(&self, objects: impl IntoIterator<Item = impl three_d::Object + 'a>) {
+        let lights: [&dyn three_d::Light; 4] = [&self.light, &self.fill, &self.rim, &self.ambient];
+        let target = RenderTarget::screen(&self.context, self.width, self.height);
+        let scissor = self.camera.viewport().into();
+        target.render_partially(scissor, &self.camera, objects, &lights);
+    }
+
+    fn warm_stage_scene(&mut self) -> Result<(), JsValue> {
         self.resize(8, 8);
         let tri_pos = vec![
             Vec3::new(0.0, 0.0, 0.0),
@@ -1258,7 +1337,12 @@ impl Renderer {
             ..DisplayState::default()
         };
         self.accept_scene(synthetic)?;
-        self.flush_directional_shadow();
+        Ok(())
+    }
+
+    /// Compile the supersample blit, then reset back to an empty, unrendered
+    /// state so the first real scene behaves like a brand-new renderer.
+    fn warm_finish(&mut self) {
         if let Some(ss) = self
             .supersample
             .as_ref()
@@ -1268,12 +1352,7 @@ impl Renderer {
             ss_camera.set_viewport(ss.viewport());
             self.render_into(ss.render_target(), &ss_camera);
             ss.blit_to_screen(&self.context);
-        } else {
-            let target = RenderTarget::screen(&self.context, self.width, self.height);
-            self.render_into(&target, &self.camera);
         }
-        // Reset back to an empty, unrendered state so the first real scene
-        // behaves identically to a brand-new renderer.
         self.objects.clear();
         self.board_base = None;
         self.transient_board = None;
@@ -1286,7 +1365,6 @@ impl Renderer {
         self.state = DisplayState::default();
         self.has_rendered = false;
         self.camera_placed = false;
-        Ok(())
     }
 
     #[wasm_bindgen(js_name = render)]
@@ -1834,6 +1912,34 @@ fn mesh_triangles(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
     }
 }
 
+/// `mesh_triangles` minus triangles that project to exactly zero XY area
+/// because two vertices share an XY position (vertical wall quads).
+fn mesh_triangles_without_walls(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
+    let positions = mesh_positions(mesh);
+    let mut kept = Vec::new();
+    let mut push = |a: Vec3, b: Vec3, c: Vec3| {
+        let same_xy = |p: Vec3, q: Vec3| p.x == q.x && p.y == q.y;
+        if !(same_xy(a, b) || same_xy(b, c) || same_xy(a, c)) {
+            kept.push([a, b, c]);
+        }
+    };
+    match &mesh.indices {
+        Indices::None => {
+            for triangle in positions.as_chunks::<3>().0 {
+                push(triangle[0], triangle[1], triangle[2]);
+            }
+        }
+        Indices::U32(indices) => {
+            for triangle in indices.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(|index| positions[index as usize]);
+                push(a, b, c);
+            }
+        }
+        _ => unreachable!("scene mesh indices are U32"),
+    }
+    kept
+}
+
 fn mesh_fingerprint(object: &SceneObject) -> MeshFingerprint {
     if let Some(fingerprint) = object.cached_fingerprint {
         return fingerprint;
@@ -1880,20 +1986,9 @@ fn hash_vectors(hash: &mut impl Hasher, points: &[Vec3]) {
     }
 }
 
-fn edge_mesh_from_triangles(triangles: &[[Vec3; 3]]) -> CpuMesh {
+fn edge_segments_from_triangles(triangles: &[[Vec3; 3]]) -> Vec<[[f32; 3]; 2]> {
     let iter = triangles.iter().map(|tri| tri.map(|p| [p.x, p.y, p.z]));
-    let edges = feature_edges_from_triangles(iter, triangles.len());
-    edge_cpu_mesh_from_segments(&edges)
-}
-
-pub(super) fn edge_cpu_mesh_from_segments(edges: &[[[f32; 3]; 2]]) -> CpuMesh {
-    let ribbon = boardstudio_board_mesh::build_edge_ribbon(edges);
-    CpuMesh {
-        positions: Positions::F32(ribbon.positions.into_iter().map(Vec3::from).collect()),
-        indices: Indices::U32(ribbon.indices),
-        normals: Some(ribbon.normals.into_iter().map(Vec3::from).collect()),
-        ..CpuMesh::default()
-    }
+    feature_edges_from_triangles(iter, triangles.len())
 }
 
 #[derive(Deserialize)]

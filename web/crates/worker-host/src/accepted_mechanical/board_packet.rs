@@ -1,7 +1,6 @@
 use boardstudio_board_mesh::{
     BoardContourInput, BoardGeometryInput, BoardMeshKey, BoardSurfaceInput,
-    board_input_fingerprint, build_board_local_geometry, build_edge_ribbon,
-    encode_board_local_geometry,
+    board_input_fingerprint, build_board_local_geometry, encode_board_local_geometry,
 };
 use boardstudio_model::model::{Contour, PcbPreview, Vec2};
 
@@ -61,10 +60,8 @@ pub(super) fn build(
     // Case board colours are theme-independent. Layout keeps its own geometry path.
     let fingerprint = board_input_fingerprint(&input, "pcb", "");
     let geometry = build_board_local_geometry(&input, "pcb", "")?;
-    let ribbon = build_edge_ribbon(&geometry.feature_edges);
     Ok(encode_board_local_geometry(
         BoardMeshKey { key, fingerprint },
         &geometry,
-        &ribbon,
     ))
 }

@@ -61,7 +61,7 @@ fn cached_board_meshes(
                 &WasmBoardPerfHooks,
             )
             .map_err(|error| JsValue::from_str(&error))?;
-            Ok(cached_board_meshes_from_geometry(geometry, key, None))
+            Ok(cached_board_meshes_from_geometry(geometry, key))
         })
     })
 }
@@ -152,16 +152,11 @@ fn decode_prebuilt_board(prebuilt: &PrebuiltBoardInput) -> Result<CachedBoardMes
     if header.key.key != prebuilt.key {
         return Err("Stale prebuilt board mesh".into());
     }
-    let (key, geometry, ribbon) = header.decode(&BrowserBoardSections {
+    let (key, geometry) = header.decode(&BrowserBoardSections {
         buffer: &prebuilt.buffer,
         payload,
     })?;
-    let ribbon = cpu_mesh_from_parts(ribbon.positions, ribbon.normals, None, Some(ribbon.indices));
-    Ok(cached_board_meshes_from_geometry(
-        geometry,
-        key.fingerprint,
-        Some(ribbon),
-    ))
+    Ok(cached_board_meshes_from_geometry(geometry, key.fingerprint))
 }
 
 struct WasmBoardPerfHooks;
@@ -218,7 +213,6 @@ fn scene_object_from_cpu_mesh(
 fn cached_board_meshes_from_geometry(
     geometry: BoardLocalGeometry,
     board_key: u64,
-    ribbon: Option<CpuMesh>,
 ) -> CachedBoardMeshes {
     let body_mesh = cpu_mesh_from_parts(
         geometry.body.positions,
@@ -229,10 +223,7 @@ fn cached_board_meshes_from_geometry(
     let mut board_body =
         scene_object_from_cpu_mesh("pcb", body_mesh, srgba(BOARD_BODY_COLOR), 0.78, 0.0);
     board_body.groups.push("PCB".into());
-    board_body.precomputed_edges = Some(match ribbon {
-        Some(ribbon) => BoardEdges::Ribbon(Rc::new(ribbon)),
-        None => BoardEdges::Segments(Rc::new(geometry.feature_edges)),
-    });
+    board_body.precomputed_edges = Some(BoardEdges(Rc::new(geometry.feature_edges)));
 
     let mut selection_strokes = geometry
         .selection_strokes

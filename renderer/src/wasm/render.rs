@@ -296,7 +296,7 @@ impl Renderer {
             .collect();
         for item in &mut self.proxies {
             item.visible = object_visible(item, &self.state, &self.focused_ids);
-            ensure_edges(&self.context, item, &self.state, false);
+            ensure_edges(&self.context, &self.edge_template, item, &self.state, false);
             let highlight = self.live_highlights.get(&item.id).copied();
             apply_object_state(
                 item,
@@ -313,7 +313,7 @@ impl Renderer {
     pub(super) fn apply_handle_state(&mut self) {
         for item in &mut self.handles {
             item.visible = object_visible(item, &self.state, &self.focused_ids);
-            ensure_edges(&self.context, item, &self.state, false);
+            ensure_edges(&self.context, &self.edge_template, item, &self.state, false);
             let highlight = self.live_highlights.get(&item.id).copied();
             apply_object_state(
                 item,
@@ -417,7 +417,7 @@ impl Renderer {
             .collect::<Vec<_>>();
         for item in &mut objects {
             item.visible = object_visible(item, &self.state, &self.focused_ids);
-            ensure_edges(&self.context, item, &self.state, true);
+            ensure_edges(&self.context, &self.edge_template, item, &self.state, true);
             let highlight = self.live_highlights.get(&item.id).copied();
             apply_object_state(
                 item,
@@ -510,12 +510,12 @@ impl Renderer {
                 .iter_mut()
                 .chain(self.transient_board.iter_mut().flatten())
             {
-                ensure_edges(&self.context, item, &self.state, true);
+                ensure_edges(&self.context, &self.edge_template, item, &self.state, true);
                 let highlight = self.live_highlights.get(&item.id).copied();
                 apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
             }
             for item in self.handles.iter_mut().chain(&mut self.proxies) {
-                ensure_edges(&self.context, item, &self.state, false);
+                ensure_edges(&self.context, &self.edge_template, item, &self.state, false);
                 let highlight = self.live_highlights.get(&item.id).copied();
                 apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
             }
@@ -649,7 +649,7 @@ impl Renderer {
     }
 
     pub(super) fn upload(&self, item: SceneObject, fingerprint: MeshFingerprint) -> RenderObject {
-        let geometry = Mesh::new(&self.context, &item.mesh);
+        let geometry = GpuMesh::new(&self.context, &item.mesh);
         let print_layer = is_print_layer(&item.groups);
         let has_precomputed_edges = item.precomputed_edges.is_some();
         let mut finite_shadow_vertices = true;
@@ -732,6 +732,7 @@ impl Renderer {
             visible: true,
             triangles,
             pick_chunks: std::cell::OnceCell::new(),
+            shadow_triangles: std::cell::OnceCell::new(),
             shadow_footprint: Default::default(),
             local_aabb,
             finite_shadow_vertices,
@@ -818,9 +819,6 @@ fn accepted_placement(mut old: RenderObject, item: SceneObject) -> RenderObject 
     old.model = item.model;
     old.base_transform = item.base_transform;
     old.pcb_placed = item.pcb_placed;
-    if old.edges_pending && matches!(item.precomputed_edges, Some(BoardEdges::Ribbon(_))) {
-        old.precomputed_edges = item.precomputed_edges;
-    }
     // A new scene is the accepted placement; live poses never carry over.
     old.pose = Mat4::identity();
     old
@@ -854,6 +852,7 @@ pub(super) fn displays_edges(
 
 fn ensure_edges(
     context: &three_d::core::Context,
+    template: &Rc<EdgeTemplate>,
     item: &mut RenderObject,
     state: &DisplayState,
     is_scene_object: bool,
@@ -863,22 +862,19 @@ fn ensure_edges(
     }
     item.edges_pending = false;
     let generated;
-    let edge_cpu = match &item.precomputed_edges {
-        Some(BoardEdges::Ribbon(ribbon)) => ribbon.as_ref(),
-        precomputed => {
-            generated = match precomputed {
-                Some(BoardEdges::Segments(segments)) => edge_cpu_mesh_from_segments(segments),
-                _ => edge_mesh_from_triangles(item.triangles()),
-            };
+    let segments = match &item.precomputed_edges {
+        Some(BoardEdges(segments)) => segments.as_slice(),
+        None => {
+            generated = edge_segments_from_triangles(item.triangles());
             &generated
         }
     };
-    if matches!(&edge_cpu.indices, Indices::U32(indices) if indices.is_empty()) {
+    if segments.is_empty() {
         return;
     }
     let edge_material = Renderer::line_material(context);
     item.edges = Some(Gm::new(
-        Mesh::new(context, edge_cpu),
+        EdgeInstances::new(context, template, segments),
         SectionMaterial {
             physical: edge_material,
             section: None,

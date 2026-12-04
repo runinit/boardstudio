@@ -1,0 +1,198 @@
+//! Instanced feature-edge geometry: one instance per segment (two `vec3`
+//! endpoints, 24 bytes) expanded in the vertex shader to two crossed quads
+//! (8 vertices, 12 indices per segment, the layout the CPU edge ribbon used),
+//! so nothing is built, hashed or uploaded per segment beyond its endpoints.
+
+use super::*;
+use three_d::{ElementBuffer, InstanceBuffer};
+
+/// Half-width of each edge quad in board millimetres.
+const EDGE_HALF_WIDTH: f32 = 0.075;
+/// Padding that covers both quads' corner offsets around a segment's AABB.
+const EDGE_AABB_PAD: f32 = EDGE_HALF_WIDTH * std::f32::consts::SQRT_2;
+
+const EDGE_VERTEX_SHADER: &str = "
+uniform mat4 viewProjection;
+uniform mat4 modelMatrix;
+uniform mat4 normalMatrix;
+in float corner;
+in vec3 seg_a;
+in vec3 seg_b;
+out vec3 pos;
+out vec3 nor;
+out vec4 col;
+flat out int instance_id;
+
+vec3 unit(vec3 v) {
+    float len = length(v);
+    return len == 0.0 ? vec3(0.0) : v / len;
+}
+
+// Two quads at +-delta around the segment, with `perpendicular` and `other`
+// crossed so the line reads from any angle. Quad corners: a-d, b-d, b+d, a+d.
+void main() {
+    vec3 dir = unit(seg_b - seg_a);
+    vec3 axis = abs(dir.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+    vec3 perpendicular = unit(cross(dir, axis)) * 0.075;
+    vec3 other = unit(cross(dir, perpendicular)) * 0.075;
+    int c = int(corner);
+    int k = c & 3;
+    vec3 delta = c < 4 ? perpendicular : other;
+    vec3 base = (k == 0 || k == 3) ? seg_a : seg_b;
+    vec3 local = base + delta * (k < 2 ? -1.0 : 1.0);
+    vec4 worldPosition = modelMatrix * vec4(local, 1.0);
+    gl_Position = viewProjection * worldPosition;
+    pos = worldPosition.xyz / worldPosition.w;
+    nor = unit(mat3(normalMatrix) * unit(cross(dir, delta)));
+    col = vec4(1.0);
+    instance_id = gl_InstanceID;
+}
+";
+
+/// Per-corner template and indices shared by every edge object of a renderer.
+pub(super) struct EdgeTemplate {
+    corners: VertexBuffer<f32>,
+    indices: ElementBuffer<u8>,
+}
+
+impl EdgeTemplate {
+    pub(super) fn new(context: &three_d::core::Context) -> Self {
+        Self {
+            corners: VertexBuffer::new_with_data(
+                context,
+                &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+            ),
+            indices: ElementBuffer::new_with_data(context, &[0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
+        }
+    }
+}
+
+pub(super) struct EdgeInstances {
+    context: three_d::core::Context,
+    template: Rc<EdgeTemplate>,
+    start: InstanceBuffer<Vec3>,
+    end: InstanceBuffer<Vec3>,
+    count: u32,
+    aabb: AxisAlignedBoundingBox,
+    transformation: Mat4,
+}
+
+impl EdgeInstances {
+    pub(super) fn new(
+        context: &three_d::core::Context,
+        template: &Rc<EdgeTemplate>,
+        segments: &[[[f32; 3]; 2]],
+    ) -> Self {
+        let mut start = Vec::with_capacity(segments.len());
+        let mut end = Vec::with_capacity(segments.len());
+        let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut high = -low;
+        for &[a, b] in segments {
+            let (a, b) = (Vec3::from(a), Vec3::from(b));
+            for point in [a, b] {
+                low.x = low.x.min(point.x);
+                low.y = low.y.min(point.y);
+                low.z = low.z.min(point.z);
+                high.x = high.x.max(point.x);
+                high.y = high.y.max(point.y);
+                high.z = high.z.max(point.z);
+            }
+            start.push(a);
+            end.push(b);
+        }
+        let pad = Vec3::new(EDGE_AABB_PAD, EDGE_AABB_PAD, EDGE_AABB_PAD);
+        Self {
+            context: context.clone(),
+            template: template.clone(),
+            start: InstanceBuffer::new_with_data(context, &start),
+            end: InstanceBuffer::new_with_data(context, &end),
+            count: segments.len() as u32,
+            aabb: AxisAlignedBoundingBox::new_with_positions(&[low - pad, high + pad]),
+            transformation: Mat4::identity(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn transformation(&self) -> Mat4 {
+        self.transformation
+    }
+
+    pub(super) fn set_transformation(&mut self, transformation: Mat4) {
+        self.transformation = transformation;
+    }
+}
+
+impl<'a> IntoIterator for &'a EdgeInstances {
+    type Item = &'a dyn Geometry;
+    type IntoIter = std::iter::Once<&'a dyn Geometry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        std::iter::once(self)
+    }
+}
+
+impl Geometry for EdgeInstances {
+    fn aabb(&self) -> AxisAlignedBoundingBox {
+        self.aabb.transformed(self.transformation)
+    }
+
+    fn animate(&mut self, _time: f32) {}
+
+    fn draw(&self, viewer: &dyn Viewer, program: &Program, render_states: RenderStates) {
+        if self.count == 0 {
+            return;
+        }
+        let Some(inverse) = self.transformation.invert() else {
+            return;
+        };
+        program.use_uniform_if_required("normalMatrix", inverse.transpose());
+        program.use_uniform("viewProjection", viewer.projection() * viewer.view());
+        program.use_uniform("modelMatrix", self.transformation);
+        program.use_vertex_attribute("corner", &self.template.corners);
+        program.use_instance_attribute("seg_a", &self.start);
+        program.use_instance_attribute("seg_b", &self.end);
+        program.draw_elements_instanced(
+            render_states,
+            viewer.viewport(),
+            &self.template.indices,
+            self.count,
+        );
+    }
+
+    fn vertex_shader_source(&self) -> String {
+        EDGE_VERTEX_SHADER.to_owned()
+    }
+
+    fn id(&self) -> GeometryId {
+        EDGE_INSTANCES_GEOMETRY_ID
+    }
+
+    fn render_with_material(
+        &self,
+        material: &dyn Material,
+        viewer: &dyn Viewer,
+        lights: &[&dyn Light],
+    ) {
+        let _ =
+            three_d::renderer::render_with_material(&self.context, viewer, &self, material, lights);
+    }
+
+    fn render_with_effect(
+        &self,
+        material: &dyn Effect,
+        viewer: &dyn Viewer,
+        lights: &[&dyn Light],
+        color_texture: Option<ColorTexture>,
+        depth_texture: Option<DepthTexture>,
+    ) {
+        let _ = three_d::renderer::render_with_effect(
+            &self.context,
+            viewer,
+            self,
+            material,
+            lights,
+            color_texture,
+            depth_texture,
+        );
+    }
+}

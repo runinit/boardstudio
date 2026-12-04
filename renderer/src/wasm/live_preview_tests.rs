@@ -1177,8 +1177,7 @@ fn pcb_board_cache_ignores_theme_while_updating_selection_color() {
 fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
     use boardstudio_board_mesh::{
         BoardContourInput, BoardGeometryInput, BoardMeshKey, BoardSurfaceInput,
-        board_input_fingerprint, build_board_local_geometry, build_edge_ribbon,
-        encode_board_local_geometry,
+        board_input_fingerprint, build_board_local_geometry, encode_board_local_geometry,
     };
     let outline = [[0., 0.], [24., 0.], [24., 12.], [0., 12.]];
     let hole = [[3., 3.], [5., 3.], [5., 5.], [3., 5.]].to_vec();
@@ -1201,7 +1200,6 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
         }],
     };
     let geometry = build_board_local_geometry(&input, "pcb", "light").unwrap();
-    let ribbon = build_edge_ribbon(&geometry.feature_edges);
     let key = "prebuilt-board-scene-parity";
     let binary = encode_board_local_geometry(
         BoardMeshKey {
@@ -1209,7 +1207,6 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
             fingerprint: board_input_fingerprint(&input, "pcb", "light"),
         },
         &geometry,
-        &ribbon,
     );
     let buffer = js_sys::Uint8Array::from(binary.as_slice()).buffer();
     let scene = |board| {
@@ -1267,10 +1264,11 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
     let body =
         |object: &&RenderObject| object.id == "pcb" && is_board_body(&object.id, &object.groups);
     let board = worker.objects.iter().find(body).unwrap();
-    let Some(BoardEdges::Ribbon(ribbon)) = &board.precomputed_edges else {
-        panic!("worker board should retain the uploaded edge ribbon source");
+    let Some(BoardEdges(segments)) = &board.precomputed_edges else {
+        panic!("worker board should retain the uploaded edge segments");
     };
-    let ribbon = ribbon.clone();
+    assert_eq!(segments.len(), geometry.feature_edges.len());
+    let segments = segments.clone();
     worker
         .set_state(js_obj([("mode", "wireframe".into())]).into())
         .unwrap();
@@ -1282,9 +1280,44 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
     assert!(restored.set_scene(saved.into()).unwrap());
     assert_eq!(objects(&restored), expected);
     let board = restored.objects.iter().find(body).unwrap();
-    let Some(BoardEdges::Ribbon(restored_ribbon)) = &board.precomputed_edges else {
-        panic!("restored board should reuse the cached ribbon");
+    let Some(BoardEdges(restored_segments)) = &board.precomputed_edges else {
+        panic!("restored board should reuse the cached edge segments");
     };
-    assert!(Rc::ptr_eq(&ribbon, restored_ribbon));
+    assert!(Rc::ptr_eq(&segments, restored_segments));
     assert_eq!(buffer.byte_length() as usize, binary.len());
+}
+
+#[wasm_bindgen_test]
+fn slim_mesh_flat_normal_detection_requires_bit_identical_vectors() {
+    use super::gpu_mesh::flat_normal;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    assert_eq!(flat_normal(&[up, up, up]), Some(up));
+    assert_eq!(flat_normal(&[up, Vec3::new(0.0, 0.0, -1.0)]), None);
+    assert_eq!(
+        flat_normal(&[up, Vec3::new(0.0, 0.0, 1.0 + f32::EPSILON)]),
+        None
+    );
+    assert_eq!(flat_normal(&[]), None);
+}
+
+#[wasm_bindgen_test]
+fn shadow_triangles_skip_wall_quads_but_keep_every_horizontal_triangle() {
+    // A square cap (two triangles) with one wall quad below its first edge.
+    let positions = vec![
+        Vec3::new(0., 0., 1.),
+        Vec3::new(4., 0., 1.),
+        Vec3::new(4., 4., 1.),
+        Vec3::new(0., 4., 1.),
+        Vec3::new(0., 0., 0.),
+        Vec3::new(4., 0., 0.),
+    ];
+    let mesh = CpuMesh {
+        positions: Positions::F32(positions),
+        indices: Indices::U32(vec![0, 1, 2, 0, 2, 3, 0, 4, 5, 0, 5, 1]),
+        ..CpuMesh::default()
+    };
+    let kept = mesh_triangles_without_walls(&mesh);
+    let full = mesh_triangles(&mesh);
+    assert_eq!(full.len(), 4);
+    assert_eq!(kept, full[..2]);
 }

@@ -75,13 +75,6 @@ pub struct BoardLocalGeometry {
     pub holes: Vec<Vec<[f32; 2]>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct EdgeRibbonGeometry {
-    pub positions: Vec<[f32; 3]>,
-    pub normals: Vec<[f32; 3]>,
-    pub indices: Vec<u32>,
-}
-
 #[inline]
 pub fn srgba_bytes(color: [f32; 4]) -> [u8; 4] {
     color.map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8)
@@ -362,41 +355,6 @@ pub fn build_board_local_geometry_with_hooks(
     })
 }
 
-pub fn build_edge_ribbon(edges: &[[[f32; 3]; 2]]) -> EdgeRibbonGeometry {
-    // Every edge expands to a fixed 8-vertex / 12-index ribbon pair, so the
-    // buffers below never reallocate.
-    let mut positions = Vec::with_capacity(edges.len() * 8);
-    let mut normals = Vec::with_capacity(edges.len() * 8);
-    let mut indices = Vec::with_capacity(edges.len() * 12);
-    for &[a, b] in edges {
-        let direction = normalize3(sub3(b, a));
-        let axis = if direction[2].abs() < 0.9 {
-            [0.0, 0.0, 1.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        };
-        let perpendicular = scale3(normalize3(cross3(direction, axis)), 0.075);
-        let other = scale3(normalize3(cross3(direction, perpendicular)), 0.075);
-        for delta in [perpendicular, other] {
-            let start = positions.len() as u32;
-            let normal = normalize3(cross3(direction, delta));
-            positions.extend([
-                sub3(a, delta),
-                sub3(b, delta),
-                add3(b, delta),
-                add3(a, delta),
-            ]);
-            normals.extend([normal; 4]);
-            indices.extend([start, start + 1, start + 2, start, start + 2, start + 3]);
-        }
-    }
-    EdgeRibbonGeometry {
-        positions,
-        normals,
-        indices,
-    }
-}
-
 fn omit_sequential_indices(positions_len: usize, indices: Vec<u32>) -> Option<Vec<u32>> {
     if indices.len() == positions_len
         && indices
@@ -420,41 +378,6 @@ fn append_mesh(
     target_positions.extend(mesh.positions);
     target_normals.extend(mesh.normals);
     target_indices.extend(mesh.indices.into_iter().map(|index| offset + index));
-}
-
-#[inline]
-fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-#[inline]
-fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-fn scale3(v: [f32; 3], s: f32) -> [f32; 3] {
-    [v[0] * s, v[1] * s, v[2] * s]
-}
-
-#[inline]
-fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-#[inline]
-fn normalize3(v: [f32; 3]) -> [f32; 3] {
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if len == 0.0 {
-        [0.0; 3]
-    } else {
-        let inv = 1.0 / len;
-        [v[0] * inv, v[1] * inv, v[2] * inv]
-    }
 }
 
 pub fn board_input_fingerprint(
@@ -560,10 +483,5 @@ mod tests {
         assert_eq!(geom.selection_strokes.len(), 1);
         assert!(!geom.feature_edges.is_empty());
         assert_eq!(geom.holes.len(), 1);
-
-        let ribbon = build_edge_ribbon(&geom.feature_edges);
-        assert_eq!(ribbon.positions.len(), geom.feature_edges.len() * 8);
-        assert_eq!(ribbon.normals.len(), geom.feature_edges.len() * 8);
-        assert_eq!(ribbon.indices.len(), geom.feature_edges.len() * 12);
     }
 }

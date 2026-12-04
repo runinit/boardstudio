@@ -2,7 +2,6 @@
 
 use crate::{
     BoardBodyGeometry, BoardLocalGeometry, BoardPrintLayerGeometry, BoardSelectionStrokeGeometry,
-    EdgeRibbonGeometry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +44,6 @@ pub struct BoardMeshHeader {
     print_layers: Vec<PrintLayer>,
     selection_strokes: Vec<Mesh>,
     feature_edges: Section,
-    ribbon: Mesh,
     holes: Vec<Section>,
 }
 
@@ -115,11 +113,7 @@ impl Payload {
     }
 }
 
-pub fn encode_board_local_geometry(
-    key: BoardMeshKey,
-    geometry: &BoardLocalGeometry,
-    ribbon: &EdgeRibbonGeometry,
-) -> Vec<u8> {
+pub fn encode_board_local_geometry(key: BoardMeshKey, geometry: &BoardLocalGeometry) -> Vec<u8> {
     let mut payload = Payload::default();
     let header = BoardMeshHeader {
         key,
@@ -147,7 +141,6 @@ pub fn encode_board_local_geometry(
             .map(|mesh| payload.mesh(&mesh.positions, &mesh.normals, mesh.indices.as_deref()))
             .collect(),
         feature_edges: payload.section(&geometry.feature_edges),
-        ribbon: payload.mesh(&ribbon.positions, &ribbon.normals, Some(&ribbon.indices)),
         holes: geometry
             .holes
             .iter()
@@ -249,7 +242,7 @@ impl BoardMeshHeader {
     pub fn decode(
         self,
         source: &impl BoardMeshSections,
-    ) -> Result<(BoardMeshKey, BoardLocalGeometry, EdgeRibbonGeometry), String> {
+    ) -> Result<(BoardMeshKey, BoardLocalGeometry), String> {
         let body = self.body.decode(source)?;
         let colors = self.colors.read(source.payload_len(), 4, |offset, count| {
             source.colors(offset, count)
@@ -257,12 +250,6 @@ impl BoardMeshHeader {
         if colors.len() != body.positions.len() {
             return Err("Invalid board mesh colors".into());
         }
-        let ribbon = self.ribbon.decode(source)?;
-        let ribbon = EdgeRibbonGeometry {
-            positions: ribbon.positions,
-            normals: ribbon.normals,
-            indices: ribbon.indices.ok_or("Missing edge ribbon indices")?,
-        };
         let feature_edges = self
             .feature_edges
             .floats::<6>(source)?
@@ -308,7 +295,6 @@ impl BoardMeshHeader {
                     .map(|section| section.floats(source))
                     .collect::<Result<_, _>>()?,
             },
-            ribbon,
         ))
     }
 }
@@ -343,7 +329,7 @@ impl BoardMeshSections for ByteSections<'_> {
 
 pub fn decode_board_local_geometry(
     packet: &[u8],
-) -> Result<(BoardMeshKey, BoardLocalGeometry, EdgeRibbonGeometry), String> {
+) -> Result<(BoardMeshKey, BoardLocalGeometry), String> {
     let prefix = packet
         .first_chunk()
         .ok_or("Missing board mesh header length")?;

@@ -74,20 +74,46 @@ pub async fn prewarm_scratch_canvas() {
     // Yield between WebGL2 context creation and shader compilation so neither
     // task spikes LoAF on its own.
     gloo_timers::future::TimeoutFuture::new(0).await;
-    let pool_full_or_has_scratch = WARM_POOL.with(|pool| {
-        let pool = pool.borrow();
-        pool.len() >= WARM_POOL_CAPACITY
-            || pool.iter().any(|existing| {
-                !existing.disposed.get()
-                    && !existing.lost.get()
-                    && existing.scene_key.borrow().is_none()
-            })
-    });
-    if pool_full_or_has_scratch || canvas.disposed.get() || canvas.lost.get() {
+    let pool_full_or_has_scratch = || {
+        WARM_POOL.with(|pool| {
+            let pool = pool.borrow();
+            pool.len() >= WARM_POOL_CAPACITY
+                || pool.iter().any(|existing| {
+                    !existing.disposed.get()
+                        && !existing.lost.get()
+                        && existing.scene_key.borrow().is_none()
+                })
+        })
+    };
+    if pool_full_or_has_scratch() || canvas.disposed.get() || canvas.lost.get() {
         let _ = dispose_canvas(&canvas);
         return;
     }
-    if canvas.has_method("warmPrograms") && host.call("warmPrograms", &[]).is_err() {
+    if canvas.has_method("warmProgramsStep") {
+        // One or two programs per step with a yield between them, so the
+        // warm-up never lands as a single ~80 ms main-thread task.
+        let mut step = 0_u32;
+        loop {
+            match host.call("warmProgramsStep", &[step.into()]) {
+                Ok(more) if more.as_bool() == Some(true) => step += 1,
+                Ok(_) => break,
+                Err(_) => {
+                    let _ = dispose_canvas(&canvas);
+                    return;
+                }
+            }
+            gloo_timers::future::TimeoutFuture::new(0).await;
+            // Another prewarm may have parked a scratch canvas meanwhile.
+            if pool_full_or_has_scratch() || canvas.disposed.get() || canvas.lost.get() {
+                let _ = dispose_canvas(&canvas);
+                return;
+            }
+        }
+        if pool_full_or_has_scratch() {
+            let _ = dispose_canvas(&canvas);
+            return;
+        }
+    } else if canvas.has_method("warmPrograms") && host.call("warmPrograms", &[]).is_err() {
         let _ = dispose_canvas(&canvas);
         return;
     }

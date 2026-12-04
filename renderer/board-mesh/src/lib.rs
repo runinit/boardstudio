@@ -12,9 +12,9 @@ pub use wire::{
 
 pub use board::{
     BoardBodyGeometry, BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardPerfHooks,
-    BoardPrintLayerGeometry, BoardSelectionStrokeGeometry, BoardSurfaceInput, EdgeRibbonGeometry,
-    NoopBoardPerfHooks, board_body_colors, board_input_fingerprint, build_board_local_geometry,
-    build_board_local_geometry_with_hooks, build_edge_ribbon, srgba_bytes,
+    BoardPrintLayerGeometry, BoardSelectionStrokeGeometry, BoardSurfaceInput, NoopBoardPerfHooks,
+    board_body_colors, board_input_fingerprint, build_board_local_geometry,
+    build_board_local_geometry_with_hooks, srgba_bytes,
 };
 pub use geometry::{
     BoardContour, MeshData, SurfaceClipper, append_retained_drills, board_mesh,

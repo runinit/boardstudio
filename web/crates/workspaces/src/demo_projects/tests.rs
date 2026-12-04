@@ -1002,7 +1002,7 @@ fn worker_board_packets_round_trip_the_two_case_demos() {
     use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
     use boardstudio_board_mesh::{
         BoardContourInput, BoardGeometryInput, BoardSurfaceInput, board_input_fingerprint,
-        build_board_local_geometry, build_edge_ribbon, decode_board_local_geometry,
+        build_board_local_geometry, decode_board_local_geometry,
     };
     use boardstudio_model::model::{Contour, PcbPreview};
     use boardstudio_web_runtime::{
@@ -1109,17 +1109,12 @@ fn worker_board_packets_round_trip_the_two_case_demos() {
                 "Split 42 covers retained drills"
             );
         }
-        let (key, geometry, ribbon) = decode_board_local_geometry(&binary).unwrap();
+        let (key, geometry) = decode_board_local_geometry(&binary).unwrap();
         assert_eq!(key.key, name);
         assert_eq!(
             key.fingerprint,
             board_input_fingerprint(&input, "pcb", "dark")
         );
         assert_eq!(geometry, expected, "{name} local geometry");
-        assert_eq!(
-            ribbon,
-            build_edge_ribbon(&expected.feature_edges),
-            "{name} edge ribbon"
-        );
     }
 }
