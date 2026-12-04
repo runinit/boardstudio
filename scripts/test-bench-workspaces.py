@@ -153,6 +153,15 @@ class BenchWorkspacesTests(unittest.TestCase):
         ):
             self.assertIn(token, bench.MEASURE + bench.SETTLE_SCRIPT)
 
+    def test_edit_to_case_selects_with_pointer_events_and_verifies_nudge(self):
+        script = bench.SELECT_PART_SCRIPT
+        self.assertLess(script.index("'pointerdown'"), script.index("'pointerup'"))
+        for token in ("pointerId: 1", "isPrimary: true", "button: 0", "getBoundingClientRect()", "clientX", "clientY"):
+            self.assertIn(token, script)
+        self.assertNotIn("'click'", script)
+        self.assertIn("ArrowRight", bench.NUDGE_PART_SCRIPT)
+        self.assertIn("after !== before", bench.NUDGE_PART_SCRIPT)
+
 
 if __name__ == "__main__":
     unittest.main()

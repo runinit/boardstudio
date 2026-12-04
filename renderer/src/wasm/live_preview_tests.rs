@@ -1207,7 +1207,8 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
             fingerprint: board_input_fingerprint(&input, "pcb", "light"),
         },
         &geometry,
-    );
+    )
+    .unwrap();
     let buffer = js_sys::Uint8Array::from(binary.as_slice()).buffer();
     let scene = |board| {
         js_obj([

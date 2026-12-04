@@ -1,7 +1,8 @@
 use super::*;
 use boardstudio_board_mesh::{
     BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardMeshHeader, BoardMeshSections,
-    BoardPerfHooks, BoardSurfaceInput, board_input_fingerprint, board_mesh_header_bounds,
+    BoardPerfHooks, BoardSurfaceInput, board_body_palette, board_input_fingerprint,
+    board_mesh_header_bounds, board_selection_stroke, srgba_bytes,
 };
 use std::cell::RefCell;
 
@@ -45,10 +46,16 @@ fn cached_board_meshes(
     if board_style == "pcb"
         && let Some(prebuilt) = &board.prebuilt
     {
-        return cache_board_meshes(
+        let decoded = cache_board_meshes(
             BoardCacheKey::Prebuilt(std::borrow::Cow::Borrowed(&prebuilt.key)),
             || decode_prebuilt_board(prebuilt).map_err(|error| JsValue::from_str(&error)),
         );
+        if decoded.is_ok() {
+            return decoded;
+        }
+        // Contours arrive with every prebuilt packet, so an undecodable or
+        // stale packet still draws the board from them instead of a blank canvas.
+        perf_measure("bs:board_prebuilt_fallback", perf_now());
     }
     with_board_geometry_input(board, |input| {
         let key = board_input_fingerprint(input, board_style, theme);
@@ -370,8 +377,8 @@ fn is_keycap_id(id: &str) -> bool {
     is_keycap_body_id(id) || is_keycap_legend_id(id)
 }
 
-/// The board body tessellated from `contours` in world space. Layout 3D mode
-/// uses OpenDesign's soft mint-sage surface; PCB/Case modes keep solder-mask green.
+/// The board body tessellated from `contours` in world space, coloured by
+/// [`board_body_palette`].
 pub(super) fn board_body_mesh(
     contours: &[BoardContour<'_>],
     thickness: f32,
@@ -380,15 +387,7 @@ pub(super) fn board_body_mesh(
     theme: &str,
 ) -> Result<MeshData, JsValue> {
     let mut mesh = board_mesh(contours, thickness).map_err(|error| JsValue::from_str(&error))?;
-    let (face_color, edge_color) = if board_style == "layout" {
-        if theme == "dark" {
-            ([0.125, 0.255, 0.215], [0.19, 0.36, 0.30])
-        } else {
-            ([0.825, 0.922, 0.882], [0.665, 0.805, 0.745])
-        }
-    } else {
-        ([0.14, 0.40, 0.25], [0.50, 0.41, 0.26])
-    };
+    let (face_color, edge_color) = board_body_palette(board_style, theme);
     mesh.colors = Some(
         mesh.normals
             .iter()
@@ -413,14 +412,11 @@ pub(super) fn board_selection_meshes(
 ) -> Result<Vec<MeshData>, JsValue> {
     let mut meshes = Vec::new();
     for contour in contours.iter().filter(|contour| !contour.hole) {
-        let points = &contour.points;
-        if points.len() < 3 {
+        let Some(mut outline) = board_selection_stroke(&contour.points, thickness)
+            .map_err(|error| JsValue::from_str(&error))?
+        else {
             continue;
-        }
-        let mut boundary = points.clone();
-        boundary.push(points[0]);
-        let mut outline = stroke_mesh(&boundary, 0.3, thickness + 0.1, [0.0, 0.0, 1.0])
-            .map_err(|error| JsValue::from_str(&error))?;
+        };
         translate_mesh(&mut outline, pcb_transform);
         meshes.push(outline);
     }
@@ -1001,8 +997,7 @@ fn mesh_object(
 }
 
 pub(super) fn srgba(color: [f32; 4]) -> Srgba {
-    let [r, g, b, a] = color.map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8);
-    Srgba::new(r, g, b, a)
+    srgba_from_bytes(srgba_bytes(color))
 }
 
 fn vertex_colors(colors: &[[f32; 3]]) -> Vec<Srgba> {

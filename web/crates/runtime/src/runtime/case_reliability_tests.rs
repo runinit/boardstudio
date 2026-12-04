@@ -1291,3 +1291,23 @@ async fn select_abort_first<'a, A, B>(
     })
     .await
 }
+
+#[test]
+fn authored_worker_request_contours_match_case_scene_base() {
+    use crate::case_preview::{CasePreviewRequest, accept_native_preview, capture_native_preview};
+
+    let runtime = open(generated_case_document());
+    let accepted = runtime.accepted_snapshot().unwrap();
+    let scope = runtime.scope().unwrap();
+    let capture = capture_native_preview(&accepted, &scope, 1, "contours".into()).unwrap();
+    let CasePreviewRequest::Authored(request) = &capture.request else {
+        panic!("the generated board is authored");
+    };
+    // The worker builds prebuilt meshes from `request.contours`, while the
+    // renderer's live outline and fallback read the scene base's contours.
+    let sent = request.contours.clone();
+    assert!(!sent.is_empty());
+    let preview = boardstudio_core::artifact::preview_pcb((**request).clone()).unwrap();
+    let snapshot = accept_native_preview(capture, preview).unwrap();
+    assert_eq!(snapshot.pcb.contours(), sent.as_slice());
+}

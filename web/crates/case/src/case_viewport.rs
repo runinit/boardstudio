@@ -215,20 +215,25 @@ pub(crate) fn use_case_scenes(
     // the built draft with its inputs so the second pass returns the same `Rc`:
     // a fresh one re-projects the viewport for an identical draft.
     let built_draft = use_hook(|| Rc::new(RefCell::new(None::<BuiltDraft>)));
+    // Release the draft once nothing can show it: its owner or assembly left,
+    // or the exact scene replaced it.
+    if exact.is_some() || draft_owner.is_none() || assembly.is_none() {
+        built_draft.borrow_mut().take();
+    }
     let draft_scene = use_memo(use_reactive((&draft_owner, &assembly_ptr), {
         let runtime = runtime.clone();
         move |(owner, _)| {
             let owner = owner?;
             let assembly = assembly.as_ref()?;
+            let snapshot = runtime.with_model(|model| model.accepted.clone())?;
+            if !owner.is_current(runtime.scope().as_ref(), Some(&snapshot), None) {
+                return None;
+            }
             if let Some(built) = built_draft.borrow().as_ref()
                 && built.owner == owner
                 && Rc::ptr_eq(&built.assembly, assembly)
             {
                 return Some(built.scene.clone());
-            }
-            let snapshot = runtime.with_model(|model| model.accepted.clone())?;
-            if !owner.is_current(runtime.scope().as_ref(), Some(&snapshot), None) {
-                return None;
             }
             let captured = captured_case_inputs_cached(&snapshot, &owner.scope).ok()?;
             let contours = captured

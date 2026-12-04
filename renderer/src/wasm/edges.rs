@@ -33,8 +33,8 @@ vec3 unit(vec3 v) {
 void main() {
     vec3 dir = unit(seg_b - seg_a);
     vec3 axis = abs(dir.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
-    vec3 perpendicular = unit(cross(dir, axis)) * 0.075;
-    vec3 other = unit(cross(dir, perpendicular)) * 0.075;
+    vec3 perpendicular = unit(cross(dir, axis)) * EDGE_HALF_WIDTH;
+    vec3 other = unit(cross(dir, perpendicular)) * EDGE_HALF_WIDTH;
     int c = int(corner);
     int k = c & 3;
     vec3 delta = c < 4 ? perpendicular : other;
@@ -160,7 +160,8 @@ impl Geometry for EdgeInstances {
     }
 
     fn vertex_shader_source(&self) -> String {
-        EDGE_VERTEX_SHADER.to_owned()
+        // `{:?}` keeps the decimal point GLSL needs for a float literal.
+        format!("const float EDGE_HALF_WIDTH = {EDGE_HALF_WIDTH:?};\n{EDGE_VERTEX_SHADER}")
     }
 
     fn id(&self) -> GeometryId {

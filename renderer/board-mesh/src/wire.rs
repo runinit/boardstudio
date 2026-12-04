@@ -113,7 +113,10 @@ impl Payload {
     }
 }
 
-pub fn encode_board_local_geometry(key: BoardMeshKey, geometry: &BoardLocalGeometry) -> Vec<u8> {
+pub fn encode_board_local_geometry(
+    key: BoardMeshKey,
+    geometry: &BoardLocalGeometry,
+) -> Result<Vec<u8>, String> {
     let mut payload = Payload::default();
     let header = BoardMeshHeader {
         key,
@@ -147,17 +150,15 @@ pub fn encode_board_local_geometry(key: BoardMeshKey, geometry: &BoardLocalGeome
             .map(|hole| payload.section(hole))
             .collect(),
     };
-    // The header contains strings, finite generated material values and bounded section offsets.
-    let Ok(header) = serde_json::to_vec(&header) else {
-        return Vec::new();
-    };
+    let header = serde_json::to_vec(&header)
+        .map_err(|error| format!("Could not encode board mesh header: {error}"))?;
     let start = (4 + header.len()).next_multiple_of(4);
     let mut packet = Vec::with_capacity(start + payload.0.len());
     packet.extend_from_slice(&(header.len() as u32).to_le_bytes());
     packet.extend_from_slice(&header);
     packet.resize(start, 0);
     packet.extend(payload.0);
-    packet
+    Ok(packet)
 }
 
 pub fn board_mesh_header_bounds(prefix: [u8; 4], len: usize) -> Result<(usize, usize), String> {

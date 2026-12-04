@@ -659,9 +659,17 @@ impl RenderObject {
     fn shadow_triangles(&self) -> &[[Vec3; 3]] {
         match &self.triangles {
             RenderTriangles::Ready(triangles) => triangles,
-            RenderTriangles::PickOnly(mesh, _) => self
-                .shadow_triangles
-                .get_or_init(|| mesh_triangles_without_walls(mesh)),
+            RenderTriangles::PickOnly(mesh, triangles) => {
+                self.shadow_triangles.get_or_init(|| match triangles.get() {
+                    // A pick already expanded the body: filter that copy.
+                    Some(triangles) => triangles
+                        .iter()
+                        .copied()
+                        .filter(|triangle| !is_wall_triangle(triangle))
+                        .collect(),
+                    None => mesh_triangles_without_walls(mesh),
+                })
+            }
         }
     }
 }
@@ -1899,44 +1907,45 @@ fn mesh_positions(mesh: &CpuMesh) -> &[Vec3] {
 }
 
 fn mesh_triangles(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
+    let mut triangles = Vec::new();
+    for_each_triangle(mesh, |triangle| triangles.push(triangle));
+    triangles
+}
+
+fn for_each_triangle(mesh: &CpuMesh, mut visit: impl FnMut([Vec3; 3])) {
+    fn indexed<I: Copy + Into<u32>>(
+        positions: &[Vec3],
+        indices: &[I],
+        visit: &mut impl FnMut([Vec3; 3]),
+    ) {
+        for triangle in indices.as_chunks::<3>().0 {
+            visit(triangle.map(|index| positions[index.into() as usize]));
+        }
+    }
     let positions = mesh_positions(mesh);
     match &mesh.indices {
-        Indices::None => positions.as_chunks::<3>().0.to_vec(),
-        Indices::U32(indices) => indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|triangle| triangle.map(|index| positions[index as usize]))
-            .collect(),
-        _ => unreachable!("scene mesh indices are U32"),
+        Indices::None => positions.as_chunks::<3>().0.iter().copied().for_each(visit),
+        Indices::U8(indices) => indexed(positions, indices, &mut visit),
+        Indices::U16(indices) => indexed(positions, indices, &mut visit),
+        Indices::U32(indices) => indexed(positions, indices, &mut visit),
     }
 }
 
-/// `mesh_triangles` minus triangles that project to exactly zero XY area
-/// because two vertices share an XY position (vertical wall quads).
+/// Whether a triangle projects to exactly zero XY area because two vertices
+/// share an XY position (vertical wall quads).
+fn is_wall_triangle([a, b, c]: &[Vec3; 3]) -> bool {
+    let same_xy = |p: &Vec3, q: &Vec3| p.x == q.x && p.y == q.y;
+    same_xy(a, b) || same_xy(b, c) || same_xy(a, c)
+}
+
+/// `mesh_triangles` minus wall triangles.
 fn mesh_triangles_without_walls(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
-    let positions = mesh_positions(mesh);
     let mut kept = Vec::new();
-    let mut push = |a: Vec3, b: Vec3, c: Vec3| {
-        let same_xy = |p: Vec3, q: Vec3| p.x == q.x && p.y == q.y;
-        if !(same_xy(a, b) || same_xy(b, c) || same_xy(a, c)) {
-            kept.push([a, b, c]);
+    for_each_triangle(mesh, |triangle| {
+        if !is_wall_triangle(&triangle) {
+            kept.push(triangle);
         }
-    };
-    match &mesh.indices {
-        Indices::None => {
-            for triangle in positions.as_chunks::<3>().0 {
-                push(triangle[0], triangle[1], triangle[2]);
-            }
-        }
-        Indices::U32(indices) => {
-            for triangle in indices.as_chunks::<3>().0 {
-                let [a, b, c] = triangle.map(|index| positions[index as usize]);
-                push(a, b, c);
-            }
-        }
-        _ => unreachable!("scene mesh indices are U32"),
-    }
+    });
     kept
 }
 

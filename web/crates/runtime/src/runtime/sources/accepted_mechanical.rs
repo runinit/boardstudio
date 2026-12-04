@@ -1,6 +1,8 @@
 use super::*;
 #[cfg(any(target_arch = "wasm32", test))]
-use crate::mechanical_worker::{MechanicalRequestJob, PreviewPcbJob, PreviewPcbResult, Resolution};
+use crate::mechanical_worker::{
+    EarlyPreviewWaiters, MechanicalRequestJob, PreviewPcbJob, PreviewPcbResult, Resolution,
+};
 #[cfg(target_arch = "wasm32")]
 use crate::mechanical_worker::{MechanicalWorker, WorkerJob, WorkerLane};
 #[cfg(any(target_arch = "wasm32", test))]
@@ -172,7 +174,12 @@ impl Runtime {
         }
         let (reply, receive) = oneshot::channel();
         let (early, first) = oneshot::channel();
-        let early = prebuilt.then(|| RefCell::new(Some(early)));
+        // A Case request joins an in-flight prebuilt prefetch for the same key
+        // and shares its first message and meshes.
+        let waiters = EarlyPreviewWaiters::default();
+        if prebuilt {
+            waiters.add(early);
+        }
         self.worker_lanes.preview.submit(
             true,
             PreviewPcbJob {
@@ -184,7 +191,7 @@ impl Runtime {
                 is_current: Some(is_current),
                 reply,
                 prebuilt,
-                early,
+                early: waiters,
             },
         );
         self.ensure_pcb_preview_worker_loop();
@@ -222,7 +229,7 @@ impl Runtime {
                 is_current: None,
                 reply,
                 prebuilt: cache_key.is_some(),
-                early: None,
+                early: EarlyPreviewWaiters::default(),
             },
         ) {
             return Err("Foreground PCB preview is active".into());
@@ -397,12 +404,8 @@ impl Runtime {
         };
         ensure_current()?;
         if let Some(cache_key) = job.cache_key.filter(|_| job.prebuilt) {
-            let early = job
-                .early
-                .as_ref()
-                .and_then(|reply| reply.borrow_mut().take());
             return self
-                .run_prebuilt_preview(job, cache_key, early, ensure_current)
+                .run_prebuilt_preview(job, cache_key, ensure_current)
                 .await;
         }
         self.run_surface_preview(job, ensure_current).await
@@ -412,7 +415,6 @@ impl Runtime {
         &self,
         job: &PreviewPcbJob,
         cache_key: [u8; 32],
-        early: Option<oneshot::Sender<crate::mechanical_worker::EarlyPreview>>,
         ensure_current: impl Fn() -> Result<(), String>,
     ) -> PreviewPcbResult {
         use std::fmt::Write as _;
@@ -422,17 +424,12 @@ impl Runtime {
         if let Some((preview, board)) =
             self.cached_prebuilt_board(cache_key, job.request.expected_revision)
         {
-            if let Some(early) = early {
-                let meshes = PendingBoardMeshes::ready(BoardMeshReply::Prebuilt(board));
-                let _ = early.send((preview.clone(), meshes));
-            }
+            let meshes = PendingBoardMeshes::ready(BoardMeshReply::Prebuilt(board));
+            job.early.send((preview.clone(), meshes));
             return Ok(preview);
         }
-        // One cached board at a time: free its retained slot for this one.
-        self.previews
-            .last_prebuilt_board
-            .borrow_mut()
-            .take_if(|cached| cached.key != cache_key);
+        // The cached board is replaced only once this one builds, so a failed
+        // build or a prefetch for another scope keeps it.
         let mut key = String::with_capacity(64);
         for byte in cache_key {
             let _ = write!(key, "{byte:02x}");
@@ -445,6 +442,7 @@ impl Runtime {
         let first = Rc::new(RefCell::new(None));
         let first_preview = first.clone();
         let is_current = job.is_current.clone();
+        let early = job.early.clone();
         let first_message = move |buffer: js_sys::ArrayBuffer| {
             if is_current.as_ref().is_some_and(|check| !check()) {
                 return;
@@ -457,9 +455,7 @@ impl Runtime {
                 && preview.revision == revision
             {
                 *first_preview.borrow_mut() = Some(preview.clone());
-                if let Some(early) = early {
-                    let _ = early.send((preview, pending));
-                }
+                early.send((preview, pending));
             }
         };
         let frame = {
@@ -507,22 +503,25 @@ impl Runtime {
                 },
             ))
         });
-        let result = prebuilt_or_surfaces(
-            matching_prebuilt(&key, board).and_then(BoardMeshes::retain),
-            async || {
+        let result =
+            prebuilt_or_surfaces(matching_prebuilt(&key, board).map(Rc::new), async || {
                 // Reuse the established surfaces response, even when the worker
                 // failed to start or died after sending the metadata.
                 match self.run_surface_preview(job, &ensure_reply_current).await {
                     Ok(preview) => Ok(preview),
+                    // Only a waiting Case, including one that joined this
+                    // prefetch, may block the page to build the board.
+                    Err(error) if !lane.in_flight_foreground() => Err(error),
                     Err(_) => {
                         ensure_reply_current()?;
+                        let _span =
+                            crate::perf::PerfSpan::new("bs:preview_pcb_main_thread_fallback");
                         boardstudio_core::artifact::preview_pcb(request.clone())
                             .map_err(|error| error.format_with_diagnostics())
                     }
                 }
-            },
-        )
-        .await;
+            })
+            .await;
         match (metadata, result) {
             (Some(metadata), Ok(BoardMeshReply::Prebuilt(board))) => {
                 self.cache_prebuilt_board(
@@ -843,8 +842,7 @@ mod tests {
                 is_current: None,
                 reply,
                 prebuilt: false,
-                #[cfg(target_arch = "wasm32")]
-                early: None,
+                early: EarlyPreviewWaiters::default(),
                 #[cfg(target_arch = "wasm32")]
                 share_surface_cache: true,
             },
@@ -1114,7 +1112,11 @@ mod tests {
         // meshes still fill the page-side cache that the Case request reads.
         drop(prefetch_rx);
         assert!(prefetch.is_still_current());
-        assert_eq!(prefetch.key(), None, "metadata-only reply has no surfaces");
+        assert_eq!(
+            prefetch.key(),
+            Some((key, true)),
+            "metadata-only reply has no surfaces"
+        );
         assert!(lane.submit(false, prefetch));
         let runs = Cell::new(0);
         crate::test_support::block_on(lane.drain(async |job, foreground| {
@@ -1129,7 +1131,7 @@ mod tests {
         surfaces.cache_key = Some(key);
         drop(surfaces_rx);
         assert!(!surfaces.is_still_current());
-        assert_eq!(surfaces.key(), Some(key));
+        assert_eq!(surfaces.key(), Some((key, false)));
 
         // A Case request stays current only while its owner does.
         let (mut case, _case_rx) =
@@ -1144,6 +1146,91 @@ mod tests {
         assert!(case.is_still_current());
         live.set(false);
         assert!(!case.is_still_current());
+    }
+
+    #[test]
+    fn foreground_prebuilt_case_joins_in_flight_prefetch_and_shares_its_first_message() {
+        use boardstudio_web_host::renderer_host::PendingBoardMeshes;
+
+        let (_, accepted, scope) = opened_session();
+        let key = [9; 32];
+        let preview: PcbPreview = serde_json::from_value(serde_json::json!({
+            "revision": accepted.document.revision, "thickness": 1.6, "contours": [],
+            "holes": [], "surfaces": [], "models": [], "diagnostics": []
+        }))
+        .unwrap();
+        #[cfg(not(target_arch = "wasm32"))]
+        let meshes = || PendingBoardMeshes;
+        #[cfg(target_arch = "wasm32")]
+        let meshes = || PendingBoardMeshes::new(oneshot::channel().1);
+        let lane = WorkerLane::<FakeWorker, PreviewPcbJob>::default();
+        let worker = lane
+            .acquire_worker(accepted.session_epoch, || Ok(FakeWorker::new(1)))
+            .unwrap();
+        let case_job = || {
+            let (mut case, case_rx) =
+                preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case));
+            case.cache_key = Some(key);
+            case.prebuilt = true;
+            let (early, first) = oneshot::channel();
+            case.early.add(early);
+            (case, case_rx, first)
+        };
+
+        let (mut prefetch, mut prefetch_rx) = preview_job(&accepted, &scope.board_id, None);
+        prefetch.cache_key = Some(key);
+        prefetch.prebuilt = true;
+        assert!(lane.submit(false, prefetch));
+        let first_ready = Cell::new(false);
+        let ready = Cell::new(false);
+        let mut task = pin!(lane.drain(async |job, foreground| {
+            assert!(!foreground && job.prebuilt);
+            poll_fn(|_| {
+                if first_ready.get() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            job.early.send((preview.clone(), meshes()));
+            worker.resolve(&ready).await
+        }));
+        assert!(poll_once(task.as_mut()).is_pending());
+
+        // A Case that joins before the first message waits for it.
+        let (early_case, mut early_case_rx, mut early_first) = case_job();
+        let (mut surfaces, _surfaces_rx) =
+            preview_job(&accepted, &scope.board_id, Some(PreviewPcbCaller::Case));
+        surfaces.cache_key = Some(key);
+        assert_ne!(
+            surfaces.key(),
+            early_case.key(),
+            "surfaces never join prebuilt"
+        );
+        assert!(lane.submit(true, early_case));
+        assert!(lane.in_flight_foreground());
+        assert!(matches!(early_first.try_recv(), Ok(None)));
+
+        first_ready.set(true);
+        assert!(poll_once(task.as_mut()).is_pending());
+        assert!(matches!(early_first.try_recv(), Ok(Some((first, _))) if first == preview));
+
+        // A Case that joins after the first message reads it at once, before
+        // the prefetch finishes its meshes.
+        let (late_case, mut late_case_rx, mut late_first) = case_job();
+        assert!(lane.submit(true, late_case));
+        assert!(matches!(late_first.try_recv(), Ok(Some((first, _))) if first == preview));
+        assert!(matches!(late_case_rx.try_recv(), Ok(None)));
+
+        ready.set(true);
+        assert!(poll_once(task.as_mut()).is_ready());
+        assert_eq!(worker.requests.get(), 1);
+        for receiver in [&mut prefetch_rx, &mut early_case_rx, &mut late_case_rx] {
+            assert!(
+                matches!(receiver.try_recv(), Ok(Some(Err(error))) if error == "fake worker reply")
+            );
+        }
     }
 
     #[test]

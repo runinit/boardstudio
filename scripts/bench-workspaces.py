@@ -556,6 +556,84 @@ def pan(browser):
             "targetBefore": result["before"], "targetAfter": result["after"]}
 
 
+# Layout selects a part on `pointerdown` (not `click`), so press and release the
+# primary pointer at the centre of the part's hit area and wait for selection.
+SELECT_PART_SCRIPT = """
+const [hitSelector, selectedSelector, done] = arguments;
+const hit = [...document.querySelectorAll(hitSelector)].find(el => el.getClientRects().length);
+if (!hit) {
+    done({error: 'Missing target ' + hitSelector});
+    return;
+}
+const part = hit.closest('[data-geometry="scene-part"]');
+const rect = hit.getBoundingClientRect();
+const init = {
+    bubbles: true, cancelable: true, composed: true, view: window,
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0,
+    clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+};
+hit.dispatchEvent(new PointerEvent('pointerdown', {...init, buttons: 1}));
+hit.dispatchEvent(new PointerEvent('pointerup', {...init, buttons: 0}));
+const start = performance.now();
+(function poll() {
+    if (document.querySelector(selectedSelector)) {
+        done({partId: part?.dataset?.partId ?? null});
+    } else if (performance.now() - start > 10000) {
+        done({error: 'Timed out waiting for ' + selectedSelector});
+    } else {
+        requestAnimationFrame(poll);
+    }
+})();
+"""
+
+# Nudge the selection with ArrowRight and wait until the part's SVG transform
+# actually changes, so the Case switch is timed against a real edit.
+NUDGE_PART_SCRIPT = """
+const [partId, done] = arguments;
+const svg = document.querySelector('#stage-2d svg[role="group"]');
+const partSelector = `#stage-2d svg [data-geometry="scene-part"][data-part-id="${CSS.escape(partId)}"]`;
+const transformOf = () => document.querySelector(partSelector)?.getAttribute('transform') ?? null;
+const before = transformOf();
+if (!svg || before === null) {
+    done({error: 'Layout 2D SVG canvas or selected part missing for edit-to-case scenario'});
+    return;
+}
+svg.focus();
+for (const type of ['keydown', 'keyup']) {
+    svg.dispatchEvent(new KeyboardEvent(type, {
+        key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true,
+    }));
+}
+const start = performance.now();
+(function poll() {
+    const after = transformOf();
+    if (after !== null && after !== before) {
+        done({before, after});
+    } else if (performance.now() - start > 10000) {
+        done({error: 'ArrowRight did not move the selected part: ' + before});
+    } else {
+        requestAnimationFrame(poll);
+    }
+})();
+"""
+
+
+def select_part(browser, hit_selector, selected_selector):
+    result = browser.execute_async(SELECT_PART_SCRIPT, hit_selector, selected_selector, timeout=15)
+    if "error" in result:
+        raise RuntimeError(result["error"])
+    if not result.get("partId"):
+        raise RuntimeError("Selected Layout part has no data-part-id")
+    return result["partId"]
+
+
+def nudge_part(browser, part_id):
+    result = browser.execute_async(NUDGE_PART_SCRIPT, part_id, timeout=15)
+    if "error" in result:
+        raise RuntimeError(result["error"])
+    return result
+
+
 def run_layout_edit_to_case(browser, run_action, prep_step, settle_ms):
     """Edit a key in Layout (kicking off a mechanical job) and immediately open Case."""
     prep_step(lambda: measure(browser, tab("Layout"), active("Layout")))
@@ -565,23 +643,15 @@ def run_layout_edit_to_case(browser, run_action, prep_step, settle_ms):
     settle_with_loaf(browser, max(settle_ms, 1000))
     key_hit = '#stage-2d svg [data-geometry="scene-part"]:has([data-geometry="keycap"]) [data-geometry="part-hit-area"]'
     key_selected = '#stage-2d svg [data-geometry="keycap"][data-selected="true"]'
-    prep_step(lambda: measure(browser, key_hit, key_selected))
+    selected = {}
+
+    def select_key():
+        selected["part_id"] = select_part(browser, key_hit, key_selected)
+
+    prep_step(select_key)
 
     def edit_and_open_case():
-        nudged = browser.execute_sync("""
-            const svg = document.querySelector('#stage-2d svg[role="group"]');
-            if (!svg) return false;
-            svg.focus();
-            svg.dispatchEvent(new KeyboardEvent('keydown', {
-                key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true,
-            }));
-            svg.dispatchEvent(new KeyboardEvent('keyup', {
-                key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true,
-            }));
-            return true;
-        """)
-        if not nudged:
-            raise RuntimeError("Layout 2D SVG canvas missing for edit-to-case scenario")
+        nudge_part(browser, selected["part_id"])
         return measure(
             browser,
             tab("Case"),

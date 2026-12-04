@@ -80,8 +80,10 @@ pub fn srgba_bytes(color: [f32; 4]) -> [u8; 4] {
     color.map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-pub fn board_body_colors(normals: &[[f32; 3]], board_style: &str, theme: &str) -> Vec<[u8; 4]> {
-    let (face_color, edge_color) = if board_style == "layout" {
+/// The board body's (face, edge) colours. Layout 3D mode uses OpenDesign's
+/// soft mint-sage surface; PCB/Case modes keep solder-mask green.
+pub fn board_body_palette(board_style: &str, theme: &str) -> ([f32; 3], [f32; 3]) {
+    if board_style == "layout" {
         if theme == "dark" {
             ([0.125, 0.255, 0.215], [0.19, 0.36, 0.30])
         } else {
@@ -89,7 +91,26 @@ pub fn board_body_colors(normals: &[[f32; 3]], board_style: &str, theme: &str) -
         }
     } else {
         ([0.14, 0.40, 0.25], [0.50, 0.41, 0.26])
-    };
+    }
+}
+
+/// The selection stroke around one outer board contour, or `None` for a
+/// degenerate contour.
+pub fn board_selection_stroke(
+    points: &[[f32; 2]],
+    thickness: f32,
+) -> Result<Option<MeshData>, String> {
+    if points.len() < 3 {
+        return Ok(None);
+    }
+    let mut boundary = Vec::with_capacity(points.len() + 1);
+    boundary.extend_from_slice(points);
+    boundary.push(points[0]);
+    stroke_mesh(&boundary, 0.3, thickness + 0.1, [0.0, 0.0, 1.0]).map(Some)
+}
+
+pub fn board_body_colors(normals: &[[f32; 3]], board_style: &str, theme: &str) -> Vec<[u8; 4]> {
+    let (face_color, edge_color) = board_body_palette(board_style, theme);
     let face = srgba_bytes([face_color[0], face_color[1], face_color[2], 1.0]);
     let edge = srgba_bytes([edge_color[0], edge_color[1], edge_color[2], 1.0]);
     normals
@@ -327,14 +348,9 @@ pub fn build_board_local_geometry_with_hooks(
         let t0 = hooks.now();
         let mut strokes = Vec::new();
         for contour in input.contours.iter().filter(|contour| !contour.hole) {
-            let points = contour.points;
-            if points.len() < 3 {
+            let Some(outline) = board_selection_stroke(contour.points, input.thickness)? else {
                 continue;
-            }
-            let mut boundary = Vec::with_capacity(points.len() + 1);
-            boundary.extend_from_slice(points);
-            boundary.push(points[0]);
-            let outline = stroke_mesh(&boundary, 0.3, input.thickness + 0.1, [0.0, 0.0, 1.0])?;
+            };
             let indices = omit_sequential_indices(outline.positions.len(), outline.indices);
             strokes.push(BoardSelectionStrokeGeometry {
                 positions: outline.positions,

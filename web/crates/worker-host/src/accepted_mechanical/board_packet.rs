@@ -60,8 +60,5 @@ pub(super) fn build(
     // Case board colours are theme-independent. Layout keeps its own geometry path.
     let fingerprint = board_input_fingerprint(&input, "pcb", "");
     let geometry = build_board_local_geometry(&input, "pcb", "")?;
-    Ok(encode_board_local_geometry(
-        BoardMeshKey { key, fingerprint },
-        &geometry,
-    ))
+    encode_board_local_geometry(BoardMeshKey { key, fingerprint }, &geometry)
 }

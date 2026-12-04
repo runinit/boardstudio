@@ -86,11 +86,11 @@ use sections::{ConstructionSection, DimensionsSection, OpeningsHardwareSection};
 
 #[cfg(test)]
 use controls::gasket_group;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use sections::ManufacturingFindings;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use state::SETTINGS_RESOLVES;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use state::plan_patch;
 
 #[component]

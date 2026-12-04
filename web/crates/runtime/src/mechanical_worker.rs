@@ -22,11 +22,41 @@ use {
 pub(crate) type Resolution = Result<Rc<MechanicalAssembly>, String>;
 pub(crate) type PreviewPcbResult = Result<PcbPreview, String>;
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) type EarlyPreview = (
     PcbPreview,
     boardstudio_web_host::renderer_host::PendingBoardMeshes,
 );
+
+/// Case callers waiting for a prebuilt job's first message. A caller that joins
+/// after the message arrived receives it at once.
+#[derive(Clone, Default)]
+pub(crate) struct EarlyPreviewWaiters(Rc<RefCell<EarlyPreviewState>>);
+
+#[derive(Default)]
+struct EarlyPreviewState {
+    waiters: Vec<oneshot::Sender<EarlyPreview>>,
+    sent: Option<EarlyPreview>,
+}
+
+impl EarlyPreviewWaiters {
+    pub(crate) fn add(&self, waiter: oneshot::Sender<EarlyPreview>) {
+        let mut state = self.0.borrow_mut();
+        match &state.sent {
+            Some(early) => {
+                let _ = waiter.send(early.clone());
+            }
+            None => state.waiters.push(waiter),
+        }
+    }
+
+    pub(crate) fn send(&self, early: EarlyPreview) {
+        let mut state = self.0.borrow_mut();
+        for waiter in state.waiters.drain(..) {
+            let _ = waiter.send(early.clone());
+        }
+        state.sent = Some(early);
+    }
+}
 
 pub(crate) struct MechanicalRequestJob {
     pub(crate) accepted: AcceptedSnapshot,
@@ -46,20 +76,24 @@ pub(crate) struct PreviewPcbJob {
     /// Ask the worker for metadata plus prebuilt board meshes instead of surfaces.
     /// The reply carries no surfaces, and the meshes land in the page-side cache.
     pub(crate) prebuilt: bool,
-    /// The Case caller's first-message channel for a prebuilt request.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) early: Option<RefCell<Option<oneshot::Sender<EarlyPreview>>>>,
+    /// Case callers of a prebuilt request, including any that joined it in flight.
+    pub(crate) early: EarlyPreviewWaiters,
 }
 
 pub(crate) trait WorkerJob {
     type Key: PartialEq;
     type Reply: Clone;
+    /// What a matching job shares with the in-flight one besides its final reply.
+    type Joint;
 
     fn epoch(&self) -> SessionEpoch;
     fn key(&self) -> Option<Self::Key>;
     fn is_still_current(&self) -> bool;
     fn supersedes(&self, queued: &Self) -> bool;
     fn into_reply(self) -> oneshot::Sender<Self::Reply>;
+    fn joint(&self) -> Self::Joint;
+    /// Hand this job's waiters to the matching in-flight job.
+    fn join(self, joint: &Self::Joint) -> oneshot::Sender<Self::Reply>;
 
     fn blocks_background(&self) -> bool {
         self.is_still_current()
@@ -69,6 +103,7 @@ pub(crate) trait WorkerJob {
 impl WorkerJob for MechanicalRequestJob {
     type Key = (SnapshotToken, Scope);
     type Reply = Resolution;
+    type Joint = ();
 
     fn epoch(&self) -> SessionEpoch {
         self.accepted.session_epoch
@@ -93,22 +128,28 @@ impl WorkerJob for MechanicalRequestJob {
     fn into_reply(self) -> oneshot::Sender<Self::Reply> {
         self.reply
     }
+
+    fn joint(&self) -> Self::Joint {}
+
+    fn join(self, _joint: &Self::Joint) -> oneshot::Sender<Self::Reply> {
+        self.reply
+    }
 }
 
 impl WorkerJob for PreviewPcbJob {
-    type Key = [u8; 32];
+    /// The cache key and whether the job builds prebuilt meshes.
+    type Key = ([u8; 32], bool);
     type Reply = PreviewPcbResult;
+    type Joint = EarlyPreviewWaiters;
 
     fn epoch(&self) -> SessionEpoch {
         self.accepted.session_epoch
     }
 
     fn key(&self) -> Option<Self::Key> {
-        // A metadata-only prebuilt reply cannot satisfy a surfaces waiter.
-        if self.prebuilt {
-            return None;
-        }
-        self.cache_key
+        // A metadata-only prebuilt reply cannot satisfy a surfaces waiter, so
+        // only jobs of the same kind join each other.
+        self.cache_key.map(|key| (key, self.prebuilt))
     }
 
     fn is_still_current(&self) -> bool {
@@ -127,6 +168,17 @@ impl WorkerJob for PreviewPcbJob {
     }
 
     fn into_reply(self) -> oneshot::Sender<Self::Reply> {
+        self.reply
+    }
+
+    fn joint(&self) -> Self::Joint {
+        self.early.clone()
+    }
+
+    fn join(self, joint: &Self::Joint) -> oneshot::Sender<Self::Reply> {
+        for waiter in self.early.0.borrow_mut().waiters.drain(..) {
+            joint.add(waiter);
+        }
         self.reply
     }
 }
@@ -170,6 +222,7 @@ struct InFlight<J: WorkerJob> {
     epoch: SessionEpoch,
     key: Option<J::Key>,
     foreground: bool,
+    joint: J::Joint,
     joined: Vec<oneshot::Sender<J::Reply>>,
 }
 
@@ -238,7 +291,7 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
             && active.key.is_some()
             && active.key == job.key()
         {
-            active.joined.push(job.into_reply());
+            active.joined.push(job.join(&active.joint));
             if foreground {
                 active.foreground = true;
                 pending.background = None;
@@ -272,6 +325,7 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
                 epoch: job.epoch(),
                 key: job.key(),
                 foreground,
+                joint: job.joint(),
                 joined: Vec::new(),
             });
             let result = resolve(&job, foreground).await;

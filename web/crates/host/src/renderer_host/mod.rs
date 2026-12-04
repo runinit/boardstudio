@@ -143,34 +143,6 @@ pub struct BoardMeshes {
     pub buffer: js_sys::ArrayBuffer,
 }
 
-#[cfg(target_arch = "wasm32")]
-impl BoardMeshes {
-    pub fn retain(self) -> Result<Rc<Self>, String> {
-        use std::{cell::RefCell, rc::Weak};
-        thread_local! {
-            static RETAINED: RefCell<Vec<Weak<BoardMeshes>>> = const { RefCell::new(Vec::new()) };
-        }
-        RETAINED.with_borrow_mut(|retained| {
-            retained.retain(|entry| entry.strong_count() > 0);
-            if let Some(cached) = retained
-                .iter()
-                .filter_map(Weak::upgrade)
-                .find(|entry| entry.key == self.key)
-            {
-                return Ok(cached);
-            }
-            // Parked canvases need their accepted base for context restore.
-            // When two are retained, use surfaces for a third board.
-            if retained.len() >= 2 {
-                return Err("Both prebuilt board slots are retained".into());
-            }
-            let board = Rc::new(self);
-            retained.push(Rc::downgrade(&board));
-            Ok(board)
-        })
-    }
-}
-
 #[derive(Clone, Debug)]
 pub enum BoardMeshReply {
     Prebuilt(Rc<BoardMeshes>),
