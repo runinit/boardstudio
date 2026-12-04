@@ -33,7 +33,7 @@ mod ports;
 pub use ports::{auto_port_candidates, part_mounting_candidates};
 pub(crate) mod profiles;
 pub(super) mod resolve;
-pub use resolve::{resolve, resolve_accepted};
+pub use resolve::{MechanicalStageTimings, resolve, resolve_accepted, resolve_accepted_timed};
 mod stack;
 mod stages;
 pub(crate) mod types;

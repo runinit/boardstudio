@@ -2,7 +2,7 @@
 
 use boardstudio_core_mechanical::mechanical::{
     ClosureProposalCache, MechanicalInputs, MechanicalTarget, effective_inputs,
-    inputs::effective_document_with_contours, resolve_accepted,
+    inputs::effective_document_with_contours, resolve_accepted_timed,
 };
 use boardstudio_core_mirrored_half::project_document;
 use boardstudio_model::model::*;
@@ -70,6 +70,10 @@ pub struct MechanicalTimings {
     pub parse_request_ms: f64,
     pub effective_document_ms: f64,
     pub resolve_accepted_ms: f64,
+    pub stage_placement_ms: f64,
+    pub stage_compile_ms: f64,
+    pub stage_joints_ports_ms: f64,
+    pub stage_finalize_ms: f64,
     pub effective_inputs_ms: f64,
     pub counterpart_inputs_ms: f64,
 }
@@ -126,13 +130,14 @@ impl MechanicalRequest<'_> {
         // Finalization prepares `assembly.case` and nothing after it edits the
         // case IR, so this is exactly the CAD preparation for the assembly.
         let resolve_start = crate::perf::now();
-        let (mut assembly, prepared) = {
+        let (mut assembly, prepared, stage_timings) = {
             let _span = crate::perf::PerfSpan::new("bs:worker_resolve_accepted");
-            resolve_accepted(
+            resolve_accepted_timed(
                 project_document(effective).geometry(),
                 contours,
                 accepted_outline,
                 proposals,
+                crate::perf::now,
             )
         };
         let resolve_accepted_ms = crate::perf::elapsed_ms(resolve_start);
@@ -169,6 +174,10 @@ impl MechanicalRequest<'_> {
             parse_request_ms: 0.0,
             effective_document_ms: 0.0,
             resolve_accepted_ms,
+            stage_placement_ms: stage_timings.outline_and_placement_ms,
+            stage_compile_ms: stage_timings.compile_ms,
+            stage_joints_ports_ms: stage_timings.joints_and_ports_ms,
+            stage_finalize_ms: stage_timings.finalize_ms,
             effective_inputs_ms,
             counterpart_inputs_ms,
         });
@@ -176,6 +185,7 @@ impl MechanicalRequest<'_> {
         let worker_timings = {
             let _ = (
                 resolve_accepted_ms,
+                stage_timings,
                 effective_inputs_ms,
                 counterpart_inputs_ms,
             );

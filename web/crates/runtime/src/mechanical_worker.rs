@@ -3,7 +3,7 @@
 //! `runtime.rs` can own `MechanicalWorkerLane` without importing `sources`.
 
 use crate::types::PreviewPcbCaller;
-use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch};
+use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_model::model::{MechanicalAssembly, PcbPreview, PrepareExportRequest};
 use futures_channel::oneshot;
 use std::cell::{Cell, RefCell};
@@ -173,11 +173,20 @@ pub(crate) struct WorkerSlot<W> {
     pub(crate) worker: Rc<W>,
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) struct InFlightMechanical {
+    pub(crate) token: SnapshotToken,
+    pub(crate) session_epoch: SessionEpoch,
+    pub(crate) scope: Scope,
+    pub(crate) joined: Vec<oneshot::Sender<Resolution>>,
+}
+
 /// Queues foreground/background mechanical and PCB-preview jobs onto a single warm worker.
 pub(crate) struct WorkerLane<W> {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) running: Cell<bool>,
     pub(crate) in_flight_foreground: Cell<bool>,
+    pub(crate) in_flight_mechanical: RefCell<Option<InFlightMechanical>>,
     pub(crate) pending: RefCell<PendingJobs>,
     pub(crate) worker: RefCell<Option<WorkerSlot<W>>>,
 }
@@ -190,6 +199,7 @@ impl<W> Default for WorkerLane<W> {
         Self {
             running: Cell::new(false),
             in_flight_foreground: Cell::new(false),
+            in_flight_mechanical: RefCell::new(None),
             pending: RefCell::new(PendingJobs::default()),
             worker: RefCell::new(None),
         }
@@ -223,8 +233,62 @@ impl<W: MechanicalWorkerPort> WorkerLane<W> {
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn begin_in_flight_mechanical(
+        &self,
+        accepted: &AcceptedSnapshot,
+        scope: &Scope,
+        foreground: bool,
+    ) {
+        self.in_flight_foreground.set(foreground);
+        *self.in_flight_mechanical.borrow_mut() = Some(InFlightMechanical {
+            token: accepted.token,
+            session_epoch: accepted.session_epoch,
+            scope: scope.clone(),
+            joined: Vec::new(),
+        });
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn try_join_in_flight_mechanical(
+        &self,
+        accepted: &AcceptedSnapshot,
+        scope: &Scope,
+        foreground: bool,
+        reply: oneshot::Sender<Resolution>,
+    ) -> Result<(), oneshot::Sender<Resolution>> {
+        let mut active = self.in_flight_mechanical.borrow_mut();
+        if let Some(in_flight) = active.as_mut()
+            && in_flight.token == accepted.token
+            && in_flight.session_epoch == accepted.session_epoch
+            && in_flight.scope == *scope
+        {
+            in_flight.joined.push(reply);
+            if foreground {
+                self.in_flight_foreground.set(true);
+                self.pending.borrow_mut().background_mechanical = None;
+            }
+            return Ok(());
+        }
+        Err(reply)
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn finish_in_flight_mechanical(&self) -> (bool, Vec<oneshot::Sender<Resolution>>) {
+        let was_foreground = self.in_flight_foreground.replace(false);
+        let joined = self
+            .in_flight_mechanical
+            .borrow_mut()
+            .take()
+            .map_or_else(Vec::new, |active| active.joined);
+        (was_foreground, joined)
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn retire_other_project(&self, epoch: Option<SessionEpoch>) {
         self.pending.borrow_mut().retire_other_project(epoch);
+        self.in_flight_mechanical
+            .borrow_mut()
+            .take_if(|active| Some(active.session_epoch) != epoch);
         if let Some(slot) = self.worker.borrow_mut().take_if(|slot| {
             slot.in_flight_epoch
                 .is_some_and(|owner| Some(owner) != epoch)

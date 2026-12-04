@@ -557,8 +557,16 @@ impl<'a> MechanicalResolver<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MechanicalStageTimings {
+    pub outline_and_placement_ms: f64,
+    pub compile_ms: f64,
+    pub joints_and_ports_ms: f64,
+    pub finalize_ms: f64,
+}
+
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
-    resolve_inner(document, contours, None).0
+    resolve_inner(document, contours, None, || 0.0).0
 }
 
 /// Resolve a projected document with the accepted outline and project-owned proposals.
@@ -568,10 +576,29 @@ pub fn resolve_accepted(
     outline: Option<&CaseOutlineProjection>,
     proposals: &mut ClosureProposalCache,
 ) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+    let (assembly, prepared, _) =
+        resolve_accepted_timed(document, contours, outline, proposals, || 0.0);
+    (assembly, prepared)
+}
+
+/// Resolve a projected document with the accepted outline and project-owned proposals,
+/// recording stage durations using the caller-provided monotonic clock in milliseconds.
+pub fn resolve_accepted_timed(
+    document: &ProjectDoc,
+    contours: &[Contour],
+    outline: Option<&CaseOutlineProjection>,
+    proposals: &mut ClosureProposalCache,
+    now_ms: impl Fn() -> f64,
+) -> (
+    MechanicalAssembly,
+    Option<PreparedCaseAssemblyIR>,
+    MechanicalStageTimings,
+) {
     resolve_inner(
         document,
         contours,
         Some(AcceptedCase { outline, proposals }),
+        now_ms,
     )
 }
 
@@ -584,7 +611,17 @@ fn resolve_inner(
     document: &ProjectDoc,
     contours: &[Contour],
     accepted: Option<AcceptedCase<'_>>,
-) -> (MechanicalAssembly, Option<PreparedCaseAssemblyIR>) {
+    now_ms: impl Fn() -> f64,
+) -> (
+    MechanicalAssembly,
+    Option<PreparedCaseAssemblyIR>,
+    MechanicalStageTimings,
+) {
+    let stage1_start = now_ms();
+    let stage1_only = || MechanicalStageTimings {
+        outline_and_placement_ms: (now_ms() - stage1_start).max(0.0),
+        ..Default::default()
+    };
     let retain_preparation = accepted.is_some();
     let accepted_outline = accepted
         .as_ref()
@@ -626,7 +663,7 @@ fn resolve_inner(
     let mut result = empty_assembly(document.revision, contours);
     result.diagnostics = diagnostics;
     let Some(config) = &document.mechanical else {
-        return (result, None);
+        return (result, None, stage1_only());
     };
     let (mut effective_config, incompatible_switches) =
         stages::select_effective_config(document, config);
@@ -654,7 +691,7 @@ fn resolve_inner(
         _ => resolver.resolve_frame_contours(contours),
     };
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
-        return (resolver.result, None);
+        return (resolver.result, None, stage1_only());
     };
     let outline = match early_gbo
         .unwrap_or_else(|| gasket_board_outline(document, resolver.config, board, accepted_outline))
@@ -667,7 +704,7 @@ fn resolve_inner(
                 &message,
                 vec![board.id.clone()],
             );
-            return (resolver.result, None);
+            return (resolver.result, None, stage1_only());
         }
     };
     let (contours, base_board_contours) = outline.as_ref().map_or((contours, None), |outline| {
@@ -739,7 +776,7 @@ fn resolve_inner(
         foam_exclusions,
     }) = resolve_battery_space(&mut resolver, contours)
     else {
-        return (resolver.result, None);
+        return (resolver.result, None, stage1_only());
     };
     resolver.result.battery = resolver.config.battery.clone();
     let battery_top_z =
@@ -849,6 +886,8 @@ fn resolve_inner(
     );
 
     // Stage 2: Architecture Compilation.
+    let stage2_start = now_ms();
+    let outline_and_placement_ms = (stage2_start - stage1_start).max(0.0);
     let prior_blocked = resolver.result.generation_blocked
         || resolver
             .result
@@ -902,6 +941,8 @@ fn resolve_inner(
     resolver.result.generation_blocked |= compiled.generation_blocked;
 
     // Stage 3: Joint Compilation, Ports, and Module Case Geometry.
+    let stage3_start = now_ms();
+    let compile_ms = (stage3_start - stage2_start).max(0.0);
     let compiled_joints = joints::compile_joints(
         &compiled.joints,
         &resolver.result.case.bodies,
@@ -958,6 +999,8 @@ fn resolve_inner(
     );
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
+    let stage4_start = now_ms();
+    let joints_and_ports_ms = (stage4_start - stage3_start).max(0.0);
     let prepared = construction::finalize_assembly(
         &mut resolver,
         contours,
@@ -968,7 +1011,17 @@ fn resolve_inner(
     // Publish the compiled plate after the nominal mount checks, which also
     // validate shell closure sites outside the clipped switch plate.
     resolver.finalize_plate(&component_volumes);
+    let finalize_ms = (now_ms() - stage4_start).max(0.0);
     // Plate finalization updates separate contours and findings. The case IR
     // that finalization prepared is the one returned with the assembly.
-    (resolver.result, prepared)
+    (
+        resolver.result,
+        prepared,
+        MechanicalStageTimings {
+            outline_and_placement_ms,
+            compile_ms,
+            joints_and_ports_ms,
+            finalize_ms,
+        },
+    )
 }

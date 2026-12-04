@@ -69,9 +69,18 @@ impl Runtime {
                         if job.reply.is_canceled() {
                             continue;
                         }
-                        lane.in_flight_foreground.set(foreground);
+                        lane.begin_in_flight_mechanical(&job.accepted, &job.scope, foreground);
                         let result = runtime.resolve_mechanical_in_worker(&job, foreground).await;
-                        lane.in_flight_foreground.set(false);
+                        let (was_foreground, joined) = lane.finish_in_flight_mechanical();
+                        if !foreground
+                            && was_foreground
+                            && let Err(error) = &result
+                        {
+                            runtime.alert(format!("Could not resolve the accepted Case: {error}"));
+                        }
+                        for waiter in joined {
+                            let _ = waiter.send(result.clone());
+                        }
                         let _ = job.reply.send(result);
                     }
                     WorkerJob::PreviewPcb { foreground, job } => {
@@ -102,15 +111,20 @@ impl Runtime {
         }
 
         let (reply, receive) = oneshot::channel();
-        let _ = self.mechanical_worker.enqueue_mechanical(
-            true,
-            MechanicalRequestJob {
-                accepted,
-                scope,
-                reply,
-            },
-        );
-        self.ensure_worker_loop();
+        if let Err(reply) = self
+            .mechanical_worker
+            .try_join_in_flight_mechanical(&accepted, &scope, true, reply)
+        {
+            let _ = self.mechanical_worker.enqueue_mechanical(
+                true,
+                MechanicalRequestJob {
+                    accepted,
+                    scope,
+                    reply,
+                },
+            );
+            self.ensure_worker_loop();
+        }
         receive
             .await
             .map_err(|_| "Mechanical request was superseded".to_owned())?
@@ -133,17 +147,22 @@ impl Runtime {
             return;
         }
         let (reply, receive) = oneshot::channel();
-        if !self.mechanical_worker.enqueue_mechanical(
-            false,
-            MechanicalRequestJob {
-                accepted,
-                scope,
-                reply,
-            },
-        ) {
-            return;
+        if let Err(reply) = self
+            .mechanical_worker
+            .try_join_in_flight_mechanical(&accepted, &scope, false, reply)
+        {
+            if !self.mechanical_worker.enqueue_mechanical(
+                false,
+                MechanicalRequestJob {
+                    accepted,
+                    scope,
+                    reply,
+                },
+            ) {
+                return;
+            }
+            self.ensure_worker_loop();
         }
-        self.ensure_worker_loop();
         let _ = receive.await;
     }
 
@@ -310,9 +329,33 @@ impl Runtime {
                 ),
             ] {
                 if dur >= 0.0 {
+                    let start = cursor;
                     let end = (cursor + dur).min(rtt_end);
-                    let clamped = (end - cursor).max(0.0);
-                    crate::perf::record_duration(name, cursor, clamped);
+                    let clamped = (end - start).max(0.0);
+                    crate::perf::record_duration(name, start, clamped);
+                    if name == "bs:mech_worker_resolve_accepted" {
+                        let mut stage_cursor = start;
+                        for (stage_name, stage_dur) in [
+                            ("bs:mech_worker_stage_placement", timings.stage_placement_ms),
+                            ("bs:mech_worker_stage_compile", timings.stage_compile_ms),
+                            (
+                                "bs:mech_worker_stage_joints_ports",
+                                timings.stage_joints_ports_ms,
+                            ),
+                            ("bs:mech_worker_stage_finalize", timings.stage_finalize_ms),
+                        ] {
+                            if stage_dur >= 0.0 {
+                                let stage_end = (stage_cursor + stage_dur).min(end);
+                                let stage_clamped = (stage_end - stage_cursor).max(0.0);
+                                crate::perf::record_duration(
+                                    stage_name,
+                                    stage_cursor,
+                                    stage_clamped,
+                                );
+                                stage_cursor = stage_end;
+                            }
+                        }
+                    }
                     cursor = end;
                 }
             }
@@ -782,5 +825,82 @@ mod tests {
                 ref job
             }) if !job.is_still_current() && job.cache_key == Some(cache_key)
         ));
+    }
+
+    #[test]
+    fn foreground_request_joins_matching_in_flight_background_mechanical_job() {
+        let (_, accepted, scope) = opened_session();
+        let lane = WorkerLane::<FakeWorker>::default();
+
+        // Start a background mechanical job and pop it into flight.
+        let (bg_job, mut bg_rx) = mech_job(&accepted, &scope);
+        assert!(lane.enqueue_mechanical(false, bg_job));
+        let popped = lane.pending.borrow_mut().pop_next();
+        let Some(WorkerJob::Mechanical {
+            foreground: false,
+            job: active_job,
+        }) = popped
+        else {
+            panic!("expected background mechanical job");
+        };
+        lane.begin_in_flight_mechanical(&active_job.accepted, &active_job.scope, false);
+        assert!(!lane.has_foreground());
+
+        // A matching foreground request joins the in-flight job instead of
+        // enqueuing a duplicate job, and upgrades in_flight_foreground.
+        let (fg_reply, mut fg_rx) = oneshot::channel();
+        assert!(
+            lane.try_join_in_flight_mechanical(&accepted, &scope, true, fg_reply)
+                .is_ok()
+        );
+        assert!(lane.has_foreground());
+        assert!(lane.pending.borrow_mut().pop_next().is_none());
+
+        // Mismatched scope does not join and must enqueue separately.
+        let other_scope = Scope {
+            instance_id: Some("other".into()),
+            ..scope.clone()
+        };
+        let (other_reply, _other_rx) = oneshot::channel();
+        let returned = lane
+            .try_join_in_flight_mechanical(&accepted, &other_scope, true, other_reply)
+            .expect_err("mismatched scope should not join");
+        assert!(lane.enqueue_mechanical(
+            true,
+            MechanicalRequestJob {
+                accepted: accepted.clone(),
+                scope: other_scope,
+                reply: returned,
+            },
+        ));
+        assert!(lane.pending.borrow_mut().pop_next().is_some());
+
+        // Completing the in-flight job fans out the result to joined waiters
+        // and reports that the run was upgraded to foreground.
+        let (was_foreground, joined) = lane.finish_in_flight_mechanical();
+        assert!(was_foreground);
+        assert!(!lane.in_flight_foreground.get());
+        assert_eq!(joined.len(), 1);
+        let err_result: Resolution = Err("boom".into());
+        for waiter in joined {
+            let _ = waiter.send(err_result.clone());
+        }
+        let _ = active_job.reply.send(err_result);
+        assert_eq!(bg_rx.try_recv().unwrap(), Some(Err("boom".into())));
+        assert_eq!(fg_rx.try_recv().unwrap(), Some(Err("boom".into())));
+
+        // Retiring another project drops joined waiters for the old epoch.
+        lane.begin_in_flight_mechanical(&accepted, &scope, false);
+        let (joined_reply, mut joined_rx) = oneshot::channel();
+        assert!(
+            lane.try_join_in_flight_mechanical(&accepted, &scope, true, joined_reply)
+                .is_ok()
+        );
+        lane.retire_other_project(Some(accepted.session_epoch));
+        assert!(matches!(joined_rx.try_recv(), Ok(None)));
+        lane.retire_other_project(Some(SessionEpoch(accepted.session_epoch.0 + 1)));
+        assert!(joined_rx.try_recv().is_err());
+        let (_, remaining) = lane.finish_in_flight_mechanical();
+        assert!(remaining.is_empty());
     }
 }
