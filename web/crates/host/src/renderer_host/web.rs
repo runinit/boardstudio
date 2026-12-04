@@ -87,8 +87,13 @@ pub async fn prewarm_scratch_canvas() {
         let _ = dispose_canvas(&canvas);
         return;
     }
-    if canvas.has_method("warmPrograms") {
-        let _ = host.call("warmPrograms", &[]);
+    if canvas.has_method("warmPrograms") && host.call("warmPrograms", &[]).is_err() {
+        let _ = dispose_canvas(&canvas);
+        return;
+    }
+    let _ = canvas.mark("parked");
+    if let Ok(listener) = canvas.listen(canvas.element.as_ref(), "webglcontextlost") {
+        canvas.listeners.borrow_mut().push(listener);
     }
     canvas.parked.set(true);
     WARM_POOL.with(|pool| {
@@ -100,9 +105,7 @@ pub async fn prewarm_scratch_canvas() {
             let _ = dispose_canvas(&canvas);
         }
     });
-    // Forget the temporary lease so `RendererPageHost::drop` does not dispose
-    // the freshly parked scratch canvas.
-    std::mem::forget(host);
+    drop(host);
 }
 use packets::{Canvas, clear_live_proxies};
 use std::{
