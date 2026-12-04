@@ -311,6 +311,25 @@ impl Travel {
         // shortfalls so the effective clearance reserve never drops below
         // `self.tolerance` and checks can never turn optimistic.
         let pad = self.tolerance + 2.0 * ARC_CHORD_ERROR;
+        // Lone rectangles (keycaps, component volumes) expand analytically,
+        // exactly as `build_footprint` would. Keep them out of the cache so
+        // dozens of cheap keycaps per validation cannot evict the dense
+        // plate/foam/PCB footprints that the cache exists for.
+        if let [ring] = profile.as_slice()
+            && let Some(expanded) = offset_convex_rectangle(ring, pad)
+        {
+            let footprint = vec![expanded];
+            return MovingBody {
+                id,
+                bounds: profile_bounds(&footprint),
+                footprint,
+                nominal,
+                swept: self.sweep(nominal),
+                keycap,
+                coarsened: false,
+                exact_source: None,
+            };
+        }
         let pad_bits = pad.to_bits();
         let hash = travel_body_cache_hash(&profile, pad_bits);
         if let Some((footprint, coarsened)) = TRAVEL_BODY_CACHE.with(|cache| {
@@ -725,10 +744,15 @@ fn bands(
         .collect::<Vec<_>>();
     levels.sort_unstable_by(f64::total_cmp);
     levels.dedup();
-    (1..levels.len())
-        .filter_map(|index| {
-            let band = ZRange::new(levels[index - 1], levels[index]);
-            let material = section_material(sections.iter(), band, clipper);
+    let bands: Vec<ZRange> = levels
+        .windows(2)
+        .map(|window| ZRange::new(window[0], window[1]))
+        .collect();
+    let mut folder = BandFolder::new(sections, &bands);
+    bands
+        .iter()
+        .filter_map(|&band| {
+            let material = folder.next_material(clipper, |_| true)?;
             (!material.is_empty()).then_some((band, material))
         })
         .collect()
@@ -796,6 +820,100 @@ fn flush_cut_batch(
     }
 }
 
+/// Running state of the ordered section fold behind [`section_material`].
+/// It is a pure function of the ordered sections pushed so far, so a clone
+/// taken after a prefix resumes any other band sharing that prefix with a
+/// bit-identical result (every overlay recomputes its adapter from exactly
+/// its own inputs; see `OutlineClipper::overlay`).
+#[derive(Clone, Default)]
+struct Fold {
+    profile: Vec<FloatPath>,
+    union_batch: Vec<FloatPath>,
+    cut_batch: Vec<FloatPath>,
+}
+
+impl Fold {
+    // Consecutive single-ring unions merge with NonZero fill. Consecutive
+    // single-ring differences still run in order through the cut batch.
+    // Multi-ring profiles (stock-with-holes, nested walls) keep the existing
+    // sequential even-odd path, which is agnostic to ring orientation and
+    // hole roles. Batch state always flushes in section order, so the result
+    // matches the sequential fold.
+    fn push(&mut self, section: &Section, clipper: &mut crate::geometry::OutlineClipper) {
+        let Self {
+            profile,
+            union_batch,
+            cut_batch,
+        } = self;
+        if section.rule == BooleanOverlayRule::Union && section.profile.len() == 1 {
+            if !cut_batch.is_empty() {
+                flush_cut_batch(clipper, profile, cut_batch);
+            }
+            union_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
+            return;
+        }
+        if section.rule == BooleanOverlayRule::Difference {
+            if profile.is_empty() && union_batch.is_empty() {
+                return;
+            }
+            if !union_batch.is_empty() {
+                flush_union_batch(clipper, profile, union_batch);
+            }
+            if section.profile.len() == 1 {
+                if profile.is_empty() {
+                    return;
+                }
+                if let (Some((lo, hi)), Some((slo, shi))) =
+                    (profile_bounds(profile), profile_bounds(&section.profile))
+                    && (shi.x <= lo.x || slo.x >= hi.x || shi.y <= lo.y || slo.y >= hi.y)
+                {
+                    // Subtracting a disjoint cutter is a no-op; skipping it also
+                    // avoids reordering the accumulated profile through the overlay.
+                    return;
+                }
+                cut_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
+                return;
+            }
+        } else if !union_batch.is_empty() {
+            flush_union_batch(clipper, profile, union_batch);
+        }
+        if !cut_batch.is_empty() {
+            flush_cut_batch(clipper, profile, cut_batch);
+        }
+        if profile.is_empty() && section.rule == BooleanOverlayRule::Difference {
+            return;
+        }
+        *profile = if section.rule == BooleanOverlayRule::Difference {
+            clipper.difference(&*profile, &section.profile)
+        } else {
+            clipper.union(&*profile, &section.profile)
+        }
+        .into_iter()
+        .flatten()
+        .collect();
+    }
+
+    fn finish(mut self, clipper: &mut crate::geometry::OutlineClipper) -> Vec<FloatPath> {
+        if !self.union_batch.is_empty() {
+            flush_union_batch(clipper, &mut self.profile, &mut self.union_batch);
+        }
+        if !self.cut_batch.is_empty() {
+            flush_cut_batch(clipper, &mut self.profile, &mut self.cut_batch);
+        }
+        self.profile
+    }
+}
+
+/// A band covered by one single-ring union is that ring as authored.
+fn lone_union(overlapping: &[&Section]) -> Option<Vec<FloatPath>> {
+    match overlapping {
+        [section] if section.rule == BooleanOverlayRule::Union && section.profile.len() == 1 => {
+            Some(section.profile.clone())
+        }
+        _ => None,
+    }
+}
+
 fn section_material<'a>(
     sections: impl Iterator<Item = &'a Section>,
     band: ZRange,
@@ -804,81 +922,120 @@ fn section_material<'a>(
     let overlapping: Vec<&Section> = sections
         .filter(|section| section.z.overlap(band).has_depth())
         .collect();
-    if overlapping.len() == 1
-        && overlapping[0].rule == BooleanOverlayRule::Union
-        && overlapping[0].profile.len() == 1
-    {
-        return overlapping[0].profile.clone();
+    if let Some(lone) = lone_union(&overlapping) {
+        return lone;
     }
-    let mut profile = Vec::new();
-    // Consecutive single-ring unions merge with NonZero fill. Consecutive
-    // single-ring differences still run in order through the cut batch.
-    // Multi-ring profiles (stock-with-holes, nested walls) keep the existing
-    // sequential even-odd path, which is agnostic to ring orientation and
-    // hole roles. Batch state always flushes in section order, so the result
-    // matches the sequential fold.
-    let mut union_batch = Vec::new();
-    let mut cut_batch = Vec::new();
+    let mut fold = Fold::default();
     for section in overlapping {
-        if section.rule == BooleanOverlayRule::Union && section.profile.len() == 1 {
-            if !cut_batch.is_empty() {
-                flush_cut_batch(clipper, &mut profile, &mut cut_batch);
-            }
-            union_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
-            continue;
+        fold.push(section, clipper);
+    }
+    fold.finish(clipper)
+}
+
+/// Folds [`section_material`] for a known, ordered list of Z-bands of one
+/// body, resuming each band from a [`Fold`] checkpoint at its longest common
+/// ordered-section prefix with the previous band. Adjacent bands mostly share
+/// the slab, wall, boss and mount-cut prefix and differ only in trailing
+/// feature/opening cuts, so this skips the repeated overlays without changing
+/// a single output vertex.
+struct BandFolder<'a> {
+    sections: &'a [Section],
+    /// Overlapping section indices of each band, in section order.
+    sequences: Vec<Vec<usize>>,
+    next: usize,
+    /// `(prefix length, state)` checkpoints along the previously folded
+    /// band's sequence, ascending by length.
+    checkpoints: Vec<(usize, Fold)>,
+}
+
+fn common_prefix(a: &[usize], b: &[usize]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+impl<'a> BandFolder<'a> {
+    fn new(sections: &'a [Section], bands: &[ZRange]) -> Self {
+        let sequences = bands
+            .iter()
+            .map(|&band| {
+                (0..sections.len())
+                    .filter(|&index| sections[index].z.overlap(band).has_depth())
+                    .collect()
+            })
+            .collect();
+        Self {
+            sections,
+            sequences,
+            next: 0,
+            checkpoints: Vec::new(),
         }
-        if section.rule == BooleanOverlayRule::Difference {
-            if profile.is_empty() && union_batch.is_empty() {
-                continue;
+    }
+
+    /// Material of the next band, identical to `section_material` for it.
+    ///
+    /// When the band ends in a run of `Difference` sections, the fold state
+    /// just before that run is a geometric superset of the final material.
+    /// `may_hit` sees that superset first; returning `false` (nothing can
+    /// touch even the uncut material) abandons the band's remaining cuts and
+    /// yields `None`. The superset is the very state the fold would reach
+    /// anyway (the union batch flushes at the first cut either way), so a
+    /// completed band is unchanged.
+    fn next_material(
+        &mut self,
+        clipper: &mut crate::geometry::OutlineClipper,
+        mut may_hit: impl FnMut(&[FloatPath]) -> bool,
+    ) -> Option<Vec<FloatPath>> {
+        let index = self.next;
+        self.next += 1;
+        let sequence = self.sequences.get(index)?;
+        // Checkpoints lie on the previous band's sequence; keep the ones that
+        // are also a prefix of this band's.
+        let shared = index.checked_sub(1).map_or(0, |previous| {
+            common_prefix(&self.sequences[previous], sequence)
+        });
+        self.checkpoints.retain(|(length, _)| *length <= shared);
+        let overlapping: Vec<&Section> = sequence
+            .iter()
+            .map(|&index| &self.sections[index])
+            .collect();
+        if let Some(lone) = lone_union(&overlapping) {
+            return Some(lone);
+        }
+        let trailing_cuts = overlapping
+            .iter()
+            .rposition(|section| section.rule != BooleanOverlayRule::Difference)
+            .map_or(0, |last_union| last_union + 1);
+        let resume_at = self
+            .sequences
+            .get(index + 1)
+            .map(|next| common_prefix(sequence, next));
+        let (start, mut fold) = self
+            .checkpoints
+            .last()
+            .map_or((0, Fold::default()), |(length, fold)| {
+                (*length, fold.clone())
+            });
+        for (step, section) in overlapping.iter().enumerate().skip(start) {
+            if resume_at == Some(step) && step > start {
+                self.checkpoints.push((step, fold.clone()));
             }
-            if !union_batch.is_empty() {
-                flush_union_batch(clipper, &mut profile, &mut union_batch);
-            }
-            if section.profile.len() == 1 {
-                if profile.is_empty() {
-                    continue;
+            if step == trailing_cuts {
+                // A union is always followed by a flush before any cut
+                // (`Fold::push`), so flushing here changes nothing and
+                // leaves the cut batch empty.
+                if !fold.union_batch.is_empty() {
+                    flush_union_batch(clipper, &mut fold.profile, &mut fold.union_batch);
                 }
-                if let (Some((lo, hi)), Some((slo, shi))) =
-                    (profile_bounds(&profile), profile_bounds(&section.profile))
-                    && (shi.x <= lo.x || slo.x >= hi.x || shi.y <= lo.y || slo.y >= hi.y)
-                {
-                    // Subtracting a disjoint cutter is a no-op; skipping it also
-                    // avoids reordering the accumulated profile through the overlay.
-                    continue;
+                if !may_hit(&fold.profile) {
+                    return None;
                 }
-                cut_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
-                continue;
             }
-        } else if !union_batch.is_empty() {
-            flush_union_batch(clipper, &mut profile, &mut union_batch);
+            fold.push(section, clipper);
         }
-        if !cut_batch.is_empty() {
-            flush_cut_batch(clipper, &mut profile, &mut cut_batch);
+        if resume_at == Some(overlapping.len()) && overlapping.len() > start {
+            self.checkpoints.push((overlapping.len(), fold.clone()));
         }
-        if profile.is_empty() && section.rule == BooleanOverlayRule::Difference {
-            continue;
-        }
-        if section.rule == BooleanOverlayRule::Difference {
-            profile = clipper
-                .difference(&profile, &section.profile)
-                .into_iter()
-                .flatten()
-                .collect();
-        } else {
-            profile = clipper
-                .union(&profile, &section.profile)
-                .into_iter()
-                .flatten()
-                .collect();
-        }
+        Some(fold.finish(clipper))
     }
-    if !union_batch.is_empty() {
-        flush_union_batch(clipper, &mut profile, &mut union_batch);
-    }
-    if !cut_batch.is_empty() {
-        flush_cut_batch(clipper, &mut profile, &mut cut_batch);
-    }
-    profile
 }
 
 fn keep_half_plane(
@@ -1175,6 +1332,39 @@ fn keycaps(
         .collect()
 }
 
+/// Conservative screen for one band of a finalized body: `false` proves no
+/// eligible moving footprint touches `profile` (the same AABB and batched
+/// NonZero tests `check_case` applies, run on a superset of the material).
+fn may_collide(
+    body: &CaseBody,
+    role: BodyRole,
+    band: ZRange,
+    profile: &[FloatPath],
+    moving: &[MovingBody],
+) -> bool {
+    let (world_z, world_profile) = world_band(body, band, profile);
+    let Some((wmin, wmax)) = profile_bounds(&world_profile) else {
+        return false;
+    };
+    let footprints: Vec<FloatPath> = moving
+        .iter()
+        .filter(|part| {
+            world_z.overlap(part.swept).has_depth()
+                && !(part.keycap && role != BodyRole::TopCase)
+                && part
+                    .bounds
+                    .is_some_and(|(pmin, pmax)| aabbs_overlap(wmin, wmax, pmin, pmax, 0.0))
+        })
+        .flat_map(|part| {
+            part.footprint
+                .iter()
+                .map(|ring| crate::geometry::ensure_ccw(ring))
+        })
+        .collect();
+    !footprints.is_empty()
+        && !crate::geometry::overlay_non_zero(&world_profile, &footprints, Intersect).is_empty()
+}
+
 fn check_case(
     prepared: &PreparedCaseAssemblyIR,
     moving: &[MovingBody],
@@ -1211,45 +1401,56 @@ fn check_case(
             .collect();
         levels.sort_unstable_by(f64::total_cmp);
         levels.dedup();
-        for window in levels.windows(2) {
-            let band = ZRange::new(window[0], window[1]);
-            if !band.has_depth() {
-                continue;
-            }
-            // Conservative world-Z interval for the band without material:
-            // exact for identity and Z-extruded poses, unknown for tilted
-            // attachments (those keep the full material path below).
-            let pose = body.body.pose;
-            let band_world = if pose.is_identity() {
-                Some(band)
-            } else if pose.x_axis.z.abs().max(pose.y_axis.z.abs()) <= Z_EPSILON {
-                let (bottom, top) = (
-                    pose.transform_point(Vec3 {
-                        x: 0.0,
-                        y: 0.0,
-                        z: band.low,
+        let pose = body.body.pose;
+        let bands: Vec<ZRange> = levels
+            .windows(2)
+            .map(|window| ZRange::new(window[0], window[1]))
+            .filter(|band| {
+                if !band.has_depth() {
+                    return false;
+                }
+                // Conservative world-Z interval for the band without material:
+                // exact for identity and Z-extruded poses, unknown for tilted
+                // attachments (those keep the full material path below).
+                let band_world = if pose.is_identity() {
+                    Some(*band)
+                } else if pose.x_axis.z.abs().max(pose.y_axis.z.abs()) <= Z_EPSILON {
+                    let (bottom, top) = (
+                        pose.transform_point(Vec3 {
+                            x: 0.0,
+                            y: 0.0,
+                            z: band.low,
+                        })
+                        .z,
+                        pose.transform_point(Vec3 {
+                            x: 0.0,
+                            y: 0.0,
+                            z: band.high,
+                        })
+                        .z,
+                    );
+                    Some(ZRange::new(bottom.min(top), bottom.max(top)))
+                } else {
+                    None
+                };
+                band_world.is_none_or(|world| {
+                    moving.iter().any(|part| {
+                        !(part.keycap && role != BodyRole::TopCase)
+                            && world.overlap(part.swept).has_depth()
                     })
-                    .z,
-                    pose.transform_point(Vec3 {
-                        x: 0.0,
-                        y: 0.0,
-                        z: band.high,
-                    })
-                    .z,
-                );
-                Some(ZRange::new(bottom.min(top), bottom.max(top)))
-            } else {
-                None
-            };
-            if let Some(world) = band_world
-                && !moving.iter().any(|part| {
-                    !(part.keycap && role != BodyRole::TopCase)
-                        && world.overlap(part.swept).has_depth()
                 })
-            {
+            })
+            .collect();
+        let mut folder = BandFolder::new(&sections, &bands);
+        for &band in &bands {
+            // Nothing that misses the band's uncut material can hit the cut
+            // material, its stop-filtered variant or its sculpted variant
+            // (all subsets), so such bands skip their trailing cuts.
+            let Some(material) = folder.next_material(&mut clipper, |uncut| {
+                may_collide(&body.body, role, band, uncut, moving)
+            }) else {
                 continue;
-            }
-            let material = section_material(sections.iter(), band, &mut clipper);
+            };
             if material.is_empty() {
                 continue;
             }
@@ -1598,6 +1799,63 @@ mod tests {
                 .find(|body| body.body.id == "bottom")
                 .map(|shell| (&shell.body.z, &shell.body.mounts))
         );
+    }
+
+    #[test]
+    fn band_folder_matches_per_band_section_material_bit_for_bit() {
+        let (document, contours) = rectangle_build();
+        let assembly = crate::mechanical::resolve(&document, &contours);
+        let prepared = crate::case::prepare(&assembly.case).unwrap();
+        let (mut resumed, mut screened) = (0, 0);
+        for body in &prepared.bodies {
+            let sections = sections(body);
+            let mut levels: Vec<f64> = sections.iter().flat_map(|s| [s.z.low, s.z.high]).collect();
+            levels.sort_unstable_by(f64::total_cmp);
+            levels.dedup();
+            let all: Vec<ZRange> = levels
+                .windows(2)
+                .map(|window| ZRange::new(window[0], window[1]))
+                .collect();
+            // Every band, and every other band (checkpoints off the previous
+            // band's path must be discarded, not reused); with and without
+            // screened-out bands abandoning their trailing cuts midway.
+            for (bands, screen) in [
+                (all.clone(), false),
+                (all.iter().copied().step_by(2).collect(), false),
+                (all.clone(), true),
+            ] {
+                let mut clipper = crate::geometry::OutlineClipper::default();
+                let mut folder = BandFolder::new(&sections, &bands);
+                for (index, &band) in bands.iter().enumerate() {
+                    let mut uncut = None;
+                    let folded = folder.next_material(&mut clipper, |profile| {
+                        uncut = Some(profile.to_vec());
+                        !screen || index % 2 == 0
+                    });
+                    let fresh = section_material(
+                        sections.iter(),
+                        band,
+                        &mut crate::geometry::OutlineClipper::default(),
+                    );
+                    let label = (body.body.id.as_str(), band.low, band.high);
+                    match folded {
+                        Some(folded) => assert_eq!(folded, fresh, "{label:?}"),
+                        None => {
+                            screened += 1;
+                            // The screened superset covers the cut material.
+                            let uncut = uncut.unwrap();
+                            assert!(combine(&fresh, &uncut, Difference).is_empty(), "{label:?}");
+                        }
+                    }
+                    resumed += usize::from(!folder.checkpoints.is_empty());
+                }
+            }
+        }
+        assert!(
+            resumed > 0,
+            "the fixture should exercise checkpoint resumption"
+        );
+        assert!(screened > 0, "the fixture should exercise screened bands");
     }
 
     #[test]

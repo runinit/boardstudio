@@ -563,6 +563,15 @@ pub struct MechanicalStageTimings {
     pub compile_ms: f64,
     pub joints_and_ports_ms: f64,
     pub finalize_ms: f64,
+    /// Sub-stages of `finalize_ms`, in execution order. Each is zero when its
+    /// sub-stage did not run (for example after a case-preparation error).
+    pub finalize_case_preparation_ms: f64,
+    pub finalize_gasket_motion_ms: f64,
+    pub finalize_manufacturing_checks_ms: f64,
+    pub finalize_module_findings_ms: f64,
+    pub finalize_mechanical_checks_ms: f64,
+    pub finalize_descriptors_and_requirements_ms: f64,
+    pub finalize_plate_ms: f64,
 }
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
@@ -1000,28 +1009,29 @@ fn resolve_inner(
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
     let stage4_start = now_ms();
-    let joints_and_ports_ms = (stage4_start - stage3_start).max(0.0);
+    let mut timings = MechanicalStageTimings {
+        outline_and_placement_ms,
+        compile_ms,
+        joints_and_ports_ms: (stage4_start - stage3_start).max(0.0),
+        ..Default::default()
+    };
     let prepared = construction::finalize_assembly(
         &mut resolver,
         contours,
         &compiled_joints.pcb_requirements,
         &component_volumes[..part_volume_count],
         retain_preparation,
+        &now_ms,
+        &mut timings,
     );
     // Publish the compiled plate after the nominal mount checks, which also
     // validate shell closure sites outside the clipped switch plate.
+    let plate_start = now_ms();
     resolver.finalize_plate(&component_volumes);
-    let finalize_ms = (now_ms() - stage4_start).max(0.0);
+    let finalize_end = now_ms();
+    timings.finalize_plate_ms = (finalize_end - plate_start).max(0.0);
+    timings.finalize_ms = (finalize_end - stage4_start).max(0.0);
     // Plate finalization updates separate contours and findings. The case IR
     // that finalization prepared is the one returned with the assembly.
-    (
-        resolver.result,
-        prepared,
-        MechanicalStageTimings {
-            outline_and_placement_ms,
-            compile_ms,
-            joints_and_ports_ms,
-            finalize_ms,
-        },
-    )
+    (resolver.result, prepared, timings)
 }

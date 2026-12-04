@@ -101,6 +101,14 @@ pub struct MechanicalTimings {
     pub stage_compile_ms: f64,
     pub stage_joints_ports_ms: f64,
     pub stage_finalize_ms: f64,
+    /// `stage_finalize_ms` sub-stages, in execution order.
+    pub finalize_case_preparation_ms: f64,
+    pub finalize_gasket_motion_ms: f64,
+    pub finalize_manufacturing_checks_ms: f64,
+    pub finalize_module_findings_ms: f64,
+    pub finalize_mechanical_checks_ms: f64,
+    pub finalize_descriptors_and_requirements_ms: f64,
+    pub finalize_plate_ms: f64,
     pub effective_inputs_ms: f64,
     pub counterpart_inputs_ms: f64,
 }
@@ -205,6 +213,14 @@ impl MechanicalRequest<'_> {
             stage_compile_ms: stage_timings.compile_ms,
             stage_joints_ports_ms: stage_timings.joints_and_ports_ms,
             stage_finalize_ms: stage_timings.finalize_ms,
+            finalize_case_preparation_ms: stage_timings.finalize_case_preparation_ms,
+            finalize_gasket_motion_ms: stage_timings.finalize_gasket_motion_ms,
+            finalize_manufacturing_checks_ms: stage_timings.finalize_manufacturing_checks_ms,
+            finalize_module_findings_ms: stage_timings.finalize_module_findings_ms,
+            finalize_mechanical_checks_ms: stage_timings.finalize_mechanical_checks_ms,
+            finalize_descriptors_and_requirements_ms: stage_timings
+                .finalize_descriptors_and_requirements_ms,
+            finalize_plate_ms: stage_timings.finalize_plate_ms,
             effective_inputs_ms,
             counterpart_inputs_ms,
         });
