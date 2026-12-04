@@ -90,9 +90,16 @@ impl Runtime {
                         if !job.is_still_current() {
                             continue;
                         }
-                        lane.in_flight_foreground.set(foreground);
+                        lane.begin_in_flight_preview_pcb(
+                            job.accepted.session_epoch,
+                            job.cache_key,
+                            foreground,
+                        );
                         let result = runtime.run_pcb_preview_in_worker(&job, foreground).await;
-                        lane.in_flight_foreground.set(false);
+                        let (_, joined) = lane.finish_in_flight_preview_pcb();
+                        for waiter in joined {
+                            let _ = waiter.send(result.clone());
+                        }
                         let _ = job.reply.send(result);
                     }
                 }
@@ -184,18 +191,27 @@ impl Runtime {
             return Err("Accepted board preview source became stale".into());
         }
         let (reply, receive) = oneshot::channel();
-        let _ = self.mechanical_worker.enqueue_preview_pcb(
-            true,
-            PreviewPcbJob {
-                accepted,
-                request,
-                cache_key,
-                caller: Some(caller),
-                is_current: Some(is_current),
-                reply,
-            },
-        );
-        self.ensure_worker_loop();
+        let reply = match cache_key {
+            Some(key) => self
+                .mechanical_worker
+                .try_join_in_flight_preview_pcb(accepted.session_epoch, key, true, reply)
+                .err(),
+            None => Some(reply),
+        };
+        if let Some(reply) = reply {
+            let _ = self.mechanical_worker.enqueue_preview_pcb(
+                true,
+                PreviewPcbJob {
+                    accepted,
+                    request,
+                    cache_key,
+                    caller: Some(caller),
+                    is_current: Some(is_current),
+                    reply,
+                },
+            );
+            self.ensure_worker_loop();
+        }
         receive
             .await
             .map_err(|_| "PCB preview request was superseded".to_owned())?
@@ -212,20 +228,29 @@ impl Runtime {
             return Err("Foreground mechanical work is active".into());
         }
         let (reply, receive) = oneshot::channel();
-        if !self.mechanical_worker.enqueue_preview_pcb(
-            false,
-            PreviewPcbJob {
-                accepted,
-                request,
-                cache_key,
-                caller: None,
-                is_current: None,
-                reply,
-            },
-        ) {
-            return Err("Foreground mechanical work is active".into());
+        let reply = match cache_key {
+            Some(key) => self
+                .mechanical_worker
+                .try_join_in_flight_preview_pcb(accepted.session_epoch, key, false, reply)
+                .err(),
+            None => Some(reply),
+        };
+        if let Some(reply) = reply {
+            if !self.mechanical_worker.enqueue_preview_pcb(
+                false,
+                PreviewPcbJob {
+                    accepted,
+                    request,
+                    cache_key,
+                    caller: None,
+                    is_current: None,
+                    reply,
+                },
+            ) {
+                return Err("Foreground mechanical work is active".into());
+            }
+            self.ensure_worker_loop();
         }
-        self.ensure_worker_loop();
         receive
             .await
             .map_err(|_| "PCB preview prefetch was superseded".to_owned())?

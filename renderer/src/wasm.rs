@@ -436,9 +436,10 @@ struct SceneObject {
     cached_fingerprint: Option<MeshFingerprint>,
     model: Option<ModelPlacement>,
     retain_model: bool,
-    /// Analytic feature-edge ribbon mesh (e.g. extruded board body), cached
-    /// across canvases so `ensure_edges` skips triangle-hash extraction.
-    precomputed_edges: Option<Rc<MeshData>>,
+    /// Analytic feature-edge segments (e.g. extruded board body), cached
+    /// across canvases so `ensure_edges` builds the ribbon lazily in one pass
+    /// without triangle-hash extraction.
+    precomputed_edge_segments: Option<Rc<Vec<[[f32; 3]; 2]>>>,
 }
 
 /// One chunk of a large object's triangle soup with its local-space bounds,
@@ -600,7 +601,7 @@ struct RenderObject {
     lines: Option<Gm<WorldLines, SectionMaterial>>,
     edges: Option<Gm<Mesh, SectionMaterial>>,
     edges_pending: bool,
-    precomputed_edges: Option<Rc<MeshData>>,
+    precomputed_edge_segments: Option<Rc<Vec<[[f32; 3]; 2]>>>,
     object: Gm<Mesh, SectionMaterial>,
     /// Accepted board/object placement kept off the vertex buffer so Z-shifts
     /// and board-local mesh caches stay invariant to placement changes.
@@ -1212,7 +1213,7 @@ impl Renderer {
                 cached_fingerprint: None,
                 model: None,
                 retain_model: false,
-                precomputed_edges: None,
+                precomputed_edge_segments: None,
             }
         };
         let mut synthetic = BuiltScene::empty();
@@ -1869,19 +1870,19 @@ fn hash_vectors(hash: &mut impl Hasher, points: &[Vec3]) {
     }
 }
 
-fn edge_mesh_from_triangles(triangles: &[[Vec3; 3]]) -> MeshData {
+fn edge_mesh_from_triangles(triangles: &[[Vec3; 3]]) -> CpuMesh {
     let iter = triangles.iter().map(|tri| tri.map(|p| [p.x, p.y, p.z]));
     let edges = feature_edges_from_triangles(iter, triangles.len());
-    edge_mesh_from_segments(&edges)
+    edge_cpu_mesh_from_segments(&edges)
 }
 
-pub(super) fn edge_mesh_from_segments(edges: &[[[f32; 3]; 2]]) -> MeshData {
+pub(super) fn edge_cpu_mesh_from_segments(edges: &[[[f32; 3]; 2]]) -> CpuMesh {
     // Every edge expands to a fixed 8-vertex / 12-index ribbon pair, so the
-    // buffers below never reallocate while the ribbons are pushed.
-    let mut result = MeshData::default();
-    result.positions.reserve(edges.len() * 8);
-    result.normals.reserve(edges.len() * 8);
-    result.indices.reserve(edges.len() * 12);
+    // buffers below never reallocate while the ribbons are pushed directly
+    // into `CpuMesh` without an intermediate `MeshData` copy.
+    let mut positions = Vec::with_capacity(edges.len() * 8);
+    let mut normals = Vec::with_capacity(edges.len() * 8);
+    let mut indices = Vec::with_capacity(edges.len() * 12);
     for &[a, b] in edges {
         let a = Vec3::from(a);
         let b = Vec3::from(b);
@@ -1894,18 +1895,19 @@ pub(super) fn edge_mesh_from_segments(edges: &[[[f32; 3]; 2]]) -> MeshData {
         let perpendicular = direction.cross(axis).normalize() * 0.075;
         let other = direction.cross(perpendicular).normalize() * 0.075;
         for delta in [perpendicular, other] {
-            let start = result.positions.len() as u32;
+            let start = positions.len() as u32;
             let normal = direction.cross(delta).normalize();
-            for p in [a - delta, b - delta, b + delta, a + delta] {
-                result.positions.push([p.x, p.y, p.z]);
-                result.normals.push([normal.x, normal.y, normal.z]);
-            }
-            result
-                .indices
-                .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+            positions.extend([a - delta, b - delta, b + delta, a + delta]);
+            normals.extend([normal; 4]);
+            indices.extend([start, start + 1, start + 2, start, start + 2, start + 3]);
         }
     }
-    result
+    CpuMesh {
+        positions: Positions::F32(positions),
+        indices: Indices::U32(indices),
+        normals: Some(normals),
+        ..CpuMesh::default()
+    }
 }
 
 #[derive(Deserialize)]

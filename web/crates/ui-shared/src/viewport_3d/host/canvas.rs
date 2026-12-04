@@ -543,7 +543,9 @@ fn use_renderer_mount(
                 if !has_morph && !has_warm_canvas {
                     boardstudio_web_runtime::platform::yield_for_paint().await;
                     #[cfg(target_arch = "wasm32")]
-                    boardstudio_web_runtime::platform::sleep(25).await;
+                    if !boardstudio_web_host::renderer_host::has_parked_scratch_canvas() {
+                        boardstudio_web_runtime::platform::sleep(25).await;
+                    }
                     if !owner.active.get() {
                         return;
                     }

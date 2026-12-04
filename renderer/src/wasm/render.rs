@@ -651,32 +651,40 @@ impl Renderer {
     pub(super) fn upload(&self, item: SceneObject, fingerprint: MeshFingerprint) -> RenderObject {
         let geometry = Mesh::new(&self.context, &item.mesh);
         let print_layer = is_print_layer(&item.groups);
+        let has_precomputed_edges = item.precomputed_edge_segments.is_some();
         let mut finite_shadow_vertices = true;
-        let (low, high) = if print_layer && item.cached_fingerprint.is_some() {
-            // Cached PCB print layers have no CAD lines and never cast
-            // shadows. Use the position bounds three-d just computed.
-            let bounds = geometry.aabb();
-            (bounds.min(), bounds.max())
-        } else {
-            // AABB min/max can ignore NaN, so certify finiteness during the same walk.
-            bounds_of(
-                mesh_positions(&item.mesh)
-                    .iter()
-                    .chain(&item.lines)
-                    .copied()
-                    .inspect(|point| {
-                        finite_shadow_vertices &=
-                            point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                    }),
-            )
-        };
+        let (low, high) =
+            if (print_layer || has_precomputed_edges) && item.cached_fingerprint.is_some() {
+                // Cached PCB print layers and board bodies have finite generated
+                // vertices and no CAD lines; reuse the bounds three-d just computed.
+                let bounds = geometry.aabb();
+                (bounds.min(), bounds.max())
+            } else {
+                // AABB min/max can ignore NaN, so certify finiteness during the same walk.
+                bounds_of(
+                    mesh_positions(&item.mesh)
+                        .iter()
+                        .chain(&item.lines)
+                        .copied()
+                        .inspect(|point| {
+                            finite_shadow_vertices &=
+                                point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+                        }),
+                )
+            };
         let local_aabb = low.x.is_finite().then_some((low, high));
         // CAD lines already outline the object in every mode. Print layers
-        // and keycap ink have no feature outlines.
+        // and keycap ink have no feature outlines. Objects with analytic
+        // precomputed edges only need CPU triangles on ray-pick, not on upload.
         let (triangles, edges_pending) = if print_layer {
             (
                 RenderTriangles::PickOnly(item.mesh.clone(), Default::default()),
                 false,
+            )
+        } else if has_precomputed_edges {
+            (
+                RenderTriangles::PickOnly(item.mesh.clone(), Default::default()),
+                true,
             )
         } else {
             let triangles = mesh_triangles(&item.mesh);
@@ -730,7 +738,7 @@ impl Renderer {
             lines,
             edges: None,
             edges_pending,
-            precomputed_edges: item.precomputed_edges,
+            precomputed_edge_segments: item.precomputed_edge_segments,
             object: Gm::new(geometry, material),
             base_transform: item.base_transform,
             pcb_placed: item.pcb_placed,
@@ -851,38 +859,14 @@ fn ensure_edges(
         return;
     }
     item.edges_pending = false;
-    let extracted;
-    let edge_data: &MeshData = if let Some(precomputed) = item.precomputed_edges.as_deref() {
-        precomputed
+    let edge_cpu = if let Some(segments) = item.precomputed_edge_segments.as_deref() {
+        edge_cpu_mesh_from_segments(segments)
     } else {
-        extracted = edge_mesh_from_triangles(item.triangles());
-        &extracted
+        edge_mesh_from_triangles(item.triangles())
     };
-    if edge_data.indices.is_empty() {
+    if matches!(&edge_cpu.indices, Indices::U32(indices) if indices.is_empty()) {
         return;
     }
-    // Pre-sized buffers: the ribbon expands every edge to known counts, so
-    // the upload never reallocates while copying the extracted edges.
-    let mut positions = Vec::with_capacity(edge_data.positions.len());
-    positions.extend(
-        edge_data
-            .positions
-            .iter()
-            .map(|p| Vec3::new(p[0], p[1], p[2])),
-    );
-    let mut normals = Vec::with_capacity(edge_data.normals.len());
-    normals.extend(
-        edge_data
-            .normals
-            .iter()
-            .map(|p| Vec3::new(p[0], p[1], p[2])),
-    );
-    let edge_cpu = CpuMesh {
-        positions: Positions::F32(positions),
-        indices: Indices::U32(edge_data.indices.clone()),
-        normals: Some(normals),
-        ..CpuMesh::default()
-    };
     let edge_material = Renderer::line_material(context);
     item.edges = Some(Gm::new(
         Mesh::new(context, &edge_cpu),

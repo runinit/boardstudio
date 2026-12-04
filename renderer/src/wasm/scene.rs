@@ -68,7 +68,7 @@ fn cached_board_meshes(
     }) {
         return Ok(hit);
     }
-    let built = Rc::new(build_board_local_meshes(board, board_style, theme)?);
+    let built = Rc::new(build_board_local_meshes(board, board_style, theme, key)?);
     BOARD_MESH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.len() >= BOARD_MESH_CACHE_LIMIT {
@@ -83,6 +83,7 @@ fn build_board_local_meshes(
     board: &BoardInput,
     board_style: &str,
     theme: &str,
+    board_key: u64,
 ) -> Result<CachedBoardMeshes, JsValue> {
     let _span = PerfSpan::new("bs:build_board_meshes");
     let contour_refs = board
@@ -254,8 +255,9 @@ fn build_board_local_meshes(
     }
     let mut board_body = data_object("pcb", board_body, BOARD_BODY_COLOR, 0.78, 0.0);
     board_body.groups.push("PCB".into());
-    let analytic_edges = crate::geometry::board_mesh_feature_edges(&contour_refs, board.thickness);
-    board_body.precomputed_edges = Some(Rc::new(edge_mesh_from_segments(&analytic_edges)));
+    board_body.precomputed_edge_segments = Some(Rc::new(
+        crate::geometry::board_mesh_feature_edges(&contour_refs, board.thickness),
+    ));
     let mut selection_strokes =
         board_selection_meshes(&board.contours, board.thickness, Mat4::identity())?
             .into_iter()
@@ -271,13 +273,19 @@ fn build_board_local_meshes(
                 object
             })
             .collect::<Vec<_>>();
-    // Keep fingerprints with the cached CPU meshes so acceptance can compare
-    // uploads without walking immutable vertex buffers on each submission.
-    for object in std::iter::once(&mut board_body)
+    // Derive geometry hashes from the already-computed `board_key` so
+    // `mesh_fingerprint` skips SipHashing tens of thousands of vertex floats.
+    for (slot, object) in std::iter::once(&mut board_body)
         .chain(&mut selection_strokes)
         .chain(&mut batched)
+        .enumerate()
     {
         omit_sequential_indices(Rc::make_mut(&mut object.mesh));
+        object.geometry_hash = Some(
+            board_key
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(slot as u64),
+        );
         object.cached_fingerprint = Some(mesh_fingerprint(object));
     }
     Ok(CachedBoardMeshes {
@@ -989,7 +997,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
         cached_fingerprint: None,
         model: None,
         retain_model: false,
-        precomputed_edges: None,
+        precomputed_edge_segments: None,
     }
 }
 

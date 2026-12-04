@@ -181,12 +181,20 @@ pub(crate) struct InFlightMechanical {
     pub(crate) joined: Vec<oneshot::Sender<Resolution>>,
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) struct InFlightPreviewPcb {
+    pub(crate) session_epoch: SessionEpoch,
+    pub(crate) cache_key: [u8; 32],
+    pub(crate) joined: Vec<oneshot::Sender<PreviewPcbResult>>,
+}
+
 /// Queues foreground/background mechanical and PCB-preview jobs onto a single warm worker.
 pub(crate) struct WorkerLane<W> {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) running: Cell<bool>,
     pub(crate) in_flight_foreground: Cell<bool>,
     pub(crate) in_flight_mechanical: RefCell<Option<InFlightMechanical>>,
+    pub(crate) in_flight_preview_pcb: RefCell<Option<InFlightPreviewPcb>>,
     pub(crate) pending: RefCell<PendingJobs>,
     pub(crate) worker: RefCell<Option<WorkerSlot<W>>>,
 }
@@ -200,6 +208,7 @@ impl<W> Default for WorkerLane<W> {
             running: Cell::new(false),
             in_flight_foreground: Cell::new(false),
             in_flight_mechanical: RefCell::new(None),
+            in_flight_preview_pcb: RefCell::new(None),
             pending: RefCell::new(PendingJobs::default()),
             worker: RefCell::new(None),
         }
@@ -284,6 +293,57 @@ impl<W: MechanicalWorkerPort> WorkerLane<W> {
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn begin_in_flight_preview_pcb(
+        &self,
+        session_epoch: SessionEpoch,
+        cache_key: Option<[u8; 32]>,
+        foreground: bool,
+    ) {
+        self.in_flight_foreground.set(foreground);
+        *self.in_flight_preview_pcb.borrow_mut() = cache_key.map(|cache_key| InFlightPreviewPcb {
+            session_epoch,
+            cache_key,
+            joined: Vec::new(),
+        });
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn try_join_in_flight_preview_pcb(
+        &self,
+        session_epoch: SessionEpoch,
+        cache_key: [u8; 32],
+        foreground: bool,
+        reply: oneshot::Sender<PreviewPcbResult>,
+    ) -> Result<(), oneshot::Sender<PreviewPcbResult>> {
+        let mut active = self.in_flight_preview_pcb.borrow_mut();
+        if let Some(in_flight) = active.as_mut()
+            && in_flight.session_epoch == session_epoch
+            && in_flight.cache_key == cache_key
+        {
+            in_flight.joined.push(reply);
+            if foreground {
+                self.in_flight_foreground.set(true);
+                self.pending.borrow_mut().background_preview_pcb = None;
+            }
+            return Ok(());
+        }
+        Err(reply)
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn finish_in_flight_preview_pcb(
+        &self,
+    ) -> (bool, Vec<oneshot::Sender<PreviewPcbResult>>) {
+        let was_foreground = self.in_flight_foreground.replace(false);
+        let joined = self
+            .in_flight_preview_pcb
+            .borrow_mut()
+            .take()
+            .map_or_else(Vec::new, |active| active.joined);
+        (was_foreground, joined)
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn retire_other_project(&self, epoch: Option<SessionEpoch>) {
         self.pending.borrow_mut().retire_other_project(epoch);
         if self
@@ -291,6 +351,11 @@ impl<W: MechanicalWorkerPort> WorkerLane<W> {
             .borrow_mut()
             .take_if(|active| Some(active.session_epoch) != epoch)
             .is_some()
+            || self
+                .in_flight_preview_pcb
+                .borrow_mut()
+                .take_if(|active| Some(active.session_epoch) != epoch)
+                .is_some()
         {
             self.in_flight_foreground.set(false);
         }
