@@ -6,7 +6,7 @@ use super::packets::{
     LiveProxyIdentity, body_patch_packet, clear_live_proxies, highlight_colors, json_to_js,
     mesh_entry_to_js, proxy_upload_identity, scene_packet,
 };
-use super::{RendererPageHost, apply_canvas_attrs, sync_case_fidelity_attr};
+use super::{RendererPageHost, apply_canvas_attrs};
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Object, Reflect};
 use std::{cell::Cell, rc::Rc};
@@ -120,8 +120,6 @@ impl RendererPageHost {
             *c.case_scope.borrow_mut() = case_scene.map(|case| case.scope.clone());
             c.case_pcb_ready
                 .set(case_scene.is_some_and(|case| case.pcb_ready));
-            sync_case_fidelity_attr(&c.element, case_scene.map(|case| case.pcb_ready))
-                .map_err(js_error)?;
             c.scene_base_valid.set(true);
             *c.saved_scene_source.borrow_mut() =
                 meshes.map(|meshes| (input, meshes.clone(), renderer_sequence));

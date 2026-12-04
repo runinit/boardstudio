@@ -150,19 +150,7 @@ pub fn start_idle_timer(ms: u32, on_fire: impl FnOnce() + 'static) -> Option<Idl
 }
 
 /// RAII `document` `visibilitychange` listener; dropping removes the listener.
-pub struct VisibilityListener {
-    document: web_sys::Document,
-    listener: Closure<dyn FnMut(web_sys::Event)>,
-}
-
-impl Drop for VisibilityListener {
-    fn drop(&mut self) {
-        let _ = self.document.remove_event_listener_with_callback(
-            "visibilitychange",
-            self.listener.as_ref().unchecked_ref(),
-        );
-    }
-}
+pub type VisibilityListener = boardstudio_web_host::dom::DomEventListener;
 
 pub fn is_document_hidden() -> bool {
     web_sys::window()
@@ -174,15 +162,11 @@ pub fn attach_visibility_hidden_listener(
     mut on_hidden: impl FnMut() + 'static,
 ) -> Option<VisibilityListener> {
     let document = web_sys::window().and_then(|window| window.document())?;
-    let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |_event: web_sys::Event| {
+    VisibilityListener::listen(document.as_ref(), "visibilitychange", false, move |_| {
         if is_document_hidden() {
             on_hidden();
         }
-    });
-    document
-        .add_event_listener_with_callback("visibilitychange", listener.as_ref().unchecked_ref())
-        .ok()?;
-    Some(VisibilityListener { document, listener })
+    })
 }
 
 pub fn detach_before_unload(slot: &mut Option<BeforeUnload>) {

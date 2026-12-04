@@ -286,9 +286,14 @@ impl<W: MechanicalWorkerPort> WorkerLane<W> {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn retire_other_project(&self, epoch: Option<SessionEpoch>) {
         self.pending.borrow_mut().retire_other_project(epoch);
-        self.in_flight_mechanical
+        if self
+            .in_flight_mechanical
             .borrow_mut()
-            .take_if(|active| Some(active.session_epoch) != epoch);
+            .take_if(|active| Some(active.session_epoch) != epoch)
+            .is_some()
+        {
+            self.in_flight_foreground.set(false);
+        }
         if let Some(slot) = self.worker.borrow_mut().take_if(|slot| {
             slot.in_flight_epoch
                 .is_some_and(|owner| Some(owner) != epoch)

@@ -1175,3 +1175,119 @@ fn prewarm_case_preview_worker_does_not_evict_mismatched_scope_pool() {
     let reused = runtime.workers.case_preview_worker(&scope_a, 0).unwrap();
     assert!(Rc::ptr_eq(&worker_a, &reused));
 }
+
+#[test]
+fn dropped_waiting_export_future_advances_next_waiter() {
+    let runtime = open(generated_case_document());
+    let (worker, _) = recording_package_worker();
+    *runtime.test.export_worker.borrow_mut() = Some(worker);
+
+    let (gate_tx, gate_rx) = futures_channel::oneshot::channel::<()>();
+    let first_result = Rc::new(RefCell::new(None::<Result<(), String>>));
+    let fourth_result = Rc::new(RefCell::new(None::<Result<(), String>>));
+
+    {
+        let task = runtime.clone();
+        let first_result = first_result.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(311), async |_w| {
+                    let _ = gate_rx.await;
+                    Ok(())
+                })
+                .await;
+            *first_result.borrow_mut() = Some(res);
+        });
+    }
+    // Second waiter (312): dropped while still queued (`waiter.tx.send(...).is_ok()` skips it).
+    let (cancel2_tx, cancel2_rx) = futures_channel::oneshot::channel::<()>();
+    let second_cancelled = Rc::new(Cell::new(false));
+    {
+        let task = runtime.clone();
+        let second_cancelled = second_cancelled.clone();
+        runtime.scheduler.spawn(async move {
+            let export = Box::pin(task.with_export_worker(OperationId(312), async |_w| Ok(())));
+            if matches!(
+                select_abort_first(export, cancel2_rx).await,
+                EitherFirst::Second
+            ) {
+                second_cancelled.set(true);
+            }
+        });
+    }
+    // Third waiter (313): armed to drop its `ExportSlotGuard` on the wakeup right after 311
+    // grants it `slot.active = Some(313)`, proving `ExportSlotGuard::drop` passes the slot on.
+    let drop_on_grant = Rc::new(Cell::new(false));
+    let third_dropped_on_grant = Rc::new(Cell::new(false));
+    {
+        let task = runtime.clone();
+        let drop_on_grant = drop_on_grant.clone();
+        let third_dropped_on_grant = third_dropped_on_grant.clone();
+        runtime.scheduler.spawn(async move {
+            let mut export = Some(Box::pin(
+                task.with_export_worker(OperationId(313), async |_w| Ok(())),
+            ));
+            let res = std::future::poll_fn(|cx| {
+                if drop_on_grant.get() {
+                    export.take();
+                    return std::task::Poll::Ready(true);
+                }
+                let Some(fut) = export.as_mut() else {
+                    return std::task::Poll::Ready(true);
+                };
+                fut.as_mut().poll(cx).map(|_| false)
+            })
+            .await;
+            third_dropped_on_grant.set(res);
+        });
+    }
+    {
+        let task = runtime.clone();
+        let fourth_result = fourth_result.clone();
+        runtime.scheduler.spawn(async move {
+            let res = task
+                .with_export_worker(OperationId(314), async |_w| Ok(()))
+                .await;
+            *fourth_result.borrow_mut() = Some(res);
+        });
+    }
+
+    runtime.scheduler.pump();
+    assert!(first_result.borrow().is_none());
+    assert!(fourth_result.borrow().is_none());
+
+    // Drop waiter 312 while still queued.
+    let _ = cancel2_tx.send(());
+    runtime.scheduler.pump();
+    assert!(second_cancelled.get());
+
+    // Arm waiter 313 to drop its future on the wakeup right after 311 completes and grants it
+    // the slot, so the slot forwards past both 312 and 313 directly to 314.
+    drop_on_grant.set(true);
+    let _ = gate_tx.send(());
+    runtime.scheduler.pump();
+    assert_eq!(*first_result.borrow(), Some(Ok(())));
+    assert!(third_dropped_on_grant.get());
+    assert_eq!(*fourth_result.borrow(), Some(Ok(())));
+}
+
+enum EitherFirst<A> {
+    First(A),
+    Second,
+}
+
+async fn select_abort_first<'a, A, B>(
+    mut a: std::pin::Pin<Box<dyn std::future::Future<Output = A> + 'a>>,
+    mut b: futures_channel::oneshot::Receiver<B>,
+) -> EitherFirst<A> {
+    std::future::poll_fn(|cx| {
+        if std::pin::Pin::new(&mut b).poll(cx).is_ready() {
+            return std::task::Poll::Ready(EitherFirst::Second);
+        }
+        if let std::task::Poll::Ready(val) = a.as_mut().poll(cx) {
+            return std::task::Poll::Ready(EitherFirst::First(val));
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}

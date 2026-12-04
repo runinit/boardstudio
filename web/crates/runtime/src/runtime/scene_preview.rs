@@ -604,7 +604,8 @@ impl Runtime {
         }
     }
 
-    pub fn has_prewarmed_case_preview_worker(&self, scope: &Scope) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_prewarmed_case_preview_worker(&self, scope: &Scope) -> bool {
         self.workers.has_prewarmed_case_preview_worker(scope)
     }
 

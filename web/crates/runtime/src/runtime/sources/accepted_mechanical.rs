@@ -18,6 +18,15 @@ use {
 type Resolution = Result<Rc<MechanicalAssembly>, String>;
 type PreviewPcbResult = Result<PcbPreview, String>;
 
+fn mechanical_reply_error_alert(
+    foreground: bool,
+    in_flight_foreground: bool,
+    source_is_current: bool,
+) -> Option<&'static str> {
+    (foreground || (in_flight_foreground && source_is_current))
+        .then_some("Could not resolve the accepted Case")
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Runtime {
     pub fn has_prewarmed_mechanical_worker(&self) -> bool {
@@ -71,13 +80,7 @@ impl Runtime {
                         }
                         lane.begin_in_flight_mechanical(&job.accepted, &job.scope, foreground);
                         let result = runtime.resolve_mechanical_in_worker(&job, foreground).await;
-                        let (was_foreground, joined) = lane.finish_in_flight_mechanical();
-                        if !foreground
-                            && was_foreground
-                            && let Err(error) = &result
-                        {
-                            runtime.alert(format!("Could not resolve the accepted Case: {error}"));
-                        }
+                        let (_, joined) = lane.finish_in_flight_mechanical();
                         for waiter in joined {
                             let _ = waiter.send(result.clone());
                         }
@@ -233,7 +236,7 @@ impl Runtime {
         session_epoch: boardstudio_application::SessionEpoch,
         (encode_span, rtt_span, decode_span): (&'static str, &'static str, &'static str),
         decode_error: &'static str,
-        alert_on_reply_error: Option<&'static str>,
+        alert_on_reply_error: impl Fn() -> Option<&'static str>,
         encode: impl FnOnce() -> Result<Vec<u8>, String>,
         ensure_current: impl Fn() -> Result<(), String>,
     ) -> Result<(Resp, f64, f64), String> {
@@ -257,7 +260,7 @@ impl Runtime {
         // can also satisfy Export if the Case component unmounted in the meantime.
         ensure_current()?;
         let buffer = reply.inspect_err(|error| {
-            if let Some(prefix) = alert_on_reply_error {
+            if let Some(prefix) = alert_on_reply_error() {
                 self.alert(format!("{prefix}: {error}"));
             }
         })?;
@@ -294,7 +297,16 @@ impl Runtime {
                 accepted.session_epoch,
                 ("bs:mech_encode", "bs:mech_rtt", "bs:mech_decode"),
                 "Invalid mechanical worker output",
-                foreground.then_some("Could not resolve the accepted Case"),
+                || {
+                    mechanical_reply_error_alert(
+                        foreground,
+                        self.mechanical_worker.in_flight_foreground.get(),
+                        foreground
+                            || self
+                                .ensure_accepted_mechanical_source_current(accepted, scope)
+                                .is_ok(),
+                    )
+                },
                 || {
                     let captured = captured_case_inputs_cached(accepted, scope)
                         .map_err(|error| format!("{error:?}"))?;
@@ -400,7 +412,7 @@ impl Runtime {
                     "bs:preview_pcb_decode",
                 ),
                 "Invalid mechanical worker PCB preview output",
-                None,
+                || None,
                 || {
                     serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(request)))
                         .map_err(|error| error.to_string())
@@ -902,7 +914,83 @@ mod tests {
         assert!(matches!(joined_rx.try_recv(), Ok(None)));
         lane.retire_other_project(Some(SessionEpoch(accepted.session_epoch.0 + 1)));
         assert!(joined_rx.try_recv().is_err());
-        let (_, remaining) = lane.finish_in_flight_mechanical();
+        assert!(!lane.has_foreground());
+        assert!(!lane.in_flight_foreground.get());
+        let (was_foreground, remaining) = lane.finish_in_flight_mechanical();
+        assert!(!was_foreground);
         assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn joined_background_mechanical_alerts_only_when_foreground_and_current() {
+        use crate::test_support::{
+            in_process_support::board_document, new_native_runtime,
+            project_name_test_support::open_document,
+        };
+
+        let runtime = new_native_runtime();
+        crate::test_support::block_on(open_document(&runtime, board_document()));
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.accepted_snapshot().unwrap();
+        let lane = WorkerLane::<FakeWorker>::default();
+
+        assert_eq!(
+            mechanical_reply_error_alert(
+                false,
+                lane.in_flight_foreground.get(),
+                runtime
+                    .ensure_accepted_mechanical_source_current(&accepted, &scope)
+                    .is_ok(),
+            ),
+            None
+        );
+
+        lane.begin_in_flight_mechanical(&accepted, &scope, false);
+        let (fg_reply, _fg_rx) = oneshot::channel();
+        assert!(
+            lane.try_join_in_flight_mechanical(&accepted, &scope, true, fg_reply)
+                .is_ok()
+        );
+        // Active foreground join on current Case source raises the alert prefix on reply error.
+        assert_eq!(
+            mechanical_reply_error_alert(
+                false,
+                lane.in_flight_foreground.get(),
+                runtime
+                    .ensure_accepted_mechanical_source_current(&accepted, &scope)
+                    .is_ok(),
+            ),
+            Some("Could not resolve the accepted Case")
+        );
+
+        // Switching scope away from the joined Case source suppresses spurious background alerts.
+        let other_scope = Scope {
+            instance_id: Some("other".into()),
+            ..scope.clone()
+        };
+        assert_eq!(
+            mechanical_reply_error_alert(
+                false,
+                lane.in_flight_foreground.get(),
+                runtime
+                    .ensure_accepted_mechanical_source_current(&accepted, &other_scope)
+                    .is_ok(),
+            ),
+            None
+        );
+
+        // Retiring the project clears `in_flight_foreground` as well as joined waiters.
+        lane.retire_other_project(Some(SessionEpoch(accepted.session_epoch.0 + 1)));
+        assert!(!lane.has_foreground());
+        assert_eq!(
+            mechanical_reply_error_alert(
+                false,
+                lane.in_flight_foreground.get(),
+                runtime
+                    .ensure_accepted_mechanical_source_current(&accepted, &scope)
+                    .is_ok(),
+            ),
+            None
+        );
     }
 }

@@ -137,17 +137,6 @@ fn take_warm(
     }
 }
 
-fn sync_case_fidelity_attr(
-    canvas: &HtmlCanvasElement,
-    pcb_ready: Option<bool>,
-) -> Result<(), JsValue> {
-    match pcb_ready {
-        Some(true) => canvas.set_attribute("data-case-fidelity", "exact"),
-        Some(false) => canvas.set_attribute("data-case-fidelity", "draft"),
-        None => canvas.remove_attribute("data-case-fidelity"),
-    }
-}
-
 fn apply_canvas_attrs(
     canvas: &HtmlCanvasElement,
     attrs: CanvasAttributes<'_>,
@@ -373,11 +362,6 @@ impl RendererPageHost {
         let retain_case = self.canvas.defer_case_scene(case_scene);
         if reuse_scene || retain_case {
             self.canvas.sequence.set(sequence);
-            sync_case_fidelity_attr(
-                &self.canvas.element,
-                case_scene.map(|_| self.canvas.case_pcb_ready.get()),
-            )
-            .map_err(js_error)?;
         } else if !self
             .submit_scene_with_meshes_keyed(input, meshes, sequence, scene_key, case_scene)?
         {
