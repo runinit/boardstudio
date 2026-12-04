@@ -673,6 +673,7 @@ pub(super) fn finish(
                     reduced = Some(reduced.map_or(actual, |old| old.min(actual)));
                     locations.push(Vec2 { x, y });
                 },
+                |_, _| {},
             );
             for p in &mut out {
                 p[0] = snap(p[0]);
@@ -697,6 +698,7 @@ fn finish_ring(
     chord_error: f64,
     max_segments: usize,
     mut report_reduction: impl FnMut(f64, [f64; 2]),
+    mut emit_corner: impl FnMut([f64; 2], Option<RingSegment>),
 ) -> Path {
     let mut out = vec![];
     for i in 0..path.len() {
@@ -710,6 +712,7 @@ fn finish_ring(
         let theta = (u[0] * v[0] + u[1] * v[1]).clamp(-1.0, 1.0).acos();
         if (std::f64::consts::PI - theta).abs() < 1e-6 {
             out.push(p);
+            emit_corner(p, None);
             continue;
         }
         let requested = if corners == CornerStyle::Fillet {
@@ -748,6 +751,20 @@ fn finish_ring(
         while sweep < -std::f64::consts::PI {
             sweep += std::f64::consts::TAU;
         }
+        emit_corner(
+            start,
+            (start != end).then_some(RingSegment::Arc {
+                end: Vec2 {
+                    x: end[0],
+                    y: end[1],
+                },
+                center: Vec2 {
+                    x: center[0],
+                    y: center[1],
+                },
+                ccw: sweep > 0.0,
+            }),
+        );
         let step = 2.0 * (1.0 - chord_error / r).clamp(-1.0, 1.0).acos();
         let segments = ((sweep.abs() / step).ceil() as usize).clamp(1, max_segments);
         for j in 0..=segments {
@@ -758,8 +775,14 @@ fn finish_ring(
     out
 }
 
-pub(crate) fn fillet_case_ring(path: &[[f64; 2]], radius: f64) -> Path {
+pub(crate) fn fillet_case_ring(
+    path: &[[f64; 2]],
+    radius: f64,
+    exact: Option<&mut ExactRing>,
+) -> Path {
     const CASE_CHORD_ERROR_MM: f64 = 0.005;
+    let mut exact = exact;
+    let mut previous_end = None;
     let mut rounded = finish_ring(
         path,
         CornerStyle::Fillet,
@@ -767,7 +790,30 @@ pub(crate) fn fillet_case_ring(path: &[[f64; 2]], radius: f64) -> Path {
         CASE_CHORD_ERROR_MM,
         usize::MAX,
         |_, _| {},
+        |[x, y], arc| {
+            if let Some(ring) = exact.as_deref_mut() {
+                let start = Vec2 { x, y };
+                match previous_end {
+                    None => ring.start = start,
+                    Some(end) if end != start => {
+                        ring.segments.push(RingSegment::Line { end: start })
+                    }
+                    _ => {}
+                }
+                previous_end = Some(if let Some(arc @ RingSegment::Arc { end, .. }) = arc {
+                    ring.segments.push(arc);
+                    end
+                } else {
+                    start
+                });
+            }
+        },
     );
+    if let Some(ring) = exact
+        && previous_end.is_some_and(|end| end != ring.start)
+    {
+        ring.segments.push(RingSegment::Line { end: ring.start });
+    }
     rounded.dedup();
     if rounded.len() > 1 && rounded.first() == rounded.last() {
         rounded.pop();

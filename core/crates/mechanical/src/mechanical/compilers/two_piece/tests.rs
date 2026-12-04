@@ -146,6 +146,93 @@ fn choc_top_mount_keeps_untouched_cavity_walls_exact_across_the_ledge() {
 }
 
 #[test]
+fn cnc_two_piece_shells_publish_exact_cavities_to_cad() {
+    use crate::mechanical::{ClosureProposalCache, resolve_accepted};
+
+    let spec = TwoPieceSpec {
+        parting_seam_z: Some(3.0),
+        lip: Some(AlignmentLipSpec {
+            width: 1.0,
+            height: 0.8,
+            radial_clearance: 0.2,
+            vertical_clearance: 0.15,
+        }),
+        ..spec()
+    };
+    let mut doc = document(EnclosureArchitecture::TwoPiece { spec: spec.clone() });
+    let config = doc.mechanical.as_mut().unwrap();
+    config.method = PlateMethod::Cnc;
+    let mut process = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+    process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+    process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+    config.part_processes = Some(vec![process]);
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let (assembly, prepared) =
+        resolve_accepted(&doc, &pcb, None, &mut ClosureProposalCache::default());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let shells: Vec<_> = prepared
+        .unwrap()
+        .bodies
+        .into_iter()
+        .filter(|entry| matches!(entry.body.id.as_str(), "bottom" | "top-case"))
+        .collect();
+    assert_eq!(shells.len(), 2);
+    assert_eq!(
+        shells,
+        crate::case::prepare(&assembly.case)
+            .unwrap()
+            .bodies
+            .into_iter()
+            .filter(|entry| matches!(entry.body.id.as_str(), "bottom" | "top-case"))
+            .collect::<Vec<_>>()
+    );
+    let mut cavities = shells
+        .iter()
+        .flat_map(|entry| entry.body.ops.iter())
+        .filter_map(|op| match op {
+            BodyOp::SubtractPrism { id, ring, .. } if id.starts_with("cavity:") => Some(ring),
+            BodyOp::Extrude { id, holes, .. } if id.starts_with("lower-skirt:") => holes.first(),
+            _ => None,
+        });
+    let bottom = cavities.next().unwrap();
+    assert!(has_arcs(bottom));
+    assert_eq!(cavities.next(), Some(bottom));
+    assert!(cavities.next().is_none());
+
+    let fixture = include_str!(
+        "../../../../../../../cad/core/tests/fixtures/layered/cnc-fillet-shells.prepared.json"
+    );
+    if std::env::var_os("BLESS_MECHANICAL_FIXTURES").is_some() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../cad/core/tests/fixtures/layered/cnc-fillet-shells.prepared.json");
+        let text = serde_json::to_string_pretty(&shells).unwrap();
+        std::fs::write(path, format!("{text}\n")).unwrap();
+    } else {
+        let expected: Vec<PreparedCaseIR> = serde_json::from_str(fixture).unwrap();
+        assert_eq!(shells, expected);
+    }
+
+    let config = doc.mechanical.as_mut().unwrap();
+    config.architecture = Some(EnclosureArchitecture::IntegratedPlate {
+        two_piece: TwoPieceSpec { lip: None, ..spec },
+    });
+    config.closure_mounts = Some(Vec::new());
+    let assembly = resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(
+        body(&assembly, "top-case")
+            .body
+            .ops
+            .iter()
+            .any(|op| matches!(
+                op,
+                BodyOp::Extrude { id, holes, .. }
+                    if id.starts_with("lower-bezel:") && holes.iter().any(has_arcs)
+            ))
+    );
+}
+
+#[test]
 fn two_piece_bezel_and_blocker_windows_keep_unoccupied_slots_solid() {
     let mut two_piece = spec();
     two_piece.blocker = Some(BlockerSpec {

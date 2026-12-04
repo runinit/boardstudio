@@ -7,6 +7,7 @@ use super::super::keepouts::KeepoutMap;
 use super::super::ports::AutoPort;
 use super::super::profiles::plate_case_ir;
 use super::super::stack::build_stack;
+use super::exact_lowering::FilletOps;
 pub(crate) use crate::mechanical::types::is_monolithic_tray;
 pub(in crate::mechanical) use crate::mechanical::types::{
     LegacyCutDedup, TRAY_PLATE_DRIVER_HOLE_MM, TRAY_RECESSED_RIM_TOP_MM, is_tray_architecture,
@@ -47,6 +48,7 @@ pub(in crate::mechanical) struct CompiledEnclosure {
     pub(in crate::mechanical) nominal_plate_contours: Option<Vec<Contour>>,
     pub(in crate::mechanical) extra_ports: Vec<AutoPort>,
     pub(in crate::mechanical) pending_exact_shells: Vec<(String, Vec<BodyOp>)>,
+    pub(in crate::mechanical) fillet_ops: FilletOps,
     pub(in crate::mechanical) generation_blocked: bool,
 }
 

@@ -114,7 +114,7 @@ fn ops_lowering_translates_every_feature_variant_and_bounds_blind_drills() {
         .body
         .feature_semantics
         .insert("seat:post".into(), FeatureSemantic::HeatSetInsert);
-    ensure_ops_shell(&mut shell).unwrap();
+    ensure_ops_shell(&mut shell, &mut FilletOps::default()).unwrap();
     let ops = &shell.body.ops;
     assert!(
         ops.iter()
@@ -657,7 +657,7 @@ fn cnc_cavity_corner_radius_preserved_when_sculpting_lowers_shell() {
         })
         .expect("CNC sculpted tray must have wall Extrude");
     assert!(
-        wall_holes.iter().any(|ring| ring.segments.len() > 4),
+        wall_holes.iter().any(has_arcs),
         "CNC cavity corner fillet must be preserved in lowered wall hole"
     );
     assert_prepares(&assembly);

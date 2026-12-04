@@ -129,7 +129,48 @@ fn circle_intersection(a: &CircleSource, b: &CircleSource, old: [f64; 2]) -> Opt
         along(midpoint, normal, half),
     ))
 }
-fn canonical_junctions(ring: &mut Ring) -> Result<(), String> {
+fn tangent_to_line(line: [[f64; 2]; 2], circle: &CircleSource, point: [f64; 2]) -> bool {
+    let [a, b] = line;
+    let delta = sub(b, a);
+    let length = delta[0].hypot(delta[1]);
+    let direction = delta.map(|value| value / length);
+    let roundoff =
+        (4. * f64::EPSILON * point[0].abs().max(point[1].abs()).max(length)).min(POSITION_EPS);
+    cross(direction, sub(point, a)).abs() <= roundoff
+        && dot(direction, sub(point, circle.center)).abs() <= roundoff
+}
+
+fn retained_tangent(
+    inputs: [&Ring; 2],
+    line: [[f64; 2]; 2],
+    circle: &CircleSource,
+    old: [f64; 2],
+) -> Option<[f64; 2]> {
+    if !tangent_to_line(line, circle, old) {
+        return None;
+    }
+    // The cap and wall must share the authored arc endpoint bit-for-bit.
+    // The perpendicular foot can be displaced by roundoff even at that endpoint.
+    inputs
+        .into_iter()
+        .flat_map(|input| {
+            input
+                .iter_segments()
+                .zip(input.sources())
+                .filter_map(|((a, b), source)| {
+                    matches!(source, Some(Source::Circle(source)) if same_circle(source, circle))
+                        .then_some([[a.x, a.y], [b.x, b.y]])
+                })
+                .flatten()
+        })
+        .filter(|&point| {
+            let delta = sub(point, old);
+            delta[0].hypot(delta[1]) <= POSITION_EPS && tangent_to_line(line, circle, point)
+        })
+        .min_by(|a, b| compare_xy(*a, *b))
+}
+
+fn canonical_junctions(ring: &mut Ring, inputs: [&Ring; 2]) -> Result<(), String> {
     for i in 0..ring.vertex_count() {
         let previous = (i + ring.vertex_count() - 1) % ring.vertex_count();
         let vertex = ring.at(i);
@@ -140,7 +181,9 @@ fn canonical_junctions(ring: &mut Ring) -> Result<(), String> {
             }
             (Some(Source::Line(a, b)), Some(Source::Circle(circle)))
             | (Some(Source::Circle(circle)), Some(Source::Line(a, b))) => {
-                line_circle(ordered_line(*a, *b), circle, old)
+                let line = ordered_line(*a, *b);
+                retained_tangent(inputs, line, circle, old)
+                    .or_else(|| line_circle(line, circle, old))
             }
             (Some(Source::Circle(a)), Some(Source::Circle(b))) => circle_intersection(a, b, old),
             _ => None,
@@ -227,7 +270,7 @@ fn retain_lineage(
         return Err("2D Boolean slice lineage does not reproduce returned contour".into());
     }
     let mut ring = Ring::from_parts(output.pline, sources);
-    canonical_junctions(&mut ring)?;
+    canonical_junctions(&mut ring, [a, b])?;
     collapse_micro_segments(&mut ring);
     Ok(ring)
 }
@@ -287,25 +330,41 @@ pub(super) fn from_normalized_region(
     }
     Ok(vec![Region::from_parts(outer_ring, hole_rings)])
 }
+fn same_circle(a: &CircleSource, b: &CircleSource) -> bool {
+    a.center == b.center && a.radius == b.radius
+}
+
 fn proven_coincident(a: &Ring, b: &Ring) -> bool {
     let circle = |ring: &Ring| -> Option<([f64; 2], f64)> {
         let Some(Some(Source::Circle(first))) = ring.sources().first() else {
             return None;
         };
-        ring.sources().iter().all(|source| matches!(source,Some(Source::Circle(next)) if first.center==next.center && first.radius==next.radius)).then_some((first.center,first.radius))
+        ring.sources()
+            .iter()
+            .all(|source| matches!(source, Some(Source::Circle(next)) if same_circle(first, next)))
+            .then_some((first.center, first.radius))
     };
     if let (Some(a), Some(b)) = (circle(a), circle(b)) {
         return a == b;
     }
-    if a.cached_bounds() != b.cached_bounds() {
+    if a.iter_vertexes()
+        .chain(b.iter_vertexes())
+        .all(|p| p.bulge == 0.)
+        && a.cached_bounds() != b.cached_bounds()
+    {
         return false;
     }
     let corners = |ring: &Ring| {
         (0..ring.vertex_count())
             .filter_map(|i| {
-                let previous = ring.at((i + ring.vertex_count() - 1) % ring.vertex_count());
+                let previous_index = (i + ring.vertex_count() - 1) % ring.vertex_count();
+                let previous = ring.at(previous_index);
                 let p = ring.at(i);
                 let next = ring.at((i + 1) % ring.vertex_count());
+                let source = ring.sources()[i].clone();
+                let same_arc = previous.bulge * p.bulge > 0.
+                    && matches!((&ring.sources()[previous_index], &source),
+                        (Some(Source::Circle(a)), Some(Source::Circle(b))) if same_circle(a, b));
                 let u = sub([p.x, p.y], [previous.x, previous.y]);
                 let v = sub([next.x, next.y], [p.x, p.y]);
                 let straight = previous.bulge == 0.
@@ -313,21 +372,103 @@ fn proven_coincident(a: &Ring, b: &Ring) -> bool {
                     && dot(u, v) > 0.
                     && cross(u, v).abs()
                         <= 4. * f64::EPSILON * ((u[0] * v[1]).abs() + (u[1] * v[0]).abs());
-                (!straight).then_some(p)
+                (!straight && !same_arc).then_some((p, source))
             })
             .collect::<Vec<_>>()
     };
-    let a = corners(a);
-    let b = corners(b);
+    // Boolean arguments can traverse identical trims in opposite directions.
+    let a = corners(&ccw(a.clone()));
+    let b = corners(&ccw(b.clone()));
+    let same_trim = |(p, a): &(PlineVertex<f64>, Option<Source>),
+                     (q, b): &(PlineVertex<f64>, Option<Source>)| {
+        p.x == q.x
+            && p.y == q.y
+            && match (a, b) {
+                (Some(Source::Circle(a)), Some(Source::Circle(b))) => {
+                    same_circle(a, b) && p.bulge.signum() == q.bulge.signum()
+                }
+                (Some(Source::Circle(_)), _) | (_, Some(Source::Circle(_))) => false,
+                _ => p.bulge == q.bulge,
+            }
+    };
     a.len() == b.len()
         && a.first().is_some_and(|first| {
             b.iter().enumerate().any(|(offset, p)| {
-                p == first
+                same_trim(p, first)
                     && a.iter()
                         .zip(b.iter().cycle().skip(offset))
-                        .all(|(p, q)| p == q)
+                        .all(|(p, q)| same_trim(p, q))
             })
         })
+}
+
+fn split_tangent_lines(lines: &Ring, arcs: &Ring) -> Ring {
+    let mut cuts = std::collections::BTreeMap::<usize, Vec<[f64; 2]>>::new();
+    for ((start, end), source) in arcs.iter_segments().zip(arcs.sources()) {
+        let Some(Source::Circle(circle)) = source else {
+            continue;
+        };
+        for point in [[start.x, start.y], [end.x, end.y]] {
+            // Split a line at the authored tangent endpoint if Cavalier's
+            // bulge-derived circle would produce a spurious nearby crossing.
+            // Its line-arc predicate then uses the shared endpoint directly.
+            let [x, y] = point;
+            for index in lines.aabb_index().query(
+                x - POSITION_EPS,
+                y - POSITION_EPS,
+                x + POSITION_EPS,
+                y + POSITION_EPS,
+            ) {
+                let a = lines.at(index);
+                let b = lines.at((index + 1) % lines.vertex_count());
+                if a.bulge != 0. {
+                    continue;
+                }
+                let delta = sub([b.x, b.y], [a.x, a.y]);
+                let length = delta[0].hypot(delta[1]);
+                let direction = delta.map(|value| value / length);
+                let offset = sub(point, [a.x, a.y]);
+                let t = dot(direction, offset);
+                if t <= POSITION_EPS
+                    || t >= length - POSITION_EPS
+                    || !tangent_to_line([[a.x, a.y], [b.x, b.y]], circle, point)
+                {
+                    continue;
+                }
+                let displaced = |p: Vector2<f64>| (p.x - x).hypot(p.y - y) > POSITION_EPS;
+                let spurious = match pline_seg_intr(a, b, start, end, POSITION_EPS) {
+                    PlineSegIntr::OneIntersect { point }
+                    | PlineSegIntr::TangentIntersect { point } => displaced(point),
+                    PlineSegIntr::TwoIntersects { point1, point2 } => {
+                        displaced(point1) || displaced(point2)
+                    }
+                    _ => false,
+                };
+                if spurious {
+                    cuts.entry(index).or_default().push(point);
+                }
+            }
+        }
+    }
+    if cuts.is_empty() {
+        return lines.clone();
+    }
+    let mut split = Ring::new_closed();
+    for (i, (a, source)) in lines.iter_vertexes().zip(lines.sources()).enumerate() {
+        let Some(source) = source else {
+            return lines.clone();
+        };
+        split.add_sourced(a, source.clone());
+        if let Some(mut points) = cuts.remove(&i) {
+            let distance = |point: [f64; 2]| (point[0] - a.x).hypot(point[1] - a.y);
+            points.sort_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+            points.dedup();
+            for [x, y] in points {
+                split.add_sourced(PlineVertex::new(x, y, 0.), source.clone());
+            }
+        }
+    }
+    split
 }
 
 pub(super) fn pair(
@@ -348,6 +489,8 @@ pub(super) fn pair(
             )),
         };
     }
+    let a = &split_tangent_lines(a, b);
+    let b = &split_tangent_lines(b, a);
     // No collapsed-area filter; the private XY position equality budget is 1e-10 mm.
     let r: BooleanResult<Polyline<f64>> = a.pline().boolean_opt(
         b.pline(),
@@ -659,7 +802,7 @@ pub(super) fn check_contained_cone(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_contracts::Vec2;
+    use boardstudio_contracts::{ExactRing, RingSegment, Vec2};
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Ring {
         polygon(&[
@@ -705,6 +848,50 @@ mod tests {
         assert!(!proven_coincident(&original, &bent));
         let (remaining, holes, _) = pair(&original, &split, BooleanOp::Not).unwrap();
         assert!(remaining.is_empty() && holes.is_empty());
+    }
+
+    #[test]
+    fn coincident_arc_rings_allow_distinct_sources_splits_and_winding() {
+        let point = |x, y| Vec2 { x, y };
+        let outline = |split, center_y| {
+            let start = point(2., 0.);
+            let center = point(1., center_y);
+            let arc = |end| RingSegment::Arc {
+                end,
+                center,
+                ccw: true,
+            };
+            let mut segments = Vec::new();
+            if split {
+                segments.push(arc(point(1., 1.)));
+            }
+            segments.extend([
+                arc(point(0., 0.)),
+                RingSegment::Line {
+                    end: point(0., -2.),
+                },
+                RingSegment::Line {
+                    end: point(2., -2.),
+                },
+                RingSegment::Line { end: start },
+            ]);
+            ExactRing { start, segments }
+        };
+        let stock = exact_ring_to_ring(&outline(false, 0.), "stock", false).unwrap();
+        let cutter = exact_ring_to_ring(&outline(true, 0.), "cutter", true).unwrap();
+        assert!(!stock.same_path(&cutter));
+        assert!(proven_coincident(&stock, &cutter));
+        let (remaining, holes, info) = pair(&stock, &cutter, BooleanOp::Not).unwrap();
+        assert!(matches!(info, BooleanResultInfo::Overlapping));
+        assert!(remaining.is_empty() && holes.is_empty());
+
+        let shifted = exact_ring_to_ring(&outline(false, 1e-12), "shifted", false).unwrap();
+        assert!(
+            pair(&stock, &shifted, BooleanOp::Not)
+                .err()
+                .unwrap()
+                .contains("unproved coincidence")
+        );
     }
 
     #[test]

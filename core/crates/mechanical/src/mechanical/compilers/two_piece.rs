@@ -1,5 +1,6 @@
 //! Two-piece enclosure geometry shared by the plate mounting architectures.
 
+use super::exact_lowering::{FilletOps, has_arcs};
 use super::mounts;
 use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, PlateMount, apply_opening_allowance,
@@ -9,7 +10,7 @@ use super::shared::{
 use crate::geometry::{BooleanOverlayRule, part_to_world};
 use crate::geometry2d::{
     add, centered_rect, convex_hull, distance, inside_outline, points_bounds, regular_polygon,
-    scale, sub,
+    same_ring, scale, sub,
 };
 use crate::mechanical::{
     clearance::overlaps_pcb,
@@ -739,7 +740,7 @@ fn build_shells(
     let shells = out.bodies.len();
     out.bodies.extend([bottom, top]);
     if precise || spec.lip.is_some() {
-        let (mut bottom_ops, mut top_ops) = shell_ops(
+        let (mut bottom_ops, mut top_ops, fillet_ops) = shell_ops(
             ctx,
             &out.bodies[shells..],
             &outer,
@@ -749,6 +750,7 @@ fn build_shells(
             (mode, top_z),
         )
         .map_err(geometry_error)?;
+        out.fillet_ops = fillet_ops;
         for mount in &plate_mounts {
             let relief = mounts::pcb_relief(ctx, mode, mount, !authored.mounts.is_empty());
             mounts::emit_plate_mount(
@@ -863,7 +865,7 @@ fn shell_ops(
     cutouts: &[Contour],
     lip: Option<&AlignmentLipSpec>,
     (mode, top_z): (PlateMount, f64),
-) -> Result<(Vec<BodyOp>, Vec<BodyOp>), String> {
+) -> Result<(Vec<BodyOp>, Vec<BodyOp>, FilletOps), String> {
     let [bottom, top] = shells else {
         return Err("The enclosure requires a bottom and a top shell.".into());
     };
@@ -871,6 +873,8 @@ fn shell_ops(
     let seam = top.body.z.unwrap_or(d.parting_seam_z);
     let lip_height = lip.map_or(0.0, |lip| lip.height);
     let mut bottom_ops = profile_extrusions(outer, "bottom-stock", d.bottom_z, seam + lip_height)?;
+    let mut fillet_ops = FilletOps::default();
+    let mut exact_cuts = Vec::new();
     let cavity = if let Some(radius) = bottom.body.cavity_corner_radius {
         outer
             .iter()
@@ -882,30 +886,53 @@ fn shell_ops(
                     })
                     .map(|hole| hole.points.clone())
                     .collect();
-                crate::case::fillet_profile(&ring.points, &owned, &ring.points, radius, false)
-                    .map_or(owned, |(_, rounded)| rounded)
-                    .into_iter()
-                    .map(|points| Contour {
-                        points,
-                        hole: false,
-                    })
+                let rounded = crate::case::fillet_profile_with_arcs(
+                    &ring.points,
+                    &owned,
+                    &ring.points,
+                    radius,
+                    false,
+                );
+                let points = if let Some(((_, sampled), (_, exact))) = rounded {
+                    exact_cuts.extend(exact.into_iter().zip(&sampled).filter_map(
+                        |(ring, points)| {
+                            has_arcs(&ring).then(|| {
+                                (
+                                    Contour {
+                                        points: points.clone(),
+                                        hole: false,
+                                    },
+                                    ring,
+                                )
+                            })
+                        },
+                    ));
+                    sampled
+                } else {
+                    owned
+                };
+                points.into_iter().map(|points| Contour {
+                    points,
+                    hole: false,
+                })
             })
             .collect()
     } else {
         cavity.to_vec()
     };
-    bottom_ops.extend(
-        cavity
-            .iter()
-            .enumerate()
-            .map(|(i, window)| BodyOp::SubtractPrism {
-                id: format!("cavity:{i}"),
-                ring: ExactRing::from_polygon(&window.points),
-                z_min: d.floor_z,
-                z_max: seam + lip_height,
-                semantic: None,
-            }),
-    );
+    for (i, window) in cavity.iter().enumerate() {
+        let cavity_op = |ring| BodyOp::SubtractPrism {
+            id: format!("cavity:{i}"),
+            ring,
+            z_min: d.floor_z,
+            z_max: seam + lip_height,
+            semantic: None,
+        };
+        bottom_ops.push(cavity_op(ExactRing::from_polygon(&window.points)));
+        if let Some((_, ring)) = exact_cuts.iter().find(|(polygon, _)| polygon == window) {
+            fillet_ops.push(&bottom.body.id, cavity_op(ring.clone()));
+        }
+    }
 
     let mut top_ops = if mode == PlateMount::Integrated {
         let mut ops = profile_extrusions(
@@ -939,6 +966,55 @@ fn shell_ops(
         )?);
         ops
     };
+
+    if mode == PlateMount::Integrated {
+        // The lower bezel's polygon Boolean snaps the cavity to the shared grid.
+        // Match complete rings after the same normalization before restoring arcs.
+        for (polygon, _) in &mut exact_cuts {
+            if let [normalized] = difference(std::slice::from_ref(polygon), &[])?.as_slice() {
+                *polygon = normalized.clone();
+            }
+        }
+    }
+    for op in top_ops.iter().filter(|_| !exact_cuts.is_empty()) {
+        let BodyOp::Extrude { id, holes, .. } = op else {
+            continue;
+        };
+        if !(id.starts_with("lower-bezel:") || id.starts_with("lower-skirt:")) {
+            continue;
+        }
+        let mut replacement = op.clone();
+        let BodyOp::Extrude {
+            holes: exact_holes, ..
+        } = &mut replacement
+        else {
+            continue;
+        };
+        let mut changed = false;
+        for (hole, exact) in holes.iter().zip(exact_holes) {
+            let polygon = Contour {
+                points: hole
+                    .segments
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        RingSegment::Line { end } => Some(*end),
+                        RingSegment::Arc { .. } => None,
+                    })
+                    .collect(),
+                hole: false,
+            };
+            if let Some((_, ring)) = exact_cuts
+                .iter()
+                .find(|(sampled, _)| same_ring(sampled, &polygon))
+            {
+                *exact = ring.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            fillet_ops.push(&top.body.id, replacement);
+        }
+    }
 
     if let Some(lip) = lip {
         let inset = lip.width + lip.radial_clearance;
@@ -1000,7 +1076,7 @@ fn shell_ops(
             }
         }
     }
-    Ok((bottom_ops, top_ops))
+    Ok((bottom_ops, top_ops, fillet_ops))
 }
 
 /// Lower deferred exact `BodyOp` shells at the end of Stage 3, after attachments,

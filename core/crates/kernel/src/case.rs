@@ -5,8 +5,8 @@
 use crate::geometry::automatic::fillet_case_ring;
 use crate::geometry2d::polygon_path;
 use crate::model::{
-    CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, PreparedCaseAssemblyIR, PreparedCaseIR,
-    PreparedCaseRegion, PreparedGasketRegion, Vec2,
+    CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, ExactRing, PreparedCaseAssemblyIR,
+    PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, Vec2,
 };
 use boardstudio_contracts::{
     MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains,
@@ -277,6 +277,7 @@ fn clean_unoffset_contours(
 }
 
 type ProfileRegion = (Vec<Vec2>, Vec<Vec<Vec2>>);
+type ExactProfileRegion = (ExactRing, Vec<ExactRing>);
 
 pub fn fillet_profile(
     exterior: &[Vec2],
@@ -285,6 +286,34 @@ pub fn fillet_profile(
     radius: f64,
     round_exterior: bool,
 ) -> Option<ProfileRegion> {
+    fillet_profile_impl(exterior, cuts, owner, radius, round_exterior, false)
+        .map(|(sampled, _)| sampled)
+}
+
+/// Fillet a profile for BodyOp lowering while keeping the original samples for
+/// mechanical checks. Both representations use the radius accepted by the
+/// sampled profile's validation.
+pub fn fillet_profile_with_arcs(
+    exterior: &[Vec2],
+    cuts: &[Vec<Vec2>],
+    owner: &[Vec2],
+    radius: f64,
+    round_exterior: bool,
+) -> Option<(ProfileRegion, ExactProfileRegion)> {
+    let (sampled, exact) =
+        fillet_profile_impl(exterior, cuts, owner, radius, round_exterior, true)?;
+    Some((sampled, exact?))
+}
+
+fn fillet_profile_impl(
+    exterior: &[Vec2],
+    cuts: &[Vec<Vec2>],
+    owner: &[Vec2],
+    radius: f64,
+    round_exterior: bool,
+    keep_arcs: bool,
+) -> Option<(ProfileRegion, Option<ExactProfileRegion>)> {
+    let input_exterior = exterior;
     let exterior = polygon_path(exterior);
     let cuts: Vec<_> = cuts.iter().map(|cut| polygon_path(cut)).collect();
     let owner = round_exterior.then(|| polygon_path(owner));
@@ -292,23 +321,52 @@ pub fn fillet_profile(
     // can still cross, so reduce the radius until the entire profile fits.
     for attempt in 0..8 {
         let radius = radius * 0.5_f64.powi(attempt);
+        let mut exact_outer = ExactRing::default();
+        let mut exact_holes = Vec::new();
         let outer = if round_exterior {
-            fillet_case_ring(&exterior, radius)
+            fillet_case_ring(&exterior, radius, keep_arcs.then_some(&mut exact_outer))
         } else {
             exterior.clone()
         };
         let holes: Vec<_> = cuts
             .iter()
-            .map(|cut| fillet_case_ring(cut, radius))
+            .map(|cut| {
+                let mut exact = ExactRing::default();
+                let sampled = fillet_case_ring(cut, radius, keep_arcs.then_some(&mut exact));
+                if keep_arcs {
+                    exact_holes.push(exact);
+                }
+                sampled
+            })
             .collect();
         if normalize_case_profile_region(&outer, &holes).is_ok()
             && owner.as_ref().is_none_or(|owner| {
                 support_polygon_outside_area_below_owner_cutoff(&outer, owner) == Ok(true)
             })
         {
-            let points =
-                |path: Vec<[f64; 2]>| path.into_iter().map(|[x, y]| Vec2 { x, y }).collect();
-            return Some((points(outer), holes.into_iter().map(points).collect()));
+            let points = |path: Vec<[f64; 2]>| {
+                path.into_iter()
+                    .map(|[x, y]| Vec2 { x, y })
+                    .collect::<Vec<_>>()
+            };
+            let sampled = (
+                points(outer),
+                holes.into_iter().map(points).collect::<Vec<_>>(),
+            );
+            let exact = keep_arcs.then(|| {
+                if !round_exterior {
+                    exact_outer = ExactRing::from_polygon(input_exterior);
+                } else if exact_outer.validate().is_err() {
+                    exact_outer = ExactRing::from_polygon(&sampled.0);
+                }
+                for (exact, polygon) in exact_holes.iter_mut().zip(&sampled.1) {
+                    if exact.validate().is_err() {
+                        *exact = ExactRing::from_polygon(polygon);
+                    }
+                }
+                (exact_outer, exact_holes)
+            });
+            return Some((sampled, exact));
         }
     }
     None

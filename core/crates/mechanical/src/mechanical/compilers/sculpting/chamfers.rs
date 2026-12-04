@@ -7,13 +7,20 @@ pub(super) fn apply_exterior_chamfers(
     bodies: &mut [CaseIR],
     wedge: Option<&SlopedBottom>,
     diagnostics: &mut Vec<Finding>,
+    fillet_ops: &mut FilletOps,
 ) {
     let profile = &ctx.config.exterior_profile;
     if profile.top_chamfer_mm.is_finite() && profile.top_chamfer_mm > 0.0 {
         let target = shell_index(bodies, BodyRole::TopCase)
             .or_else(|| shell_index(bodies, BodyRole::BottomCase));
         if let Some(index) = target {
-            chamfer_shell_top(ctx, &mut bodies[index], profile.top_chamfer_mm, diagnostics);
+            chamfer_shell_top(
+                ctx,
+                &mut bodies[index],
+                profile.top_chamfer_mm,
+                diagnostics,
+                fillet_ops,
+            );
         }
     }
     if profile.bottom_chamfer_mm.is_finite()
@@ -26,6 +33,7 @@ pub(super) fn apply_exterior_chamfers(
             profile.bottom_chamfer_mm,
             wedge,
             diagnostics,
+            fillet_ops,
         );
     }
 }
@@ -66,11 +74,12 @@ fn chamfer_shell_top(
     shell: &mut CaseIR,
     requested: f64,
     diagnostics: &mut Vec<Finding>,
+    fillet_ops: &mut FilletOps,
 ) {
     let Some(size) = clamp_chamfer(ctx, shell, requested, "Top", diagnostics) else {
         return;
     };
-    if ensure_ops_shell(shell).is_err() {
+    if ensure_ops_shell(shell, fillet_ops).is_err() {
         push_lower_warning(shell, diagnostics);
         return;
     }
@@ -146,11 +155,12 @@ fn chamfer_shell_bottom(
     requested: f64,
     wedge: Option<&SlopedBottom>,
     diagnostics: &mut Vec<Finding>,
+    fillet_ops: &mut FilletOps,
 ) {
     let Some(size) = clamp_chamfer(ctx, shell, requested, "Bottom", diagnostics) else {
         return;
     };
-    if ensure_ops_shell(shell).is_err() {
+    if ensure_ops_shell(shell, fillet_ops).is_err() {
         push_lower_warning(shell, diagnostics);
         return;
     }
@@ -243,6 +253,7 @@ pub(super) fn apply_cherry_lip(
     bodies: &mut [CaseIR],
     lip: &CherryLipSpec,
     diagnostics: &mut Vec<Finding>,
+    fillet_ops: &mut FilletOps,
 ) {
     if !(lip.height_mm.is_finite()
         && lip.height_mm > 0.0
@@ -260,7 +271,7 @@ pub(super) fn apply_cherry_lip(
         return;
     };
     let shell = &mut bodies[index];
-    if ensure_ops_shell(shell).is_err() {
+    if ensure_ops_shell(shell, fillet_ops).is_err() {
         push_lower_warning(shell, diagnostics);
         return;
     }

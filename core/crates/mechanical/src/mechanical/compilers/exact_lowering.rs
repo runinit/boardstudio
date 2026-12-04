@@ -2,6 +2,33 @@
 use crate::model::*;
 use std::collections::BTreeMap;
 
+/// Compiler-local replacements for filleted operations. Mechanical validation
+/// runs against the original chord samples before these are published to CAD.
+#[derive(Default)]
+pub(in crate::mechanical) struct FilletOps(BTreeMap<String, Vec<BodyOp>>);
+
+impl FilletOps {
+    pub(super) fn push(&mut self, body_id: &str, op: BodyOp) {
+        self.0.entry(body_id.into()).or_default().push(op);
+    }
+
+    pub(in crate::mechanical) fn apply(&self, body: &mut CaseBody) {
+        if let Some(replacements) = self.0.get(&body.id) {
+            for replacement in replacements {
+                if let Some(op) = body.ops.iter_mut().find(|op| op.id() == replacement.id()) {
+                    *op = replacement.clone();
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn has_arcs(ring: &ExactRing) -> bool {
+    ring.segments
+        .iter()
+        .any(|segment| matches!(segment, RingSegment::Arc { .. }))
+}
+
 /// Seat semantics whose bores terminate blind inside the receiver stock.
 pub(in crate::mechanical) fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
     matches!(

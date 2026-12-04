@@ -9,6 +9,7 @@ pub(super) fn apply_typing_wedge(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
     diagnostics: &mut Vec<Finding>,
+    fillet_ops: &mut FilletOps,
 ) -> Option<SlopedBottom> {
     let angle = ctx.config.exterior_profile.typing_angle_deg;
     if !angle.is_finite() || angle <= 0.0 {
@@ -22,7 +23,7 @@ pub(super) fn apply_typing_wedge(
         return None;
     }
     let cx = (lo.x + hi.x) / 2.0;
-    if ensure_ops_shell(&mut bodies[index]).is_err() {
+    if ensure_ops_shell(&mut bodies[index], fillet_ops).is_err() {
         let shell = &bodies[index];
         push_lower_warning(shell, diagnostics);
         return None;

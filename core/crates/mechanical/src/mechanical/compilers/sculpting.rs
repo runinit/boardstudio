@@ -2,8 +2,8 @@
 //! underside weights, exterior top/bottom chamfers, front cherry lips, and
 //! horizontal side-panel fastener cross-bores (Wave 6B).
 use super::exact_lowering::{
-    MountShellSpan, extrude_op, lower_legacy_features_to_ops, lower_mounts_to_ops,
-    unique_op_id_in_ops,
+    FilletOps, MountShellSpan, extrude_op, has_arcs, lower_legacy_features_to_ops,
+    lower_mounts_to_ops, unique_op_id_in_ops,
 };
 use super::shared::CompileContext;
 use crate::case::offset_polygon;
@@ -24,18 +24,19 @@ pub(in crate::mechanical) fn compile_sculpting(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
     diagnostics: &mut Vec<Finding>,
+    fillet_ops: &mut FilletOps,
 ) {
     let profile = &ctx.config.exterior_profile;
     if profile.is_default() && ctx.config.attachments.side_panels.is_empty() {
         return;
     }
-    let wedge = apply_typing_wedge(ctx, bodies, diagnostics);
-    apply_exterior_chamfers(ctx, bodies, wedge.as_ref(), diagnostics);
+    let wedge = apply_typing_wedge(ctx, bodies, diagnostics, fillet_ops);
+    apply_exterior_chamfers(ctx, bodies, wedge.as_ref(), diagnostics, fillet_ops);
     if let Some(lip) = &ctx.config.exterior_profile.cherry_lip {
-        apply_cherry_lip(ctx, bodies, lip, diagnostics);
+        apply_cherry_lip(ctx, bodies, lip, diagnostics, fillet_ops);
     }
     if !ctx.config.attachments.side_panels.is_empty() {
-        apply_side_panel_cross_bores(ctx, bodies, diagnostics);
+        apply_side_panel_cross_bores(ctx, bodies, diagnostics, fillet_ops);
     }
 }
 
@@ -88,7 +89,7 @@ fn shell_index(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {
 /// `mounts` / `features` / `openings` (rejected by `case::prepare`).
 /// `shell.contours` and the scalar `z` / `thickness` / wall fields stay intact
 /// so preparation still populates `regions` for DFM and module occupancy.
-fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
+fn ensure_ops_shell(shell: &mut CaseIR, fillet_ops: &mut FilletOps) -> Result<(), String> {
     if !shell.body.ops.is_empty() {
         return Ok(());
     }
@@ -105,7 +106,7 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
             shell.body.id
         ));
     };
-    let mut ops = stock_extrusions(shell, slab_z_min, slab_z_max, wall_z_min, wall_z_max)?;
+    let (mut ops, exact) = stock_extrusions(shell, slab_z_min, slab_z_max, wall_z_min, wall_z_max)?;
     let span = MountShellSpan::from_body(&shell.body);
     let mounts = shell.body.mounts.take();
     lower_mounts_to_ops(
@@ -149,6 +150,9 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
         .nth(1)
         .is_some();
     shell.body.ops = ops;
+    for op in exact {
+        fillet_ops.push(&shell.body.id, op);
+    }
     Ok(())
 }
 
@@ -161,10 +165,11 @@ fn stock_extrusions(
     slab_z_max: f64,
     wall_z_min: f64,
     wall_z_max: f64,
-) -> Result<Vec<BodyOp>, String> {
+) -> Result<(Vec<BodyOp>, Vec<BodyOp>), String> {
     // Shell contours are already-booleaned outlines, so cleaned grouping
     // replaces the dummy-body `prepare` re-validation.
     let mut ops = Vec::new();
+    let mut replacements = Vec::new();
     for (i, (outer, holes)) in crate::case::group_outer_and_holes(&shell.contours, &shell.body.id)?
         .into_iter()
         .enumerate()
@@ -185,22 +190,34 @@ fn stock_extrusions(
                 ));
             }
             let raw_inner = offset_polygon(&outer, -wall, &shell.body.id)?;
-            let mut inner_polys = if let Some(radius) = shell.body.cavity_corner_radius {
-                crate::case::fillet_profile(&outer, &raw_inner, &outer, radius, false)
-                    .map(|(_, holes)| holes)
-                    .unwrap_or(raw_inner)
-            } else {
-                raw_inner
-            };
-            inner_polys.extend(holes);
-            ops.push(extrude_op(
+            let filleted = shell.body.cavity_corner_radius.and_then(|radius| {
+                crate::case::fillet_profile_with_arcs(&outer, &raw_inner, &outer, radius, false)
+            });
+            let (mut inner_polys, exact) = filleted
+                .map_or((raw_inner, None), |((_, sampled), exact)| {
+                    (sampled, Some(exact))
+                });
+            inner_polys.extend(holes.iter().cloned());
+            let wall = extrude_op(
                 format!("sculpt:wall:{i}"),
                 &outer,
                 &inner_polys,
                 wall_z_min,
                 wall_z_max,
-            ));
+            );
+            if let Some((_, exact)) = exact
+                && exact.iter().any(has_arcs)
+            {
+                let mut replacement = wall.clone();
+                if let BodyOp::Extrude { holes, .. } = &mut replacement {
+                    for (sampled, exact) in holes.iter_mut().zip(exact) {
+                        *sampled = exact;
+                    }
+                }
+                replacements.push(replacement);
+            }
+            ops.push(wall);
         }
     }
-    Ok(ops)
+    Ok((ops, replacements))
 }

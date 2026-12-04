@@ -265,6 +265,51 @@ fn rounds_tray_corners_and_wide_grooves_within_their_profiles() {
     let corner_area = 1.5_f64.powi(2) * (1.0 - PI / 4.0);
     let sharp_region = &sharp.regions[0];
     let sharp_gasket = &sharp_region.gaskets[0];
+    let bits = |ring: &[Vec2]| {
+        ring.iter()
+            .map(|point| [point.x.to_bits(), point.y.to_bits()])
+            .collect::<Vec<_>>()
+    };
+    for (outer, holes, round_exterior, expected_outer, expected_holes) in [
+        (
+            &sharp_region.outer,
+            &sharp_region.cavities,
+            false,
+            &region.outer,
+            &region.cavities,
+        ),
+        (
+            &sharp_gasket.outer,
+            &sharp_gasket.holes,
+            true,
+            &gasket.outer,
+            &gasket.holes,
+        ),
+    ] {
+        let ((sampled_outer, sampled_holes), (exact_outer, exact_holes)) =
+            fillet_profile_with_arcs(outer, holes, &sharp_region.outer, 1.5, round_exterior)
+                .unwrap();
+        assert_eq!(bits(&sampled_outer), bits(expected_outer));
+        assert_eq!(
+            sampled_holes
+                .iter()
+                .map(|ring| bits(ring))
+                .collect::<Vec<_>>(),
+            expected_holes
+                .iter()
+                .map(|ring| bits(ring))
+                .collect::<Vec<_>>()
+        );
+        let arc_count = |ring: &ExactRing| {
+            ring.validate().unwrap();
+            ring.segments
+                .iter()
+                .filter(|segment| matches!(segment, RingSegment::Arc { .. }))
+                .count()
+        };
+        assert_eq!(arc_count(&exact_outer), if round_exterior { 4 } else { 0 });
+        assert_eq!(arc_count(&exact_holes[0]), 4);
+    }
     for (rounded, sharp) in [
         (cavity, &sharp_region.cavities[0]),
         (&gasket.outer, &sharp_gasket.outer),

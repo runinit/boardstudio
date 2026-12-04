@@ -923,6 +923,7 @@ fn resolve_inner(
     compilers::attachments::compile_attachments(&ctx, &mut compiled);
     let extra_ports = std::mem::take(&mut compiled.extra_ports);
     let pending_exact_shells = std::mem::take(&mut compiled.pending_exact_shells);
+    let mut fillet_ops = std::mem::take(&mut compiled.fillet_ops);
     let mut all_auto_ports = auto_openings.clone();
     all_auto_ports.extend(extra_ports.iter().cloned());
     resolver.result.case.bodies = compiled.bodies;
@@ -1005,6 +1006,7 @@ fn resolve_inner(
         &ctx,
         &mut resolver.result.case.bodies,
         &mut resolver.result.diagnostics,
+        &mut fillet_ops,
     );
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
@@ -1015,7 +1017,7 @@ fn resolve_inner(
         joints_and_ports_ms: (stage4_start - stage3_start).max(0.0),
         ..Default::default()
     };
-    let prepared = construction::finalize_assembly(
+    let mut prepared = construction::finalize_assembly(
         &mut resolver,
         contours,
         &compiled_joints.pcb_requirements,
@@ -1028,6 +1030,14 @@ fn resolve_inner(
     // validate shell closure sites outside the clipped switch plate.
     let plate_start = now_ms();
     resolver.finalize_plate(&component_volumes);
+    for entry in &mut resolver.result.case.bodies {
+        fillet_ops.apply(&mut entry.body);
+    }
+    if let Some(prepared) = &mut prepared {
+        for entry in &mut prepared.bodies {
+            fillet_ops.apply(&mut entry.body);
+        }
+    }
     let finalize_end = now_ms();
     timings.finalize_plate_ms = (finalize_end - plate_start).max(0.0);
     timings.finalize_ms = (finalize_end - stage4_start).max(0.0);

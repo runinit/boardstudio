@@ -4,9 +4,9 @@ use boardstudio_cad::{
     qualification::prepare_vendor_analysis,
 };
 use boardstudio_contracts::{
-    CaseFeature, CaseKind, CaseOpening, ExportMeshOptions, ExportMeshQuality, Gasket, Mount,
-    MountKind, PreparedCaseAssemblyIR, PreparedCaseIR, StlVerificationReport, Vec2,
-    polygon_signed_area,
+    BodyOp, CaseFeature, CaseKind, CaseOpening, ExportMeshOptions, ExportMeshQuality, Gasket,
+    Mount, MountKind, PreparedCaseAssemblyIR, PreparedCaseIR, RingSegment, StlVerificationReport,
+    Vec2, polygon_signed_area,
 };
 use cgmath::{InnerSpace, Point3};
 use std::collections::HashMap;
@@ -43,6 +43,42 @@ fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
                 .unwrap_or_else(|error| panic!("{context}: STL: {error}"));
             verify_binary_stl(&bytes, &report);
         }
+    }
+}
+
+#[test]
+fn core_cnc_shell_fillet_ops_export_cylindrical_walls_and_manifold_stl() {
+    let shells: [PreparedCaseIR; 2] = serde_json::from_str(include_str!(
+        "fixtures/layered/cnc-fillet-shells.prepared.json"
+    ))
+    .unwrap();
+    for shell in shells {
+        let id = &shell.body.id;
+        let cavity = shell
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::SubtractPrism { id, ring, .. } if id.starts_with("cavity:") => Some(ring),
+                BodyOp::Extrude { id, holes, .. } if id.starts_with("lower-skirt:") => {
+                    holes.first()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let arcs = cavity
+            .segments
+            .iter()
+            .filter(|segment| matches!(segment, RingSegment::Arc { .. }))
+            .count();
+        assert_eq!(arcs, 4, "{id}");
+
+        let model = build_case(&shell).unwrap_or_else(|error| panic!("{id}: {error}"));
+        let step = String::from_utf8(export_step(&model).unwrap()).unwrap();
+        // Four cavity corners and one closure bore.
+        assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 5, "{id}");
+        let (stl, report) = export_stl_with_report(&model, ExportMeshOptions::default()).unwrap();
+        verify_binary_stl(&stl, &report);
     }
 }
 

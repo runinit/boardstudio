@@ -1576,6 +1576,9 @@ fn ops_step_rabbet_supports_positive_inner_lip_and_negative_outer_rim() {
     let step = step_text(&rounded_rabbet);
     assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 8);
     assert!(!step.contains("B_SPLINE_SURFACE"));
+    let (_, report) =
+        crate::export_stl_with_report(&rounded_rabbet, ExportMeshOptions::default()).unwrap();
+    assert!(report.watertight_f32 && report.manifold_f32);
 }
 
 #[test]
