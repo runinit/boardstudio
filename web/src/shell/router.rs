@@ -272,6 +272,10 @@ fn WorkspaceRouter() -> Element {
                     return;
                 }
                 boardstudio_web_host::renderer_host::prewarm_renderer_module().await;
+                if !idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted) {
+                    return;
+                }
+                boardstudio_web_host::renderer_host::prewarm_scratch_canvas().await;
                 if idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted)
                     && boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached(
                         &accepted,

@@ -23,6 +23,87 @@ pub use module::{RendererModule, cached_renderer_module, renderer_module, render
 pub async fn prewarm_renderer_module() {
     let _ = renderer_module().await;
 }
+
+/// Whether an unkeyed scratch canvas is already parked in the warm pool.
+pub fn has_parked_scratch_canvas() -> bool {
+    WARM_POOL.with(|pool| {
+        pool.borrow().iter().any(|canvas| {
+            !canvas.disposed.get() && !canvas.lost.get() && canvas.scene_key.borrow().is_none()
+        })
+    })
+}
+
+/// Build an unkeyed scratch WebGL2 canvas, compile its shader programs across
+/// a yield boundary (to keep LoAF small), and park it in `WARM_POOL` without
+/// ever evicting a keyed scene canvas.
+pub async fn prewarm_scratch_canvas() {
+    let should_skip = WARM_POOL.with(|pool| {
+        let pool = pool.borrow();
+        pool.len() >= WARM_POOL_CAPACITY
+            || pool.iter().any(|canvas| {
+                !canvas.disposed.get() && !canvas.lost.get() && canvas.scene_key.borrow().is_none()
+            })
+    });
+    if should_skip {
+        return;
+    }
+    let Some(module) = cached_renderer_module() else {
+        return;
+    };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let Ok(element) = document
+        .create_element("canvas")
+        .and_then(|el| el.dyn_into::<HtmlCanvasElement>().map_err(JsValue::from))
+    else {
+        return;
+    };
+    element.set_width(8);
+    element.set_height(8);
+    let Ok(constructor) = module.renderer_constructor() else {
+        return;
+    };
+    let Ok(host) = RendererPageHost::construct(constructor, element, Rc::new(|_| {})) else {
+        return;
+    };
+    let canvas = host.canvas.clone();
+    // Yield between WebGL2 context creation and shader compilation so neither
+    // task spikes LoAF on its own.
+    gloo_timers::future::TimeoutFuture::new(0).await;
+    let pool_full_or_has_scratch = WARM_POOL.with(|pool| {
+        let pool = pool.borrow();
+        pool.len() >= WARM_POOL_CAPACITY
+            || pool.iter().any(|existing| {
+                !existing.disposed.get()
+                    && !existing.lost.get()
+                    && existing.scene_key.borrow().is_none()
+            })
+    });
+    if pool_full_or_has_scratch || canvas.disposed.get() || canvas.lost.get() {
+        let _ = dispose_canvas(&canvas);
+        return;
+    }
+    if canvas.has_method("warmPrograms") {
+        let _ = host.call("warmPrograms", &[]);
+    }
+    canvas.parked.set(true);
+    WARM_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < WARM_POOL_CAPACITY {
+            pool.push(canvas);
+        } else {
+            canvas.parked.set(false);
+            let _ = dispose_canvas(&canvas);
+        }
+    });
+    // Forget the temporary lease so `RendererPageHost::drop` does not dispose
+    // the freshly parked scratch canvas.
+    std::mem::forget(host);
+}
 use packets::{Canvas, clear_live_proxies};
 use std::{
     cell::{Cell, RefCell},

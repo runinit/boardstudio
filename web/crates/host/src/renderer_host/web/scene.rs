@@ -543,7 +543,7 @@ impl RendererPageHost {
             .ok_or_else(|| "3D view is unavailable".into())
     }
 
-    fn call(&self, method: &str, args: &[JsValue]) -> Result<JsValue, String> {
+    pub(super) fn call(&self, method: &str, args: &[JsValue]) -> Result<JsValue, String> {
         self.ensure_active()?;
         self.canvas.call(method, args).map_err(js_error)
     }

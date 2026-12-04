@@ -20,6 +20,14 @@ pub async fn renderer_module() -> Result<RendererModule, String> {
 /// Preloading the renderer module is a no-op without a browser.
 pub async fn prewarm_renderer_module() {}
 
+/// No parked scratch canvas without a browser.
+pub fn has_parked_scratch_canvas() -> bool {
+    false
+}
+
+/// Prewarming a scratch canvas is a no-op without a browser.
+pub async fn prewarm_scratch_canvas() {}
+
 /// Inert renderer host. Only [`RendererPageHost::mount`] exists to fail;
 /// the remaining methods are unreachable natively (mount never succeeds)
 /// but must link for natively compiled viewport code.

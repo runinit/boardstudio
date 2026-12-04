@@ -1167,6 +1167,117 @@ impl Renderer {
         Ok(true)
     }
 
+    /// Compile and link the WebGL2 shader programs on a fresh context using a
+    /// tiny 8×8 synthetic scene (vertex-colored board, opaque/transparent
+    /// bodies, edge ribbon, WorldLines, ground contact shadow, directional
+    /// shadow map, and supersample blit), then reset the renderer to empty.
+    #[wasm_bindgen(js_name = warmPrograms)]
+    pub fn warm_programs(&mut self) -> Result<(), JsValue> {
+        let _span = PerfSpan::new("bs:warm_programs");
+        self.resize(8, 8);
+        let tri_pos = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let tri_norm = vec![Vec3::new(0.0, 0.0, 1.0); 3];
+        let tri_idx = Indices::U32(vec![0, 1, 2]);
+        let make_obj = |id: &str, color: Srgba, vertex_colors: bool, with_lines: bool| {
+            let mut mesh = CpuMesh {
+                positions: Positions::F32(tri_pos.clone()),
+                normals: Some(tri_norm.clone()),
+                indices: tri_idx.clone(),
+                ..CpuMesh::default()
+            };
+            if vertex_colors {
+                mesh.colors = Some(vec![color; 3]);
+            }
+            SceneObject {
+                id: id.to_owned(),
+                groups: vec![id.to_owned()],
+                body: None,
+                explode: 0.0,
+                base_transform: Mat4::identity(),
+                pcb_placed: false,
+                mesh: Rc::new(mesh),
+                color,
+                roughness: 0.78,
+                metallic: 0.0,
+                lines: if with_lines {
+                    vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)]
+                } else {
+                    Vec::new()
+                },
+                geometry_hash: None,
+                cached_fingerprint: None,
+                model: None,
+                retain_model: false,
+                precomputed_edges: None,
+            }
+        };
+        let mut synthetic = BuiltScene::empty();
+        synthetic.objects.push(make_obj(
+            "warm-board",
+            Srgba::new(40, 110, 70, 255),
+            true,
+            false,
+        ));
+        synthetic.objects.push(make_obj(
+            "warm-opaque",
+            Srgba::new(180, 180, 180, 255),
+            false,
+            false,
+        ));
+        synthetic.objects.push(make_obj(
+            "warm-transparent",
+            Srgba::new(180, 180, 180, 128),
+            false,
+            false,
+        ));
+        synthetic.objects.push(make_obj(
+            "warm-lines",
+            Srgba::new(180, 180, 180, 255),
+            false,
+            true,
+        ));
+        self.state = DisplayState {
+            mode: "hybrid".into(),
+            view: "assembled".into(),
+            theme: "dark".into(),
+            ..DisplayState::default()
+        };
+        self.accept_scene(synthetic)?;
+        self.flush_directional_shadow();
+        if let Some(ss) = self
+            .supersample
+            .as_ref()
+            .filter(|ss| ss.is_active(self.width, self.height))
+        {
+            let mut ss_camera = self.camera.clone();
+            ss_camera.set_viewport(ss.viewport());
+            self.render_into(ss.render_target(), &ss_camera);
+            ss.blit_to_screen(&self.context);
+        } else {
+            let target = RenderTarget::screen(&self.context, self.width, self.height);
+            self.render_into(&target, &self.camera);
+        }
+        // Reset back to an empty, unrendered state so the first real scene
+        // behaves identically to a brand-new renderer.
+        self.objects.clear();
+        self.board_base = None;
+        self.transient_board = None;
+        self.transient_board_fingerprint = None;
+        self.focused_ids.clear();
+        self.light.clear_shadow_map();
+        self.directional_shadow_key = None;
+        self.desired_directional_shadow_key = None;
+        self.directional_shadow_dirty = false;
+        self.state = DisplayState::default();
+        self.has_rendered = false;
+        self.camera_placed = false;
+        Ok(())
+    }
+
     #[wasm_bindgen(js_name = render)]
     pub fn render(&mut self) -> Result<(), JsValue> {
         let _span = PerfSpan::new(if self.has_rendered {
