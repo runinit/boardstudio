@@ -165,6 +165,13 @@ pub(crate) struct CaseViewportSource {
     pub preview: Option<Rc<NativePreviewSnapshot>>,
 }
 
+/// The last draft and the inputs it was built from.
+struct BuiltDraft {
+    owner: ScopedOwner,
+    assembly: Rc<MechanicalAssembly>,
+    scene: Rc<CadScene>,
+}
+
 pub(crate) fn use_case_scenes(
     runtime: &Rc<Runtime>,
     scope: Option<&Scope>,
@@ -204,11 +211,21 @@ pub(crate) fn use_case_scenes(
         })
         .map(|(_, assembly)| assembly.clone());
     let assembly_ptr = assembly.as_ref().map(Rc::as_ptr);
+    // Dioxus recomputes a dirtied memo on read and again on its update task. Keep
+    // the built draft with its inputs so the second pass returns the same `Rc`:
+    // a fresh one re-projects the viewport for an identical draft.
+    let built_draft = use_hook(|| Rc::new(RefCell::new(None::<BuiltDraft>)));
     let draft_scene = use_memo(use_reactive((&draft_owner, &assembly_ptr), {
         let runtime = runtime.clone();
         move |(owner, _)| {
             let owner = owner?;
             let assembly = assembly.as_ref()?;
+            if let Some(built) = built_draft.borrow().as_ref()
+                && built.owner == owner
+                && Rc::ptr_eq(&built.assembly, assembly)
+            {
+                return Some(built.scene.clone());
+            }
             let snapshot = runtime.with_model(|model| model.accepted.clone())?;
             if !owner.is_current(runtime.scope().as_ref(), Some(&snapshot), None) {
                 return None;
@@ -220,12 +237,18 @@ pub(crate) fn use_case_scenes(
                 .iter()
                 .find(|entry| entry.board_id == owner.scope.board_id)
                 .map_or(&[][..], |entry| entry.contours.as_slice());
-            crate::case_draft_preview::build_draft_case_scene(
+            let scene = crate::case_draft_preview::build_draft_case_scene(
                 &snapshot,
                 &owner.scope,
                 Rc::clone(assembly),
                 contours,
-            )
+            )?;
+            *built_draft.borrow_mut() = Some(BuiltDraft {
+                owner,
+                assembly: Rc::clone(assembly),
+                scene: scene.clone(),
+            });
+            Some(scene)
         }
     }));
     let displayed = exact
@@ -852,6 +875,52 @@ mod tests {
         *scenes.displayed.borrow_mut() = displayed;
         *scenes.exact.borrow_mut() = exact;
         rsx! {}
+    }
+
+    /// Poll the runtime's queued tasks once, as the browser's microtask queue would.
+    fn run_queued_tasks(dom: &mut VirtualDom) {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut work = std::pin::pin!(dom.wait_for_work());
+        let _ = std::future::Future::poll(work.as_mut(), &mut cx);
+    }
+
+    #[test]
+    fn draft_scene_is_built_once_per_input_change() {
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-draft-single-build")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
+            .with(|doc| doc.mechanical = Some(default_mech_config("board")))
+            .build();
+        runtime.open_project(document).unwrap();
+        let scenes = Rc::new(Scenes::default());
+        let mut dom = VirtualDom::new(scene_host);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context(scenes.clone());
+        dom.rebuild_to_vec();
+        assert!(
+            scenes.displayed.borrow().is_none(),
+            "no draft without live preview"
+        );
+
+        scenes.live_preview.set(true);
+        dom.mark_dirty(ScopeId::APP);
+        dom.render_immediate_to_vec();
+        let draft = scenes
+            .displayed
+            .borrow()
+            .clone()
+            .expect("live preview builds a draft");
+
+        // Dioxus recomputes a dirtied memo on read and again on its update task.
+        // The second pass must hand back the same scene, not a fresh `Rc` that
+        // re-projects the viewport for an identical draft.
+        run_queued_tasks(&mut dom);
+        dom.render_immediate_to_vec();
+        assert!(Rc::ptr_eq(
+            scenes.displayed.borrow().as_ref().unwrap(),
+            &draft
+        ));
     }
 
     #[test]
