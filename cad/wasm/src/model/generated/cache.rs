@@ -4,15 +4,18 @@ use boardstudio_contracts::{CaseBody, PreparedCaseIR};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen(inline_js = r#"
-export function cadPerfNow() {
-    const p = globalThis.performance;
-    return p && typeof p.now === 'function' ? p.now() : 0;
-}
-"#)]
-extern "C" {
-    #[wasm_bindgen(js_name = cadPerfNow)]
-    pub(super) fn now_ms() -> f64;
+pub(super) fn now_ms() -> f64 {
+    let global = js_sys::global();
+    if let Ok(perf) = js_sys::Reflect::get(&global, &JsValue::from_str("performance"))
+        && let Ok(now_fn) = js_sys::Reflect::get(&perf, &JsValue::from_str("now"))
+        && let Ok(func) = now_fn.dyn_into::<js_sys::Function>()
+        && let Ok(val) = func.call0(&perf)
+        && let Some(ms) = val.as_f64()
+        && ms.is_finite()
+    {
+        return ms;
+    }
+    js_sys::Date::now()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
