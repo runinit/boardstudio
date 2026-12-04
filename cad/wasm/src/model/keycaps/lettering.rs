@@ -26,19 +26,25 @@ impl OutlineBuilder for Outline {
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        self.current.push((f64::from(x), f64::from(y)));
+        let point = (f64::from(x), f64::from(y));
+        if self.current.last() != Some(&point) {
+            self.current.push(point);
+        }
     }
 
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
         let Some(&(start_x, start_y)) = self.current.last() else {
             return;
         };
-        for step in 1..=12 {
-            let t = f64::from(step) / 12.0;
+        let (x1, y1, x, y) = (f64::from(x1), f64::from(y1), f64::from(x), f64::from(y));
+        let dev = 0.5 * (x1 - 0.5 * (start_x + x)).hypot(y1 - 0.5 * (start_y + y));
+        let steps = ((dev / 2.0).sqrt().ceil() as usize).clamp(1, 12);
+        for step in 1..=steps {
+            let t = step as f64 / steps as f64;
             let u = 1.0 - t;
             self.current.push((
-                u * u * start_x + 2.0 * u * t * f64::from(x1) + t * t * f64::from(x),
-                u * u * start_y + 2.0 * u * t * f64::from(y1) + t * t * f64::from(y),
+                u * u * start_x + 2.0 * u * t * x1 + t * t * x,
+                u * u * start_y + 2.0 * u * t * y1 + t * t * y,
             ));
         }
     }
@@ -47,18 +53,24 @@ impl OutlineBuilder for Outline {
         let Some(&(start_x, start_y)) = self.current.last() else {
             return;
         };
-        for step in 1..=16 {
-            let t = f64::from(step) / 16.0;
+        let (x1, y1, x2, y2, x, y) = (
+            f64::from(x1),
+            f64::from(y1),
+            f64::from(x2),
+            f64::from(y2),
+            f64::from(x),
+            f64::from(y),
+        );
+        let d1 = (x1 - (2.0 * start_x + x) / 3.0).hypot(y1 - (2.0 * start_y + y) / 3.0);
+        let d2 = (x2 - (start_x + 2.0 * x) / 3.0).hypot(y2 - (start_y + 2.0 * y) / 3.0);
+        let dev = 0.75 * d1.max(d2);
+        let steps = ((dev / 2.0).sqrt().ceil() as usize).clamp(1, 16);
+        for step in 1..=steps {
+            let t = step as f64 / steps as f64;
             let u = 1.0 - t;
             self.current.push((
-                u * u * u * start_x
-                    + 3.0 * u * u * t * f64::from(x1)
-                    + 3.0 * u * t * t * f64::from(x2)
-                    + t * t * t * f64::from(x),
-                u * u * u * start_y
-                    + 3.0 * u * u * t * f64::from(y1)
-                    + 3.0 * u * t * t * f64::from(y2)
-                    + t * t * t * f64::from(y),
+                u * u * u * start_x + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x,
+                u * u * u * start_y + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y,
             ));
         }
     }

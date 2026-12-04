@@ -59,6 +59,9 @@ impl<V> BoundedCache<V> {
     }
 
     pub(super) fn insert(&mut self, key: String, value: V, cost: usize) {
+        if cost > self.max_cost || self.max_entries == 0 {
+            return;
+        }
         if let Some(index) = self
             .entries
             .iter()
@@ -94,6 +97,11 @@ impl<V> BoundedCache<V> {
         self.entries
             .iter()
             .any(|(cached_key, _, _)| cached_key == key)
+    }
+
+    #[cfg(test)]
+    pub(super) fn total_cost(&self) -> usize {
+        self.total_cost
     }
 }
 
@@ -166,6 +174,24 @@ fn build(request: Request) -> Result<CaseResultData, String> {
 mod print_tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn bounded_cache_skips_oversize_entry_without_evicting_existing() {
+        let mut cache = BoundedCache::new(4, 100);
+        cache.insert("small-1".into(), 1u32, 40);
+        cache.insert("small-2".into(), 2u32, 40);
+        assert_eq!(cache.len(), 2);
+
+        cache.insert("oversize".into(), 99u32, 101);
+        assert!(!cache.contains("oversize"));
+        assert!(cache.contains("small-1"));
+        assert!(cache.contains("small-2"));
+        assert_eq!(cache.len(), 2);
+
+        cache.insert("exact-cap".into(), 3u32, 100);
+        assert!(cache.contains("exact-cap"));
+        assert_eq!(cache.len(), 1);
+    }
 
     fn print_input(mount: &str) -> serde_json::Value {
         serde_json::json!({

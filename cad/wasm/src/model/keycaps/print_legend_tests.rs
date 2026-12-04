@@ -249,3 +249,91 @@ fn genuinely_separate_or_open_print_operands_still_refuse() {
     let request = json!({"revision": 4, "printable": true, "specs": [thin]});
     assert!(super::build(serde_json::from_value(request).unwrap()).is_err());
 }
+
+#[test]
+fn tilted_mixed_legends_print_watertight_across_wide_placements() {
+    let cases = [
+        ("Esc", 1, 1.0, 9.525, 0.0),
+        ("-", 1, 1.0, 219.075, 0.0),
+        ("Bksp", 1, 2.0, 266.7, 0.0),
+        ("Enter", 3, 2.25, 264.31875, -38.1),
+        ("RShift", 4, 2.75, 259.55625, -57.15),
+        ("LAlt", 5, 1.25, 59.53125, -76.2),
+    ];
+    let specs: Vec<Value> = cases
+        .iter()
+        .enumerate()
+        .map(|(idx, &(legend, row, units, x_mm, y_mm))| {
+            let width = units * 19.05 - 0.85;
+            let height = 8.5 + f64::from(u8::abs_diff(row, 3)) * 0.6;
+            let tilt = (f64::from(row) - 3.0) * 3.5;
+            json!({
+                "id": format!("cap-{idx}"), "reference": format!("SW{}", idx + 1),
+                "profile": "dcs", "mount": "mx", "row": row,
+                "size": {"x": width, "y": 18.2},
+                "topSize": {"x": width - 5.0, "y": 13.2},
+                "height": height, "tilt": tilt, "dishDepth": 0.6, "spherical": false,
+                "wallThickness": 1.2, "pose": {"at": {"x": x_mm, "y": y_mm}, "rotation": 0},
+                "side": "front", "z": 10.0, "travel": 4.0, "legend": legend,
+                "color": "#e8e4dc", "legendColor": "#202630"
+            })
+        })
+        .collect();
+    let request = json!({"revision": 7, "printable": true, "specs": specs});
+    let bodies = super::build(serde_json::from_value(request).unwrap())
+        .expect("mixed tilted legends must print cleanly")
+        .bodies
+        .unwrap();
+    assert_eq!(bodies.len(), cases.len());
+    for (body, &(legend, ..)) in bodies.iter().zip(&cases) {
+        let mut edges = BTreeMap::<_, Vec<_>>::new();
+        for (from, to) in
+            closed_edges(&body.mesh, |point| point.map(|v| (v as f32).to_bits())).unwrap()
+        {
+            edges.entry(from).or_default().push(to);
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![*edges.keys().next().unwrap()];
+        while let Some(vertex) = pending.pop() {
+            if seen.insert(vertex) {
+                pending.extend(edges[&vertex].iter().copied());
+            }
+        }
+        assert_eq!(seen.len(), edges.len(), "{legend}: disconnected material");
+        let volume: f64 = triangles(&body.mesh)
+            .map(|[a, b, c]| dot(a, cross(b, c)) / 6.0)
+            .sum();
+        assert!(
+            volume > 600.0,
+            "{legend}: unexpected placed volume {volume}"
+        );
+    }
+    for (idx, &(legend, row, units, ..)) in cases.iter().enumerate() {
+        let width = units * 19.05 - 0.85;
+        let height = 8.5 + f64::from(u8::abs_diff(row, 3)) * 0.6;
+        let tilt = (f64::from(row) - 3.0) * 3.5;
+        let local_spec = json!({
+            "id": format!("cap-local-{idx}"), "reference": format!("SW{}", idx + 1),
+            "profile": "dcs", "mount": "mx", "row": row,
+            "size": {"x": width, "y": 18.2},
+            "topSize": {"x": width - 5.0, "y": 13.2},
+            "height": height, "tilt": tilt, "dishDepth": 0.6, "spherical": false,
+            "wallThickness": 1.2, "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0},
+            "side": "front", "z": 0.0, "travel": 4.0, "legend": legend,
+            "color": "#e8e4dc", "legendColor": "#202630"
+        });
+        let mesh = super::build(
+            serde_json::from_value(
+                json!({"revision": 8, "printable": true, "specs": [local_spec]}),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .bodies
+        .unwrap()
+        .remove(0)
+        .mesh;
+        let volume = assert_closed_positive_body(&mesh, legend);
+        assert!(volume > 600.0, "{legend}: unexpected local volume {volume}");
+    }
+}

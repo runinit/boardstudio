@@ -50,10 +50,24 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
         let geom_key = geometry_key(spec);
         let key = template_key_for(&geom_key, spec);
 
-        if printable
-            && let Some(printed) =
-                PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().get_cloned(&key))
-        {
+        if printable {
+            let printed = match PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().get_cloned(&key))
+            {
+                Some(cached) => cached,
+                None => {
+                    let built =
+                        Rc::new(super::printing::mesh_for_spec(spec, &geom_key).map_err(
+                            |error| format!("Keycap '{}' print failed: {error}", spec.id),
+                        )?);
+                    let bytes = mesh_bytes(&built);
+                    PRINTED_MESH_CACHE.with(|cache| {
+                        cache
+                            .borrow_mut()
+                            .insert(key.clone(), Rc::clone(&built), bytes)
+                    });
+                    built
+                }
+            };
             let cap_mesh = placed_mesh(&printed, spec)?;
             bodies.push(BodyMeshData {
                 id: format!("keycap:{}", spec.id),
@@ -69,30 +83,12 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
         };
 
         let placed = (|| -> Result<(MeshData, Option<MeshData>), String> {
-            let cap_mesh = if printable {
-                let printed = Rc::new(
-                    super::printing::mesh_cached(&template, spec, &geom_key)
-                        .map_err(|error| format!("Keycap '{}' print failed: {error}", spec.id))?,
-                );
-                let bytes = mesh_bytes(&printed);
-                PRINTED_MESH_CACHE.with(|cache| {
-                    cache
-                        .borrow_mut()
-                        .insert(key.clone(), Rc::clone(&printed), bytes)
-                });
-                placed_mesh(&printed, spec)?
-            } else {
-                placed_mesh(&display_cap_mesh(&template), spec)?
-            };
-            let legend = if printable {
-                None
-            } else {
-                template
-                    .legend
-                    .as_ref()
-                    .map(|legend| placed_mesh(legend, spec))
-                    .transpose()?
-            };
+            let cap_mesh = placed_mesh(&display_cap_mesh(&template), spec)?;
+            let legend = template
+                .legend
+                .as_ref()
+                .map(|legend| placed_mesh(legend, spec))
+                .transpose()?;
             Ok((cap_mesh, legend))
         })();
         let (cap_mesh, legend_mesh) = match placed {
@@ -126,9 +122,7 @@ fn geometry_key(spec: &Spec) -> String {
     format!(
         "{:?}",
         (
-            &spec.profile,
             &spec.mount,
-            spec.row,
             &spec.size,
             &spec.top_size,
             spec.height,
@@ -508,5 +502,15 @@ mod tests {
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>(),
         );
+    }
+
+    #[test]
+    fn geometry_key_ignores_unused_profile_and_row_metadata() {
+        let first = spec();
+        let mut second = first.clone();
+        second.profile = KeycapProfile::Sa;
+        second.row = 1;
+        assert_eq!(geometry_key(&first), geometry_key(&second));
+        assert_eq!(template_key(&first), template_key(&second));
     }
 }

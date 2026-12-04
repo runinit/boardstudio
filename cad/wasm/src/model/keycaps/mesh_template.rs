@@ -16,7 +16,7 @@ pub(crate) struct KeycapMeshTemplate {
 pub(crate) fn build_keycap_mesh_template(spec: &KeycapSpec) -> Result<KeycapMeshTemplate, String> {
     validate(spec)?;
     let shell = build_shell_mesh(spec)?;
-    let (stem, socket) = build_mount_meshes(spec)?;
+    let (stem, socket) = build_mount_meshes(spec, true)?;
     let legend = lettering::mesh(spec)?;
     Ok(KeycapMeshTemplate {
         shell,
@@ -24,6 +24,16 @@ pub(crate) fn build_keycap_mesh_template(spec: &KeycapSpec) -> Result<KeycapMesh
         socket,
         legend,
     })
+}
+
+/// Build only the shell and stem meshes needed by the printable boolean pipeline.
+pub(super) fn build_shell_and_stem_meshes(
+    spec: &KeycapSpec,
+) -> Result<(MeshData, MeshData), String> {
+    validate(spec)?;
+    let shell = build_shell_mesh(spec)?;
+    let (stem, _) = build_mount_meshes(spec, false)?;
+    Ok((shell, stem))
 }
 
 fn build_shell_mesh(spec: &KeycapSpec) -> Result<MeshData, String> {
@@ -272,7 +282,10 @@ pub(super) fn add_triangle(mesh: &mut MeshData, points: [[f64; 3]; 3]) -> Result
     Ok(())
 }
 
-fn build_mount_meshes(spec: &KeycapSpec) -> Result<(MeshData, MeshData), String> {
+fn build_mount_meshes(
+    spec: &KeycapSpec,
+    include_socket: bool,
+) -> Result<(MeshData, MeshData), String> {
     let wall = spec.wall_thickness;
     let socket_depth = match spec.mount {
         KeycapMount::ChocV1 | KeycapMount::ChocV2 => 2.3,
@@ -291,7 +304,9 @@ fn build_mount_meshes(spec: &KeycapSpec) -> Result<(MeshData, MeshData), String>
     match spec.mount {
         KeycapMount::Mx | KeycapMount::ChocV2 => {
             add_cross_stem(&mut stems, 0.0, 6.0, socket_depth, stem_top)?;
-            add_cross_socket(&mut sockets, 0.0, socket_depth)?;
+            if include_socket {
+                add_cross_socket(&mut sockets, 0.0, socket_depth)?;
+            }
         }
         KeycapMount::Alps => {
             add_rectangular_stem(
@@ -301,11 +316,13 @@ fn build_mount_meshes(spec: &KeycapSpec) -> Result<(MeshData, MeshData), String>
                 socket_depth,
                 stem_top,
             )?;
-            add_socket_polygon(
-                &mut sockets,
-                &[[-2.3, -1.2], [2.3, -1.2], [2.3, 1.2], [-2.3, 1.2]],
-                socket_depth,
-            )?;
+            if include_socket {
+                add_socket_polygon(
+                    &mut sockets,
+                    &[[-2.3, -1.2], [2.3, -1.2], [2.3, 1.2], [-2.3, 1.2]],
+                    socket_depth,
+                )?;
+            }
         }
         KeycapMount::ChocV1 => {
             for center_x in [-2.85, 2.85] {
@@ -316,16 +333,18 @@ fn build_mount_meshes(spec: &KeycapSpec) -> Result<(MeshData, MeshData), String>
                     socket_depth,
                     stem_top,
                 )?;
-                add_socket_polygon(
-                    &mut sockets,
-                    &[
-                        [center_x - 0.65, -1.65],
-                        [center_x + 0.65, -1.65],
-                        [center_x + 0.65, 1.65],
-                        [center_x - 0.65, 1.65],
-                    ],
-                    socket_depth,
-                )?;
+                if include_socket {
+                    add_socket_polygon(
+                        &mut sockets,
+                        &[
+                            [center_x - 0.65, -1.65],
+                            [center_x + 0.65, -1.65],
+                            [center_x + 0.65, 1.65],
+                            [center_x - 0.65, 1.65],
+                        ],
+                        socket_depth,
+                    )?;
+                }
             }
         }
     }

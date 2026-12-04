@@ -1,11 +1,13 @@
 //! One connected material mesh per printed keycap; display socket fans are excluded.
+#[cfg(test)]
+use super::mesh_template::KeycapMeshTemplate;
 use super::{
-    BoundedCache, MeshData, lettering, mesh_template::KeycapMeshTemplate,
-    mesh_template::add_triangle,
+    BoundedCache, MeshData, lettering,
+    mesh_template::{add_triangle, build_shell_and_stem_meshes},
 };
 use boardstudio_contracts::KeycapSpec;
 use manifold_rust::{
-    linalg::Vec2,
+    linalg::{Vec2, Vec3},
     manifold::Manifold,
     types::{BooleanEngine, Error, MeshGL64, Polygons},
 };
@@ -16,12 +18,15 @@ use std::{cell::RefCell, rc::Rc};
 const SIMPLIFY_TOLERANCE_MM: f64 = 1e-5;
 
 const LEGEND_EDGE_MM: f64 = 0.4;
+const LEGEND_EXTRUDE_HEIGHT_MM: f64 = 0.01;
+const LEGEND_EXTRUDE_MID_Z: f64 = LEGEND_EXTRUDE_HEIGHT_MM * 0.5;
 const MAX_CACHED_SHELL_STEM_SOLIDS: usize = 64;
-const MAX_CACHED_SHELL_STEM_TRIS: usize = 150_000;
+const ESTIMATED_BYTES_PER_MANIFOLD_TRI: usize = 200;
+const MAX_CACHED_SHELL_STEM_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
     static SHELL_STEM_CACHE: RefCell<BoundedCache<Rc<Manifold>>> =
-        const { RefCell::new(BoundedCache::new(MAX_CACHED_SHELL_STEM_SOLIDS, MAX_CACHED_SHELL_STEM_TRIS)) };
+        const { RefCell::new(BoundedCache::new(MAX_CACHED_SHELL_STEM_SOLIDS, MAX_CACHED_SHELL_STEM_BYTES)) };
 }
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -29,52 +34,110 @@ pub(super) fn clear_caches() {
     SHELL_STEM_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
-#[cfg(test)]
-pub(super) fn mesh(template: &KeycapMeshTemplate, spec: &KeycapSpec) -> Result<MeshData, String> {
-    mesh_with_cache_key(template, spec, None)
+fn shell_stem_bytes(solid: &Manifold) -> usize {
+    solid
+        .num_tri()
+        .saturating_mul(ESTIMATED_BYTES_PER_MANIFOLD_TRI)
 }
 
+#[cfg(test)]
+pub(super) fn mesh(template: &KeycapMeshTemplate, spec: &KeycapSpec) -> Result<MeshData, String> {
+    let shell_stem = Rc::new(build_shell_stem(&template.shell, &template.stem)?);
+    mesh_from_shell_stem(&shell_stem, spec)
+}
+
+#[cfg(test)]
 pub(super) fn mesh_cached(
     template: &KeycapMeshTemplate,
     spec: &KeycapSpec,
     geometry_key: &str,
 ) -> Result<MeshData, String> {
-    mesh_with_cache_key(template, spec, Some(geometry_key))
+    let shell_stem = cached_shell_stem(geometry_key, || {
+        build_shell_stem(&template.shell, &template.stem)
+    })?;
+    mesh_from_shell_stem(&shell_stem, spec)
 }
 
-fn mesh_with_cache_key(
-    template: &KeycapMeshTemplate,
-    spec: &KeycapSpec,
-    geometry_key: Option<&str>,
-) -> Result<MeshData, String> {
-    let shell_stem = match geometry_key {
-        Some(key) => {
-            if let Some(cached) = SHELL_STEM_CACHE.with(|cache| cache.borrow_mut().get_cloned(key))
+pub(super) fn mesh_for_spec(spec: &KeycapSpec, geometry_key: &str) -> Result<MeshData, String> {
+    let shell_stem = cached_shell_stem(geometry_key, || {
+        let (shell, stem) = build_shell_and_stem_meshes(spec)?;
+        build_shell_stem(&shell, &stem)
+    })?;
+    mesh_from_shell_stem(&shell_stem, spec)
+}
+
+fn cached_shell_stem(
+    geometry_key: &str,
+    build: impl FnOnce() -> Result<Manifold, String>,
+) -> Result<Rc<Manifold>, String> {
+    if let Some(cached) = SHELL_STEM_CACHE.with(|cache| cache.borrow_mut().get_cloned(geometry_key))
+    {
+        return Ok(cached);
+    }
+    let built = Rc::new(build()?);
+    let cost = shell_stem_bytes(&built);
+    SHELL_STEM_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .insert(geometry_key.to_owned(), Rc::clone(&built), cost);
+    });
+    Ok(built)
+}
+
+fn mesh_from_shell_stem(shell_stem: &Manifold, spec: &KeycapSpec) -> Result<MeshData, String> {
+    let result = if let Some(legend) = legend_solid(spec)? {
+        let exact = shell_stem.union_with_engine(&legend, BooleanEngine::Exact);
+        if exact.status() == Error::NoError && exact.num_tri() > 0 {
+            let simplified = exact.simplify(SIMPLIFY_TOLERANCE_MM);
+            if let Ok(mesh) = extract_and_validate_mesh(&simplified)
+                && !has_fragile_f32_triangle(&mesh)
             {
-                cached
-            } else {
-                let built = Rc::new(build_shell_stem(template)?);
-                let tris = built.num_tri();
-                SHELL_STEM_CACHE.with(|cache| {
-                    cache
-                        .borrow_mut()
-                        .insert(key.to_owned(), Rc::clone(&built), tris)
-                });
-                built
+                return Ok(mesh);
             }
         }
-        None => Rc::new(build_shell_stem(template)?),
-    };
-
-    let result = if let Some(legend) = legend_solid(spec)? {
-        let unioned = shell_stem.union_with_engine(&legend, BooleanEngine::Robust);
-        if unioned.status() != Error::NoError || unioned.num_tri() == 0 {
-            return Err(format!("Mesh union failed: {:?}", unioned.status()));
+        let robust = shell_stem.union_with_engine(&legend, BooleanEngine::Robust);
+        if robust.status() != Error::NoError || robust.num_tri() == 0 {
+            return Err(format!("Mesh union failed: {:?}", robust.status()));
         }
-        unioned.simplify(SIMPLIFY_TOLERANCE_MM)
+        robust.simplify(SIMPLIFY_TOLERANCE_MM)
     } else {
         shell_stem.simplify(SIMPLIFY_TOLERANCE_MM)
     };
+    extract_and_validate_mesh(&result)
+}
+
+fn has_fragile_f32_triangle(mesh: &MeshData) -> bool {
+    // At keyboard extents up to ~512 mm, f32 ULP is ~6e-5 mm (half-ULP ~3e-5 mm);
+    // triangles with altitude <= 3.5e-5 mm can flip orientation when placed at f32 precision.
+    const MIN_SAFE_ALTITUDE_SQ: f64 = 3.5e-5 * 3.5e-5;
+    for tri in mesh.positions.as_chunks::<9>().0 {
+        let p = [0, 1, 2].map(|i| {
+            [
+                f64::from(tri[3 * i]),
+                f64::from(tri[3 * i + 1]),
+                f64::from(tri[3 * i + 2]),
+            ]
+        });
+        let ab = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+        let ac = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+        let bc = [p[2][0] - p[1][0], p[2][1] - p[1][1], p[2][2] - p[1][2]];
+        let normal = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let area2_sq = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+        let max_edge_sq = (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2])
+            .max(ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2])
+            .max(bc[0] * bc[0] + bc[1] * bc[1] + bc[2] * bc[2]);
+        if area2_sq <= MIN_SAFE_ALTITUDE_SQ * max_edge_sq {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_and_validate_mesh(result: &Manifold) -> Result<MeshData, String> {
     if result.status() != Error::NoError || result.num_tri() == 0 {
         return Err(format!("Mesh union failed: {:?}", result.status()));
     }
@@ -101,10 +164,10 @@ fn mesh_with_cache_key(
     Ok(output)
 }
 
-fn build_shell_stem(template: &KeycapMeshTemplate) -> Result<Manifold, String> {
-    let shell = import(&template.shell)?;
-    let stem = import(&template.stem)?;
-    let result = shell.union_with_engine(&stem, BooleanEngine::Robust);
+fn build_shell_stem(shell_mesh: &MeshData, stem_mesh: &MeshData) -> Result<Manifold, String> {
+    let shell = import(shell_mesh)?;
+    let stem = import(stem_mesh)?;
+    let result = shell.union_with_engine(&stem, BooleanEngine::Auto);
     if result.status() != Error::NoError || result.num_tri() == 0 {
         return Err(format!("Mesh union failed: {:?}", result.status()));
     }
@@ -166,15 +229,38 @@ fn legend_solid(spec: &KeycapSpec) -> Result<Option<Manifold>, String> {
         .iter()
         .map(|contour| contour.iter().map(|p| Vec2::new(p[0], p[1])).collect())
         .collect();
-    let prism = Manifold::extrude(&polygons, 1.0, 0, 0.0, Vec2::new(1.0, 1.0));
+    let prism = Manifold::extrude(
+        &polygons,
+        LEGEND_EXTRUDE_HEIGHT_MM,
+        0,
+        0.0,
+        Vec2::new(1.0, 1.0),
+    );
     if prism.status() != Error::NoError || prism.num_tri() == 0 {
         return Err(format!("Invalid legend outline: {:?}", prism.status()));
     }
     // Chords of the outline's coarse caps would stand up to a few tenths of a millimetre above a
     // dished roof; edges of at most 0.4 mm keep the 0.03 mm relief within the roof's own chord error.
-    let solid = prism.refine_to_length(LEGEND_EDGE_MM).warp(|vertex| {
+    // Flat/tilted planar roofs (`dish_depth == 0.0`) need no cap refinement, and extruding at
+    // 0.01 mm height keeps vertical side-wall edges below `LEGEND_EDGE_MM` so they stay unsplit.
+    // Cylindrical dishes (`!spec.spherical`) only curve in Y, so scaling X by 1/8 before
+    // `refine_to_length` avoids splitting flat X spans while preserving <= 0.4 mm Y chords.
+    let (refined, inv_x_scale) = if spec.dish_depth == 0.0 {
+        (prism, 1.0)
+    } else if !spec.spherical {
+        (
+            prism
+                .scale(Vec3::new(0.125, 1.0, 1.0))
+                .refine_to_length(LEGEND_EDGE_MM),
+            8.0,
+        )
+    } else {
+        (prism.refine_to_length(LEGEND_EDGE_MM), 1.0)
+    };
+    let solid = refined.warp(|vertex| {
+        vertex.x *= inv_x_scale;
         let roof = lettering::roof_z(spec, vertex.x, vertex.y);
-        vertex.z = if vertex.z > 0.5 {
+        vertex.z = if vertex.z > LEGEND_EXTRUDE_MID_Z {
             roof + lettering::RAISE_MM
         } else {
             roof - lettering::EMBED_MM
@@ -193,10 +279,26 @@ fn import(mesh: &MeshData) -> Result<Manifold, String> {
     {
         return Err("Print operand must contain finite complete triangles".into());
     }
+    let mut index_by_pos =
+        std::collections::HashMap::<[u32; 3], u64>::with_capacity(mesh.positions.len() / 6);
+    let mut vert_properties = Vec::with_capacity(mesh.positions.len() / 2);
+    let mut tri_verts = Vec::with_capacity(mesh.positions.len() / 3);
+    for vertex in mesh.positions.as_chunks::<3>().0 {
+        let key = vertex.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+        let index = match index_by_pos.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let idx = (vert_properties.len() / 3) as u64;
+                vert_properties.extend(vertex.iter().copied().map(f64::from));
+                *entry.insert(idx)
+            }
+        };
+        tri_verts.push(index);
+    }
     let indexed = MeshGL64 {
         num_prop: 3,
-        vert_properties: mesh.positions.iter().copied().map(f64::from).collect(),
-        tri_verts: (0..mesh.positions.len() as u64 / 3).collect(),
+        vert_properties,
+        tri_verts,
         ..MeshGL64::default()
     };
     let solid = Manifold::from_mesh_gl64_robust(&indexed);
@@ -300,5 +402,25 @@ mod tests {
 
         let empty = MeshGL64::default();
         assert!(!is_single_connected_component(&empty));
+    }
+
+    #[test]
+    fn shell_stem_cache_budgets_estimated_bytes_and_mesh_for_spec_matches_template() {
+        clear_caches();
+        let spec = test_spec("A");
+        let geom_key = "dcs-1u-bytes";
+        let from_spec = mesh_for_spec(&spec, geom_key).expect("mesh_for_spec");
+        let cached_bytes = SHELL_STEM_CACHE.with(|cache| {
+            let borrowed = cache.borrow();
+            assert!(borrowed.contains(geom_key));
+            borrowed.total_cost()
+        });
+        assert!(cached_bytes > 0);
+        assert_eq!(cached_bytes % ESTIMATED_BYTES_PER_MANIFOLD_TRI, 0);
+        assert!(cached_bytes <= MAX_CACHED_SHELL_STEM_BYTES);
+
+        let template = build_keycap_mesh_template(&spec).expect("valid template");
+        let from_template = mesh(&template, &spec).expect("mesh from template");
+        assert_eq!(from_spec.positions.len(), from_template.positions.len());
     }
 }
