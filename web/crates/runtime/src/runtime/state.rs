@@ -166,7 +166,7 @@ impl CadWorkerPool {
         }
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
+    #[cfg(any(target_arch = "wasm32", all(test, not(target_arch = "wasm32"))))]
     pub(super) fn has_prewarmed_case_preview_worker(&self, scope: &Scope) -> bool {
         self.case_preview_pool
             .borrow()

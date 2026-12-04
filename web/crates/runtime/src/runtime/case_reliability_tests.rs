@@ -1165,13 +1165,13 @@ fn prewarm_case_preview_worker_does_not_evict_mismatched_scope_pool() {
     runtime
         .workers
         .inject_case_worker(&scope_a, worker_a.clone());
-    assert!(runtime.has_prewarmed_case_preview_worker(&scope_a));
-    assert!(!runtime.has_prewarmed_case_preview_worker(&scope_b));
+    assert!(runtime.workers.has_prewarmed_case_preview_worker(&scope_a));
+    assert!(!runtime.workers.has_prewarmed_case_preview_worker(&scope_b));
 
     runtime.workers.prewarm_case_preview_worker(&scope_b);
     assert!(!worker_a.is_closed());
-    assert!(runtime.has_prewarmed_case_preview_worker(&scope_a));
-    assert!(!runtime.has_prewarmed_case_preview_worker(&scope_b));
+    assert!(runtime.workers.has_prewarmed_case_preview_worker(&scope_a));
+    assert!(!runtime.workers.has_prewarmed_case_preview_worker(&scope_b));
     let reused = runtime.workers.case_preview_worker(&scope_a, 0).unwrap();
     assert!(Rc::ptr_eq(&worker_a, &reused));
 }

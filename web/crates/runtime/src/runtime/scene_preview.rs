@@ -604,11 +604,6 @@ impl Runtime {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_prewarmed_case_preview_worker(&self, scope: &Scope) -> bool {
-        self.workers.has_prewarmed_case_preview_worker(scope)
-    }
-
     /// Whether the mechanical assembly (and canonical PCB preview when shared)
     /// for `(accepted, case_scope)` is already warm in cache.
     pub fn has_cached_case_prefetch(
