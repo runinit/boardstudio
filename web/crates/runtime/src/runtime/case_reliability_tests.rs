@@ -291,31 +291,22 @@ fn preview_batches_run_together_publish_in_assembly_order_and_broadcast_cancel()
         let mut context = Context::from_waker(Waker::noop());
         assert!(generation.as_mut().poll(&mut context).is_pending());
         let job = format!("case-{}", job_id.0);
-        for (slot, (request, expected)) in requests_by_slot
-            .iter()
-            .zip([
-                &["bottom"][..],
-                &["top-case"],
-                &["plate", "plate-foam", "bottom-foam"],
-            ])
-            .enumerate()
-        {
+        let mut dispatched_ids = Vec::new();
+        for (slot, request) in requests_by_slot.iter().enumerate() {
             let request = request.borrow();
             let request = request
                 .as_ref()
-                .expect("each batch was dispatched before any reply");
+                .expect("each ready slot batch was dispatched before any reply");
             assert_eq!(request.job_id, job);
             assert_eq!(request.request_id, format!("{job}-Preview-w{slot}"));
             let bodies = &request.prepared.as_ref().unwrap().bodies;
-            let mut ids = bodies
-                .iter()
-                .map(|body| body.body.id.as_str())
-                .collect::<Vec<_>>();
-            ids.sort_unstable();
-            let mut expected = expected.to_vec();
-            expected.sort_unstable();
-            assert_eq!(ids, expected);
+            assert!(!bodies.is_empty(), "slot {slot} should receive work");
+            dispatched_ids.extend(bodies.iter().map(|body| body.body.id.as_str().to_owned()));
         }
+        dispatched_ids.sort_unstable();
+        let mut expected = ["bottom", "top-case", "plate", "plate-foam", "bottom-foam"];
+        expected.sort_unstable();
+        assert_eq!(dispatched_ids, expected);
         if cancel {
             runtime.cancel_generation();
             for worker in &workers {

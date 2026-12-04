@@ -435,6 +435,8 @@ pub struct CadWorker {
     #[cfg(test)]
     reply: Box<MockCadReply>,
     #[cfg(test)]
+    ready: Cell<bool>,
+    #[cfg(test)]
     closed: Cell<bool>,
     #[cfg(test)]
     cancellations: RefCell<Vec<String>>,
@@ -458,9 +460,17 @@ impl CadWorker {
     {
         Self {
             reply: Box::new(move |request| Box::pin(reply(request))),
+            ready: Cell::new(true),
             closed: Cell::new(false),
             cancellations: RefCell::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn mock_unready(reply: impl Fn(&CadRequest) -> Result<CadReply, String> + 'static) -> Self {
+        let worker = Self::mock(reply);
+        worker.ready.set(false);
+        worker
     }
 
     pub fn new(_url: &str) -> Result<Self, String> {
@@ -475,6 +485,17 @@ impl CadWorker {
         #[cfg(not(test))]
         {
             true
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.ready.get() && !self.closed.get()
+        }
+        #[cfg(not(test))]
+        {
+            false
         }
     }
 

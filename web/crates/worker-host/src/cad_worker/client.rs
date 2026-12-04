@@ -99,6 +99,12 @@ impl CadWorker {
         self.state.borrow().closed
     }
 
+    /// Whether this worker has completed its `ready` handshake and is not closed.
+    pub fn is_ready(&self) -> bool {
+        let state = self.state.borrow();
+        state.ready && !state.closed
+    }
+
     /// Returns `(created_at_ms, ready_duration_ms)` once after the worker's first `ready` frame.
     pub fn take_ready_timing(&self) -> Option<(f64, f64)> {
         self.state.borrow_mut().ready_timing.take()

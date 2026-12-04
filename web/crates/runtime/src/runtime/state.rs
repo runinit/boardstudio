@@ -53,6 +53,17 @@ impl StorageState {
 
 type CasePreviewSlots = Vec<Option<Rc<CadWorker>>>;
 
+/// Calibrated default CAD worker startup cost (ms) from Phase 1/2 release measurements,
+/// updated from `CadWorker::take_ready_timing()` once observed.
+pub(super) const DEFAULT_CAD_WORKER_STARTUP_MS: f64 = 50.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WorkerSlotState {
+    Ready,
+    Warming,
+    Cold,
+}
+
 const EXPORT_WORKER_IDLE_TIMEOUT_MS: u32 = 60_000;
 const EXPORT_CANCELLED_RETRY_MESSAGE: &str = "Export cancelled; please retry.";
 
@@ -101,6 +112,7 @@ impl ExportWorkerSlot {
 #[derive(Default)]
 pub(super) struct CadWorkerPool {
     case_preview_pool: RefCell<Option<(Scope, CasePreviewSlots)>>,
+    observed_cad_startup_ms: Cell<Option<f64>>,
     model_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
     pub(super) cad_jobs: RefCell<BTreeMap<JobId, Rc<Cell<bool>>>>,
     keycaps_preview_generation: Cell<u64>,
@@ -119,12 +131,39 @@ impl CadWorkerPool {
         }
     }
 
-    pub(super) fn case_preview_capacity(&self, scope: &Scope) -> usize {
-        self.case_preview_pool
-            .borrow()
+    pub(super) fn case_preview_slot_states(&self, scope: &Scope) -> Vec<WorkerSlotState> {
+        let pool = self.case_preview_pool.borrow();
+        match pool
             .as_ref()
             .filter(|(current, _)| current.same_location(scope))
-            .map_or_else(platform::cad_pool_size, |(_, slots)| slots.len())
+        {
+            Some((_, slots)) => slots
+                .iter()
+                .map(|slot| match slot.as_ref().filter(|w| !w.is_closed()) {
+                    Some(worker) if worker.is_ready() => WorkerSlotState::Ready,
+                    Some(_) => WorkerSlotState::Warming,
+                    None => WorkerSlotState::Cold,
+                })
+                .collect(),
+            None => vec![WorkerSlotState::Cold; platform::cad_pool_size()],
+        }
+    }
+
+    pub(super) fn observed_cad_startup_ms(&self) -> f64 {
+        self.observed_cad_startup_ms
+            .get()
+            .unwrap_or(DEFAULT_CAD_WORKER_STARTUP_MS)
+    }
+
+    pub(super) fn record_cad_startup_ms(&self, duration_ms: f64) {
+        if duration_ms.is_finite() && duration_ms > 0.0 {
+            let clamped = duration_ms.clamp(5.0, 500.0);
+            let next = match self.observed_cad_startup_ms.get() {
+                Some(prev) => prev * 0.5 + clamped * 0.5,
+                None => clamped,
+            };
+            self.observed_cad_startup_ms.set(Some(next));
+        }
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]

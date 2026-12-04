@@ -1,8 +1,8 @@
 //! Export entry points, export leases and artifact generation.
-use super::state::CachedCaseBodyMesh;
+use super::state::{CachedCaseBodyMesh, WorkerSlotState};
 use super::*;
 use crate::case_generation_lifecycle::CaseSceneFidelity;
-use boardstudio_model::model::BodyRole;
+use boardstudio_model::model::{BodyOp, BodyRole};
 use boardstudio_web_host::cad_jobs::CadReplyOutcome;
 use boardstudio_web_host::cad_jobs::body_geometry_fingerprint;
 use std::{future::poll_fn, task::Poll};
@@ -310,8 +310,9 @@ impl Runtime {
                 "Case assembly requires at least one body".into(),
             ));
         }
-        let capacity = self.workers.case_preview_capacity(scope);
-        let mut batches = vec![(Vec::new(), Vec::new()); capacity];
+        let slot_states = self.workers.case_preview_slot_states(scope);
+        let startup_ms = self.workers.observed_cad_startup_ms();
+        let mut misses = Vec::new();
         let mut meshes = Vec::with_capacity(prepared.bodies.len());
         {
             let mut cache = self.previews.case_body_mesh_cache.borrow_mut();
@@ -331,12 +332,26 @@ impl Runtime {
                     meshes.push((index, None, mesh, entry.fast_preview));
                     cache.push_back(entry);
                 } else {
-                    let (indices, bodies) = &mut batches[body_pool_slot(body, capacity)];
-                    indices.push((index, fingerprint));
-                    bodies.push(body.clone());
+                    misses.push((index, fingerprint, body));
                 }
             }
         }
+        let miss_bodies = misses.iter().map(|(_, _, body)| *body).collect::<Vec<_>>();
+        let planned_slots = plan_preview_batches(&miss_bodies, &slot_states, startup_ms);
+        let batches = planned_slots
+            .into_iter()
+            .map(|slot_indices| {
+                let mut indices = Vec::with_capacity(slot_indices.len());
+                let mut bodies = Vec::with_capacity(slot_indices.len());
+                for miss_idx in slot_indices {
+                    if let Some(&(body_index, fingerprint, body)) = misses.get(miss_idx) {
+                        indices.push((body_index, fingerprint));
+                        bodies.push(body.clone());
+                    }
+                }
+                (indices, bodies)
+            })
+            .collect::<Vec<_>>();
 
         let failed = Cell::new(false);
         let mut tasks = batches
@@ -358,6 +373,7 @@ impl Runtime {
                         CadJobError::Failed(error.to_string())
                     })?;
                     if let Some((start, duration_ms)) = worker.take_ready_timing() {
+                        self.workers.record_cad_startup_ms(duration_ms);
                         crate::perf::record_duration(
                             &format!("bs:cad_worker_ready:w{slot}"),
                             start,
@@ -530,7 +546,12 @@ impl Runtime {
     }
 }
 
-fn body_pool_slot(body: &PreparedCaseIR, capacity: usize) -> usize {
+const BASE_BODY_IPC_MS: f64 = 1.0;
+const COST_PER_POINT_MS: f64 = 0.015;
+const COST_PER_OP_SEGMENT_MS: f64 = 0.05;
+const COST_PER_FEATURE_MS: f64 = 0.15;
+
+fn body_role_affinity(body: &PreparedCaseIR, capacity: usize) -> usize {
     // Keep the same role on the same worker even when other roles disappear on edit.
     let affinity = match body.body.effective_role() {
         BodyRole::BottomCase => 0,
@@ -544,7 +565,144 @@ fn body_pool_slot(body: &PreparedCaseIR, capacity: usize) -> usize {
         }
         _ => 2,
     };
-    affinity % capacity
+    affinity % capacity.max(1)
+}
+
+/// Estimates per-body build + IPC cost in milliseconds from region points,
+/// holes/features/openings/mounts, and `BodyOp` ring segments.
+/// Calibrated so ~5 Studio 60 bodies total ~15 ms and ~21 Split 42 bodies total ~80 ms.
+pub(super) fn estimate_body_cost_ms(body: &PreparedCaseIR) -> f64 {
+    let mut points = 0usize;
+    let mut features = 0usize;
+    for region in &body.regions {
+        points = points.saturating_add(region.outer.len());
+        for hole in &region.holes {
+            points = points.saturating_add(hole.len());
+        }
+        for cavity in &region.cavities {
+            points = points.saturating_add(cavity.len());
+        }
+        for gasket in &region.gaskets {
+            points = points.saturating_add(gasket.outer.len());
+            for hole in &gasket.holes {
+                points = points.saturating_add(hole.len());
+            }
+        }
+        features = features
+            .saturating_add(region.holes.len())
+            .saturating_add(region.cavities.len())
+            .saturating_add(region.mounts.len());
+    }
+    if let Some(body_features) = body.body.features.as_ref() {
+        features = features.saturating_add(body_features.len());
+    }
+    if let Some(openings) = body.body.openings.as_ref() {
+        features = features.saturating_add(openings.len());
+    }
+    if let Some(mounts) = body.body.mounts.as_ref() {
+        features = features.saturating_add(mounts.len());
+    }
+    let mut op_segments = 0usize;
+    for op in &body.body.ops {
+        let segs = match op {
+            BodyOp::Extrude { outer, holes, .. } => outer
+                .segments
+                .len()
+                .saturating_add(holes.iter().map(|h| h.segments.len()).sum::<usize>()),
+            BodyOp::UnionPrism { ring, .. }
+            | BodyOp::SubtractPrism { ring, .. }
+            | BodyOp::StepRabbet { ring, .. } => ring.segments.len(),
+            BodyOp::UnionCylinder { .. }
+            | BodyOp::SubtractCylinder { .. }
+            | BodyOp::SubtractCone { .. }
+            | BodyOp::CrossBore { .. } => 4,
+            BodyOp::ClipPlane { .. } => 2,
+        };
+        op_segments = op_segments.saturating_add(segs);
+    }
+    BASE_BODY_IPC_MS
+        + (points as f64) * COST_PER_POINT_MS
+        + (op_segments as f64) * COST_PER_OP_SEGMENT_MS
+        + (features as f64) * COST_PER_FEATURE_MS
+}
+
+/// Readiness-aware greedy LPT batch planner for Case preview bodies.
+///
+/// Sorts `bodies` descending by estimated cost (deterministic affinity + index tiebreak)
+/// and assigns each body to the slot with the lowest effective completion time:
+/// - `Ready` and `Warming` slots start at `0.0` ms queued work (`Ready` preferred on tie).
+/// - `Cold` slots start at `startup_ms` so light/medium workloads stay on already-warm
+///   slots and only spill to cold slots when queued work on warm slots exceeds `startup_ms`.
+/// - On equal load and readiness, role affinity breaks ties for warm-cache hits across edits.
+pub(super) fn plan_preview_batches(
+    bodies: &[&PreparedCaseIR],
+    slot_states: &[WorkerSlotState],
+    startup_ms: f64,
+) -> Vec<Vec<usize>> {
+    let capacity = slot_states.len().max(1);
+    let mut batches = vec![Vec::new(); capacity];
+    if bodies.is_empty() {
+        return batches;
+    }
+    let startup_ms = if startup_ms.is_finite() {
+        startup_ms.max(0.0)
+    } else {
+        0.0
+    };
+    let mut order = bodies
+        .iter()
+        .enumerate()
+        .map(|(idx, body)| {
+            (
+                idx,
+                estimate_body_cost_ms(body),
+                body_role_affinity(body, capacity),
+            )
+        })
+        .collect::<Vec<_>>();
+    order.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let mut loads = (0..capacity)
+        .map(|slot| match slot_states.get(slot).copied() {
+            Some(WorkerSlotState::Ready | WorkerSlotState::Warming) => 0.0,
+            Some(WorkerSlotState::Cold) | None => startup_ms,
+        })
+        .collect::<Vec<_>>();
+    let readiness_rank = |slot: usize| match slot_states.get(slot).copied() {
+        Some(WorkerSlotState::Ready) => 0u8,
+        Some(WorkerSlotState::Warming) => 1u8,
+        Some(WorkerSlotState::Cold) | None => 2u8,
+    };
+
+    const LOAD_EPSILON: f64 = 1e-9;
+    for (idx, cost, affinity) in order {
+        let mut best_slot = 0usize;
+        for slot in 1..capacity {
+            let best_load = loads[best_slot];
+            let cand_load = loads[slot];
+            let better = if (cand_load - best_load).abs() > LOAD_EPSILON {
+                cand_load < best_load
+            } else {
+                let best_key = (
+                    readiness_rank(best_slot),
+                    usize::from(best_slot != affinity),
+                    best_slot,
+                );
+                let cand_key = (readiness_rank(slot), usize::from(slot != affinity), slot);
+                cand_key < best_key
+            };
+            if better {
+                best_slot = slot;
+            }
+        }
+        loads[best_slot] += cost;
+        batches[best_slot].push(idx);
+    }
+    batches
 }
 
 pub(super) fn outline_geometry<'a>(
@@ -795,5 +953,172 @@ mod tests {
         ));
         let reused = runtime.workers.case_preview_worker(&scope, 0).unwrap();
         assert!(Rc::ptr_eq(&worker, &reused));
+    }
+
+    fn synthetic_body(id: &str, role: BodyRole, outer_points: usize) -> PreparedCaseIR {
+        use boardstudio_model::model::{CaseBody, CaseKind, PreparedCaseRegion};
+        PreparedCaseIR {
+            revision: 1,
+            body: CaseBody {
+                role: Some(role),
+                explosion_group: None,
+                pose: Default::default(),
+                ops: Vec::new(),
+                allow_multi_shell: false,
+                feature_semantics: Default::default(),
+                features: None,
+                openings: None,
+                id: id.into(),
+                name: id.into(),
+                board_id: "board".into(),
+                kind: CaseKind::Tray,
+                thickness: 2.0,
+                clearance: 0.4,
+                material_id: None,
+                z: None,
+                wall_height: None,
+                wall_thickness: None,
+                cavity_corner_radius: None,
+                mounts: None,
+                pcb_source: None,
+                gasket: None,
+            },
+            regions: vec![PreparedCaseRegion {
+                outer: vec![Vec2::default(); outer_points],
+                holes: Vec::new(),
+                cavities: Vec::new(),
+                gaskets: Vec::new(),
+                mounts: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn plan_preview_batches_balances_11_body_gasket_assembly_across_ready_slots() {
+        let bodies = vec![
+            synthetic_body("bottom", BodyRole::BottomCase, 320),
+            synthetic_body("top-case", BodyRole::TopCase, 280),
+            synthetic_body("plate", BodyRole::Plate, 240),
+            synthetic_body("plate-foam", BodyRole::Foam, 160),
+            synthetic_body("bottom-foam", BodyRole::Foam, 120),
+            synthetic_body("gasket-0", BodyRole::GasketElement, 40),
+            synthetic_body("gasket-1", BodyRole::GasketElement, 40),
+            synthetic_body("gasket-2", BodyRole::GasketElement, 40),
+            synthetic_body("gasket-3", BodyRole::GasketElement, 40),
+            synthetic_body("gasket-4", BodyRole::GasketElement, 40),
+            synthetic_body("gasket-5", BodyRole::GasketElement, 40),
+        ];
+        let refs = bodies.iter().collect::<Vec<_>>();
+        let slots = [
+            WorkerSlotState::Ready,
+            WorkerSlotState::Ready,
+            WorkerSlotState::Ready,
+        ];
+        let planned = plan_preview_batches(&refs, &slots, 50.0);
+        assert_eq!(planned.len(), 3);
+
+        // Every body is assigned exactly once.
+        let mut assigned = planned.iter().flatten().copied().collect::<Vec<_>>();
+        assigned.sort_unstable();
+        assert_eq!(assigned, (0..bodies.len()).collect::<Vec<_>>());
+
+        // Loads are well balanced across all 3 ready slots.
+        let slot_loads = planned
+            .iter()
+            .map(|indices| {
+                indices
+                    .iter()
+                    .map(|&idx| estimate_body_cost_ms(&bodies[idx]))
+                    .sum::<f64>()
+            })
+            .collect::<Vec<_>>();
+        let min_load = slot_loads.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_load = slot_loads.iter().copied().fold(0.0_f64, f64::max);
+        assert!(min_load > 0.0, "all ready slots should receive work");
+        assert!(
+            max_load - min_load <= 3.0,
+            "expected balanced loads across 3 ready slots, got {slot_loads:?}"
+        );
+    }
+
+    #[test]
+    fn plan_preview_batches_avoids_cold_slots_until_work_exceeds_startup_cost() {
+        let light_bodies = [
+            synthetic_body("bottom", BodyRole::BottomCase, 120),
+            synthetic_body("top-case", BodyRole::TopCase, 100),
+            synthetic_body("plate", BodyRole::Plate, 80),
+            synthetic_body("plate-foam", BodyRole::Foam, 60),
+            synthetic_body("bottom-foam", BodyRole::Foam, 60),
+        ];
+        let light_refs = light_bodies.iter().collect::<Vec<_>>();
+        for warm_state in [WorkerSlotState::Ready, WorkerSlotState::Warming] {
+            let slots = [warm_state, WorkerSlotState::Cold, WorkerSlotState::Cold];
+            let planned = plan_preview_batches(&light_refs, &slots, 50.0);
+            assert_eq!(
+                planned[0].len(),
+                light_bodies.len(),
+                "light workload should stay on warm slot 0 ({warm_state:?})"
+            );
+            assert!(planned[1].is_empty(), "cold slot 1 should not be spawned");
+            assert!(planned[2].is_empty(), "cold slot 2 should not be spawned");
+        }
+
+        // Heavy workload exceeding 50 ms startup cost spills onto cold slots.
+        let heavy_bodies = (0..10)
+            .map(|i| synthetic_body(&format!("heavy-{i}"), BodyRole::BottomCase, 1000))
+            .collect::<Vec<_>>();
+        let heavy_refs = heavy_bodies.iter().collect::<Vec<_>>();
+        let slots = [
+            WorkerSlotState::Ready,
+            WorkerSlotState::Cold,
+            WorkerSlotState::Cold,
+        ];
+        let planned = plan_preview_batches(&heavy_refs, &slots, 50.0);
+        assert!(!planned[0].is_empty());
+        assert!(
+            !planned[1].is_empty() || !planned[2].is_empty(),
+            "heavy workload exceeding startup cost should spill onto cold slots"
+        );
+    }
+
+    #[test]
+    fn plan_preview_batches_uses_role_affinity_tiebreak_on_equal_load() {
+        let bodies = [
+            synthetic_body("bottom", BodyRole::BottomCase, 50),
+            synthetic_body("top-case", BodyRole::TopCase, 50),
+            synthetic_body("plate", BodyRole::Plate, 50),
+        ];
+        let refs = bodies.iter().collect::<Vec<_>>();
+        let slots = [
+            WorkerSlotState::Ready,
+            WorkerSlotState::Ready,
+            WorkerSlotState::Ready,
+        ];
+        let planned = plan_preview_batches(&refs, &slots, 50.0);
+        assert_eq!(planned[0], vec![0]); // BottomCase -> slot 0
+        assert_eq!(planned[1], vec![1]); // TopCase -> slot 1
+        assert_eq!(planned[2], vec![2]); // Plate -> slot 2
+    }
+
+    #[test]
+    fn case_preview_slot_states_reports_ready_warming_and_cold() {
+        let runtime = crate::runtime::test_hooks::new_runtime().unwrap();
+        runtime.open_project(case_document("slot-states")).unwrap();
+        let scope = runtime.scope().unwrap();
+        let ready = Rc::new(CadWorker::mock(|_| unreachable!()));
+        let warming = Rc::new(CadWorker::mock_unready(|_| unreachable!()));
+        let closed = Rc::new(CadWorker::mock(|_| unreachable!()));
+        closed.close();
+        runtime
+            .workers
+            .inject_case_pool(&scope, vec![ready, warming, closed]);
+        assert_eq!(
+            runtime.workers.case_preview_slot_states(&scope),
+            vec![
+                WorkerSlotState::Ready,
+                WorkerSlotState::Warming,
+                WorkerSlotState::Cold,
+            ]
+        );
     }
 }

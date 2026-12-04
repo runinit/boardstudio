@@ -254,6 +254,7 @@ async fn execute_operation(
                     return Err(failed("prepared case does not match captured revision"));
                 }
                 let mut body_timings = Vec::with_capacity(prepared.bodies.len());
+                let mut last_yield_ms = perf_now();
                 for body in &prepared.bodies {
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, body).map_err(failed)?;
@@ -289,7 +290,7 @@ async fn execute_operation(
                         js_set(&object, field, &get(&output, field)?)?;
                     }
                     bodies.push(&object);
-                    yield_to_worker().await;
+                    yield_to_worker_if_due(&mut last_yield_ms).await;
                     queue.borrow().notify_progress(&request.request_id);
                 }
                 if !body_timings.is_empty() {
@@ -339,8 +340,9 @@ async fn execute_operation(
             let mut body_timings: Vec<CadBodyTiming> = Vec::new();
             if !step_only {
                 // Warm each body through the same per-body cache keys `Preview` uses,
-                // yielding between bodies so queued cancels land before more CAD runs.
+                // yielding between bodies (time-boxed) so queued cancels land before more CAD runs.
                 // `export_cached_assembly` then hits the warm cache and validates STEP.
+                let mut last_yield_ms = perf_now();
                 for body in &prepared.bodies {
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, body).map_err(failed)?;
@@ -358,7 +360,7 @@ async fn execute_operation(
                     if let Some(timing) = decode_timing_field::<CadBodyTiming>(&warmed) {
                         body_timings.push(timing);
                     }
-                    yield_to_worker().await;
+                    yield_to_worker_if_due(&mut last_yield_ms).await;
                     queue.borrow().notify_progress(&request.request_id);
                 }
                 check_cancelled()?;
@@ -602,14 +604,44 @@ fn revision_object(revision: u64) -> Result<Object, OperationError> {
     Ok(object)
 }
 
+const BODY_YIELD_BUDGET_MS: f64 = 8.0;
+
+/// Yields to the worker event loop using `MessageChannel` (avoiding `setTimeout(0)`
+/// timer clamping), falling back to `setTimeout(0)` only if `MessageChannel` is unavailable.
 pub async fn yield_to_worker() {
-    if let Some(promise) =
-        Function::new_no_args("return new Promise(resolve => setTimeout(resolve, 0))")
-            .call0(&JsValue::NULL)
+    thread_local! {
+        static YIELD_FN: Function = Function::new_no_args(
+            "return new Promise(resolve => { \
+                if (typeof MessageChannel === 'function') { \
+                    const ch = new MessageChannel(); \
+                    ch.port1.onmessage = () => resolve(); \
+                    ch.port2.postMessage(null); \
+                } else { \
+                    setTimeout(resolve, 0); \
+                } \
+            })",
+        );
+    }
+    let promise = YIELD_FN.with(|f| {
+        f.call0(&JsValue::NULL)
             .ok()
             .and_then(|value| value.dyn_into::<Promise>().ok())
-    {
+    });
+    if let Some(promise) = promise {
         let _ = JsFuture::from(promise).await;
+    }
+}
+
+/// Time-boxed per-body yield: yields via [`yield_to_worker`] only once at least
+/// `BODY_YIELD_BUDGET_MS` (8 ms) has elapsed since `last_yield_ms`.
+///
+/// Cancel latency bound is **8 ms + one synchronous body**, because cancel messages
+/// from the main thread only land when the worker yields to its event loop.
+async fn yield_to_worker_if_due(last_yield_ms: &mut f64) {
+    let now = perf_now();
+    if now < 0.0 || (now - *last_yield_ms) >= BODY_YIELD_BUDGET_MS {
+        yield_to_worker().await;
+        *last_yield_ms = perf_now();
     }
 }
 
