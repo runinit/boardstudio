@@ -86,9 +86,11 @@ fn cached_shell_stem(
 
 fn mesh_from_shell_stem(shell_stem: &Manifold, spec: &KeycapSpec) -> Result<MeshData, String> {
     let result = if let Some(legend) = legend_solid(spec)? {
-        let exact = shell_stem.union_with_engine(&legend, BooleanEngine::Exact);
-        if exact.status() == Error::NoError && exact.num_tri() > 0 {
-            let simplified = exact.simplify(SIMPLIFY_TOLERANCE_MM);
+        // Use Auto so Manifold checks self-intersections (cached on shell_stem) before
+        // picking Exact; fall back to Robust if Auto/Exact fails or emits fragile f32 triangles.
+        let auto = shell_stem.union_with_engine(&legend, BooleanEngine::Auto);
+        if auto.status() == Error::NoError && auto.num_tri() > 0 {
+            let simplified = auto.simplify(SIMPLIFY_TOLERANCE_MM);
             if let Ok(mesh) = extract_and_validate_mesh(&simplified)
                 && !has_fragile_f32_triangle(&mesh)
             {
