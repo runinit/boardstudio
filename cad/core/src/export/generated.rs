@@ -14,8 +14,7 @@ impl Writer {
             return Err("nonpositive signed shell volume".into());
         }
         let mut vertices: Vec<Option<Ref>> = vec![None; topology.vertices.len()];
-        let mut supports: Vec<Vec<Ref>> = vec![Vec::new(); topology.edges.len()];
-        let mut balance = vec![0i64; topology.edges.len()];
+        let mut edge_uses = vec![([Ref(0); 2], 0usize, 0i64); topology.edges.len()];
         let surfaces: Vec<_> = faces
             .iter()
             .map(|face| self.generated_support(face.support))
@@ -25,16 +24,20 @@ impl Writer {
             .all(|face| matches!(face.support, Support::Plane { .. }));
         for (face, &(surface, _)) in faces.iter().zip(&surfaces) {
             for edge in face.rings.iter().flatten() {
-                supports[edge.index].push(surface);
-                balance[edge.index] += if edge.forward == face.forward { 1 } else { -1 };
+                let (supports, count, balance) = &mut edge_uses[edge.index];
+                if let Some(slot) = supports.get_mut(*count) {
+                    *slot = surface;
+                }
+                *count += 1;
+                *balance += if edge.forward == face.forward { 1 } else { -1 };
             }
         }
         let mut edges: Vec<Option<Ref>> = vec![None; topology.edges.len()];
-        for (index, edge_supports) in supports.iter().enumerate() {
-            if edge_supports.is_empty() {
+        for (index, (edge_supports, count, balance)) in edge_uses.iter().enumerate() {
+            if *count == 0 {
                 continue;
             }
-            if edge_supports.len() != 2 || balance[index] != 0 {
+            if *count != 2 || *balance != 0 {
                 return Err(format!(
                     "open or inconsistently oriented exact shell at edge {index}"
                 ));

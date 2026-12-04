@@ -581,7 +581,12 @@ pub(super) fn append_sheet(
 pub(super) fn triangulate_planar_rings(
     ring_points_2d: Vec<Vec<Point2<f64>>>,
 ) -> std::result::Result<Vec<[usize; 3]>, CapError> {
-    let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
+    let vertex_count = ring_points_2d.iter().map(Vec::len).sum::<usize>();
+    let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::with_capacity(
+        vertex_count,
+        vertex_count * 3,
+        vertex_count * 2,
+    );
     let mut rings = Vec::with_capacity(ring_points_2d.len());
     let mut next_index = 0usize;
     for pts in ring_points_2d {
@@ -607,7 +612,9 @@ pub(super) fn triangulate_planar_rings(
     // boundary discretization that this cap must share with the wall.
     for ring in rings {
         for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-            if cdt.try_add_constraint(*a, *b).len() != 1 {
+            if cdt.get_edge_from_neighbors(*a, *b).is_some() {
+                cdt.add_constraint(*a, *b);
+            } else if cdt.try_add_constraint(*a, *b).len() != 1 {
                 return Err(CapError::Constraint(format!(
                     "constraint from {:?} to {:?} intersects or splits a wall edge",
                     cdt.vertex(*a).position(),
@@ -619,47 +626,23 @@ pub(super) fn triangulate_planar_rings(
 
     // Flood from the exterior. Crossing a ring toggles material, including holes,
     // without computing a centroid that can round onto a boundary.
-    let face_count = cdt.num_all_faces();
-    let exterior = cdt.outer_face().index();
-    let mut outer_adj: Vec<(usize, bool)> = Vec::new();
-    let mut inner_adj: Vec<[(usize, bool); 3]> = vec![[(0, false); 3]; face_count];
-    let mut inner_len: Vec<u8> = vec![0; face_count];
-    for edge in cdt.directed_edges() {
-        let f = edge.face().index();
-        let entry = (edge.rev().face().index(), edge.is_constraint_edge());
-        if f == exterior {
-            outer_adj.push(entry);
-        } else {
-            let slot = inner_len[f] as usize;
-            if slot >= 3 {
-                return Err("unexpected inner-face arity".to_owned().into());
-            }
-            inner_adj[f][slot] = entry;
-            inner_len[f] = (slot + 1) as u8;
-        }
-    }
-    let mut material = vec![None; face_count];
-    material[exterior] = Some(false);
-    let mut pending = Vec::with_capacity(face_count);
-    pending.push((exterior, false));
-    while let Some((face, inside)) = pending.pop() {
-        let neighbors = if face == exterior {
-            outer_adj.as_slice()
-        } else {
-            &inner_adj[face][..inner_len[face] as usize]
-        };
-        for &(neighbor, boundary) in neighbors {
-            let next = inside ^ boundary;
-            match material[neighbor] {
-                None => {
-                    material[neighbor] = Some(next);
-                    pending.push((neighbor, next));
+    let mut material = vec![None; cdt.num_all_faces()];
+    material[cdt.outer_face().index()] = Some(false);
+    let mut pending: Vec<_> = cdt.convex_hull().map(|edge| (edge.rev(), false)).collect();
+    while let Some((edge, inside)) = pending.pop() {
+        let face = edge.face();
+        let next = inside ^ edge.is_constraint_edge();
+        match material[face.index()] {
+            None => {
+                material[face.index()] = Some(next);
+                if let Some(inner) = face.as_inner() {
+                    pending.extend(inner.adjacent_edges().map(|edge| (edge.rev(), next)));
                 }
-                Some(previous) if previous != next => {
-                    return Err("inconsistent boundary parity".to_owned().into());
-                }
-                Some(_) => (),
             }
+            Some(previous) if previous != next => {
+                return Err("inconsistent boundary parity".to_owned().into());
+            }
+            Some(_) => (),
         }
     }
 
