@@ -398,6 +398,15 @@ fn use_renderer_mount(
         let live = live.clone();
         let submitted = submitted.clone();
         let runtime = runtime.clone();
+        let pending_at_mount = live
+            .borrow()
+            .0
+            .payload
+            .meshes
+            .base_scene
+            .as_ref()
+            .is_some_and(|base| base.board_meshes_pending());
+        let waiting_scene = live.clone();
         let finish_mount = move |loaded: Result<RendererModule, String>| {
             if !interaction.owner.active.get() {
                 return;
@@ -534,7 +543,8 @@ fn use_renderer_mount(
                 }
             }
         };
-        if (has_morph || has_warm_canvas)
+        if !pending_at_mount
+            && (has_morph || has_warm_canvas)
             && let Some(module) = cached_renderer_module()
         {
             finish_mount(Ok(module));
@@ -554,6 +564,17 @@ fn use_renderer_mount(
                     Some(module) => Ok(module),
                     None => renderer_module().await,
                 };
+                // Module loading and the worker mesh build can run together. Recheck
+                // the latest projection after each wait, in case the source changed.
+                if loaded.is_ok() {
+                    while owner.active.get() {
+                        let base = waiting_scene.borrow().0.payload.meshes.base_scene.clone();
+                        let Some(base) = base.filter(|base| base.board_meshes_pending()) else {
+                            break;
+                        };
+                        base.wait_for_board_meshes().await;
+                    }
+                }
                 finish_mount(loaded);
             });
         }
@@ -568,6 +589,17 @@ fn use_renderer_updates(
     submitted: Rc<Cell<u64>>,
 ) {
     let mut status = interaction.status;
+    let board_projection = use_memo(use_reactive((&props.projection,), |(projection,)| {
+        projection
+    }));
+    let board_ready = use_resource(move || {
+        let base = board_projection().payload.meshes.base_scene.clone();
+        async move {
+            if let Some(base) = base.filter(|base| base.board_meshes_pending()) {
+                base.wait_for_board_meshes().await;
+            }
+        }
+    });
     // Re-sending an identical display state must not bump `camera_revision`:
     // Layout's projected rail subscribes to it, so an unconditional bump re-renders
     // the stage and re-runs this effect in a loop while a selection is active.
@@ -627,7 +659,17 @@ fn use_renderer_updates(
                     handle_projection.as_ref(),
                     current,
                 );
-                if !mounted || !current || !interaction.current() {
+                let _ready = board_ready.read();
+                if !mounted
+                    || !current
+                    || !interaction.current()
+                    || projection
+                        .payload
+                        .meshes
+                        .base_scene
+                        .as_ref()
+                        .is_some_and(|base| base.board_meshes_pending())
+                {
                     return;
                 }
                 let Some(host) = interaction.host.borrow().clone() else {

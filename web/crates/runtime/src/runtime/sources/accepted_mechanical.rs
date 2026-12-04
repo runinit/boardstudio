@@ -6,14 +6,19 @@ use crate::mechanical_worker::{MechanicalWorker, WorkerJob, WorkerLane};
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::types::PreviewPcbCaller;
 #[cfg(any(target_arch = "wasm32", test))]
+use boardstudio_web_host::renderer_host::{BoardMeshReply, BoardMeshes};
+#[cfg(any(target_arch = "wasm32", test))]
 use futures_channel::oneshot;
 #[cfg(target_arch = "wasm32")]
 use {
-    boardstudio_web_host::accepted_mechanical::{MechanicalResolution, MechanicalWorkerFrame},
+    boardstudio_web_host::accepted_mechanical::{
+        MechanicalResolution, MechanicalWorkerFrame, PreviewWithoutSurfaces,
+    },
     boardstudio_web_host::cad_jobs::{
         captured_case_inputs_cached, mechanical_request, publish_mechanical_resolution,
         try_resolved_mechanical_cached,
     },
+    boardstudio_web_host::renderer_host::PendingBoardMeshes,
     js_sys::Uint8Array,
     std::borrow::Cow,
 };
@@ -149,28 +154,40 @@ impl Runtime {
         request: PrepareExportRequest,
         cache_key: Option<[u8; 32]>,
         caller: PreviewPcbCaller,
+        share_surface_cache: bool,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> PreviewPcbResult {
+    ) -> Result<(PcbPreview, Option<PendingBoardMeshes>), String> {
         self.ensure_preview_pcb_project_current(&accepted)?;
         if !is_current() {
             return Err("Accepted board preview source became stale".into());
         }
         let (reply, receive) = oneshot::channel();
+        let (early, first) = oneshot::channel();
+        let early = (caller == PreviewPcbCaller::Case && cache_key.is_some())
+            .then(|| RefCell::new(Some(early)));
         self.worker_lanes.preview.submit(
             true,
             PreviewPcbJob {
                 accepted,
                 request,
                 cache_key,
+                share_surface_cache,
                 caller: Some(caller),
                 is_current: Some(is_current),
                 reply,
+                early,
             },
         );
         self.ensure_pcb_preview_worker_loop();
-        receive
-            .await
+        use futures_util::future::{Either, select};
+        let complete = match select(first, receive).await {
+            Either::Left((Ok((preview, meshes)), _)) => return Ok((preview, Some(meshes))),
+            Either::Left((Err(_), receive)) => receive.await,
+            Either::Right((complete, _)) => complete,
+        };
+        complete
             .map_err(|_| "PCB preview request was superseded".to_owned())?
+            .map(|preview| (preview, None))
     }
 
     pub(in crate::runtime) async fn prefetch_pcb_preview_in_worker(
@@ -191,9 +208,11 @@ impl Runtime {
                 accepted,
                 request,
                 cache_key,
+                share_surface_cache: true,
                 caller: None,
                 is_current: None,
                 reply,
+                early: None,
             },
         ) {
             return Err("Foreground PCB preview is active".into());
@@ -221,7 +240,7 @@ impl Runtime {
         let (worker, reply) = {
             let _span = crate::perf::PerfSpan::new(rtt_span);
             let worker = lane.acquire_worker(session_epoch, MechanicalWorker::new)?;
-            let reply = worker.resolve(bytes).await;
+            let reply = worker.resolve(bytes, None).await;
             (worker, reply)
         };
         let rtt_end = crate::perf::now();
@@ -355,7 +374,6 @@ impl Runtime {
         foreground: bool,
     ) -> PreviewPcbResult {
         let accepted = &job.accepted;
-        let request = &job.request;
         let ensure_current = || {
             if foreground {
                 self.ensure_preview_pcb_project_current(accepted)?;
@@ -368,7 +386,142 @@ impl Runtime {
             Ok(())
         };
         ensure_current()?;
-        if let Some(cache_key) = job.cache_key
+        let early = job
+            .early
+            .as_ref()
+            .and_then(|reply| reply.borrow_mut().take());
+        if let (Some(cache_key), Some(early)) = (job.cache_key, early) {
+            return self
+                .run_prebuilt_preview(job, cache_key, early, ensure_current)
+                .await;
+        }
+        self.run_surface_preview(job, ensure_current).await
+    }
+
+    async fn run_prebuilt_preview(
+        &self,
+        job: &PreviewPcbJob,
+        cache_key: [u8; 32],
+        early: oneshot::Sender<crate::mechanical_worker::EarlyPreview>,
+        ensure_current: impl Fn() -> Result<(), String>,
+    ) -> PreviewPcbResult {
+        use std::fmt::Write as _;
+
+        let mut key = String::with_capacity(64);
+        for byte in cache_key {
+            let _ = write!(key, "{byte:02x}");
+        }
+        let request = &job.request;
+        let revision = request.expected_revision;
+        let lane = &self.worker_lanes.preview;
+        let (send_board, receive_board) = oneshot::channel();
+        let pending = PendingBoardMeshes::new(receive_board);
+        let first = Rc::new(RefCell::new(None));
+        let first_preview = first.clone();
+        let is_current = job.is_current.clone();
+        let first_message = move |buffer: js_sys::ArrayBuffer| {
+            if is_current.as_ref().is_some_and(|check| !check()) {
+                return;
+            }
+            let _span = crate::perf::PerfSpan::new("bs:preview_pcb_decode");
+            let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
+            let mut json = serde_json::Deserializer::from_slice(&bytes);
+            if let Ok(preview) = PreviewWithoutSurfaces::deserialize(&mut json)
+                && json.end().is_ok()
+                && preview.revision == revision
+            {
+                *first_preview.borrow_mut() = Some(preview.clone());
+                let _ = early.send((preview, pending));
+            }
+        };
+        let frame = {
+            let _span = crate::perf::PerfSpan::new("bs:preview_pcb_encode");
+            serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcbWithBoard {
+                request: Cow::Borrowed(request),
+                key: key.clone(),
+            })
+            .map_err(|error| error.to_string())
+        };
+        let binary = async {
+            let frame = frame?;
+            let _span = crate::perf::PerfSpan::new("bs:preview_pcb_worker_rtt");
+            let worker = lane.acquire_worker(job.accepted.session_epoch, MechanicalWorker::new)?;
+            let result = worker.resolve(frame, Some(Box::new(first_message))).await;
+            lane.finish_worker(&worker, result.is_ok());
+            result
+        }
+        .await;
+        let metadata = first.borrow_mut().take();
+        let ensure_reply_current = || {
+            // The first reply already published an immutable base. Finish that
+            // base across viewport switches as long as its project is open.
+            if metadata.is_some() {
+                self.ensure_preview_pcb_project_current(&job.accepted)
+            } else {
+                ensure_current()
+            }
+        };
+        if let Err(error) = ensure_reply_current() {
+            let _ = send_board.send(Err(error.clone()));
+            return Err(error);
+        }
+        let board = binary.and_then(|buffer| {
+            if metadata.is_none() {
+                return Err("Missing PCB preview metadata".into());
+            }
+            // Only the packet header is read. The mesh stays in its ArrayBuffer.
+            let key_in_reply = prebuilt_packet_key(&buffer)?;
+            Ok((
+                key_in_reply,
+                BoardMeshes {
+                    key: key.clone(),
+                    buffer,
+                },
+            ))
+        });
+        let result = prebuilt_or_surfaces(
+            matching_prebuilt(&key, board).and_then(BoardMeshes::retain),
+            async || {
+                // Reuse the established surfaces response, even when the worker
+                // failed to start or died after sending the metadata.
+                match self.run_surface_preview(job, &ensure_reply_current).await {
+                    Ok(preview) => Ok(preview),
+                    Err(_) => {
+                        ensure_reply_current()?;
+                        boardstudio_core::artifact::preview_pcb(request.clone())
+                            .map_err(|error| error.format_with_diagnostics())
+                    }
+                }
+            },
+        )
+        .await;
+        match (metadata, result) {
+            (Some(metadata), Ok(reply @ BoardMeshReply::Prebuilt(_))) => {
+                let _ = send_board.send(Ok(reply));
+                Ok(metadata)
+            }
+            (_, Ok(BoardMeshReply::Surfaces(preview))) => {
+                let complete = preview.as_ref().clone();
+                let _ = send_board.send(Ok(BoardMeshReply::Surfaces(preview)));
+                Ok(complete)
+            }
+            (_, Err(error)) => {
+                let _ = send_board.send(Err(error.clone()));
+                Err(error)
+            }
+            (None, Ok(BoardMeshReply::Prebuilt(_))) => Err("Missing PCB preview metadata".into()),
+        }
+    }
+
+    async fn run_surface_preview(
+        &self,
+        job: &PreviewPcbJob,
+        ensure_current: impl Fn() -> Result<(), String>,
+    ) -> PreviewPcbResult {
+        let accepted = &job.accepted;
+        let request = &job.request;
+        ensure_current()?;
+        if let Some(cache_key) = job.cache_key.filter(|_| job.share_surface_cache)
             && let Some(cached) = self.cached_pcb_preview(cache_key, request.expected_revision)
         {
             return Ok(cached);
@@ -395,12 +548,59 @@ impl Runtime {
         }
         let _ = self.cache_worker_pcb_preview(
             accepted,
-            job.cache_key,
+            job.cache_key.filter(|_| job.share_surface_cache),
             request.expected_revision,
             &preview,
         );
         Ok(preview)
     }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn matching_prebuilt<T>(expected: &str, packet: Result<(String, T), String>) -> Result<T, String> {
+    let (actual, board) = packet?;
+    (actual == expected)
+        .then_some(board)
+        .ok_or_else(|| "Stale prebuilt board mesh".into())
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+async fn prebuilt_or_surfaces(
+    packet: Result<Rc<BoardMeshes>, String>,
+    surfaces: impl AsyncFnOnce() -> PreviewPcbResult,
+) -> Result<BoardMeshReply, String> {
+    match packet {
+        Ok(board) => Ok(BoardMeshReply::Prebuilt(board)),
+        Err(_) => surfaces()
+            .await
+            .map(|preview| BoardMeshReply::Surfaces(Rc::new(preview))),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn prebuilt_packet_key(buffer: &js_sys::ArrayBuffer) -> Result<String, String> {
+    use wasm_bindgen::JsCast as _;
+    let bytes = Uint8Array::new(buffer.as_ref());
+    if bytes.length() < 4 {
+        return Err("Missing board mesh header length".into());
+    }
+    let length = u32::from_le_bytes(std::array::from_fn(|i| bytes.get_index(i as u32)));
+    let end = length
+        .checked_add(4)
+        .filter(|end| {
+            end.checked_next_multiple_of(4)
+                .is_some_and(|end| end <= bytes.length())
+        })
+        .ok_or("Truncated board mesh header")?;
+    let text = web_sys::TextDecoder::new()
+        .and_then(|decoder| decoder.decode_with_js_u8_array(&bytes.subarray(4, end)))
+        .map_err(|_| "Invalid board mesh header")?;
+    let header = js_sys::JSON::parse(&text).map_err(|_| "Invalid board mesh header")?;
+    let key = js_sys::Reflect::get(&header, &"key".into()).map_err(|_| "Invalid board mesh key")?;
+    key.dyn_into::<js_sys::JsString>()
+        .ok()
+        .map(String::from)
+        .ok_or_else(|| "Missing board mesh key".into())
 }
 
 #[cfg(test)]
@@ -552,6 +752,47 @@ mod tests {
         )
     }
 
+    #[test]
+    fn stale_or_failed_prebuilt_preview_uses_full_surfaces() {
+        let preview: PcbPreview = serde_json::from_value(serde_json::json!({
+            "revision": 1, "thickness": 1.6, "contours": [], "holes": [],
+            "surfaces": [{
+                "layer": "F.SilkS", "points": [{"x": 1.0, "y": 1.0}],
+                "width": 0.0, "filled": false, "text": "R1", "rotation": 0.0, "textSize": 1.0
+            }],
+            "models": [], "diagnostics": []
+        }))
+        .unwrap();
+        let board = Rc::new(BoardMeshes {
+            key: "current".into(),
+            #[cfg(target_arch = "wasm32")]
+            buffer: js_sys::ArrayBuffer::new(0),
+        });
+        for packet in [
+            Ok(("obsolete".into(), board.clone())),
+            Err("worker timed out".into()),
+        ] {
+            let selected = crate::test_support::block_on(prebuilt_or_surfaces(
+                matching_prebuilt("current", packet),
+                async || Ok(preview.clone()),
+            ))
+            .unwrap();
+            let BoardMeshReply::Surfaces(fallback) = selected else {
+                panic!("use full surfaces after an invalid or failed prebuilt reply");
+            };
+            assert_eq!(*fallback, preview);
+        }
+        let selected = crate::test_support::block_on(prebuilt_or_surfaces(
+            matching_prebuilt("current", Ok(("current".into(), board.clone()))),
+            async || panic!("valid packet should bypass the fallback"),
+        ))
+        .unwrap();
+        let BoardMeshReply::Prebuilt(selected) = selected else {
+            panic!("use the matching prebuilt buffer");
+        };
+        assert!(Rc::ptr_eq(&selected, &board));
+    }
+
     fn preview_job(
         accepted: &AcceptedSnapshot,
         board_id: &str,
@@ -566,6 +807,10 @@ mod tests {
                 caller,
                 is_current: None,
                 reply,
+                #[cfg(target_arch = "wasm32")]
+                early: None,
+                #[cfg(target_arch = "wasm32")]
+                share_surface_cache: true,
             },
             rx,
         )

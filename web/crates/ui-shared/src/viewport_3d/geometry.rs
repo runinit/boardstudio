@@ -27,12 +27,16 @@ pub(super) fn board_packet(
     contours: &[Contour],
     pcb: Option<&PcbPreview>,
     models: &[PcbModel],
+    board_style: &str,
 ) -> Value {
+    let surfaces = pcb
+        .filter(|_| board_style != "layout")
+        .map_or(&[][..], |pcb| &pcb.surfaces);
     json!({
         "revision": revision,
         "thickness": thickness,
         "contours": contours,
-        "surfaces": pcb.map_or(&[][..], |pcb| &pcb.surfaces),
+        "surfaces": surfaces,
         "holes": pcb.map_or(&[][..], |pcb| &pcb.holes),
         "models": models
     })
@@ -535,7 +539,7 @@ mod tests {
             model_assets: Default::default(),
         };
         assert_eq!(
-            board_packet(8, 1.6, &contours, None, &[])["contours"],
+            board_packet(8, 1.6, &contours, None, &[], "layout")["contours"],
             json!(contours)
         );
         assert_eq!(

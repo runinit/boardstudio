@@ -187,6 +187,7 @@ pub(super) fn project_source(
             } else {
                 pcb.map_or(&[][..], |pcb| &pcb.models)
             },
+            board_style,
         ),
     );
     input.insert("reference".into(), json!(reference.map(reference_packet)));

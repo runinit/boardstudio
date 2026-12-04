@@ -1172,3 +1172,119 @@ fn pcb_board_cache_ignores_theme_while_updating_selection_color() {
         "selection stroke cached_fingerprint must reflect updated theme color"
     );
 }
+
+#[wasm_bindgen_test]
+fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
+    use boardstudio_board_mesh::{
+        BoardContourInput, BoardGeometryInput, BoardMeshKey, BoardSurfaceInput,
+        board_input_fingerprint, build_board_local_geometry, build_edge_ribbon,
+        encode_board_local_geometry,
+    };
+    let outline = [[0., 0.], [24., 0.], [24., 12.], [0., 12.]];
+    let hole = [[3., 3.], [5., 3.], [5., 5.], [3., 5.]].to_vec();
+    let ink = [[8., 3.], [20., 3.]];
+    let input = BoardGeometryInput {
+        thickness: 1.6,
+        contours: &[BoardContourInput {
+            points: &outline,
+            hole: false,
+        }],
+        holes: std::slice::from_ref(&hole),
+        surfaces: &[BoardSurfaceInput {
+            layer: "F.SilkS",
+            points: &ink,
+            width: 0.18,
+            filled: false,
+            text: "",
+            rotation: 0.0,
+            text_size: 0.0,
+        }],
+    };
+    let geometry = build_board_local_geometry(&input, "pcb", "light").unwrap();
+    let ribbon = build_edge_ribbon(&geometry.feature_edges);
+    let key = "prebuilt-board-scene-parity";
+    let binary = encode_board_local_geometry(
+        BoardMeshKey {
+            key: key.into(),
+            fingerprint: board_input_fingerprint(&input, "pcb", "light"),
+        },
+        &geometry,
+        &ribbon,
+    );
+    let buffer = js_sys::Uint8Array::from(binary.as_slice()).buffer();
+    let scene = |board| {
+        js_obj([
+            ("revision", 1.into()),
+            ("boardStyle", "pcb".into()),
+            ("theme", "light".into()),
+            ("board", board),
+        ])
+    };
+    let surfaces = js_rect_board(1.6, 0., 0., 24., 12.);
+    let ring = |points: &[[f32; 2]]| Float32Array::from(points.as_flattened()).into();
+    js_set(&surfaces, "holes", &js_arr([ring(&hole)]).into());
+    js_set(
+        &surfaces,
+        "surfaces",
+        &js_arr([js_obj([
+            ("layer", "F.SilkS".into()),
+            ("width", 0.18.into()),
+            ("points", ring(&ink)),
+        ])
+        .into()])
+        .into(),
+    );
+    let prebuilt = js_rect_board(1.6, 0., 0., 24., 12.);
+    js_set(
+        &prebuilt,
+        "prebuilt",
+        &js_obj([("key", key.into()), ("buffer", buffer.clone().into())]).into(),
+    );
+    let saved = scene(prebuilt.into());
+    let mut legacy = new_renderer();
+    assert!(legacy.set_scene(scene(surfaces.into()).into()).unwrap());
+    let mut worker = new_renderer();
+    assert!(worker.set_scene(saved.clone().into()).unwrap());
+    let objects = |renderer: &Renderer| {
+        renderer
+            .objects
+            .iter()
+            .map(|object| {
+                (
+                    object.id.clone(),
+                    object.groups.clone(),
+                    (
+                        object.fingerprint.geometry,
+                        object.fingerprint.attributes,
+                        object.fingerprint.material,
+                    ),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(objects(&worker), objects(&legacy));
+    assert_eq!(&*worker.board_base.as_ref().unwrap().holes, &[hole]);
+    let body =
+        |object: &&RenderObject| object.id == "pcb" && is_board_body(&object.id, &object.groups);
+    let board = worker.objects.iter().find(body).unwrap();
+    let Some(BoardEdges::Ribbon(ribbon)) = &board.precomputed_edges else {
+        panic!("worker board should retain the uploaded edge ribbon source");
+    };
+    let ribbon = ribbon.clone();
+    worker
+        .set_state(js_obj([("mode", "wireframe".into())]).into())
+        .unwrap();
+    assert!(worker.objects.iter().find(body).unwrap().edges.is_some());
+    let expected = objects(&worker);
+    drop(worker);
+
+    let mut restored = new_renderer();
+    assert!(restored.set_scene(saved.into()).unwrap());
+    assert_eq!(objects(&restored), expected);
+    let board = restored.objects.iter().find(body).unwrap();
+    let Some(BoardEdges::Ribbon(restored_ribbon)) = &board.precomputed_edges else {
+        panic!("restored board should reuse the cached ribbon");
+    };
+    assert!(Rc::ptr_eq(&ribbon, restored_ribbon));
+    assert_eq!(buffer.byte_length() as usize, binary.len());
+}

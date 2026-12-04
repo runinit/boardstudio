@@ -315,3 +315,101 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
         .dyn_into::<Function>()?
         .apply(receiver, &args.iter().collect::<Array>())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer_host::{
+        BoardMeshReply, BoardMeshes, CaseSceneBase, PendingBoardMeshes, RendererPageHost,
+        SceneMeshBuffers,
+    };
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    async fn context_restore_replays_the_same_prebuilt_buffer_from_the_saved_case_base() {
+        let element: HtmlCanvasElement = web_sys::window()
+            .unwrap()
+            .document()
+            .unwrap()
+            .create_element("canvas")
+            .unwrap()
+            .dyn_into()
+            .unwrap();
+        let constructor = Function::new_with_args(
+            "canvas",
+            r#"
+            this.setScene = scene => {
+                this.board = scene.board;
+                return !("surfaces" in scene.board) && !("holes" in scene.board);
+            };
+            this.resize = this.fit = this.render = this.dispose = this.free = () => {};
+        "#,
+        );
+        let status = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let host = RendererPageHost::construct(constructor, element.clone(), {
+            let status = status.clone();
+            Rc::new(move |event| status.borrow_mut().push(event))
+        })
+        .unwrap();
+        host.canvas.install().unwrap();
+
+        let (reply, receive) = futures_channel::oneshot::channel();
+        let base = CaseSceneBase::outline(1.6, vec![])
+            .with_board_meshes(Some(PendingBoardMeshes::new(receive)));
+        let buffer = js_sys::ArrayBuffer::new(128);
+        reply
+            .send(Ok(BoardMeshReply::Prebuilt(Rc::new(BoardMeshes {
+                key: "saved-board".into(),
+                buffer: buffer.clone(),
+            }))))
+            .unwrap();
+        base.wait_for_board_meshes().await;
+        let meshes = SceneMeshBuffers {
+            base_scene: Some(Rc::new(base)),
+            ..SceneMeshBuffers::default()
+        };
+        assert!(
+            host.submit_scene_with_meshes_keyed(
+                serde_json::json!({"boardStyle": "pcb"}),
+                Some(&meshes),
+                1,
+                None,
+                None,
+            )
+            .unwrap()
+        );
+        let first = host.canvas.renderer.borrow().clone();
+        drop(meshes);
+
+        element
+            .dispatch_event(&Event::new("webglcontextlost").unwrap())
+            .unwrap();
+        element
+            .dispatch_event(&Event::new("webglcontextrestored").unwrap())
+            .unwrap();
+        assert!(
+            status
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, RendererStatus::ContextRestored))
+        );
+        let restored = host.canvas.renderer.borrow();
+        assert!(!js_sys::Object::is(&first, &restored));
+        let board = Reflect::get(&restored, &"board".into()).unwrap();
+        let packet = Reflect::get(&board, &"prebuilt".into()).unwrap();
+        assert_eq!(
+            Reflect::get(&packet, &"key".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("saved-board")
+        );
+        assert!(js_sys::Object::is(
+            &Reflect::get(&packet, &"buffer".into()).unwrap(),
+            &buffer
+        ));
+        assert_eq!(buffer.byte_length(), 128);
+    }
+}

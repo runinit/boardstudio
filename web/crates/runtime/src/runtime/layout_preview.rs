@@ -206,7 +206,7 @@ impl Runtime {
                 &capture.lease,
                 target,
                 is_current,
-                move |preview| cap.accept_preview(preview),
+                move |preview, _| cap.accept_preview(preview),
             )
             .await
         {

@@ -1,6 +1,7 @@
 use super::*;
 use boardstudio_board_mesh::{
-    BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardPerfHooks, BoardSurfaceInput,
+    BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardMeshHeader, BoardMeshSections,
+    BoardPerfHooks, BoardSurfaceInput, board_input_fingerprint, board_mesh_header_bounds,
 };
 use std::cell::RefCell;
 
@@ -13,8 +14,15 @@ struct CachedBoardMeshes {
     holes: Rc<[Vec<[f32; 2]>]>,
 }
 
+#[derive(PartialEq)]
+enum BoardCacheKey<'a> {
+    Input(u64),
+    Prebuilt(std::borrow::Cow<'a, str>),
+}
+
 thread_local! {
-    static BOARD_MESH_CACHE: RefCell<Vec<(u64, Rc<CachedBoardMeshes>)>> = const { RefCell::new(Vec::new()) };
+    static BOARD_MESH_CACHE: RefCell<Vec<(BoardCacheKey<'static>, Rc<CachedBoardMeshes>)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
@@ -22,43 +30,11 @@ pub(super) fn board_mesh_cache_len() -> usize {
     BOARD_MESH_CACHE.with(|cache| cache.borrow().len())
 }
 
+#[cfg(test)]
 pub(super) fn board_local_fingerprint(board: &BoardInput, board_style: &str, theme: &str) -> u64 {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    board.thickness.to_bits().hash(&mut hash);
-    board_style.hash(&mut hash);
-    // Case uses `"pcb"`, whose body and print-layer colours ignore theme.
-    if board_style == "layout" {
-        theme.hash(&mut hash);
-    }
-    board.contours.len().hash(&mut hash);
-    for contour in &board.contours {
-        contour.hole.hash(&mut hash);
-        contour.points.len().hash(&mut hash);
-        for p in &contour.points {
-            p.map(f32::to_bits).hash(&mut hash);
-        }
-    }
-    board.holes.len().hash(&mut hash);
-    for hole in &board.holes {
-        hole.len().hash(&mut hash);
-        for p in hole {
-            p.map(f32::to_bits).hash(&mut hash);
-        }
-    }
-    board.surfaces.len().hash(&mut hash);
-    for surface in &board.surfaces {
-        surface.layer.hash(&mut hash);
-        surface.width.to_bits().hash(&mut hash);
-        surface.filled.hash(&mut hash);
-        surface.text.hash(&mut hash);
-        surface.rotation.to_bits().hash(&mut hash);
-        surface.text_size.to_bits().hash(&mut hash);
-        surface.points.len().hash(&mut hash);
-        for p in &surface.points {
-            p.map(f32::to_bits).hash(&mut hash);
-        }
-    }
-    hash.finish()
+    with_board_geometry_input(board, |input| {
+        board_input_fingerprint(input, board_style, theme)
+    })
 }
 
 fn cached_board_meshes(
@@ -66,7 +42,34 @@ fn cached_board_meshes(
     board_style: &str,
     theme: &str,
 ) -> Result<Rc<CachedBoardMeshes>, JsValue> {
-    let key = board_local_fingerprint(board, board_style, theme);
+    if board_style == "pcb"
+        && let Some(prebuilt) = &board.prebuilt
+    {
+        return cache_board_meshes(
+            BoardCacheKey::Prebuilt(std::borrow::Cow::Borrowed(&prebuilt.key)),
+            || decode_prebuilt_board(prebuilt).map_err(|error| JsValue::from_str(&error)),
+        );
+    }
+    with_board_geometry_input(board, |input| {
+        let key = board_input_fingerprint(input, board_style, theme);
+        cache_board_meshes(BoardCacheKey::Input(key), || {
+            let _span = PerfSpan::new("bs:build_board_meshes");
+            let geometry = boardstudio_board_mesh::build_board_local_geometry_with_hooks(
+                input,
+                board_style,
+                theme,
+                &WasmBoardPerfHooks,
+            )
+            .map_err(|error| JsValue::from_str(&error))?;
+            Ok(cached_board_meshes_from_geometry(geometry, key, None))
+        })
+    })
+}
+
+fn cache_board_meshes(
+    key: BoardCacheKey<'_>,
+    build: impl FnOnce() -> Result<CachedBoardMeshes, JsValue>,
+) -> Result<Rc<CachedBoardMeshes>, JsValue> {
     if let Some(hit) = BOARD_MESH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let pos = cache.iter().position(|(k, _)| *k == key)?;
@@ -77,7 +80,11 @@ fn cached_board_meshes(
     }) {
         return Ok(hit);
     }
-    let built = Rc::new(build_board_local_meshes(board, board_style, theme, key)?);
+    let built = Rc::new(build()?);
+    let key = match key {
+        BoardCacheKey::Input(key) => BoardCacheKey::Input(key),
+        BoardCacheKey::Prebuilt(key) => BoardCacheKey::Prebuilt(key.into_owned().into()),
+    };
     BOARD_MESH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.len() >= BOARD_MESH_CACHE_LIMIT {
@@ -86,6 +93,75 @@ fn cached_board_meshes(
         cache.push((key, built.clone()));
     });
     Ok(built)
+}
+
+struct BrowserBoardSections<'a> {
+    buffer: &'a js_sys::ArrayBuffer,
+    payload: usize,
+}
+
+impl BoardMeshSections for BrowserBoardSections<'_> {
+    fn payload_len(&self) -> usize {
+        self.buffer.byte_length() as usize - self.payload
+    }
+
+    fn f32<const N: usize>(&self, offset: usize, count: usize) -> Vec<[f32; N]> {
+        let mut values = vec![[0.0; N]; count];
+        Float32Array::new_with_byte_offset_and_length(
+            self.buffer,
+            (self.payload + offset) as u32,
+            (count * N) as u32,
+        )
+        .copy_to(values.as_flattened_mut());
+        values
+    }
+
+    fn u32(&self, offset: usize, count: usize) -> Vec<u32> {
+        let mut values = vec![0; count];
+        js_sys::Uint32Array::new_with_byte_offset_and_length(
+            self.buffer,
+            (self.payload + offset) as u32,
+            count as u32,
+        )
+        .copy_to(&mut values);
+        values
+    }
+
+    fn colors(&self, offset: usize, count: usize) -> Vec<[u8; 4]> {
+        let mut values = vec![[0; 4]; count];
+        js_sys::Uint8Array::new_with_byte_offset_and_length(
+            self.buffer,
+            (self.payload + offset) as u32,
+            (count * 4) as u32,
+        )
+        .copy_to(values.as_flattened_mut());
+        values
+    }
+}
+
+fn decode_prebuilt_board(prebuilt: &PrebuiltBoardInput) -> Result<CachedBoardMeshes, String> {
+    let bytes = js_sys::Uint8Array::new(prebuilt.buffer.as_ref());
+    if bytes.length() < 4 {
+        return Err("Missing board mesh header length".into());
+    }
+    let mut prefix = [0; 4];
+    bytes.subarray(0, 4).copy_to(&mut prefix);
+    let (end, payload) = board_mesh_header_bounds(prefix, bytes.length() as usize)?;
+    let header: BoardMeshHeader = serde_json::from_slice(&bytes.subarray(4, end as u32).to_vec())
+        .map_err(|error| error.to_string())?;
+    if header.key.key != prebuilt.key {
+        return Err("Stale prebuilt board mesh".into());
+    }
+    let (key, geometry, ribbon) = header.decode(&BrowserBoardSections {
+        buffer: &prebuilt.buffer,
+        payload,
+    })?;
+    let ribbon = cpu_mesh_from_parts(ribbon.positions, ribbon.normals, None, Some(ribbon.indices));
+    Ok(cached_board_meshes_from_geometry(
+        geometry,
+        key.fingerprint,
+        Some(ribbon),
+    ))
 }
 
 struct WasmBoardPerfHooks;
@@ -142,6 +218,7 @@ fn scene_object_from_cpu_mesh(
 fn cached_board_meshes_from_geometry(
     geometry: BoardLocalGeometry,
     board_key: u64,
+    ribbon: Option<CpuMesh>,
 ) -> CachedBoardMeshes {
     let body_mesh = cpu_mesh_from_parts(
         geometry.body.positions,
@@ -152,7 +229,10 @@ fn cached_board_meshes_from_geometry(
     let mut board_body =
         scene_object_from_cpu_mesh("pcb", body_mesh, srgba(BOARD_BODY_COLOR), 0.78, 0.0);
     board_body.groups.push("PCB".into());
-    board_body.precomputed_edge_segments = Some(Rc::new(geometry.feature_edges));
+    board_body.precomputed_edges = Some(match ribbon {
+        Some(ribbon) => BoardEdges::Ribbon(Rc::new(ribbon)),
+        None => BoardEdges::Segments(Rc::new(geometry.feature_edges)),
+    });
 
     let mut selection_strokes = geometry
         .selection_strokes
@@ -216,13 +296,10 @@ fn cached_board_meshes_from_geometry(
     }
 }
 
-fn build_board_local_meshes(
+fn with_board_geometry_input<T>(
     board: &BoardInput,
-    board_style: &str,
-    theme: &str,
-    board_key: u64,
-) -> Result<CachedBoardMeshes, JsValue> {
-    let _span = PerfSpan::new("bs:build_board_meshes");
+    use_input: impl FnOnce(&BoardGeometryInput<'_>) -> T,
+) -> T {
     let contours = board
         .contours
         .iter()
@@ -244,20 +321,12 @@ fn build_board_local_meshes(
             text_size: surface.text_size,
         })
         .collect::<Vec<_>>();
-    let input = BoardGeometryInput {
+    use_input(&BoardGeometryInput {
         thickness: board.thickness,
         contours: &contours,
         surfaces: &surfaces,
         holes: &board.holes,
-    };
-    let geometry = boardstudio_board_mesh::build_board_local_geometry_with_hooks(
-        &input,
-        board_style,
-        theme,
-        &WasmBoardPerfHooks,
-    )
-    .map_err(|error| JsValue::from_str(&error))?;
-    Ok(cached_board_meshes_from_geometry(geometry, board_key))
+    })
 }
 
 pub(super) struct BuiltScene {
@@ -973,7 +1042,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
         cached_fingerprint: None,
         model: None,
         retain_model: false,
-        precomputed_edge_segments: None,
+        precomputed_edges: None,
     }
 }
 

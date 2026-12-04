@@ -9,5 +9,8 @@ i_overlay = "=9.0.0"
 lyon_path = "=1.0.19"
 lyon_tessellation = "=1.0.22"
 
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
 [lints]
 workspace = true

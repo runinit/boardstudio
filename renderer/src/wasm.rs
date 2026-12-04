@@ -346,6 +346,14 @@ struct BoardInput {
     #[serde(deserialize_with = "point_rings")]
     holes: Vec<Vec<[f32; 2]>>,
     models: Vec<PcbModelInput>,
+    prebuilt: Option<PrebuiltBoardInput>,
+}
+
+#[derive(Deserialize)]
+struct PrebuiltBoardInput {
+    key: String,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    buffer: js_sys::ArrayBuffer,
 }
 
 #[derive(Default, Deserialize)]
@@ -412,6 +420,12 @@ struct ModelPlacement {
 }
 
 #[derive(Clone)]
+enum BoardEdges {
+    Segments(Rc<Vec<[[f32; 3]; 2]>>),
+    Ribbon(Rc<CpuMesh>),
+}
+
+#[derive(Clone)]
 struct SceneObject {
     id: String,
     groups: Vec<String>,
@@ -435,7 +449,7 @@ struct SceneObject {
     /// Analytic feature-edge segments (e.g. extruded board body), cached
     /// across canvases so `ensure_edges` builds the ribbon lazily in one pass
     /// without triangle-hash extraction.
-    precomputed_edge_segments: Option<Rc<Vec<[[f32; 3]; 2]>>>,
+    precomputed_edges: Option<BoardEdges>,
 }
 
 /// One chunk of a large object's triangle soup with its local-space bounds,
@@ -597,7 +611,7 @@ struct RenderObject {
     lines: Option<Gm<WorldLines, SectionMaterial>>,
     edges: Option<Gm<Mesh, SectionMaterial>>,
     edges_pending: bool,
-    precomputed_edge_segments: Option<Rc<Vec<[[f32; 3]; 2]>>>,
+    precomputed_edges: Option<BoardEdges>,
     object: Gm<Mesh, SectionMaterial>,
     /// Accepted board/object placement kept off the vertex buffer so Z-shifts
     /// and board-local mesh caches stay invariant to placement changes.
@@ -1209,7 +1223,7 @@ impl Renderer {
                 cached_fingerprint: None,
                 model: None,
                 retain_model: false,
-                precomputed_edge_segments: None,
+                precomputed_edges: None,
             }
         };
         let mut synthetic = BuiltScene::empty();

@@ -16,6 +16,7 @@ three-d-asset = { version = "=0.10.0", default-features = false, features = ["st
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.106"
 serde-wasm-bindgen = "=0.6.5"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 wasm-bindgen = "=0.2.129"
 # The workspace web-sys list and these leaf pins match the page and workers (see the wasm32 table in
 # `web/Cargo.toml`), so every wasm build in the shared target directory reuses one copy of each.

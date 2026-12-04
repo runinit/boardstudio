@@ -996,3 +996,130 @@ fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_er
         "oversized CNC battery must not emit spurious cascade DFM errors: {errors:?}"
     );
 }
+
+#[test]
+fn worker_board_packets_round_trip_the_two_case_demos() {
+    use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
+    use boardstudio_board_mesh::{
+        BoardContourInput, BoardGeometryInput, BoardSurfaceInput, board_input_fingerprint,
+        build_board_local_geometry, build_edge_ribbon, decode_board_local_geometry,
+    };
+    use boardstudio_model::model::{Contour, PcbPreview};
+    use boardstudio_web_runtime::{
+        case_preview::capture_native_preview, model_delivery::BoardPreviewRequest,
+    };
+    use boardstudio_web_worker_host::accepted_mechanical::{
+        MechanicalWorkerFrame, resolve_test_frame,
+    };
+    use std::{borrow::Cow, sync::Arc};
+
+    let xy = |points: &[Vec2]| {
+        points
+            .iter()
+            .map(|p| [p.x as f32, p.y as f32])
+            .collect::<Vec<_>>()
+    };
+    for name in ["Split 42", "Studio 60"] {
+        let opened = CoreEngine::new().open(build_demo(name)).unwrap();
+        let accepted = AcceptedSnapshot {
+            token: SnapshotToken(1),
+            session_epoch: SessionEpoch(1),
+            document: Arc::new(opened.document),
+            scene: Arc::new(opened.scene),
+        };
+        let scope = Scope {
+            session_epoch: accepted.session_epoch,
+            scope_epoch: 0,
+            document_id: accepted.document.id.clone(),
+            board_id: accepted.document.boards[0].id.clone(),
+            instance_id: None,
+        };
+        let captured = capture_native_preview(&accepted, &scope, 1, name.into()).unwrap();
+        let BoardPreviewRequest::Authored(request) = captured.request else {
+            panic!("{name} should use the authored Case preview");
+        };
+        let frame = MechanicalWorkerFrame::PreviewPcbWithBoard {
+            request: Cow::Borrowed(&request),
+            key: name.into(),
+        };
+        let mut first = None;
+        let binary = resolve_test_frame(&serde_json::to_vec(&frame).unwrap(), |preview| {
+            first = Some(serde_json::from_slice::<serde_json::Value>(&preview).unwrap());
+            Ok(())
+        })
+        .unwrap();
+        let preview: PcbPreview = boardstudio_core::artifact::preview_pcb(*request).unwrap();
+        let metadata = first.unwrap();
+        let mut expected_meta = serde_json::to_value(&preview).unwrap();
+        expected_meta.as_object_mut().unwrap().remove("surfaces");
+        assert_eq!(metadata, expected_meta, "{name} metadata");
+
+        let contour_points = captured
+            .contours
+            .iter()
+            .map(|contour: &Contour| xy(&contour.points))
+            .collect::<Vec<_>>();
+        let contours = captured
+            .contours
+            .iter()
+            .zip(&contour_points)
+            .map(|(contour, points)| BoardContourInput {
+                hole: contour.hole,
+                points,
+            })
+            .collect::<Vec<_>>();
+        let surface_points = preview
+            .surfaces
+            .iter()
+            .map(|surface| xy(&surface.points))
+            .collect::<Vec<_>>();
+        let surfaces = preview
+            .surfaces
+            .iter()
+            .zip(&surface_points)
+            .map(|(surface, points)| BoardSurfaceInput {
+                layer: &surface.layer,
+                points,
+                width: surface.width as f32,
+                filled: surface.filled,
+                text: &surface.text,
+                rotation: surface.rotation as f32,
+                text_size: surface.text_size as f32,
+            })
+            .collect::<Vec<_>>();
+        let holes = preview
+            .holes
+            .iter()
+            .map(|hole| xy(hole))
+            .collect::<Vec<_>>();
+        let input = BoardGeometryInput {
+            thickness: preview.thickness as f32,
+            contours: &contours,
+            surfaces: &surfaces,
+            holes: &holes,
+        };
+        let expected = build_board_local_geometry(&input, "pcb", "dark").unwrap();
+        assert!(
+            !expected.print_layers.is_empty(),
+            "{name} should cover print meshes"
+        );
+        if name == "Split 42" {
+            assert!(
+                !expected.holes.is_empty(),
+                "Split 42 covers retained drills"
+            );
+        }
+        let (key, geometry, ribbon) = decode_board_local_geometry(&binary).unwrap();
+        assert_eq!(key.key, name);
+        assert_eq!(
+            key.fingerprint,
+            board_input_fingerprint(&input, "pcb", "dark")
+        );
+        assert_eq!(geometry, expected, "{name} local geometry");
+        assert_eq!(
+            ribbon,
+            build_edge_ribbon(&expected.feature_edges),
+            "{name} edge ribbon"
+        );
+    }
+}

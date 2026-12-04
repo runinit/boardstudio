@@ -14,6 +14,7 @@ cad = [
     "dep:serde_json",
 ]
 mechanical = [
+    "dep:boardstudio-board-mesh",
     "dep:boardstudio-core-artifact",
     "dep:boardstudio-core-kernel",
     "dep:boardstudio-core-mechanical",
@@ -25,6 +26,7 @@ mechanical = [
 test-support = []
 
 [dependencies]
+boardstudio-board-mesh = { path = "../../../renderer/board-mesh", optional = true }
 boardstudio-core-artifact = { path = "../../../core/crates/artifact", optional = true }
 boardstudio-core-mechanical = { path = "../../../core/crates/mechanical", optional = true }
 boardstudio-core-mirrored-half = { path = "../../../core/crates/mirrored-half", optional = true }

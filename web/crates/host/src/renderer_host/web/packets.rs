@@ -1,5 +1,5 @@
 use super::super::{
-    CaseSceneBase, LivePreviewBuffers, SceneMeshBuffers, SceneMeshEntry, Status,
+    CaseBoardSource, CaseSceneBase, LivePreviewBuffers, SceneMeshBuffers, SceneMeshEntry, Status,
     body_patch::BodyPatch, parse_css_color,
 };
 use crate::dom::js_error;
@@ -377,36 +377,49 @@ impl CaseSceneBase {
         }
         Reflect::set(&board, &"contours".into(), &js_contours).map_err(js_error)?;
 
-        let js_holes = Array::new_with_length(self.preview.holes.len() as u32);
-        for (i, hole) in self.preview.holes.iter().enumerate() {
-            js_holes.set(i as u32, pack_ring(hole).into());
-        }
-        Reflect::set(&board, &"holes".into(), &js_holes).map_err(js_error)?;
+        match self.board_source()? {
+            CaseBoardSource::Prebuilt(meshes) => {
+                let prebuilt = Object::new();
+                Reflect::set(&prebuilt, &"key".into(), &meshes.key.as_str().into())
+                    .map_err(js_error)?;
+                Reflect::set(&prebuilt, &"buffer".into(), &meshes.buffer).map_err(js_error)?;
+                Reflect::set(&board, &"prebuilt".into(), &prebuilt).map_err(js_error)?;
+            }
+            CaseBoardSource::Surfaces(preview) => {
+                let js_holes = Array::new_with_length(preview.holes.len() as u32);
+                for (i, hole) in preview.holes.iter().enumerate() {
+                    js_holes.set(i as u32, pack_ring(hole).into());
+                }
+                Reflect::set(&board, &"holes".into(), &js_holes).map_err(js_error)?;
 
-        let js_surfaces = Array::new_with_length(self.preview.surfaces.len() as u32);
-        for (i, surface) in self.preview.surfaces.iter().enumerate() {
-            let entry = Object::new();
-            Reflect::set(&entry, &"layer".into(), &surface.layer.as_str().into())
-                .map_err(js_error)?;
-            Reflect::set(&entry, &"width".into(), &surface.width.into()).map_err(js_error)?;
-            Reflect::set(&entry, &"filled".into(), &surface.filled.into()).map_err(js_error)?;
-            if !surface.text.is_empty() {
-                Reflect::set(&entry, &"text".into(), &surface.text.as_str().into())
-                    .map_err(js_error)?;
+                let js_surfaces = Array::new_with_length(preview.surfaces.len() as u32);
+                for (i, surface) in preview.surfaces.iter().enumerate() {
+                    let entry = Object::new();
+                    Reflect::set(&entry, &"layer".into(), &surface.layer.as_str().into())
+                        .map_err(js_error)?;
+                    Reflect::set(&entry, &"width".into(), &surface.width.into())
+                        .map_err(js_error)?;
+                    Reflect::set(&entry, &"filled".into(), &surface.filled.into())
+                        .map_err(js_error)?;
+                    if !surface.text.is_empty() {
+                        Reflect::set(&entry, &"text".into(), &surface.text.as_str().into())
+                            .map_err(js_error)?;
+                    }
+                    if surface.rotation != 0.0 {
+                        Reflect::set(&entry, &"rotation".into(), &surface.rotation.into())
+                            .map_err(js_error)?;
+                    }
+                    if surface.text_size != 0.0 {
+                        Reflect::set(&entry, &"textSize".into(), &surface.text_size.into())
+                            .map_err(js_error)?;
+                    }
+                    Reflect::set(&entry, &"points".into(), &pack_ring(&surface.points))
+                        .map_err(js_error)?;
+                    js_surfaces.set(i as u32, entry.into());
+                }
+                Reflect::set(&board, &"surfaces".into(), &js_surfaces).map_err(js_error)?;
             }
-            if surface.rotation != 0.0 {
-                Reflect::set(&entry, &"rotation".into(), &surface.rotation.into())
-                    .map_err(js_error)?;
-            }
-            if surface.text_size != 0.0 {
-                Reflect::set(&entry, &"textSize".into(), &surface.text_size.into())
-                    .map_err(js_error)?;
-            }
-            Reflect::set(&entry, &"points".into(), &pack_ring(&surface.points))
-                .map_err(js_error)?;
-            js_surfaces.set(i as u32, entry.into());
         }
-        Reflect::set(&board, &"surfaces".into(), &js_surfaces).map_err(js_error)?;
 
         Ok(self.object.get_or_init(|| object).clone())
     }

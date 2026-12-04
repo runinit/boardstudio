@@ -14,7 +14,7 @@ use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::Contour;
 use boardstudio_model::model::{Part, PcbPreview, ProjectDoc, Transform, Vec2};
 use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
-use boardstudio_web_host::renderer_host::CaseSceneBase;
+use boardstudio_web_host::renderer_host::{CaseSceneBase, PendingBoardMeshes};
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::{Rc, Weak},
@@ -363,6 +363,14 @@ pub fn accept_native_preview(
     capture: NativePreviewCapture,
     preview: PcbPreview,
 ) -> Result<NativePreviewSnapshot, String> {
+    accept_native_preview_with_meshes(capture, preview, None)
+}
+
+pub(crate) fn accept_native_preview_with_meshes(
+    capture: NativePreviewCapture,
+    preview: PcbPreview,
+    meshes: Option<PendingBoardMeshes>,
+) -> Result<NativePreviewSnapshot, String> {
     if preview.revision != capture.inputs.0.revision {
         return Err("Core returned a Case board preview for another revision".into());
     }
@@ -378,13 +386,18 @@ pub fn accept_native_preview(
     } else {
         capture.contours
     };
+    let pcb = CaseSceneBase::new(preview, contours, board_reference);
+    #[cfg(target_arch = "wasm32")]
+    let pcb = pcb.with_board_meshes(meshes);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = meshes;
     Ok(NativePreviewSnapshot {
         content_fingerprint: capture.content_fingerprint,
         owner: capture.owner,
         lease: capture.lease,
         inputs: capture.inputs,
         path_assets: capture.path_assets,
-        pcb: Rc::new(CaseSceneBase::new(preview, contours, board_reference)),
+        pcb: Rc::new(pcb),
     })
 }
 

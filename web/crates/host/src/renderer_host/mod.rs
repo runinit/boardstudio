@@ -135,12 +135,92 @@ pub struct CaseCanvasScene<'a> {
     pub pcb_ready: bool,
 }
 
+/// A board packet stays in JavaScript memory while the page and renderer retain it.
+#[derive(Clone, Debug)]
+pub struct BoardMeshes {
+    pub key: String,
+    #[cfg(target_arch = "wasm32")]
+    pub buffer: js_sys::ArrayBuffer,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BoardMeshes {
+    pub fn retain(self) -> Result<Rc<Self>, String> {
+        use std::{cell::RefCell, rc::Weak};
+        thread_local! {
+            static RETAINED: RefCell<Vec<Weak<BoardMeshes>>> = const { RefCell::new(Vec::new()) };
+        }
+        RETAINED.with_borrow_mut(|retained| {
+            retained.retain(|entry| entry.strong_count() > 0);
+            if let Some(cached) = retained
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|entry| entry.key == self.key)
+            {
+                return Ok(cached);
+            }
+            // Parked canvases need their accepted base for context restore.
+            // When two are retained, use surfaces for a third board.
+            if retained.len() >= 2 {
+                return Err("Both prebuilt board slots are retained".into());
+            }
+            let board = Rc::new(self);
+            retained.push(Rc::downgrade(&board));
+            Ok(board)
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum BoardMeshReply {
+    Prebuilt(Rc<BoardMeshes>),
+    Surfaces(Rc<PcbPreview>),
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug)]
+pub struct PendingBoardMeshes(
+    futures_util::future::Shared<
+        futures_channel::oneshot::Receiver<Result<BoardMeshReply, String>>,
+    >,
+);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub struct PendingBoardMeshes;
+
+#[cfg(target_arch = "wasm32")]
+impl PendingBoardMeshes {
+    pub fn new(reply: futures_channel::oneshot::Receiver<Result<BoardMeshReply, String>>) -> Self {
+        use futures_util::FutureExt as _;
+        Self(reply.shared())
+    }
+
+    fn result(&self) -> Result<&BoardMeshReply, String> {
+        self.0
+            .peek()
+            .ok_or("Board meshes are still being prepared")?
+            .as_ref()
+            .map_err(|_| "Board mesh worker abandoned the preview")?
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+enum CaseBoardSource<'a> {
+    Prebuilt(&'a BoardMeshes),
+    Surfaces(&'a PcbPreview),
+}
+
 /// The immutable PCB source shared by Case projections and renderer replay.
 #[derive(Debug)]
 pub struct CaseSceneBase {
     preview: PcbPreview,
     contours: Vec<Contour>,
     reference: Option<BoardReference>,
+    #[cfg(target_arch = "wasm32")]
+    board_meshes: Option<PendingBoardMeshes>,
     #[cfg(target_arch = "wasm32")]
     object: std::cell::OnceCell<js_sys::Object>,
 }
@@ -156,7 +236,33 @@ impl CaseSceneBase {
             contours,
             reference,
             #[cfg(target_arch = "wasm32")]
+            board_meshes: None,
+            #[cfg(target_arch = "wasm32")]
             object: std::cell::OnceCell::new(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn with_board_meshes(mut self, board_meshes: Option<PendingBoardMeshes>) -> Self {
+        self.board_meshes = board_meshes;
+        self
+    }
+
+    pub fn board_meshes_pending(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.board_meshes
+                .as_ref()
+                .is_some_and(|meshes| meshes.0.peek().is_none())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        false
+    }
+
+    pub async fn wait_for_board_meshes(&self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(meshes) = &self.board_meshes {
+            let _ = meshes.0.clone().await;
         }
     }
 
@@ -199,11 +305,51 @@ impl CaseSceneBase {
 
     #[cfg(any(target_arch = "wasm32", test))]
     fn same_board(&self, other: &Self) -> bool {
-        self.same_placement(other)
-            && self.contours == other.contours
-            && self.preview.holes == other.preview.holes
-            && self.preview.surfaces == other.preview.surfaces
-            && self.preview.models == other.preview.models
+        if !self.same_placement(other)
+            || self.contours != other.contours
+            || self.preview.models != other.preview.models
+        {
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let Ok((left, right)) = self
+                .board_source()
+                .and_then(|left| other.board_source().map(|right| (left, right)))
+            else {
+                return false;
+            };
+            match (left, right) {
+                (CaseBoardSource::Prebuilt(left), CaseBoardSource::Prebuilt(right)) => {
+                    left.key == right.key
+                }
+                (CaseBoardSource::Surfaces(left), CaseBoardSource::Surfaces(right)) => {
+                    left.holes == right.holes && left.surfaces == right.surfaces
+                }
+                _ => false,
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.preview.holes == other.preview.holes
+                && self.preview.surfaces == other.preview.surfaces
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn board_source(&self) -> Result<CaseBoardSource<'_>, String> {
+        Ok(
+            match self
+                .board_meshes
+                .as_ref()
+                .map(PendingBoardMeshes::result)
+                .transpose()?
+            {
+                Some(BoardMeshReply::Prebuilt(meshes)) => CaseBoardSource::Prebuilt(meshes),
+                Some(BoardMeshReply::Surfaces(preview)) => CaseBoardSource::Surfaces(preview),
+                None => CaseBoardSource::Surfaces(&self.preview),
+            },
+        )
     }
 }
 

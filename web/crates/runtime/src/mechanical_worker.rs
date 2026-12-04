@@ -22,6 +22,12 @@ use {
 pub(crate) type Resolution = Result<Rc<MechanicalAssembly>, String>;
 pub(crate) type PreviewPcbResult = Result<PcbPreview, String>;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) type EarlyPreview = (
+    PcbPreview,
+    boardstudio_web_host::renderer_host::PendingBoardMeshes,
+);
+
 pub(crate) struct MechanicalRequestJob {
     pub(crate) accepted: AcceptedSnapshot,
     pub(crate) scope: Scope,
@@ -32,9 +38,13 @@ pub(crate) struct PreviewPcbJob {
     pub(crate) accepted: AcceptedSnapshot,
     pub(crate) request: PrepareExportRequest,
     pub(crate) cache_key: Option<[u8; 32]>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) share_surface_cache: bool,
     pub(crate) caller: Option<PreviewPcbCaller>,
     pub(crate) is_current: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) reply: oneshot::Sender<PreviewPcbResult>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) early: Option<RefCell<Option<oneshot::Sender<EarlyPreview>>>>,
 }
 
 pub(crate) trait WorkerJob {
@@ -90,10 +100,20 @@ impl WorkerJob for PreviewPcbJob {
     }
 
     fn key(&self) -> Option<Self::Key> {
+        // A streaming Case reply cannot satisfy a Layout or prefetch waiter.
+        #[cfg(target_arch = "wasm32")]
+        if self.early.is_some() {
+            return None;
+        }
         self.cache_key
     }
 
     fn is_still_current(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if self.early.is_some() {
+            // The ordinary reply receiver leaves when the Case gets its first message.
+            return self.is_current.as_ref().is_some_and(|check| check());
+        }
         !self.reply.is_canceled() && self.is_current.as_ref().is_none_or(|check| check())
     }
 
@@ -361,18 +381,29 @@ impl MechanicalWorker {
             .map_err(|error| format!("{error:?}"))
     }
 
-    pub(crate) async fn resolve(&self, bytes: Vec<u8>) -> Result<ArrayBuffer, String> {
+    pub(crate) async fn resolve(
+        &self,
+        bytes: Vec<u8>,
+        mut first: Option<Box<dyn FnOnce(ArrayBuffer)>>,
+    ) -> Result<ArrayBuffer, String> {
         let (send, mut receive) = oneshot::channel();
         *self.reply.borrow_mut() = Some(send);
         let message = Closure::<dyn FnMut(MessageEvent)>::new({
             let reply = self.reply.clone();
             move |event: MessageEvent| {
+                let response = event.data().dyn_into::<ArrayBuffer>().map_err(|data| {
+                    data.as_string()
+                        .unwrap_or_else(|| "Invalid mechanical worker reply".into())
+                });
+                let response = match (first.take(), response) {
+                    (Some(first), Ok(buffer)) => {
+                        first(buffer);
+                        return;
+                    }
+                    (_, response) => response,
+                };
                 if let Some(send) = reply.borrow_mut().take() {
-                    let data = event.data();
-                    let _ = send.send(data.dyn_into::<ArrayBuffer>().map_err(|data| {
-                        data.as_string()
-                            .unwrap_or_else(|| "Invalid mechanical worker reply".into())
-                    }));
+                    let _ = send.send(response);
                 }
             }
         });

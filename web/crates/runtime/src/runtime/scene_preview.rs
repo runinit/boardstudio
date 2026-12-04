@@ -1,6 +1,7 @@
 //! The CAD scene, native Case preview and parts library preview.
 use super::*;
 use crate::case_preview::{pcb_fingerprint_for_inputs, pcb_preview_fingerprint};
+use boardstudio_web_host::renderer_host::PendingBoardMeshes;
 
 impl Runtime {
     pub fn cad_scene(&self) -> Option<Rc<CadScene>> {
@@ -306,7 +307,7 @@ impl Runtime {
         lease: &Rc<PreviewLease<Id>>,
         target: BoardPreviewTarget<'_>,
         is_current: Rc<dyn Fn() -> bool>,
-        accept: impl FnOnce(PcbPreview) -> Result<Snapshot, String>,
+        accept: impl FnOnce(PcbPreview, Option<PendingBoardMeshes>) -> Result<Snapshot, String>,
     ) -> Result<(), (bool, String)>
     where
         Id: Clone + PartialEq,
@@ -336,6 +337,7 @@ impl Runtime {
                         target.share_pcb_preview,
                         is_current.clone(),
                     )
+                    .map(|preview| (preview, None))
                 }
             }
             BoardPreviewRequest::Imported { asset, .. } => {
@@ -347,9 +349,10 @@ impl Runtime {
                     is_current.clone(),
                 )
                 .await
+                .map(|preview| (preview, None))
             }
         }
-        .and_then(accept);
+        .and_then(|(preview, meshes)| accept(preview, meshes));
         match result {
             Ok(snapshot) => {
                 let cancelled = format!("{label} preview owner was cancelled before publication");
@@ -490,7 +493,9 @@ impl Runtime {
                 &capture.lease,
                 target,
                 is_current,
-                move |preview| crate::case_preview::accept_native_preview(cap, preview),
+                move |preview, meshes| {
+                    crate::case_preview::accept_native_preview_with_meshes(cap, preview, meshes)
+                },
             )
             .await
         {
@@ -801,7 +806,7 @@ impl Runtime {
         share_pcb_preview: bool,
         caller: PreviewPcbCaller,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<PcbPreview, String> {
+    ) -> Result<(PcbPreview, Option<PendingBoardMeshes>), String> {
         let (key, cached) = self.prepare_authored_preview(
             request,
             scope,
@@ -809,25 +814,46 @@ impl Runtime {
             share_pcb_preview,
             is_current.as_ref(),
         )?;
-        if let Some(preview) = cached {
-            return Ok(preview);
-        }
+        let key = if caller == PreviewPcbCaller::Case {
+            key.or_else(|| {
+                pcb_fingerprint_for_inputs(
+                    &request.document,
+                    &scope.board_id,
+                    &request.contours,
+                    &request.model_paths,
+                )
+            })
+        } else {
+            if let Some(preview) = cached {
+                return Ok((preview, None));
+            }
+            key
+        };
         let accepted = self
             .accepted_snapshot()
             .ok_or_else(|| "Accepted board preview source became stale".to_owned())?;
-        let preview = self
+        let (preview, meshes) = self
             .resolve_pcb_preview_in_worker(
                 accepted,
                 request.clone(),
                 key,
                 caller,
+                share_pcb_preview,
                 is_current.clone(),
             )
             .await?;
         if self.with_model(|model| model.lifecycle == Lifecycle::Closed) || !is_current() {
             return Err("Accepted board preview source became stale".into());
         }
-        self.finish_authored_preview(request.expected_revision, key, preview)
+        if meshes.is_some() {
+            return Ok((preview, meshes));
+        }
+        self.finish_authored_preview(
+            request.expected_revision,
+            key.filter(|_| share_pcb_preview),
+            preview,
+        )
+        .map(|preview| (preview, None))
     }
 
     /// One Core request shared by canonical Layout

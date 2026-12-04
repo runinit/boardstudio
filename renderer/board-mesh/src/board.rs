@@ -39,7 +39,7 @@ pub struct BoardGeometryInput<'a> {
     pub holes: &'a [Vec<[f32; 2]>],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BoardBodyGeometry {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -47,7 +47,7 @@ pub struct BoardBodyGeometry {
     pub indices: Option<Vec<u32>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BoardPrintLayerGeometry {
     pub kind: String,
     pub layer: String,
@@ -59,14 +59,14 @@ pub struct BoardPrintLayerGeometry {
     pub indices: Option<Vec<u32>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BoardSelectionStrokeGeometry {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Option<Vec<u32>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BoardLocalGeometry {
     pub body: BoardBodyGeometry,
     pub print_layers: Vec<BoardPrintLayerGeometry>,
@@ -75,7 +75,7 @@ pub struct BoardLocalGeometry {
     pub holes: Vec<Vec<[f32; 2]>>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EdgeRibbonGeometry {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -455,6 +455,50 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
         let inv = 1.0 / len;
         [v[0] * inv, v[1] * inv, v[2] * inv]
     }
+}
+
+pub fn board_input_fingerprint(
+    board: &BoardGeometryInput<'_>,
+    board_style: &str,
+    theme: &str,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    board.thickness.to_bits().hash(&mut hash);
+    board_style.hash(&mut hash);
+    // Case uses `"pcb"`, whose body and print-layer colours ignore theme.
+    if board_style == "layout" {
+        theme.hash(&mut hash);
+    }
+    board.contours.len().hash(&mut hash);
+    for contour in board.contours {
+        contour.hole.hash(&mut hash);
+        contour.points.len().hash(&mut hash);
+        for p in contour.points {
+            p.map(f32::to_bits).hash(&mut hash);
+        }
+    }
+    board.holes.len().hash(&mut hash);
+    for hole in board.holes {
+        hole.len().hash(&mut hash);
+        for p in hole {
+            p.map(f32::to_bits).hash(&mut hash);
+        }
+    }
+    board.surfaces.len().hash(&mut hash);
+    for surface in board.surfaces {
+        surface.layer.hash(&mut hash);
+        surface.width.to_bits().hash(&mut hash);
+        surface.filled.hash(&mut hash);
+        surface.text.hash(&mut hash);
+        surface.rotation.to_bits().hash(&mut hash);
+        surface.text_size.to_bits().hash(&mut hash);
+        surface.points.len().hash(&mut hash);
+        for p in surface.points {
+            p.map(f32::to_bits).hash(&mut hash);
+        }
+    }
+    hash.finish()
 }
 
 #[cfg(test)]

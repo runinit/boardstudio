@@ -13,7 +13,34 @@ use std::borrow::Cow;
 pub enum MechanicalWorkerFrame<'a> {
     Mechanical(MechanicalRequest<'a>),
     PreviewPcb(Cow<'a, PrepareExportRequest>),
+    PreviewPcbWithBoard {
+        request: Cow<'a, PrepareExportRequest>,
+        key: String,
+    },
 }
+
+// The first reply carries the usual metadata, with the expensive surfaces
+// reserved for the fallback request. The model type keeps its public wire format.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PcbPreview", rename_all = "camelCase")]
+pub struct PreviewWithoutSurfaces {
+    revision: u64,
+    thickness: f64,
+    contours: Vec<Contour>,
+    #[serde(skip)]
+    surfaces: Vec<PcbSurface>,
+    holes: Vec<Vec<Vec2>>,
+    models: Vec<PcbModel>,
+    diagnostics: Vec<String>,
+}
+
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+#[derive(Serialize)]
+#[serde(transparent)]
+struct PreviewMetadata<'a>(#[serde(with = "PreviewWithoutSurfaces")] &'a PcbPreview);
+
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+mod board_packet;
 
 #[derive(Serialize, Deserialize)]
 pub struct MechanicalRequest<'a> {
@@ -226,15 +253,16 @@ impl MechanicalRequest<'_> {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 fn parse_worker_frame(frame: &[u8]) -> Result<MechanicalWorkerFrame<'_>, String> {
     serde_json::from_slice(frame).map_err(|error| error.to_string())
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 fn resolve_frame_with_cache(
     cache: &mut Option<(u64, String, ClosureProposalCache)>,
     frame: &[u8],
+    send_preview: impl FnOnce(Vec<u8>) -> Result<(), String>,
 ) -> Result<(Vec<u8>, bool), String> {
     let parse_start = crate::perf::now();
     let parsed = {
@@ -269,13 +297,19 @@ fn resolve_frame_with_cache(
             };
             Ok((bytes, reset))
         }
+        MechanicalWorkerFrame::PreviewPcbWithBoard { request, key } => {
+            // Authored Case uses the captured contours. The parsed KiCad
+            // contours can differ after export rounding and edge emission.
+            let contours = request.contours.clone();
+            let preview = preview_pcb(request.into_owned())?;
+            let metadata = serde_json::to_vec(&PreviewMetadata(&preview))
+                .map_err(|error| error.to_string())?;
+            send_preview(metadata)?;
+            let packet = board_packet::build(&preview, &contours, key)?;
+            Ok((packet, false))
+        }
         MechanicalWorkerFrame::PreviewPcb(request) => {
-            let _ = parse_request_ms;
-            let preview = {
-                let _span = crate::perf::PerfSpan::new("bs:worker_preview_pcb");
-                boardstudio_core_artifact::artifact::preview_pcb(request.into_owned())
-                    .map_err(|error| error.format_with_diagnostics())?
-            };
+            let preview = preview_pcb(request.into_owned())?;
             let bytes = {
                 let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
                 serde_json::to_vec(&preview).map_err(|error| error.to_string())?
@@ -283,6 +317,22 @@ fn resolve_frame_with_cache(
             Ok((bytes, false))
         }
     }
+}
+
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+fn preview_pcb(request: PrepareExportRequest) -> Result<PcbPreview, String> {
+    let _span = crate::perf::PerfSpan::new("bs:worker_preview_pcb");
+    boardstudio_core_artifact::artifact::preview_pcb(request)
+        .map_err(|error| error.format_with_diagnostics())
+}
+
+/// Exercise the browser worker's actual response order from native demo fixtures.
+#[cfg(feature = "test-support")]
+pub fn resolve_test_frame(
+    frame: &[u8],
+    send_preview: impl FnOnce(Vec<u8>) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    resolve_frame_with_cache(&mut None, frame, send_preview).map(|(reply, _)| reply)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -297,9 +347,20 @@ mod worker {
     }
 
     #[wasm_bindgen]
-    pub fn resolve_accepted_mechanical_frame(frame: &[u8]) -> Result<Vec<u8>, JsError> {
+    pub fn resolve_accepted_mechanical_frame(
+        frame: &[u8],
+        send_preview: &js_sys::Function,
+    ) -> Result<Vec<u8>, JsError> {
         PROPOSALS
-            .with_borrow_mut(|cache| resolve_frame_with_cache(cache, frame))
+            .with_borrow_mut(|cache| {
+                resolve_frame_with_cache(cache, frame, |preview| {
+                    let buffer = js_sys::Uint8Array::from(preview.as_slice()).buffer();
+                    send_preview
+                        .call1(&JsValue::UNDEFINED, &buffer)
+                        .map(|_| ())
+                        .map_err(|error| format!("{error:?}"))
+                })
+            })
             .map(|(bytes, _)| bytes)
             .map_err(|error| JsError::new(&error))
     }
@@ -311,6 +372,13 @@ pub use worker::resolve_accepted_mechanical_frame;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve_frame_with_cache(
+        cache: &mut Option<(u64, String, ClosureProposalCache)>,
+        frame: &[u8],
+    ) -> Result<(Vec<u8>, bool), String> {
+        super::resolve_frame_with_cache(cache, frame, |_| panic!("unexpected preview metadata"))
+    }
 
     fn sandwich_document(id: &str) -> ProjectDoc {
         let mut document = ProjectDoc::empty(id, "Sandwich");

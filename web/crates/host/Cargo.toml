@@ -31,7 +31,11 @@ wasm-bindgen-futures = "=0.4.79"
 js-sys = "=0.3.106"
 serde-wasm-bindgen = "=0.6.5"
 futures-channel = "=0.3.34"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std", "async-await"] }
 web-sys = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "=0.3.79"
 
 [lints]
 workspace = true

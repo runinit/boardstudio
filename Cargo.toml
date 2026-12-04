@@ -31,7 +31,7 @@ exclude = [
 
 [workspace.dependencies]
 # One web-sys feature list lets the page, workers, renderer and wasm tests reuse the same build.
-# The 181 pins resolve to 185 features including default and std. Text implies CharacterData
+# The 182 pins resolve to 186 features including default and std. Text implies CharacterData
 # and HtmlVideoElement implies HtmlMediaElement. Keep the page and renderer feature union
 # on workers too so their builds reuse the same web-sys artifact.
 web-sys = { version = "=0.3.106", features = [
@@ -63,7 +63,7 @@ web-sys = { version = "=0.3.106", features = [
   "ResizeObserverSize", "Response", "ResponseType", "ScrollBehavior", "ScrollIntoViewOptions",
   "ScrollLogicalPosition", "ScrollRestoration", "ScrollToOptions", "ServiceWorker",
   "ServiceWorkerContainer", "ServiceWorkerGlobalScope", "ServiceWorkerRegistration", "Storage",
-  "StreamPipeOptions", "SvgElement", "Text", "Touch", "TouchEvent", "TouchList",
+  "StreamPipeOptions", "SvgElement", "Text", "TextDecoder", "Touch", "TouchEvent", "TouchList",
   "TransformStream", "TransformStreamDefaultController", "Transformer", "TransitionEvent",
   "UiEvent", "UnderlyingSink", "UnderlyingSource", "Url", "VideoFrame", "WebGl2RenderingContext",
   "WebGlActiveInfo", "WebGlBuffer", "WebGlFramebuffer", "WebGlProgram", "WebGlQuery",

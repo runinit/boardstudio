@@ -3,11 +3,17 @@
 mod board;
 pub mod geometry;
 pub mod text;
+mod wire;
+
+pub use wire::{
+    BoardMeshHeader, BoardMeshKey, BoardMeshSections, board_mesh_header_bounds,
+    decode_board_local_geometry, encode_board_local_geometry,
+};
 
 pub use board::{
     BoardBodyGeometry, BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardPerfHooks,
     BoardPrintLayerGeometry, BoardSelectionStrokeGeometry, BoardSurfaceInput, EdgeRibbonGeometry,
-    NoopBoardPerfHooks, board_body_colors, build_board_local_geometry,
+    NoopBoardPerfHooks, board_body_colors, board_input_fingerprint, build_board_local_geometry,
     build_board_local_geometry_with_hooks, build_edge_ribbon, srgba_bytes,
 };
 pub use geometry::{
