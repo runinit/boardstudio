@@ -16,11 +16,19 @@ thread_local! {
     static BOARD_MESH_CACHE: RefCell<Vec<(u64, Rc<CachedBoardMeshes>)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn board_local_fingerprint(board: &BoardInput, board_style: &str, theme: &str) -> u64 {
+#[cfg(test)]
+pub(super) fn board_mesh_cache_len() -> usize {
+    BOARD_MESH_CACHE.with(|cache| cache.borrow().len())
+}
+
+pub(super) fn board_local_fingerprint(board: &BoardInput, board_style: &str, theme: &str) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     board.thickness.to_bits().hash(&mut hash);
     board_style.hash(&mut hash);
-    theme.hash(&mut hash);
+    // Case uses `"pcb"`, whose body and print-layer colours ignore theme.
+    if board_style == "layout" {
+        theme.hash(&mut hash);
+    }
     board.contours.len().hash(&mut hash);
     for contour in &board.contours {
         contour.hole.hash(&mut hash);
@@ -126,6 +134,7 @@ fn build_board_local_meshes(
         let mut surfaces_ms = 0.0_f64;
         let mut clip_ms = 0.0_f64;
         let mut text_ms = 0.0_f64;
+        let mut append_ms = 0.0_f64;
         let surfaces_origin = perf_now();
         for surface in &board.surfaces {
             let kind = if surface.layer.ends_with(".Cu") {
@@ -213,6 +222,7 @@ fn build_board_local_meshes(
                 }
             }
             let color = srgba(color);
+            let a0 = perf_now();
             if let Some(target) = batched
                 .iter_mut()
                 .find(|o| o.groups[1] == kind && o.groups[2] == surface.layer && o.color == color)
@@ -242,6 +252,10 @@ fn build_board_local_meshes(
                 );
                 batched.push(layer);
             }
+            let a1 = perf_now();
+            if a0 >= 0.0 && a1 >= a0 {
+                append_ms += a1 - a0;
+            }
         }
         if surfaces_origin >= 0.0 {
             perf_measure_range(
@@ -251,42 +265,50 @@ fn build_board_local_meshes(
             );
             perf_measure_range("bs:board_clip", surfaces_origin, surfaces_origin + clip_ms);
             perf_measure_range("bs:board_text", surfaces_origin, surfaces_origin + text_ms);
+            perf_measure_range(
+                "bs:board_append",
+                surfaces_origin,
+                surfaces_origin + append_ms,
+            );
         }
     }
     let mut board_body = data_object("pcb", board_body, BOARD_BODY_COLOR, 0.78, 0.0);
     board_body.groups.push("PCB".into());
-    board_body.precomputed_edge_segments = Some(Rc::new(
-        crate::geometry::board_mesh_feature_edges(&contour_refs, board.thickness),
-    ));
-    let mut selection_strokes =
+    board_body.precomputed_edge_segments = Some(Rc::new({
+        let _edges_span = PerfSpan::new("bs:board_edges");
+        crate::geometry::board_mesh_feature_edges(&contour_refs, board.thickness)
+    }));
+    let mut selection_strokes = {
+        let _selection_span = PerfSpan::new("bs:board_selection");
         board_selection_meshes(&board.contours, board.thickness, Mat4::identity())?
             .into_iter()
             .map(|outline| {
-                let mut object = data_object(
-                    "pcb-selection",
-                    outline,
-                    board_selection_color(theme),
-                    0.45,
-                    0.15,
-                );
+                // Theme selection colour is applied per-scene in `build_scene`
+                // so `"pcb"` board meshes remain theme-independent in cache.
+                let mut object =
+                    data_object("pcb-selection", outline, BOARD_BODY_COLOR, 0.45, 0.15);
                 object.groups.push("PCB".into());
                 object
             })
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+    };
     // Derive geometry hashes from the already-computed `board_key` so
     // `mesh_fingerprint` skips SipHashing tens of thousands of vertex floats.
-    for (slot, object) in std::iter::once(&mut board_body)
-        .chain(&mut selection_strokes)
-        .chain(&mut batched)
-        .enumerate()
     {
-        omit_sequential_indices(Rc::make_mut(&mut object.mesh));
-        object.geometry_hash = Some(
-            board_key
-                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                .wrapping_add(slot as u64),
-        );
-        object.cached_fingerprint = Some(mesh_fingerprint(object));
+        let _finalize_span = PerfSpan::new("bs:board_finalize");
+        for (slot, object) in std::iter::once(&mut board_body)
+            .chain(&mut selection_strokes)
+            .chain(&mut batched)
+            .enumerate()
+        {
+            omit_sequential_indices(Rc::make_mut(&mut object.mesh));
+            object.geometry_hash = Some(
+                board_key
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    .wrapping_add(slot as u64),
+            );
+            object.cached_fingerprint = Some(mesh_fingerprint(object));
+        }
     }
     Ok(CachedBoardMeshes {
         board_body,
@@ -454,6 +476,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 explode: explode_offset(stack_index_with_ranks(&stack_ranks, "pcb")),
                 board_style: input.board_style.clone(),
             });
+            let selection_color = srgba(board_selection_color(&input.theme));
             output.objects.extend(
                 std::iter::once(&cached.board_body)
                     .chain(
@@ -462,8 +485,19 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                             .iter()
                             .filter(|layer| !hidden(&layer.groups[1])),
                     )
-                    .chain(&cached.selection_strokes)
                     .cloned()
+                    .chain(cached.selection_strokes.iter().cloned().map(|mut object| {
+                        object.color = selection_color;
+                        if let Some(fp) = &mut object.cached_fingerprint {
+                            fp.material[0] = u32::from_le_bytes([
+                                selection_color.r,
+                                selection_color.g,
+                                selection_color.b,
+                                selection_color.a,
+                            ]);
+                        }
+                        object
+                    }))
                     .map(|mut object| {
                         object.base_transform = pcb_transform;
                         object.pcb_placed = true;
@@ -964,7 +998,7 @@ fn mesh_object(
     Ok(object)
 }
 
-fn srgba(color: [f32; 4]) -> Srgba {
+pub(super) fn srgba(color: [f32; 4]) -> Srgba {
     let [r, g, b, a] = color.map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8);
     Srgba::new(r, g, b, a)
 }

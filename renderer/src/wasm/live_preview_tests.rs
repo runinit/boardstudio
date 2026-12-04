@@ -1086,3 +1086,89 @@ fn scene_packet_preserves_point_arrays_defaults_and_numeric_validation() {
     .into();
     assert!(serde_wasm_bindgen::from_value::<SceneInput>(malformed).is_err());
 }
+
+#[wasm_bindgen_test]
+fn pcb_board_cache_ignores_theme_while_updating_selection_color() {
+    let make_board = || BoardInput {
+        thickness: 1.6,
+        contours: vec![ContourInput {
+            points: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 12.0], [0.0, 12.0]],
+            hole: false,
+        }],
+        ..Default::default()
+    };
+    let board = make_board();
+    assert_eq!(
+        scene::board_local_fingerprint(&board, "pcb", "light"),
+        scene::board_local_fingerprint(&board, "pcb", "dark"),
+        "pcb board_local_fingerprint must ignore theme"
+    );
+    assert_ne!(
+        scene::board_local_fingerprint(&board, "layout", "light"),
+        scene::board_local_fingerprint(&board, "layout", "dark"),
+        "layout board_local_fingerprint must include theme"
+    );
+
+    let light_scene = scene::build_scene(SceneInput {
+        revision: 1,
+        theme: "light".into(),
+        board_style: "pcb".into(),
+        board: Some(make_board()),
+        ..Default::default()
+    })
+    .unwrap();
+    let cache_len_after_light = scene::board_mesh_cache_len();
+
+    let dark_scene = scene::build_scene(SceneInput {
+        revision: 2,
+        theme: "dark".into(),
+        board_style: "pcb".into(),
+        board: Some(make_board()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        scene::board_mesh_cache_len(),
+        cache_len_after_light,
+        "toggling theme in pcb style must hit BOARD_MESH_CACHE without rebuilding"
+    );
+
+    let light_pcb = light_scene
+        .objects
+        .iter()
+        .find(|o| o.id == "pcb")
+        .expect("light pcb");
+    let dark_pcb = dark_scene
+        .objects
+        .iter()
+        .find(|o| o.id == "pcb")
+        .expect("dark pcb");
+    assert!(
+        Rc::ptr_eq(&light_pcb.mesh, &dark_pcb.mesh),
+        "cached board_body mesh Rc must be reused across theme toggle"
+    );
+
+    let light_sel = light_scene
+        .objects
+        .iter()
+        .find(|o| o.id == "pcb-selection")
+        .expect("light pcb-selection");
+    let dark_sel = dark_scene
+        .objects
+        .iter()
+        .find(|o| o.id == "pcb-selection")
+        .expect("dark pcb-selection");
+    assert_eq!(
+        light_sel.color,
+        scene::srgba(scene::board_selection_color("light"))
+    );
+    assert_eq!(
+        dark_sel.color,
+        scene::srgba(scene::board_selection_color("dark"))
+    );
+    assert_ne!(light_sel.color, dark_sel.color);
+    assert!(
+        light_sel.cached_fingerprint != dark_sel.cached_fingerprint,
+        "selection stroke cached_fingerprint must reflect updated theme color"
+    );
+}

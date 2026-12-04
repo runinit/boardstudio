@@ -22,6 +22,7 @@ SITE = Path(__file__).resolve().parents[1] / "web/target/site"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TABS = ("Layout", "PCB", "Keymap", "Keycaps", "Case", "Parts")
 TAB_PHASES = ("cold tabs", "warm tabs")
+SCENARIOS = ("default", "edit-to-case", "all")
 DEMOS = ("Split 42", "Studio 60", "Macro 12")
 CANVAS = 'canvas[data-renderer-state="active"][data-render-submissions]'
 DESIGN_CANVAS = f'#stage-3d {CANVAS}'
@@ -555,6 +556,42 @@ def pan(browser):
             "targetBefore": result["before"], "targetAfter": result["after"]}
 
 
+def run_layout_edit_to_case(browser, run_action, prep_step, settle_ms):
+    """Edit a key in Layout (kicking off a mechanical job) and immediately open Case."""
+    prep_step(lambda: measure(browser, tab("Layout"), active("Layout")))
+    if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
+        prep_step(lambda: measure(browser, VIEW_2D, "#stage-2d svg"))
+    # Wait for any prior mechanical job to finish so the edit triggers a fresh one.
+    settle_with_loaf(browser, max(settle_ms, 1000))
+    key_hit = '#stage-2d svg [data-geometry="scene-part"]:has([data-geometry="keycap"]) [data-geometry="part-hit-area"]'
+    key_selected = '#stage-2d svg [data-geometry="keycap"][data-selected="true"]'
+    prep_step(lambda: measure(browser, key_hit, key_selected))
+
+    def edit_and_open_case():
+        nudged = browser.execute_sync("""
+            const svg = document.querySelector('#stage-2d svg[role="group"]');
+            if (!svg) return false;
+            svg.focus();
+            svg.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true,
+            }));
+            svg.dispatchEvent(new KeyboardEvent('keyup', {
+                key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true,
+            }));
+            return true;
+        """)
+        if not nudged:
+            raise RuntimeError("Layout 2D SVG canvas missing for edit-to-case scenario")
+        return measure(
+            browser,
+            tab("Case"),
+            active("Case"),
+            content_ready=TAB_READY["Case"],
+        )
+
+    run_action("edit-to-case", "Layout edit → Case", edit_and_open_case)
+
+
 def run(
     browser,
     url,
@@ -562,6 +599,7 @@ def run(
     demo_name="Split 42",
     settle_ms=0,
     include_open=False,
+    scenario="default",
     trace_target=None,
     trace_out=None,
     expect_gpu=False,
@@ -623,72 +661,75 @@ def run(
         record_row=include_open,
     )
 
-    for cycle in TAB_PHASES:
-        for previous, following in zip(TABS, (*TABS[1:], TABS[0])):
-            run_action(
-                cycle,
-                f"{previous} → {following}",
-                lambda following=following: measure(
-                    browser,
-                    tab(following),
-                    active(following),
-                    content_ready=TAB_READY.get(following),
-                ),
-            )
+    if scenario in ("default", "all"):
+        for cycle in TAB_PHASES:
+            for previous, following in zip(TABS, (*TABS[1:], TABS[0])):
+                run_action(
+                    cycle,
+                    f"{previous} → {following}",
+                    lambda following=following: measure(
+                        browser,
+                        tab(following),
+                        active(following),
+                        content_ready=TAB_READY.get(following),
+                    ),
+                )
 
-    # The demo leaves profiles unassigned. Select a real mesh workload for the
-    # 3D roundtrip after measuring the untouched demo's tab cycle.
-    cherry = '[aria-label="Common profiles"] button:first-child'
-    prep_step(lambda: measure(browser, tab("Keycaps"), cherry))
-    prep_step(lambda: measure(browser, cherry, '[aria-pressed="true"]', target_state=True))
-    prep_step(lambda: measure(browser, tab("Layout"), active("Layout")))
+        # The demo leaves profiles unassigned. Select a real mesh workload for the
+        # 3D roundtrip after measuring the untouched demo's tab cycle.
+        cherry = '[aria-label="Common profiles"] button:first-child'
+        prep_step(lambda: measure(browser, tab("Keycaps"), cherry))
+        prep_step(lambda: measure(browser, cherry, '[aria-pressed="true"]', target_state=True))
+        prep_step(lambda: measure(browser, tab("Layout"), active("Layout")))
 
-    run_action("3D", "Layout 2D → 3D", lambda: measure(browser, VIEW_3D, DESIGN_CANVAS))
-    run_action("3D", "Layout 3D → Case", lambda: measure(browser, tab("Case"), CASE_CANVAS))
-    run_action(
-        "3D",
-        "Case → Layout 3D",
-        lambda: measure(browser, tab("Layout"), f"body:has({active('Layout')}) {DESIGN_CANVAS}", enter_3d=True),
-    )
-    run_action("interaction", "Layout 3D right-drag pan", lambda: pan(browser))
-    run_action(
-        "3D",
-        "Layout 3D → Keycaps 3D",
-        lambda: measure(browser, tab("Keycaps"), f"body:has({active('Keycaps')}) {DESIGN_CANVAS}", enter_3d=True),
-    )
-    prep_step(lambda: measure(browser, VIEW_2D, KEY))
-    selected = '[aria-pressed="true"]'
-    run_action(
-        "interaction",
-        "Keycaps key click",
-        lambda: measure(browser, f"{KEY}:not({selected})", selected, target_state=True),
-    )
-
-    prep_step(lambda: measure(browser, tab("Keymap"), active("Keymap")))
-    if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
+        run_action("3D", "Layout 2D → 3D", lambda: measure(browser, VIEW_3D, DESIGN_CANVAS))
+        run_action("3D", "Layout 3D → Case", lambda: measure(browser, tab("Case"), CASE_CANVAS))
+        run_action(
+            "3D",
+            "Case → Layout 3D",
+            lambda: measure(browser, tab("Layout"), f"body:has({active('Layout')}) {DESIGN_CANVAS}", enter_3d=True),
+        )
+        run_action("interaction", "Layout 3D right-drag pan", lambda: pan(browser))
+        run_action(
+            "3D",
+            "Layout 3D → Keycaps 3D",
+            lambda: measure(browser, tab("Keycaps"), f"body:has({active('Keycaps')}) {DESIGN_CANVAS}", enter_3d=True),
+        )
         prep_step(lambda: measure(browser, VIEW_2D, KEY))
-    keymap_selected = '[class~="[&>rect]:fill-selected"]'
-    run_action(
-        "interaction",
-        "Keymap key click",
-        lambda: measure(browser, f"{KEY}:not({keymap_selected})", keymap_selected, target_state=True),
-    )
-    prep_step(lambda: measure(browser, tab("PCB"), active("PCB")))
-    if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
-        prep_step(lambda: measure(browser, VIEW_2D, '#stage-2d svg'))
-    if browser.execute_sync("""
-        const btn = [...document.querySelectorAll('button,[role="button"]')]
-            .find(el => el.textContent.trim().startsWith('Nets') && el.getAttribute('aria-expanded') === 'false');
-        if (btn) btn.click();
-        const el = document.querySelector(arguments[0]);
-        return Boolean(el && el.getClientRects().length);
-    """, f"{NET}:not({selected})"):
-        settle_with_loaf(browser, settle_ms)
+        selected = '[aria-pressed="true"]'
         run_action(
             "interaction",
-            "PCB net click",
-            lambda: measure(browser, f"{NET}:not({selected})", selected, target_state=True),
+            "Keycaps key click",
+            lambda: measure(browser, f"{KEY}:not({selected})", selected, target_state=True),
         )
+
+        prep_step(lambda: measure(browser, tab("Keymap"), active("Keymap")))
+        if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
+            prep_step(lambda: measure(browser, VIEW_2D, KEY))
+        keymap_selected = '[class~="[&>rect]:fill-selected"]'
+        run_action(
+            "interaction",
+            "Keymap key click",
+            lambda: measure(browser, f"{KEY}:not({keymap_selected})", keymap_selected, target_state=True),
+        )
+        prep_step(lambda: measure(browser, tab("PCB"), active("PCB")))
+        if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
+            prep_step(lambda: measure(browser, VIEW_2D, '#stage-2d svg'))
+        if browser.execute_sync("""
+            const btn = [...document.querySelectorAll('button,[role="button"]')]
+                .find(el => el.textContent.trim().startsWith('Nets') && el.getAttribute('aria-expanded') === 'false');
+            if (btn) btn.click();
+            const el = document.querySelector(arguments[0]);
+            return Boolean(el && el.getClientRects().length);
+        """, f"{NET}:not({selected})"):
+            settle_with_loaf(browser, settle_ms)
+            run_action(
+                "interaction",
+                "PCB net click",
+                lambda: measure(browser, f"{NET}:not({selected})", selected, target_state=True),
+            )
+    if scenario in ("edit-to-case", "all"):
+        run_layout_edit_to_case(browser, run_action, prep_step, settle_ms)
     return results
 
 
@@ -825,8 +866,9 @@ def benchmark(
     *,
     demo_name="Split 42",
     settle_ms=0,
-    chrome_args=(),
     include_open=False,
+    scenario="default",
+    chrome_args=(),
     profile_dir=None,
     use_swiftshader=True,
     trace_target=None,
@@ -846,6 +888,7 @@ def benchmark(
             demo_name=demo_name,
             settle_ms=settle_ms,
             include_open=include_open,
+            scenario=scenario,
             trace_target=trace_target,
             trace_out=trace_out,
             expect_gpu=not use_swiftshader,
@@ -859,7 +902,8 @@ def main():
     parser.add_argument("--site", type=Path, default=SITE, help="packaged site directory")
     parser.add_argument("--demo", action="append", help="demo keyboard name to benchmark (repeatable; default: Split 42)")
     parser.add_argument("--all-demos", action="store_true", help="benchmark Split 42, Studio 60, and Macro 12")
-    parser.add_argument("--settle-ms", type=int, default=0, help="milliseconds to settle after each action (default: 0)")
+    parser.add_argument("--settle-ms", type=int, default=0, help="milliseconds to settle after each action (default: 0; e.g. 300 for real dwell)")
+    parser.add_argument("--scenario", choices=SCENARIOS, default="default", help="benchmark scenario: default, edit-to-case (Layout edit -> open Case), or all")
     parser.add_argument("--repeats", type=int, default=1, help="fresh-browser runs per demo; >1 prints per-row medians (default: 1)")
     parser.add_argument("--disable-gpu-rasterization", action="store_true", help="launch Chrome with --disable-gpu-rasterization (CPU 2D Skia)")
     parser.add_argument("--gpu", action="store_true", help="use real GPU instead of SwiftShader (omits --use-angle=swiftshader, adds --ignore-gpu-blocklist --enable-gpu; fails on SwiftShader fallback)")
@@ -907,8 +951,9 @@ def main():
                         handler,
                         demo_name=demo_name,
                         settle_ms=args.settle_ms,
-                        chrome_args=chrome_args,
                         include_open=args.include_open,
+                        scenario=args.scenario,
+                        chrome_args=chrome_args,
                         profile_dir=profile_dir,
                         use_swiftshader=use_swiftshader,
                         trace_target=args.trace if run_index == 0 else None,
