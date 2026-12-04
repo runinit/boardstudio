@@ -293,11 +293,12 @@ def embed_offline_worker(site: Path, worker_dir: Path = OFFLINE_WORKER) -> None:
     )
 
 
-def dx_command(route: str, *, release: bool, fast: bool) -> list[str]:
+def dx_command(route: str, *, release: bool, fast: bool, bench: bool = False) -> list[str]:
     command = ["dx", "build", "--web", "--base-path", ROUTES[route], *DX_FLAGS,
                "--no-default-features", "--features", "page", "--cargo-args=--locked"]
     if release:
-        command[3:3] = ["--release", "--debug-symbols", "false"]
+        # `wasm-bench` inherits `release`, so dx still writes the page under `.../release/web/public`.
+        command[3:3] = ["--release", *(["--profile", "wasm-bench"] if bench else []), "--debug-symbols", "false"]
     elif fast:
         # The checked build shares the `wasm-check` profile with every wasm test build.
         command[3:3] = ["--profile", "wasm-check", "--debug-symbols", "false"]
@@ -334,19 +335,25 @@ def page_tools(quiet: bool = False) -> tuple[Path, Path, str] | None:
     return None
 
 
-def cargo_page_artifact() -> Path:
+def cargo_messages(command: list[str], *, cwd=ROOT, env=None) -> list[dict]:
+    """Run a `--message-format=json` Cargo build and return its JSON messages."""
     out = sys.stdout
-    print("$ " + " ".join(PAGE_CARGO), file=out, flush=True)
+    print("$ " + " ".join(command), file=out, flush=True)
     fd = browser_tools._inherited_build_lock()
-    result = subprocess.run(PAGE_CARGO, cwd=ROOT, text=True, capture_output=True,
+    result = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True,
                             pass_fds=() if fd is None else (fd,))
-    artifacts = [Path(executable) for message in cargo_json.messages(result.stdout, out)
-                 if (executable := cargo_json.wasm_executable(message, kind="bin", name="boardstudio-web"))
-                 and Path(message["manifest_path"]) == WEB / "Cargo.toml"]
+    messages = list(cargo_json.messages(result.stdout, out))
     out.write(result.stderr)
     out.flush()
     if result.returncode:
-        raise subprocess.CalledProcessError(result.returncode, PAGE_CARGO)
+        raise subprocess.CalledProcessError(result.returncode, command)
+    return messages
+
+
+def cargo_page_artifact() -> Path:
+    artifacts = [Path(executable) for message in cargo_messages(PAGE_CARGO)
+                 if (executable := cargo_json.wasm_executable(message, kind="bin", name="boardstudio-web"))
+                 and Path(message["manifest_path"]) == WEB / "Cargo.toml"]
     if len(artifacts) != 1 or not artifacts[0].is_file():
         raise FileNotFoundError(f"expected one existing boardstudio-web wasm artifact from Cargo, got {artifacts}")
     return artifacts[0]
@@ -507,6 +514,64 @@ def fast_provider(name, output, package, feature, target, bindgen):
     stamp.write_text(json.dumps({"key": key, "outputs": product_hashes()}))
 
 
+def release_provider_stamp(name):
+    return WEB / "target/providers" / ("." + name + ".release.json")
+
+
+def wasm_pack_tools() -> list[str]:
+    """Versions of the tools a release `wasm-pack build` runs: itself, the locked wasm-bindgen and wasm-opt."""
+    def version(tool):
+        try:
+            return subprocess.run([str(tool), "--version"], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            return None
+    cache = Path(os.environ.get("WASM_PACK_CACHE")
+                 or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / ".wasm-pack")
+    # wasm-pack downloads its pinned binaryen on first use; until then no wasm-opt is listed.
+    return [version("wasm-pack"), wasm_bindgen_tools.locked_version(ROOT),
+            *(version(tool) for tool in sorted(cache.glob("wasm-opt-*/bin/wasm-opt")))]
+
+
+def release_provider(command: list[str], env=None) -> None:
+    """Run a release `wasm-pack build` only when its raw WASM, tools, arguments or outputs changed.
+
+    wasm-opt dominates the release provider build, so Cargo builds the library first (as wasm-pack
+    would, from the crate directory) and the raw WASM is hashed before the next provider's build can
+    overwrite it: the three workers share one `boardstudio_web.wasm` output path.
+    """
+    crate = ROOT / command[2]
+    name = command[command.index("--out-name") + 1]
+    output = crate / command[command.index("--out-dir") + 1]
+    # wasm-pack forwards the arguments after its profile flag to `cargo build --lib`.
+    cargo = ["cargo", "build", "--lib", "--release", "--target", "wasm32-unknown-unknown",
+             *command[command.index("--release") + 1:], "--message-format=json"]
+    artifacts = {Path(filename) for message in cargo_messages(cargo, cwd=crate, env=env)
+                 if message.get("reason") == "compiler-artifact" and "cdylib" in message["target"]["kind"]
+                 and Path(message["manifest_path"]) == crate / "Cargo.toml"
+                 for filename in message["filenames"] if filename.endswith(".wasm")}
+    if len(artifacts) != 1:
+        raise FileNotFoundError(f"expected one {name} wasm artifact from Cargo, got {sorted(artifacts)}")
+    wasm = artifacts.pop()
+    wasm_hash = hashlib.sha256(wasm.read_bytes()).hexdigest()
+    stamp = release_provider_stamp(name)
+
+    def state():
+        outputs = {path.relative_to(output).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                   for path in sorted(output.rglob("*")) if path.is_file()} if output.is_dir() else {}
+        return {"wasm": wasm_hash, "command": command, "tools": wasm_pack_tools(), "outputs": outputs}
+
+    if stamp.is_file() and stamp_matches(stamp, state):
+        print(f"build-web: reusing release {name} (unchanged WASM, tools and outputs)", flush=True)
+        return
+    stamp.unlink(missing_ok=True)
+    run(command, env=env)
+    if hashlib.sha256(wasm.read_bytes()).hexdigest() != wasm_hash:
+        print(f"build-web: wasm-pack rebuilt {wasm} with other bytes; not stamping {name}", file=sys.stderr)
+        return
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps(state()))
+
+
 def bake_bundled_step():
     """Skip Node only when all bake inputs and generated sidecars match the last run."""
     providers = WEB / "target/providers"
@@ -574,7 +639,9 @@ def prepare_runtime_providers(fast=False):
         if name in handled:
             continue
         fast_provider_stamp(name).unlink(missing_ok=True)
-        if name in targets:
+        if not fast:
+            release_provider(command, env=dict(os.environ, CARGO_TARGET_DIR=str(targets[name])) if name in targets else None)
+        elif name in targets:
             run(command, env=dict(os.environ, CARGO_TARGET_DIR=str(targets[name])))
         else:
             run(command)
@@ -593,7 +660,7 @@ def prepare_runtime_providers(fast=False):
 
 
 def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES, fast=False,
-          max_page_wasm_bytes=None):
+          max_page_wasm_bytes=None, bench=False, reuse_page=False):
     output = output.resolve()
     tools = page_tools() if fast and not release else None
     profile = "release" if release else "debug"
@@ -602,14 +669,22 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
     if tools and IN_OVERLAP_ENV not in os.environ:
         run([str(tools[0]), "-i", "tailwind.css", "-o", "assets/tailwind.css"], cwd=WEB)
     for route in routes:
-        if tools:
-            public = PAGE_TARGET / route / "public"
+        public = PAGE_TARGET / route / "public" if tools else ROOT / f"target/dx/boardstudio-web/{profile}/web/public"
+        # dx builds every route into one directory, so record which base path the dx page was built for.
+        dx_route = None if tools else public.parent / ".boardstudio-route"
+        if reuse_page:
+            if not (public / "index.html").is_file() or (dx_route and not (
+                    dx_route.is_file() and dx_route.read_text() == route)):
+                raise FileNotFoundError(f"--reuse-page needs a prior {route} page build at {public}")
+            print(f"build-web: reusing page {public}", flush=True)
+        elif tools:
             plain_page(route, tools, public)
         else:
-            public = ROOT / f"target/dx/boardstudio-web/{profile}/web/public"
+            dx_route.unlink(missing_ok=True)
             if public.exists():
                 shutil.rmtree(public)
-            run(dx_command(route, release=release, fast=fast), cwd=WEB)
+            run(dx_command(route, release=release, fast=fast, bench=bench), cwd=WEB)
+            dx_route.write_text(route)
         site = package_route(output, public, route, fast=fast)
         if max_page_wasm_bytes is not None:
             check_page_wasm_budget(site, max_page_wasm_bytes)
@@ -623,6 +698,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="directory for site-root and site-subpath builds")
     parser.add_argument("--debug", action="store_true", help="build Dioxus without release optimization")
     parser.add_argument("--fast", action="store_true", help="checked build without wasm-opt")
+    parser.add_argument("--bench", action="store_true",
+                        help="release page with the faster-linking `wasm-bench` profile (thin LTO); local benchmarks only")
+    parser.add_argument("--reuse-page", action="store_true",
+                        help="skip the page build and re-stage providers and assets around the last built page")
     parser.add_argument("--skip-providers", action="store_true",
                         help="reuse already generated provider files in the working tree")
     parser.add_argument("--routes", default=",".join(DEFAULT_ROUTES),
@@ -637,6 +716,8 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [name for name in routes if name not in ROUTES]
     if unknown or not routes:
         parser.error(f"--routes must name one or more of: {', '.join(ROUTES)}")
+    if args.bench and (args.debug or args.fast):
+        parser.error("--bench builds the release page; it cannot be combined with --debug or --fast")
     try:
         budget = args.max_page_wasm_bytes
         if budget is None and os.environ.get("BOARDSTUDIO_MAX_PAGE_WASM_BYTES"):
@@ -646,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             build(args.output, release=not (args.debug or args.fast),
                   prepare_providers=not args.skip_providers, routes=routes, fast=args.fast,
-                  max_page_wasm_bytes=budget)
+                  max_page_wasm_bytes=budget, bench=args.bench, reuse_page=args.reuse_page)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"build-web: {error}", file=sys.stderr)
         return error.returncode if isinstance(error, subprocess.CalledProcessError) else 1

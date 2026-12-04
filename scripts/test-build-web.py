@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -279,6 +280,147 @@ class BuildWebTests(unittest.TestCase):
             (output / "worker.js").unlink()
             build()
             self.assertEqual(sum(call[0] == str(bindgen) for call in calls), 5)
+
+    def test_release_provider_runs_wasm_pack_only_when_wasm_tools_or_outputs_change(self):
+        root, web = self.root, self.root / "web"
+        wasm = self.write("target/wasm32-unknown-unknown/release/boardstudio_web.wasm", b"one")
+        output = web / "target/providers/cad-worker"
+        command = ["wasm-pack", "build", str(web), "--target", "web", "--out-name", "m1_cad_worker",
+                   "--out-dir", str(output), "--release", "--locked", "--no-default-features",
+                   "--features", "cad-worker"]
+        tools = ["wasm-pack 0.15.0", "0.2.129", "wasm-opt version 117"]
+        cargo_calls, packs = [], []
+
+        def cargo(command, *, cwd, env):
+            cargo_calls.append((command, cwd, env))
+            return [{"reason": "compiler-artifact", "manifest_path": str(web / "Cargo.toml"),
+                     "target": {"kind": ["cdylib", "rlib"]}, "filenames": [str(wasm), str(wasm) + ".rlib"]},
+                    {"reason": "compiler-artifact", "manifest_path": str(root / "other/Cargo.toml"),
+                     "target": {"kind": ["cdylib"]}, "filenames": [str(root / "other.wasm")]}]
+
+        def pack(command, *, env):
+            packs.append(env)
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "m1_cad_worker.js").write_text("js")
+            (output / "m1_cad_worker_bg.wasm").write_bytes(b"opt:" + wasm.read_bytes())
+
+        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", web), \
+             patch.object(BUILD, "cargo_messages", side_effect=cargo), \
+             patch.object(BUILD, "run", side_effect=pack), \
+             patch.object(BUILD, "wasm_pack_tools", side_effect=lambda: list(tools)):
+            def build():
+                BUILD.release_provider(command, env={"CARGO_TARGET_DIR": "workers"})
+            build()
+            build()
+            self.assertEqual(len(packs), 1)
+            self.assertEqual(len(cargo_calls), 2)
+            cargo_command, cwd, env = cargo_calls[0]
+            # Cargo runs as wasm-pack would, so wasm-pack's own `cargo build` is then a no-op.
+            self.assertEqual(cargo_command, ["cargo", "build", "--lib", "--release", "--target", "wasm32-unknown-unknown",
+                                             "--locked", "--no-default-features", "--features", "cad-worker",
+                                             "--message-format=json"])
+            self.assertEqual((cwd, env, packs[0]), (web, {"CARGO_TARGET_DIR": "workers"}, {"CARGO_TARGET_DIR": "workers"}))
+            self.assertTrue(BUILD.release_provider_stamp("m1_cad_worker").is_file())
+            self.assertFalse(any(output.glob(".*")), "the stamp must live outside the staged output")
+            wasm.write_bytes(b"two")
+            build()
+            tools[2] = "wasm-opt version 118"
+            build()
+            (output / "m1_cad_worker.js").write_text("fast build overwrote it")
+            build()
+            (output / "m1_cad_worker_bg.wasm").unlink()
+            build()
+            self.assertEqual(len(packs), 5)
+            BUILD.release_provider([*command[:-1], "service-worker"], env={"CARGO_TARGET_DIR": "workers"})
+            self.assertEqual(len(packs), 6, "different wasm-pack arguments must not reuse the stamp")
+            self.assertEqual((output / "m1_cad_worker_bg.wasm").read_bytes(), b"opt:two")
+
+    def test_release_provider_does_not_stamp_when_wasm_pack_changes_the_raw_wasm(self):
+        root, web = self.root, self.root / "web"
+        wasm = self.write("target/boardstudio_renderer.wasm", b"ours")
+        command = ["wasm-pack", "build", "renderer", "--target", "web", "--out-dir", "pkg",
+                   "--out-name", "boardstudio_renderer_wasm", "--release", "--locked"]
+        def cargo(command, *, cwd, env):
+            self.assertEqual(cwd, root / "renderer")
+            return [{"reason": "compiler-artifact", "manifest_path": str(root / "renderer/Cargo.toml"),
+                     "target": {"kind": ["cdylib"]}, "filenames": [str(wasm)]}]
+        def pack(command, *, env):
+            (root / "renderer/pkg").mkdir(parents=True, exist_ok=True)
+            wasm.write_bytes(b"wasm-pack rebuilt it")
+        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", web), \
+             patch.object(BUILD, "cargo_messages", side_effect=cargo), \
+             patch.object(BUILD, "run", side_effect=pack) as run, \
+             patch.object(BUILD, "wasm_pack_tools", return_value=[]):
+            BUILD.release_provider(command)
+            self.assertEqual(run.call_count, 1)
+            self.assertFalse(BUILD.release_provider_stamp("boardstudio_renderer_wasm").exists())
+
+    def test_release_providers_go_through_the_stamp_and_fast_fallback_does_not(self):
+        root = self.root
+        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+             patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+             patch.object(BUILD, "run") as run, patch.object(BUILD, "release_provider") as release, \
+             patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
+             patch.object(BUILD, "bake_bundled_step"), patch.object(BUILD, "_stage_provider_entries"):
+            BUILD.prepare_runtime_providers(fast=False)
+            self.assertEqual([call.args[0][command_index] for call in release.call_args_list
+                              for command_index in [call.args[0].index("--out-name") + 1]],
+                             ["m1_cad_worker", "boardstudio_mechanical_worker", "boardstudio_offline_worker",
+                              "boardstudio_renderer_wasm"])
+            for call in release.call_args_list[:3]:
+                self.assertEqual(call.kwargs["env"]["CARGO_TARGET_DIR"], str(root / "target/wasm-workers"))
+            self.assertIsNone(release.call_args_list[3].kwargs["env"])
+            self.assertFalse(any(call.args[0][0] == "wasm-pack" for call in run.call_args_list))
+            release.reset_mock()
+            BUILD.prepare_runtime_providers(fast=True)
+            release.assert_not_called()
+
+    def test_reuse_page_restages_without_rebuilding_and_needs_a_matching_page(self):
+        root = self.root
+        public = root / "target/dx/boardstudio-web/release/web/public"
+        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+             patch.object(BUILD, "prepare_runtime_providers") as providers, \
+             patch.object(BUILD, "run") as run, \
+             patch.object(BUILD, "package_route", return_value=root / "site") as package:
+            def build(routes=("subpath",)):
+                BUILD.build(root / "output", routes=routes, reuse_page=True)
+            with self.assertRaisesRegex(FileNotFoundError, "--reuse-page needs a prior subpath page build"):
+                build()
+            self.write("target/dx/boardstudio-web/release/web/public/index.html", b"page")
+            with self.assertRaises(FileNotFoundError):
+                build()  # a dx page without its route record could carry another base path
+            (public.parent / ".boardstudio-route").write_text("root")
+            with self.assertRaises(FileNotFoundError):
+                build()
+            (public.parent / ".boardstudio-route").write_text("subpath")
+            build()
+            run.assert_not_called()
+            package.assert_called_with(root / "output", public, "subpath", fast=False)
+            self.assertEqual((public / "index.html").read_bytes(), b"page")
+            self.assertEqual(providers.call_count, 4)
+
+            def dx(command, *, cwd):
+                public.mkdir(parents=True, exist_ok=True)
+                (public / "index.html").write_text("root page")
+            run.side_effect = dx
+            BUILD.build(root / "output", routes=("root",))
+            self.assertEqual((public.parent / ".boardstudio-route").read_text(), "root")
+            build(("root",))
+            self.assertEqual(run.call_count, 1)
+
+    def test_bench_builds_the_release_page_with_the_wasm_bench_profile(self):
+        bench = BUILD.dx_command("subpath", release=True, fast=False, bench=True)
+        self.assertEqual(bench[3:8], ["--release", "--profile", "wasm-bench", "--debug-symbols", "false"])
+        profiles = tomllib.loads((BUILD.ROOT / "Cargo.toml").read_text())["profile"]
+        self.assertEqual(profiles["wasm-bench"], {"inherits": "release", "lto": "thin", "codegen-units": 16})
+        with patch.object(BUILD, "build") as build:
+            self.assertEqual(BUILD.main(["--bench", "--reuse-page"]), 0)
+        self.assertTrue(build.call_args.kwargs["bench"])
+        self.assertTrue(build.call_args.kwargs["reuse_page"])
+        self.assertTrue(build.call_args.kwargs["release"])
+        for flag in ("--fast", "--debug"):
+            with self.assertRaises(SystemExit):
+                BUILD.main(["--bench", flag])
 
     def test_fast_packaging_reuses_unchanged_site_and_repairs_changes(self):
         root = self.root

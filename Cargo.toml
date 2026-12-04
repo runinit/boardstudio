@@ -193,6 +193,8 @@ codegen-units = 1
 lto = "fat"
 opt-level = 2
 panic = "abort"
+# Not "symbols": wasm-ld's --strip-all also drops the `target_features` section, and wasm-pack's
+# wasm-opt then rejects the module ("Bulk memory operations require bulk memory").
 strip = "debuginfo"
 
 # Renderer-only 3D/tessellation stack (absent from the page dependency graph, verified via
@@ -212,6 +214,13 @@ opt-level = "z"
 
 [profile.release.package.lyon_tessellation]
 opt-level = "z"
+
+# Local benchmark page builds only (`build-web.py --bench`): release codegen with a parallel,
+# faster-linking thin LTO. Never ship it; size and speed differ from `release`.
+[profile.wasm-bench]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
 
 # The profile for every wasm build `scripts/check.py` makes: the packaged page
 # (`build-web.py --fast`), the page tests and each crate's `wasm-pack test`. With the wasm rustflags

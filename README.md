@@ -43,7 +43,11 @@ python3 scripts/serve-web.py web/target/site 4173
 
 `--fast` skips `wasm-opt` for runtime providers and builds the Dioxus page without
 release optimization. Use `python3 scripts/build-web.py` for the optimized release
-build.
+build; it reruns `wasm-pack` for a release provider only when that provider's raw WASM,
+tools or staged outputs changed. For local performance benchmarks, `--bench` builds the
+release page with the faster-linking thin-LTO `wasm-bench` profile (never ship it), and
+`--reuse-page` re-stages providers and assets around the last built page without
+rebuilding it.
 
 The build creates `web/target/site/site-subpath/boardstudio`, the `/boardstudio/` route
 GitHub Pages publishes. Add `--routes subpath,root` to also package the root route in

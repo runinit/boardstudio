@@ -100,10 +100,16 @@ class CachePolicyTests(unittest.TestCase):
             ):
                 self.assertEqual(save_if(step, **ctx), expected, f"{name}: {label}")
 
-    def test_release_build_never_saves(self):
+    def test_release_build_saves_its_own_cache_only_on_main(self):
         [step] = cache_steps(job("release-build"))
-        for ctx in (push("refs/heads/main"), {**push("refs/heads/main"), "event": "workflow_dispatch"}, pull_request(MAIN_REPO)):
-            self.assertFalse(save_if(step, **ctx), "release-build restores the web cache; only `web` saves it")
+        for label, ctx, expected in (
+            ("push main", push("refs/heads/main"), True),
+            ("dispatch on main", {**push("refs/heads/main"), "event": "workflow_dispatch"}, True),
+            ("dispatch on a feature branch", {**push("refs/heads/feature"), "event": "workflow_dispatch"}, False),
+            ("push dev", push("refs/heads/dev"), False),
+            ("same-repo pull request", pull_request(MAIN_REPO), False),
+        ):
+            self.assertEqual(save_if(step, **ctx), expected, f"release-build: {label}")
 
     def test_cache_on_failure_stays_off(self):
         # post-if is `success() || CACHE_ON_FAILURE == 'true'`, which also runs on cancellation. With
@@ -146,10 +152,11 @@ class CachePolicyTests(unittest.TestCase):
             [step] = cache_steps(job(name))
             self.assertRegex(step, re.compile(r"^ +env-vars: ImageOS$", re.M), "image family must stay in the key")
 
-    def test_web_and_release_build_share_one_key(self):
+    def test_web_and_release_build_keep_separate_keys(self):
+        # Release units never match the web job's checked build, so each job caches its own target.
         [step] = cache_steps(job("web"))
         self.assertIn("shared-key: web\n", step)
-        self.assertIn("shared-key: web\n", cache_steps(job("release-build"))[0])
+        self.assertIn("shared-key: web-release\n", cache_steps(job("release-build"))[0])
 
     def test_single_web_job_gates_release(self):
         web = job("web")
