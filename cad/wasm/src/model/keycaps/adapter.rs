@@ -2,19 +2,31 @@
 
 use super::super::common::{BodyMeshData, MeshData};
 use super::{
-    empty_mesh,
+    BoundedCache, empty_mesh,
     mesh_template::{KeycapMeshTemplate, add_triangle, build_keycap_mesh_template},
     validate,
 };
 use boardstudio_contracts::{KeycapSpec as Spec, Side};
-use std::{cell::RefCell, collections::VecDeque};
+use std::{cell::RefCell, rc::Rc};
 
 const MAX_KEYCAPS_PER_REQUEST: usize = 4096;
 const MAX_CACHED_TEMPLATES: usize = 64;
 const MAX_CACHED_MESH_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CACHED_PRINTED_MESHES: usize = 128;
+const MAX_CACHED_PRINTED_MESH_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
-    static CACHE: RefCell<VecDeque<(String, KeycapMeshTemplate)>> = const { RefCell::new(VecDeque::new()) };
+    static CACHE: RefCell<BoundedCache<KeycapMeshTemplate>> =
+        const { RefCell::new(BoundedCache::new(MAX_CACHED_TEMPLATES, MAX_CACHED_MESH_BYTES)) };
+    static PRINTED_MESH_CACHE: RefCell<BoundedCache<Rc<MeshData>>> =
+        const { RefCell::new(BoundedCache::new(MAX_CACHED_PRINTED_MESHES, MAX_CACHED_PRINTED_MESH_BYTES)) };
+}
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+pub(super) fn clear_caches() {
+    CACHE.with(|cache| cache.borrow_mut().clear());
+    PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().clear());
+    super::printing::clear_caches();
 }
 
 pub(super) fn build(specs: &[Spec]) -> Result<Vec<BodyMeshData>, String> {
@@ -35,27 +47,43 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
     let mut bodies = Vec::new();
     for spec in specs {
         validate(spec)?;
-        let key = template_key(spec);
-        let template = CACHE.with(|cache| -> Result<KeycapMeshTemplate, String> {
-            let mut cache = cache.borrow_mut();
-            if let Some(index) = cache.iter().position(|(cached_key, _)| cached_key == &key) {
-                let Some((_, template)) = cache.remove(index) else {
-                    return Err("Keycap template cache changed while reading".into());
-                };
-                Ok(template)
-            } else {
-                build_keycap_mesh_template(spec)
-            }
-        })?;
+        let geom_key = geometry_key(spec);
+        let key = template_key_for(&geom_key, spec);
+
+        if printable
+            && let Some(printed) =
+                PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().get_cloned(&key))
+        {
+            let cap_mesh = placed_mesh(&printed, spec)?;
+            bodies.push(BodyMeshData {
+                id: format!("keycap:{}", spec.id),
+                name: spec.reference.clone(),
+                mesh: Rc::new(cap_mesh),
+            });
+            continue;
+        }
+
+        let template = match CACHE.with(|cache| cache.borrow_mut().take(&key)) {
+            Some(template) => template,
+            None => build_keycap_mesh_template(spec)?,
+        };
 
         let placed = (|| -> Result<(MeshData, Option<MeshData>), String> {
             let cap_mesh = if printable {
-                super::printing::mesh(&template, spec)
-                    .map_err(|error| format!("Keycap '{}' print failed: {error}", spec.id))?
+                let printed = Rc::new(
+                    super::printing::mesh_cached(&template, spec, &geom_key)
+                        .map_err(|error| format!("Keycap '{}' print failed: {error}", spec.id))?,
+                );
+                let bytes = mesh_bytes(&printed);
+                PRINTED_MESH_CACHE.with(|cache| {
+                    cache
+                        .borrow_mut()
+                        .insert(key.clone(), Rc::clone(&printed), bytes)
+                });
+                placed_mesh(&printed, spec)?
             } else {
-                display_cap_mesh(&template)
+                placed_mesh(&display_cap_mesh(&template), spec)?
             };
-            let cap_mesh = placed_mesh(&cap_mesh, spec)?;
             let legend = if printable {
                 None
             } else {
@@ -79,13 +107,13 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
         bodies.push(BodyMeshData {
             id: format!("keycap:{}", spec.id),
             name: spec.reference.clone(),
-            mesh: std::rc::Rc::new(cap_mesh),
+            mesh: Rc::new(cap_mesh),
         });
         if let Some(legend) = legend_mesh {
             bodies.push(BodyMeshData {
                 id: format!("keycap-legend:{}", spec.id),
                 name: format!("{} legend", spec.reference),
-                mesh: std::rc::Rc::new(legend),
+                mesh: Rc::new(legend),
             });
         }
 
@@ -94,7 +122,7 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
     Ok(bodies)
 }
 
-fn template_key(spec: &Spec) -> String {
+fn geometry_key(spec: &Spec) -> String {
     format!(
         "{:?}",
         (
@@ -108,33 +136,34 @@ fn template_key(spec: &Spec) -> String {
             spec.dish_depth,
             spec.spherical,
             spec.wall_thickness,
-            &spec.legend
         )
     )
 }
 
+fn template_key_for(geom_key: &str, spec: &Spec) -> String {
+    format!("{geom_key}|{:?}", spec.legend)
+}
+
+#[cfg(test)]
+fn template_key(spec: &Spec) -> String {
+    let geom_key = geometry_key(spec);
+    template_key_for(&geom_key, spec)
+}
+
+fn mesh_bytes(mesh: &MeshData) -> usize {
+    (mesh.positions.len() + mesh.normals.len()) * 4
+}
+
 fn template_bytes(template: &KeycapMeshTemplate) -> usize {
-    let bytes = |mesh: &MeshData| (mesh.positions.len() + mesh.normals.len()) * 4;
-    bytes(&template.shell)
-        + bytes(&template.stem)
-        + bytes(&template.socket)
-        + template.legend.as_ref().map(bytes).unwrap_or(0)
+    mesh_bytes(&template.shell)
+        + mesh_bytes(&template.stem)
+        + mesh_bytes(&template.socket)
+        + template.legend.as_ref().map(mesh_bytes).unwrap_or(0)
 }
 
 fn cache_template(key: String, template: KeycapMeshTemplate) {
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.push_back((key, template));
-        while cache.len() > MAX_CACHED_TEMPLATES
-            || cache
-                .iter()
-                .map(|(_, template)| template_bytes(template))
-                .sum::<usize>()
-                > MAX_CACHED_MESH_BYTES
-        {
-            cache.pop_front();
-        }
-    });
+    let bytes = template_bytes(&template);
+    CACHE.with(|cache| cache.borrow_mut().insert(key, template, bytes));
 }
 
 /// Keep shell, stems and socket floors as separate triangle components. They
@@ -174,7 +203,10 @@ fn placed_mesh(mesh: &MeshData, spec: &Spec) -> Result<MeshData, String> {
         ]
     };
 
-    let mut output = empty_mesh();
+    let mut output = MeshData {
+        positions: Vec::with_capacity(mesh.positions.len()),
+        normals: Vec::with_capacity(mesh.normals.len()),
+    };
     let mut checked = empty_mesh();
     for (positions, normals) in mesh
         .positions
@@ -411,12 +443,7 @@ mod tests {
         let key = template_key(&valid);
         assert_eq!(key, template_key(&collapsed));
         let collapse_result = build(&[collapsed]);
-        let cached_after_rejection = CACHE.with(|cache| {
-            cache
-                .borrow()
-                .iter()
-                .any(|(cached_key, _)| cached_key == &key)
-        });
+        let cached_after_rejection = CACHE.with(|cache| cache.borrow().contains(&key));
 
         assert!(
             matches!(overflow_result, Err(ref message) if message.contains("render precision")),
@@ -429,6 +456,57 @@ mod tests {
         assert!(
             cached_after_rejection,
             "a failed placement must preserve the valid local template in cache"
+        );
+    }
+
+    #[test]
+    fn printable_cache_reuses_identical_cap_across_poses_and_clears() {
+        clear_caches();
+        let first = flat_g20();
+        let mut second = first.clone();
+        second.id = "adapter-2".into();
+        second.reference = "A2".into();
+        second.pose.at.x = 19.05;
+        second.pose.at.y = -19.05;
+        second.pose.rotation = 90.0;
+        second.z = 5.0;
+
+        let batch = build_printable(&[first.clone(), second.clone()]).expect("printable batch");
+        assert_eq!(batch.len(), 2);
+        let key = template_key(&first);
+        assert!(PRINTED_MESH_CACHE.with(|cache| cache.borrow().contains(&key)));
+        assert_eq!(PRINTED_MESH_CACHE.with(|cache| cache.borrow().len()), 1);
+
+        clear_caches();
+        assert!(!PRINTED_MESH_CACHE.with(|cache| cache.borrow().contains(&key)));
+        let uncached_second = build_printable(&[second]).expect("uncached second cap");
+        assert_eq!(
+            batch[1]
+                .mesh
+                .positions
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            uncached_second[0]
+                .mesh
+                .positions
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            batch[1]
+                .mesh
+                .normals
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            uncached_second[0]
+                .mesh
+                .normals
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
         );
     }
 }

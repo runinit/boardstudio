@@ -13,5 +13,7 @@ pub use self::generated::{
     warm_exact_body_json,
 };
 pub use self::keycaps::build_keycaps;
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::keycaps::{NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native};
 pub use self::qualified::{AnalysisHandle, query_qualified_collision_mesh_pair};
 pub use self::vendor_step::{bake_bundled_step_model, read_baked_step_model, read_step_model};

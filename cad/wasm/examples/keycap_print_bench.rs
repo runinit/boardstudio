@@ -1,0 +1,261 @@
+//! Native release benchmark for printable keycap generation (`keycaps::build` in printable mode).
+//!
+//! Run with:
+//! `cargo run --manifest-path cad/Cargo.toml -p boardstudio-cad-wasm --example keycap_print_bench --release`
+use boardstudio_cad_wasm::{NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native};
+use boardstudio_contracts::{KeycapMount, KeycapProfile, KeycapSpec, Pose2, Side, Vec2};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    hint::black_box,
+    time::Instant,
+};
+
+fn dcs_spec(index: usize, row: u8, units: f64, x_mm: f64, y_mm: f64, legend: &str) -> KeycapSpec {
+    let width = units * 19.05 - 0.85;
+    let depth = 18.2;
+    let height = 8.5 + f64::from(row.abs_diff(3)) * 0.6;
+    let tilt = (f64::from(row) - 3.0) * 3.5;
+    KeycapSpec {
+        id: format!("cap-{index}"),
+        reference: format!("SW{}", index + 1),
+        profile: KeycapProfile::Dcs,
+        mount: KeycapMount::Mx,
+        row,
+        size: Vec2 { x: width, y: depth },
+        top_size: Vec2 {
+            x: width - 5.0,
+            y: depth - 5.0,
+        },
+        height,
+        tilt,
+        dish_depth: 0.6,
+        spherical: false,
+        wall_thickness: 1.2,
+        pose: Pose2 {
+            at: Vec2 { x: x_mm, y: y_mm },
+            rotation: 0.0,
+        },
+        side: Side::Front,
+        z: 10.0,
+        travel: 4.0,
+        legend: legend.into(),
+        color: "#e8e4dc".into(),
+        legend_color: "#202630".into(),
+    }
+}
+
+fn k1_homogeneous_25() -> Vec<KeycapSpec> {
+    let mut specs = Vec::with_capacity(25);
+    for row_idx in 0..5 {
+        for col_idx in 0..5 {
+            let index = row_idx * 5 + col_idx;
+            specs.push(dcs_spec(
+                index,
+                3,
+                1.0,
+                col_idx as f64 * 19.05,
+                -(row_idx as f64) * 19.05,
+                "A",
+            ));
+        }
+    }
+    specs
+}
+
+fn studio60_mixed_legends() -> Vec<KeycapSpec> {
+    let rows: [(u8, &[(&str, f64)]); 5] = [
+        (
+            1,
+            &[
+                ("Esc", 1.0),
+                ("1", 1.0),
+                ("2", 1.0),
+                ("3", 1.0),
+                ("4", 1.0),
+                ("5", 1.0),
+                ("6", 1.0),
+                ("7", 1.0),
+                ("8", 1.0),
+                ("9", 1.0),
+                ("0", 1.0),
+                ("-", 1.0),
+                ("=", 1.0),
+                ("Bksp", 2.0),
+            ],
+        ),
+        (
+            2,
+            &[
+                ("Tab", 1.5),
+                ("Q", 1.0),
+                ("W", 1.0),
+                ("E", 1.0),
+                ("R", 1.0),
+                ("T", 1.0),
+                ("Y", 1.0),
+                ("U", 1.0),
+                ("I", 1.0),
+                ("O", 1.0),
+                ("P", 1.0),
+                ("[", 1.0),
+                ("]", 1.0),
+                ("\\", 1.5),
+            ],
+        ),
+        (
+            3,
+            &[
+                ("Caps", 1.75),
+                ("A", 1.0),
+                ("S", 1.0),
+                ("D", 1.0),
+                ("F", 1.0),
+                ("G", 1.0),
+                ("H", 1.0),
+                ("J", 1.0),
+                ("K", 1.0),
+                ("L", 1.0),
+                (";", 1.0),
+                ("'", 1.0),
+                ("Enter", 2.25),
+            ],
+        ),
+        (
+            4,
+            &[
+                ("LShift", 2.25),
+                ("Z", 1.0),
+                ("X", 1.0),
+                ("C", 1.0),
+                ("V", 1.0),
+                ("B", 1.0),
+                ("N", 1.0),
+                ("M", 1.0),
+                (",", 1.0),
+                (".", 1.0),
+                ("/", 1.0),
+                ("RShift", 2.75),
+            ],
+        ),
+        (
+            5,
+            &[
+                ("LCtrl", 1.25),
+                ("LWin", 1.25),
+                ("LAlt", 1.25),
+                ("", 6.25),
+                ("RAlt", 1.5),
+                ("Fn", 1.5),
+                ("RCtrl", 2.0),
+            ],
+        ),
+    ];
+
+    let mut specs = Vec::with_capacity(60);
+    for (row_idx, (row, keys)) in rows.into_iter().enumerate() {
+        let mut cursor_u = 0.0;
+        let y_mm = -(row_idx as f64) * 19.05;
+        for (legend, units) in keys {
+            let x_mm = (cursor_u + units * 0.5) * 19.05;
+            let index = specs.len();
+            specs.push(dcs_spec(index, row, *units, x_mm, y_mm, legend));
+            cursor_u += units;
+        }
+    }
+    assert_eq!(specs.len(), 60);
+    specs
+}
+
+fn digest_bodies(bodies: &[NativeKeycapBody]) -> (usize, u64) {
+    let mut hasher = DefaultHasher::new();
+    let mut tris = 0usize;
+    bodies.len().hash(&mut hasher);
+    for body in bodies {
+        body.id.hash(&mut hasher);
+        body.name.hash(&mut hasher);
+        assert_eq!(body.positions.len(), body.normals.len());
+        assert_eq!(body.positions.len() % 9, 0);
+        tris += body.positions.len() / 9;
+        for value in body.positions.iter().chain(&body.normals) {
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    (tris, hasher.finish())
+}
+
+fn median(mut samples: Vec<f64>) -> f64 {
+    samples.sort_by(f64::total_cmp);
+    let n = samples.len();
+    if n % 2 == 1 {
+        samples[n / 2]
+    } else {
+        (samples[n / 2 - 1] + samples[n / 2]) / 2.0
+    }
+}
+
+fn bench_fixture(label: &str, specs: &[KeycapSpec], iterations: usize) {
+    let mut cold_ms = Vec::with_capacity(iterations);
+    let mut expected: Option<(usize, u64)> = None;
+
+    for _ in 0..iterations {
+        clear_keycap_caches_native();
+        let start = Instant::now();
+        let bodies = build_keycaps_native(specs.to_vec(), true)
+            .unwrap_or_else(|err| panic!("{label} cold failed: {err}"));
+        cold_ms.push(start.elapsed().as_secs_f64() * 1e3);
+        let sig = digest_bodies(&bodies);
+        if let Some(prev) = expected {
+            assert_eq!(prev, sig, "{label}: nondeterministic cold digest");
+        } else {
+            expected = Some(sig);
+        }
+        black_box(bodies);
+    }
+
+    // One untimed warm-up, then `iterations` warm runs.
+    let warmup = build_keycaps_native(specs.to_vec(), true)
+        .unwrap_or_else(|err| panic!("{label} warmup failed: {err}"));
+    assert_eq!(
+        expected,
+        Some(digest_bodies(&warmup)),
+        "{label}: warm digest mismatch"
+    );
+    black_box(warmup);
+
+    let mut warm_ms = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let start = Instant::now();
+        let bodies = build_keycaps_native(specs.to_vec(), true)
+            .unwrap_or_else(|err| panic!("{label} warm failed: {err}"));
+        warm_ms.push(start.elapsed().as_secs_f64() * 1e3);
+        let sig = digest_bodies(&bodies);
+        assert_eq!(expected, Some(sig), "{label}: warm digest mismatch");
+        black_box(bodies);
+    }
+
+    let (tris, digest) = expected.expect("at least one iteration");
+    println!(
+        "{label:<26} {:>4} {:>10.2} {:>10.2} {:>9}  {digest:016x}",
+        specs.len(),
+        median(cold_ms),
+        median(warm_ms),
+        tris,
+    );
+}
+
+fn main() {
+    let iterations: usize = std::env::args()
+        .nth(1)
+        .map(|arg| arg.parse().expect("iterations"))
+        .unwrap_or(5);
+    println!(
+        "{:<26} {:>4} {:>10} {:>10} {:>9}  digest",
+        "fixture", "caps", "cold ms", "warm ms", "tris"
+    );
+    bench_fixture("k1-25-homogeneous", &k1_homogeneous_25(), iterations);
+    bench_fixture(
+        "studio60-mixed-legends",
+        &studio60_mixed_legends(),
+        iterations,
+    );
+}

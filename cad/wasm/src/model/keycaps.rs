@@ -14,6 +14,88 @@ mod request;
 mod test_support;
 
 use request::Request;
+use std::collections::VecDeque;
+
+/// Bounded LRU cache keyed by string with an entry-count and byte/triangle cost cap.
+pub(super) struct BoundedCache<V> {
+    entries: VecDeque<(String, V, usize)>,
+    total_cost: usize,
+    max_entries: usize,
+    max_cost: usize,
+}
+
+impl<V> BoundedCache<V> {
+    pub(super) const fn new(max_entries: usize, max_cost: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            total_cost: 0,
+            max_entries,
+            max_cost,
+        }
+    }
+
+    pub(super) fn take(&mut self, key: &str) -> Option<V> {
+        let index = self
+            .entries
+            .iter()
+            .position(|(cached_key, _, _)| cached_key == key)?;
+        let (_, value, cost) = self.entries.remove(index)?;
+        self.total_cost = self.total_cost.saturating_sub(cost);
+        Some(value)
+    }
+
+    pub(super) fn get_cloned(&mut self, key: &str) -> Option<V>
+    where
+        V: Clone,
+    {
+        let index = self
+            .entries
+            .iter()
+            .position(|(cached_key, _, _)| cached_key == key)?;
+        let entry = self.entries.remove(index)?;
+        let value = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(value)
+    }
+
+    pub(super) fn insert(&mut self, key: String, value: V, cost: usize) {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(cached_key, _, _)| cached_key == &key)
+            && let Some((_, _, old_cost)) = self.entries.remove(index)
+        {
+            self.total_cost = self.total_cost.saturating_sub(old_cost);
+        }
+        self.total_cost = self.total_cost.saturating_add(cost);
+        self.entries.push_back((key, value, cost));
+        while self.entries.len() > self.max_entries || self.total_cost > self.max_cost {
+            if let Some((_, _, evicted_cost)) = self.entries.pop_front() {
+                self.total_cost = self.total_cost.saturating_sub(evicted_cost);
+            } else {
+                break;
+            }
+        }
+    }
+
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.total_cost = 0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains(&self, key: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|(cached_key, _, _)| cached_key == key)
+    }
+}
 
 fn empty_mesh() -> MeshData {
     MeshData {
@@ -28,6 +110,41 @@ include!("keycaps/validation.rs");
 pub fn build_keycaps(input: JsValue) -> Result<JsValue, JsValue> {
     let request: Request = deserialize(input)?;
     case_result_to_js(build(request).map_err(js_error)?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub struct NativeKeycapBody {
+    pub id: String,
+    pub name: String,
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_keycaps_native(
+    specs: Vec<boardstudio_contracts::KeycapSpec>,
+    printable: bool,
+) -> Result<Vec<NativeKeycapBody>, String> {
+    let result = build(Request::new(1, specs, printable))?;
+    Ok(result
+        .bodies
+        .unwrap_or_default()
+        .into_iter()
+        .map(|body| {
+            let mesh = std::rc::Rc::unwrap_or_clone(body.mesh);
+            NativeKeycapBody {
+                id: body.id,
+                name: body.name,
+                positions: mesh.positions,
+                normals: mesh.normals,
+            }
+        })
+        .collect())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clear_keycap_caches_native() {
+    adapter::clear_caches();
 }
 
 fn build(request: Request) -> Result<CaseResultData, String> {
