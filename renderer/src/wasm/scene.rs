@@ -1,6 +1,7 @@
-use super::text::text_mesh;
 use super::*;
-use lyon_tessellation::{FillTessellator, StrokeTessellator};
+use boardstudio_board_mesh::{
+    BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardPerfHooks, BoardSurfaceInput,
+};
 use std::cell::RefCell;
 
 const BOARD_MESH_CACHE_LIMIT: usize = 8;
@@ -87,221 +88,117 @@ fn cached_board_meshes(
     Ok(built)
 }
 
-fn build_board_local_meshes(
-    board: &BoardInput,
-    board_style: &str,
-    theme: &str,
-    board_key: u64,
-) -> Result<CachedBoardMeshes, JsValue> {
-    let _span = PerfSpan::new("bs:build_board_meshes");
-    let contour_refs = board
-        .contours
-        .iter()
-        .map(ContourInput::as_board_contour)
-        .chain(
-            board
-                .holes
-                .iter()
-                .map(|points| BoardContour { points, hole: true }),
-        )
-        .collect::<Vec<_>>();
-    let board_area = board
-        .contours
-        .iter()
-        .map(|contour| polygon_area(&contour.points) * if contour.hole { -1.0 } else { 1.0 })
-        .sum::<f32>()
-        - board
-            .holes
-            .iter()
-            .map(|hole| polygon_area(hole))
-            .sum::<f32>();
-    let board_area = board_area.max(1.0);
-    let board_body = {
-        let _body_span = PerfSpan::new("bs:board_body_mesh");
-        board_body_mesh(
-            &contour_refs,
-            board.thickness,
-            Mat4::identity(),
-            board_style,
-            theme,
-        )?
-    };
-    let mut batched: Vec<SceneObject> = Vec::new();
-    if board_style != "layout" && !board.surfaces.is_empty() {
-        let clipper = SurfaceClipper::new(&contour_refs, &board.holes);
-        let mut fill_tessellator = FillTessellator::new();
-        let mut stroke_tessellator = StrokeTessellator::new();
-        let mut surfaces_ms = 0.0_f64;
-        let mut clip_ms = 0.0_f64;
-        let mut text_ms = 0.0_f64;
-        let mut append_ms = 0.0_f64;
-        let surfaces_origin = perf_now();
-        for surface in &board.surfaces {
-            let kind = if surface.layer.ends_with(".Cu") {
-                "Copper"
-            } else if surface.layer.ends_with(".Mask") {
-                "Mask"
-            } else if surface.layer.ends_with(".SilkS") {
-                "Silkscreen"
-            } else {
-                continue;
-            };
-            let back = surface.layer.starts_with("B.");
-            let points = &surface.points;
-            // Large filled copper polygons are normally covered by solder mask.
-            // Keep them under the green board color so they do not paint a whole
-            // copper zone gold over traces, pads, and silkscreen.
-            let covered_copper =
-                kind == "Copper" && surface.filled && polygon_area(points) >= board_area * 0.08;
-            let layer_offset = match kind {
-                "Copper" if covered_copper => 0.02,
-                "Copper" => 0.04,
-                "Mask" => 0.06,
-                _ => 0.08,
-            };
-            let z = if back {
-                -layer_offset
-            } else {
-                board.thickness + layer_offset
-            };
-            let normal = if back {
-                [0.0, 0.0, -1.0]
-            } else {
-                [0.0, 0.0, 1.0]
-            };
-            let t0 = perf_now();
-            let mut fast_clipped = false;
-            let mut geometry = if !surface.text.is_empty() {
-                text_mesh(
-                    &surface.text,
-                    surface.points.first().copied().unwrap_or_default(),
-                    surface.text_size.max(0.1),
-                    surface.rotation,
-                    back,
-                    z,
-                )
-            } else if surface.filled {
-                if let Some(mesh) = clipper
-                    .try_tessellate_filled_with_holes(points, z, normal, &mut fill_tessellator)
-                    .map_err(|error| JsValue::from_str(&error))?
-                {
-                    fast_clipped = true;
-                    Ok(mesh)
-                } else {
-                    surface_mesh_with(&mut fill_tessellator, points, z, normal)
-                }
-            } else {
-                stroke_mesh_with(&mut stroke_tessellator, points, surface.width, z, normal)
-            }
-            .map_err(|error| JsValue::from_str(&error))?;
-            let t1 = perf_now();
-            if t0 >= 0.0 && t1 >= t0 {
-                if !surface.text.is_empty() {
-                    text_ms += t1 - t0;
-                } else {
-                    surfaces_ms += t1 - t0;
-                }
-            }
-            let color = if covered_copper {
-                [0.14, 0.40, 0.25, 1.0]
-            } else {
-                match kind {
-                    "Silkscreen" => [0.93, 0.92, 0.85, 1.0],
-                    "Mask" | "Copper" => [0.76, 0.58, 0.22, 1.0],
-                    _ => [0.10, 0.30, 0.21, 1.0],
-                }
-            };
-            if !fast_clipped {
-                let c0 = perf_now();
-                clipper
-                    .clip_with_tessellator(&mut geometry, &mut fill_tessellator)
-                    .map_err(|error| JsValue::from_str(&error))?;
-                let c1 = perf_now();
-                if c0 >= 0.0 && c1 >= c0 {
-                    clip_ms += c1 - c0;
-                }
-            }
-            let color = srgba(color);
-            let a0 = perf_now();
-            if let Some(target) = batched
-                .iter_mut()
-                .find(|o| o.groups[1] == kind && o.groups[2] == surface.layer && o.color == color)
-            {
-                append_print_mesh(
-                    Rc::make_mut(&mut target.mesh),
-                    geometry.positions.into_iter().map(Vec3::from),
-                    geometry.normals.into_iter().map(Vec3::from),
-                    geometry.indices,
-                );
-            } else {
-                let (roughness, metallic) = if kind == "Copper" || kind == "Mask" {
-                    (0.35, 0.65)
-                } else {
-                    (0.8, 0.0)
-                };
-                let mut layer = empty_object("pcb", [1.0; 4], roughness, metallic);
-                layer.groups = vec!["PCB".into(), kind.into(), surface.layer.clone()];
-                layer.color = color;
-                let mesh = Rc::make_mut(&mut layer.mesh);
-                mesh.indices = Indices::U32(Vec::new());
-                append_print_mesh(
-                    mesh,
-                    geometry.positions.into_iter().map(Vec3::from),
-                    geometry.normals.into_iter().map(Vec3::from),
-                    geometry.indices,
-                );
-                batched.push(layer);
-            }
-            let a1 = perf_now();
-            if a0 >= 0.0 && a1 >= a0 {
-                append_ms += a1 - a0;
-            }
-        }
-        if surfaces_origin >= 0.0 {
-            perf_measure_range(
-                "bs:board_surfaces",
-                surfaces_origin,
-                surfaces_origin + surfaces_ms,
-            );
-            perf_measure_range("bs:board_clip", surfaces_origin, surfaces_origin + clip_ms);
-            perf_measure_range("bs:board_text", surfaces_origin, surfaces_origin + text_ms);
-            perf_measure_range(
-                "bs:board_append",
-                surfaces_origin,
-                surfaces_origin + append_ms,
-            );
-        }
+struct WasmBoardPerfHooks;
+
+impl BoardPerfHooks for WasmBoardPerfHooks {
+    #[inline]
+    fn now(&self) -> f64 {
+        perf_now()
     }
-    let mut board_body = data_object("pcb", board_body, BOARD_BODY_COLOR, 0.78, 0.0);
+
+    #[inline]
+    fn measure(&self, name: &'static str, start: f64) {
+        perf_measure(name, start);
+    }
+
+    #[inline]
+    fn measure_range(&self, name: &'static str, start: f64, end: f64) {
+        perf_measure_range(name, start, end);
+    }
+}
+
+fn srgba_from_bytes([r, g, b, a]: [u8; 4]) -> Srgba {
+    Srgba::new(r, g, b, a)
+}
+
+fn cpu_mesh_from_parts(
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    colors: Option<Vec<[u8; 4]>>,
+    indices: Option<Vec<u32>>,
+) -> CpuMesh {
+    CpuMesh {
+        positions: Positions::F32(positions.into_iter().map(Vec3::from).collect()),
+        normals: Some(normals.into_iter().map(Vec3::from).collect()),
+        colors: colors.map(|c| c.into_iter().map(srgba_from_bytes).collect()),
+        indices: indices.map(Indices::U32).unwrap_or(Indices::None),
+        ..CpuMesh::default()
+    }
+}
+
+fn scene_object_from_cpu_mesh(
+    id: &str,
+    mesh: CpuMesh,
+    color: Srgba,
+    roughness: f32,
+    metallic: f32,
+) -> SceneObject {
+    let mut object = empty_object(id, [1.0; 4], roughness, metallic);
+    object.color = color;
+    *Rc::make_mut(&mut object.mesh) = mesh;
+    object
+}
+
+fn cached_board_meshes_from_geometry(
+    geometry: BoardLocalGeometry,
+    board_key: u64,
+) -> CachedBoardMeshes {
+    let body_mesh = cpu_mesh_from_parts(
+        geometry.body.positions,
+        geometry.body.normals,
+        Some(geometry.body.colors),
+        geometry.body.indices,
+    );
+    let mut board_body =
+        scene_object_from_cpu_mesh("pcb", body_mesh, srgba(BOARD_BODY_COLOR), 0.78, 0.0);
     board_body.groups.push("PCB".into());
-    board_body.precomputed_edge_segments = Some(Rc::new({
-        let _edges_span = PerfSpan::new("bs:board_edges");
-        crate::geometry::board_mesh_feature_edges(&contour_refs, board.thickness)
-    }));
-    let mut selection_strokes = {
-        let _selection_span = PerfSpan::new("bs:board_selection");
-        board_selection_meshes(&board.contours, board.thickness, Mat4::identity())?
-            .into_iter()
-            .map(|outline| {
-                // Theme selection colour is applied per-scene in `build_scene`
-                // so `"pcb"` board meshes remain theme-independent in cache.
-                let mut object =
-                    data_object("pcb-selection", outline, BOARD_BODY_COLOR, 0.45, 0.15);
-                object.groups.push("PCB".into());
-                object
-            })
-            .collect::<Vec<_>>()
-    };
+    board_body.precomputed_edge_segments = Some(Rc::new(geometry.feature_edges));
+
+    let mut selection_strokes = geometry
+        .selection_strokes
+        .into_iter()
+        .map(|stroke| {
+            let mesh = cpu_mesh_from_parts(stroke.positions, stroke.normals, None, stroke.indices);
+            // Theme selection colour is applied per-scene in `build_scene`
+            // so `"pcb"` board meshes remain theme-independent in cache.
+            let mut object = scene_object_from_cpu_mesh(
+                "pcb-selection",
+                mesh,
+                srgba(BOARD_BODY_COLOR),
+                0.45,
+                0.15,
+            );
+            object.groups.push("PCB".into());
+            object
+        })
+        .collect::<Vec<_>>();
+
+    let mut print_layers = geometry
+        .print_layers
+        .into_iter()
+        .map(|layer| {
+            let mesh = cpu_mesh_from_parts(layer.positions, layer.normals, None, layer.indices);
+            let mut object = scene_object_from_cpu_mesh(
+                "pcb",
+                mesh,
+                srgba_from_bytes(layer.color),
+                layer.roughness,
+                layer.metallic,
+            );
+            object.groups = vec!["PCB".into(), layer.kind, layer.layer];
+            object
+        })
+        .collect::<Vec<_>>();
+
     // Derive geometry hashes from the already-computed `board_key` so
     // `mesh_fingerprint` skips SipHashing tens of thousands of vertex floats.
     {
         let _finalize_span = PerfSpan::new("bs:board_finalize");
         for (slot, object) in std::iter::once(&mut board_body)
             .chain(&mut selection_strokes)
-            .chain(&mut batched)
+            .chain(&mut print_layers)
             .enumerate()
         {
-            omit_sequential_indices(Rc::make_mut(&mut object.mesh));
             object.geometry_hash = Some(
                 board_key
                     .wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -310,12 +207,57 @@ fn build_board_local_meshes(
             object.cached_fingerprint = Some(mesh_fingerprint(object));
         }
     }
-    Ok(CachedBoardMeshes {
+
+    CachedBoardMeshes {
         board_body,
-        print_layers: batched,
+        print_layers,
         selection_strokes,
-        holes: board.holes.clone().into(),
-    })
+        holes: geometry.holes.into(),
+    }
+}
+
+fn build_board_local_meshes(
+    board: &BoardInput,
+    board_style: &str,
+    theme: &str,
+    board_key: u64,
+) -> Result<CachedBoardMeshes, JsValue> {
+    let _span = PerfSpan::new("bs:build_board_meshes");
+    let contours = board
+        .contours
+        .iter()
+        .map(|contour| BoardContourInput {
+            points: &contour.points,
+            hole: contour.hole,
+        })
+        .collect::<Vec<_>>();
+    let surfaces = board
+        .surfaces
+        .iter()
+        .map(|surface| BoardSurfaceInput {
+            layer: &surface.layer,
+            points: &surface.points,
+            width: surface.width,
+            filled: surface.filled,
+            text: &surface.text,
+            rotation: surface.rotation,
+            text_size: surface.text_size,
+        })
+        .collect::<Vec<_>>();
+    let input = BoardGeometryInput {
+        thickness: board.thickness,
+        contours: &contours,
+        surfaces: &surfaces,
+        holes: &board.holes,
+    };
+    let geometry = boardstudio_board_mesh::build_board_local_geometry_with_hooks(
+        &input,
+        board_style,
+        theme,
+        &WasmBoardPerfHooks,
+    )
+    .map_err(|error| JsValue::from_str(&error))?;
+    Ok(cached_board_meshes_from_geometry(geometry, board_key))
 }
 
 pub(super) struct BuiltScene {

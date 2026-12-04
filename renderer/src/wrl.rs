@@ -14,7 +14,7 @@
 //!   KiCad switch model decodes with a nesting depth of four and about a thousand frames.
 
 use crate::assets::{MAX_MODEL_POSITION_FLOATS, ModelMesh, check_size};
-use crate::geometry::box_corners;
+use boardstudio_board_mesh::box_corners;
 use std::collections::HashMap;
 use three_d::{InnerSpace, Mat4, Rad, SquareMatrix, Vec3, Vec4};
 

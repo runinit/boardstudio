@@ -196,6 +196,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardstudio-board-mesh"
+version = "0.1.0"
+dependencies = [
+ "i_overlay",
+ "lyon_path",
+ "lyon_tessellation",
+]
+
+[[package]]
 name = "boardstudio-contracts"
 version = "0.1.0"
 dependencies = [
@@ -305,15 +314,13 @@ dependencies = [
 name = "boardstudio-renderer"
 version = "0.1.0"
 dependencies = [
+ "boardstudio-board-mesh",
  "euclid",
  "futures-channel",
  "futures-core",
  "futures-sink",
  "futures-util",
- "i_overlay",
  "js-sys",
- "lyon_path",
- "lyon_tessellation",
  "num-traits",
  "once_cell",
  "proc-macro2",

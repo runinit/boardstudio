@@ -1,0 +1,18 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+mod board;
+pub mod geometry;
+pub mod text;
+
+pub use board::{
+    BoardBodyGeometry, BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardPerfHooks,
+    BoardPrintLayerGeometry, BoardSelectionStrokeGeometry, BoardSurfaceInput, EdgeRibbonGeometry,
+    NoopBoardPerfHooks, board_body_colors, build_board_local_geometry,
+    build_board_local_geometry_with_hooks, build_edge_ribbon, srgba_bytes,
+};
+pub use geometry::{
+    BoardContour, MeshData, SurfaceClipper, append_retained_drills, board_mesh,
+    board_mesh_feature_edges, box_corners, feature_edges_from_triangles, polygon_area, stroke_mesh,
+    stroke_mesh_with, surface_mesh, surface_mesh_with,
+};
+pub use text::text_mesh;

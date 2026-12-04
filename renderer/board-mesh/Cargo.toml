@@ -1,0 +1,13 @@
+[package]
+name = "boardstudio-board-mesh"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+i_overlay = "=9.0.0"
+lyon_path = "=1.0.19"
+lyon_tessellation = "=1.0.22"
+
+[lints]
+workspace = true

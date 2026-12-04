@@ -7,6 +7,7 @@ members = [
   "core/crates/*",
   "footprints",
   "renderer",
+  "renderer/board-mesh",
   "web",
   "web/crates/worker-host",
   "web/crates/host",
@@ -125,6 +126,7 @@ regex-syntax = { opt-level = 1 }
 aho-corasick = { opt-level = 1 }
 # Optimize hot workspace compute crates (inherited by wasm-check); leave UI crates at opt-level = 0.
 boardstudio-renderer = { opt-level = 2 }
+boardstudio-board-mesh = { opt-level = 2 }
 boardstudio-contracts = { opt-level = 2 }
 boardstudio-core-kernel = { opt-level = 2 }
 boardstudio-core-mechanical = { opt-level = 2 }

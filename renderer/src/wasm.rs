@@ -2,7 +2,6 @@ mod aa;
 mod ground;
 mod render;
 mod scene;
-mod text;
 
 #[cfg(test)]
 mod live_preview_tests;
@@ -17,17 +16,14 @@ use scene::{
 };
 
 use crate::{
-    ModelMesh, decode_stl, decode_wrl,
-    geometry::{
-        BoardContour, MeshData, SurfaceClipper, board_mesh, box_corners,
-        feature_edges_from_triangles, polygon_area, stroke_mesh, stroke_mesh_with,
-        surface_mesh_with,
-    },
-    is_stale_scene_revision,
+    ModelMesh, decode_stl, decode_wrl, is_stale_scene_revision,
     math::{
         aabb_corners, camera_pan_delta, is_board_body, is_print_layer, live_pose_matrices,
         pcb_model_transform, physical_pcb_transform, ray_intersects_aabb,
     },
+};
+use boardstudio_board_mesh::{
+    BoardContour, MeshData, board_mesh, box_corners, feature_edges_from_triangles, stroke_mesh,
 };
 // Keep stack helpers private while exercising the same source in native tests.
 include!("mechanical.rs");
@@ -1877,35 +1873,11 @@ fn edge_mesh_from_triangles(triangles: &[[Vec3; 3]]) -> CpuMesh {
 }
 
 pub(super) fn edge_cpu_mesh_from_segments(edges: &[[[f32; 3]; 2]]) -> CpuMesh {
-    // Every edge expands to a fixed 8-vertex / 12-index ribbon pair, so the
-    // buffers below never reallocate while the ribbons are pushed directly
-    // into `CpuMesh` without an intermediate `MeshData` copy.
-    let mut positions = Vec::with_capacity(edges.len() * 8);
-    let mut normals = Vec::with_capacity(edges.len() * 8);
-    let mut indices = Vec::with_capacity(edges.len() * 12);
-    for &[a, b] in edges {
-        let a = Vec3::from(a);
-        let b = Vec3::from(b);
-        let direction = (b - a).normalize();
-        let axis = if direction.z.abs() < 0.9 {
-            Vec3::unit_z()
-        } else {
-            Vec3::unit_y()
-        };
-        let perpendicular = direction.cross(axis).normalize() * 0.075;
-        let other = direction.cross(perpendicular).normalize() * 0.075;
-        for delta in [perpendicular, other] {
-            let start = positions.len() as u32;
-            let normal = direction.cross(delta).normalize();
-            positions.extend([a - delta, b - delta, b + delta, a + delta]);
-            normals.extend([normal; 4]);
-            indices.extend([start, start + 1, start + 2, start, start + 2, start + 3]);
-        }
-    }
+    let ribbon = boardstudio_board_mesh::build_edge_ribbon(edges);
     CpuMesh {
-        positions: Positions::F32(positions),
-        indices: Indices::U32(indices),
-        normals: Some(normals),
+        positions: Positions::F32(ribbon.positions.into_iter().map(Vec3::from).collect()),
+        indices: Indices::U32(ribbon.indices),
+        normals: Some(ribbon.normals.into_iter().map(Vec3::from).collect()),
         ..CpuMesh::default()
     }
 }

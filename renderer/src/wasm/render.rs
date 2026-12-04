@@ -376,7 +376,7 @@ impl Renderer {
             .map(ContourInput::as_board_contour)
             .collect::<Vec<_>>();
         if outline.keep_holes {
-            crate::geometry::append_retained_drills(&mut contour_refs, &base.holes);
+            boardstudio_board_mesh::append_retained_drills(&mut contour_refs, &base.holes);
         }
         let mut built = BuiltScene::empty();
         push_data(

@@ -5,18 +5,12 @@ mod aa_size;
 mod assets;
 #[cfg(any(target_arch = "wasm32", test))]
 mod contact_shadow;
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-mod geometry;
 mod math;
 mod wrl;
 
 #[cfg(test)]
 #[path = "mechanical.rs"]
 mod mechanical;
-
-#[cfg(test)]
-#[path = "wasm/text.rs"]
-pub(crate) mod clip_bench_text;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -379,8 +373,8 @@ mod tests {
     #[test]
     fn tessellates_board_surface() {
         let outline = [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]];
-        let board = geometry::board_mesh(
-            &[geometry::BoardContour {
+        let board = boardstudio_board_mesh::board_mesh(
+            &[boardstudio_board_mesh::BoardContour {
                 points: &outline,
                 hole: false,
             }],
@@ -391,7 +385,7 @@ mod tests {
         assert!(board.colors.is_none());
         assert!(board.positions.iter().any(|point| point[2] == 1.6));
         assert!(
-            geometry::surface_mesh(&outline, 1.602, [0.0, 0.0, 1.0])
+            boardstudio_board_mesh::surface_mesh(&outline, 1.602, [0.0, 0.0, 1.0])
                 .unwrap()
                 .indices
                 .len()

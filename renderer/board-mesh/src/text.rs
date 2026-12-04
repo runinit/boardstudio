@@ -1,6 +1,6 @@
 use crate::geometry::MeshData;
 
-pub(super) fn text_mesh(
+pub fn text_mesh(
     text: &str,
     origin: [f32; 2],
     size: f32,

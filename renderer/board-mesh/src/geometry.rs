@@ -13,7 +13,6 @@ use lyon_tessellation::{
 
 mod containment;
 
-#[cfg(any(target_arch = "wasm32", test))]
 use containment::polygon_near_edge;
 use containment::{
     CONTAINMENT_TOLERANCE, EdgeIndex, Side, edge_end, edge_ray_x, polygon_contains, segments_cross,
@@ -26,19 +25,19 @@ const MIN_SURFACE_TRIANGLES_WITH_INDEX: usize = 16;
 const HOLE_GRID_DIM: usize = 16;
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct MeshData {
+pub struct MeshData {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
     pub colors: Option<Vec<[f32; 3]>>,
 }
 
-pub(crate) struct BoardContour<'a> {
+pub struct BoardContour<'a> {
     pub points: &'a [[f32; 2]],
     pub hole: bool,
 }
 
-pub(crate) fn polygon_area(points: &[[f32; 2]]) -> f32 {
+pub fn polygon_area(points: &[[f32; 2]]) -> f32 {
     if points.len() < 3 {
         return 0.0;
     }
@@ -260,7 +259,7 @@ struct ClipFlags {
     possible_holes: bool,
 }
 
-pub(crate) struct SurfaceClipper {
+pub struct SurfaceClipper {
     outlines: Vec<ClipRing>,
     holes: Vec<ClipRing>,
     hole_grid: Option<HoleGrid>,
@@ -356,6 +355,7 @@ impl SurfaceClipper {
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn clip(&self, mesh: &mut MeshData) -> Result<(), String> {
         self.clip_with_tessellator(mesh, &mut FillTessellator::new())
     }
@@ -944,8 +944,7 @@ fn outline_contains_surface(bbox: [f32; 4], outline: &[[f32; 2]], mesh: &MeshDat
 
 /// Keep only retained drills wholly inside the board material. Appending an
 /// exterior or overlapping hole to an even-odd path would add solid material.
-#[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn append_retained_drills<'a>(
+pub fn append_retained_drills<'a>(
     contours: &mut Vec<BoardContour<'a>>,
     drills: &'a [Vec<[f32; 2]>],
 ) {
@@ -1008,7 +1007,7 @@ pub(crate) fn append_retained_drills<'a>(
 }
 
 /// The eight corners of an axis-aligned box centered on the origin.
-pub(crate) fn box_corners(size: [f32; 3]) -> [[f32; 3]; 8] {
+pub fn box_corners(size: [f32; 3]) -> [[f32; 3]; 8] {
     let half = size.map(|value| value / 2.0);
     [
         [-half[0], -half[1], -half[2]],
@@ -1022,10 +1021,7 @@ pub(crate) fn box_corners(size: [f32; 3]) -> [[f32; 3]; 8] {
     ]
 }
 
-pub(crate) fn board_mesh(
-    contours: &[BoardContour<'_>],
-    thickness: f32,
-) -> Result<MeshData, String> {
+pub fn board_mesh(contours: &[BoardContour<'_>], thickness: f32) -> Result<MeshData, String> {
     let buffers = tessellate_contours(contours, FillRule::EvenOdd, "PCB outline tessellation")?;
     let mut mesh = MeshData::default();
     append_layer(&mut mesh, &buffers, thickness, [0.0, 0.0, 1.0]);
@@ -1061,7 +1057,7 @@ pub(crate) fn board_mesh(
 /// segment produces a 90° top and bottom cap/wall crease, and every vertex
 /// whose adjacent wall normals have dot product `< 0.866` produces a vertical
 /// crease seam.
-pub(crate) fn board_mesh_feature_edges(
+pub fn board_mesh_feature_edges(
     contours: &[BoardContour<'_>],
     thickness: f32,
 ) -> Vec<[[f32; 3]; 2]> {
@@ -1127,16 +1123,11 @@ pub(crate) fn board_mesh_feature_edges(
     edges
 }
 
-#[cfg(test)]
-pub(crate) fn surface_mesh(
-    points: &[[f32; 2]],
-    z: f32,
-    normal: [f32; 3],
-) -> Result<MeshData, String> {
+pub fn surface_mesh(points: &[[f32; 2]], z: f32, normal: [f32; 3]) -> Result<MeshData, String> {
     surface_mesh_with(&mut FillTessellator::new(), points, z, normal)
 }
 
-pub(crate) fn surface_mesh_with(
+pub fn surface_mesh_with(
     tessellator: &mut FillTessellator,
     points: &[[f32; 2]],
     z: f32,
@@ -1160,7 +1151,7 @@ pub(crate) fn surface_mesh_with(
     Ok(mesh)
 }
 
-pub(crate) fn stroke_mesh(
+pub fn stroke_mesh(
     points: &[[f32; 2]],
     width: f32,
     z: f32,
@@ -1169,7 +1160,7 @@ pub(crate) fn stroke_mesh(
     stroke_mesh_with(&mut StrokeTessellator::new(), points, width, z, normal)
 }
 
-pub(crate) fn stroke_mesh_with(
+pub fn stroke_mesh_with(
     tessellator: &mut StrokeTessellator,
     points: &[[f32; 2]],
     width: f32,
@@ -1277,7 +1268,7 @@ fn winding(points: &[[f32; 2]]) -> f32 {
 
 /// Unique boundary and crease edges, independent of flat tessellation diagonals.
 #[cfg(test)]
-pub(crate) fn feature_edges(mesh: &MeshData) -> Vec<[[f32; 3]; 2]> {
+pub fn feature_edges(mesh: &MeshData) -> Vec<[[f32; 3]; 2]> {
     let triangles = mesh.indices.as_chunks::<3>().0.iter().map(|triangle| {
         [
             mesh.positions[triangle[0] as usize],
@@ -1344,7 +1335,7 @@ struct EdgeEntry {
 /// Single-pass `O(E)` hash grouping with the same boundary (`count == 1`)
 /// and crease (any face normal dot the first `< 0.866`) semantics as the old
 /// sorted run, without sorting 88-byte tuples over every half-edge.
-pub(crate) fn feature_edges_from_triangles(
+pub fn feature_edges_from_triangles(
     triangles: impl Iterator<Item = [[f32; 3]; 3]>,
     tri_count_hint: usize,
 ) -> Vec<[[f32; 3]; 2]> {
@@ -1358,14 +1349,19 @@ pub(crate) fn feature_edges_from_triangles(
     let mut edges: std::collections::HashMap<([i32; 3], [i32; 3]), EdgeEntry, FxBuildHasher> =
         std::collections::HashMap::with_capacity_and_hasher(tri_count_hint * 3 / 2, FxBuildHasher);
     for p in triangles {
-        let a = three_d::Vec3::from(p[1]) - three_d::Vec3::from(p[0]);
-        let b = three_d::Vec3::from(p[2]) - three_d::Vec3::from(p[0]);
-        use three_d::InnerSpace;
-        let cross = a.cross(b);
-        if cross.magnitude2() < 1e-12 {
+        let a = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+        let b = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+        let cross = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let len_sq = cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2];
+        if len_sq < 1e-12 {
             continue;
         }
-        let normal: [f32; 3] = cross.normalize().into();
+        let inv_len = len_sq.sqrt().recip();
+        let normal = [cross[0] * inv_len, cross[1] * inv_len, cross[2] * inv_len];
         for i in 0..3 {
             let (mut ea, mut eb) = (p[i], p[(i + 1) % 3]);
             let (mut ka, mut kb) = (key(ea), key(eb));
@@ -2054,15 +2050,7 @@ mod tests {
             let [x, y] = center(i);
             let offset = if i % 4 == 0 { 0.95 } else { 2.2 };
             meshes.push(
-                crate::clip_bench_text::text_mesh(
-                    "R42",
-                    [x + 0.6, y + offset],
-                    1.0,
-                    45.,
-                    false,
-                    1.6,
-                )
-                .unwrap(),
+                crate::text::text_mesh("R42", [x + 0.6, y + offset], 1.0, 45., false, 1.6).unwrap(),
             );
         }
         let mut samples = Vec::new();
