@@ -57,6 +57,24 @@ pub async fn sleep(_ms: u32) {
 /// No-op natively so VirtualDom and runtime tests stay deterministic and synchronous.
 pub async fn yield_for_paint() {}
 
+#[cfg(test)]
+thread_local! {
+    static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Emit a non-fatal warning (recorded in native tests, no-op otherwise).
+pub fn warn(msg: &str) {
+    #[cfg(test)]
+    WARNINGS.with_borrow_mut(|warnings| warnings.push(msg.to_owned()));
+    #[cfg(not(test))]
+    let _ = msg;
+}
+
+#[cfg(test)]
+pub(crate) fn take_warnings() -> Vec<String> {
+    WARNINGS.with_borrow_mut(std::mem::take)
+}
+
 thread_local! {
     static TASKS: RefCell<Vec<Pin<Box<dyn Future<Output = ()>>>>> = RefCell::default();
 }
@@ -441,6 +459,8 @@ pub struct CadWorker {
     #[cfg(test)]
     fail_ready: Cell<bool>,
     #[cfg(test)]
+    hang_ready: Cell<bool>,
+    #[cfg(test)]
     closed: Cell<bool>,
     #[cfg(test)]
     cancellations: RefCell<Vec<String>>,
@@ -472,6 +492,7 @@ impl CadWorker {
             keycaps_print_reply: None,
             ready: Cell::new(true),
             fail_ready: Cell::new(false),
+            hang_ready: Cell::new(false),
             closed: Cell::new(false),
             cancellations: RefCell::default(),
         }
@@ -501,6 +522,7 @@ impl CadWorker {
             })),
             ready: Cell::new(true),
             fail_ready: Cell::new(false),
+            hang_ready: Cell::new(false),
             closed: Cell::new(false),
             cancellations: RefCell::default(),
         }
@@ -516,6 +538,11 @@ impl CadWorker {
     #[cfg(test)]
     pub fn fail_ready(&self) {
         self.fail_ready.set(true);
+    }
+
+    #[cfg(test)]
+    pub fn hang_ready(&self) {
+        self.hang_ready.set(true);
     }
 
     pub fn new(_url: &str) -> Result<Self, String> {
@@ -550,8 +577,13 @@ impl CadWorker {
 
     pub async fn ready(&self) -> Result<(), String> {
         #[cfg(test)]
-        if !self.is_closed() && !self.fail_ready.get() {
-            return Ok(());
+        {
+            if !self.is_closed() && self.hang_ready.get() {
+                std::future::pending::<()>().await;
+            }
+            if !self.is_closed() && !self.fail_ready.get() {
+                return Ok(());
+            }
         }
         Err("CAD unavailable natively".into())
     }

@@ -78,10 +78,13 @@ struct ExportWaiter {
     tx: futures_channel::oneshot::Sender<ExportWaitOutcome>,
 }
 
+const HELPER_BACKOFF_WARNING: &str = "Parallel CAD export helper worker failed to start; falling back to remaining workers for this project.";
+
 #[derive(Default)]
 struct ExportWorkerSlot {
     worker: Option<Rc<CadWorker>>,
     helpers: Vec<Option<Rc<CadWorker>>>,
+    helpers_backoff: bool,
     active: Option<OperationId>,
     active_cancel_reason: Option<&'static str>,
     waiters: VecDeque<ExportWaiter>,
@@ -91,6 +94,13 @@ struct ExportWorkerSlot {
 }
 
 impl ExportWorkerSlot {
+    fn set_helpers_backoff(&mut self) {
+        if !self.helpers_backoff {
+            self.helpers_backoff = true;
+            platform::warn(HELPER_BACKOFF_WARNING);
+        }
+    }
+
     fn has_any_worker(&self) -> bool {
         self.worker.is_some() || self.helpers.iter().any(Option::is_some)
     }
@@ -442,6 +452,7 @@ impl CadWorkerPool {
         if slot.helpers.len() < helper_slots {
             slot.helpers.resize_with(helper_slots, || None);
         }
+        let mut any_helper_create_failed = false;
         for index in 0..helper_slots {
             if let Some(worker) = slot.helpers[index]
                 .as_ref()
@@ -451,10 +462,18 @@ impl CadWorkerPool {
                 continue;
             }
             slot.helpers[index] = None;
+            if slot.helpers_backoff {
+                continue;
+            }
             if let Ok(worker) = create() {
                 slot.helpers[index] = Some(worker.clone());
                 workers.push(worker);
+            } else {
+                any_helper_create_failed = true;
             }
+        }
+        if any_helper_create_failed {
+            slot.set_helpers_backoff();
         }
 
         if slot.visibility_guard.is_none() {
@@ -505,12 +524,16 @@ impl CadWorkerPool {
         cancel_reason
     }
 
-    pub(super) fn close_failed_export_helpers(&self, failed: &[Rc<CadWorker>]) {
-        if failed.is_empty() {
+    pub(super) fn close_failed_export_helpers(
+        &self,
+        failed: &[Rc<CadWorker>],
+        unready: &[Rc<CadWorker>],
+    ) {
+        if failed.is_empty() && unready.is_empty() {
             return;
         }
         let mut slot = self.export_slot.borrow_mut();
-        for helper in failed {
+        for helper in failed.iter().chain(unready) {
             helper.close();
             for entry in &mut slot.helpers {
                 if entry
@@ -521,12 +544,13 @@ impl CadWorkerPool {
                 }
             }
         }
+        slot.set_helpers_backoff();
     }
 
     pub(super) fn close_export_worker(&self) {
-        self.export_slot
-            .borrow_mut()
-            .close_and_fail_waiters(EXPORT_CANCELLED_RETRY_MESSAGE);
+        let mut slot = self.export_slot.borrow_mut();
+        slot.helpers_backoff = false;
+        slot.close_and_fail_waiters(EXPORT_CANCELLED_RETRY_MESSAGE);
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]

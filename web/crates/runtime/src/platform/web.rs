@@ -183,6 +183,11 @@ pub async fn sleep(ms: u32) {
     gloo_timers::future::TimeoutFuture::new(ms).await;
 }
 
+/// Emit a non-fatal warning to the browser console.
+pub fn warn(msg: &str) {
+    web_sys::console::warn_1(&JsValue::from_str(msg));
+}
+
 /// Yield past the next browser paint frame before starting heavy synchronous work
 /// (such as Case preview/CAD preparation) so newly mounted workspace chrome paints immediately.
 ///
