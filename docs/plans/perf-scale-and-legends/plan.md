@@ -79,11 +79,37 @@
 
 ---
 
-## Wave 3 — Data-Gated Scale & WASM Follow-Ups (Only if Wave 0/1 Data Demands It)
-- **3A:** Batch procedural keycaps/housings into merged per-material meshes with per-object pick ranges (625-key 3D frame rate).
-- **3B:** Narrow `CaseWorkspace` signal reads (`workspace.rs:164-173`).
-- **3C:** Move main-thread artifact export/import calls off the page WASM per 0C `twiggy` table.
-- **3D:** Fix any 2D workspace O(N²) `part_ids` hotspots flagged at 200/625 keys.
+## Wave 3 — Large-Board Case Generation & 3D Scale (3 Disjoint Parallel Lanes)
+
+Locked from native `case_export_bench` + Radeon 780M `Stress 200`/`Stress 625` traces (baseline `7ddf6adb3`):
+- Native `cad/core` is already fast (`Stress 625`: preview `13.6 ms`, build `27.2 ms`, STEP `24.7 ms`, STL `54.3 ms`).
+- Browser `Stress 625` cold `Keycaps → Case` (`575.9 ms` `contentMs`, `727.1 ms` `stableMs`, `388 ms` `maxLoafMs`) is dominated by cold `w1`/`w2` CAD worker over-spawning (`428.8 ms` each for `14.1 ms` total work), `1,250+` individual keycap/switch WebGL2 draw calls (`canvas_init 255 ms` + `first_draw 122 ms`), `4×` redundant `apply_state_shadows`/`apply_state_edges` (`73.7 ms`), and `preview_pcb_decode` (`59.9 ms`) + `stage_compile` (`83.3 ms` WASM).
+
+### Lane 3A-1: CAD Worker Planner + Mechanical Worker `preview_pcb` / `stage_compile` (Codex / `gpt-6.2-sol`)
+- **Owned files (strictly disjoint):**
+  - `web/crates/runtime/src/runtime/exports.rs`
+  - `web/crates/runtime/src/runtime/sources/accepted_mechanical.rs`
+  - `web/crates/worker-host/src/mechanical_worker.rs` (+ submodules)
+  - `web/crates/mechanical-worker/src/`
+  - `core/crates/mechanical/src/mechanical/compilers/` and `core/crates/mechanical/src/mechanical/resolve.rs`
+- **Deliverables:**
+  1. Recalibrate `estimate_body_cost_ms` & cold-worker startup threshold in `plan_preview_batches` so fast-preview workloads (`Stress 200`/`Stress 625` ~32 ms total) stay on warm `w0` instead of cold-spawning `w1`/`w2` (~428 ms boot stall each).
+  2. Cut `bs:preview_pcb_decode` (`59.9 ms` on `Stress 625`) on the `PreviewPcbWithBoard` / `PreviewWithoutSurfaces` wire path without adding new external crates, and optimize `stage_compile` / `finalize` (`83.3 ms` + `53.7 ms` WASM on `Stress 625`) while keeping all 6 closure digests bit-identical.
+
+### Lane 3A-2: Renderer Shadow/Edge Coalescing + Batched 3D Keycap & Switch Meshes (Antigravity / `gemini-4-hydrogen`)
+- **Owned files (strictly disjoint):**
+  - `renderer/src/wasm.rs`, `renderer/src/wasm/render.rs`, `renderer/src/wasm/scene.rs`, `renderer/src/wasm/gpu_mesh.rs`, `renderer/src/wasm/edges.rs`, `renderer/src/wasm/live_preview_tests.rs`, `renderer/src/contact_shadow.rs`
+  - `web/crates/host/src/renderer_host/web/packets.rs`, `web/crates/host/src/renderer_host/body_patch.rs`, `web/crates/host/src/renderer_host/mod.rs`
+- **Deliverables:**
+  1. Coalesce redundant `apply_state_shadows` / `apply_state_edges` passes during cold mount (`4×` → `1×` before first draw while preserving all synchronous test invariants).
+  2. Batch repeated static same-material keycap bodies and switch models at the renderer boundary into merged/instanced GPU meshes with exact per-object `pick(x, y)`, live-preview drag masking, visibility/selection/highlight/focus, explode, section clip, feature edges, and `LegendBatch::sync` parity.
+
+### Lane 3A-3: Native/WASM Exact STEP & STL Export Optimization (Muse / `muse-spark-1.3` max)
+- **Owned files (strictly disjoint):**
+  - `cad/core/src/layered/{tessellation,build,brep,bands}.rs`
+  - `cad/core/src/export/{step,stl,writer,generated}.rs`
+- **Deliverables:**
+  1. Speed up `Stress 200` and `Stress 625` exact build (`WallPatches`/`Merge`/`Partitions`), `StepWriter` (`24.7 ms`), and STL `CapTriangulation`/validation/serialization (`54.3 ms`) while keeping every exported STL watertight/closed/manifold and every STEP valid ISO-10303-21 (single-body STEP fixtures byte-stable).
 
 ---
 
@@ -91,4 +117,4 @@
 - [x] **Wave 0** — Lanes 0A (`705edb42c`), 0B (`21f4c8d78`) + GPU boot (`452 ms`), Stress 200 (`170 ms` open / `334 ms` cold Case), Stress 625 (`402 ms` open / `627 ms` cold Case) & native stress baselines
 - [x] **Wave 1** — Lanes 1A (`79fcda336`, `546c6371e`), 1B (`7c09424f6` — Stress 625 print `31,469 → 90.6 ms` / 347×), 1C+1D (`086b5b2d4` — Stress 625 rigid closure `78.5/77.3 → 21.5/4.7 ms` / 16.6× warm, bit-identical digests) + Split 42 `settle=1000` `Layout 2D→3D` & `Layout 3D→Case` LoAFs eliminated (`0.0 ms`) + Sonnet 5.5 High review & Medium fixes
 - [x] **Wave 2** — Lanes 2B (`10f4db8bc`, `9669e582d` — dropped `keycap-legend:` CAD bodies, `DejaVuSans.ttf`, `lyon`/`ttf-parser`; `boardstudio_cad_wasm_bg.wasm` now `7,942 KiB` raw / `2,795 KiB` gz), 2A (`c2171f521` — shared `keycap_roof` + `OffscreenCanvas` 2D legend atlas + single-draw-call WebGL2 decal shader, deleted 5×7 `glyph.rs`), Pass XD (`53af03f`), 2C (`98217b089` — exact-first Case CAD + preserved partial `SCRATCH_WARMING` + single-sequence `gasket-drag`) + Opus 5.5 High review fixes (`2e3be6a4` — Blocker B1 V-flip with WebGL2 pixel test, M1/M2/M3/L1/L2/L3/L6/L7) + `{ willReadFrequently: true }` (`bs:scene_packet` `22.1 → 8.6 ms`) & `gasket-drag` pointer-capture fix (`66.8 ms` median). GPU verified: Split 42 `settle=1000` 0.00 ms `postMaxLoafMs`/`settleMaxLoafMs` across all rows; Stress 200 cold Case `333.9 → 263.1 ms` (-21%), `Layout 3D → Keycaps 3D` `45.5 ms` (`0.0 ms` LoAF); Stress 625 cold Case `626.6 → 575.9 ms`, `Layout 3D → Keycaps 3D` `62.4 ms`, zero crash/OOM.
-- [ ] **Wave 3** — Data-gated follow-ups
+- [ ] **Wave 3** — Lanes 3A-1, 3A-2, 3A-3 (all 5 large-board Case generation optimizations) + merge + full check + Opus review + native/GPU benchmarks
