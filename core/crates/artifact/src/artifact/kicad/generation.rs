@@ -23,14 +23,27 @@ fn conversion(error: String) -> ArtifactError {
 pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, ArtifactError> {
     let mut nets = NetAllocator::new(&plan.reserved_nets, plan.next_net_index);
     let mut results = Vec::with_capacity(plan.jobs.len());
+    // `convert` is a pure serde round-trip, so jobs sharing a definition
+    // (625 switches, 1 switch generator) share one converted `GeneratorRef`.
+    // Rendered *forms* cannot be shared: every part bakes its unique
+    // reference, part id and pose into the output.
+    let mut generators: HashMap<&str, std::rc::Rc<GeneratorRef>> = HashMap::new();
     for job in &plan.jobs {
-        let generator: GeneratorRef = convert(
-            job.definition
-                .generator
-                .as_ref()
-                .ok_or_else(|| validation("Generator job has no generator"))?,
-        )
-        .map_err(conversion)?;
+        let generator = match generators.get(job.definition.id.as_str()) {
+            Some(cached) => std::rc::Rc::clone(cached),
+            None => {
+                let converted: GeneratorRef = convert(
+                    job.definition
+                        .generator
+                        .as_ref()
+                        .ok_or_else(|| validation("Generator job has no generator"))?,
+                )
+                .map_err(conversion)?;
+                let shared = std::rc::Rc::new(converted);
+                generators.insert(job.definition.id.as_str(), std::rc::Rc::clone(&shared));
+                shared
+            }
+        };
         let part: PartRef = convert(&job.part).map_err(conversion)?;
         let forms = bundled()
             .render(
