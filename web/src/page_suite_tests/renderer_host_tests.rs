@@ -752,7 +752,7 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
         .unwrap()
         .as_f64();
     assert_eq!(rev2, Some(2.0));
-    assert_eq!(fixture.calls(2, "fit").len(), 2);
+    assert!(fixture.calls(2, "fit").is_empty());
 
     host_c.park().unwrap();
     drop(host_c);
@@ -858,7 +858,7 @@ fn complete_case_scene_survives_a_same_location_incomplete_projection() {
     assert_eq!(retained.scene_key().as_deref(), Some("complete"));
     assert!(retained.display_matches(&serde_json::json!({"selectedLayer": "pcb"})));
     assert_eq!(fixture.calls(1, "setScene").len(), 1);
-    assert_eq!(fixture.calls(1, "fit").len(), 1);
+    assert!(fixture.calls(1, "fit").is_empty());
     assert_eq!(
         fixture.calls(1, "view")[0].get(2).as_string().as_deref(),
         Some("pose:1,2,3,1,1,90,14")
