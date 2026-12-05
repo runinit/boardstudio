@@ -230,6 +230,27 @@ impl CadWorkerPool {
         let _ = self.case_preview_worker(scope, 0);
     }
 
+    /// Return the primary only while there is a vacant helper slot at this
+    /// location. An idle prewarm must never replace a different scope's pool.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn case_preview_helper_primary(&self, scope: &Scope) -> Option<Rc<CadWorker>> {
+        let pool = self.case_preview_pool.borrow();
+        let (current, slots) = pool.as_ref()?;
+        if !current.same_location(scope)
+            || slots
+                .get(1)?
+                .as_ref()
+                .is_some_and(|worker| !worker.is_closed())
+        {
+            return None;
+        }
+        slots
+            .first()?
+            .as_ref()
+            .filter(|worker| !worker.is_closed())
+            .cloned()
+    }
+
     pub(super) fn case_preview_worker(
         &self,
         scope: &Scope,

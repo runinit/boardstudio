@@ -976,28 +976,6 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
             }
         },
     ));
-    let scratch_prewarm_task: std::rc::Rc<std::cell::Cell<Option<dioxus::core::Task>>> =
-        use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None)));
-    if accepted_preview.is_none()
-        && scratch_prewarm_task.get().is_none()
-        && !boardstudio_web_host::renderer_host::has_parked_scratch_canvas()
-    {
-        let slot = scratch_prewarm_task.clone();
-        scratch_prewarm_task.set(Some(spawn(async move {
-            platform::yield_for_paint().await;
-            boardstudio_web_host::renderer_host::prewarm_renderer_module().await;
-            boardstudio_web_host::renderer_host::prewarm_scratch_canvas().await;
-            slot.set(None);
-        })));
-    }
-    use_drop({
-        let slot = scratch_prewarm_task.clone();
-        move || {
-            if let Some(task) = slot.take() {
-                task.cancel();
-            }
-        }
-    });
     let scope = current_scene
         .as_ref()
         .map(|scene| &scene.scope)
