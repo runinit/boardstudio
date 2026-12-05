@@ -318,17 +318,22 @@ impl ShadowRaster {
         }
 
         let z_cap = self.min_z + SHADOW_FALLOFF_CAP;
-        let cap_weight = |z_local: f32| -> f32 {
-            let z_world = z_local + offset.z;
-            if !z_world.is_finite() || z_world > z_cap {
+        let top_world = caps.top_z + offset.z;
+        let bot_world = caps.bottom_z + offset.z;
+        if !top_world.is_finite() || !bot_world.is_finite() {
+            self.accumulate_cpu_mesh(grid, mesh, offset);
+            return;
+        }
+        let cap_weight = |z_world: f32| -> f32 {
+            if z_world > z_cap {
                 return 0.0;
             }
             let avg_z = average_height(z_world, z_world, z_world);
             let weight = coverage(avg_z, self.min_z);
             if weight <= 0.0 { 0.0 } else { weight }
         };
-        let weight_top = cap_weight(caps.top_z);
-        let weight_bot = cap_weight(caps.bottom_z);
+        let weight_top = cap_weight(top_world);
+        let weight_bot = cap_weight(bot_world);
         if weight_top <= 0.0 && weight_bot <= 0.0 {
             return;
         }
@@ -1257,5 +1262,22 @@ mod tests {
             false,
             "degenerate hole",
         );
+
+        // 6. Non-finite translated cap heights (-inf and f32::MAX overflow) fall back cleanly.
+        for (label, offset_z) in [
+            ("neg-infinity offset_z", f32::NEG_INFINITY),
+            ("overflow offset_z", f32::MAX),
+        ] {
+            assert_bit_identical(
+                &tall_contours,
+                1.6,
+                0.0,
+                [-8.0, -8.0, 56.0, 48.0],
+                Vec3::new(0.0, 0.0, offset_z),
+                64,
+                false,
+                label,
+            );
+        }
     }
 }

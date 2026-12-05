@@ -373,17 +373,16 @@ fn reflex_in_triangle(a: Vec2, b: Vec2, c: Vec2, mut reflex: impl Iterator<Item 
 
 /// Tessellated draft prism with analytic feature edges.
 ///
-/// `edge_starts`/`edge_ends` hold the same quantized undirected edge set that
+/// `edges` holds the quantized undirected feature-edge entries that
 /// triangle-based feature extraction would report for `positions`, derived
 /// analytically from the wall rings and cap triangulation in `O(vertices)`
-/// instead of `O(triangles)` hash grouping. `cap_diagonals` carries the
-/// interior cap edges (dropped within one prism) so stacked prisms can keep
-/// the ones that coincide with an opposite-winding cap (see below).
+/// average time instead of `O(triangles)` hash grouping. `cap_diagonals`
+/// carries the interior cap edges (dropped within one prism) so stacked prisms
+/// can keep the ones that coincide with an opposite-winding cap (see below).
 pub(crate) struct DraftMesh {
     pub(crate) positions: Vec<f32>,
     pub(crate) normals: Vec<f32>,
-    pub(crate) edge_starts: Vec<f32>,
-    pub(crate) edge_ends: Vec<f32>,
+    pub(crate) edges: Vec<(EdgeKey, EdgeEndpoints)>,
     pub(crate) cap_diagonals: Vec<CapDiagonal>,
     /// Wall top/bottom edges that are NOT cap-triangulation outline edges
     /// (sub-segments spanning cleaned collinear middles). Alone they are
@@ -406,13 +405,15 @@ pub(crate) fn merge_draft_meshes(
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
     let mut positions = Vec::new();
     let mut normals = Vec::new();
-    let mut edges: DraftEdgeSet = DraftEdgeSet::new();
-    let mut diagonals: CapDiagonalSet = CapDiagonalSet::new();
+    let total_edges: usize = meshes.iter().map(|m| m.edges.len()).sum();
+    let mut edges: DraftEdgeSet =
+        DraftEdgeSet::with_capacity_and_hasher(total_edges, FxBuildHasher);
+    let mut diagonals: CapDiagonalSet = CapDiagonalSet::with_hasher(FxBuildHasher);
     // Wall-only sub-segments per undirected key: directed occurrences plus
     // first endpoints. A key already in `edges` has a cap occurrence in some
     // prism (wall-only edges never enter per-prism sets), hence a wall/cap
     // crease, and skips cancellation.
-    let mut sub: WallOnlySet = WallOnlySet::new();
+    let mut sub: WallOnlySet = WallOnlySet::with_hasher(FxBuildHasher);
     for mesh in meshes {
         if positions.is_empty() {
             positions = mesh.positions;
@@ -421,14 +422,8 @@ pub(crate) fn merge_draft_meshes(
             positions.extend(mesh.positions);
             normals.extend(mesh.normals);
         }
-        for (a, b) in mesh
-            .edge_starts
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(mesh.edge_ends.as_chunks::<3>().0.iter())
-        {
-            insert_draft_edge(&mut edges, *a, *b);
+        for (key, endpoints) in mesh.edges {
+            edges.entry(key).or_insert(endpoints);
         }
         for diagonal in mesh.cap_diagonals {
             let (ka, kb) = (
@@ -494,25 +489,86 @@ pub(crate) struct CapDiagonal {
     pub(crate) up: bool,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct FxBuildHasher;
+
+#[derive(Clone)]
+pub(crate) struct FxHasher(u64);
+
+impl std::hash::BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher(0x517c_c1b7_2722_0a95)
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(*chunk)).wrapping_mul(K);
+        }
+        if !tail.is_empty() {
+            let mut word = 0u64;
+            for (i, &b) in tail.iter().enumerate() {
+                word |= (b as u64) << (8 * i);
+            }
+            self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
+        }
+        self.0 ^= bytes.len() as u64;
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.write_u64(i as u32 as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(K);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        let mut z = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+pub(crate) type EdgeKey = ([i32; 3], [i32; 3]);
+pub(crate) type EdgeEndpoints = ([f32; 3], [f32; 3]);
+
 /// Quantized undirected draft edges under construction, keyed canonically.
-pub(crate) type DraftEdgeSet =
-    std::collections::BTreeMap<([i32; 3], [i32; 3]), ([f32; 3], [f32; 3])>;
+pub(crate) type DraftEdgeSet = std::collections::HashMap<EdgeKey, EdgeEndpoints, FxBuildHasher>;
 
 /// Interior cap diagonals per (quantized edge, plane): up/down winding flags
 /// plus first endpoints.
 type CapDiagonalSet =
-    std::collections::BTreeMap<(([i32; 3], [i32; 3]), u64), (bool, bool, [f32; 3], [f32; 3])>;
+    std::collections::HashMap<(EdgeKey, u64), (bool, bool, [f32; 3], [f32; 3]), FxBuildHasher>;
 
 /// Wall-only sub-segments per undirected key: directed occurrences plus first
 /// endpoints.
-type WallOnlySet = std::collections::BTreeMap<
-    ([i32; 3], [i32; 3]),
-    (Vec<([i32; 3], [i32; 3])>, ([f32; 3], [f32; 3])),
->;
+type WallOnlySet =
+    std::collections::HashMap<EdgeKey, (Vec<EdgeKey>, ([f32; 3], [f32; 3])), FxBuildHasher>;
 
 /// Cap-triangle edge uses per quantized key: occurrence count plus first
-/// index pair.
-type CapEdgeCounts = std::collections::BTreeMap<([i32; 3], [i32; 3]), (usize, (usize, usize))>;
+/// endpoints.
+type CapEdgeCounts = std::collections::HashMap<EdgeKey, (usize, [f32; 3], [f32; 3]), FxBuildHasher>;
 
 /// Quantize one coordinate to 0.1 µm, matching feature extraction exactly.
 fn quantize_coord(value: f32) -> i32 {
@@ -540,7 +596,7 @@ pub(crate) fn insert_draft_edge(edges: &mut DraftEdgeSet, a: [f32; 3], b: [f32; 
 }
 
 /// Flatten a merged edge set into split start/end buffers (`3 * N` each).
-/// `BTreeMap` order keeps the output deterministic across runs.
+/// Fixed-seed `FxBuildHasher` keeps the output deterministic across runs.
 pub(crate) fn flatten_draft_edges(edges: DraftEdgeSet) -> (Vec<f32>, Vec<f32>) {
     let mut starts = Vec::with_capacity(edges.len() * 3);
     let mut ends = Vec::with_capacity(edges.len() * 3);
@@ -551,10 +607,10 @@ pub(crate) fn flatten_draft_edges(edges: DraftEdgeSet) -> (Vec<f32>, Vec<f32>) {
     (starts, ends)
 }
 
-/// Face normal of one wall triangle, computed with the exact `f32` operation
-/// order of triangle-based feature extraction so the `< 0.866` vertical-crease
-/// test agrees bit-for-bit.
-fn wall_triangle_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+/// Unit face normal of one triangle using the exact `f32` operation order and
+/// `len_sq < 1e-12` degeneracy threshold of triangle-based feature extraction.
+/// Returns `None` when extraction skips the triangle.
+fn triangle_face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<[f32; 3]> {
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     let cross = [
@@ -563,32 +619,39 @@ fn wall_triangle_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
         u[0] * v[1] - u[1] * v[0],
     ];
     let len_sq = cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2];
+    if len_sq < 1e-12 {
+        return None;
+    }
     let inv_len = len_sq.sqrt().recip();
-    [cross[0] * inv_len, cross[1] * inv_len, cross[2] * inv_len]
+    Some([cross[0] * inv_len, cross[1] * inv_len, cross[2] * inv_len])
 }
 
-/// Count undirected cap-triangle edges by quantized key, exactly like
-/// triangle extraction groups them. Count-1 edges are the cap outline;
-/// count-2 edges are interior diagonals. The rim bridge is a slit (two index
-/// pairs, one quantized pair), so it cancels here just as its two coplanar
-/// cap triangles cancel in extraction.
-fn cap_triangle_edge_counts(
+/// Count undirected cap-triangle edges by quantized key for surviving
+/// non-degenerate cap triangles (`len_sq >= 1e-12`), matching reference
+/// triangle extraction.
+fn count_cap_edges(
     caps: &[([f32; 3], [f32; 3])],
     triangles: &[[usize; 3]],
+    top: bool,
 ) -> CapEdgeCounts {
-    let mut counts = std::collections::BTreeMap::new();
+    let mut counts = CapEdgeCounts::with_capacity_and_hasher(triangles.len() * 2, FxBuildHasher);
     for &[a, b, c] in triangles {
-        for (u, v) in [(a, b), (b, c), (c, a)] {
-            let (ku, kv) = (
-                quantize_draft_point(caps[u].1),
-                quantize_draft_point(caps[v].1),
-            );
+        let (pa, pb, pc) = if top {
+            (caps[a].1, caps[b].1, caps[c].1)
+        } else {
+            (caps[c].0, caps[b].0, caps[a].0)
+        };
+        if triangle_face_normal(pa, pb, pc).is_none() {
+            continue;
+        }
+        for (ea, eb) in [(pa, pb), (pb, pc), (pc, pa)] {
+            let (ku, kv) = (quantize_draft_point(ea), quantize_draft_point(eb));
             if ku == kv {
                 continue;
             }
             counts
                 .entry((ku.min(kv), ku.max(kv)))
-                .or_insert((0, (u.min(v), u.max(v))))
+                .or_insert((0, ea, eb))
                 .0 += 1;
         }
     }
@@ -621,9 +684,9 @@ fn prism_mesh(
     if caps.iter().all(|(low, high)| low == high) {
         return None;
     }
-    // Collect wall vertex pairs up front (`vertex_pair` is pure, so the wall
-    // loop below emits bit-identical triangles): analytic edges then share
-    // the exact `f32` vertices of the rendered walls.
+    // Collect posed wall pairs once and reuse them for both triangle emission
+    // and analytic edge derivation so rendered walls and edges share exact `f32`
+    // vertices without repeating `vertex_pair`.
     let mut walls: Vec<Vec<([f32; 3], [f32; 3])>> = Vec::with_capacity(wall_rings.len());
     for wall in wall_rings {
         if wall.is_empty() {
@@ -631,7 +694,7 @@ fn prism_mesh(
         }
         walls.push(wall.iter().map(&vertex_pair).collect::<Option<Vec<_>>>()?);
     }
-    let faces = 2 * (triangles.len() + wall_rings.iter().map(|ring| ring.len()).sum::<usize>());
+    let faces = 2 * (triangles.len() + walls.iter().map(Vec::len).sum::<usize>());
     let (mut positions, mut normals) =
         (Vec::with_capacity(faces * 9), Vec::with_capacity(faces * 9));
     for &[a, b, c] in triangles {
@@ -650,10 +713,9 @@ fn prism_mesh(
             caps[a].0,
         );
     }
-    for ring in wall_rings {
-        let mut prev = vertex_pair(ring.last()?)?;
-        for point in *ring {
-            let next = vertex_pair(point)?;
+    for pairs in &walls {
+        let mut prev = *pairs.last()?;
+        for &next in pairs {
             push_quad(&mut positions, &mut normals, prev.0, next.0, next.1, prev.1);
             prev = next;
         }
@@ -661,62 +723,77 @@ fn prism_mesh(
     if positions.is_empty() {
         return None;
     }
-    let counts = cap_triangle_edge_counts(&caps, triangles);
-    let is_outline = |a: [f32; 3], b: [f32; 3]| {
+    let top_counts = count_cap_edges(&caps, triangles, true);
+    let bottom_counts = count_cap_edges(&caps, triangles, false);
+    let is_outline = |counts: &CapEdgeCounts, a: [f32; 3], b: [f32; 3]| {
         let (ka, kb) = (quantize_draft_point(a), quantize_draft_point(b));
-        matches!(counts.get(&(ka.min(kb), ka.max(kb))), Some((1, _)))
+        matches!(counts.get(&(ka.min(kb), ka.max(kb))), Some((1, _, _)))
     };
-    let mut edges: DraftEdgeSet = DraftEdgeSet::new();
+    let wall_vertex_count: usize = walls.iter().map(Vec::len).sum();
+    let mut edges: DraftEdgeSet =
+        DraftEdgeSet::with_capacity_and_hasher(wall_vertex_count * 3, FxBuildHasher);
     let mut wall_only = Vec::new();
     for pairs in &walls {
         let n = pairs.len();
-        // Every non-degenerate wall segment creases against both caps: wall
-        // planes contain the vertical direction, so they meet the flat top
-        // (and flat or moderately sloped bottom) at `dot < 0.866`. Outline
-        // segments join the edge set directly; sub-segments of a cleaned
-        // triangulation edge are wall-only boundaries that the body merge
-        // cancels when a stacked prism repeats them.
+        // Per-segment surviving wall normals (`tri1` = `(prev.0, next.0, next.1)`
+        // carries the bottom edge and incoming vertical; `tri2` = `(prev.0, next.1, prev.1)`
+        // carries the top edge and outgoing vertical). Using the exact `len_sq >= 1e-12`
+        // threshold keeps boundary edges whenever a tiny sliver wall triangle drops out.
+        let mut tri1_normals = Vec::with_capacity(n);
+        let mut tri2_normals = Vec::with_capacity(n);
         let mut prev = pairs[n - 1];
-        for next in pairs {
-            if prev.0 != prev.1 || next.0 != next.1 {
-                for (a, b) in [(prev.1, next.1), (prev.0, next.0)] {
-                    if is_outline(a, b) {
-                        insert_draft_edge(&mut edges, a, b);
-                    } else {
-                        wall_only.push((a, b));
-                    }
+        for &next in pairs {
+            let n1 = triangle_face_normal(prev.0, next.0, next.1);
+            let n2 = triangle_face_normal(prev.0, next.1, prev.1);
+            if n2.is_some() {
+                if is_outline(&top_counts, prev.1, next.1) {
+                    insert_draft_edge(&mut edges, prev.1, next.1);
+                } else {
+                    wall_only.push((prev.1, next.1));
                 }
             }
-            prev = *next;
+            if n1.is_some() {
+                if is_outline(&bottom_counts, prev.0, next.0) {
+                    insert_draft_edge(&mut edges, prev.0, next.0);
+                } else {
+                    wall_only.push((prev.0, next.0));
+                }
+            }
+            tri1_normals.push(n1);
+            tri2_normals.push(n2);
+            prev = next;
         }
-        // Verticals crease exactly when the adjacent wall faces do.
+        // Verticals survive when exactly one adjacent wall triangle survives
+        // (boundary `count == 1`), or when both survive and crease (`dot < 0.866`).
         for j in 0..n {
             let v = pairs[j];
             if v.0 == v.1 {
                 continue;
             }
-            // First-seen triangle order: tri1 of the incoming quad, then tri2
-            // of the outgoing quad (caps never contain a true vertical).
-            let incoming = wall_triangle_normal(pairs[(j + n - 1) % n].0, v.0, v.1);
-            let outgoing = wall_triangle_normal(v.0, pairs[(j + 1) % n].1, v.1);
-            let dot =
-                incoming[0] * outgoing[0] + incoming[1] * outgoing[1] + incoming[2] * outgoing[2];
-            if dot < 0.866 {
+            let incoming = tri1_normals[j];
+            let outgoing = tri2_normals[(j + 1) % n];
+            let keep = match (incoming, outgoing) {
+                (Some(a), Some(b)) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < 0.866,
+                (Some(_), None) | (None, Some(_)) => true,
+                (None, None) => false,
+            };
+            if keep {
                 insert_draft_edge(&mut edges, v.0, v.1);
             }
         }
     }
-    // Triangulation outline edges (count 1) are feature edges on both caps:
+    // Triangulation outline edges (count 1) are feature edges on each cap:
     // with an adjacent wall they crease against it; long edges spanning
-    // cleaned collinear middles are cap-only boundaries. Collapsed wedge
-    // segments (zero height at both ends) arrive here too: the flat top and
-    // the sloped bottom still meet in a crease along them.
-    for (count, (a, b)) in counts.values() {
-        if *count != 1 {
-            continue;
+    // cleaned collinear middles or dropped tiny walls are cap-only boundaries.
+    for &(count, a, b) in top_counts.values() {
+        if count == 1 {
+            insert_draft_edge(&mut edges, a, b);
         }
-        insert_draft_edge(&mut edges, caps[*a].1, caps[*b].1);
-        insert_draft_edge(&mut edges, caps[*a].0, caps[*b].0);
+    }
+    for &(count, a, b) in bottom_counts.values() {
+        if count == 1 {
+            insert_draft_edge(&mut edges, a, b);
+        }
     }
     // Interior cap edges (count 2) drop within one prism; record the flat-cap
     // ones so the body merge can keep coincident opposite-winding pairs.
@@ -726,32 +803,33 @@ fn prism_mesh(
     let bottom_flat =
         bottom_z.is_some_and(|z| z.is_finite() && ring.iter().all(|&p| bottom(p) == z));
     let mut cap_diagonals = Vec::new();
-    for (count, (a, b)) in counts.values() {
-        if *count != 2 {
-            continue;
-        }
-        cap_diagonals.push(CapDiagonal {
-            a: caps[*a].1,
-            b: caps[*b].1,
-            plane: z_top.to_bits(),
-            up: true,
-        });
-        if bottom_flat {
+    for &(count, a, b) in top_counts.values() {
+        if count == 2 {
             cap_diagonals.push(CapDiagonal {
-                a: caps[*b].0,
-                b: caps[*a].0,
-                // `bottom_z` is `Some` exactly when `bottom_flat` holds.
-                plane: bottom_z.unwrap_or(z_top).to_bits(),
-                up: false,
+                a,
+                b,
+                plane: z_top.to_bits(),
+                up: true,
             });
         }
     }
-    let (edge_starts, edge_ends) = flatten_draft_edges(edges);
+    if bottom_flat {
+        let bottom_plane = bottom_z.unwrap_or(z_top).to_bits();
+        for &(count, a, b) in bottom_counts.values() {
+            if count == 2 {
+                cap_diagonals.push(CapDiagonal {
+                    a,
+                    b,
+                    plane: bottom_plane,
+                    up: false,
+                });
+            }
+        }
+    }
     Some(DraftMesh {
         positions,
         normals,
-        edge_starts,
-        edge_ends,
+        edges: edges.into_iter().collect(),
         cap_diagonals,
         wall_only,
     })
@@ -1764,5 +1842,22 @@ mod tests {
                 .unwrap(),
             );
         }
+    }
+
+    #[test]
+    fn analytic_edges_preserve_boundary_vertical_next_to_subthreshold_wall_span() {
+        // The first span `(0.0000499, 0) -> (0.0000501, 0)` on a 1 mm prism has
+        // `len_sq < 1e-12`, so triangle extraction skips its wall triangles and
+        // retains the surviving neighbor's vertical at `(0.0000501, 0)` as a
+        // `count == 1` boundary edge.
+        let ring = points(&[
+            [0.0000499, 0.0],
+            [0.0000501, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+        ]);
+        let mesh = extruded_polygon_mesh(&ring, 0.0, 1.0, None).unwrap();
+        assert_edges_match(mesh);
     }
 }

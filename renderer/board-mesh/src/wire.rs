@@ -291,6 +291,86 @@ impl Mesh {
     }
 }
 
+/// Verify that a non-zero `cap_index_count` matches `board_mesh`'s exact paired
+/// flat-cap + vertical-wall-remainder layout so `accumulate_board_caps` stays
+/// bit-identical to full-mesh rasterization even on untrusted external packets.
+fn valid_board_cap_layout(
+    positions: &[[f32; 3]],
+    indices: Option<&[u32]>,
+    cap_index_count: usize,
+) -> bool {
+    if cap_index_count == 0 {
+        return true;
+    }
+    let total_indices = indices.map_or(positions.len(), <[u32]>::len);
+    if !cap_index_count.is_multiple_of(3)
+        || cap_index_count
+            .checked_mul(2)
+            .is_none_or(|n| n > total_indices)
+    {
+        return false;
+    }
+    let vertex = |idx: usize| -> Option<[f32; 3]> {
+        let pos_idx = match indices {
+            Some(indices) => *indices.get(idx)? as usize,
+            None => idx,
+        };
+        positions.get(pos_idx).copied()
+    };
+    let Some(first_top) = vertex(0) else {
+        return false;
+    };
+    let Some(first_bot) = vertex(cap_index_count) else {
+        return false;
+    };
+    if !first_top[2].is_finite() || !first_bot[2].is_finite() {
+        return false;
+    }
+    let top_z_bits = first_top[2].to_bits();
+    let bot_z_bits = first_bot[2].to_bits();
+    let xy_bits = |p: [f32; 3]| [p[0].to_bits(), p[1].to_bits()];
+
+    let cap_tris = cap_index_count / 3;
+    for t in 0..cap_tris {
+        let ti = t * 3;
+        let bi = cap_index_count + ti;
+        let (Some(ta), Some(tb), Some(tc)) = (vertex(ti), vertex(ti + 1), vertex(ti + 2)) else {
+            return false;
+        };
+        let (Some(ba), Some(bb), Some(bc)) = (vertex(bi), vertex(bi + 1), vertex(bi + 2)) else {
+            return false;
+        };
+        if ta[2].to_bits() != top_z_bits
+            || tb[2].to_bits() != top_z_bits
+            || tc[2].to_bits() != top_z_bits
+            || ba[2].to_bits() != bot_z_bits
+            || bb[2].to_bits() != bot_z_bits
+            || bc[2].to_bits() != bot_z_bits
+        {
+            return false;
+        }
+        let (tx0, tx1, tx2) = (xy_bits(ta), xy_bits(tb), xy_bits(tc));
+        let (bx0, bx1, bx2) = (xy_bits(ba), xy_bits(bb), xy_bits(bc));
+        if tx0 != bx0 || !((tx1 == bx1 && tx2 == bx2) || (tx1 == bx2 && tx2 == bx1)) {
+            return false;
+        }
+    }
+
+    let wall_start = cap_index_count * 2;
+    let wall_tris = (total_indices - wall_start) / 3;
+    for t in 0..wall_tris {
+        let wi = wall_start + t * 3;
+        let (Some(a), Some(b), Some(c)) = (vertex(wi), vertex(wi + 1), vertex(wi + 2)) else {
+            return false;
+        };
+        let (xa, xb, xc) = (xy_bits(a), xy_bits(b), xy_bits(c));
+        if xa != xb && xb != xc && xa != xc {
+            return false;
+        }
+    }
+    true
+}
+
 impl BoardMeshHeader {
     pub fn decode(
         self,
@@ -308,6 +388,11 @@ impl BoardMeshHeader {
             || (self.cap_index_count as usize)
                 .checked_mul(2)
                 .is_none_or(|count| count > total_indices)
+            || !valid_board_cap_layout(
+                &body.positions,
+                body.indices.as_deref(),
+                self.cap_index_count as usize,
+            )
         {
             return Err("Invalid board mesh cap index count".into());
         }
@@ -519,6 +604,13 @@ mod tests {
             h.cap_index_count = ((total / 2 + 3) / 3 * 3) as u32;
         });
         assert!(decode_board_local_geometry(&too_large).is_err());
+
+        // In-range corrupted cap_index_count (e.g. 3 instead of full cap) is rejected.
+        assert!(geometry.body.cap_index_count >= 6);
+        let truncated_cap = repack_packet_header(&packet, |h| {
+            h.cap_index_count = 3;
+        });
+        assert!(decode_board_local_geometry(&truncated_cap).is_err());
 
         // Mismatched feature_edge_starts / feature_edge_ends counts are rejected.
         let mismatched_edges = repack_packet_header(&packet, |h| {

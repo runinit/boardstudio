@@ -1064,7 +1064,27 @@ fn build_body_object_with_ranks_and_templates(
                 transform_flat_points(&mut starts, transform);
                 transform_flat_points(&mut ends, transform);
             }
-            Some(BoardEdges::from_flat(starts, ends))
+            let bounds = if starts.is_empty() {
+                None
+            } else {
+                let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+                let mut high = -low;
+                for p in starts
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .chain(ends.as_chunks::<3>().0.iter())
+                {
+                    low.x = low.x.min(p[0]);
+                    low.y = low.y.min(p[1]);
+                    low.z = low.z.min(p[2]);
+                    high.x = high.x.max(p[0]);
+                    high.y = high.y.max(p[1]);
+                    high.z = high.z.max(p[2]);
+                }
+                Some((low, high))
+            };
+            Some(BoardEdges::from_flat_with_bounds(starts, ends, bounds))
         }
     };
     Ok(Some(object))

@@ -330,6 +330,10 @@ impl Renderer {
                                 previous[index].as_ref().is_some_and(|old| {
                                     old.edges.is_some()
                                         && old.fingerprint.geometry == fingerprint.geometry
+                                        && same_precomputed_edges(
+                                            &old.precomputed_edges,
+                                            &uploaded.precomputed_edges,
+                                        )
                                 })
                             });
                             if let Some(position) = hit {
@@ -448,9 +452,7 @@ impl Renderer {
                     let old = &mut self.objects[index];
                     update_reused_material(&self.context, old, &item, fingerprint);
                     old.body = item.body;
-                    if item.precomputed_edges.is_some() && old.precomputed_edges.is_none() {
-                        old.precomputed_edges = item.precomputed_edges;
-                    }
+                    reconcile_precomputed_edges(old, item.precomputed_edges);
                     if item.shadow_caps.is_some() {
                         old.shadow_caps = item.shadow_caps;
                     }
@@ -465,6 +467,7 @@ impl Renderer {
                 if uploaded.edges_pending
                     && old.edges.is_some()
                     && old.fingerprint.geometry == fingerprint.geometry
+                    && same_precomputed_edges(&old.precomputed_edges, &uploaded.precomputed_edges)
                 {
                     uploaded.edges = old.edges.take();
                     uploaded.edges_pending = false;
@@ -1503,15 +1506,22 @@ fn retained_model_indices(
         .collect()
 }
 
+fn reconcile_precomputed_edges(old: &mut RenderObject, next: Option<BoardEdges>) {
+    if !same_precomputed_edges(&old.precomputed_edges, &next) {
+        old.precomputed_edges = next;
+        old.edges = None;
+        old.edges_pending =
+            old.lines.is_none() && (old.precomputed_edges.is_some() || old.has_triangles());
+    }
+}
+
 fn accepted_placement(mut old: RenderObject, item: SceneObject) -> RenderObject {
     old.explode = item.explode;
     old.body = item.body;
     old.model = item.model;
     old.base_transform = item.base_transform;
     old.pcb_placed = item.pcb_placed;
-    if item.precomputed_edges.is_some() {
-        old.precomputed_edges = item.precomputed_edges;
-    }
+    reconcile_precomputed_edges(&mut old, item.precomputed_edges);
     if item.shadow_caps.is_some() {
         old.shadow_caps = item.shadow_caps;
     }
@@ -1568,7 +1578,7 @@ fn ensure_edges(
                 template,
                 &edges.starts,
                 &edges.ends,
-                item.local_aabb,
+                edges.bounds.or(item.local_aabb),
             )
         }
         None => {

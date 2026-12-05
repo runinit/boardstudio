@@ -206,7 +206,16 @@ struct MeshInput {
 // visitor otherwise calls into JavaScript separately for every mesh coordinate.
 fn read_float_buffer(value: JsValue) -> Result<Vec<f32>, String> {
     if value.is_instance_of::<Float32Array>() {
-        Ok(value.unchecked_into::<Float32Array>().to_vec())
+        let array = value.unchecked_into::<Float32Array>();
+        let buffer = array.buffer();
+        if js_sys::Reflect::get(&buffer, &JsValue::from_str("detached"))
+            .ok()
+            .and_then(|flag| flag.as_bool())
+            == Some(true)
+        {
+            return Err("Float32Array backing buffer is detached".into());
+        }
+        Ok(array.to_vec())
     } else {
         serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
     }
@@ -468,6 +477,10 @@ struct ModelPlacement {
 struct BoardEdges {
     starts: Rc<[[f32; 3]]>,
     ends: Rc<[[f32; 3]]>,
+    /// Explicit endpoint AABB when edges come from external `BodyInput` buffers
+    /// (which may extend past the mesh vertices). `None` for board-body edges
+    /// derived strictly from board contours enclosed by `item.local_aabb`.
+    bounds: Option<(Vec3, Vec3)>,
 }
 
 impl BoardEdges {
@@ -475,17 +488,44 @@ impl BoardEdges {
         Self {
             starts: Rc::from(starts),
             ends: Rc::from(ends),
+            bounds: None,
         }
     }
 
-    fn from_flat(starts: Vec<f32>, ends: Vec<f32>) -> Self {
+    fn from_flat_with_bounds(
+        starts: Vec<f32>,
+        ends: Vec<f32>,
+        bounds: Option<(Vec3, Vec3)>,
+    ) -> Self {
         let to_points = |flat: Vec<f32>| -> Rc<[[f32; 3]]> {
             flat.as_chunks::<3>().0.iter().copied().collect()
         };
         Self {
             starts: to_points(starts),
             ends: to_points(ends),
+            bounds,
         }
+    }
+
+    fn same_bits(&self, other: &Self) -> bool {
+        let same_slice = |a: &Rc<[[f32; 3]]>, b: &Rc<[[f32; 3]]>| {
+            Rc::ptr_eq(a, b)
+                || (a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|(lhs, rhs)| {
+                        lhs[0].to_bits() == rhs[0].to_bits()
+                            && lhs[1].to_bits() == rhs[1].to_bits()
+                            && lhs[2].to_bits() == rhs[2].to_bits()
+                    }))
+        };
+        same_slice(&self.starts, &other.starts) && same_slice(&self.ends, &other.ends)
+    }
+}
+
+fn same_precomputed_edges(a: &Option<BoardEdges>, b: &Option<BoardEdges>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.same_bits(b),
+        _ => false,
     }
 }
 

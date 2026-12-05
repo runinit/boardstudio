@@ -2742,6 +2742,21 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         &Float32Array::from(&edge_ends[..]).into(),
     );
 
+    // An edge extending outside the mesh AABB must expand the EdgeInstances AABB.
+    let extended_starts: [f32; 3] = [-5., -5., 1.];
+    let extended_ends: [f32; 3] = [25., 5., 1.];
+    let extended_body = js_mesh_entry("extended", &plate_tris, Some(&plate_norms), None);
+    js_set(
+        &extended_body,
+        "edgeStarts",
+        &Float32Array::from(&extended_starts[..]).into(),
+    );
+    js_set(
+        &extended_body,
+        "edgeEnds",
+        &Float32Array::from(&extended_ends[..]).into(),
+    );
+
     // A body with both CAD `lines` and empty `edgeStarts`/`edgeEnds` keeps `edges_pending = false`.
     let lined = js_mesh_entry("top-case", &plate_tris, Some(&plate_norms), None);
     js_set(
@@ -2765,24 +2780,41 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         &Float32Array::from(&[][..]).into(),
     );
 
+    let board = js_rect_board(1.6, -10., -10., 10., 10.);
+    let make_stack = || {
+        js_stack(&[
+            ("pcb", 0.0, 1.6),
+            ("plate", 2.0, 1.5),
+            ("top-case", 4.0, 2.0),
+        ])
+    };
     let scene = js_obj([
         ("revision", 1.into()),
         ("theme", "light".into()),
         ("view", "exploded".into()),
-        ("mode", "wireframe".into()),
-        (
-            "mechanicalStack",
-            js_stack(&[
-                ("pcb", 0.0, 1.6),
-                ("plate", 2.0, 1.5),
-                ("top-case", 4.0, 2.0),
-            ]),
-        ),
+        ("mechanicalStack", make_stack()),
+        ("board", board.into()),
         (
             "bodies",
-            js_arr([plate.into(), lined.into(), empty_edges_body.into()]).into(),
+            js_arr([
+                plate.into(),
+                extended_body.into(),
+                lined.into(),
+                empty_edges_body.into(),
+            ])
+            .into(),
         ),
     ]);
+    renderer
+        .set_state(
+            js_obj([
+                ("theme", "light".into()),
+                ("view", "exploded".into()),
+                ("mode", "wireframe".into()),
+            ])
+            .into(),
+        )
+        .unwrap();
     assert!(renderer.set_scene(scene.into()).unwrap());
 
     let plate_obj = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
@@ -2823,6 +2855,18 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
     assert_eq!(edges.starts[0], [-5.0, -5.0, 1.0 + expected_z_offset]);
     assert_eq!(edges.ends[1], [5.0, 5.0, 1.0 + expected_z_offset]);
 
+    let extended_obj = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "extended")
+        .unwrap();
+    let extended_aabb = extended_obj.edges.as_ref().unwrap().geometry.aabb();
+    assert!(
+        extended_aabb.max().x >= 25.0,
+        "external edge endpoint outside mesh AABB must not be clipped by mesh bounds: got {}",
+        extended_aabb.max().x
+    );
+
     let lined_obj = renderer
         .objects
         .iter()
@@ -2841,6 +2885,92 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
             "empty edgeStarts/edgeEnds must not fall back to edge_segments_from_triangles"
         );
     }
+
+    // Edge-only body patch (same mesh vertices, changed edges) must invalidate stale GPU edges,
+    // including transitions to an empty edge pair and to omitted edges.
+    let updated_plate = js_mesh_entry("plate", &plate_tris, Some(&plate_norms), None);
+    js_set(
+        &updated_plate,
+        "edgeStarts",
+        &Float32Array::from(&[0.0_f32, 0.0, 1.0][..]).into(),
+    );
+    js_set(
+        &updated_plate,
+        "edgeEnds",
+        &Float32Array::from(&[15.0_f32, 0.0, 1.0][..]).into(),
+    );
+    let patch_changed = js_obj([
+        ("revision", 2.into()),
+        ("theme", "light".into()),
+        ("view", "exploded".into()),
+        ("mechanicalStack", make_stack()),
+        ("upsertBodies", js_arr([updated_plate.into()]).into()),
+    ]);
+    assert!(renderer.patch_bodies(patch_changed.into()).unwrap());
+    let plate_after_patch = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert_eq!(
+        plate_after_patch
+            .precomputed_edges
+            .as_ref()
+            .unwrap()
+            .starts
+            .len(),
+        1
+    );
+    assert!(
+        plate_after_patch
+            .edges
+            .as_ref()
+            .unwrap()
+            .geometry
+            .aabb()
+            .max()
+            .x
+            >= 15.0
+    );
+
+    let cleared_plate = js_mesh_entry("plate", &plate_tris, Some(&plate_norms), None);
+    js_set(
+        &cleared_plate,
+        "edgeStarts",
+        &Float32Array::from(&[][..]).into(),
+    );
+    js_set(
+        &cleared_plate,
+        "edgeEnds",
+        &Float32Array::from(&[][..]).into(),
+    );
+    let patch_empty = js_obj([
+        ("revision", 3.into()),
+        ("theme", "light".into()),
+        ("view", "exploded".into()),
+        ("mechanicalStack", make_stack()),
+        ("upsertBodies", js_arr([cleared_plate.into()]).into()),
+    ]);
+    assert!(renderer.patch_bodies(patch_empty.into()).unwrap());
+    let plate_empty = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert!(
+        plate_empty.edges.is_none(),
+        "transitioning precomputed edges to empty must clear stale GPU EdgeInstances"
+    );
+
+    // Full-scene reuse with omitted edges must fall back to triangle extraction and rebuild edges.
+    let omitted_plate = js_mesh_entry("plate", &plate_tris, Some(&plate_norms), None);
+    let full_scene_omitted = js_obj([
+        ("revision", 4.into()),
+        ("theme", "light".into()),
+        ("view", "exploded".into()),
+        ("mechanicalStack", make_stack()),
+        ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+        ("bodies", js_arr([omitted_plate.into()]).into()),
+    ]);
+    assert!(renderer.set_scene(full_scene_omitted.into()).unwrap());
+    let plate_omitted = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    assert!(plate_omitted.precomputed_edges.is_none());
+    assert!(
+        plate_omitted.edges.is_some(),
+        "transitioning to omitted edges on full-scene reuse must rebuild GPU EdgeInstances"
+    );
 
     // Invalid edge buffers must be rejected cleanly.
     let invalid_cases = [
@@ -2862,7 +2992,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
             Some(&[1.0_f32, 0.0, 0.0][..]),
         ),
     ];
-    for (label, starts, ends) in invalid_cases {
+    for (idx, (label, starts, ends)) in invalid_cases.into_iter().enumerate() {
         let bad = js_mesh_entry("bad", &plate_tris, Some(&plate_norms), None);
         if let Some(s) = starts {
             js_set(&bad, "edgeStarts", &Float32Array::from(s).into());
@@ -2871,12 +3001,38 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
             js_set(&bad, "edgeEnds", &Float32Array::from(e).into());
         }
         let bad_scene = js_obj([
-            ("revision", 2.into()),
+            ("revision", (10 + idx as i32).into()),
+            ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
             ("bodies", js_arr([bad.into()]).into()),
         ]);
         assert!(
             renderer.set_scene(bad_scene.into()).is_err(),
             "{label} should return Err"
+        );
+    }
+
+    // A detached Float32Array backing buffer must return Err rather than decoding as empty.
+    if let Ok(transfer) = js_sys::Function::new_with_args(
+        "buf",
+        "return typeof buf.transfer === 'function' ? (buf.transfer(), true) : false;",
+    )
+    .call1(&JsValue::NULL, &js_sys::ArrayBuffer::new(12))
+        && transfer.as_bool() == Some(true)
+    {
+        let detached_arr = Float32Array::from(&[1.0_f32, 2.0, 3.0][..]);
+        let _ = js_sys::Function::new_with_args("buf", "buf.transfer()")
+            .call1(&JsValue::NULL, &detached_arr.buffer());
+        let bad = js_mesh_entry("detached", &plate_tris, Some(&plate_norms), None);
+        js_set(&bad, "edgeStarts", &detached_arr.into());
+        js_set(&bad, "edgeEnds", &Float32Array::from(&[][..]).into());
+        let bad_scene = js_obj([
+            ("revision", 20.into()),
+            ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+            ("bodies", js_arr([bad.into()]).into()),
+        ]);
+        assert!(
+            renderer.set_scene(bad_scene.into()).is_err(),
+            "detached Float32Array must be rejected"
         );
     }
     renderer.dispose();
@@ -2886,17 +3042,16 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
 fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpanded() {
     let mut holes = Vec::new();
     for i in 0..196 {
-        let x = -14.0 + (i % 14) as f32 * 2.0;
-        let y = -10.0 + (i / 14) as f32 * 1.5;
-        holes.push(
-            js_arr([
-                js_point(x as f64, y as f64),
-                js_point((x + 0.5) as f64, y as f64),
-                js_point((x + 0.5) as f64, (y + 0.5) as f64),
-                js_point(x as f64, (y + 0.5) as f64),
-            ])
-            .into(),
-        );
+        let cx = -14.0 + (i % 14) as f64 * 2.0 + 0.25;
+        let cy = -10.0 + (i / 14) as f64 * 1.5 + 0.25;
+        let r = 0.25_f64;
+        let ring: Vec<JsValue> = (0..12)
+            .map(|k| {
+                let angle = (k as f64) * std::f64::consts::TAU / 12.0;
+                js_point(cx + r * angle.cos(), cy + r * angle.sin()).into()
+            })
+            .collect();
+        holes.push(js_arr(ring).into());
     }
     let board = js_rect_board(1.6, -18., -14., 18., 14.);
     js_set(&board, "holes", &js_arr(holes).into());

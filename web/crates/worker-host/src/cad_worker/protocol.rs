@@ -469,12 +469,12 @@ pub(super) fn decode_mesh(value: JsValue) -> Result<CadMesh, String> {
     })
 }
 
+type OptionalBodyEdges = (Option<std::rc::Rc<[f32]>>, Option<std::rc::Rc<[f32]>>);
+
 /// Optional precomputed `edgeStarts`/`edgeEnds` halves. Both travel together
 /// (or both stay omitted, as for keycaps and vendor STEP); halves must match
 /// in length, align to whole vertices, and stay finite.
-fn decode_body_edges(
-    body: &JsValue,
-) -> Result<(Option<std::rc::Rc<[f32]>>, Option<std::rc::Rc<[f32]>>), String> {
+fn decode_body_edges(body: &JsValue) -> Result<OptionalBodyEdges, String> {
     let optional_half = |field: &str| {
         let value = js_get(body, field)?;
         if value.is_null() || value.is_undefined() {
@@ -507,6 +507,13 @@ macro_rules! buffer_reader {
     ($read:ident, $array:ty, $element:ty) => {
         fn $read(value: JsValue) -> Result<Vec<$element>, String> {
             if let Some(array) = value.dyn_ref::<$array>() {
+                if Reflect::get(&array.buffer(), &JsValue::from_str("detached"))
+                    .ok()
+                    .and_then(|flag| flag.as_bool())
+                    == Some(true)
+                {
+                    return Err("CAD typed-array buffer is detached".into());
+                }
                 Ok(array.to_vec())
             } else {
                 decode_loose(value)
