@@ -348,21 +348,6 @@ impl GroundStage {
                 ) {
                     continue;
                 }
-                if let Some(caps) = object.shadow_caps.filter(|_| object.finite_shadow_vertices)
-                    && let RenderTriangles::PickOnly(mesh, _) = &object.triangles
-                    && let Some(mask) =
-                        raster.board_cap_uncovered_mask(&self.shadow_grid, bounds, caps, offset)
-                {
-                    accumulate_board_caps_pick(
-                        &raster,
-                        &mut self.shadow_grid,
-                        mesh,
-                        caps,
-                        offset,
-                        Some(&mask),
-                    );
-                    continue;
-                }
                 accumulate_translation_object(
                     &raster,
                     &mut self.shadow_grid,
@@ -406,17 +391,15 @@ fn accumulate_board_caps_pick(
     mesh: &PickMesh,
     caps: crate::contact_shadow::BoardShadowCaps,
     offset: Vec3,
-    mask: Option<&[u128; 128]>,
 ) {
     match mesh {
-        PickMesh::Cpu(cpu) => raster.accumulate_board_caps_masked(target, cpu, caps, offset, mask),
+        PickMesh::Cpu(cpu) => raster.accumulate_board_caps(target, cpu, caps, offset),
         PickMesh::Raw(raw) => raster.accumulate_board_caps_raw(
             target,
             &raw.positions,
             raw.indices.as_deref(),
             caps,
             offset,
-            mask,
         ),
     }
 }
@@ -443,7 +426,7 @@ fn accumulate_translation_object(
                     bounds,
                     offset,
                     footprint,
-                    |r, target| accumulate_board_caps_pick(r, target, mesh, caps, offset, None),
+                    |r, target| accumulate_board_caps_pick(r, target, mesh, caps, offset),
                 );
             } else {
                 raster.accumulate_mesh_iter(

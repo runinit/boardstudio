@@ -363,60 +363,6 @@ impl ShadowRaster {
         Some((cap_weight(top_world), cap_weight(bot_world)))
     }
 
-    /// Build a `[u128; 128]` mask of pixels in `grid` strictly below the board
-    /// caps' dominant weight (`weight_low`) so `accumulate_board_caps_*` can
-    /// skip triangles whose bounding box is already fully covered in `grid`.
-    /// Returns `None` when `grid` covers zero pixels inside `bounds`, when
-    /// offsets are non-finite, or when `size > 128`.
-    pub(crate) fn board_cap_uncovered_mask(
-        &self,
-        grid: &[f32],
-        bounds: (Vec3, Vec3),
-        caps: BoardShadowCaps,
-        offset: Vec3,
-    ) -> Option<[u128; 128]> {
-        if self.size == 0
-            || self.size > 128
-            || grid.len() < self.size * self.size
-            || caps.cap_indices == 0
-            || !caps.cap_indices.is_multiple_of(3)
-            || !caps.top_z.is_finite()
-            || !caps.bottom_z.is_finite()
-            || !offset.x.is_finite()
-            || !offset.y.is_finite()
-            || !offset.z.is_finite()
-            || !self.min_z.is_finite()
-            || !self.bounds.iter().all(|value| value.is_finite())
-        {
-            return None;
-        }
-        let (weight_top, weight_bot) = self.cap_weights(caps, offset)?;
-        let weight_low = weight_top.max(weight_bot);
-        if weight_low <= 0.0 {
-            return None;
-        }
-        let (cols, rows) = self.pixel_ranges(bounds);
-        if cols.is_empty() || rows.is_empty() {
-            return None;
-        }
-        let mut mask = [0u128; 128];
-        let mut any_covered = false;
-        for (py, row_mask) in mask.iter_mut().enumerate().take(self.size) {
-            let row = &grid[py * self.size..(py + 1) * self.size];
-            let mut bits = 0u128;
-            let in_y = rows.contains(&py);
-            for (px, &pixel) in row.iter().enumerate() {
-                if pixel < weight_low {
-                    bits |= 1u128 << px;
-                } else if in_y && cols.contains(&px) {
-                    any_covered = true;
-                }
-            }
-            *row_mask = bits;
-        }
-        any_covered.then_some(mask)
-    }
-
     /// Single-pass flat-cap rasterizer for `board_mesh`-built bodies.
     ///
     /// Walks only `0 .. cap_indices / 3` triangles instead of both caps + walls,
@@ -424,24 +370,12 @@ impl ShadowRaster {
     /// cap when `weight_high > 0.0` and at least one pixel in its bounding box
     /// still sits below `weight_high`. Output is bit-identical to rasterizing
     /// all `board_mesh` triangles.
-    #[cfg(test)]
     pub(crate) fn accumulate_board_caps(
         &self,
         grid: &mut [f32],
         mesh: &CpuMesh,
         caps: BoardShadowCaps,
         offset: Vec3,
-    ) {
-        self.accumulate_board_caps_masked(grid, mesh, caps, offset, None);
-    }
-
-    pub(crate) fn accumulate_board_caps_masked(
-        &self,
-        grid: &mut [f32],
-        mesh: &CpuMesh,
-        caps: BoardShadowCaps,
-        offset: Vec3,
-        uncovered: Option<&[u128; 128]>,
     ) {
         if self.size == 0
             || caps.cap_indices == 0
@@ -483,7 +417,6 @@ impl ShadowRaster {
         let cap_tris = caps.cap_indices / 3;
         let low_base = low_start / 3;
         let high_base = high_start / 3;
-        let mask = uncovered.filter(|_| self.size <= 128);
 
         match &mesh.indices {
             Indices::None => {
@@ -499,7 +432,6 @@ impl ShadowRaster {
                     caps,
                     weight_bot,
                     weight_top,
-                    mask,
                     |tri_idx| {
                         let base = tri_idx * 3;
                         Some([
@@ -524,7 +456,6 @@ impl ShadowRaster {
                     caps,
                     weight_bot,
                     weight_top,
-                    mask,
                     |tri_idx| {
                         let base = tri_idx * 3;
                         Some([
@@ -549,7 +480,6 @@ impl ShadowRaster {
                     caps,
                     weight_bot,
                     weight_top,
-                    mask,
                     |tri_idx| {
                         let base = tri_idx * 3;
                         Some([
@@ -574,7 +504,6 @@ impl ShadowRaster {
                     caps,
                     weight_bot,
                     weight_top,
-                    mask,
                     |tri_idx| {
                         let base = tri_idx * 3;
                         Some([
@@ -596,7 +525,6 @@ impl ShadowRaster {
         indices: Option<&[u32]>,
         caps: BoardShadowCaps,
         offset: Vec3,
-        uncovered: Option<&[u128; 128]>,
     ) {
         if self.size == 0
             || caps.cap_indices == 0
@@ -630,7 +558,6 @@ impl ShadowRaster {
         let cap_tris = caps.cap_indices / 3;
         let low_base = low_start / 3;
         let high_base = high_start / 3;
-        let mask = uncovered.filter(|_| self.size <= 128);
 
         match indices {
             None => run_board_caps(
@@ -645,7 +572,6 @@ impl ShadowRaster {
                 caps,
                 weight_bot,
                 weight_top,
-                mask,
                 |tri_idx| {
                     let base = tri_idx * 3;
                     Some([
@@ -668,7 +594,6 @@ impl ShadowRaster {
                 caps,
                 weight_bot,
                 weight_top,
-                mask,
                 |tri_idx| {
                     let base = tri_idx * 3;
                     Some([
@@ -721,7 +646,6 @@ fn run_board_caps<F: Fn(usize) -> Option<[Vec3; 3]>>(
     caps: BoardShadowCaps,
     weight_bot: f32,
     weight_top: f32,
-    uncovered: Option<&[u128; 128]>,
     get_tri: F,
     grid: &mut [f32],
 ) {
@@ -759,12 +683,6 @@ fn run_board_caps<F: Fn(usize) -> Option<[Vec3; 3]>>(
             continue;
         }
         let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
-        if let Some(mask) = uncovered {
-            let row_mask = (u128::MAX >> (127 - (x1 - x0))) << x0;
-            if !(y0..=y1).any(|py| (mask[py] & row_mask) != 0) {
-                continue;
-            }
-        }
         let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
         if area.abs() < 1e-4 {
             continue;
@@ -1675,19 +1593,6 @@ mod tests {
             let rect = [-25.0, -25.0, 130.0, 110.0];
             let size = 128;
             let raster = ShadowRaster::new(min_z, rect, size);
-            let bounds = (
-                Vec3::new(
-                    outer[0][0] + offset.x,
-                    outer[0][1] + offset.y,
-                    thickness.min(0.0) + offset.z,
-                ),
-                Vec3::new(
-                    outer[2][0] + offset.x,
-                    outer[2][1] + offset.y,
-                    thickness.max(0.0) + offset.z,
-                ),
-            );
-
             let mut base_grid = vec![0.0_f32; size * size];
             raster.accumulate(&mut base_grid, partial_lower.iter().copied());
 
@@ -1710,112 +1615,38 @@ mod tests {
                 offset,
             );
 
-            let mut masked_cpu_grid = base_grid.clone();
-            let mask = raster.board_cap_uncovered_mask(&masked_cpu_grid, bounds, caps, offset);
-            let finite_offset =
-                offset.x.is_finite() && offset.y.is_finite() && offset.z.is_finite();
-            if !finite_offset {
-                assert!(
-                    mask.is_none(),
-                    "{label}: non-finite offset must decline masked rasterization"
-                );
-            } else if let Some((w_top, w_bot)) = raster.cap_weights(caps, offset)
-                && w_top.max(w_bot) > 0.0
-            {
-                let active_mask = mask
-                    .as_ref()
-                    .expect("partial-coverage fixture must produce an active uncovered mask");
-                let (cols, rows) = raster.pixel_ranges(bounds);
-                let mut covered_pixels = 0usize;
-                let mut uncovered_pixels = 0usize;
-                for row in rows {
-                    for col in cols.clone() {
-                        if (active_mask[row] & (1_u128 << col)) != 0 {
-                            uncovered_pixels += 1;
-                        } else {
-                            covered_pixels += 1;
-                        }
-                    }
-                }
-                assert!(
-                    covered_pixels > 0 && uncovered_pixels > 0,
-                    "{label}: mask must exercise both covered ({covered_pixels}) and uncovered ({uncovered_pixels}) pixels"
-                );
-                // Confirm at least one cap triangle falls entirely inside the covered region
-                // so the mask-skip branch is exercised, not merely computed.
-                let mut skipped_tri = false;
-                let [ox, oy, w, h] = raster.bounds;
-                let sx = (raster.size as f32) / w.max(1e-3);
-                let sy = (raster.size as f32) / h.max(1e-3);
-                let limit = (raster.size - 1) as isize;
-                for tri in data.indices[..caps.cap_indices].as_chunks::<3>().0 {
-                    let p = tri.map(|idx| Vec3::from(data.positions[idx as usize]) + offset);
-                    let min_x = p[0].x.min(p[1].x).min(p[2].x);
-                    let max_x = p[0].x.max(p[1].x).max(p[2].x);
-                    let min_y = p[0].y.min(p[1].y).min(p[2].y);
-                    let max_y = p[0].y.max(p[1].y).max(p[2].y);
-                    let x0 = ((min_x - ox) * sx - 0.5).ceil().max(0.0) as isize;
-                    let x1 = ((max_x - ox) * sx - 0.5).floor().min(limit as f32) as isize;
-                    let y0 = ((min_y - oy) * sy - 0.5).ceil().max(0.0) as isize;
-                    let y1 = ((max_y - oy) * sy - 0.5).floor().min(limit as f32) as isize;
-                    if x0 <= x1 && y0 <= y1 {
-                        let width = (x1 - x0 + 1) as u32;
-                        let col_mask = if width >= 128 {
-                            u128::MAX
-                        } else {
-                            ((1_u128 << width) - 1) << (x0 as u32)
-                        };
-                        if (y0 as usize..=y1 as usize).all(|row| (active_mask[row] & col_mask) == 0)
-                        {
-                            skipped_tri = true;
-                            break;
-                        }
-                    }
-                }
-                assert!(
-                    skipped_tri,
-                    "{label}: partial-coverage fixture must exercise at least one fully covered triangle"
-                );
-            }
-            raster.accumulate_board_caps_masked(
-                &mut masked_cpu_grid,
-                &cpu_mesh,
-                caps,
-                offset,
-                mask.as_ref(),
-            );
+            let mut cpu_grid = base_grid.clone();
+            raster.accumulate_board_caps(&mut cpu_grid, &cpu_mesh, caps, offset);
 
-            let mut masked_raw_grid = base_grid;
+            let mut raw_grid = base_grid;
             raster.accumulate_board_caps_raw(
-                &mut masked_raw_grid,
+                &mut raw_grid,
                 &data.positions,
                 Some(&data.indices),
                 caps,
                 offset,
-                mask.as_ref(),
             );
 
             assert!(
-                masked_cpu_grid
+                cpu_grid
                     .iter()
                     .map(|v| v.to_bits())
                     .eq(expected_grid.iter().map(|v| v.to_bits())),
-                "{label}: masked CpuMesh shadow_grid must be bit-identical"
+                "{label}: CpuMesh board-cap shadow_grid must be bit-identical"
             );
             assert!(
-                masked_raw_grid
+                raw_grid
                     .iter()
                     .map(|v| v.to_bits())
                     .eq(expected_grid.iter().map(|v| v.to_bits())),
-                "{label}: masked RawBoardMesh shadow_grid must be bit-identical"
+                "{label}: RawBoardMesh board-cap shadow_grid must be bit-identical"
             );
 
             let expected_pixels =
                 finish_shadow(&mut expected_grid, &mut vec![0.0; size * size], size);
-            let masked_pixels =
-                finish_shadow(&mut masked_raw_grid, &mut vec![0.0; size * size], size);
+            let raw_pixels = finish_shadow(&mut raw_grid, &mut vec![0.0; size * size], size);
             assert_eq!(
-                masked_pixels, expected_pixels,
+                raw_pixels, expected_pixels,
                 "{label}: finish_shadow pixels must be bit-identical"
             );
         }

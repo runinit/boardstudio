@@ -4032,7 +4032,7 @@ fn prebuilt_board_duplicate_print_layers_merge_raw_geometry_and_stay_pickable() 
 }
 
 #[wasm_bindgen_test]
-fn partially_covered_prebuilt_board_uses_masked_shadow_and_leaves_footprint_empty() {
+fn partially_covered_prebuilt_board_caches_shadow_footprint_for_reuse() {
     use boardstudio_board_mesh::{
         BoardContourInput, BoardGeometryInput, BoardMeshKey, build_board_local_geometry,
         encode_board_local_geometry,
@@ -4046,9 +4046,9 @@ fn partially_covered_prebuilt_board_uses_masked_shadow_and_leaves_footprint_empt
         for gy in 0..14 {
             let cx = -32.0 + gx as f32 * 5.0;
             let cy = -32.0 + gy as f32 * 5.0;
-            let ring: Vec<[f32; 2]> = (0..12)
+            let ring: Vec<[f32; 2]> = (0..18)
                 .map(|k| {
-                    let a = (k as f32) * std::f32::consts::TAU / 12.0;
+                    let a = (k as f32) * std::f32::consts::TAU / 18.0;
                     [cx + 1.0 * a.cos(), cy + 1.0 * a.sin()]
                 })
                 .collect();
@@ -4072,7 +4072,7 @@ fn partially_covered_prebuilt_board_uses_masked_shadow_and_leaves_footprint_empt
         thickness: 1.6,
     };
     let geometry = build_board_local_geometry(&input, "pcb", "light").expect("build dense board");
-    let key = "wave6-masked-shadow-board";
+    let key = "wave6-cached-shadow-board";
     let packet = encode_board_local_geometry(
         BoardMeshKey {
             key: key.into(),
@@ -4117,6 +4117,7 @@ fn partially_covered_prebuilt_board_uses_masked_shadow_and_leaves_footprint_empt
             .into(),
         )
         .expect("set_state");
+    renderer.render().expect("render");
 
     let pcb = renderer
         .objects
@@ -4124,8 +4125,8 @@ fn partially_covered_prebuilt_board_uses_masked_shadow_and_leaves_footprint_empt
         .find(|o| o.id == "pcb" && o.shadow_caps.is_some())
         .expect("prebuilt pcb with shadow_caps");
     assert!(
-        pcb.shadow_footprint.borrow().is_none(),
-        "masked GroundStage pass must leave board shadow_footprint cache empty"
+        pcb.shadow_footprint.borrow().is_some(),
+        "partially covered prebuilt board must cache its ShadowFootprint so body patches reuse it"
     );
 
     renderer.dispose();
