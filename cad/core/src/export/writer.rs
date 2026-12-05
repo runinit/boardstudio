@@ -31,7 +31,11 @@ impl Writer {
         let id = self.next;
         self.next += 1;
         // String writes are infallible for these validated record formatters.
-        let _ = writeln!(self.text, "#{id} = {record};");
+        self.text.push('#');
+        let _ = write!(self.text, "{id}");
+        self.text.push_str(" = ");
+        let _ = self.text.write_fmt(record);
+        self.text.push_str(";\n");
         Ref(id)
     }
 
@@ -61,7 +65,8 @@ pub(super) struct Ref(pub(super) usize);
 
 impl Display for Ref {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "#{}", self.0)
+        f.write_str("#")?;
+        Display::fmt(&self.0, f)
     }
 }
 
@@ -82,14 +87,18 @@ impl<T: Display> Display for List<'_, T> {
 
 // Part 21 string escaping preserves caller identity in the product records.
 pub(super) fn step_string(value: &str) -> String {
-    let mut encoded = String::new();
+    let mut encoded = String::with_capacity(value.len());
     for c in value.chars() {
         match c {
             '\'' => encoded.push_str("''"),
             '\\' => encoded.push_str("\\\\"),
             ' '..='~' => encoded.push(c),
-            _ if c.is_ascii() => encoded.push_str(&format!("\\X\\{:02X}", c as u32)),
-            _ => encoded.push_str(&format!("\\X4\\{:08X}\\X0\\", c as u32)),
+            _ if c.is_ascii() => {
+                let _ = write!(encoded, "\\X\\{:02X}", c as u32);
+            }
+            _ => {
+                let _ = write!(encoded, "\\X4\\{:08X}\\X0\\", c as u32);
+            }
         }
     }
     encoded

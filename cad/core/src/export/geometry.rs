@@ -110,8 +110,12 @@ impl StackBuf {
 
 fn write_step_real(f: &mut fmt::Formatter<'_>, real: &str) -> fmt::Result {
     if let Some((mantissa, exponent)) = real.split_once('e') {
-        let decimal = if mantissa.contains('.') { "" } else { "." };
-        write!(f, "{mantissa}{decimal}E{exponent}")
+        f.write_str(mantissa)?;
+        if !mantissa.contains('.') {
+            f.write_str(".")?;
+        }
+        f.write_str("E")?;
+        f.write_str(exponent)
     } else {
         f.write_str(real)
     }

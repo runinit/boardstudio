@@ -71,7 +71,8 @@ pub(super) type PrefixCache<P> = HashMap<Vec<bool>, Rc<P>>;
 /// A band's profile after feature `i` depends only on the base and `mask[..=i]`,
 /// so bands sharing leading features reuse that profile and apply only their
 /// extra features, through the same `apply` calls in the same order as a full
-/// evaluation. Callers must not use this for height-dependent (conical) bands.
+/// evaluation. Callers must stop the mask before the first active feature
+/// whose result depends on the band's height.
 /// With no active feature the fresh `base()` is returned uncached.
 pub(super) fn prefix_profile<P: Clone, E>(
     cache: &mut PrefixCache<P>,

@@ -194,35 +194,42 @@ fn bands(
             .enumerate()
             .map(|(index, f)| index < limit && low >= f.span[0] && high <= f.span[1])
             .collect();
-        let cone = features
+        let first_cone = features
             .iter()
             .zip(&mask)
-            .any(|(f, &active)| active && matches!(f.operation, Operation::Taper(_)));
-        let initial = || base.map_or(&[][..], |(_, profile)| profile).to_vec();
-        let (lower, upper) = if cone {
-            let at = |z| apply(initial(), features, &mask, [low, high], z).map(Rc::new);
+            .position(|(f, &active)| active && matches!(f.operation, Operation::Taper(_)));
+        // Only the active tapers and the features after them need the band endpoints.
+        let prefix = prefix_profile(
+            profiles,
+            base.is_some(),
+            &mask[..first_cone.unwrap_or(mask.len())],
+            || Rc::new(base.map_or(&[][..], |(_, profile)| profile).to_vec()),
+            |profile, i| {
+                apply(profile.clone(), &features[i..=i], &[true], [low, high], low).ok_or(())
+            },
+        )
+        .ok()?;
+        let (lower, upper) = if let Some(first) = first_cone {
+            let at = |z| {
+                apply(
+                    (*prefix).clone(),
+                    &features[first..],
+                    &mask[first..],
+                    [low, high],
+                    z,
+                )
+                .map(Rc::new)
+            };
             (at(low)?, at(high)?)
         } else {
-            // No cone is active, so each feature applies independently of `z`
-            // and of the cone checks: reuse the longest shared feature prefix.
-            let profile = prefix_profile(
-                profiles,
-                base.is_some(),
-                &mask,
-                || Rc::new(initial()),
-                |profile, i| {
-                    apply(profile.clone(), &features[i..=i], &[true], [low, high], low).ok_or(())
-                },
-            )
-            .ok()?;
             if let Some(last) = bands.last_mut()
                 && Rc::ptr_eq(&last.lower, &last.upper)
-                && (Rc::ptr_eq(&last.lower, &profile) || same_profile(&last.lower, &profile))
+                && (Rc::ptr_eq(&last.lower, &prefix) || same_profile(&last.lower, &prefix))
             {
                 last.high = high;
                 continue;
             }
-            (Rc::clone(&profile), profile)
+            (Rc::clone(&prefix), prefix)
         };
         bands.push(Band {
             low,

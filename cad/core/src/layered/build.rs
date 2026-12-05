@@ -572,10 +572,11 @@ fn sweep_bands(
             .map(|f| low >= f.low && high <= f.high)
             .collect();
         let (active_before, active_openings) = active.split_at(cfg.before_openings);
-        let has_cone = before_features
+        let first_cone = before_features
             .iter()
             .zip(active_before)
-            .any(|(f, &active)| active && f.cone.is_some());
+            .position(|(f, &active)| active && f.cone.is_some());
+        let has_cone = first_cone.is_some();
         let base_profile = || {
             Rc::new(
                 cfg.initial
@@ -583,36 +584,23 @@ fn sweep_bands(
                     .map_or_else(Vec::new, |(_, profile)| profile.clone()),
             )
         };
-        // Cone containment and radii both depend on this band's endpoints, so
-        // conical bands bypass the shared prefix cache.
+        // Cone containment and radii depend on the band's endpoints. Only
+        // features before the first active cone can share cached profiles.
         let mut cached = |mask: &[bool]| {
             prefix_profile(&mut profiles, has_initial, mask, base_profile, |p, i| {
                 apply_feature(p, &cfg.features[i], [low, high], low, cfg.region_index)
             })
         };
-        let lower_before = if has_cone {
-            Rc::new(apply_features(
-                (*base_profile()).clone(),
-                low,
-                high,
-                low,
-                before_features,
-                cfg.region_index,
-            )?)
+        let (lower_before, upper_before) = if let Some(first) = first_cone {
+            let prefix = cached(&active_before[..first])?;
+            let tail = &before_features[first..];
+            let at = |z| {
+                apply_features((*prefix).clone(), low, high, z, tail, cfg.region_index).map(Rc::new)
+            };
+            (at(low)?, at(high)?)
         } else {
-            cached(active_before)?
-        };
-        let upper_before = if has_cone {
-            Rc::new(apply_features(
-                (*base_profile()).clone(),
-                low,
-                high,
-                high,
-                before_features,
-                cfg.region_index,
-            )?)
-        } else {
-            lower_before.clone()
+            let profile = cached(active_before)?;
+            (Rc::clone(&profile), profile)
         };
         if cfg.check_before {
             let mut active = active.clone();
