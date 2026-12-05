@@ -2,6 +2,7 @@
 //!
 //! Run with:
 //! `cargo test --manifest-path cad/Cargo.toml -p boardstudio-cad-wasm --release keycap_print_bench -- --ignored --nocapture`
+//! Use `stress_625_mixed_legends_print_bench` as the filter for the 625-cap row.
 use super::{
     NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native, keycap_geometry_key_native,
 };
@@ -170,6 +171,29 @@ fn studio60_mixed_legends() -> Vec<KeycapSpec> {
     specs
 }
 
+fn stress_625_mixed_legends() -> Vec<KeycapSpec> {
+    let mut specs = Vec::with_capacity(625);
+    for row_idx in 0..25 {
+        let row = 1 + row_idx as u8 % 4;
+        let row_letter = char::from(b'A' + row_idx as u8);
+        for column in 0..25 {
+            let units = match (row, column) {
+                (4, 12) => 6.25,
+                (1 | 3, 24) => 2.0,
+                _ => 1.0,
+            };
+            // Compact distinct legends keep every cap on the printable legend path.
+            let legend = format!("{row_letter}{:02}", column + 1);
+            // Printable bodies use cap-local coordinates. Large board-space
+            // translations can flip fine legend triangles at f32 precision.
+            let mut spec = dcs_spec(specs.len(), row, units, 0.0, 0.0, &legend);
+            spec.z = 0.0;
+            specs.push(spec);
+        }
+    }
+    specs
+}
+
 fn digest_bodies(bodies: &[NativeKeycapBody]) -> (usize, u64) {
     let mut hasher = DefaultHasher::new();
     let mut tris = 0usize;
@@ -207,6 +231,7 @@ fn bench_fixture(label: &str, specs: &[KeycapSpec], iterations: usize) -> (usize
         let bodies = build_keycaps_native(specs.to_vec(), true)
             .unwrap_or_else(|err| panic!("{label} cold failed: {err}"));
         cold_ms.push(start.elapsed().as_secs_f64() * 1e3);
+        assert_eq!(bodies.len(), specs.len(), "{label}: one body per cap");
         let sig = digest_bodies(&bodies);
         if let Some(prev) = expected {
             assert_eq!(prev, sig, "{label}: nondeterministic cold digest");
@@ -367,4 +392,26 @@ fn keycap_print_bench() {
     let studio60 = studio60_mixed_legends();
     let expected = bench_fixture("studio60-mixed-legends", &studio60, iterations);
     bench_worker_partitions(&studio60, iterations, expected);
+}
+
+#[test]
+#[ignore = "manual large-board printable keycap stress benchmark"]
+fn stress_625_mixed_legends_print_bench() {
+    let iterations = std::env::var("KEYCAP_BENCH_ITERATIONS")
+        .ok()
+        .map(|arg| {
+            arg.parse()
+                .expect("KEYCAP_BENCH_ITERATIONS must be positive")
+        })
+        .unwrap_or(1);
+    assert!(iterations > 0);
+    println!(
+        "{:<26} {:>4} {:>10} {:>10} {:>9}  digest",
+        "fixture", "caps", "cold ms", "warm ms", "tris"
+    );
+    bench_fixture(
+        "stress-625-mixed-legends",
+        &stress_625_mixed_legends(),
+        iterations,
+    );
 }
