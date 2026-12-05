@@ -296,37 +296,55 @@ fn model_buffers_share_only_within_each_complete_packet() {
     assert!(submit(&source, 2));
     let initial_scene = scene_packet(1, 1);
     let initial = model_rows(&initial_scene);
-    assert!(!Object::is(&initial.get(0), &initial.get(1)));
+    assert_eq!(initial.length(), 0);
+    let packed = Reflect::get(&initial_scene, &"packedTemplateModels".into()).unwrap();
+    assert!(!packed.is_undefined());
     assert_eq!(
-        field(&initial, 1, "id").as_string().as_deref(),
-        Some("back")
+        Reflect::get(&packed, &"count".into()).unwrap().as_f64(),
+        Some(2.0)
     );
     assert_eq!(
-        field(&initial, 1, "color").as_string().as_deref(),
+        Reflect::get(&packed, &"ids".into())
+            .unwrap()
+            .as_string()
+            .as_deref(),
+        Some("front\0back")
+    );
+    let color_table = Reflect::get(&packed, &"colorTable".into())
+        .unwrap()
+        .unchecked_into::<Array>();
+    let color_indices = Reflect::get(&packed, &"colorIndices".into())
+        .unwrap()
+        .unchecked_into::<js_sys::Uint32Array>();
+    assert_eq!(color_indices.length(), 2);
+    assert_eq!(
+        color_table
+            .get(color_indices.get_index(1))
+            .as_string()
+            .as_deref(),
         Some("#0000ff")
     );
+    let slots = Reflect::get(&packed, &"slots".into())
+        .unwrap()
+        .unchecked_into::<js_sys::Uint32Array>();
+    assert_eq!(slots.to_vec(), vec![0, 1]);
+    let template_ids = Reflect::get(&packed, &"templateIds".into())
+        .unwrap()
+        .unchecked_into::<js_sys::Uint32Array>();
+    assert_eq!(template_ids.to_vec(), vec![0, 0]);
     let initial_templates = templates(&initial_scene).unwrap();
     assert_eq!(initial_templates.length(), 1);
-    assert_eq!(
-        Reflect::get(&field(&initial, 0, "mesh"), &"templateId".into())
-            .unwrap()
-            .as_f64(),
-        Some(0.0)
-    );
-    assert_eq!(
-        Reflect::get(&field(&initial, 1, "mesh"), &"templateId".into())
-            .unwrap()
-            .as_f64(),
-        Some(0.0)
-    );
+    let template0 = initial_templates.get(0);
     for key in ["positions", "normals", "lines"] {
-        assert!(Object::is(
-            &buffer(&initial_scene, &initial, 0, key),
-            &buffer(&initial_scene, &initial, 1, key)
-        ));
+        assert!(
+            Reflect::get(&template0, &key.into())
+                .unwrap()
+                .is_instance_of::<Float32Array>()
+        );
     }
-    let positions =
-        buffer(&initial_scene, &initial, 0, "positions").unchecked_into::<Float32Array>();
+    let positions = Reflect::get(&template0, &"positions".into())
+        .unwrap()
+        .unchecked_into::<Float32Array>();
     assert_eq!(positions.get_index(0).to_bits(), (-0.0_f32).to_bits());
 
     source.models[1] = replacement;
