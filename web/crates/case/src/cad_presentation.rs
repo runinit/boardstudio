@@ -1,14 +1,16 @@
 //! Canvas lifetime and case controls consume immutable session snapshots.
 use crate::case_viewport::use_case_scenes;
+use crate::mechanical_settings::{MechanicalSettingsSlot, MechanicalSettingsState};
 use crate::runtime::{CadScene, MechanicalPackageScope, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
-use boardstudio_application::{Durability, GenerationStatus};
+use boardstudio_application::{Durability, GenerationStatus, Lifecycle};
+use boardstudio_model::model::{Finding, MechanicalAssembly, Severity};
 use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_model::mechanical_export::{
     MechanicalExportOptions, mechanical_export_options_if_cached,
 };
-use boardstudio_web_ui_model::use_app_store;
+use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
 use boardstudio_web_ui_shared::inspector_primitives::{
     DisclosureCard, PanelSection, StatusBadge, StatusBadgeTone, SummaryCard,
 };
@@ -206,11 +208,15 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
     let case_generation = use_context::<crate::CaseGenerationState>();
     let automatic_generation = case_generation.automatic;
 
-    // Subscribe without cloning the slices or holding a borrow across hooks.
-    drop(store.document.read());
-    drop(store.scene.read());
     drop(store.previews.cad_scene.read());
-    let durability = (store.durability)();
+    let saved = use_memo(move || {
+        (store.snapshot_meta)().is_some_and(|meta| {
+            (store.durability)()
+                == Durability::Saved {
+                    revision: meta.revision,
+                }
+        })
+    })();
     // Memoized so Preparing -> Running (and `AutomaticCaseGeneration` writes that
     // leave `enabled` unchanged) never re-render the whole Case workspace.
     let generation_status = store.generation;
@@ -222,31 +228,20 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
     })();
     let current_scope = (store.scope)();
     let snapshot_meta = (store.snapshot_meta)();
-    let saved = snapshot_meta.is_some_and(|meta| {
-        durability
-            == Durability::Saved {
-                revision: meta.revision,
-            }
-    });
     let generation_ready = generation_ready && saved;
     // Read-only model projection without cloning the whole `ReadModel`.
-    let (generation_owner, snapshot, instance_current, quiet_model, generation) = runtime
-        .with_model(|model| {
-            let owner = model.accepted.as_ref().and_then(|snapshot| {
-                current_scope.clone().map(|scope| CaseGenerationOwner {
-                    scope,
-                    token: snapshot.token,
-                    revision: snapshot.document.revision,
-                })
+    let snapshot = runtime.with_model(|model| model.accepted.clone());
+    let generation_owner =
+        snapshot
+            .as_ref()
+            .zip(current_scope.as_ref())
+            .map(|(snapshot, scope)| CaseGenerationOwner {
+                scope: scope.clone(),
+                token: snapshot.token,
+                revision: snapshot.document.revision,
             });
-            (
-                owner,
-                model.accepted.clone(),
-                instance_selection.is_current(model),
-                model.gesture.is_none() && model.display_preview.is_none(),
-                model.generation.clone(),
-            )
-        });
+    let instance_current = crate::workspace::use_case_instance_current(store, instance_selection)();
+    let quiet_model = use_memo(move || !(store.has_gesture)() && !(store.is_previewing)())();
     let generation_enabled = use_memo(move || automatic_generation.read().enabled())();
 
     // Guarded action callbacks close over render-time context only; every guard
@@ -313,32 +308,38 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
         }
     });
 
-    let snapshot = snapshot.as_ref()?;
     let current_scene = runtime.cad_scene();
     let has_reusable_result = generation_owner
         .as_ref()
         .zip(current_scene.as_deref())
         .is_some_and(|(owner, scene)| exact_scene(owner, scene));
+    let export_current = saved && instance_current && quiet_model;
+    let stale = current_scene
+        .as_ref()
+        .zip(snapshot_meta)
+        .is_some_and(|(scene, meta)| scene.token != meta.token);
+    let title = use_memo(use_reactive(
+        (&has_reusable_result, &stale, &current_scene.is_some()),
+        move |(reusable, stale, has_scene)| {
+            let geometry = if reusable {
+                CaseGeometryStatus::CurrentExact
+            } else if stale {
+                CaseGeometryStatus::Previous
+            } else if has_scene {
+                CaseGeometryStatus::Preview
+            } else {
+                CaseGeometryStatus::Missing
+            };
+            case_generation_title(&generation_status(), geometry)
+        },
+    ))();
+    let snapshot = snapshot.as_ref()?;
     // Read export options only from already-cached mechanical resolution so
     // first-frame renders never trigger a synchronous resolution on the UI
     // thread before `use_accepted_resolution` runs after paint.
     let mechanical_exports = current_scope
         .as_ref()
         .and_then(|scope| mechanical_export_options_if_cached(snapshot, scope));
-    let export_current = saved && instance_current && quiet_model;
-    let stale = current_scene
-        .as_ref()
-        .is_some_and(|scene| scene.token != snapshot.token);
-    let geometry = if has_reusable_result {
-        CaseGeometryStatus::CurrentExact
-    } else if stale {
-        CaseGeometryStatus::Previous
-    } else if current_scene.is_some() {
-        CaseGeometryStatus::Preview
-    } else {
-        CaseGeometryStatus::Missing
-    };
-    let title = case_generation_title(&generation, geometry);
     Some(CaseActions {
         automatic_generation,
         generation_owner,
@@ -456,9 +457,6 @@ pub(crate) fn use_case_toolbar_parts(
         .current_scene
         .as_ref()
         .is_some_and(|scene| scene.result.bodies.iter().any(|body| body.id != "pcb"));
-    let camera_active = bridge
-        .as_ref()
-        .is_some_and(Viewport3dControlBridge::is_active);
     let active_group = toolbar_state.active();
     let shelf_content = match active_group {
         Some("display") => rsx! {
@@ -471,6 +469,7 @@ pub(crate) fn use_case_toolbar_parts(
         },
         Some("camera") => {
             if let Some(bridge) = bridge.clone() {
+                let camera_active = bridge.is_active();
                 rsx! {
                     div { class: "layout-toolbar-controls", role: "group", aria_label: "Assembly camera",
                         for (preset, short) in [
@@ -689,17 +688,21 @@ pub fn CaseToolbar() -> Element {
 pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
-    // Subscribe without cloning the slices or holding a borrow across hooks.
-    drop(store.document.read());
-    drop(store.scene.read());
-    drop(store.previews.cad_scene.read());
-    let native_preview_slice = store.previews.native_case_preview.read().clone();
+    let snapshot = use_memo(move || store.previews.native_case_preview.read().snapshot.clone())();
+    let closed = use_memo(move || (store.lifecycle)() == Lifecycle::Closed);
+    let preview_key = use_memo({
+        let runtime = runtime.clone();
+        move || {
+            let _ = (store.scope)();
+            let _ = (store.snapshot_meta)();
+            (!closed())
+                .then(|| runtime.native_case_preview_key())
+                .flatten()
+        }
+    })();
     let actions = use_case_actions();
-    crate::case_preview_lifecycle::use_native_case_preview(
-        runtime.clone(),
-        runtime.native_case_preview_key(),
-    );
-    use_effect(use_reactive((&native_preview_slice.snapshot,), {
+    crate::case_preview_lifecycle::use_native_case_preview(runtime.clone(), preview_key);
+    use_effect(use_reactive((&snapshot,), {
         let runtime = runtime.clone();
         move |(snapshot,)| {
             // Only a new accepted preview snapshot starts delivery; unrelated
@@ -833,12 +836,26 @@ impl PartialEq for CasePanelBodyActions {
     }
 }
 
+#[derive(Default, PartialEq)]
+struct CasePanelSettings {
+    blocked_owner: Option<ScopedOwner>,
+    assembly: Option<(ScopedOwner, PtrRc<MechanicalAssembly>)>,
+    errors: Rc<[Finding]>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PANEL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Mounted only while case actions resolve, so the automatic-generation effect
 /// below (which lives in the panel, never in `CaseToolbar`, so the shared
 /// `CaseActions` signals never double-dispatch) never runs conditionally.
 #[component]
 fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_panel_build");
+    #[cfg(test)]
+    PANEL_BUILDS.with(|count| count.set(count.get() + 1));
     let CaseActions {
         automatic_generation,
         generation_owner,
@@ -851,13 +868,28 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
     } = actions.0;
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
-    // The store signal invalidates this render. The runtime read can also rebind
-    // a completed scene to the current snapshot without publishing a new slice.
-    drop(store.previews.cad_scene.read());
+    let current_scene = use_memo({
+        let runtime = runtime.clone();
+        move || {
+            // Rebind retained output when the accepted owner changes, even if
+            // the preview signal still points at the same completed result.
+            drop(store.previews.cad_scene.read());
+            let _ = (store.scope)();
+            let _ = (store.snapshot_meta)();
+            runtime.cad_scene()
+        }
+    })();
     let preview = store.previews.native_case_preview.read().clone();
-    let _model_delivery_tick = (store.previews.model_delivery_tick)();
-    let current_scene = runtime.cad_scene();
     let preview_pending = preview.pending;
+    let model_rows = use_memo({
+        let runtime = runtime.clone();
+        move || {
+            let snapshot = store.previews.native_case_preview.read().snapshot.clone()?;
+            let _ = (store.previews.model_delivery_tick)();
+            let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_model_delivery");
+            runtime.native_model_delivery(&snapshot.0)
+        }
+    })();
     let accepted_preview = preview.snapshot.map(|snapshot| snapshot.0);
     // The single live-preview switch lives in `automatic_generation.enabled`;
     // reading the signal here subscribes this panel to toggle changes.
@@ -875,13 +907,32 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                 | GenerationStatus::Cancelled { .. }
         )
     })();
-    let mechanical_settings =
-        try_use_context::<crate::mechanical_settings::MechanicalSettingsSlot>()
-            .map(|slot| slot.current());
-    let mechanical_scene = mechanical_settings
-        .as_ref()
-        .and_then(|settings| settings.scene.as_ref());
-    let blockers = mechanical_scene.map(|scene| &scene.findings);
+    let settings_slot = try_use_context::<MechanicalSettingsSlot>();
+    let settings = use_memo(move || {
+        let Some(settings) = settings_slot.as_ref().map(MechanicalSettingsSlot::current) else {
+            return CasePanelSettings::default();
+        };
+        CasePanelSettings {
+            blocked_owner: blocked_settings_owner(&settings).cloned(),
+            assembly: settings
+                .identity()
+                .zip(
+                    settings
+                        .scene
+                        .as_ref()
+                        .and_then(|scene| scene.assembly.as_ref()),
+                )
+                .map(|(owner, assembly)| (owner.clone(), PtrRc(assembly.clone()))),
+            errors: settings.scene.as_ref().map_or_else(Rc::default, |scene| {
+                scene
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.severity == Severity::Error)
+                    .cloned()
+                    .collect()
+            }),
+        }
+    });
     let retry_preview = use_callback({
         let runtime = runtime.clone();
         move |()| {
@@ -985,14 +1036,16 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                 .map(|preview| &preview.owner.scope)
         })
         .cloned();
+    let settings = settings.read();
     let allow_draft_over_stale = should_allow_draft_over_stale(
         generation_failed,
         generation_owner.as_ref(),
-        mechanical_settings.as_ref(),
+        settings.blocked_owner.as_ref(),
     );
-    let mechanical = mechanical_settings
+    let mechanical = settings
+        .assembly
         .as_ref()
-        .and_then(|settings| settings.identity().zip(mechanical_scene?.assembly.as_ref()));
+        .map(|(owner, assembly)| (owner, &assembly.0));
     let (displayed_scene, exact_scene) = use_case_scenes(
         &runtime,
         scope.as_ref(),
@@ -1011,10 +1064,6 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
         } else {
             "exact"
         }
-    });
-    let model_rows = accepted_preview.as_ref().and_then(|preview| {
-        let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_model_delivery");
-        runtime.native_model_delivery(preview)
     });
     let viewport = scope.map(|scope| {
         let key = format!("{}:{}:{:?}", scope.session_epoch.0, scope.board_id, scope.instance_id);
@@ -1037,13 +1086,7 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
         "pointer-events-none absolute inset-x-3 bottom-9 z-[6] flex max-w-[min(70%,420px)] flex-col items-start gap-1.5"
     };
     let show_generation_retry = generation_failed && generation_ready && !generation_busy;
-    let has_error_blockers = blockers.as_ref().is_some_and(|findings| {
-        !generation_ready
-            && !generation_failed
-            && findings
-                .iter()
-                .any(|finding| finding.severity == boardstudio_model::model::Severity::Error)
-    });
+    let has_error_blockers = !generation_ready && !generation_failed && !settings.errors.is_empty();
     let show_transient_overlay =
         show_generation_retry || has_error_blockers || preview.pending || preview.error.is_some();
     rsx! {
@@ -1054,8 +1097,8 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                     if show_generation_retry {
                         Button { variant: ButtonVariant::Secondary, class: "pointer-events-auto shadow-sm", onclick: move |_| on_generate.call(()), "Retry generation" }
                     }
-                    if let Some(findings) = blockers.as_ref().filter(|_| !generation_ready && !generation_failed) {
-                        for finding in findings.iter().filter(|finding| finding.severity == boardstudio_model::model::Severity::Error) {
+                    if has_error_blockers {
+                        for finding in settings.errors.iter() {
                             p { key: "{finding.id}", class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs text-destructive shadow-sm", role: "alert", "{finding.message}" }
                         }
                     }
@@ -1092,26 +1135,26 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
 fn should_allow_draft_over_stale(
     generation_failed: bool,
     generation_owner: Option<&CaseGenerationOwner>,
-    mechanical_settings: Option<&crate::mechanical_settings::MechanicalSettingsState>,
+    blocked_owner: Option<&ScopedOwner>,
 ) -> bool {
-    if generation_failed {
-        return true;
-    }
+    generation_failed
+        || generation_owner
+            .zip(blocked_owner)
+            .is_some_and(|(owner, blocked)| {
+                blocked.scope == owner.scope
+                    && blocked.token == owner.token
+                    && blocked.revision == owner.revision
+            })
+}
+
+fn blocked_settings_owner(settings: &MechanicalSettingsState) -> Option<&ScopedOwner> {
     // Drop a retained same-scope scene only once mechanical resolution has
     // settled for the current owner and blocks generation. A transient `!saved`
     // window while persistence is in flight must keep holding the retained
     // scene rather than triggering a synchronous draft fallback.
-    mechanical_settings.is_some_and(|settings| {
-        settings.resolution_settled()
-            && generation_owner.is_some_and(|owner| {
-                settings.identity().is_some_and(|id| {
-                    id.scope == owner.scope
-                        && id.token == owner.token
-                        && id.revision == owner.revision
-                })
-            })
-            && !settings.generation_ready
-    })
+    settings
+        .identity()
+        .filter(|_| settings.resolution_settled() && !settings.generation_ready)
 }
 
 fn exact_scene(owner: &CaseGenerationOwner, scene: &CadScene) -> bool {
@@ -1285,13 +1328,13 @@ mod tests {
     };
     use boardstudio_web_runtime::test_support::{TestDoc, new_native_runtime};
     use boardstudio_web_ui_model::{
-        Workspace,
+        AppStore, Workspace,
         store::{NativeCasePreviewSlice, PreviewSlices, PtrRc, use_app_store_test_provider},
     };
     use dioxus::core::{DynamicNode, TemplateAttribute, TemplateNode, VirtualDom};
     use std::cell::Cell;
 
-    fn use_panel_host_contexts() -> PreviewSlices {
+    fn use_panel_host_contexts() -> AppStore {
         let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
         let workspace = use_signal(|| Workspace::Case);
         use_context_provider(|| WorkspaceState(workspace));
@@ -1303,7 +1346,7 @@ mod tests {
         use_context_provider(|| ResolvedAppearance(appearance));
         use_test_case_generation_state();
         crate::workspace::use_case_workspace_state();
-        store.previews
+        store
     }
 
     fn use_test_case_actions(
@@ -1337,7 +1380,7 @@ mod tests {
 
     #[component]
     fn PreviewHost(slices: PtrRc<Cell<Option<PreviewSlices>>>) -> Element {
-        slices.0.set(Some(use_panel_host_contexts()));
+        slices.0.set(Some(use_panel_host_contexts().previews));
         let automatic_generation = use_signal(AutomaticCaseGeneration::new);
         let actions = use_test_case_actions(automatic_generation, None, false, false);
         rsx! {
@@ -1538,18 +1581,7 @@ mod tests {
         runtime.open_project(document).unwrap();
         let snapshot = runtime.model().accepted.unwrap();
         let scope = runtime.scope().unwrap();
-        let revision = snapshot.document.revision;
-        let capture = capture_native_preview(&snapshot, &scope, 1, doc_id.into()).unwrap();
-        let preview = PcbPreview {
-            revision,
-            thickness: 1.6,
-            contours: capture.contours.clone(),
-            surfaces: vec![],
-            holes: vec![],
-            models,
-            diagnostics: vec![],
-        };
-        let preview = Rc::new(accept_native_preview(capture, preview).unwrap());
+        let preview = test_preview(&snapshot, &scope, models);
         let slices = PtrRc(Rc::new(Cell::new(None)));
         let mut dom = VirtualDom::new_with_props(
             PreviewHost,
@@ -1571,6 +1603,347 @@ mod tests {
             snapshot,
             scope,
         }
+    }
+
+    fn test_preview(
+        snapshot: &AcceptedSnapshot,
+        scope: &Scope,
+        models: Vec<PcbModel>,
+    ) -> Rc<NativePreviewSnapshot> {
+        let capture = capture_native_preview(snapshot, scope, 1, "case-preview".into()).unwrap();
+        let preview = PcbPreview {
+            revision: snapshot.document.revision,
+            thickness: 1.6,
+            contours: capture.contours.clone(),
+            surfaces: vec![],
+            holes: vec![],
+            models,
+            diagnostics: vec![],
+        };
+        Rc::new(accept_native_preview(capture, preview).unwrap())
+    }
+
+    #[derive(Clone, Copy)]
+    struct MountedCaseState {
+        store: AppStore,
+        automatic: Signal<AutomaticCaseGeneration>,
+        selection: crate::shared_viewer::CaseSelection,
+        selected_context: Signal<Option<boardstudio_web_ui_model::tree::ScopedTreeContext>>,
+    }
+
+    #[component]
+    fn WorkspaceHost(state: PtrRc<Cell<Option<MountedCaseState>>>) -> Element {
+        let mut store = use_panel_host_contexts();
+        use_hook(move || store.workspace.set(Workspace::Case));
+        let mut automatic = use_context::<crate::CaseGenerationState>().automatic;
+        use_hook(move || automatic.write().set_enabled(false));
+        use_context_provider(|| store.panels);
+        let actions = boardstudio_web_ui_shared::workbench_actions::WorkbenchActions {
+            select_tree: use_callback(|_| {}),
+            navigate: use_callback(|_| {}),
+            nudge_tree: use_callback(|_| {}),
+            browse_parts: use_callback(|()| {}),
+            select_module: use_callback(|_| {}),
+        };
+        use_context_provider(|| actions);
+        state.0.set(Some(MountedCaseState {
+            store,
+            automatic,
+            selection: use_context::<crate::workspace::CaseWorkspaceState>().selection(),
+            selected_context: use_context::<SelectionAdapter>().selected_context,
+        }));
+        rsx! { crate::workspace::CaseWorkspace {} }
+    }
+
+    fn flush_case(dom: &mut VirtualDom) {
+        for _ in 0..4 {
+            dom.render_immediate_to_vec();
+            let mut work = std::pin::pin!(dom.wait_for_work());
+            let _ = std::future::Future::poll(
+                work.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            );
+        }
+        dom.render_immediate_to_vec();
+    }
+
+    fn mount_workspace(runtime: &Rc<Runtime>) -> (VirtualDom, MountedCaseState) {
+        let state = PtrRc(Rc::new(Cell::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            WorkspaceHost,
+            WorkspaceHostProps {
+                state: state.clone(),
+            },
+        );
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+        (dom, state.0.get().unwrap())
+    }
+
+    fn preview_mode(dom: &VirtualDom) -> String {
+        status_line(dom, dom.base_scope().root_node())
+            .unwrap()
+            .mode
+            .unwrap()
+    }
+
+    fn exact_test_scene(snapshot: AcceptedSnapshot, scope: Scope) -> Rc<CadScene> {
+        let revision = snapshot.document.revision;
+        Rc::new(CadScene {
+            scope,
+            token: snapshot.token,
+            snapshot,
+            result: boardstudio_web_host::cad_jobs::CadResult {
+                revision,
+                ..Default::default()
+            },
+            prepared: Rc::new(PreparedCaseAssemblyIR {
+                revision,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: None,
+            fidelity: CaseSceneFidelity::Exact,
+            contours: Rc::from([]),
+        })
+    }
+
+    #[test]
+    fn cold_case_builds_once_per_scene_and_ignores_unrelated_ticks() {
+        use crate::case_viewport::SCENE_BUILDS;
+        use crate::workspace::WORKSPACE_RENDERS;
+        use boardstudio_web_ui_shared::panels::PanelSide;
+
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-cold-churn")
+            .board("board", &["sw1"])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
+            .switch_definition()
+            .part("sw1", 20., 20.)
+            .with(|doc| {
+                doc.mechanical = Some(boardstudio_web_runtime::test_support::default_mech_config(
+                    "board",
+                ));
+            })
+            .build();
+        runtime.open_project(document).unwrap();
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.model().accepted.unwrap();
+        let preview = test_preview(&snapshot, &scope, vec![]);
+        let counts = || {
+            (
+                WORKSPACE_RENDERS.with(Cell::get),
+                PANEL_BUILDS.with(Cell::get),
+                SCENE_BUILDS.with(Cell::get),
+            )
+        };
+        let start = counts();
+        let (
+            mut dom,
+            MountedCaseState {
+                mut store,
+                mut automatic,
+                selection,
+                mut selected_context,
+            },
+        ) = mount_workspace(&runtime);
+
+        store
+            .previews
+            .native_case_preview
+            .set(NativeCasePreviewSlice {
+                pending: true,
+                ..Default::default()
+            });
+        flush_case(&mut dom);
+        store
+            .previews
+            .native_case_preview
+            .set(NativeCasePreviewSlice {
+                snapshot: Some(PtrRc(preview)),
+                ..Default::default()
+            });
+        flush_case(&mut dom);
+        let find_viewport =
+            |dom: &VirtualDom| component(dom, dom.base_scope().root_node(), "CaseViewport");
+        let initial_viewport =
+            find_viewport(&dom).expect("the accepted PCB preview mounts the viewport");
+        let settled = counts();
+        assert!(
+            settled.0 - start.0 <= 3 && settled.1 - start.1 <= 3,
+            "{start:?} -> {settled:?}"
+        );
+        assert_eq!(
+            settled.2 - start.2,
+            1,
+            "pending and ready PCB status reuse the same empty CAD scene"
+        );
+        assert_eq!(preview_mode(&dom), "none");
+
+        for panel in [Some(PanelSide::Objects), None, Some(PanelSide::Inspector)] {
+            store.panels.active.set(panel);
+            store.return_workspace.set(Workspace::Keycaps);
+            *store.previews.model_delivery_tick.write() += 1;
+            flush_case(&mut dom);
+        }
+        runtime
+            .select_parts(
+                vec!["sw1".into()],
+                vec![],
+                boardstudio_application::SelectionMode::Replace,
+            )
+            .unwrap();
+        flush_case(&mut dom);
+        assert_eq!(
+            counts(),
+            settled,
+            "raw selection has no tree context and the other notifications change no Case content"
+        );
+
+        let context = runtime
+            .with_model(|model| boardstudio_web_ui_model::tree::context_for_part(model, "sw1"))
+            .unwrap();
+        selected_context.set(Some(boardstudio_web_ui_model::tree::ScopedTreeContext {
+            scope: scope.clone(),
+            context,
+        }));
+        flush_case(&mut dom);
+        assert!(
+            find_in_vnode(
+                &dom,
+                dom.base_scope().root_node(),
+                dom.base_scope().root_node().template.roots,
+                &mut |n, _, attrs, _| (element_attr(n, attrs, "aria-label").as_deref()
+                    == Some("Current selection"))
+                .then_some(())
+            )
+            .is_some()
+        );
+        assert_eq!(counts().2, settled.2);
+
+        // Exercise the display and selection consumers without changing the scene.
+        let mut display = selection.display_value(&scope);
+        display.set_color("pcb", "#123456");
+        selection.save_display(&scope, display);
+        selection.select_layer(scope.clone(), "pcb".into());
+        assert!(publishes_text(&mut dom, "Part appearance"));
+        let root = dom.base_scope().root_node();
+        assert_eq!(
+            find_in_vnode(&dom, root, root.template.roots, &mut |n, tag, attrs, _| {
+                (tag == "input"
+                    && element_attr(n, attrs, "aria-label").as_deref() == Some("Part colour"))
+                .then(|| element_attr(n, attrs, "value"))
+                .flatten()
+            })
+            .as_deref(),
+            Some("#123456"),
+        );
+        assert_eq!(find_viewport(&dom), Some(initial_viewport.clone()));
+        assert_eq!(counts().2, settled.2);
+
+        automatic.write().set_enabled(true);
+        // Render the real live-preview toggle before running its generation task.
+        dom.render_immediate_to_vec();
+        assert_eq!(preview_mode(&dom), "draft");
+        assert_eq!(counts().2, settled.2 + 1);
+
+        automatic.write().set_enabled(false);
+        dom.render_immediate_to_vec();
+        assert_eq!(preview_mode(&dom), "none");
+        assert_eq!(find_viewport(&dom), Some(initial_viewport));
+    }
+
+    #[test]
+    fn mounted_case_keeps_saving_geometry_and_reacts_to_terminal_generation() {
+        use boardstudio_application::{JobId, Resolution};
+        use boardstudio_model::{
+            mechanical::change::{
+                MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
+            },
+            model::{EditCommand, EditOperation, EditPhase},
+        };
+
+        let runtime = new_native_runtime();
+        let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
+        config.closure_mounts = Some(vec![]);
+        let document = TestDoc::new("case-scene-reactivity")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 40., y: 30. })
+            .with(|doc| doc.mechanical = Some(config))
+            .build();
+        boardstudio_web_runtime::test_support::block_on(
+            boardstudio_web_runtime::test_support::project_name_test_support::open_document(
+                &runtime, document,
+            ),
+        );
+        let scope = runtime.scope().unwrap();
+        let snapshot = runtime.model().accepted.unwrap();
+        let (
+            mut dom,
+            MountedCaseState {
+                mut store,
+                mut automatic,
+                ..
+            },
+        ) = mount_workspace(&runtime);
+
+        runtime.set_cad_scene_test(Some(exact_test_scene(snapshot, scope.clone())));
+        flush_case(&mut dom);
+        assert_eq!(preview_mode(&dom), "exact");
+        runtime
+            .commit_with("Wall thickness", |snapshot| {
+                Resolution::Submit(EditCommand {
+                    base_revision: snapshot.document.revision,
+                    transaction_id: "case-scene-wall".into(),
+                    phase: EditPhase::Commit,
+                    target_ids: vec![scope.board_id.clone()],
+                    operation: EditOperation::ApplyMechanicalEdit {
+                        edit: Box::new(MechanicalEdit {
+                            target: MechanicalTarget::Board {
+                                board_id: scope.board_id.clone(),
+                            },
+                            change: MechanicalChange::SetDimension {
+                                field: MechanicalDimension::WallThickness,
+                                value: 2.5,
+                            },
+                            mounting_hole: None,
+                        }),
+                    },
+                })
+            })
+            .unwrap();
+        assert!(matches!(
+            runtime.model().durability,
+            Durability::Saving { .. }
+        ));
+        automatic.write().set_enabled(true);
+        // Render the accepted edit while persistence is still in flight.
+        flush_case(&mut dom);
+        assert_eq!(preview_mode(&dom), "stale");
+
+        let job_id = JobId(1);
+        for status in [
+            GenerationStatus::Blocked {
+                job_id,
+                reason: "blocked geometry".into(),
+            },
+            GenerationStatus::Failed {
+                job_id,
+                reason: "failed generation".into(),
+            },
+            GenerationStatus::Cancelled { job_id },
+        ] {
+            store.generation.set(status);
+            flush_case(&mut dom);
+            assert_eq!(preview_mode(&dom), "draft");
+            store.generation.set(GenerationStatus::Idle);
+            flush_case(&mut dom);
+            assert_eq!(preview_mode(&dom), "stale");
+        }
+        let snapshot = runtime.model().accepted.unwrap();
+        runtime.set_cad_scene_test(Some(exact_test_scene(snapshot, scope)));
+        flush_case(&mut dom);
+        assert_eq!(preview_mode(&dom), "exact");
     }
 
     #[test]
@@ -1690,6 +2063,8 @@ mod tests {
 
     #[test]
     fn panel_updates_preview_delivery_and_scene_without_remounting_the_viewport() {
+        use crate::case_viewport::{SCENE_BUILDS, STAGE_BUILDS};
+
         let MountedPreviewHost {
             runtime,
             mut dom,
@@ -1717,8 +2092,6 @@ mod tests {
                 },
             }],
         );
-        let revision = snapshot.document.revision;
-
         let reason = "The PCB source no longer matches its saved digest.";
         slices.native_case_preview.set(NativeCasePreviewSlice {
             error: Some(reason.into()),
@@ -1736,39 +2109,39 @@ mod tests {
         assert!(viewport.0.is_some());
         assert!(find(&dom, "CaseCollisionChecks").is_none());
 
-        runtime.set_native_model_delivery_test(
-            &preview,
-            ModelDeliveryRows {
-                failures: vec![ModelFailure {
-                    reference: "J1".into(),
-                    reason: "Model unavailable".into(),
-                }],
-                ..Default::default()
-            },
-        );
+        let rows = ModelDeliveryRows {
+            failures: vec![ModelFailure {
+                reference: "J1".into(),
+                reason: "Model unavailable".into(),
+            }],
+            ..Default::default()
+        };
+        runtime.set_native_model_delivery_test(&preview, rows.clone());
         *slices.model_delivery_tick.write() += 1;
         assert!(publishes_text(&mut dom, "Board models: 0 of 1 decoded"));
+        flush_case(&mut dom);
+        let counts = || {
+            (
+                PANEL_BUILDS.with(Cell::get),
+                STAGE_BUILDS.with(Cell::get),
+                SCENE_BUILDS.with(Cell::get),
+            )
+        };
+        let settled = counts();
+        runtime.set_native_model_delivery_test(&preview, rows);
+        *slices.model_delivery_tick.write() += 1;
+        flush_case(&mut dom);
+        assert_eq!(
+            counts(),
+            settled,
+            "equivalent delivery rows reuse the panel, stage and scene"
+        );
 
-        let scene = Rc::new(CadScene {
-            scope,
-            token: snapshot.token,
-            snapshot,
-            result: boardstudio_web_host::cad_jobs::CadResult {
-                revision,
-                ..Default::default()
-            },
-            prepared: Rc::new(PreparedCaseAssemblyIR {
-                revision,
-                bodies: vec![],
-            }),
-            physical_fingerprint: None,
-            mechanical: None,
-            fidelity: CaseSceneFidelity::Exact,
-            contours: preview.pcb.contours().to_vec().into(),
-        });
+        let scene = exact_test_scene(snapshot, scope);
         runtime.set_cad_scene_test(Some(scene.clone()));
         slices.cad_scene.set(Some(PtrRc(scene)));
         dom.render_immediate_to_vec();
+        assert_eq!(preview_mode(&dom), "exact");
         assert!(find(&dom, "CaseCollisionChecks").is_none());
         assert_eq!(find(&dom, "CaseViewport"), Some(viewport));
     }
@@ -1945,7 +2318,7 @@ mod tests {
         slices: PtrRc<Cell<Option<PreviewSlices>>>,
         owner: CaseGenerationOwner,
     ) -> Element {
-        slices.0.set(Some(use_panel_host_contexts()));
+        slices.0.set(Some(use_panel_host_contexts().previews));
         let automatic_generation = use_signal(AutomaticCaseGeneration::new);
         let actions = use_test_case_actions(automatic_generation, Some(owner), true, false);
         rsx! {
@@ -2296,7 +2669,8 @@ mod tests {
             token: snapshot.token,
             revision: snapshot.document.revision,
         };
-        let allow = should_allow_draft_over_stale(false, Some(&owner), Some(&state));
+        let allow =
+            should_allow_draft_over_stale(false, Some(&owner), blocked_settings_owner(&state));
         settled_blocked.0.set(Some((allow, owner, state)));
         rsx! {}
     }
@@ -2400,12 +2774,12 @@ mod tests {
         assert!(!should_allow_draft_over_stale(
             false,
             Some(&owner_saving),
-            Some(&state_blocked),
+            blocked_settings_owner(&state_blocked),
         ));
         assert!(should_allow_draft_over_stale(
             true,
             Some(&owner_blocked),
-            Some(&state_saving),
+            blocked_settings_owner(&state_saving),
         ));
     }
 }

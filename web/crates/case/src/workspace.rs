@@ -16,7 +16,7 @@ use boardstudio_web_ui_model::{
     physical_setup::{
         CaseInstanceProjection, PhysicalSetupHandle, PhysicalSetupIntent, PhysicalSetupProjection,
     },
-    selection::{SelectionAdapter, context_is_current},
+    selection::SelectionAdapter,
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
@@ -163,15 +163,11 @@ pub fn CaseGuideFullSettingsPanel(
 #[component]
 pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_workspace_render");
+    #[cfg(test)]
+    WORKSPACE_RENDERS.with(|count| count.set(count.get() + 1));
     let store = use_app_store();
     let scope_slice = (store.scope)();
     let snapshot = store.accepted_snapshot();
-    let _selection = store.selection.read();
-    let _cad_scene = store.previews.cad_scene.read();
-    let _instance_selection = store.instance_selection.0.read();
-    let _workspace = (store.workspace)();
-    let _panel_active = (store.panels.active)();
-    let _lifecycle = (store.lifecycle)();
 
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();
@@ -184,7 +180,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     use_context_provider(|| case_state.selection());
 
     let runtime = store.runtime();
-    let model = Rc::new(runtime.model());
     let scope = scope_slice.or_else(|| runtime.scope());
     let mut case_transient =
         use_signal(boardstudio_web_ui_shared::viewport_3d::TransientView::default);
@@ -205,10 +200,11 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     use_context_provider(|| crate::cad_presentation::CaseTransientView(case_transient));
     let viewport_bridge = boardstudio_web_ui_shared::viewport_3d::use_viewport_3d_bridge();
     use_context_provider(|| viewport_bridge);
-    let instance_scope_pending = !store.instance_selection.is_current(&model);
+    let instance_scope_pending = !use_case_instance_current(store, store.instance_selection)();
 
-    let on_show_mechanical_finding =
-        on_show_mechanical_finding_handler(store, scope.clone(), &model, case_state.selection());
+    let on_show_mechanical_finding = runtime.with_model(|model| {
+        on_show_mechanical_finding_handler(store, scope.clone(), model, case_state.selection())
+    });
     let mechanical_settings = use_mechanical_settings(case_state, on_show_mechanical_finding);
     let settings_slot =
         boardstudio_web_ui_model::state::use_reactive_slot_eq(mechanical_settings.clone());
@@ -232,17 +228,23 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         .as_ref()
         .map(|view_scope| selection.layer_id(view_scope))
         .unwrap_or_default();
-    let context = scope.as_ref().and_then(|view_scope| {
-        adapter
-            .selected_context
-            .read()
-            .clone()
-            .filter(|selected| selected.scope == *view_scope)
-    });
-    let selected_part = context
-        .as_ref()
-        .filter(|selected| context_is_current(&model, &selected.scope, &selected.context))
-        .and_then(|selected| selected_part_summary(&model, Some(selected)));
+    let selected_context = adapter.selected_context;
+    let selected_breadcrumb = use_memo({
+        let runtime = runtime.clone();
+        move || {
+            let scope = (store.scope)().or_else(|| runtime.scope())?;
+            let context = selected_context.read();
+            let selected = context
+                .as_ref()
+                .filter(|selected| selected.scope == scope)?;
+            // Selection can change before the tree adapter retires its context.
+            drop(store.selection.read());
+            let _ = (store.snapshot_meta)();
+            runtime.with_model(|model| {
+                selected_part_summary(model, Some(selected)).map(|summary| summary.breadcrumb)
+            })
+        }
+    })();
 
     let navigate = actions.navigate;
     let action_runtime = runtime.clone();
@@ -271,19 +273,21 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             false,
         );
     });
-    let objects_view = objects(ObjectsInput {
-        model: model.as_ref(),
-        scope: scope.clone(),
-        instance_scope_pending,
-        scene: scene.clone(),
-        selected_context: adapter.selected_context,
-        selected_layer_id: layer.clone(),
-        case_selection: selection,
-        expanded: case_state.tree_expanded(),
-        on_action,
-        on_select: actions.select_tree,
-        on_display,
-        on_open_settings,
+    let objects_view = runtime.with_model(|model| {
+        objects(ObjectsInput {
+            model,
+            scope: scope.clone(),
+            instance_scope_pending,
+            scene: scene.clone(),
+            selected_context: adapter.selected_context,
+            selected_layer_id: layer.clone(),
+            case_selection: selection,
+            expanded: case_state.tree_expanded(),
+            on_action,
+            on_select: actions.select_tree,
+            on_display,
+            on_open_settings,
+        })
     });
     let generated = mechanical_settings.is_generated();
     let active_display_layer = scope.as_ref().and_then(|scope| {
@@ -323,8 +327,8 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let inspector_view = rsx! {
         div { class: "od-panel-stack",
             if instance_scope_pending { p { class: "od-hint", role: "status", "Selecting physical assembly…" } }
-            if let Some(summary) = selected_part.as_ref() {
-                p { class: "od-hint", "aria-label": "Current selection", "{summary.breadcrumb}" }
+            if let Some(breadcrumb) = selected_breadcrumb.as_ref() {
+                p { class: "od-hint", "aria-label": "Current selection", "{breadcrumb}" }
             }
             if !instance_scope_pending {
                 if let Some(inst) = physical_proj.case_instance.clone() {
@@ -479,6 +483,23 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             guide,
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WORKSPACE_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn use_case_instance_current(
+    store: AppStore,
+    instance_selection: crate::InstanceSelection,
+) -> Memo<bool> {
+    let runtime = store.runtime();
+    use_memo(move || {
+        let _ = (store.scope)();
+        let _ = (store.snapshot_meta)();
+        runtime.with_model(|model| instance_selection.is_current(model))
+    })
 }
 
 fn workspace_display_scene(scene: Option<Rc<CadScene>>, scope: &Scope) -> Option<Rc<CadScene>> {

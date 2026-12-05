@@ -458,26 +458,25 @@ pub fn use_mechanical_settings(
     let store = use_app_store();
     let runtime = store.runtime();
     let workspace = store.workspace;
-    let instance_selection = store.instance_selection;
     let case_selection = case_state.selection();
-    // Subscribe without cloning the slices or holding a borrow across hooks.
     let _snapshot_meta = (store.snapshot_meta)();
-    drop(store.document.read());
-    drop(store.scene.read());
     let _scope = (store.scope)();
-    let _durability = (store.durability)();
-    let _lifecycle = (store.lifecycle)();
-    // Presence-only: `editable` / `generation_ready` check `is_none()` on the
-    // live model, so subscribe to the deduped presence memos instead of the
-    // per-drag-frame `gesture` / `display_preview` slices.
-    let _has_gesture = (store.has_gesture)();
-    let _is_previewing = (store.is_previewing)();
-    let in_case = workspace() == Workspace::Case;
+    let in_case = use_memo(move || workspace() == Workspace::Case)();
     // Outside Case, no CAD preview subscriptions are kept active.
     if in_case {
         drop(store.previews.cad_scene.read());
-        let _model_delivery_tick = (store.previews.model_delivery_tick)();
     }
+    // Editing treats Saving and Saved identically. Keep that transition local to
+    // the build controls, which require fully saved durability to launch a job.
+    let editable_revision = use_memo(move || match ((store.lifecycle)(), (store.durability)()) {
+        (Lifecycle::Ready, Durability::Saved { revision } | Durability::Saving { revision }) => {
+            Some(revision)
+        }
+        _ => None,
+    })();
+    let quiet_model = use_memo(move || !(store.has_gesture)() && !(store.is_previewing)())();
+    let instance_current =
+        crate::workspace::use_case_instance_current(store, store.instance_selection)();
     let request_sequence = case_state.request_sequence();
     let mut feedback = case_state.feedback();
     let mut hole = use_signal(|| None::<Rc<PartDefinition>>);
@@ -569,20 +568,7 @@ pub fn use_mechanical_settings(
         }
     }))();
 
-    // Read-only lifecycle projection without cloning the whole `ReadModel`.
-    let (lifecycle, durability, quiet_model, instance_current) = runtime.with_model(|model| {
-        (
-            model.lifecycle.clone(),
-            model.durability.clone(),
-            model.display_preview.is_none() && model.gesture.is_none(),
-            instance_selection.is_current(model),
-        )
-    });
-    let saved = lifecycle == Lifecycle::Ready
-        && matches!(
-            durability,
-            Durability::Saved { .. } | Durability::Saving { .. }
-        );
+    let saved = editable_revision.is_some();
     let admitted = in_case && instance_current;
     let editable = admitted && saved && quiet_model;
 
@@ -719,12 +705,7 @@ pub fn use_mechanical_settings(
                             .any(|finding| finding.severity == Severity::Error)
                 }))
             && admission_ready
-            && lifecycle == Lifecycle::Ready
-            && matches!(
-                durability,
-                Durability::Saved { revision } | Durability::Saving { revision }
-                    if revision == accepted.document.revision
-            )
+            && editable_revision == Some(accepted.document.revision)
             && quiet_model
     });
 

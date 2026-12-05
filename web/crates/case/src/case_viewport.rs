@@ -21,7 +21,7 @@ use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::Scope;
 use boardstudio_model::model::MechanicalAssembly;
 use boardstudio_web_runtime::captured_case::captured_case_inputs_cached;
-use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
+use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
 use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
@@ -165,11 +165,22 @@ pub(crate) struct CaseViewportSource {
     pub preview: Option<Rc<NativePreviewSnapshot>>,
 }
 
-/// The last draft and the inputs it was built from.
-struct BuiltDraft {
-    owner: ScopedOwner,
-    assembly: Rc<MechanicalAssembly>,
-    scene: Rc<CadScene>,
+#[derive(PartialEq)]
+struct CaseSceneInputs {
+    retained: Option<Rc<CadScene>>,
+    current: bool,
+    draft: Option<(ScopedOwner, PtrRc<MechanicalAssembly>)>,
+}
+
+struct CaseScenes {
+    displayed: Option<Rc<CadScene>>,
+    exact: Option<Rc<CadScene>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SCENE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static STAGE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn use_case_scenes(
@@ -180,7 +191,6 @@ pub(crate) fn use_case_scenes(
     allow_draft_over_stale: bool,
     mechanical: Option<(&ScopedOwner, &Rc<MechanicalAssembly>)>,
 ) -> (Option<Rc<CadScene>>, Option<Rc<CadScene>>) {
-    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_scene_build");
     let owner = runtime.with_model(|model| {
         let scope = scope?;
         model
@@ -188,79 +198,89 @@ pub(crate) fn use_case_scenes(
             .as_ref()
             .map(|snapshot| ScopedOwner::capture(snapshot, scope.clone()))
     });
-    let retained_same_scope =
-        retained.filter(|scene| scene.is_exact() && Some(&scene.scope) == scope);
-    let exact = retained_same_scope
-        .as_ref()
-        .filter(|scene| {
-            owner.as_ref().is_some_and(|owner| {
-                owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
-                    && scene.token == owner.token
-            })
+    let retained = retained.filter(|scene| scene.is_exact() && Some(&scene.scope) == scope);
+    let current = retained.as_ref().is_some_and(|scene| {
+        owner.as_ref().is_some_and(|owner| {
+            owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
+                && scene.token == owner.token
         })
-        .cloned();
+    });
     // Wait for the inspector's accepted assembly so a cold draft never starts
     // a second synchronous mechanical resolution on the viewport render path.
     // Hold a prior completed same-scope scene while the next worker preview is
     // settling, but fall back to the live draft if the edit is blocked or fails.
-    let hold_retained_same_scope = retained_same_scope.is_some() && !allow_draft_over_stale;
-    let draft_owner = owner.filter(|_| live_preview && !hold_retained_same_scope);
-    let assembly = mechanical
-        .filter(|(owner, assembly)| {
-            Some(*owner) == draft_owner.as_ref() && assembly.revision == owner.revision
+    let draft = mechanical
+        .filter(|(settings_owner, assembly)| {
+            !current
+                && live_preview
+                && (retained.is_none() || allow_draft_over_stale)
+                && owner.as_ref() == Some(*settings_owner)
+                && assembly.revision == settings_owner.revision
         })
-        .map(|(_, assembly)| assembly.clone());
-    let assembly_ptr = assembly.as_ref().map(Rc::as_ptr);
-    // Dioxus recomputes a dirtied memo on read and again on its update task. Keep
-    // the built draft with its inputs so the second pass returns the same `Rc`:
-    // a fresh one re-projects the viewport for an identical draft.
-    let built_draft = use_hook(|| Rc::new(RefCell::new(None::<BuiltDraft>)));
-    // Release the draft once nothing can show it: its owner or assembly left,
-    // or the exact scene replaced it.
-    if exact.is_some() || draft_owner.is_none() || assembly.is_none() {
-        built_draft.borrow_mut().take();
+        .map(|(owner, assembly)| (owner.clone(), PtrRc(assembly.clone())));
+    let inputs = CaseSceneInputs {
+        retained,
+        current,
+        draft,
+    };
+    // Keep one projection per effective input so repeated panel renders
+    // preserve scene identity and the renderer can reuse its projection.
+    let last = use_hook(|| Rc::new(RefCell::new(None::<(CaseSceneInputs, CaseScenes)>)));
+    let mut last = last.borrow_mut();
+    if let Some((previous, scenes)) = last.as_ref()
+        && *previous == inputs
+    {
+        return (scenes.displayed.clone(), scenes.exact.clone());
     }
-    let draft_scene = use_memo(use_reactive((&draft_owner, &assembly_ptr), {
-        let runtime = runtime.clone();
-        move |(owner, _)| {
-            let owner = owner?;
-            let assembly = assembly.as_ref()?;
-            let snapshot = runtime.with_model(|model| model.accepted.clone())?;
-            if !owner.is_current(runtime.scope().as_ref(), Some(&snapshot), None) {
-                return None;
-            }
-            if let Some(built) = built_draft.borrow().as_ref()
-                && built.owner == owner
-                && Rc::ptr_eq(&built.assembly, assembly)
-            {
-                return Some(built.scene.clone());
-            }
-            let captured = captured_case_inputs_cached(&snapshot, &owner.scope).ok()?;
-            let contours = captured
-                .1
-                .board_contours
-                .iter()
-                .find(|entry| entry.board_id == owner.scope.board_id)
-                .map_or(&[][..], |entry| entry.contours.as_slice());
-            let scene = crate::case_draft_preview::build_draft_case_scene(
-                &snapshot,
-                &owner.scope,
-                Rc::clone(assembly),
-                contours,
-            )?;
-            *built_draft.borrow_mut() = Some(BuiltDraft {
-                owner,
-                assembly: Rc::clone(assembly),
-                scene: scene.clone(),
-            });
-            Some(scene)
+    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_scene_build");
+    #[cfg(test)]
+    SCENE_BUILDS.with(|count| count.set(count.get() + 1));
+    let draft = inputs.draft.as_ref().and_then(|(owner, assembly)| {
+        if let Some((previous, scenes)) = last.as_ref()
+            && previous.draft == inputs.draft
+        {
+            return scenes
+                .displayed
+                .as_ref()
+                .filter(|scene| scene.is_draft())
+                .cloned();
         }
-    }));
-    let displayed = exact
-        .clone()
-        .or_else(|| draft_owner.and_then(|_| draft_scene()))
-        .or(retained_same_scope);
+        build_draft_scene(runtime, owner, &assembly.0)
+    });
+    let exact = inputs.retained.clone().filter(|_| inputs.current);
+    let displayed = draft.or_else(|| inputs.retained.clone());
+    *last = Some((
+        inputs,
+        CaseScenes {
+            displayed: displayed.clone(),
+            exact: exact.clone(),
+        },
+    ));
     (displayed, exact)
+}
+
+fn build_draft_scene(
+    runtime: &Runtime,
+    owner: &ScopedOwner,
+    assembly: &Rc<MechanicalAssembly>,
+) -> Option<Rc<CadScene>> {
+    let snapshot = runtime.with_model(|model| model.accepted.clone())?;
+    if !owner.is_current(runtime.scope().as_ref(), Some(&snapshot), None) {
+        return None;
+    }
+    let captured = captured_case_inputs_cached(&snapshot, &owner.scope).ok()?;
+    let contours = captured
+        .1
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == owner.scope.board_id)
+        .map_or(&[][..], |entry| entry.contours.as_slice());
+    crate::case_draft_preview::build_draft_case_scene(
+        &snapshot,
+        &owner.scope,
+        Rc::clone(assembly),
+        contours,
+    )
 }
 
 /// Canvas-scope Case stage: owns every signal written at 60 Hz during a
@@ -279,19 +299,21 @@ fn CaseViewportStage(
     selected_reference: Option<String>,
 ) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_viewport_build");
+    #[cfg(test)]
+    STAGE_BUILDS.with(|count| count.set(count.get() + 1));
     let runtime = use_context::<Rc<Runtime>>();
-    let mechanical_settings =
-        try_use_context::<mechanical_settings::MechanicalSettingsSlot>().map(|slot| slot.current());
-    let live_preview = use_context::<crate::CaseGenerationState>()
-        .automatic
-        .read()
-        .enabled();
+    let settings_slot = try_use_context::<mechanical_settings::MechanicalSettingsSlot>();
+    let automatic = use_context::<crate::CaseGenerationState>().automatic;
+    let live_preview = use_memo(move || automatic.read().enabled())();
     let CaseViewportSource {
         scope: _,
         displayed_scene,
         exact_scene,
         preview,
     } = source;
+    let mechanical_settings = exact_scene
+        .as_ref()
+        .and_then(|_| settings_slot.map(|slot| slot.current()));
     let instance_selection = use_context::<InstanceSelection>();
     let selection_adapter = use_context::<SelectionAdapter>();
     let selection = use_context::<CaseSelection>();
@@ -521,10 +543,6 @@ fn CaseViewportStage(
                 .save_display(&event.identity.scope, event.display);
         }
     });
-    // Gesture delivery can change while the accepted scene and viewport props stay identical.
-    let _preview_tick = (boardstudio_web_ui_model::use_app_store()
-        .previews
-        .model_delivery_tick)();
     let mechanical_for_scene = exact_scene.as_ref().and(mechanical_settings.as_ref());
     let toolbar_extra = case_edit_extra(
         &selected_layer,
@@ -620,18 +638,25 @@ pub(crate) fn CaseViewport(
     );
     let selection_adapter = use_context::<SelectionAdapter>();
     let selection = use_context::<CaseSelection>();
-    let selected_reference = {
-        let selected = selection_adapter
-            .selected_context
-            .read()
-            .clone()
-            .filter(|selected| selected.scope == source.scope);
-        runtime.with_model(|model| {
-            crate::case_selection::selected_part_summary(model, selected.as_ref())
-                .map(|summary| summary.title)
-        })
-    };
-    let display = selection.display_value(&source.scope);
+    let store = use_app_store();
+    let selected_reference = use_memo(use_reactive((&source.scope,), {
+        let runtime = runtime.clone();
+        move |(scope,)| {
+            let context = selection_adapter.selected_context.read();
+            let selected = context
+                .as_ref()
+                .filter(|selected| selected.scope == scope)?;
+            drop(store.selection.read());
+            let _ = (store.snapshot_meta)();
+            runtime.with_model(|model| {
+                crate::case_selection::selected_part_summary(model, Some(selected))
+                    .map(|summary| summary.title)
+            })
+        }
+    }))();
+    let display = use_memo(use_reactive((&source.scope,), move |(scope,)| {
+        selection.display_value(&scope)
+    }))();
     let selected_layer = source.displayed_scene.as_ref().map_or_else(
         || "pcb".to_owned(),
         |scene| {
@@ -643,12 +668,6 @@ pub(crate) fn CaseViewport(
             }
         },
     );
-    // Gesture delivery can change while the accepted scene and viewport props stay identical.
-    let _preview_tick = (boardstudio_web_ui_model::use_app_store()
-        .previews
-        .model_delivery_tick)();
-    let exact_scene = source.exact_scene.clone();
-    let _ = exact_scene;
     rsx! {
         CaseViewportStage {
             source,
@@ -931,11 +950,31 @@ mod tests {
 
     #[test]
     fn draft_is_display_only_and_current_exact_scene_replaces_it() {
+        use boardstudio_model::model::{HardwareConfiguration, PhysicalBoardInstance};
+
         let runtime = new_native_runtime();
         let document = TestDoc::new("case-draft-isolation")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
-            .with(|doc| doc.mechanical = Some(default_mech_config("board")))
+            .with(|doc| {
+                doc.mechanical = Some(default_mech_config("board"));
+                doc.hardware = Some(HardwareConfiguration {
+                    instances: vec![PhysicalBoardInstance {
+                        id: "left".into(),
+                        name: "Left".into(),
+                        board_id: "board".into(),
+                        half: "left".into(),
+                        role: String::new(),
+                        flipped: false,
+                        controller_part_id: None,
+                        mechanical: Some(default_mech_config("board")),
+                        mechanical_disabled: false,
+                        construction_ownership: Default::default(),
+                        mechanical_identity_reservation: None,
+                    }],
+                    ..Default::default()
+                });
+            })
             .build();
         runtime.open_project(document).unwrap();
         let scenes = Rc::new(Scenes::default());
@@ -1000,6 +1039,25 @@ mod tests {
         runtime.set_cad_scene_test(Some(exact.clone()));
         assert!(Rc::ptr_eq(&rerender(), &exact));
         assert!(Rc::ptr_eq(scenes.exact.borrow().as_ref().unwrap(), &exact));
-        assert!(runtime.collision_check_ready(&CollisionCheckInput::new(exact, None, None)));
+        assert!(runtime.collision_check_ready(&CollisionCheckInput::new(
+            exact.clone(),
+            None,
+            None
+        )));
+
+        runtime
+            .navigate("board".into(), Some("left".into()))
+            .unwrap();
+        let instance_scene = rerender();
+        assert!(instance_scene.is_draft());
+        assert_eq!(instance_scene.scope.instance_id.as_deref(), Some("left"));
+        assert!(scenes.exact.borrow().is_none());
+
+        runtime.navigate("board".into(), None).unwrap();
+        let rebound = rerender();
+        assert!(rebound.is_exact());
+        assert!(rebound.scope.instance_id.is_none());
+        assert_ne!(rebound.scope.scope_epoch, exact.scope.scope_epoch);
+        assert!(Rc::ptr_eq(&rebound.prepared, &exact.prepared));
     }
 }
