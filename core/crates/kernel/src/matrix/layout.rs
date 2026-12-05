@@ -7,8 +7,8 @@ mod reflection;
 mod spacing;
 
 pub use adoption::{
-    adopt_half_frames, evaluated_part, evaluated_part_pose, is_member_or_companion,
-    layout_half_offset, part_half_offset, set_pair_gap, stored_part_pose,
+    EvaluatedPartIndex, adopt_half_frames, evaluated_part, evaluated_part_pose,
+    is_member_or_companion, layout_half_offset, part_half_offset, set_pair_gap, stored_part_pose,
 };
 pub use helpers::{
     axis_mapping, companion_mode, half_offset, implied_gap, pair_gap, partner,

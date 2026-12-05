@@ -149,6 +149,7 @@ pub(super) fn region_id(
     ring: &Contour,
     index: usize,
 ) -> String {
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     document
         .layouts
         .iter()
@@ -163,7 +164,7 @@ pub(super) fn region_id(
                         .iter()
                         .any(|id| part.id.starts_with(&format!("matrix/{id}/"))))
                     && inside_outline(
-                        crate::matrix::layout::evaluated_part_pose(document, part).at,
+                        poses.evaluated_part_pose(part).at,
                         std::slice::from_ref(ring),
                     )
             })

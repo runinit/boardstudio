@@ -123,11 +123,11 @@ fn anchor_path_to_world(
         .iter()
         .find(|part| part.id == anchor_part_id)
         .ok_or("Outline attachment is missing")?;
+    // Ticket 12: anchored paths compose at the evaluated board pose.
+    let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
     Ok(path
         .into_iter()
         .map(|p| {
-            // Ticket 12: anchored paths compose at the evaluated board pose.
-            let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
             point(crate::outline_controls::world(
                 Vec2 { x: p[0], y: p[1] },
                 &pose,

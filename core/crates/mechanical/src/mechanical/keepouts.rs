@@ -55,6 +55,97 @@ pub(crate) struct KeepoutMap {
     datums: EnclosureDatums,
     stack_range: (f64, f64),
     suspension_top: f64,
+    grid: KeepoutGrid,
+}
+
+/// Deterministic uniform-grid index over keepout entries.
+///
+/// Point-circle and AABB clearance queries only test entries whose stored
+/// bounds overlap the query box (plus a small overflow list for non-finite
+/// or very large entries). Every skipped entry is one the per-entry AABB
+/// prefilter would also clear, so indexed queries return the exact same
+/// result as the linear scan; see `for_each_candidate`.
+///
+/// Buckets live in a hash map over absolute cell coordinates, so inserts
+/// are O(1) with no extent tracking or rebuilds; the map is only ever read
+/// by point lookup, never iterated, keeping query order deterministic.
+#[derive(Default)]
+struct KeepoutGrid {
+    buckets: std::collections::HashMap<(i64, i64), Vec<u32>, CellBuildHasher>,
+    overflow: Vec<u32>,
+}
+
+/// FNV-1a `BuildHasher` for grid cells: lookups hash two integers on every
+/// candidate test, where `SipHash` overhead is measurable and its DoS
+/// resistance buys nothing (keys are internal coordinates).
+#[derive(Default)]
+struct CellBuildHasher;
+
+struct CellHasher(u64);
+
+impl std::hash::BuildHasher for CellBuildHasher {
+    type Hasher = CellHasher;
+
+    fn build_hasher(&self) -> CellHasher {
+        CellHasher(0xcbf29ce484222325)
+    }
+}
+
+impl std::hash::Hasher for CellHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+}
+
+/// Grid resolution: switch housings are ~15 mm, so 16 mm cells hold ~1 entry
+/// each on dense boards while keeping bucket fan-out small.
+const GRID_CELL_MM: f64 = 16.0;
+/// Entries spanning more than this many cells per axis live in `overflow` so
+/// one huge volume cannot pollute every bucket it crosses.
+const GRID_MAX_SPAN_CELLS: i64 = 8;
+/// Queries spanning more than this many cells per axis scan every entry
+/// instead of probing thousands of mostly empty cells.
+const GRID_MAX_QUERY_SPAN_CELLS: i64 = 64;
+
+fn finite_bounds(lo: Vec2, hi: Vec2) -> bool {
+    lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()
+}
+
+fn span_cells(lo: Vec2, hi: Vec2) -> (i64, i64, i64, i64) {
+    let column = |x: f64| (x / GRID_CELL_MM).floor() as i64;
+    let row = |y: f64| (y / GRID_CELL_MM).floor() as i64;
+    (column(lo.x), row(lo.y), column(hi.x), row(hi.y))
+}
+
+impl KeepoutGrid {
+    fn insert(&mut self, bounds: (Vec2, Vec2), idx: u32) {
+        let (lo, hi) = bounds;
+        if !finite_bounds(lo, hi) {
+            self.overflow.push(idx);
+            return;
+        }
+        let (c0, r0, c1, r1) = span_cells(lo, hi);
+        if c0 <= c1
+            && r0 <= r1
+            && c1.saturating_sub(c0) <= GRID_MAX_SPAN_CELLS
+            && r1.saturating_sub(r0) <= GRID_MAX_SPAN_CELLS
+        {
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    self.buckets.entry((c, r)).or_default().push(idx);
+                }
+            }
+        } else {
+            self.overflow.push(idx);
+        }
+    }
 }
 
 impl KeepoutMap {
@@ -95,6 +186,56 @@ impl KeepoutMap {
         self.datums.pcb_bottom
     }
 
+    /// Visits every entry that can possibly interact with the query box, in
+    /// deterministic order (overflow first, then cells left-to-right,
+    /// bottom-to-top, entries in insertion order). Entries may repeat on cell
+    /// boundaries; every query below is idempotent under repeats (boolean
+    /// and/or over pure per-entry predicates, and a minimum over finite
+    /// values), so repeats only cost extra predicate evaluations.
+    ///
+    /// Skipped entries are exactly those whose stored bounds are disjoint
+    /// from the query box: `clears_circle`/`overlaps` clear those via their
+    /// own AABB prefilter, so indexed queries agree with the linear scan.
+    fn for_each_candidate(&self, lo: Vec2, hi: Vec2, mut visit: impl FnMut(&Keepout) -> bool) {
+        for idx in &self.grid.overflow {
+            if let Some(entry) = self.entries.get(*idx as usize)
+                && !visit(entry)
+            {
+                return;
+            }
+        }
+        if self.grid.buckets.is_empty() {
+            return;
+        }
+        let (c0, r0, c1, r1) = span_cells(lo, hi);
+        if c1.saturating_sub(c0) > GRID_MAX_QUERY_SPAN_CELLS
+            || r1.saturating_sub(r0) > GRID_MAX_QUERY_SPAN_CELLS
+        {
+            // Huge query box: scan everything in linear order rather than
+            // probing thousands of mostly empty cells.
+            for entry in &self.entries {
+                if !visit(entry) {
+                    return;
+                }
+            }
+            return;
+        }
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                let Some(bucket) = self.grid.buckets.get(&(c, r)) else {
+                    continue;
+                };
+                for idx in bucket {
+                    if let Some(entry) = self.entries.get(*idx as usize)
+                        && !visit(entry)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn clear_circle_in_z_range(
         &self,
         at: Vec2,
@@ -103,7 +244,45 @@ impl KeepoutMap {
         z_max: f64,
         ignore_kinds: &[KeepoutKind],
     ) -> bool {
-        self.entries.iter().all(|entry| {
+        if !radius.is_finite() || radius < 0.0 || !at.x.is_finite() || !at.y.is_finite() {
+            return Self::clear_circle_linear(
+                &self.entries,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ignore_kinds,
+            );
+        }
+        // The query box matches `clears_circle`'s early-out band exactly, so
+        // the grid only skips entries that test would also clear.
+        let lo = Vec2 {
+            x: at.x - radius,
+            y: at.y - radius,
+        };
+        let hi = Vec2 {
+            x: at.x + radius,
+            y: at.y + radius,
+        };
+        let mut clear = true;
+        self.for_each_candidate(lo, hi, |entry| {
+            clear = !entry.intersects_z_range(z_min, z_max)
+                || ignore_kinds.contains(&entry.kind)
+                || entry.clears_circle(at, radius);
+            clear
+        });
+        clear
+    }
+
+    fn clear_circle_linear(
+        entries: &[Keepout],
+        at: Vec2,
+        radius: f64,
+        z_min: f64,
+        z_max: f64,
+        ignore_kinds: &[KeepoutKind],
+    ) -> bool {
+        entries.iter().all(|entry| {
             !entry.intersects_z_range(z_min, z_max)
                 || ignore_kinds.contains(&entry.kind)
                 || entry.clears_circle(at, radius)
@@ -117,7 +296,26 @@ impl KeepoutMap {
         z_min: f64,
         z_max: f64,
     ) -> bool {
-        self.entries
+        let (lo, hi) = bounds;
+        if !finite_bounds(lo, hi) || lo.x > hi.x || lo.y > hi.y {
+            return Self::overlaps_linear(&self.entries, points, bounds, z_min, z_max);
+        }
+        let mut hit = false;
+        self.for_each_candidate(lo, hi, |entry| {
+            hit = entry.intersects_z_range(z_min, z_max) && entry.overlaps(points, bounds);
+            !hit
+        });
+        hit
+    }
+
+    fn overlaps_linear(
+        entries: &[Keepout],
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        z_min: f64,
+        z_max: f64,
+    ) -> bool {
+        entries
             .iter()
             .any(|entry| entry.intersects_z_range(z_min, z_max) && entry.overlaps(points, bounds))
     }
@@ -134,8 +332,42 @@ impl KeepoutMap {
         clearance: f64,
     ) -> f64 {
         let pcb_bottom = self.datums.pcb_bottom;
-        let lowest_switch = self
-            .entries
+        let (lo, hi) = bounds;
+        if !finite_bounds(lo, hi) || lo.x > hi.x || lo.y > hi.y {
+            return Self::battery_ceiling_linear(
+                &self.entries,
+                points,
+                bounds,
+                pcb_bottom,
+                clearance,
+            );
+        }
+        let mut lowest_switch: Option<f64> = None;
+        self.for_each_candidate(lo, hi, |entry| {
+            if entry.kind.is_switch_underside()
+                && entry.z_range.0 < pcb_bottom - 1e-6
+                && entry.overlaps(points, bounds)
+            {
+                lowest_switch = Some(
+                    lowest_switch.map_or(entry.z_range.0, |best: f64| best.min(entry.z_range.0)),
+                );
+            }
+            true
+        });
+        match lowest_switch {
+            Some(z) => z - clearance.max(0.0),
+            None => pcb_bottom,
+        }
+    }
+
+    fn battery_ceiling_linear(
+        entries: &[Keepout],
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        pcb_bottom: f64,
+        clearance: f64,
+    ) -> f64 {
+        let lowest_switch = entries
             .iter()
             .filter(|entry| {
                 entry.kind.is_switch_underside()
@@ -185,15 +417,18 @@ impl KeepoutMap {
             && lo < hi
             && crate::geometry2d::is_finite_polygon(&points)
         {
+            let bounds = points_bounds(&points);
             self.entries.push(Keepout {
                 owner: owner.into(),
                 kind,
-                bounds: points_bounds(&points),
+                bounds,
                 points,
                 z_range,
                 circle,
                 courtyard_only,
             });
+            let idx = self.entries.len() as u32 - 1;
+            self.grid.insert(bounds, idx);
         }
     }
 
@@ -285,6 +520,7 @@ impl KeepoutMap {
             datums,
             stack_range,
             suspension_top,
+            grid: KeepoutGrid::default(),
         };
         for mount in &config.mounts {
             map.add_mount_below(mount, suspension_top);
@@ -538,4 +774,214 @@ fn has_body_volume(config: &MechanicalConfiguration, definition: &PartDefinition
                     && crate::geometry2d::is_finite_polygon(&volume.points)
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{rectangle, rigid_configuration};
+
+    fn linear_clear(
+        map: &KeepoutMap,
+        at: Vec2,
+        radius: f64,
+        z_min: f64,
+        z_max: f64,
+        ignore_kinds: &[KeepoutKind],
+    ) -> bool {
+        KeepoutMap::clear_circle_linear(map.entries(), at, radius, z_min, z_max, ignore_kinds)
+    }
+
+    fn linear_overlaps(
+        map: &KeepoutMap,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        z_min: f64,
+        z_max: f64,
+    ) -> bool {
+        KeepoutMap::overlaps_linear(map.entries(), points, bounds, z_min, z_max)
+    }
+
+    fn linear_ceiling(
+        map: &KeepoutMap,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        clearance: f64,
+    ) -> f64 {
+        KeepoutMap::battery_ceiling_linear(
+            map.entries(),
+            points,
+            bounds,
+            map.datums.pcb_bottom,
+            clearance,
+        )
+    }
+
+    fn populate(map: &mut KeepoutMap, x0: f64, columns: usize, rows: usize) {
+        for row in 0..rows {
+            for column in 0..columns {
+                let x = x0 + column as f64 * 19.05;
+                let y = row as f64 * 19.05;
+                let id = format!("sw-{x0}-{row}-{column}");
+                map.add_with_z(
+                    &id,
+                    KeepoutKind::SwitchHousing,
+                    rectangle(x - 7.8, y - 7.8, x + 7.8, y + 7.8).points,
+                    (-1.6, 5.0),
+                );
+                map.add_with_z(
+                    &id,
+                    KeepoutKind::HotswapSocket,
+                    rectangle(x - 9.8, y + 0.25, x + 7.0, y + 8.45).points,
+                    (-3.6, -1.6),
+                );
+                if (row + column) % 3 == 0 {
+                    map.add_with_z(
+                        &id,
+                        KeepoutKind::SwitchPin,
+                        rectangle(x - 5.5, y - 5.5, x + 5.5, y + 5.5).points,
+                        (-4.1, -1.6),
+                    );
+                }
+            }
+        }
+        map.add_mount(&Mount {
+            id: "mount-1".into(),
+            at: Vec2 {
+                x: x0 + 9.5,
+                y: -14.0,
+            },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(5.0),
+            height: Some(4.0),
+        });
+    }
+
+    #[test]
+    fn spatial_index_agrees_with_linear_scan() {
+        let config = rigid_configuration("board");
+        let mut map = KeepoutMap::from_configuration(&config);
+        // Phase 1 fills cells over a small region; phase 2 lands far
+        // outside it and adds a huge overflow entry.
+        let base = map.entries().len();
+        populate(&mut map, 0.0, 6, 6);
+        // 36 housings + 36 sockets + 12 pins + 1 mount circle.
+        assert_eq!(map.entries().len() - base, 36 + 36 + 12 + 1);
+        let probe = Vec2 { x: 9.5, y: 9.5 };
+        assert_eq!(
+            map.clear_circle_in_z_range(probe, 2.0, -10.0, 10.0, &[]),
+            linear_clear(&map, probe, 2.0, -10.0, 10.0, &[])
+        );
+        populate(&mut map, 400.0, 6, 6);
+        map.add_with_z(
+            "hall",
+            KeepoutKind::PortAccessCorridor,
+            rectangle(-50.0, -50.0, 600.0, 200.0).points,
+            (-2.0, 2.0),
+        );
+        map.add_volume(
+            "module",
+            KeepoutKind::ModuleVolume,
+            &CaseOpening {
+                points: rectangle(120.0, 40.0, 300.0, 90.0).points,
+                z: -4.0,
+                height: 8.0,
+            },
+            &config,
+        );
+
+        let z_ranges = [(-10.0, 10.0), (-2.0, 0.0), (0.0, 6.0), (4.999, 5.001)];
+        let ignore_sets: [&[KeepoutKind]; 3] = [
+            &[],
+            &[KeepoutKind::HotswapSocket],
+            &[KeepoutKind::SwitchHousing],
+        ];
+        let mut compared = 0;
+        let mut x = -60.0;
+        while x <= 610.0 {
+            let mut y = -60.0;
+            while y <= 210.0 {
+                let at = Vec2 { x, y };
+                for radius in [0.25, 1.0, 3.5, 8.0] {
+                    for (z_min, z_max) in z_ranges {
+                        for ignore in ignore_sets {
+                            assert_eq!(
+                                map.clear_circle_in_z_range(at, radius, z_min, z_max, ignore),
+                                linear_clear(&map, at, radius, z_min, z_max, ignore),
+                                "clear at {at:?} r={radius} z=({z_min},{z_max}) ignore={ignore:?}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+                // Exact cell-boundary queries: cells are absolute multiples
+                // of 16 mm, so multiples of 16 straddle bucket edges.
+                for edge in [0.0, 16.0, 32.0, 400.0, 416.0] {
+                    let corner = Vec2 { x: edge, y };
+                    for (z_min, z_max) in [(0.0, 6.0), (-10.0, 10.0)] {
+                        assert_eq!(
+                            map.clear_circle_in_z_range(corner, 2.0, z_min, z_max, &[]),
+                            linear_clear(&map, corner, 2.0, z_min, z_max, &[]),
+                            "edge at {corner:?}"
+                        );
+                        compared += 1;
+                    }
+                }
+                y += 9.0;
+            }
+            x += 9.0;
+        }
+        assert!(compared > 50_000, "compared {compared}");
+
+        // AABB overlap queries over small rects on a coarser sweep.
+        let mut x = -60.0;
+        while x <= 610.0 {
+            let mut y = -60.0;
+            while y <= 210.0 {
+                let rect = rectangle(x, y, x + 5.0, y + 5.0);
+                let bounds = points_bounds(&rect.points);
+                for (z_min, z_max) in z_ranges {
+                    assert_eq!(
+                        map.overlaps_in_z_range(&rect.points, bounds, z_min, z_max),
+                        linear_overlaps(&map, &rect.points, bounds, z_min, z_max),
+                        "overlaps at ({x},{y})"
+                    );
+                    assert_eq!(
+                        map.battery_ceiling_z(&rect.points, bounds, 0.2),
+                        linear_ceiling(&map, &rect.points, bounds, 0.2),
+                        "ceiling at ({x},{y})"
+                    );
+                }
+                y += 11.0;
+            }
+            x += 11.0;
+        }
+
+        // Degenerate inputs fall back to the linear scan exactly.
+        for radius in [f64::NAN, -1.0, f64::INFINITY] {
+            assert_eq!(
+                map.clear_circle_in_z_range(probe, radius, -10.0, 10.0, &[]),
+                linear_clear(&map, probe, radius, -10.0, 10.0, &[])
+            );
+        }
+        let nan = Vec2 {
+            x: f64::NAN,
+            y: 0.0,
+        };
+        assert_eq!(
+            map.clear_circle_in_z_range(nan, 2.0, -10.0, 10.0, &[]),
+            linear_clear(&map, nan, 2.0, -10.0, 10.0, &[])
+        );
+        let bad = (Vec2 { x: 5.0, y: 5.0 }, Vec2 { x: 1.0, y: 1.0 });
+        let points = rectangle(1.0, 1.0, 5.0, 5.0).points;
+        assert_eq!(
+            map.overlaps_in_z_range(&points, bad, -10.0, 10.0),
+            linear_overlaps(&map, &points, bad, -10.0, 10.0)
+        );
+        assert_eq!(
+            map.battery_ceiling_z(&points, bad, 0.2),
+            linear_ceiling(&map, &points, bad, 0.2)
+        );
+    }
 }

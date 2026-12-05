@@ -124,6 +124,7 @@ pub fn resolve_prepared(
 ) -> Result<Vec<String>, String> {
     // Ticket 12: the solver works board-space; half-frame parts evaluate
     // through their half offset, and solved poses convert back on write.
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let parts: BTreeMap<_, _> = doc
         .parts
         .iter()
@@ -135,12 +136,7 @@ pub fn resolve_prepared(
                 _ => None,
             })
         }))
-        .map(|part| {
-            (
-                part.id.clone(),
-                crate::matrix::layout::evaluated_part_pose(doc, part),
-            )
-        })
+        .map(|part| (part.id.clone(), poses.evaluated_part_pose(part)))
         .collect();
     let mut by_target: BTreeMap<String, Driver> = BTreeMap::new();
     let mut ids = BTreeSet::new();

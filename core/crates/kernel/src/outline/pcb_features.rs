@@ -37,6 +37,7 @@ pub(super) fn placed_tabs(doc: &ProjectDoc, board: &Board) -> Result<Vec<PlacedT
         return Ok(Vec::new());
     }
     let members: BTreeSet<_> = board.part_ids.iter().collect();
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let mut tabs = Vec::new();
     let mut ids = BTreeSet::new();
     for part in doc
@@ -47,7 +48,7 @@ pub(super) fn placed_tabs(doc: &ProjectDoc, board: &Board) -> Result<Vec<PlacedT
         let Some(definition) = definitions.get(&part.definition_id) else {
             continue;
         };
-        let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
+        let pose = poses.evaluated_part_pose(part);
         let world = |p| crate::geometry2d::part_to_world(p, &pose, part.side.clone());
         let world_ring = |ring: &mut ExactRing| {
             ring.start = world(ring.start);

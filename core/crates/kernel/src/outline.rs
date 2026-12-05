@@ -360,14 +360,10 @@ pub(super) fn envelope(
     let mut envelopes = vec![];
     // Ticket 12: envelopes read the evaluated board pose, so half-frame
     // parts outline where the canvas draws them.
+    let pose_index = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let poses: BTreeMap<&str, Pose2> = selected
         .iter()
-        .map(|p| {
-            (
-                p.id.as_str(),
-                crate::matrix::layout::evaluated_part_pose(doc, p),
-            )
-        })
+        .map(|p| (p.id.as_str(), pose_index.evaluated_part_pose(p)))
         .collect();
     let mut last_local = None;
     let mut local_path = Vec::new();

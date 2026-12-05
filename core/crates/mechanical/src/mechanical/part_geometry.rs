@@ -45,6 +45,7 @@ struct PartGeometryAcc<'a> {
     config: &'a MechanicalConfiguration,
     board: &'a Board,
     datums: super::datums::EnclosureDatums,
+    poses: crate::matrix::layout::EvaluatedPartIndex<'a>,
     definitions_by_id: HashMap<&'a str, &'a PartDefinition>,
     profiles_by_def: HashMap<&'a str, &'a MechanicalPartProfile>,
     plate_contours: Vec<Contour>,
@@ -86,6 +87,7 @@ impl<'a> PartGeometryAcc<'a> {
             config,
             board,
             datums: super::datums::EnclosureDatums::solve(config, -config.pcb_thickness, 0.0),
+            poses: crate::matrix::layout::EvaluatedPartIndex::build(document),
             definitions_by_id,
             profiles_by_def,
             plate_contours,
@@ -130,7 +132,7 @@ impl<'a> PartGeometryAcc<'a> {
         // Ticket 12: case prep reads half-frame parts at their evaluated
         // board pose; storage stays within-half. The borrow extends the
         // owned shadow only while a half-frame offset applies.
-        let part: &Part = &crate::matrix::layout::evaluated_part(self.document, part);
+        let part: &Part = &self.poses.evaluated_part(part);
         let mut reporter = PartReporter {
             resolver,
             part_id: &part.id,

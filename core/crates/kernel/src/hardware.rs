@@ -10,6 +10,7 @@ pub fn nominal_fit(
     use crate::model::{CaseOpening, Finding, FindingMarker, Scope, Severity, Side};
     let mut findings = Vec::new();
     let mut markers = Vec::new();
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     for board in &document.boards {
         let mut volumes = Vec::new();
         for part in document
@@ -33,7 +34,7 @@ pub fn nominal_fit(
             };
             // Ticket 12: hardware volumes follow the evaluated board pose of
             // half-frame parts.
-            let pose = crate::matrix::layout::evaluated_part_pose(document, part);
+            let pose = poses.evaluated_part_pose(part);
             for volume in profile.clearance_volumes.iter().flatten() {
                 if volume.points.len() < 3
                     || !volume.z.is_finite()

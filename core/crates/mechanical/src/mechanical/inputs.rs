@@ -388,13 +388,14 @@ pub fn mirror_parts(parts: &mut [Part], document: &ProjectDoc, board_id: &str) {
                 .collect::<std::collections::HashSet<_>>()
         })
         .unwrap_or_default();
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     for part in parts {
         if !selected.contains(&part.id) {
             continue;
         }
         // Ticket 12: mirror from the evaluated board pose, so half-frame
         // parts land board-space on the flipped half.
-        part.pose = crate::matrix::layout::evaluated_part_pose(document, part);
+        part.pose = poses.evaluated_part_pose(part);
         part.pose.at.x = -part.pose.at.x;
         part.pose.rotation = -part.pose.rotation;
         part.side = match part.side {
@@ -421,6 +422,7 @@ pub(super) fn mirror_document_parts(
     let Some(board) = source.boards.iter().find(|board| board.id == board_id) else {
         return;
     };
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(source);
     for part in effective
         .parts
         .iter_mut()
@@ -429,7 +431,7 @@ pub(super) fn mirror_document_parts(
         // The anchor was evaluated before reflection. Independent parts still use
         // the half-frame interpretation when the assembly reads their poses.
         part.anchor = None;
-        if let Some(offset) = crate::matrix::layout::part_half_offset(source, &part.id) {
+        if let Some(offset) = poses.part_half_offset(&part.id) {
             part.pose.at = crate::geometry2d::sub(part.pose.at, offset);
         }
     }

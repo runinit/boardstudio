@@ -13,7 +13,7 @@ use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 use boardstudio_contracts::Vec3;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const Z_EPSILON: f64 = 1e-8;
 /// Chord error budget for arc tessellation on both the moving and case
@@ -1324,17 +1324,24 @@ fn keycaps(
     board: &Board,
     travel: &Travel,
 ) -> Vec<MovingBody> {
+    let board_parts: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
+    // First definition wins, exactly like the `find` this replaces.
+    let mut definitions: HashMap<&str, &PartDefinition> =
+        HashMap::with_capacity(document.definitions.len());
+    for definition in &document.definitions {
+        definitions
+            .entry(definition.id.as_str())
+            .or_insert(definition);
+    }
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     document
         .parts
         .iter()
-        .filter(|part| board.part_ids.contains(&part.id))
+        .filter(|part| board_parts.contains(part.id.as_str()))
         .filter_map(|part| {
-            let definition = document
-                .definitions
-                .iter()
-                .find(|d| d.id == part.definition_id);
+            let definition = definitions.get(part.definition_id.as_str()).copied();
             let size = part.keycap.or_else(|| definition.and_then(|d| d.keycap))?;
-            let part = crate::matrix::layout::evaluated_part(document, part);
+            let part = poses.evaluated_part(part);
             let outline = transform_part_points(&part, &crate::geometry2d::centered_rect(size));
             // Use the mounting plane as the conservative fully depressed skirt
             // datum when a footprint supplies only the plan-view cap dimensions.

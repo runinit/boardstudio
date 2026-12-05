@@ -636,7 +636,7 @@ fn resolve_inner(
         .as_ref()
         .and_then(|case| case.outline)
         .map(|outline| (outline, contours));
-    let proposals = accepted.map(|case| case.proposals);
+    let mut proposals = accepted.map(|case| case.proposals);
     let mut diagnostics = Vec::new();
     let fallback;
     let contours = if let Some(config) = &document.mechanical
@@ -749,6 +749,7 @@ fn resolve_inner(
         placement,
         base_board_contours,
         base_diagnostics,
+        proposals.as_deref_mut(),
     );
     let PlacementGeometry {
         mut keepouts,

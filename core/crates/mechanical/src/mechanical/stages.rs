@@ -36,6 +36,10 @@ pub(super) fn select_effective_config(
 ///
 /// Returns the winning `(frame_contours, placement, floor_z)`, applying the
 /// winning assembly to `resolver.result` exactly as the inline probe did.
+// Eight explicit stage inputs (the project-wide proposal cache rides along so
+// repeated probe/seed searches hit it); bundling them would only obscure the
+// pipeline.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_bezel_probe(
     resolver: &mut MechanicalResolver<'_>,
     board: &Board,
@@ -44,6 +48,7 @@ pub(super) fn run_bezel_probe(
     mut placement: PlacementGeometry,
     base_board_contours: Option<&[Contour]>,
     base_diagnostics: Vec<Finding>,
+    mut proposals: Option<&mut placement::ClosureProposalCache>,
 ) -> (Vec<Contour>, PlacementGeometry, f64) {
     let mut frame_contours = frame_contours;
     let mut floor_z = placement.floor_z;
@@ -67,12 +72,13 @@ pub(super) fn run_bezel_probe(
             .iter()
             .filter(|entry| entry.kind == KeepoutKind::SwitchHousing)
             .count();
-        let initial = placement::closures(
+        let initial = placement::closures_with_cache(
             resolver.config,
             contours,
             &resolver.result.plate_contours,
             &placement.keepouts,
             resolver.config.plate_to_pcb - floor_z,
+            proposals.as_deref_mut(),
         );
         if switches >= 1
             && initial.len() < placement::target_count(contours)
@@ -107,12 +113,13 @@ pub(super) fn run_bezel_probe(
             };
             let expanded_placement =
                 expanded_resolver.prepare_placement(board, contours, &expanded_frame);
-            let expanded_closures = placement::closures(
+            let expanded_closures = placement::closures_with_cache(
                 expanded_resolver.config,
                 contours,
                 &expanded_resolver.result.plate_contours,
                 &expanded_placement.keepouts,
                 expanded_resolver.config.plate_to_pcb - expanded_placement.floor_z,
+                proposals,
             );
             if expanded_closures.len() > initial.len() {
                 frame_contours = expanded_frame;

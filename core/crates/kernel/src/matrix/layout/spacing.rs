@@ -1,6 +1,6 @@
 //! Adaptive spacing between linked halves: envelope extents, gaps and clearance deficits.
 
-use super::adoption::{adopt_half_frames, evaluated_part_pose};
+use super::adoption::adopt_half_frames;
 use super::helpers::{axis_mapping, implied_gap};
 use super::reflection::reflected;
 use crate::{matrix, model::*};
@@ -329,6 +329,7 @@ pub(super) fn collect_sides(
         .iter()
         .map(|definition| (definition.id.as_str(), definition))
         .collect();
+    let poses = super::adoption::EvaluatedPartIndex::build(doc);
     let mut source_half = empty_half();
     let mut mirror_half = empty_half();
     for (layout, half) in [(source, &mut source_half), (target, &mut mirror_half)] {
@@ -372,7 +373,7 @@ pub(super) fn collect_sides(
             if definition.kind == PartKind::Utility {
                 continue;
             }
-            let pose = evaluated_part_pose(doc, part);
+            let pose = poses.evaluated_part_pose(part);
             let (min, max) = part_extents_at(&pose, part.side.clone(), part.keycap, definition);
             half.add(min, max);
         }

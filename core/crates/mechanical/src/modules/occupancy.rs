@@ -705,6 +705,7 @@ pub(super) fn collisions(doc: &ProjectDoc, board_id: &str, result: &mut ModuleRe
     let Some(host) = doc.boards.iter().find(|board| board.id == board_id) else {
         return;
     };
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let mut components = Vec::new();
     for part in doc
         .parts
@@ -734,7 +735,7 @@ pub(super) fn collisions(doc: &ProjectDoc, board_id: &str, result: &mut ModuleRe
         {
             // Ticket 12: collision solids follow the evaluated board pose of
             // half-frame parts.
-            let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
+            let pose = poses.evaluated_part_pose(part);
             let surface_frame = definition.is_some_and(|definition| {
                 definition
                     .hardware_profile

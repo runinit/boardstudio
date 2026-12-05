@@ -59,6 +59,7 @@ pub(in crate::mechanical) fn apply(
         .iter()
         .map(|definition| (definition.id.as_str(), definition))
         .collect();
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     for part in document
         .parts
         .iter()
@@ -71,7 +72,7 @@ pub(in crate::mechanical) fn apply(
         if interfaces.is_empty() {
             continue;
         }
-        let evaluated = crate::matrix::layout::evaluated_part(document, part);
+        let evaluated = poses.evaluated_part(part);
         let base_z = crate::mechanical::clearance::part_z_offset_mm(
             document,
             &config.board_id,

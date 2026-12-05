@@ -5,6 +5,7 @@ use crate::mechanical::keepouts::KeepoutMap;
 use crate::mechanical::profiles::transform_part_points;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn candidates(ring: &Contour, margin: f64) -> Vec<Candidate> {
     let (lengths, perimeter) = ring_edges(ring);
@@ -71,16 +72,23 @@ pub(super) fn keycap_envelopes(
         .iter()
         .find(|b| b.id == config.board_id)
         .ok_or("Board is missing")?;
+    let board_parts: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
+    // First definition wins, exactly like the `find` this replaces.
+    let mut definitions: HashMap<&str, &PartDefinition> =
+        HashMap::with_capacity(document.definitions.len());
+    for definition in &document.definitions {
+        definitions
+            .entry(definition.id.as_str())
+            .or_insert(definition);
+    }
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     let mut caps = vec![];
     for part in document
         .parts
         .iter()
-        .filter(|p| board.part_ids.contains(&p.id))
+        .filter(|p| board_parts.contains(p.id.as_str()))
     {
-        let definition = document
-            .definitions
-            .iter()
-            .find(|d| d.id == part.definition_id);
+        let definition = definitions.get(part.definition_id.as_str()).copied();
         let Some(size) = part.keycap.or_else(|| definition.and_then(|d| d.keycap)) else {
             continue;
         };
@@ -96,7 +104,7 @@ pub(super) fn keycap_envelopes(
             y: size.y + 2. * config.clearance,
         };
         let local = crate::geometry2d::centered_rect(inflated);
-        let evaluated = crate::matrix::layout::evaluated_part(document, part);
+        let evaluated = poses.evaluated_part(part);
         caps.push(transform_part_points(&evaluated, &local));
     }
     Ok(caps)
@@ -409,6 +417,7 @@ pub(super) fn placed_pcb_tabs(
     if definitions.is_empty() {
         return Ok(Vec::new());
     }
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     let mut tabs = Vec::new();
     for part in document
         .parts
@@ -440,7 +449,7 @@ pub(super) fn placed_pcb_tabs(
         if interfaces.is_empty() {
             return Err(format!("{}: invalid gasket tab parameters", part.reference));
         }
-        let pose = crate::matrix::layout::evaluated_part_pose(document, part);
+        let pose = poses.evaluated_part_pose(part);
         let world = |point| crate::geometry::part_to_world(point, &pose, part.side.clone());
         for interface in &interfaces {
             let tab_id = format!("{}:{}", part.id, interface.local_id);

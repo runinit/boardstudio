@@ -6,6 +6,7 @@ use super::part_geometry::{battery_keepout, mount_hits_battery_access};
 use crate::geometry2d::{contour_bounds, distance, points_bounds, polygon_within_contours};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
+use std::collections::HashMap;
 
 pub(super) const AUTO_SUSPENSION_PREFIX: &str = "auto-suspension-";
 pub(super) const MOUNT_PROPOSAL_PREFIX: &str = "mount-proposal-";
@@ -266,9 +267,36 @@ impl MountSearch<'_> {
                 }
             })
             .collect();
+        // Pairs only qualify within a 24 mm box, so bucket centers by 24 mm
+        // cells and check each center against later centers in its 3x3
+        // neighborhood. Candidates re-sort ascending per row, preserving the
+        // nested-loop emission order exactly.
+        const CELL_MM: f64 = 24.0;
+        let cell_of = |at: &Vec2| {
+            (
+                (at.x / CELL_MM).floor() as i64,
+                (at.y / CELL_MM).floor() as i64,
+            )
+        };
+        let mut buckets: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (index, center) in centers.iter().enumerate() {
+            buckets.entry(cell_of(center)).or_default().push(index);
+        }
         let mut seeds = Vec::new();
+        let mut candidates = Vec::new();
         for (i, a) in centers.iter().enumerate() {
-            for b in &centers[i + 1..] {
+            let (cx, cy) = cell_of(a);
+            candidates.clear();
+            for gx in cx - 1..=cx + 1 {
+                for gy in cy - 1..=cy + 1 {
+                    if let Some(bucket) = buckets.get(&(gx, gy)) {
+                        candidates.extend(bucket.iter().copied().filter(|&j| j > i));
+                    }
+                }
+            }
+            candidates.sort_unstable();
+            for &j in candidates.iter() {
+                let b = &centers[j];
                 let dx = (b.x - a.x).abs();
                 let dy = (b.y - a.y).abs();
                 if (15.0..=24.0).contains(&dx) && (15.0..=24.0).contains(&dy) {
@@ -570,11 +598,21 @@ pub(super) fn closures(
     closures_with_cache(config, pcb, material, keepouts, height, None)
 }
 
-/// One ordered proposal for the caller's project lifetime.
+/// Ordered closure proposals for the caller's project lifetime. The bezel
+/// probe (initial + expanded frame) and the final seeding pass use up to
+/// three distinct contour/keepout keys per resolve, so a small LRU keeps
+/// every repeated search a cache hit without changing suggested mounts.
 #[derive(Default)]
-pub struct ClosureProposalCache(Option<(Box<[u64]>, Vec<Mount>)>);
+pub struct ClosureProposalCache(Vec<(Box<[u64]>, Vec<Mount>)>);
 
-const MAX_KEY_WORDS: usize = 128 * 1024 / size_of::<u64>();
+/// Probe (initial + expanded) plus final seeding keys, with one spare slot
+/// so an interleaved alternate search does not evict the hot set.
+const CLOSURE_CACHE_ENTRIES: usize = 4;
+
+// One MiB of key words per entry (4 MiB for the full LRU): a 625-key board
+// contributes ~30k words of keepout/contour data, so the 128 KiB budget
+// disabled caching exactly on the largest boards.
+const MAX_KEY_WORDS: usize = 1024 * 1024 / size_of::<u64>();
 
 fn point_words(point: Vec2) -> [u64; 2] {
     [point.x.to_bits(), point.y.to_bits()]
@@ -663,15 +701,25 @@ pub(super) fn closures_with_cache(
         )
     };
     let store = if let Some(cache) = cache {
-        if let Some((key, proposal)) = &cache.0
-            && words().eq(key.iter().copied())
+        if let Some(hit) = cache
+            .0
+            .iter()
+            .position(|(key, _)| words().eq(key.iter().copied()))
         {
-            return proposal.clone();
+            // Move the hit to the back (most recently used) and return it.
+            let entry = cache.0.remove(hit);
+            let proposal = entry.1.clone();
+            cache.0.push(entry);
+            return proposal;
         }
         let len = words().take(MAX_KEY_WORDS + 1).count();
-        // Drop the prior key before a miss allocates its replacement.
-        cache.0 = None;
-        (len <= MAX_KEY_WORDS).then_some((cache, len))
+        if len > MAX_KEY_WORDS {
+            // Oversized data bypasses allocation and evicts retained proposals.
+            cache.0.clear();
+            None
+        } else {
+            Some((cache, len))
+        }
     } else {
         None
     };
@@ -694,7 +742,10 @@ pub(super) fn closures_with_cache(
     if let Some((cache, len)) = store {
         let mut key = Vec::with_capacity(len);
         key.extend(words());
-        cache.0 = Some((key.into_boxed_slice(), best.clone()));
+        cache.0.push((key.into_boxed_slice(), best.clone()));
+        while cache.0.len() > CLOSURE_CACHE_ENTRIES {
+            cache.0.remove(0);
+        }
     }
     best
 }
@@ -774,7 +825,7 @@ mod tests {
             let actual =
                 closures_with_cache(&config, &pcb, &material, &map, height, Some(&mut cache));
             assert_eq!(actual, expected, "ordered proposal at step {index}");
-            let key = &cache.0.as_ref().unwrap().0;
+            let key = &cache.0.last().unwrap().0;
             assert_eq!(
                 previous_key.as_ref() == Some(key),
                 matches!(index, 1 | 3),
@@ -800,12 +851,12 @@ mod tests {
             ),
             closures(&base, &[oversize], &[], &map, 6.),
         );
-        assert!(cache.0.is_none());
+        assert!(cache.0.is_empty());
         assert_eq!(
             closures_with_cache(&base, &pcb, &material, &map, 6., Some(&mut cache)),
             closures(&base, &pcb, &material, &map, 6.),
         );
-        assert!(cache.0.is_some());
+        assert!(!cache.0.is_empty());
     }
 
     #[test]

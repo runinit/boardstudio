@@ -974,6 +974,7 @@ pub fn finding_markers(doc: &ProjectDoc, findings: &[Finding]) -> Vec<FindingMar
     if doc.modules.is_empty() && doc.embedded_circuits.is_empty() {
         return Vec::new();
     }
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let mut markers = Vec::new();
     for board in &doc.boards {
         let resolved = resolve(doc, &board.id);
@@ -1026,7 +1027,7 @@ pub fn finding_markers(doc: &ProjectDoc, findings: &[Finding]) -> Vec<FindingMar
                     if let Some(def) = doc.definitions.iter().find(|d| d.id == part.definition_id) {
                         // Ticket 12: markers draw half-frame parts at their
                         // evaluated board pose.
-                        let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
+                        let pose = poses.evaluated_part_pose(part);
                         contours.push(Contour {
                             points: def
                                 .courtyard
