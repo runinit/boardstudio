@@ -2,6 +2,7 @@
 
 use super::profiles::default_material;
 use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
+use crate::case::readers::{BodyDetails, FeatureDetail, RegionDetails};
 use crate::geometry2d::{
     bounds_min_distance, cross, distance, point_ring_distance, point_segment_distance,
     points_bounds, ring_distance,
@@ -140,11 +141,11 @@ impl BodyCheck<'_> {
         }
     }
 
-    fn pocket_tool(&mut self, depth: f64) {
+    fn pocket_tool(&mut self, depth: f64, radius: Option<f64>) {
         let Some(tool) = self.rules.pocket_tool else {
             return;
         };
-        let radius = self.body.cavity_corner_radius.unwrap_or(0.);
+        let radius = radius.unwrap_or(0.);
         if radius <= 0.0 {
             if !self.process.strict {
                 return;
@@ -193,7 +194,7 @@ impl BodyCheck<'_> {
         }
     }
 
-    fn check_geometry(&mut self, regions: &[PreparedCaseRegion]) {
+    fn check_geometry(&mut self, regions: &[RegionDetails<'_>]) {
         for (region_index, region) in regions.iter().enumerate() {
             // Hoist bounds once per region; pairs whose AABBs are already
             // farther apart than the running web cannot narrow it.
@@ -205,7 +206,7 @@ impl BodyCheck<'_> {
             let cavity_bounds: Vec<(Vec2, Vec2)> = region
                 .cavities
                 .iter()
-                .map(|cavity| points_bounds(cavity))
+                .map(|cavity| points_bounds(&cavity.points))
                 .collect();
             for (i, hole) in region.holes.iter().enumerate() {
                 let feature = format!("contour:{region_index}:{i}");
@@ -221,43 +222,46 @@ impl BodyCheck<'_> {
                     if bounds_min_distance(hole_bounds[i], cavity_bounds[k]) >= web {
                         continue;
                     }
-                    let gap = ring_distance(hole, cavity);
+                    let gap = ring_distance(hole, &cavity.points);
                     // Through cuts entirely inside the pocket are in the floor.
-                    if gap > EPSILON && !polygon_contains(cavity, hole[0]) {
+                    if gap > EPSILON && !polygon_contains(&cavity.points, hole[0]) {
                         web = web.min(gap);
                     }
                 }
                 self.web(Some(&feature), web);
             }
             for (i, mount) in region.mounts.iter().enumerate() {
-                self.hole(Some(&mount.id), mount.hole_diameter);
-                if mount.kind == MountKind::Boss
-                    && let Some(diameter) = mount.boss_diameter
+                let Some(bore) = mount.bore else { continue };
+                self.hole(Some(mount.id), bore.diameter);
+                if let Some(boss) = mount.boss
                     && let Some((clearance, _)) = self.rules.boss_radial_wall
                 {
                     self.minimum(
                         "boss-wall",
-                        Some(&mount.id),
-                        (diameter - mount.hole_diameter) / 2.,
+                        Some(mount.id),
+                        (boss.diameter - bore.diameter) / 2.,
                         Minimum(clearance, clearance),
                         "boss radial wall",
                         "Increase the boss diameter",
                     );
                 }
-                let radius = mount.hole_diameter / 2.;
+                let radius = bore.diameter / 2.;
                 let mut web = point_ring_distance(mount.at, &region.outer) - radius;
-                for hole in &region.holes {
+                for hole in region.holes.iter() {
                     web = web.min(point_ring_distance(mount.at, hole) - radius);
                 }
                 for cavity in &region.cavities {
-                    if !polygon_contains(cavity, mount.at) {
-                        web = web.min(point_ring_distance(mount.at, cavity) - radius);
+                    if !polygon_contains(&cavity.points, mount.at) {
+                        web = web.min(point_ring_distance(mount.at, &cavity.points) - radius);
                     }
                 }
                 for other in region.mounts.iter().skip(i + 1) {
-                    web = web.min(distance(mount.at, other.at) - radius - other.hole_diameter / 2.);
+                    if let Some(other_bore) = other.bore {
+                        web = web
+                            .min(distance(mount.at, other.at) - radius - other_bore.diameter / 2.);
+                    }
                 }
-                self.web(Some(&mount.id), web);
+                self.web(Some(mount.id), web);
             }
         }
     }
@@ -325,9 +329,9 @@ impl BodyCheck<'_> {
         );
     }
 
-    fn seats(&mut self, base: f64, top: f64) {
-        for feature in self.body.features.iter().flatten() {
-            let (id, at, low, height, width, narrow) = match feature {
+    fn seats(&mut self, features: &[FeatureDetail<'_>], base: f64, top: f64) {
+        for detail in features {
+            let (id, at, low, height, width, narrow) = match detail.feature.as_ref() {
                 CaseFeature::RoundSeat {
                     id,
                     at,
@@ -342,12 +346,19 @@ impl BodyCheck<'_> {
                     height,
                     diameter,
                     end_diameter,
-                } => (id, at, *z, height, *diameter, *end_diameter),
+                } => (
+                    id,
+                    at,
+                    *z,
+                    height,
+                    diameter.max(*end_diameter),
+                    diameter.min(*end_diameter),
+                ),
                 CaseFeature::SupportPrism { .. } => continue,
             };
             self.hole(Some(id), narrow);
             let high = low + height;
-            let semantic = self.body.feature_semantics.get(id).copied();
+            let semantic = detail.semantic;
             let insert = matches!(
                 semantic,
                 Some(FeatureSemantic::HeatSetInsert | FeatureSemantic::HeatSetInsertLead)
@@ -373,10 +384,10 @@ impl BodyCheck<'_> {
             }
             let mut seat_base = base;
             let mut seat_top = top;
-            for feature in self.body.features.iter().flatten() {
+            for feature in features {
                 if let CaseFeature::SupportPrism {
                     points, z, height, ..
-                } = feature
+                } = feature.feature.as_ref()
                     && polygon_contains(points, *at)
                 {
                     seat_base = seat_base.min(*z);
@@ -419,22 +430,17 @@ impl BodyCheck<'_> {
         }
     }
 
-    fn openings(
-        &mut self,
-        regions: &[PreparedCaseRegion],
-        base: f64,
-        top: f64,
-        nut_floor: Option<f64>,
-    ) {
-        let openings = self.body.openings.as_deref().unwrap_or_default();
+    fn openings(&mut self, details: &BodyDetails<'_>, base: f64, top: f64, nut_floor: Option<f64>) {
+        let openings = &details.openings;
         let mut cavity_depth: f64 = 0.0;
-        for (i, opening) in openings.iter().enumerate() {
+        for (i, detail) in openings.iter().enumerate() {
+            let opening = &detail.opening;
             let id = format!("opening:{i}");
             let high = opening.z + opening.height;
             if high <= base + EPSILON || opening.z >= top - EPSILON {
                 continue;
             }
-            let Some(region) = regions.iter().find(|region| {
+            let Some(region) = details.regions.iter().find(|region| {
                 ring_distance(&opening.points, &region.outer) <= EPSILON
                     || opening
                         .points
@@ -471,8 +477,7 @@ impl BodyCheck<'_> {
                         format!("Side port has a {width:.2} mm unsupported roof. Shorten the span to 10 mm or provide print support."));
                 }
             }
-            let hex_nut_pocket = self.body.feature_semantics.get(&id).copied()
-                == Some(FeatureSemantic::HexNutPocket);
+            let hex_nut_pocket = detail.semantic == Some(FeatureSemantic::HexNutPocket);
             let floor = if let Some(floor) = nut_floor.filter(|_| hex_nut_pocket) {
                 Some(base + floor - high)
             } else if side_access {
@@ -494,7 +499,7 @@ impl BodyCheck<'_> {
             {
                 cavity_depth = cavity_depth.max(top - opening.z);
             }
-            for hole in &region.holes {
+            for hole in region.holes.iter() {
                 // Intentional joins (port to cavity, or counterbore to drill) have no web.
                 let gap = ring_distance(&opening.points, hole);
                 if gap > EPSILON
@@ -505,12 +510,14 @@ impl BodyCheck<'_> {
                 }
             }
             for mount in &region.mounts {
-                let gap = point_ring_distance(mount.at, &opening.points) - mount.hole_diameter / 2.;
+                let Some(bore) = mount.bore else { continue };
+                let gap = point_ring_distance(mount.at, &opening.points) - bore.diameter / 2.;
                 if gap > EPSILON && !polygon_contains(&opening.points, mount.at) {
                     web = web.min(gap);
                 }
             }
             for other in openings.iter().skip(i + 1) {
+                let other = &other.opening;
                 if high <= other.z + EPSILON || other.z + other.height <= opening.z + EPSILON {
                     continue;
                 }
@@ -522,7 +529,7 @@ impl BodyCheck<'_> {
             self.web(Some(&id), web);
         }
         if cavity_depth > 0.0 {
-            self.pocket_tool(cavity_depth);
+            self.pocket_tool(cavity_depth, self.body.cavity_corner_radius);
         }
     }
 }
@@ -666,24 +673,25 @@ pub(super) fn check_with_fixes(
                 label: format!("Set thickness to {:.2} mm", target),
             });
         }
-        if wall_height > 0.0
-            && part
-                .regions
-                .iter()
-                .any(|region| !region.cavities.is_empty())
+        let details = BodyDetails::new(part);
+        if let Some(cavity) = details
+            .regions
+            .iter()
+            .flat_map(|region| &region.cavities)
+            .max_by(|a, b| (a.span.high - a.span.low).total_cmp(&(b.span.high - b.span.low)))
         {
-            check.pocket_tool(wall_height);
+            check.pocket_tool(cavity.span.high - cavity.span.low, cavity.corner_radius);
         }
         if let Some(gasket) = &body.gasket {
             check.pocket_floor("gasket-groove", body.thickness + wall_height - gasket.depth);
         }
-        let base = body.z.unwrap_or(0.);
-        let top = base + body.thickness + wall_height;
-        check.check_geometry(&part.regions);
+        let base = details.stock.low;
+        let top = details.stock.high;
+        check.check_geometry(&details.regions);
         let nut_floor =
             (body.id == "bottom" && config.mount == MechanicalMount::Gasket).then_some(floor);
-        check.openings(&part.regions, base, top, nut_floor);
-        check.seats(base, top);
+        check.openings(&details, base, top, nut_floor);
+        check.seats(&details.features, base, top);
         check.hardware(&assembly.generated_hardware);
         check.hardware(config.hardware.as_deref().unwrap_or_default());
         let method =

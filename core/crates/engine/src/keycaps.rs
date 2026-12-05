@@ -3,6 +3,7 @@
 use crate::geometry2d::{polygon_distance, ring_distance as edge_distance, segments_cross};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
+use boardstudio_core_kernel::case::readers::BodyDetails;
 mod edits;
 use edits::color_valid;
 pub(crate) use edits::{apply_edit, apply_key_edit};
@@ -396,6 +397,15 @@ pub(crate) fn project(
         .iter()
         .map(ClearanceBounds::from_footprint)
         .collect();
+    let case_details = cases
+        .filter(|cases| cases.revision == doc.revision && !result.specs.is_empty())
+        .map(|cases| {
+            cases
+                .bodies
+                .iter()
+                .map(|case| (&case.body, BodyDetails::new(case)))
+                .collect::<Vec<_>>()
+        });
     let broad_phase_distance = defaults.clearance + CLEARANCE_TOLERANCE;
     for (i, (a, footprint)) in result.specs.iter().zip(&projection.footprints).enumerate() {
         let footprint_bounds = bounds[i].as_ref();
@@ -424,19 +434,16 @@ pub(crate) fn project(
                 ));
             }
         }
-        if let Some(cases) = cases.filter(|c| c.revision == doc.revision) {
+        if let Some(cases) = &case_details {
             let top = a.height + a.top_size.y * 0.5 * a.tilt.to_radians().tan().abs();
             let (min_z, max_z) = if a.side == Side::Front {
                 (a.z - a.travel, a.z + top)
             } else {
                 (a.z - top, a.z + a.travel)
             };
-            for case in &cases.bodies {
-                let body = &case.body;
-                let low = body.z.unwrap_or(0.0);
-                let high = low + body.thickness + body.wall_height.unwrap_or(0.0);
-                for feature in body.features.iter().flatten() {
-                    let (id, points, z, height) = match feature {
+            for (body, details) in cases {
+                for feature in &details.features {
+                    let (id, points, z, height) = match feature.feature.as_ref() {
                         CaseFeature::SupportPrism {
                             id,
                             points,
@@ -479,24 +486,8 @@ pub(crate) fn project(
                         ));
                     }
                 }
-                if high < min_z || low > max_z {
-                    continue;
-                }
-                let collision = case.regions.iter().any(|region| {
-                    let in_cavity = body.kind == CaseKind::Tray
-                        && low + body.thickness < min_z
-                        && region.cavities.iter().any(|cavity| {
-                            polygon_contains_envelope(cavity, footprint, defaults.clearance)
-                        });
-                    let in_hole = region
-                        .holes
-                        .iter()
-                        .any(|hole| polygon_contains_envelope(hole, footprint, defaults.clearance));
-                    !in_cavity
-                        && !in_hole
-                        && polygon_distance(&region.outer, footprint) < defaults.clearance.max(1e-6)
-                });
-                if collision {
+                if case_shell_collision(body, details, footprint, min_z, max_z, defaults.clearance)
+                {
                     result.findings.push(finding(
                         format!("keycaps/{}/case/{}", a.id, body.id),
                         format!(
@@ -512,6 +503,33 @@ pub(crate) fn project(
     }
     projection
 }
+fn case_shell_collision(
+    body: &CaseBody,
+    details: &BodyDetails<'_>,
+    footprint: &[Vec2],
+    min_z: f64,
+    max_z: f64,
+    clearance: f64,
+) -> bool {
+    let stock = details.stock;
+    if stock.high < min_z || stock.low > max_z {
+        return false;
+    }
+    details.regions.iter().any(|region| {
+        let in_cavity = body.kind == CaseKind::Tray
+            && region.cavities.iter().any(|cavity| {
+                cavity.span.low < min_z
+                    && cavity.span.high >= stock.high.min(max_z)
+                    && polygon_contains_envelope(&cavity.points, footprint, clearance)
+            });
+        let in_hole = region
+            .holes
+            .iter()
+            .any(|hole| polygon_contains_envelope(hole, footprint, clearance));
+        !in_cavity && !in_hole && polygon_distance(&region.outer, footprint) < clearance.max(1e-6)
+    })
+}
+
 fn envelope(s: &KeycapSpec) -> [Vec2; 4] {
     [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
         crate::geometry::part_to_world(
@@ -684,6 +702,85 @@ mod tests {
         assert!(cap.iter().all(|point| polygon_contains(&cavity, *point)));
         assert!(!polygon_contains_envelope(&cavity, &cap, 0.0));
     }
+
+    #[test]
+    fn tray_cavity_exempts_a_swept_keycap_after_lowering() {
+        let square = |radius| {
+            [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| Vec2 {
+                x: x * radius,
+                y: y * radius,
+            })
+        };
+        let outer = square(15.);
+        let cavity = square(12.);
+        let legacy = PreparedCaseIR {
+            revision: 0,
+            body: CaseBody {
+                kind: CaseKind::Tray,
+                thickness: 2.,
+                wall_height: Some(6.),
+                wall_thickness: Some(3.),
+                ..CaseBody::default()
+            },
+            regions: vec![PreparedCaseRegion {
+                outer: outer.to_vec(),
+                holes: vec![],
+                cavities: vec![cavity.to_vec()],
+                gaskets: vec![],
+                mounts: vec![],
+            }],
+        };
+        let stock = |id: &str, low, high, holes| BodyOp::Extrude {
+            id: id.into(),
+            outer: ExactRing::from_polygon(&outer),
+            holes,
+            z_min: low,
+            z_max: high,
+            semantic: None,
+        };
+        let pocket = BodyOp::SubtractPrism {
+            id: "cavity:0".into(),
+            ring: ExactRing::from_polygon(&cavity),
+            z_min: 2.,
+            z_max: 8.,
+            semantic: None,
+        };
+        let mut lowered = legacy.clone();
+        lowered.regions[0].cavities.clear();
+        for ops in [
+            vec![stock("bottom-stock:0", 0., 8., vec![]), pocket],
+            vec![
+                stock("sculpt:slab:0", 0., 2., vec![]),
+                stock(
+                    "sculpt:wall:0",
+                    2.,
+                    8.,
+                    vec![ExactRing::from_polygon(&cavity)],
+                ),
+            ],
+        ] {
+            lowered.body.ops = ops;
+            let mut ops_only = lowered.clone();
+            ops_only.regions.clear();
+            for (radius, min_z, collision) in [(9., 3., false), (9., 1., true), (12., 3., true)] {
+                for part in [&legacy, &lowered, &ops_only] {
+                    assert_eq!(
+                        case_shell_collision(
+                            &part.body,
+                            &BodyDetails::new(part),
+                            &square(radius),
+                            min_z,
+                            9.,
+                            0.5
+                        ),
+                        collision,
+                        "radius {radius}, min_z {min_z}",
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn legends_follow_binding_with_blank_supported() {
         assert_eq!(binding_legend("&kp N5"), "5");

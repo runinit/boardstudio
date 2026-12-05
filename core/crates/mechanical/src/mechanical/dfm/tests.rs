@@ -51,6 +51,82 @@ fn check_part(config: &MechanicalConfiguration, body: &CaseIR) -> Vec<Finding> {
 }
 
 #[test]
+fn lowered_tray_keeps_cavity_mount_and_seat_findings() {
+    use crate::mechanical::compilers::two_piece::lower_pending_exact_shells;
+
+    let (config, mut legacy) = fixture(ManufacturingProcessProfile::JlcCncMetal);
+    legacy.body.kind = CaseKind::Tray;
+    legacy.body.wall_height = Some(4.0);
+    legacy.body.wall_thickness = Some(2.0);
+    legacy.body.mounts = Some(vec![Mount {
+        id: "post".into(),
+        at: Vec2 { x: 1.5, y: 25.0 },
+        kind: MountKind::Boss,
+        hole_diameter: 0.5,
+        boss_diameter: Some(2.0),
+        height: Some(2.0),
+    }]);
+    legacy.body.features = Some(vec![CaseFeature::ConicalSeat {
+        id: "seat:other".into(),
+        at: Vec2 { x: 10.0, y: 10.0 },
+        z: 0.0,
+        height: 2.5,
+        diameter: 2.0,
+        end_diameter: 0.5,
+    }]);
+    legacy
+        .body
+        .feature_semantics
+        .insert("seat:other".into(), FeatureSemantic::Countersink);
+    let prepared = crate::case::prepare(&CaseAssemblyIR {
+        revision: 0,
+        bodies: vec![legacy.clone()],
+    })
+    .unwrap();
+    let region = &prepared.bodies[0].regions[0];
+    let ops = vec![
+        BodyOp::Extrude {
+            id: "bottom-stock:0".into(),
+            outer: ExactRing::from_polygon(&region.outer),
+            holes: vec![],
+            z_min: 0.0,
+            z_max: 7.0,
+            semantic: None,
+        },
+        BodyOp::SubtractPrism {
+            id: "cavity:0".into(),
+            ring: ExactRing::from_polygon(&region.cavities[0]),
+            z_min: 3.0,
+            z_max: 7.0,
+            semantic: None,
+        },
+    ];
+    let mut lowered = legacy.clone();
+    assert!(
+        lower_pending_exact_shells(
+            std::slice::from_mut(&mut lowered),
+            vec![("bottom".into(), ops)],
+        )
+        .is_empty()
+    );
+    let expected = check_part(&config, &legacy);
+    for (code, target) in [
+        ("cavity-radius", "bottom"),
+        ("hole", "post"),
+        ("web", "post"),
+        ("boss-wall", "post"),
+        ("pocket-floor", "seat:other"),
+    ] {
+        assert_eq!(
+            diagnostic(&expected, code, target),
+            Some(Severity::Error),
+            "{code}: {expected:?}"
+        );
+    }
+    assert_eq!(check_part(&config, &lowered), expected);
+}
+
+#[test]
 fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
     use ManufacturingProcessProfile::*;
     for (profile, wall, floor, web, hole, boss) in [

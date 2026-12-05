@@ -1,4 +1,5 @@
 use super::*;
+use crate::case::readers::BodyDetails;
 use crate::geometry2d::{intersect_contours, regular_polygon, subtract_polygon as subtract};
 
 struct Solid {
@@ -68,6 +69,15 @@ pub fn case_findings(
     prepared: &PreparedCaseAssemblyIR,
 ) -> (Vec<Finding>, Vec<FindingMarker>) {
     let mut out = Findings::new(board_id);
+    if modules.is_empty() {
+        return out.finish();
+    }
+    let bodies = prepared
+        .bodies
+        .iter()
+        .filter(|body| body.body.pose.is_identity())
+        .map(|body| (&body.body, BodyDetails::new(body)))
+        .collect::<Vec<_>>();
     let travel = doc
         .mechanical
         .as_ref()
@@ -97,62 +107,102 @@ pub fn case_findings(
             )
             .collect::<Result<Vec<_>, _>>();
         let Ok(solids) = solids else { continue }; // Resolution already reports invalid service envelopes.
-        for body in &prepared.bodies {
-            if !body.body.pose.is_identity() {
-                continue;
+        for (body, details) in &bodies {
+            let collisions = case_overlaps(details, &solids, relative_travel);
+            if !collisions.is_empty() {
+                out.push(
+                    format!("module/{}/case-material/{}", module.id, body.id),
+                    Severity::Error,
+                    Scope::Case,
+                    format!(
+                        "Module clearance intersects solid {} material. Move the module or provide a reviewed aperture.",
+                        body.name
+                    ),
+                    vec![module.id.clone(), body.id.clone()],
+                    Some(collisions),
+                );
             }
-            let base = body.body.z.unwrap_or(0.0);
-            let wall_height = if body.body.kind == CaseKind::Plate {
-                0.0
-            } else {
-                body.body.wall_height.unwrap_or(0.0)
-            };
-            let top = base + body.body.thickness + wall_height;
-            let cavity_base = if body.body.kind == CaseKind::Tray {
-                base + body.body.thickness
-            } else {
-                base
-            };
-            let cavity_top = cavity_base + wall_height;
-            let mut elevations = vec![base, top, cavity_base, cavity_top];
-            for opening in body.body.openings.iter().flatten() {
-                elevations.extend([
-                    opening.z.clamp(base, top),
-                    (opening.z + opening.height).clamp(base, top),
-                ]);
-            }
+        }
+    }
+    out.finish()
+}
+
+fn case_overlaps(
+    details: &BodyDetails<'_>,
+    solids: &[Solid],
+    relative_travel: f64,
+) -> Vec<Contour> {
+    if details.regions.is_empty() {
+        return Vec::new();
+    }
+    let base = details.stock.low;
+    let top = details.stock.high;
+    let openings = || {
+        details
+            .openings
+            .iter()
+            .map(|detail| detail.opening.as_ref())
+    };
+    let mut elevations = vec![base, top];
+    for opening in openings() {
+        elevations.extend([
+            opening.z.clamp(base, top),
+            (opening.z + opening.height).clamp(base, top),
+        ]);
+    }
+    let mut collisions = Vec::new();
+    for region in &details.regions {
+        let mut region_elevations = elevations.clone();
+        let bores = || {
+            region
+                .mounts
+                .iter()
+                .filter_map(|mount| mount.bore.map(|bore| (mount.at, bore)))
+        };
+        for span in region
+            .cavities
+            .iter()
+            .map(|cavity| cavity.span)
+            .chain(bores().map(|(_, bore)| bore.span))
+        {
+            region_elevations.extend([span.low.clamp(base, top), span.high.clamp(base, top)]);
+        }
+        let split = |elevations: &mut Vec<f64>| {
             elevations.sort_unstable_by(f64::total_cmp);
             elevations.dedup();
-            let mut collisions = Vec::new();
-            for interval in elevations
-                .windows(2)
-                .filter(|interval| interval[1] - interval[0] > 1e-9)
-            {
-                let midpoint = (interval[0] + interval[1]) / 2.0;
-                for region in &body.regions {
-                    let mut material = vec![Contour {
-                        points: region.outer.clone(),
-                        hole: false,
-                    }];
-                    material.extend(region.holes.iter().map(|points| Contour {
-                        points: points.clone(),
-                        hole: true,
-                    }));
-                    if midpoint > cavity_base && midpoint < cavity_top {
-                        for cavity in &region.cavities {
-                            material = subtract(&material, cavity);
+        };
+        split(&mut region_elevations);
+        let drill = |material: &mut Vec<Contour>, midpoint| {
+            for (at, bore) in bores().filter(|(_, bore)| bore.span.contains(midpoint)) {
+                *material = subtract(material, &circle(at, bore.diameter, false));
+            }
+        };
+        let mut intersect_slices =
+            |elevations: &[f64], footprint: &[Contour], shell: bool, drilled: bool| {
+                for interval in elevations
+                    .windows(2)
+                    .filter(|interval| interval[1] - interval[0] > 1e-9)
+                {
+                    let midpoint = (interval[0] + interval[1]) / 2.0;
+                    let mut material = footprint.to_vec();
+                    if shell {
+                        for cavity in region
+                            .cavities
+                            .iter()
+                            .filter(|cavity| cavity.span.contains(midpoint))
+                        {
+                            material = subtract(&material, &cavity.points);
                         }
                     }
-                    for mount in &region.mounts {
-                        material =
-                            subtract(&material, &circle(mount.at, mount.hole_diameter, false));
+                    if drilled {
+                        drill(&mut material, midpoint);
                     }
-                    for opening in body.body.openings.iter().flatten().filter(|opening| {
+                    for opening in openings().filter(|opening| {
                         midpoint > opening.z && midpoint < opening.z + opening.height
                     }) {
                         material = subtract(&material, &opening.points);
                     }
-                    let shell = Solid {
+                    let solid = Solid {
                         contours: material,
                         z: interval[0],
                         height: interval[1] - interval[0],
@@ -160,128 +210,76 @@ pub fn case_findings(
                     collisions.extend(
                         solids
                             .iter()
-                            .flat_map(|solid| overlap(solid, &shell, relative_travel)),
+                            .flat_map(|module| overlap(module, &solid, relative_travel)),
                     );
                 }
+            };
+        let shell = std::iter::once(Contour {
+            points: region.outer.to_vec(),
+            hole: false,
+        })
+        .chain(region.holes.iter().map(|points| Contour {
+            points: points.clone(),
+            hole: true,
+        }))
+        .collect::<Vec<_>>();
+        intersect_slices(&region_elevations, &shell, true, true);
+
+        let bosses = region.mounts.iter().filter_map(|mount| {
+            let boss = mount.boss?;
+            Some((
+                circle(mount.at, boss.diameter, true),
+                boss.span.low,
+                boss.span.high,
+                true,
+            ))
+        });
+        let supports = details.features.iter().filter_map(|detail| {
+            let CaseFeature::SupportPrism {
+                points, z, height, ..
+            } = detail.feature.as_ref()
+            else {
+                return None;
+            };
+            let clipped = intersect_contours(
+                &[Contour {
+                    points: points.clone(),
+                    hole: false,
+                }],
+                &shell[..1],
+            );
+            (!clipped.is_empty()).then(|| (points.clone(), *z, z + height, false))
+        });
+        for (points, low, high, drilled) in bosses.chain(supports) {
+            let mut elevations = vec![low, high, base.clamp(low, high), top.clamp(low, high)];
+            for opening in openings() {
+                elevations.extend([
+                    opening.z.clamp(low, high),
+                    (opening.z + opening.height).clamp(low, high),
+                ]);
             }
-            for region in &body.regions {
-                let mut additions = region
-                    .mounts
-                    .iter()
-                    .filter(|mount| mount.kind == MountKind::Boss)
-                    .map(|mount| {
-                        let height = mount.height.unwrap_or(0.0);
-                        (
-                            CaseOpening {
-                                points: circle(mount.at, mount.boss_diameter.unwrap_or(0.0), true),
-                                z: if body.body.kind == CaseKind::Lid {
-                                    base + wall_height - height
-                                } else {
-                                    base + body.body.thickness
-                                },
-                                height,
-                            },
-                            true,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                additions.extend(body.body.features.iter().flatten().filter_map(|feature| {
-                    if let CaseFeature::SupportPrism {
-                        points, z, height, ..
-                    } = feature
-                    {
-                        let clipped = intersect_contours(
-                            &[Contour {
-                                points: points.clone(),
-                                hole: false,
-                            }],
-                            &[Contour {
-                                points: region.outer.clone(),
-                                hole: false,
-                            }],
-                        );
-                        (!clipped.is_empty()).then(|| {
-                            (
-                                CaseOpening {
-                                    points: points.clone(),
-                                    z: *z,
-                                    height: *height,
-                                },
-                                false,
-                            )
-                        })
-                    } else {
-                        None
-                    }
-                }));
-                for (addition, drilled) in additions {
-                    let mut elevations = vec![addition.z, addition.z + addition.height];
-                    for opening in body.body.openings.iter().flatten() {
-                        elevations.extend([
-                            opening.z.clamp(addition.z, addition.z + addition.height),
-                            (opening.z + opening.height)
-                                .clamp(addition.z, addition.z + addition.height),
-                        ]);
-                    }
+            if drilled {
+                for (_, bore) in bores() {
                     elevations.extend([
-                        base.clamp(addition.z, addition.z + addition.height),
-                        top.clamp(addition.z, addition.z + addition.height),
+                        bore.span.low.clamp(low, high),
+                        bore.span.high.clamp(low, high),
                     ]);
-                    elevations.sort_unstable_by(f64::total_cmp);
-                    elevations.dedup();
-                    for interval in elevations
-                        .windows(2)
-                        .filter(|interval| interval[1] - interval[0] > 1e-9)
-                    {
-                        let midpoint = (interval[0] + interval[1]) / 2.0;
-                        let mut material = vec![Contour {
-                            points: addition.points.clone(),
-                            hole: false,
-                        }];
-                        // Exact CAD drills the shell/bosses before unioning supports.
-                        // A SupportPrism may refill the drilled column.
-                        if drilled && midpoint > base && midpoint < top {
-                            for mount in &region.mounts {
-                                material = subtract(
-                                    &material,
-                                    &circle(mount.at, mount.hole_diameter, false),
-                                );
-                            }
-                        }
-                        for opening in body.body.openings.iter().flatten().filter(|opening| {
-                            midpoint > opening.z && midpoint < opening.z + opening.height
-                        }) {
-                            material = subtract(&material, &opening.points);
-                        }
-                        let solid = Solid {
-                            contours: material,
-                            z: interval[0],
-                            height: interval[1] - interval[0],
-                        };
-                        collisions.extend(
-                            solids
-                                .iter()
-                                .flat_map(|module| overlap(module, &solid, relative_travel)),
-                        );
-                    }
                 }
             }
-            if !collisions.is_empty() {
-                out.push(
-                    format!("module/{}/case-material/{}", module.id, body.body.id),
-                    Severity::Error,
-                    Scope::Case,
-                    format!(
-                        "Module clearance intersects solid {} material. Move the module or provide a reviewed aperture.",
-                        body.body.name
-                    ),
-                    vec![module.id.clone(), body.body.id.clone()],
-                    Some(collisions),
-                );
-            }
+            split(&mut elevations);
+            // Legacy CAD drills bosses before adding supports, which may refill a bore.
+            intersect_slices(
+                &elevations,
+                &[Contour {
+                    points,
+                    hole: false,
+                }],
+                false,
+                drilled,
+            );
         }
     }
-    out.finish()
+    collisions
 }
 
 /// Adds designer-selected module supports to the matching generated case body.
@@ -865,6 +863,104 @@ pub(super) fn collisions(doc: &ProjectDoc, board_id: &str, result: &mut ModuleRe
                 "Mounted occupied volumes overlap, including required service space and relative board/case travel. Move a module or increase its surface gap.",
                 contours,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::rect_points;
+
+    #[test]
+    fn lowered_tray_preserves_module_clearance_at_the_cavity_floor_and_mount() {
+        let outer = rect_points(0., 0., 30., 30.);
+        let cavity = rect_points(2., 2., 28., 28.);
+        let at = Vec2 { x: 10., y: 10. };
+        let mount = Mount {
+            id: "post".into(),
+            at,
+            kind: MountKind::Boss,
+            hole_diameter: 2.,
+            boss_diameter: Some(6.),
+            height: Some(3.),
+        };
+        let legacy = PreparedCaseIR {
+            revision: 0,
+            body: CaseBody {
+                kind: CaseKind::Tray,
+                thickness: 2.,
+                wall_height: Some(6.),
+                wall_thickness: Some(2.),
+                mounts: Some(vec![mount.clone()]),
+                ..CaseBody::default()
+            },
+            regions: vec![PreparedCaseRegion {
+                outer: outer.clone(),
+                holes: vec![],
+                cavities: vec![cavity.clone()],
+                gaskets: vec![],
+                mounts: vec![mount],
+            }],
+        };
+        let mut lowered = legacy.clone();
+        lowered.regions[0].cavities.clear();
+        lowered.regions[0].mounts.clear();
+        lowered.body.mounts = None;
+        lowered.body.ops = vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: ExactRing::from_polygon(&outer),
+                holes: vec![],
+                z_min: 0.,
+                z_max: 8.,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "cavity:0".into(),
+                ring: ExactRing::from_polygon(&cavity),
+                z_min: 2.,
+                z_max: 8.,
+                semantic: None,
+            },
+            BodyOp::UnionCylinder {
+                id: "boss:post".into(),
+                at,
+                radius: 3.,
+                z_min: 2.,
+                z_max: 5.,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "hole:post".into(),
+                at,
+                radius: 1.,
+                z_min: 0.,
+                z_max: 8.,
+                semantic: None,
+            },
+        ];
+        let legacy = BodyDetails::new(&legacy);
+        let lowered = BodyDetails::new(&lowered);
+        for (x, y, z, blocked) in [
+            (20., 20., 3., false), // inside the cavity
+            (20., 20., 1., true),  // in the floor
+            (10., 10., 3., false), // inside the drill
+            (12., 10., 3., true),  // in the boss
+            (12., 10., 6., false), // above the boss
+        ] {
+            let solid = Solid {
+                contours: vec![Contour {
+                    points: rect_points(x - 0.2, y - 0.2, x + 0.2, y + 0.2),
+                    hole: false,
+                }],
+                z,
+                height: 0.5,
+            };
+            let solids = std::slice::from_ref(&solid);
+            let expected = case_overlaps(&legacy, solids, 0.);
+            assert_eq!(!expected.is_empty(), blocked, "{x}, {y}, {z}");
+            assert_eq!(case_overlaps(&lowered, solids, 0.), expected);
         }
     }
 }

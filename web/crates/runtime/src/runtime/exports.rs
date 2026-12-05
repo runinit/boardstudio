@@ -2,7 +2,8 @@
 use super::state::{CachedCaseBodyMesh, WorkerSlotState};
 use super::*;
 use crate::case_generation_lifecycle::CaseSceneFidelity;
-use boardstudio_model::model::{BodyOp, BodyRole};
+use boardstudio_core_kernel::case::readers::body_work;
+use boardstudio_model::model::BodyRole;
 use boardstudio_web_host::cad_jobs::{
     CadReplyOutcome, body_geometry_fingerprint, format_body_digest,
 };
@@ -554,9 +555,8 @@ impl Runtime {
 }
 
 const BASE_BODY_IPC_MS: f64 = 1.0;
-const COST_PER_POINT_MS: f64 = 0.015;
-const COST_PER_OP_SEGMENT_MS: f64 = 0.05;
-const COST_PER_FEATURE_MS: f64 = 0.15;
+const COST_PER_SEGMENT_MS: f64 = 0.015;
+const COST_PER_OPERATION_MS: f64 = 0.15;
 
 fn body_role_affinity(body: &PreparedCaseIR, capacity: usize) -> usize {
     // Keep the same role on the same worker even when other roles disappear on edit.
@@ -575,62 +575,12 @@ fn body_role_affinity(body: &PreparedCaseIR, capacity: usize) -> usize {
     affinity % capacity.max(1)
 }
 
-/// Estimates per-body build + IPC cost in milliseconds from region points,
-/// holes/features/openings/mounts, and `BodyOp` ring segments.
-/// Calibrated so ~5 Studio 60 bodies total ~15 ms and ~21 Split 42 bodies total ~80 ms.
+/// Estimates per-body build + IPC cost from modeled segments and operations.
 pub(super) fn estimate_body_cost_ms(body: &PreparedCaseIR) -> f64 {
-    let mut points = 0usize;
-    let mut features = 0usize;
-    for region in &body.regions {
-        points = points.saturating_add(region.outer.len());
-        for hole in &region.holes {
-            points = points.saturating_add(hole.len());
-        }
-        for cavity in &region.cavities {
-            points = points.saturating_add(cavity.len());
-        }
-        for gasket in &region.gaskets {
-            points = points.saturating_add(gasket.outer.len());
-            for hole in &gasket.holes {
-                points = points.saturating_add(hole.len());
-            }
-        }
-        features = features
-            .saturating_add(region.holes.len())
-            .saturating_add(region.cavities.len())
-            .saturating_add(region.mounts.len());
-    }
-    if let Some(body_features) = body.body.features.as_ref() {
-        features = features.saturating_add(body_features.len());
-    }
-    if let Some(openings) = body.body.openings.as_ref() {
-        features = features.saturating_add(openings.len());
-    }
-    if let Some(mounts) = body.body.mounts.as_ref() {
-        features = features.saturating_add(mounts.len());
-    }
-    let mut op_segments = 0usize;
-    for op in &body.body.ops {
-        let segs = match op {
-            BodyOp::Extrude { outer, holes, .. } => outer
-                .segments
-                .len()
-                .saturating_add(holes.iter().map(|h| h.segments.len()).sum::<usize>()),
-            BodyOp::UnionPrism { ring, .. }
-            | BodyOp::SubtractPrism { ring, .. }
-            | BodyOp::StepRabbet { ring, .. } => ring.segments.len(),
-            BodyOp::UnionCylinder { .. }
-            | BodyOp::SubtractCylinder { .. }
-            | BodyOp::SubtractCone { .. }
-            | BodyOp::CrossBore { .. } => 4,
-            BodyOp::ClipPlane { .. } => 2,
-        };
-        op_segments = op_segments.saturating_add(segs);
-    }
+    let (segments, operations) = body_work(body);
     BASE_BODY_IPC_MS
-        + (points as f64) * COST_PER_POINT_MS
-        + (op_segments as f64) * COST_PER_OP_SEGMENT_MS
-        + (features as f64) * COST_PER_FEATURE_MS
+        + (segments as f64) * COST_PER_SEGMENT_MS
+        + (operations as f64) * COST_PER_OPERATION_MS
 }
 
 /// Readiness-aware greedy LPT batch planner for Case preview bodies.
@@ -747,7 +697,7 @@ mod tests {
     use crate::test_support::{
         TestDoc, block_on, default_mech_config, in_process_support::opened_session,
     };
-    use boardstudio_model::model::Vec2;
+    use boardstudio_model::model::{BodyOp, ExactRing, Mount, MountKind, Vec2, Vec3};
     use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadReply};
 
     fn case_document(id: &str) -> ProjectDoc {
@@ -1007,6 +957,90 @@ mod tests {
                 mounts: Vec::new(),
             }],
         }
+    }
+
+    #[test]
+    fn body_cost_matches_lowered_tray_and_counts_additional_ops() {
+        let rectangle = |min, max| {
+            [(min, min), (max, min), (max, max), (min, max)]
+                .map(|(x, y)| Vec2 { x, y })
+                .to_vec()
+        };
+        let outer = rectangle(0., 30.);
+        let cavity = rectangle(2., 28.);
+        let at = Vec2 { x: 10., y: 10. };
+        let mount = Mount {
+            id: "post".into(),
+            at,
+            kind: MountKind::Boss,
+            hole_diameter: 2.,
+            boss_diameter: Some(6.),
+            height: Some(2.),
+        };
+        let mut legacy = synthetic_body("bottom", BodyRole::BottomCase, 0);
+        legacy.body.wall_height = Some(6.);
+        legacy.body.mounts = Some(vec![mount.clone()]);
+        legacy.regions[0].outer = outer.clone();
+        legacy.regions[0].cavities.push(cavity.clone());
+        legacy.regions[0].mounts.push(mount);
+
+        let mut exact = legacy.clone();
+        exact.body.mounts = None;
+        exact.regions[0].mounts.clear();
+        exact.regions[0].cavities.clear();
+        exact.body.ops = vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: ExactRing::from_polygon(&outer),
+                holes: vec![],
+                z_min: 0.,
+                z_max: 8.,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "cavity:0".into(),
+                ring: ExactRing::from_polygon(&cavity),
+                z_min: 2.,
+                z_max: 8.,
+                semantic: None,
+            },
+            BodyOp::UnionCylinder {
+                id: "boss:post".into(),
+                at,
+                radius: 3.,
+                z_min: 2.,
+                z_max: 4.,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "hole:post".into(),
+                at,
+                radius: 1.,
+                z_min: 0.,
+                z_max: 8.,
+                semantic: None,
+            },
+        ];
+        let cost = estimate_body_cost_ms(&legacy);
+        assert!(cost > BASE_BODY_IPC_MS);
+        assert_eq!(estimate_body_cost_ms(&exact), cost);
+        exact.regions.clear();
+        assert_eq!(estimate_body_cost_ms(&exact), cost);
+        exact.body.ops.push(BodyOp::ClipPlane {
+            id: "clip".into(),
+            origin: Vec3 {
+                x: 0.,
+                y: 0.,
+                z: 7.,
+            },
+            normal: Vec3 {
+                x: 0.,
+                y: 0.,
+                z: 1.,
+            },
+            semantic: None,
+        });
+        assert!(estimate_body_cost_ms(&exact) > cost);
     }
 
     #[test]

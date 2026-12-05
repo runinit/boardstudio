@@ -22,6 +22,8 @@ use i_overlay::mesh::{
 };
 use std::f64::consts::PI;
 
+pub mod readers;
+
 const SCALE: f64 = 1_000.0;
 const MAX_SCALED_COORD: f64 = 1_000_000_000.0;
 /// Upper bound (in scaled grid units) for the `i32` offset fast path.

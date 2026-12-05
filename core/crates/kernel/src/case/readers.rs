@@ -1,0 +1,494 @@
+//! Read-only mechanical details shared by legacy and BodyOp case consumers.
+
+use crate::geometry::tessellate_exact_ring;
+use crate::geometry2d::same_ring_points;
+use crate::model::*;
+use boardstudio_contracts::polygon_contains;
+use std::borrow::Cow;
+
+#[derive(Clone, Copy)]
+pub struct ZSpan {
+    pub low: f64,
+    pub high: f64,
+}
+
+impl ZSpan {
+    fn new(low: f64, high: f64) -> Self {
+        Self { low, high }
+    }
+
+    pub fn contains(self, z: f64) -> bool {
+        self.low < z && z < self.high
+    }
+}
+
+pub struct Cavity<'a> {
+    pub points: Cow<'a, [Vec2]>,
+    pub span: ZSpan,
+    pub corner_radius: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+pub struct RoundSection {
+    pub diameter: f64,
+    pub span: ZSpan,
+}
+
+pub struct MountDetail<'a> {
+    pub id: &'a str,
+    pub at: Vec2,
+    pub bore: Option<RoundSection>,
+    pub boss: Option<RoundSection>,
+}
+
+pub struct FeatureDetail<'a> {
+    pub feature: Cow<'a, CaseFeature>,
+    pub semantic: Option<FeatureSemantic>,
+}
+
+pub struct OpeningDetail<'a> {
+    pub opening: Cow<'a, CaseOpening>,
+    pub semantic: Option<FeatureSemantic>,
+}
+
+pub struct RegionDetails<'a> {
+    pub outer: Cow<'a, [Vec2]>,
+    pub holes: Cow<'a, [Vec<Vec2>]>,
+    pub cavities: Vec<Cavity<'a>>,
+    pub mounts: Vec<MountDetail<'a>>,
+}
+
+pub struct BodyDetails<'a> {
+    pub stock: ZSpan,
+    pub regions: Vec<RegionDetails<'a>>,
+    pub features: Vec<FeatureDetail<'a>>,
+    pub openings: Vec<OpeningDetail<'a>>,
+}
+
+impl<'a> BodyDetails<'a> {
+    /// Project construction details onto the case footprints for planar checks.
+    /// CAD still consumes the original op sequence.
+    pub fn new(part: &'a PreparedCaseIR) -> Self {
+        let body = &part.body;
+        let base = body.z.unwrap_or(0.0);
+        let wall_height = if body.kind == CaseKind::Plate {
+            0.0
+        } else {
+            body.wall_height.unwrap_or(0.0)
+        };
+        let stock = ZSpan::new(base, base + body.thickness + wall_height);
+        let cavity_base = if body.kind == CaseKind::Tray {
+            base + body.thickness
+        } else {
+            base
+        };
+        let cavity_span = ZSpan::new(cavity_base, cavity_base + wall_height);
+        let mut details = Self {
+            stock,
+            regions: part
+                .regions
+                .iter()
+                .map(|region| RegionDetails {
+                    outer: Cow::Borrowed(&region.outer),
+                    holes: Cow::Borrowed(&region.holes),
+                    cavities: Vec::new(),
+                    mounts: Vec::new(),
+                })
+                .collect(),
+            features: Vec::new(),
+            openings: Vec::new(),
+        };
+        if body.ops.is_empty() {
+            for (region, source) in details.regions.iter_mut().zip(&part.regions) {
+                region
+                    .cavities
+                    .extend(source.cavities.iter().map(|points| Cavity {
+                        points: Cow::Borrowed(points),
+                        span: cavity_span,
+                        corner_radius: body.cavity_corner_radius,
+                    }));
+                region.mounts.extend(source.mounts.iter().map(|mount| {
+                    let boss = mount
+                        .boss_diameter
+                        .zip(mount.height)
+                        .filter(|_| mount.kind == MountKind::Boss)
+                        .map(|(diameter, height)| {
+                            let low = if body.kind == CaseKind::Lid {
+                                base + wall_height - height
+                            } else {
+                                base + body.thickness
+                            };
+                            RoundSection {
+                                diameter,
+                                span: ZSpan::new(low, low + height),
+                            }
+                        });
+                    MountDetail {
+                        id: &mount.id,
+                        at: mount.at,
+                        bore: Some(RoundSection {
+                            diameter: mount.hole_diameter,
+                            span: stock,
+                        }),
+                        boss,
+                    }
+                }));
+            }
+            details
+                .features
+                .extend(body.features.iter().flatten().map(|feature| {
+                    let (CaseFeature::SupportPrism { id, .. }
+                    | CaseFeature::RoundSeat { id, .. }
+                    | CaseFeature::ConicalSeat { id, .. }) = feature;
+                    FeatureDetail {
+                        feature: Cow::Borrowed(feature),
+                        semantic: body.feature_semantics.get(id).copied(),
+                    }
+                }));
+            details
+                .openings
+                .extend(
+                    body.openings
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .map(|(i, opening)| OpeningDetail {
+                            opening: Cow::Borrowed(opening),
+                            semantic: body.feature_semantics.get(&format!("opening:{i}")).copied(),
+                        }),
+                );
+            return details;
+        }
+
+        // Self-contained tray and lid ops can omit source contours. The slab
+        // extrusions at the exterior face supply their footprint and through cuts.
+        if details.regions.is_empty() && wall_height > 0.0 {
+            let lid = body.kind == CaseKind::Lid;
+            details.regions.extend(body.ops.iter().filter_map(|op| {
+                let BodyOp::Extrude {
+                    outer,
+                    holes,
+                    z_min,
+                    z_max,
+                    ..
+                } = op
+                else {
+                    return None;
+                };
+                let distance_to_face = if lid {
+                    (z_max - stock.high).abs()
+                } else {
+                    (z_min - stock.low).abs()
+                };
+                (distance_to_face < 1e-7).then(|| RegionDetails {
+                    outer: Cow::Owned(sample(outer)),
+                    holes: Cow::Owned(holes.iter().map(sample).collect()),
+                    cavities: Vec::new(),
+                    mounts: Vec::new(),
+                })
+            }));
+        }
+        for (index, op) in body.ops.iter().enumerate() {
+            match op {
+                BodyOp::SubtractPrism {
+                    id,
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic,
+                } if id.starts_with("cavity:")
+                    || *semantic == Some(FeatureSemantic::AcousticCavity) =>
+                {
+                    details.add_cavity(ring, ZSpan::new(*z_min, *z_max), body.cavity_corner_radius);
+                }
+                BodyOp::Extrude {
+                    holes,
+                    z_min,
+                    z_max,
+                    ..
+                } if *z_min < cavity_span.high && cavity_span.low < *z_max && wall_height > 0.0 => {
+                    for hole in holes {
+                        details.add_cavity(
+                            hole,
+                            ZSpan::new(*z_min, *z_max),
+                            body.cavity_corner_radius,
+                        );
+                    }
+                }
+                BodyOp::SubtractPrism {
+                    id,
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic,
+                } if id.starts_with("opening:") => {
+                    details.openings.push(OpeningDetail {
+                        opening: Cow::Owned(CaseOpening {
+                            points: sample(ring),
+                            z: *z_min,
+                            height: z_max - z_min,
+                        }),
+                        semantic: *semantic,
+                    });
+                }
+                BodyOp::UnionCylinder {
+                    id,
+                    at,
+                    radius,
+                    z_min,
+                    z_max,
+                    ..
+                } => {
+                    let id = id
+                        .strip_prefix("boss:")
+                        .or_else(|| id.strip_prefix("blind-boss:"))
+                        .unwrap_or(id);
+                    details.add_mount(
+                        id,
+                        *at,
+                        RoundSection {
+                            diameter: radius * 2.0,
+                            span: ZSpan::new(*z_min, *z_max),
+                        },
+                        true,
+                    );
+                }
+                BodyOp::SubtractCylinder {
+                    id,
+                    at,
+                    radius,
+                    z_min,
+                    z_max,
+                    semantic,
+                } => {
+                    if let Some(id) = id
+                        .strip_prefix("hole:")
+                        .filter(|_| matches!(semantic, None | Some(FeatureSemantic::AccessHole)))
+                    {
+                        details.add_mount(
+                            id,
+                            *at,
+                            RoundSection {
+                                diameter: radius * 2.0,
+                                span: ZSpan::new(*z_min, *z_max),
+                            },
+                            false,
+                        );
+                    } else {
+                        details.features.push(FeatureDetail {
+                            feature: Cow::Owned(CaseFeature::RoundSeat {
+                                id: feature_id(id, index).into(),
+                                at: *at,
+                                z: *z_min,
+                                height: z_max - z_min,
+                                diameter: radius * 2.0,
+                            }),
+                            semantic: *semantic,
+                        });
+                    }
+                }
+                BodyOp::SubtractCone {
+                    id,
+                    at,
+                    r_bottom,
+                    r_top,
+                    z_min,
+                    z_max,
+                    semantic,
+                    ..
+                } => {
+                    details.features.push(FeatureDetail {
+                        feature: Cow::Owned(CaseFeature::ConicalSeat {
+                            id: feature_id(id, index).into(),
+                            at: *at,
+                            z: *z_min,
+                            height: z_max - z_min,
+                            diameter: r_bottom * 2.0,
+                            end_diameter: r_top * 2.0,
+                        }),
+                        semantic: *semantic,
+                    });
+                }
+                BodyOp::UnionPrism {
+                    id,
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic,
+                    allow_exterior: false,
+                    ..
+                } => {
+                    details.features.push(FeatureDetail {
+                        feature: Cow::Owned(CaseFeature::SupportPrism {
+                            id: feature_id(id, index).into(),
+                            points: sample(ring),
+                            z: *z_min,
+                            height: z_max - z_min,
+                        }),
+                        semantic: *semantic,
+                    });
+                }
+                _ => {}
+            }
+        }
+        details
+    }
+
+    fn add_cavity(&mut self, ring: &ExactRing, span: ZSpan, corner_radius: Option<f64>) {
+        if let Some(region) = self
+            .regions
+            .iter_mut()
+            .find(|region| polygon_contains(&region.outer, ring.start))
+        {
+            let points = sample(ring);
+            if region
+                .holes
+                .iter()
+                .any(|hole| same_ring_points(hole, &points))
+            {
+                return;
+            }
+            let corner_radius = corner_radius.or_else(|| {
+                ring.segments
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        RingSegment::Arc { end, center, .. } => {
+                            Some((end.x - center.x).hypot(end.y - center.y))
+                        }
+                        RingSegment::Line { .. } => None,
+                    })
+                    .min_by(f64::total_cmp)
+            });
+            region.cavities.push(Cavity {
+                points: Cow::Owned(points),
+                span,
+                corner_radius,
+            });
+        }
+    }
+
+    fn add_mount(&mut self, id: &'a str, at: Vec2, section: RoundSection, boss: bool) {
+        for region in self
+            .regions
+            .iter_mut()
+            .filter(|region| polygon_contains(&region.outer, at))
+        {
+            if let Some(mount) = region
+                .mounts
+                .iter_mut()
+                .find(|mount| mount.id == id && mount.at == at)
+            {
+                if boss {
+                    mount.boss = Some(section);
+                } else {
+                    mount.bore = Some(section);
+                }
+            } else {
+                region.mounts.push(MountDetail {
+                    id,
+                    at,
+                    bore: (!boss).then_some(section),
+                    boss: boss.then_some(section),
+                });
+            }
+        }
+    }
+}
+
+fn sample(ring: &ExactRing) -> Vec<Vec2> {
+    // A single closed arc is a full circle. Give the chord sampler an opposite
+    // vertex so each half has a nonzero sweep.
+    if let [RingSegment::Arc { center, ccw, .. }] = ring.segments.as_slice() {
+        return tessellate_exact_ring(
+            &ExactRing {
+                start: ring.start,
+                segments: vec![
+                    RingSegment::Arc {
+                        end: Vec2 {
+                            x: 2.0 * center.x - ring.start.x,
+                            y: 2.0 * center.y - ring.start.y,
+                        },
+                        center: *center,
+                        ccw: *ccw,
+                    },
+                    RingSegment::Arc {
+                        end: ring.start,
+                        center: *center,
+                        ccw: *ccw,
+                    },
+                ],
+            },
+            0.005,
+        );
+    }
+    tessellate_exact_ring(ring, 0.005)
+}
+
+fn feature_id(op_id: &str, index: usize) -> &str {
+    // Legacy feature lowering appends the insertion index.
+    op_id
+        .rsplit_once(':')
+        .filter(|(_, suffix)| suffix.parse() == Ok(index))
+        .map_or(op_id, |(id, _)| id)
+}
+
+/// Ring segments and modeling operations used for worker scheduling.
+/// Prepared region footprints on ops bodies describe the same stock.
+pub fn body_work(part: &PreparedCaseIR) -> (usize, usize) {
+    use BodyOp::*;
+    let mut segments = 0usize;
+    let mut operations = 0usize;
+    let mut add = |edges: usize, count: usize| {
+        segments = segments.saturating_add(edges);
+        operations = operations.saturating_add(count);
+    };
+    if part.body.ops.is_empty() {
+        for region in &part.regions {
+            add(region.outer.len(), 1);
+            for ring in region.holes.iter().chain(&region.cavities) {
+                add(ring.len(), 1);
+            }
+            for gasket in &region.gaskets {
+                add(gasket.outer.len(), 1);
+                for hole in &gasket.holes {
+                    add(hole.len(), 0);
+                }
+            }
+        }
+        for mount in part.body.mounts.iter().flatten() {
+            add(4, 1);
+            if mount.kind == MountKind::Boss {
+                add(4, 1);
+            }
+        }
+        for feature in part.body.features.iter().flatten() {
+            match feature {
+                CaseFeature::SupportPrism { points, .. } => add(points.len(), 1),
+                CaseFeature::RoundSeat { .. } | CaseFeature::ConicalSeat { .. } => add(4, 1),
+            }
+        }
+        for opening in part.body.openings.iter().flatten() {
+            add(opening.points.len(), 1);
+        }
+    } else {
+        for op in &part.body.ops {
+            match op {
+                Extrude { outer, holes, .. } => {
+                    add(outer.segments.len(), 1);
+                    for hole in holes {
+                        add(hole.segments.len(), 1);
+                    }
+                }
+                UnionPrism { ring, .. } | SubtractPrism { ring, .. } | StepRabbet { ring, .. } => {
+                    add(ring.segments.len(), 1);
+                }
+                UnionCylinder { .. }
+                | SubtractCylinder { .. }
+                | SubtractCone { .. }
+                | CrossBore { .. } => add(4, 1),
+                ClipPlane { .. } => add(2, 1),
+            }
+        }
+    }
+    (segments, operations)
+}

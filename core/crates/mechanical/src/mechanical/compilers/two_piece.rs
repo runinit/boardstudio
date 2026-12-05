@@ -1177,7 +1177,7 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
             .filter(|ring| !ring.hole)
             .nth(1)
             .is_some();
-        body.cavity_corner_radius = None;
+        // DFM reads the tool radius while the ops still carry sampled contours.
         body.ops = ops;
     }
     diagnostics

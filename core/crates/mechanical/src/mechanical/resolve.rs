@@ -923,6 +923,10 @@ fn resolve_inner(
     compilers::attachments::compile_attachments(&ctx, &mut compiled);
     let extra_ports = std::mem::take(&mut compiled.extra_ports);
     let pending_exact_shells = std::mem::take(&mut compiled.pending_exact_shells);
+    let exact_shell_ids: Vec<_> = pending_exact_shells
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
     let mut fillet_ops = std::mem::take(&mut compiled.fillet_ops);
     let mut all_auto_ports = auto_openings.clone();
     all_auto_ports.extend(extra_ports.iter().cloned());
@@ -1030,12 +1034,20 @@ fn resolve_inner(
     // validate shell closure sites outside the clipped switch plate.
     let plate_start = now_ms();
     resolver.finalize_plate(&component_volumes);
+    let publish_ops = |body: &mut CaseBody| {
+        fillet_ops.apply(body);
+        if exact_shell_ids.contains(&body.id) {
+            // Sampled contours need the tool radius for DFM. The published
+            // exact rings carry it in their arcs.
+            body.cavity_corner_radius = None;
+        }
+    };
     for entry in &mut resolver.result.case.bodies {
-        fillet_ops.apply(&mut entry.body);
+        publish_ops(&mut entry.body);
     }
     if let Some(prepared) = &mut prepared {
         for entry in &mut prepared.bodies {
-            fillet_ops.apply(&mut entry.body);
+            publish_ops(&mut entry.body);
         }
     }
     let finalize_end = now_ms();

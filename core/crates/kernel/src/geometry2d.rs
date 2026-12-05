@@ -864,17 +864,18 @@ pub fn convex_hull_tol(points: Vec<Vec2>, tolerance: f64) -> Vec<Vec2> {
 }
 
 pub fn same_ring(a: &Contour, b: &Contour) -> bool {
-    if a.hole != b.hole {
-        return false;
-    }
-    let clean = |ring: &Contour| {
-        let mut points = ring.points.clone();
+    a.hole == b.hole && same_ring_points(&a.points, &b.points)
+}
+
+pub(crate) fn same_ring_points(a: &[Vec2], b: &[Vec2]) -> bool {
+    fn without_closing_point(points: &[Vec2]) -> &[Vec2] {
         if points.len() > 1 && points.first() == points.last() {
-            points.pop();
+            &points[..points.len() - 1]
+        } else {
+            points
         }
-        points
-    };
-    let (a, b) = (clean(a), clean(b));
+    }
+    let (a, b) = (without_closing_point(a), without_closing_point(b));
     if a.len() != b.len() || a.is_empty() {
         return false;
     }
