@@ -30,9 +30,6 @@ opt-level = 2
 [profile.cad-test.package.wide]
 opt-level = 2
 
-[profile.cad-test.package.lyon_tessellation]
-opt-level = 2
-
 [profile.cad-test.package.cadmpeg-codec-step]
 opt-level = 2
 
