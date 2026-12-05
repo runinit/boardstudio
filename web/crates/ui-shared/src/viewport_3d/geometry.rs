@@ -25,7 +25,7 @@ pub(super) fn board_packet(
     thickness: f64,
     contours: &[Contour],
     pcb: Option<&PcbPreview>,
-    models: &[PcbModel],
+    models: Value,
     board_style: &str,
 ) -> Value {
     let surfaces = pcb
@@ -39,6 +39,25 @@ pub(super) fn board_packet(
         "holes": pcb.map_or(&[][..], |pcb| &pcb.holes),
         "models": models
     })
+}
+
+/// Serialize board models, naming each delivered model after its Part so
+/// renderer picks and selection highlights address one half, not a shared
+/// reference. Serializes each model once instead of cloning every `PcbModel`
+/// to override one field.
+pub(super) fn layout_models_value(
+    models: &[PcbModel],
+    model_parts: &BTreeMap<String, String>,
+) -> Result<Value, String> {
+    let mut out = Vec::with_capacity(models.len());
+    for model in models {
+        let mut value = serde_json::to_value(model).map_err(|error| error.to_string())?;
+        if let Some(part) = model_parts.get(&model.id) {
+            value["reference"] = Value::String(part.clone());
+        }
+        out.push(value);
+    }
+    Ok(Value::Array(out))
 }
 
 pub(super) fn reference_packet(reference: &BoardReference) -> Value {
@@ -228,6 +247,21 @@ fn procedural_housing_color(theme: &str) -> &'static str {
     }
 }
 
+/// Exact `part_id.contains(&format!("matrix/{matrix_id}/"))` without allocating
+/// the joined prefix (hot fallback for parts missing from the direct matrix
+/// index). `match_indices` reports every `"matrix/"` occurrence (`"matrix/"`
+/// has no self-overlap, so none is skipped), and each candidate tail is
+/// checked for `matrix_id` plus its trailing `/`.
+fn matrix_prefix_hit(part_id: &str, matrix_id: &str) -> bool {
+    const HEAD: &str = "matrix/";
+    part_id.match_indices(HEAD).any(|(at, _)| {
+        let tail = &part_id[at + HEAD.len()..];
+        tail.len() > matrix_id.len()
+            && tail.starts_with(matrix_id)
+            && tail.as_bytes()[matrix_id.len()] == b'/'
+    })
+}
+
 pub(super) struct ProceduralLayoutFilter<'a> {
     pub(super) board_id: &'a str,
     pub(super) thickness: f64,
@@ -255,16 +289,15 @@ pub(super) fn procedural_layout_geometry(
         skip_keycap_part_ids,
     } = *filter;
     let visible = boardstudio_web_ui_model::tree::board_visible_parts(document, board_id);
-    let definitions: BTreeMap<_, _> = document
-        .definitions
-        .iter()
-        .map(|def| (def.id.as_str(), def))
-        .collect();
-    let transforms: BTreeMap<_, _> = scene_transforms
-        .into_iter()
-        .flatten()
-        .map(|t| (t.id.as_str(), t.pose))
-        .collect();
+    let mut definitions: HashMap<&str, _> = HashMap::with_capacity(document.definitions.len());
+    for definition in &document.definitions {
+        definitions.insert(definition.id.as_str(), definition);
+    }
+    let mut transforms: HashMap<&str, _> =
+        HashMap::with_capacity(scene_transforms.map_or(0, |transforms| transforms.len()));
+    for transform in scene_transforms.into_iter().flatten() {
+        transforms.insert(transform.id.as_str(), transform.pose);
+    }
     let reference = enabled_board_reference(document, board_id).map(|reference| {
         (
             reference.pose.at,
@@ -279,28 +312,23 @@ pub(super) fn procedural_layout_geometry(
     let board_keycap_settings = keycap_config.and_then(|config| config.boards.get(board_id));
     // Pre-index matrices once: the switch branch below used to scan every
     // matrix and allocate a `format!` prefix per part (`O(P*M)` per frame).
-    let matrix_by_part: HashMap<&str, &Matrix> = document
+    let matrix_part_slots: usize = document
         .matrices
         .iter()
-        .flat_map(|matrix| {
-            matrix
-                .part_ids
-                .iter()
-                .map(|id| (id.as_str(), matrix))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let matrix_prefixes: Vec<(String, &Matrix)> = document
-        .matrices
-        .iter()
-        .map(|matrix| (format!("matrix/{}/", matrix.id), matrix))
-        .collect();
+        .map(|matrix| matrix.part_ids.len())
+        .sum();
+    let mut matrix_by_part: HashMap<&str, &Matrix> = HashMap::with_capacity(matrix_part_slots);
+    for matrix in &document.matrices {
+        for part_id in &matrix.part_ids {
+            matrix_by_part.insert(part_id.as_str(), matrix);
+        }
+    }
     let part_matrix = |part_id: &str| {
         matrix_by_part.get(part_id).copied().or_else(|| {
-            matrix_prefixes
+            document
+                .matrices
                 .iter()
-                .find(|(prefix, _)| part_id.contains(prefix.as_str()))
-                .map(|(_, matrix)| *matrix)
+                .find(|matrix| matrix_prefix_hit(part_id, &matrix.id))
         })
     };
     let entry = |part: &boardstudio_model::model::Part,
@@ -325,18 +353,17 @@ pub(super) fn procedural_layout_geometry(
         mesh
     };
     let mut entries = Vec::with_capacity(visible.len() * 2);
-    let mut decals = Vec::new();
+    // Each part emits at most one legend decal.
+    let mut decals = Vec::with_capacity(visible.len());
     for part in visible {
-        if transient && !transforms.contains_key(part.id.as_str()) {
+        let posed = transforms.get(part.id.as_str()).copied();
+        if transient && posed.is_none() {
             continue;
         }
         let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
             continue;
         };
-        let pose = transforms
-            .get(part.id.as_str())
-            .copied()
-            .unwrap_or(part.pose);
+        let pose = posed.unwrap_or(part.pose);
         let placement = PrismPlacement {
             center: pose.at,
             rotation_deg: pose.rotation,
@@ -534,7 +561,7 @@ mod tests {
             model_assets: Default::default(),
         };
         assert_eq!(
-            board_packet(8, 1.6, &contours, None, &[], "layout")["contours"],
+            board_packet(8, 1.6, &contours, None, json!([]), "layout")["contours"],
             json!(contours)
         );
         assert_eq!(
@@ -742,6 +769,113 @@ mod tests {
             transformed_module_points(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &matrix),
             [12.0, 26.0, 42.0, 18.0, 35.0, 54.0],
         );
+    }
+
+    #[test]
+    fn matrix_prefix_hit_matches_contains_semantics() {
+        for (part_id, matrix_id, expected) in [
+            ("matrix/m1/r0c0", "m1", true),
+            ("left/matrix/m1/r0c0", "m1", true),
+            ("matrix/matrix/m1/r0c0", "m1", true),
+            ("matrix/m1", "m1", false),
+            ("matrix/m10/r0c0", "m1", false),
+            ("matrix/m1/r0c0", "m2", false),
+            ("sw1", "m1", false),
+            ("", "m1", false),
+            ("matrix/m1/r0c0", "", false),
+            ("matrix//r0c0", "", true),
+            ("matrix//r0c0", "m1", false),
+        ] {
+            assert_eq!(
+                matrix_prefix_hit(part_id, matrix_id),
+                expected,
+                "{part_id:?} vs {matrix_id:?}"
+            );
+            assert_eq!(
+                matrix_prefix_hit(part_id, matrix_id),
+                part_id.contains(&format!("matrix/{matrix_id}/")),
+                "diverges from contains for {part_id:?} vs {matrix_id:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn layout_models_value_overrides_references_without_cloning_models() {
+        let model = |id: &str, reference: &str| -> PcbModel {
+            serde_json::from_value(json!({
+                "id": id,
+                "reference": reference,
+                "path": "models/sw.step",
+                "pose": {"at": {"x": 1.0, "y": 2.0}, "rotation": 0.0},
+                "side": "front",
+                "offset": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "rotation": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+            }))
+            .unwrap()
+        };
+        let models = [model("sw:0", "SW1"), model("sw:1", "SW1")];
+        let parts = BTreeMap::from([
+            ("sw:0".to_owned(), "left/sw".to_owned()),
+            ("sw:1".to_owned(), "right/sw".to_owned()),
+        ]);
+        let value = layout_models_value(&models, &parts).unwrap();
+        assert_eq!(value[0]["reference"], "left/sw");
+        assert_eq!(value[1]["reference"], "right/sw");
+        assert_eq!(value[0]["id"], "sw:0");
+        assert_eq!(value[0]["path"], "models/sw.step");
+        assert_eq!(
+            value,
+            Value::Array(
+                models
+                    .iter()
+                    .zip(["left/sw", "right/sw"])
+                    .map(|(model, reference)| {
+                        let mut expected = serde_json::to_value(model).unwrap();
+                        expected["reference"] = Value::String(reference.into());
+                        expected
+                    })
+                    .collect()
+            )
+        );
+        // Unmapped models keep their authored reference.
+        let value = layout_models_value(&models, &BTreeMap::new()).unwrap();
+        assert_eq!(value[0]["reference"], "SW1");
+        assert_eq!(value[1]["reference"], "SW1");
+    }
+
+    #[test]
+    fn procedural_entries_carry_no_precomputed_edges_for_mesh_batching() {
+        use boardstudio_web_runtime::test_support::TestDoc;
+
+        let doc = TestDoc::new("proc")
+            .board("board-1", &["sw1", "u1"])
+            .part("sw1", 0.0, 0.0)
+            .part("u1", 30.0, 10.0)
+            .build();
+        let none = BTreeSet::new();
+        for theme in ["light", "dark"] {
+            let bodies = procedural_layout_bodies_filtered(
+                &doc,
+                None,
+                &ProceduralLayoutFilter {
+                    board_id: "board-1",
+                    thickness: 1.6,
+                    theme,
+                    transient: false,
+                    skip_component_part_ids: &none,
+                    skip_keycap_part_ids: &none,
+                },
+            );
+            assert!(!bodies.is_empty());
+            for body in &bodies {
+                assert!(
+                    body.edge_starts.is_none() && body.edge_ends.is_none(),
+                    "{} must stay batchable (MeshBatch skips precomputed edges)",
+                    body.id
+                );
+            }
+        }
     }
 
     #[test]

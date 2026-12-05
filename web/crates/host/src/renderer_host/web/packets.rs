@@ -9,8 +9,8 @@ use super::super::{
 };
 use crate::dom::js_error;
 use boardstudio_application::Scope;
-use boardstudio_model::model::{PcbModel, Pose2, Vec2};
-use js_sys::{Array, Float32Array, Function, JSON, Object, Reflect};
+use boardstudio_model::model::{PcbModel, Pose2, Side, Vec2};
+use js_sys::{Array, Float32Array, Function, JSON, Object, Reflect, Uint8Array, Uint32Array};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -158,6 +158,25 @@ struct MeshJsKeys {
     retain: JsValue,
     mesh_templates: JsValue,
     template_id: JsValue,
+    bodies: JsValue,
+    models: JsValue,
+    packed_template_bodies: JsValue,
+    packed_template_models: JsValue,
+    packed_models: JsValue,
+    count: JsValue,
+    slots: JsValue,
+    template_ids: JsValue,
+    ids: JsValue,
+    names: JsValue,
+    references: JsValue,
+    color_table: JsValue,
+    color_indices: JsValue,
+    explosion_group_table: JsValue,
+    explosion_group_indices: JsValue,
+    path_table: JsValue,
+    path_indices: JsValue,
+    sides: JsValue,
+    transforms: JsValue,
 }
 
 thread_local! {
@@ -177,6 +196,25 @@ thread_local! {
         retain: JsValue::from_str("retain"),
         mesh_templates: JsValue::from_str("meshTemplates"),
         template_id: JsValue::from_str("templateId"),
+        bodies: JsValue::from_str("bodies"),
+        models: JsValue::from_str("models"),
+        packed_template_bodies: JsValue::from_str("packedTemplateBodies"),
+        packed_template_models: JsValue::from_str("packedTemplateModels"),
+        packed_models: JsValue::from_str("packedModels"),
+        count: JsValue::from_str("count"),
+        slots: JsValue::from_str("slots"),
+        template_ids: JsValue::from_str("templateIds"),
+        ids: JsValue::from_str("ids"),
+        names: JsValue::from_str("names"),
+        references: JsValue::from_str("references"),
+        color_table: JsValue::from_str("colorTable"),
+        color_indices: JsValue::from_str("colorIndices"),
+        explosion_group_table: JsValue::from_str("explosionGroupTable"),
+        explosion_group_indices: JsValue::from_str("explosionGroupIndices"),
+        path_table: JsValue::from_str("pathTable"),
+        path_indices: JsValue::from_str("pathIndices"),
+        sides: JsValue::from_str("sides"),
+        transforms: JsValue::from_str("transforms"),
     };
 }
 
@@ -322,6 +360,289 @@ pub(super) fn mesh_entry_to_js(
         Reflect::set(&obj, &keys.mesh, &mesh)?;
         set_entry_metadata(keys, &obj, entry, true, &mut typed_array)?;
         Ok(obj.into())
+    })
+}
+
+/// A template instance eligible for packed wire transport: its original index
+/// (`slot`) in `bodies`/`models`, its `meshTemplates` id, and the entry.
+/// Packed entries carry no per-instance `lines` or precomputed edges; the
+/// renderer recovers the exact combined `scene_order` by interleaving `slots`
+/// with the sparse `bodies`/`models` array (`total = count + sparse.length`).
+struct PackableTemplate<'a> {
+    slot: u32,
+    template_id: u32,
+    entry: &'a SceneMeshEntry,
+}
+
+/// Pure `packedTemplateBodies` / `packedTemplateModels` payload (see the locked
+/// Wave 6 wire contract in `docs/plans/perf-scale-and-legends/plan.md`).
+struct PackedTemplates {
+    count: u32,
+    slots: Vec<u32>,
+    template_ids: Vec<u32>,
+    ids: String,
+    names: String,
+    color_table: Vec<String>,
+    color_indices: Vec<u32>,
+    explosion_group_table: Vec<String>,
+    explosion_group_indices: Vec<u32>,
+}
+
+/// The `meshTemplates` id for `entry` when it is eligible for packed wire
+/// transport: it matched a template, carries no per-instance `lines` (either
+/// it has none or the template owns them), has no precomputed edges, and has
+/// no NUL byte in the `\0`-joined `id`/`name` strings.
+fn packable_template_id(
+    entry: &SceneMeshEntry,
+    templates_by_key: &HashMap<TemplateBufferKey, (u32, bool)>,
+) -> Option<u32> {
+    let (template_id, template_owns_lines) = templates_by_key.get(&TemplateBufferKey::of(entry))?;
+    if entry.lines.is_some() && !template_owns_lines {
+        return None;
+    }
+    if entry.edge_starts.is_some() || entry.edge_ends.is_some() {
+        return None;
+    }
+    if entry.id.contains('\0')
+        || entry
+            .name
+            .as_deref()
+            .is_some_and(|name| name.contains('\0'))
+    {
+        return None;
+    }
+    Some(*template_id)
+}
+
+fn collect_packable<'a>(
+    entries: &'a [SceneMeshEntry],
+    template_ids: &[Option<u32>],
+) -> Vec<PackableTemplate<'a>> {
+    entries
+        .iter()
+        .zip(template_ids.iter())
+        .enumerate()
+        .filter_map(|(index, (entry, template_id))| {
+            template_id.map(|template_id| PackableTemplate {
+                slot: index as u32,
+                template_id,
+                entry,
+            })
+        })
+        .collect()
+}
+
+fn intern_table_string<'a>(
+    table: &mut Vec<String>,
+    index: &mut HashMap<&'a str, u32>,
+    value: &'a str,
+) -> u32 {
+    match index.get(value) {
+        Some(found) => *found,
+        None => {
+            let next = table.len() as u32;
+            table.push(value.to_owned());
+            index.insert(value, next);
+            next
+        }
+    }
+}
+
+fn pack_templates(packed: &[PackableTemplate<'_>]) -> PackedTemplates {
+    let mut color_table = Vec::new();
+    let mut color_index = HashMap::new();
+    let mut explosion_group_table = Vec::new();
+    let mut explosion_group_index = HashMap::new();
+    let mut color_indices = Vec::with_capacity(packed.len());
+    let mut explosion_group_indices = Vec::with_capacity(packed.len());
+    for item in packed {
+        color_indices.push(item.entry.color.as_deref().map_or(u32::MAX, |color| {
+            intern_table_string(&mut color_table, &mut color_index, color)
+        }));
+        explosion_group_indices.push(item.entry.explosion_group.as_deref().map_or(
+            u32::MAX,
+            |group| {
+                intern_table_string(
+                    &mut explosion_group_table,
+                    &mut explosion_group_index,
+                    group,
+                )
+            },
+        ));
+    }
+    PackedTemplates {
+        count: packed.len() as u32,
+        slots: packed.iter().map(|item| item.slot).collect(),
+        template_ids: packed.iter().map(|item| item.template_id).collect(),
+        ids: packed
+            .iter()
+            .map(|item| item.entry.id.as_str())
+            .collect::<Vec<_>>()
+            .join("\0"),
+        names: packed
+            .iter()
+            .map(|item| item.entry.name.as_deref().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\0"),
+        color_table,
+        color_indices,
+        explosion_group_table,
+        explosion_group_indices,
+    }
+}
+
+fn packed_templates_to_js(keys: &MeshJsKeys, packed: &PackedTemplates) -> Result<JsValue, JsValue> {
+    let strings = |table: &[String]| {
+        let array = Array::new_with_length(table.len() as u32);
+        for (index, value) in table.iter().enumerate() {
+            array.set(index as u32, JsValue::from_str(value));
+        }
+        array
+    };
+    let object = Object::new();
+    Reflect::set(&object, &keys.count, &JsValue::from(packed.count))?;
+    Reflect::set(
+        &object,
+        &keys.slots,
+        &Uint32Array::from(packed.slots.as_slice()),
+    )?;
+    Reflect::set(
+        &object,
+        &keys.template_ids,
+        &Uint32Array::from(packed.template_ids.as_slice()),
+    )?;
+    Reflect::set(&object, &keys.ids, &JsValue::from_str(&packed.ids))?;
+    Reflect::set(&object, &keys.names, &JsValue::from_str(&packed.names))?;
+    Reflect::set(&object, &keys.color_table, &strings(&packed.color_table))?;
+    Reflect::set(
+        &object,
+        &keys.color_indices,
+        &Uint32Array::from(packed.color_indices.as_slice()),
+    )?;
+    Reflect::set(
+        &object,
+        &keys.explosion_group_table,
+        &strings(&packed.explosion_group_table),
+    )?;
+    Reflect::set(
+        &object,
+        &keys.explosion_group_indices,
+        &Uint32Array::from(packed.explosion_group_indices.as_slice()),
+    )?;
+    Ok(object.into())
+}
+
+/// Pure `board.packedModels` payload: one row per `PcbModel` with deduplicated
+/// paths and 12 transform floats per model (see the locked Wave 6 wire
+/// contract in `docs/plans/perf-scale-and-legends/plan.md`).
+struct PackedBoardModels {
+    count: u32,
+    ids: String,
+    references: String,
+    path_table: Vec<String>,
+    path_indices: Vec<u32>,
+    sides: Vec<u8>,
+    transforms: Vec<f32>,
+}
+
+/// Build the packed board-model payload, or `None` when the host must fall back
+/// to the standard `board.models` JSON array (no models, or a NUL byte in an
+/// `id`/`reference` that would corrupt the `\0`-joined strings).
+fn pack_board_models(models: &[PcbModel]) -> Option<PackedBoardModels> {
+    if models.is_empty()
+        || models
+            .iter()
+            .any(|model| model.id.contains('\0') || model.reference.contains('\0'))
+    {
+        return None;
+    }
+    let mut path_table = Vec::new();
+    let mut path_index: HashMap<&str, u32> = HashMap::with_capacity(models.len());
+    let mut path_indices = Vec::with_capacity(models.len());
+    let mut sides = Vec::with_capacity(models.len());
+    let mut transforms = Vec::with_capacity(models.len() * 12);
+    for model in models {
+        path_indices.push(match path_index.get(model.path.as_str()) {
+            Some(found) => *found,
+            None => {
+                let next = path_table.len() as u32;
+                path_table.push(model.path.clone());
+                path_index.insert(model.path.as_str(), next);
+                next
+            }
+        });
+        // Exhaustive on purpose: a future `Side` variant fails closed at
+        // compile time instead of being silently coerced to front/back.
+        sides.push(match model.side {
+            Side::Front => 0,
+            Side::Back => 1,
+        });
+        transforms.extend_from_slice(&[
+            model.pose.at.x as f32,
+            model.pose.at.y as f32,
+            model.pose.rotation as f32,
+            model.offset.x as f32,
+            model.offset.y as f32,
+            model.offset.z as f32,
+            model.rotation.x as f32,
+            model.rotation.y as f32,
+            model.rotation.z as f32,
+            model.scale.x as f32,
+            model.scale.y as f32,
+            model.scale.z as f32,
+        ]);
+    }
+    Some(PackedBoardModels {
+        count: models.len() as u32,
+        ids: models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>()
+            .join("\0"),
+        references: models
+            .iter()
+            .map(|model| model.reference.as_str())
+            .collect::<Vec<_>>()
+            .join("\0"),
+        path_table,
+        path_indices,
+        sides,
+        transforms,
+    })
+}
+
+fn attach_packed_board_models(board: &Object, packed: &PackedBoardModels) -> Result<(), JsValue> {
+    MESH_JS_KEYS.with(|keys| {
+        let path_table = Array::new_with_length(packed.path_table.len() as u32);
+        for (index, path) in packed.path_table.iter().enumerate() {
+            path_table.set(index as u32, JsValue::from_str(path));
+        }
+        let object = Object::new();
+        Reflect::set(&object, &keys.count, &JsValue::from(packed.count))?;
+        Reflect::set(&object, &keys.ids, &JsValue::from_str(&packed.ids))?;
+        Reflect::set(
+            &object,
+            &keys.references,
+            &JsValue::from_str(&packed.references),
+        )?;
+        Reflect::set(&object, &keys.path_table, &path_table)?;
+        Reflect::set(
+            &object,
+            &keys.path_indices,
+            &Uint32Array::from(packed.path_indices.as_slice()),
+        )?;
+        Reflect::set(
+            &object,
+            &keys.sides,
+            &Uint8Array::from(packed.sides.as_slice()),
+        )?;
+        Reflect::set(
+            &object,
+            &keys.transforms,
+            &Float32Array::from(packed.transforms.as_slice()),
+        )?;
+        Reflect::set(board, &keys.packed_models, &JsValue::from(object))?;
+        Ok(())
     })
 }
 
@@ -531,31 +852,75 @@ fn attach_mesh_buffers(
         Ok(())
     })?;
 
-    let bodies = Array::new_with_length(meshes.bodies.len() as u32);
-    for (idx, entry) in meshes.bodies.iter().enumerate() {
-        let key = TemplateBufferKey::of(entry);
-        let value = if let Some(&(template_id, template_owns_lines)) = templates_by_key.get(&key) {
-            template_instance_to_js(
-                entry,
-                template_id,
-                !template_owns_lines,
-                Some(&mut shared_buffers),
-            )?
-        } else {
-            let hash = meshes.body_hashes.get(idx).copied().flatten();
-            mesh_entry_to_js(entry, hash, Some(&mut shared_buffers))?
-        };
-        bodies.set(idx as u32, value);
-    }
-    Reflect::set(packet, &"bodies".into(), &bodies)?;
-    let models = Array::new_with_length(meshes.models.len() as u32);
+    // Pack pure template instances (2+ per array) into `packedTemplateBodies`
+    // / `packedTemplateModels`; the sparse `bodies`/`models` arrays keep only
+    // the remaining items in their original relative order, and strictly
+    // increasing `slots` recover the exact combined `scene_order`.
+    let body_templates: Vec<Option<u32>> = meshes
+        .bodies
+        .iter()
+        .map(|entry| packable_template_id(entry, &templates_by_key))
+        .collect();
+    let pack_bodies = body_templates.iter().flatten().count() >= 2;
+    let model_templates: Vec<Option<u32>> = meshes
+        .models
+        .iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            (retained_models.get(idx) != Some(&true))
+                .then(|| packable_template_id(entry, &templates_by_key))
+                .flatten()
+        })
+        .collect();
+    let pack_models = model_templates.iter().flatten().count() >= 2;
     MESH_JS_KEYS.with(|keys| -> Result<(), JsValue> {
+        if pack_bodies {
+            // `collect_packable` inherits index order, so `slots` is strictly increasing.
+            let packed = collect_packable(&meshes.bodies, &body_templates);
+            Reflect::set(
+                packet,
+                &keys.packed_template_bodies,
+                &packed_templates_to_js(keys, &pack_templates(&packed))?,
+            )?;
+        }
+        if pack_models {
+            let packed = collect_packable(&meshes.models, &model_templates);
+            Reflect::set(
+                packet,
+                &keys.packed_template_models,
+                &packed_templates_to_js(keys, &pack_templates(&packed))?,
+            )?;
+        }
+        let bodies = Array::new();
+        for (idx, entry) in meshes.bodies.iter().enumerate() {
+            if pack_bodies && body_templates[idx].is_some() {
+                continue;
+            }
+            let key = TemplateBufferKey::of(entry);
+            let value =
+                if let Some(&(template_id, template_owns_lines)) = templates_by_key.get(&key) {
+                    template_instance_to_js(
+                        entry,
+                        template_id,
+                        !template_owns_lines,
+                        Some(&mut shared_buffers),
+                    )?
+                } else {
+                    let hash = meshes.body_hashes.get(idx).copied().flatten();
+                    mesh_entry_to_js(entry, hash, Some(&mut shared_buffers))?
+                };
+            bodies.push(&value);
+        }
+        Reflect::set(packet, &keys.bodies, &bodies)?;
+        let models = Array::new();
         for (idx, entry) in meshes.models.iter().enumerate() {
             let value = if retained_models.get(idx) == Some(&true) {
                 let stub = Object::new();
                 Reflect::set(&stub, &keys.id, &JsValue::from_str(&entry.id))?;
                 Reflect::set(&stub, &keys.retain, &JsValue::TRUE)?;
                 stub.into()
+            } else if pack_models && model_templates[idx].is_some() {
+                continue;
             } else {
                 let key = TemplateBufferKey::of(entry);
                 if let Some(&(template_id, template_owns_lines)) = templates_by_key.get(&key) {
@@ -569,11 +934,11 @@ fn attach_mesh_buffers(
                     mesh_entry_to_js(entry, None, Some(&mut shared_buffers))?
                 }
             };
-            models.set(idx as u32, value);
+            models.push(&value);
         }
+        Reflect::set(packet, &keys.models, &models)?;
         Ok(())
     })?;
-    Reflect::set(packet, &"models".into(), &models)?;
     if !meshes.legends.is_empty()
         && let Err(error) = legend_atlas::attach(packet, &meshes.legends)
     {
@@ -618,9 +983,17 @@ impl CaseSceneBase {
             }
             Float32Array::from(flat.as_slice())
         };
+        // Pack 625-model boards into `board.packedModels` (typed arrays + joined
+        // strings) instead of JSON-serializing every `PcbModel`; `None` keeps
+        // the standard `board.models` array (empty or NUL-containing rows).
+        let packed_models = pack_board_models(&self.preview.models);
         let json = serde_json::to_string(&BaseMeta {
             board: BoardMeta {
-                models: &self.preview.models,
+                models: if packed_models.is_some() {
+                    &[]
+                } else {
+                    &self.preview.models
+                },
                 revision: 0,
                 thickness: self.preview.thickness,
             },
@@ -639,6 +1012,9 @@ impl CaseSceneBase {
             .map_err(js_error)?
             .dyn_into::<Object>()
             .map_err(|_| "Renderer base scene board must be an object")?;
+        if let Some(packed) = &packed_models {
+            attach_packed_board_models(&board, packed).map_err(js_error)?;
+        }
 
         let contours = self.contours();
         let js_contours = Array::new_with_length(contours.len() as u32);
@@ -726,6 +1102,7 @@ fn stamp_scene(input: &JsValue, sequence: u64) -> Result<Object, JsValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boardstudio_model::model::PcbPreview;
     use wasm_bindgen_test::*;
 
     #[wasm_bindgen_test]
@@ -774,30 +1151,75 @@ mod tests {
                 .is_instance_of::<Float32Array>()
         );
 
-        let models = Reflect::get(&packet, &"models".into())
-            .unwrap()
-            .dyn_into::<Array>()
-            .unwrap();
-        assert_eq!(models.length(), 3);
-        let sw0_mesh = Reflect::get(&models.get(0), &"mesh".into()).unwrap();
+        // The two template-owned instances pack; only the unique model stays sparse.
+        let packed = Reflect::get(&packet, &"packedTemplateModels".into()).unwrap();
         assert_eq!(
-            Reflect::get(&sw0_mesh, &"templateId".into())
+            Reflect::get(&packed, &"count".into()).unwrap().as_f64(),
+            Some(2.0)
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"slots".into())
                 .unwrap()
-                .as_f64(),
-            Some(0.0)
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [0, 1]
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"templateIds".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [0, 0]
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"ids".into()).unwrap().as_string(),
+            Some("sw:0\0sw:1".into())
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"names".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("\0")
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"colorTable".into())
+                .unwrap()
+                .dyn_into::<Array>()
+                .unwrap()
+                .length(),
+            0
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"colorIndices".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [u32::MAX, u32::MAX]
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"explosionGroupIndices".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [u32::MAX, u32::MAX]
         );
         assert!(
-            Reflect::get(&sw0_mesh, &"positions".into())
-                .unwrap()
-                .is_undefined()
-        );
-        assert!(
-            Reflect::get(&models.get(0), &"lines".into())
+            Reflect::get(&packet, &"packedTemplateBodies".into())
                 .unwrap()
                 .is_undefined()
         );
 
-        let usb_mesh = Reflect::get(&models.get(2), &"mesh".into()).unwrap();
+        let models = Reflect::get(&packet, &"models".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(models.length(), 1);
+        let usb_mesh = Reflect::get(&models.get(0), &"mesh".into()).unwrap();
         assert!(
             Reflect::get(&usb_mesh, &"templateId".into())
                 .unwrap()
@@ -806,7 +1228,7 @@ mod tests {
         assert!(
             Reflect::get(&usb_mesh, &"geometryHash".into())
                 .unwrap()
-                .is_bigint()
+                .is_undefined()
         );
         assert!(
             Reflect::get(&usb_mesh, &"positions".into())
@@ -884,6 +1306,12 @@ mod tests {
             ..SceneMeshBuffers::default()
         };
         let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        // Edge-carrying instances never pack, even as a pair.
+        assert!(
+            Reflect::get(&packet, &"packedTemplateBodies".into())
+                .unwrap()
+                .is_undefined()
+        );
         let bodies = Reflect::get(&packet, &"bodies".into())
             .unwrap()
             .dyn_into::<Array>()
@@ -907,5 +1335,515 @@ mod tests {
                 .unwrap();
             assert_eq!(ends.to_vec(), expected);
         }
+    }
+
+    fn body_entry(
+        id: &str,
+        name: Option<&str>,
+        color: Option<&str>,
+        explosion_group: Option<&str>,
+        positions: &Rc<[f32]>,
+        normals: &Rc<[f32]>,
+    ) -> SceneMeshEntry {
+        SceneMeshEntry {
+            id: id.into(),
+            name: name.map(str::to_owned),
+            color: color.map(str::to_owned),
+            explosion_group: explosion_group.map(str::to_owned),
+            positions: Rc::clone(positions),
+            normals: Rc::clone(normals),
+            colors: None,
+            lines: None,
+            edge_starts: None,
+            edge_ends: None,
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn scene_packet_packs_bodies_with_tables_and_slots() {
+        let shared_pos: Rc<[f32]> = Rc::from([0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+        let shared_norm: Rc<[f32]> = Rc::from([0., 0., 1., 0., 0., 1., 0., 0., 1.]);
+        let unique_pos: Rc<[f32]> = Rc::from([0., 0., 1., 2., 0., 1., 0., 2., 1.]);
+        let unique_norm: Rc<[f32]> = Rc::from([0., 0., 1., 0., 0., 1., 0., 0., 1.]);
+        let buffers = SceneMeshBuffers {
+            bodies: vec![
+                body_entry(
+                    "a",
+                    Some("Alpha"),
+                    Some("#ff0000"),
+                    Some("g1"),
+                    &shared_pos,
+                    &shared_norm,
+                ),
+                body_entry("u", Some("Unique"), None, None, &unique_pos, &unique_norm),
+                body_entry("b", None, None, None, &shared_pos, &shared_norm),
+                body_entry(
+                    "c",
+                    Some("Charlie"),
+                    Some("#ff0000"),
+                    Some("g2"),
+                    &shared_pos,
+                    &shared_norm,
+                ),
+            ],
+            ..SceneMeshBuffers::default()
+        };
+        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packed = Reflect::get(&packet, &"packedTemplateBodies".into()).unwrap();
+        assert_eq!(
+            Reflect::get(&packed, &"count".into()).unwrap().as_f64(),
+            Some(3.0)
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"slots".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [0, 2, 3]
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"templateIds".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"ids".into()).unwrap().as_string(),
+            Some("a\0b\0c".into())
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"names".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("Alpha\0\0Charlie")
+        );
+        let color_table = Reflect::get(&packed, &"colorTable".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(color_table.length(), 1);
+        assert_eq!(color_table.get(0).as_string().as_deref(), Some("#ff0000"));
+        assert_eq!(
+            Reflect::get(&packed, &"colorIndices".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [0, u32::MAX, 0]
+        );
+        let groups = Reflect::get(&packed, &"explosionGroupTable".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(groups.length(), 2);
+        assert_eq!(groups.get(0).as_string().as_deref(), Some("g1"));
+        assert_eq!(groups.get(1).as_string().as_deref(), Some("g2"));
+        assert_eq!(
+            Reflect::get(&packed, &"explosionGroupIndices".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [0, u32::MAX, 1]
+        );
+        // Only the unique body stays sparse, in its original relative order.
+        let bodies = Reflect::get(&packet, &"bodies".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(bodies.length(), 1);
+        assert_eq!(
+            Reflect::get(&bodies.get(0), &"id".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("u")
+        );
+        assert!(
+            Reflect::get(&packet, &"packedTemplateModels".into())
+                .unwrap()
+                .is_undefined()
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn scene_packet_skips_packing_for_lines_edges_nul_and_singletons() {
+        let shared_pos: Rc<[f32]> = Rc::from([0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+        let shared_norm: Rc<[f32]> = Rc::from([0., 0., 1., 0., 0., 1., 0., 0., 1.]);
+        // Per-instance lines (the template does not own them) stay unpacked.
+        let lined = |id: &str, lines: Rc<[f32]>| {
+            let mut entry = body_entry(id, None, None, None, &shared_pos, &shared_norm);
+            entry.lines = Some(lines);
+            entry
+        };
+        let buffers = SceneMeshBuffers {
+            bodies: vec![
+                lined("l0", Rc::from([0., 0., 0., 1., 0., 0.])),
+                lined("l1", Rc::from([0., 0., 0., 0., 1., 0.])),
+            ],
+            ..SceneMeshBuffers::default()
+        };
+        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        assert!(
+            Reflect::get(&packet, &"packedTemplateBodies".into())
+                .unwrap()
+                .is_undefined()
+        );
+        let bodies = Reflect::get(&packet, &"bodies".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(bodies.length(), 2);
+        for index in 0..2 {
+            let body = bodies.get(index);
+            assert_eq!(
+                Reflect::get(
+                    &Reflect::get(&body, &"mesh".into()).unwrap(),
+                    &"templateId".into()
+                )
+                .unwrap()
+                .as_f64(),
+                Some(0.0)
+            );
+            assert!(
+                Reflect::get(&body, &"lines".into())
+                    .unwrap()
+                    .is_instance_of::<Float32Array>()
+            );
+        }
+
+        // A NUL id stays sparse while its two packable siblings still pack.
+        let buffers = SceneMeshBuffers {
+            bodies: vec![
+                body_entry("ok:0", None, None, None, &shared_pos, &shared_norm),
+                body_entry("ok:1", None, None, None, &shared_pos, &shared_norm),
+                body_entry("bad\0id", None, None, None, &shared_pos, &shared_norm),
+            ],
+            ..SceneMeshBuffers::default()
+        };
+        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packed = Reflect::get(&packet, &"packedTemplateBodies".into()).unwrap();
+        assert_eq!(
+            Reflect::get(&packed, &"count".into()).unwrap().as_f64(),
+            Some(2.0)
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"slots".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [0, 1]
+        );
+        let bodies = Reflect::get(&packet, &"bodies".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(bodies.length(), 1);
+        assert_eq!(
+            Reflect::get(&bodies.get(0), &"id".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("bad\0id")
+        );
+
+        // A NUL name also vetoes its own row: one eligible row is not packed.
+        let buffers = SceneMeshBuffers {
+            bodies: vec![
+                body_entry("m0", Some("fine"), None, None, &shared_pos, &shared_norm),
+                body_entry(
+                    "m1",
+                    Some("has\0nul"),
+                    None,
+                    None,
+                    &shared_pos,
+                    &shared_norm,
+                ),
+            ],
+            ..SceneMeshBuffers::default()
+        };
+        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        assert!(
+            Reflect::get(&packet, &"packedTemplateBodies".into())
+                .unwrap()
+                .is_undefined()
+        );
+        assert_eq!(
+            Reflect::get(&packet, &"bodies".into())
+                .unwrap()
+                .dyn_into::<Array>()
+                .unwrap()
+                .length(),
+            2
+        );
+
+        // One eligible row next to an edge-carrying sibling is not packed either.
+        let mut edged = body_entry("e0", None, None, None, &shared_pos, &shared_norm);
+        edged.edge_starts = Some(Rc::from([0., 0., 0.]));
+        edged.edge_ends = Some(Rc::from([1., 0., 0.]));
+        let buffers = SceneMeshBuffers {
+            bodies: vec![
+                edged,
+                body_entry("p1", None, None, None, &shared_pos, &shared_norm),
+            ],
+            ..SceneMeshBuffers::default()
+        };
+        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        assert!(
+            Reflect::get(&packet, &"packedTemplateBodies".into())
+                .unwrap()
+                .is_undefined()
+        );
+        assert_eq!(
+            Reflect::get(&packet, &"bodies".into())
+                .unwrap()
+                .dyn_into::<Array>()
+                .unwrap()
+                .length(),
+            2
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn scene_packet_skips_packing_for_retained_models() {
+        let shared_pos: Rc<[f32]> = Rc::from([0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+        let shared_norm: Rc<[f32]> = Rc::from([0., 0., 1., 0., 0., 1., 0., 0., 1.]);
+        let buffers = SceneMeshBuffers {
+            models: vec![
+                body_entry("r", None, None, None, &shared_pos, &shared_norm),
+                body_entry("p1", None, None, None, &shared_pos, &shared_norm),
+                body_entry("p2", None, None, None, &shared_pos, &shared_norm),
+            ],
+            ..SceneMeshBuffers::default()
+        };
+        let packet = scene_packet(
+            &serde_json::json!({}),
+            Some(&buffers),
+            7,
+            &[true, false, false],
+        )
+        .unwrap();
+        let packed = Reflect::get(&packet, &"packedTemplateModels".into()).unwrap();
+        assert_eq!(
+            Reflect::get(&packed, &"slots".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [1, 2]
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"ids".into()).unwrap().as_string(),
+            Some("p1\0p2".into())
+        );
+        let models = Reflect::get(&packet, &"models".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(models.length(), 1);
+        assert_eq!(
+            Reflect::get(&models.get(0), &"retain".into())
+                .unwrap()
+                .as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            Reflect::get(&models.get(0), &"id".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("r")
+        );
+    }
+
+    fn pcb_model(
+        id: &str,
+        reference: &str,
+        path: &str,
+        side: Side,
+        transform: [f64; 12],
+    ) -> PcbModel {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "reference": reference,
+            "path": path,
+            "pose": {"at": {"x": transform[0], "y": transform[1]}, "rotation": transform[2]},
+            "side": side,
+            "offset": {"x": transform[3], "y": transform[4], "z": transform[5]},
+            "rotation": {"x": transform[6], "y": transform[7], "z": transform[8]},
+            "scale": {"x": transform[9], "y": transform[10], "z": transform[11]},
+        }))
+        .unwrap()
+    }
+
+    fn case_base(models: Vec<PcbModel>) -> CaseSceneBase {
+        CaseSceneBase::new(
+            PcbPreview {
+                revision: 0,
+                thickness: 1.6,
+                contours: Vec::new(),
+                surfaces: Vec::new(),
+                holes: Vec::new(),
+                models,
+                diagnostics: Vec::new(),
+            },
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[wasm_bindgen_test]
+    fn case_scene_base_emits_packed_board_models() {
+        let base = case_base(vec![
+            pcb_model(
+                "sw:0",
+                "SW1",
+                "models/sw.step",
+                Side::Front,
+                [1.0, 2.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            ),
+            pcb_model(
+                "sw:1",
+                "SW2",
+                "models/sw.step",
+                Side::Back,
+                [
+                    3.0, 4.0, 90.0, 0.5, 0.0, 0.0, 0.0, 0.0, 180.0, 1.0, 1.0, 1.0,
+                ],
+            ),
+            pcb_model(
+                "u:0",
+                "U1",
+                "models/mcu.step",
+                Side::Front,
+                [5.0, 6.0, 0.0, 0.0, 0.0, 1.6, 0.0, 90.0, 0.0, 2.0, 2.0, 2.0],
+            ),
+        ]);
+        let board = Reflect::get(&base.object().unwrap(), &"board".into()).unwrap();
+        assert_eq!(
+            Reflect::get(&board, &"models".into())
+                .unwrap()
+                .dyn_into::<Array>()
+                .unwrap()
+                .length(),
+            0
+        );
+        let packed = Reflect::get(&board, &"packedModels".into()).unwrap();
+        assert_eq!(
+            Reflect::get(&packed, &"count".into()).unwrap().as_f64(),
+            Some(3.0)
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"ids".into()).unwrap().as_string(),
+            Some("sw:0\0sw:1\0u:0".into())
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"references".into())
+                .unwrap()
+                .as_string(),
+            Some("SW1\0SW2\0U1".into())
+        );
+        let path_table = Reflect::get(&packed, &"pathTable".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(path_table.length(), 2);
+        assert_eq!(
+            path_table.get(0).as_string().as_deref(),
+            Some("models/sw.step")
+        );
+        assert_eq!(
+            path_table.get(1).as_string().as_deref(),
+            Some("models/mcu.step")
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"pathIndices".into())
+                .unwrap()
+                .dyn_into::<Uint32Array>()
+                .unwrap()
+                .to_vec(),
+            [0, 0, 1]
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"sides".into())
+                .unwrap()
+                .dyn_into::<Uint8Array>()
+                .unwrap()
+                .to_vec(),
+            [0, 1, 0]
+        );
+        assert_eq!(
+            Reflect::get(&packed, &"transforms".into())
+                .unwrap()
+                .dyn_into::<Float32Array>()
+                .unwrap()
+                .to_vec(),
+            [
+                1., 2., 30., 0., 0., 0., 0., 0., 0., 1., 1., 1., //
+                3., 4., 90., 0.5, 0., 0., 0., 0., 180., 1., 1., 1., //
+                5., 6., 0., 0., 0., 1.6, 0., 90., 0., 2., 2., 2.,
+            ]
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn case_scene_base_falls_back_for_nul_and_empty_models() {
+        // A NUL id keeps the standard `board.models` array and omits packing.
+        let base = case_base(vec![
+            pcb_model(
+                "sw:0",
+                "SW1",
+                "models/sw.step",
+                Side::Front,
+                [1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            ),
+            pcb_model(
+                "bad\0id",
+                "SW2",
+                "models/sw.step",
+                Side::Front,
+                [3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            ),
+        ]);
+        let board = Reflect::get(&base.object().unwrap(), &"board".into()).unwrap();
+        let models = Reflect::get(&board, &"models".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(models.length(), 2);
+        assert_eq!(
+            Reflect::get(&models.get(1), &"id".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("bad\0id")
+        );
+        assert!(
+            Reflect::get(&board, &"packedModels".into())
+                .unwrap()
+                .is_undefined()
+        );
+
+        // Empty models stay an empty array with no packing attached.
+        let board =
+            Reflect::get(&case_base(Vec::new()).object().unwrap(), &"board".into()).unwrap();
+        assert_eq!(
+            Reflect::get(&board, &"models".into())
+                .unwrap()
+                .dyn_into::<Array>()
+                .unwrap()
+                .length(),
+            0
+        );
+        assert!(
+            Reflect::get(&board, &"packedModels".into())
+                .unwrap()
+                .is_undefined()
+        );
     }
 }

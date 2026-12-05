@@ -1,10 +1,10 @@
 use super::*;
 use crate::viewport_3d::geometry::{
-    ProceduralLayoutFilter, board_packet, cad_decal, enabled_board_reference, layout_module_bodies,
-    legacy_key_bindings, procedural_layout_geometry, reference_packet, transformed_module_mesh,
-    transformed_module_points,
+    ProceduralLayoutFilter, board_packet, cad_decal, enabled_board_reference, layout_models_value,
+    layout_module_bodies, legacy_key_bindings, procedural_layout_geometry, reference_packet,
+    transformed_module_mesh, transformed_module_points,
 };
-use boardstudio_model::model::{Board, Contour, PcbModel, ProjectDoc, Transform};
+use boardstudio_model::model::{Board, Contour, ProjectDoc, Transform};
 use boardstudio_web_host::renderer_host::{
     CaseSceneBase, LegendDecal, SceneMeshBuffers, SceneMeshEntry,
 };
@@ -95,7 +95,6 @@ pub(super) fn project_source(
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
     let mut module_bodies = Vec::new();
     let mut layout_document = None;
-    let mut layout_models = Vec::new();
     let mut reference = None;
     let (thickness, contours, pcb) = match source {
         ViewportSource::Case(case) => {
@@ -125,20 +124,6 @@ pub(super) fn project_source(
                     keycaps_preview,
                 },
             );
-            // Name each delivered model after its Part so renderer picks and
-            // selection highlights address one half, not a shared reference.
-            layout_models = preview
-                .preview
-                .models
-                .iter()
-                .map(|model| PcbModel {
-                    reference: preview
-                        .model_parts
-                        .get(&model.id)
-                        .map_or_else(|| model.reference.clone(), Clone::clone),
-                    ..model.clone()
-                })
-                .collect();
             layout_document = Some(preview.resolved_document.as_ref());
             (
                 preview.preview.thickness,
@@ -189,20 +174,18 @@ pub(super) fn project_source(
         )?;
     }
     let mut input = scene_header(theme, board_style);
+    // Layout names each delivered model after its Part (see
+    // `layout_models_value`); other sources serialize the preview models
+    // directly without cloning them.
+    let models_value = match source {
+        ViewportSource::Layout(preview, _) => {
+            layout_models_value(&preview.preview.models, &preview.model_parts)?
+        }
+        _ => json!(pcb.map_or(&[][..], |pcb| &pcb.models)),
+    };
     input.insert(
         "board".into(),
-        board_packet(
-            0,
-            thickness,
-            contours,
-            pcb,
-            if matches!(source, ViewportSource::Layout(..)) {
-                &layout_models
-            } else {
-                pcb.map_or(&[][..], |pcb| &pcb.models)
-            },
-            board_style,
-        ),
+        board_packet(0, thickness, contours, pcb, models_value, board_style),
     );
     input.insert("reference".into(), json!(reference.map(reference_packet)));
     input.insert("mechanicalStack".into(), json!([]));
