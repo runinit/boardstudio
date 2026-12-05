@@ -118,7 +118,7 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
     Ok(bodies)
 }
 
-fn geometry_key(spec: &Spec) -> String {
+pub fn geometry_key(spec: &Spec) -> String {
     format!(
         "{:?}",
         (

@@ -13,6 +13,9 @@ mod request;
 #[cfg(test)]
 mod test_support;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use adapter::geometry_key as keycap_geometry_key_native;
+
 use request::Request;
 use std::collections::VecDeque;
 

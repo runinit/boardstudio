@@ -8,4 +8,6 @@ pub use model::{
     warm_exact_body_json,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use model::{NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native};
+pub use model::{
+    NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native, keycap_geometry_key_native,
+};

@@ -101,7 +101,7 @@ fn sandwich_layers() -> Vec<StackLayerSpec> {
 }
 
 #[test]
-fn inventory_production_bodies_emitting_empty_ops() {
+fn inventory_production_body_ops() {
     let scenarios: Vec<(&str, ProjectDoc, Vec<Contour>)> = vec![
         {
             let (d, c) = doc_with(|cfg| {
@@ -368,22 +368,41 @@ fn inventory_production_bodies_emitting_empty_ops() {
             "scenario {scenario} blocked: {:?}",
             assembly.diagnostics
         );
-        for body in &assembly.case.bodies {
+        assert!(
+            !assembly.case.bodies.is_empty(),
+            "scenario {scenario} emitted no bodies"
+        );
+        for ir in &assembly.case.bodies {
+            let body = &ir.body;
             let entry = format!(
-                "{scenario} :: {} (role={:?}, kind={:?}, pcb_source={}, ops={})",
-                body.body.id,
-                body.body.effective_role(),
-                body.body.kind,
-                body.body.pcb_source.is_some(),
-                body.body.ops.len(),
+                "{scenario} :: {} (role={:?}, kind={:?}, has_gasket={}, has_pcb_source={}, ops={})",
+                body.id,
+                body.effective_role(),
+                body.kind,
+                body.gasket.is_some(),
+                body.pcb_source.is_some(),
+                body.ops.len(),
             );
-            if body.body.ops.is_empty() {
+            if body.ops.is_empty() {
                 empty_ops.push(entry);
             } else {
+                assert!(
+                    body.gasket.is_none()
+                        && body.pcb_source.is_none()
+                        && body.mounts.as_ref().is_none_or(Vec::is_empty)
+                        && body.features.as_ref().is_none_or(Vec::is_empty)
+                        && body.openings.as_ref().is_none_or(Vec::is_empty),
+                    "{entry} mixes ops with legacy fields"
+                );
                 populated_ops.push(entry);
             }
         }
     }
+    eprintln!(
+        "BodyOp inventory: {} scenarios, {} bodies",
+        scenarios.len(),
+        empty_ops.len() + populated_ops.len()
+    );
     eprintln!("=== POPULATED OPS ({}) ===", populated_ops.len());
     for entry in &populated_ops {
         eprintln!("  {entry}");
@@ -391,20 +410,5 @@ fn inventory_production_bodies_emitting_empty_ops() {
     eprintln!("=== EMPTY OPS ({}) ===", empty_ops.len());
     for entry in &empty_ops {
         eprintln!("  {entry}");
-    }
-    // Check that populated ops never mix with legacy fields.
-    for (scenario, doc, contours) in &scenarios {
-        let assembly = resolve(doc, contours);
-        for body in &assembly.case.bodies {
-            if !body.body.ops.is_empty() {
-                assert!(
-                    body.body.mounts.as_ref().is_none_or(|m| m.is_empty())
-                        && body.body.features.as_ref().is_none_or(|f| f.is_empty())
-                        && body.body.openings.as_ref().is_none_or(|o| o.is_empty()),
-                    "{scenario} :: {} mixes ops with legacy fields",
-                    body.body.id
-                );
-            }
-        }
     }
 }

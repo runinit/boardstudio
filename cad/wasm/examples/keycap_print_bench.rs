@@ -2,9 +2,13 @@
 //!
 //! Run with:
 //! `cargo run --manifest-path cad/Cargo.toml -p boardstudio-cad-wasm --example keycap_print_bench --release`
-use boardstudio_cad_wasm::{NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native};
+use boardstudio_cad_wasm::{
+    NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native, keycap_geometry_key_native,
+};
 use boardstudio_contracts::{KeycapMount, KeycapProfile, KeycapSpec, Pose2, Side, Vec2};
 use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     hint::black_box,
     time::Instant,
@@ -193,7 +197,7 @@ fn median(mut samples: Vec<f64>) -> f64 {
     }
 }
 
-fn bench_fixture(label: &str, specs: &[KeycapSpec], iterations: usize) {
+fn bench_fixture(label: &str, specs: &[KeycapSpec], iterations: usize) -> (usize, u64) {
     let mut cold_ms = Vec::with_capacity(iterations);
     let mut expected: Option<(usize, u64)> = None;
 
@@ -241,6 +245,111 @@ fn bench_fixture(label: &str, specs: &[KeycapSpec], iterations: usize) {
         median(warm_ms),
         tris,
     );
+    (tris, digest)
+}
+
+fn partition_workers(specs: &[KeycapSpec], worker_count: usize) -> Vec<Vec<usize>> {
+    let mut groups = BTreeMap::<_, (Vec<usize>, usize)>::new();
+    for (index, spec) in specs.iter().enumerate() {
+        let (indices, weight) = groups.entry(keycap_geometry_key_native(spec)).or_default();
+        indices.push(index);
+        // Count one unit per cap plus one per legend character as a cost estimate.
+        *weight += 1 + spec.legend.chars().count();
+    }
+    let mut groups: Vec<_> = groups.into_values().collect();
+    groups.sort_by_key(|(_, weight)| Reverse(*weight));
+
+    let mut workers = vec![(Vec::new(), 0); worker_count];
+    for (indices, weight) in groups {
+        let (worker, load) = workers
+            .iter_mut()
+            .min_by_key(|(_, load)| *load)
+            .expect("at least one worker");
+        worker.extend(indices);
+        *load += weight;
+    }
+    workers
+        .into_iter()
+        .map(|(mut indices, _)| {
+            // Keep the fixture order within each request, including the N=1 baseline.
+            indices.sort_unstable();
+            indices
+        })
+        .collect()
+}
+
+fn bench_worker_partitions(specs: &[KeycapSpec], iterations: usize, expected: (usize, u64)) {
+    const MIN_REDUCTION: f64 = 0.35;
+    println!("studio60-mixed-legends cold worker simulation (medians, sequential execution)");
+    let mut baseline_ms = 0.0;
+    for worker_count in 1..=3 {
+        let workers = partition_workers(specs, worker_count);
+        let mut worker_samples: Vec<_> = (0..worker_count)
+            .map(|_| Vec::with_capacity(iterations))
+            .collect();
+        let mut slowest_samples = Vec::with_capacity(iterations);
+        let mut total_samples = Vec::with_capacity(iterations);
+
+        for _ in 0..iterations {
+            let mut indexed_bodies = Vec::with_capacity(specs.len());
+            let mut slowest_ms: f64 = 0.0;
+            let mut total_ms = 0.0;
+            for (worker_index, indices) in workers.iter().enumerate() {
+                clear_keycap_caches_native();
+                let start = Instant::now();
+                let partition = indices.iter().map(|&index| specs[index].clone()).collect();
+                let bodies = build_keycaps_native(partition, true).unwrap_or_else(|error| {
+                    panic!(
+                        "N={worker_count} worker {} failed: {error}",
+                        worker_index + 1
+                    )
+                });
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1e3;
+                worker_samples[worker_index].push(elapsed_ms);
+                slowest_ms = slowest_ms.max(elapsed_ms);
+                total_ms += elapsed_ms;
+
+                assert_eq!(bodies.len(), indices.len(), "one body per cap");
+                indexed_bodies.extend(indices.iter().copied().zip(bodies));
+            }
+            slowest_samples.push(slowest_ms);
+            total_samples.push(total_ms);
+
+            indexed_bodies.sort_unstable_by_key(|(index, _)| *index);
+            let bodies: Vec<_> = indexed_bodies.into_iter().map(|(_, body)| body).collect();
+            assert_eq!(digest_bodies(&bodies), expected, "N={worker_count} digest");
+            black_box(bodies);
+        }
+
+        let slowest_ms = median(slowest_samples);
+        let total_ms = median(total_samples);
+        if worker_count == 1 {
+            baseline_ms = slowest_ms;
+        }
+        let speedup = baseline_ms / slowest_ms;
+        let reduction = 1.0 - slowest_ms / baseline_ms;
+        let gate = if worker_count == 1 {
+            "baseline"
+        } else if reduction >= MIN_REDUCTION {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        print!("N={worker_count}");
+        for (index, samples) in worker_samples.into_iter().enumerate() {
+            print!(
+                "  worker {}: {:.2} ms ({} caps)",
+                index + 1,
+                median(samples),
+                workers[index].len()
+            );
+        }
+        println!(
+            "  slowest/projected: {slowest_ms:.2} ms  total: {total_ms:.2} ms  \
+             speedup: {speedup:.2}x  reduction: {:.2}%  >=35% gate: {gate}",
+            reduction * 100.0
+        );
+    }
 }
 
 fn main() {
@@ -253,9 +362,7 @@ fn main() {
         "fixture", "caps", "cold ms", "warm ms", "tris"
     );
     bench_fixture("k1-25-homogeneous", &k1_homogeneous_25(), iterations);
-    bench_fixture(
-        "studio60-mixed-legends",
-        &studio60_mixed_legends(),
-        iterations,
-    );
+    let studio60 = studio60_mixed_legends();
+    let expected = bench_fixture("studio60-mixed-legends", &studio60, iterations);
+    bench_worker_partitions(&studio60, iterations, expected);
 }
