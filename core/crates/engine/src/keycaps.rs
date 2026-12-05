@@ -221,16 +221,7 @@ pub(crate) fn project(
         let row = key
             .row
             .unwrap_or(settings.first_row.saturating_add(row_index).min(5));
-        let size = if let Some(units) = key.units {
-            Vec2 {
-                x: units.x * 19.05 - 0.85,
-                y: units.y * 19.05 - 0.85,
-            }
-        } else {
-            part.keycap
-                .or(def.keycap)
-                .unwrap_or(Vec2 { x: 18.2, y: 18.2 })
-        };
+        let size = boardstudio_model::keycaps::keycap_display_size(part, Some(def), key.units);
         let typed = doc
             .keymap
             .as_ref()

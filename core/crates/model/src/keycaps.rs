@@ -2,6 +2,7 @@
 //! view, the 3D procedural keycaps and the CAD `KeycapSpec`, so the three
 //! consumers cannot drift apart.
 use crate::keymap::KeyBinding;
+use crate::model::{Part, PartDefinition, Vec2};
 
 /// A cap colour and the legend colour printed on it.
 pub type CapInk = (&'static str, &'static str);
@@ -301,6 +302,38 @@ pub fn resolve_keycap_colors(
     }
 }
 
+/// Center-to-center key pitch in mm; each units axis spans one pitch per unit.
+pub const KEYCAP_PITCH_MM: f64 = 19.05;
+/// Inter-key gap in mm subtracted from each units-scaled axis.
+pub const KEYCAP_GAP_MM: f64 = 0.85;
+/// Display size of a 1u cap, and the fallback when no envelope is authored.
+pub const DEFAULT_KEYCAP_MM: f64 = 18.2;
+
+/// The display size of `part`'s keycap in millimetres, shared by the 2D
+/// Keycaps view, the 3D procedural keycaps and the CAD `KeycapSpec`.
+/// Authored `units` scale by the 19.05 mm pitch minus the 0.85 mm gap;
+/// non-finite or non-positive units fall back like `None` to the part
+/// envelope, then the definition envelope, then the default 1u cap.
+pub fn keycap_display_size(
+    part: &Part,
+    definition: Option<&PartDefinition>,
+    units: Option<Vec2>,
+) -> Vec2 {
+    if let Some(units) = units.filter(|units| units.is_finite() && units.x > 0.0 && units.y > 0.0) {
+        Vec2 {
+            x: units.x * KEYCAP_PITCH_MM - KEYCAP_GAP_MM,
+            y: units.y * KEYCAP_PITCH_MM - KEYCAP_GAP_MM,
+        }
+    } else {
+        part.keycap
+            .or_else(|| definition.and_then(|definition| definition.keycap))
+            .unwrap_or(Vec2 {
+                x: DEFAULT_KEYCAP_MM,
+                y: DEFAULT_KEYCAP_MM,
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +433,157 @@ mod tests {
             (custom.cap.as_str(), custom.legend.as_str()),
             ("#123456", "#abcdef")
         );
+    }
+
+    fn sized_part(keycap: Option<Vec2>) -> Part {
+        use crate::model::{Pose2, Side};
+        Part {
+            keycap,
+            outline: None,
+            id: "k".into(),
+            definition_id: "def".into(),
+            reference: "K1".into(),
+            pose: Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            anchor: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+
+    fn sized_definition(keycap: Option<Vec2>) -> PartDefinition {
+        use crate::model::PartKind;
+        PartDefinition {
+            hardware_profile: None,
+            input_profile: None,
+            id: "def".into(),
+            name: "Switch".into(),
+            kind: PartKind::Switch,
+            keycap,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: std::collections::BTreeMap::new(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![],
+            pads: vec![],
+            models: None,
+            generator: None,
+            mechanical_profile: None,
+            port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
+        }
+    }
+
+    fn assert_size(size: Vec2, x: f64, y: f64) {
+        assert!(
+            (size.x - x).abs() < 1e-9 && (size.y - y).abs() < 1e-9,
+            "got {size:?}, want ({x}, {y})"
+        );
+    }
+
+    #[test]
+    fn display_size_scales_authored_units_by_pitch_minus_gap() {
+        let part = sized_part(None);
+        for (units, x, y) in [
+            ((1.0, 1.0), 18.2, 18.2),
+            ((1.5, 1.0), 27.725, 18.2),
+            ((2.0, 1.0), 37.25, 18.2),
+            ((1.0, 2.0), 18.2, 37.25),
+            ((6.25, 1.0), 118.2125, 18.2),
+        ] {
+            let size = keycap_display_size(
+                &part,
+                None,
+                Some(Vec2 {
+                    x: units.0,
+                    y: units.1,
+                }),
+            );
+            assert_size(size, x, y);
+        }
+    }
+
+    #[test]
+    fn display_size_prefers_units_then_part_then_definition_then_default() {
+        let part_cap = Vec2 { x: 30.0, y: 12.0 };
+        let def_cap = Vec2 { x: 17.0, y: 17.0 };
+        let part = sized_part(Some(part_cap));
+        let bare_part = sized_part(None);
+        let definition = sized_definition(Some(def_cap));
+        let bare_definition = sized_definition(None);
+        let units = Some(Vec2 { x: 2.0, y: 1.0 });
+
+        // Authored units win over both envelopes.
+        assert_size(
+            keycap_display_size(&part, Some(&definition), units),
+            37.25,
+            18.2,
+        );
+        // The part envelope wins over the definition envelope.
+        assert_eq!(
+            keycap_display_size(&part, Some(&definition), None),
+            part_cap
+        );
+        // The definition envelope fills in for a bare part.
+        assert_eq!(
+            keycap_display_size(&bare_part, Some(&definition), None),
+            def_cap
+        );
+        // No envelope anywhere falls back to the default 1u cap.
+        assert_eq!(
+            keycap_display_size(&bare_part, Some(&bare_definition), None),
+            Vec2 { x: 18.2, y: 18.2 }
+        );
+        assert_eq!(
+            keycap_display_size(&bare_part, None, None),
+            Vec2 { x: 18.2, y: 18.2 }
+        );
+    }
+
+    #[test]
+    fn display_size_ignores_non_positive_or_non_finite_units() {
+        let part_cap = Vec2 { x: 30.0, y: 12.0 };
+        let part = sized_part(Some(part_cap));
+        let bare_part = sized_part(None);
+        let default = Vec2 { x: 18.2, y: 18.2 };
+        for units in [
+            Vec2 { x: 0.0, y: 1.0 },
+            Vec2 { x: 1.0, y: 0.0 },
+            Vec2 { x: -2.0, y: 1.0 },
+            Vec2 { x: 1.0, y: -1.0 },
+            Vec2 {
+                x: f64::NAN,
+                y: 1.0,
+            },
+            Vec2 {
+                x: 1.0,
+                y: f64::NAN,
+            },
+            Vec2 {
+                x: f64::INFINITY,
+                y: 1.0,
+            },
+            Vec2 {
+                x: 1.0,
+                y: f64::NEG_INFINITY,
+            },
+        ] {
+            assert_eq!(
+                keycap_display_size(&part, None, Some(units)),
+                part_cap,
+                "bad units {units:?} fall back to the part envelope"
+            );
+            assert_eq!(
+                keycap_display_size(&bare_part, None, Some(units)),
+                default,
+                "bad units {units:?} fall back to the default cap"
+            );
+        }
     }
 }

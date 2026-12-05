@@ -24,23 +24,14 @@ pub(crate) fn is_supported_key(doc: &ProjectDoc, part: &Part) -> bool {
 }
 
 /// The display size of `part`'s keycap: saved units scaled to millimetres,
-/// else the part or definition envelope, else the default keycap.
+/// else the part or definition envelope, else the default keycap. Delegates
+/// to the canonical model helper so the 2D views match CAD and 3D.
 pub(crate) fn keycap_size(
     part: &Part,
     def: Option<&PartDefinition>,
     s: Option<&KeycapKeySettings>,
 ) -> Vec2 {
-    s.and_then(|s| s.units).map_or_else(
-        || {
-            part.keycap
-                .or_else(|| def.and_then(|d| d.keycap))
-                .unwrap_or(Vec2 { x: 18.2, y: 18.2 })
-        },
-        |u| Vec2 {
-            x: u.x * 19.05 - 0.85,
-            y: u.y * 19.05 - 0.85,
-        },
-    )
+    boardstudio_model::keycaps::keycap_display_size(part, def, s.and_then(|s| s.units))
 }
 
 #[cfg(test)]

@@ -28,6 +28,34 @@ fn saved_units_size_a_keycap_before_part_or_definition_envelopes() {
 }
 
 #[test]
+fn invalid_units_fall_back_to_envelopes() {
+    let doc = TestDoc::new("d").part("k", 0.0, 0.0).build();
+    let bare = &doc.parts[0];
+    let mut enveloped = bare.clone();
+    enveloped.keycap = Some(Vec2 { x: 30.0, y: 12.0 });
+    for units in [
+        Vec2 { x: 0.0, y: 1.0 },
+        Vec2 {
+            x: f64::NAN,
+            y: 1.0,
+        },
+    ] {
+        let settings = KeycapKeySettings {
+            units: Some(units),
+            ..KeycapKeySettings::default()
+        };
+        assert_eq!(
+            keycap_size(&enveloped, None, Some(&settings)),
+            Vec2 { x: 30.0, y: 12.0 }
+        );
+        assert_eq!(
+            keycap_size(bare, None, Some(&settings)),
+            Vec2 { x: 18.2, y: 18.2 }
+        );
+    }
+}
+
+#[test]
 fn only_switch_backed_parts_are_keys() {
     let mut doc = TestDoc::new("d").part("k", 0.0, 0.0).build();
     let part = doc.parts[0].clone();

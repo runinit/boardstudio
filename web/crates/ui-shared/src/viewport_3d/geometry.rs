@@ -13,7 +13,7 @@ mod glyph;
 mod keycap;
 mod legend;
 
-use boardstudio_model::keycaps::resolve_keycap_colors;
+use boardstudio_model::keycaps::{keycap_display_size, resolve_keycap_colors};
 pub(super) use keycap::PrismPlacement;
 use keycap::{
     procedural_keycap_color, procedural_keycap_shape, push_keycap_mesh, push_tapered_prism,
@@ -397,15 +397,8 @@ pub(super) fn procedural_layout_bodies_filtered(
                 ));
             }
             if !skip_keycap_part_ids.contains(part.id.as_str()) {
-                let cap = key_settings
-                    .and_then(|s| s.units)
-                    .map(|units| Vec2 {
-                        x: units.x * 19.05 - 0.85,
-                        y: units.y * 19.05 - 0.85,
-                    })
-                    .or(part.keycap)
-                    .or(definition.keycap)
-                    .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
+                let cap =
+                    keycap_display_size(part, Some(definition), key_settings.and_then(|s| s.units));
                 let bw = (cap.x as f32 - 0.9).max(6.0);
                 let bd = (cap.y as f32 - 0.9).max(6.0);
                 // Same role palette as the 2D Keycaps view and the CAD `KeycapSpec`.
