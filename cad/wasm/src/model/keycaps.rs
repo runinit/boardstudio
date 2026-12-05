@@ -6,6 +6,8 @@ use wasm_bindgen::prelude::*;
 mod adapter;
 mod lettering;
 mod mesh_template;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod print_bench_tests;
 #[cfg(test)]
 mod print_legend_tests;
 mod printing;
@@ -13,8 +15,8 @@ mod request;
 #[cfg(test)]
 mod test_support;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use adapter::geometry_key as keycap_geometry_key_native;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use adapter::geometry_key as keycap_geometry_key_native;
 
 use request::Request;
 use std::collections::VecDeque;
@@ -84,7 +86,7 @@ impl<V> BoundedCache<V> {
         }
     }
 
-    #[cfg(any(test, not(target_arch = "wasm32")))]
+    #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.total_cost = 0;
@@ -123,16 +125,16 @@ pub fn build_keycaps(input: JsValue) -> Result<JsValue, JsValue> {
     case_result_to_js(build(request).map_err(js_error)?)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub struct NativeKeycapBody {
-    pub id: String,
-    pub name: String,
-    pub positions: Vec<f32>,
-    pub normals: Vec<f32>,
+#[cfg(all(test, not(target_arch = "wasm32")))]
+struct NativeKeycapBody {
+    id: String,
+    name: String,
+    positions: Vec<f32>,
+    normals: Vec<f32>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn build_keycaps_native(
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn build_keycaps_native(
     specs: Vec<boardstudio_contracts::KeycapSpec>,
     printable: bool,
 ) -> Result<Vec<NativeKeycapBody>, String> {
@@ -153,8 +155,8 @@ pub fn build_keycaps_native(
         .collect())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn clear_keycap_caches_native() {
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn clear_keycap_caches_native() {
     adapter::clear_caches();
 }
 

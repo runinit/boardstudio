@@ -1,0 +1,49 @@
+[package]
+name = "boardstudio-web-workers"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "WASM worker cdylib entry points for BoardStudio: CAD worker, mechanical worker and offline service worker."
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+cad-worker = ["boardstudio-web-worker-host/cad", "dep:serde_json"]
+mechanical-worker = ["boardstudio-web-worker-host/mechanical", "dep:serde_json"]
+service-worker = ["dep:boardstudio-web-worker-host"]
+
+[dependencies]
+boardstudio-web-worker-host = { path = "../worker-host", optional = true }
+serde = { version = "1", features = ["derive"] }
+# `alloc` matches what wasm-bindgen-test turns on, so the page, workers and page tests resolve
+# serde_json identically and share every unit built on it.
+serde_json = { version = "1", features = ["float_roundtrip", "alloc"], optional = true }
+
+# No build script uses these. Cargo resolves build dependencies with the proc macros, so this turns on
+# the `syn` and `proc-macro2` features the page's Dioxus macros need in every wasm build too, and
+# serde_derive, wasm-bindgen's macros and everything built with them stay shared.
+[build-dependencies]
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
+syn = { version = "=2.0.119", features = ["extra-traits", "full", "visit", "visit-mut"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Keep every wasm build on the same feature union as the page (`web/Cargo.toml`) and renderer
+# (`renderer/Cargo.toml`) so leaf crates and everything built on them share units.
+futures-channel = { version = "=0.3.34", features = ["sink"] }
+futures-core = "=0.3.34"
+futures-sink = { version = "=0.3.34", default-features = false, features = ["std"] }
+futures-util = { version = "=0.3.34", features = ["channel", "io", "sink"] }
+num-integer = { version = "=0.1.47", features = ["i128"] }
+num-traits = { version = "=0.2.19", features = ["i128", "libm"] }
+once_cell = { version = "=1.21.4", features = ["portable-atomic"] }
+serde = { version = "=1.0.229", features = ["alloc"] }
+slab = "=0.4.12"
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+js-sys = "=0.3.106"
+web-sys = { workspace = true }
+
+[lints]
+workspace = true

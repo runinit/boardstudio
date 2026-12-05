@@ -29,7 +29,7 @@ thread_local! {
         const { RefCell::new(BoundedCache::new(MAX_CACHED_SHELL_STEM_SOLIDS, MAX_CACHED_SHELL_STEM_BYTES)) };
 }
 
-#[cfg(any(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 pub(super) fn clear_caches() {
     SHELL_STEM_CACHE.with(|cache| cache.borrow_mut().clear());
 }

@@ -33,8 +33,8 @@ class BuildWebTests(unittest.TestCase):
     def test_provider_commands_use_retained_build_steps(self):
         joined = "\n".join(" ".join(command) for command in BUILD.provider_commands())
         self.assertNotIn("wasm-pack build core", joined)
-        for retained in ("--features cad-worker", "--features mechanical-worker", "--features service-worker",
-                         "cad/scripts/build-cad-wasm.py", "stage-ergogen-models.py"):
+        for retained in ("web/crates/workers", "--features cad-worker", "--features mechanical-worker",
+                         "--features service-worker", "cad/scripts/build-cad-wasm.py", "stage-ergogen-models.py"):
             self.assertIn(retained, joined)
 
     def test_fast_provider_commands_skip_wasm_opt_and_the_shipped_ones_keep_it(self):
@@ -253,7 +253,7 @@ class BuildWebTests(unittest.TestCase):
 
     def test_fast_provider_rebinds_only_when_wasm_tool_or_output_changes(self):
         root = self.root
-        artifact = self.write("target/wasm32-unknown-unknown/wasm-check/boardstudio_web.wasm", b"one")
+        artifact = self.write("target/wasm32-unknown-unknown/wasm-check/boardstudio_web_workers.wasm", b"one")
         bindgen = self.write("bindgen", b"tool")
         output = root / "out"
         calls = []
@@ -265,7 +265,7 @@ class BuildWebTests(unittest.TestCase):
                 (output / "worker_bg.wasm").write_bytes(b"bound")
         with patch.object(BUILD, "WEB", root / "web"), patch.object(BUILD, "run", side_effect=run):
             def build():
-                BUILD.fast_provider("worker", output, "boardstudio-web", "cad-worker", root / "target", bindgen)
+                BUILD.fast_provider("worker", output, "boardstudio-web-workers", "cad-worker", root / "target", bindgen)
             build()
             build()
             self.assertEqual(sum(call[0] == str(bindgen) for call in calls), 1)
@@ -283,9 +283,10 @@ class BuildWebTests(unittest.TestCase):
 
     def test_release_provider_runs_wasm_pack_only_when_wasm_tools_or_outputs_change(self):
         root, web = self.root, self.root / "web"
-        wasm = self.write("target/wasm32-unknown-unknown/release/boardstudio_web.wasm", b"one")
+        workers = web / "crates/workers"
+        wasm = self.write("target/wasm32-unknown-unknown/release/boardstudio_web_workers.wasm", b"one")
         output = web / "target/providers/cad-worker"
-        command = ["wasm-pack", "build", str(web), "--target", "web", "--out-name", "m1_cad_worker",
+        command = ["wasm-pack", "build", str(workers), "--target", "web", "--out-name", "m1_cad_worker",
                    "--out-dir", str(output), "--release", "--locked", "--no-default-features",
                    "--features", "cad-worker"]
         tools = ["wasm-pack 0.15.0", "0.2.129", "wasm-opt version 117"]
@@ -293,8 +294,8 @@ class BuildWebTests(unittest.TestCase):
 
         def cargo(command, *, cwd, env):
             cargo_calls.append((command, cwd, env))
-            return [{"reason": "compiler-artifact", "manifest_path": str(web / "Cargo.toml"),
-                     "target": {"kind": ["cdylib", "rlib"]}, "filenames": [str(wasm), str(wasm) + ".rlib"]},
+            return [{"reason": "compiler-artifact", "manifest_path": str(workers / "Cargo.toml"),
+                     "target": {"kind": ["cdylib"]}, "filenames": [str(wasm)]},
                     {"reason": "compiler-artifact", "manifest_path": str(root / "other/Cargo.toml"),
                      "target": {"kind": ["cdylib"]}, "filenames": [str(root / "other.wasm")]}]
 
@@ -319,7 +320,7 @@ class BuildWebTests(unittest.TestCase):
             self.assertEqual(cargo_command, ["cargo", "build", "--lib", "--release", "--target", "wasm32-unknown-unknown",
                                              "--locked", "--no-default-features", "--features", "cad-worker",
                                              "--message-format=json"])
-            self.assertEqual((cwd, env, packs[0]), (web, {"CARGO_TARGET_DIR": "workers"}, {"CARGO_TARGET_DIR": "workers"}))
+            self.assertEqual((cwd, env, packs[0]), (workers, {"CARGO_TARGET_DIR": "workers"}, {"CARGO_TARGET_DIR": "workers"}))
             self.assertTrue(BUILD.release_provider_stamp("m1_cad_worker").is_file())
             self.assertFalse(any(output.glob(".*")), "the stamp must live outside the staged output")
             wasm.write_bytes(b"two")

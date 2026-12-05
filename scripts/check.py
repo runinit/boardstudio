@@ -96,7 +96,7 @@ def release_commands() -> list[Command]:
 
 WEB_WASM_LINT_PACKAGES = (
     "boardstudio-web", "boardstudio-web-host", "boardstudio-web-worker-host",
-    "boardstudio-web-runtime",
+    "boardstudio-web-workers", "boardstudio-web-runtime",
 )
 
 BROWSER_PREBUILDS = [PAGE_TEST_BUILD]

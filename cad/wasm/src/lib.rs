@@ -7,7 +7,3 @@ pub use model::{
     query_qualified_collision_mesh_pair, read_baked_step_model, read_step_model,
     warm_exact_body_json,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use model::{
-    NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native, keycap_geometry_key_native,
-};

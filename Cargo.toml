@@ -10,6 +10,7 @@ members = [
   "renderer/board-mesh",
   "web",
   "web/crates/worker-host",
+  "web/crates/workers",
   "web/crates/host",
   "web/crates/runtime",
   "web/crates/ui-model",

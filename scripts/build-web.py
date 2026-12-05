@@ -112,7 +112,7 @@ def worker_providers():
 def provider_commands(fast: bool = False) -> list[list[str]]:
     profile = ["--profile", "wasm-check", "--no-opt"] if fast else ["--release"]
     return [
-        *[["wasm-pack", "build", str(WEB), "--target", "web", "--out-name", name,
+        *[["wasm-pack", "build", str(WEB / "crates/workers"), "--target", "web", "--out-name", name,
            "--out-dir", str(output), *profile, "--locked", "--no-default-features",
            "--features", feature] for name, output, feature, _ in worker_providers()],
         ["wasm-pack", "build", "renderer", "--target", "web", "--out-dir", "pkg",
@@ -537,7 +537,7 @@ def release_provider(command: list[str], env=None) -> None:
 
     wasm-opt dominates the release provider build, so Cargo builds the library first (as wasm-pack
     would, from the crate directory) and the raw WASM is hashed before the next provider's build can
-    overwrite it: the three workers share one `boardstudio_web.wasm` output path.
+    overwrite it: the three workers share one `boardstudio_web_workers.wasm` output path.
     """
     crate = ROOT / command[2]
     name = command[command.index("--out-name") + 1]
@@ -615,11 +615,11 @@ def prepare_runtime_providers(fast=False):
     targets = {name: target for name, _, _, target in worker_providers()}
     handled = set()
     if bindgen:
-        providers = [(name, output, "boardstudio-web", feature, target)
+        providers = [(name, output, "boardstudio-web-workers", feature, target)
                      for name, output, feature, target in worker_providers()]
         providers.append(("boardstudio_renderer_wasm", ROOT / "renderer/pkg", "boardstudio-renderer", None, ROOT / "target"))
-        # Both workers compile `boardstudio-web --lib` to the same output path
-        # (`target/wasm-workers/.../boardstudio_web.wasm`), so overlapping them could let one
+        # All three workers compile `boardstudio-web-workers --lib` to the same output path
+        # (`target/wasm-workers/.../boardstudio_web_workers.wasm`), so overlapping them could let one
         # worker's `wasm-bindgen` bind the other's WASM; group shared targets into one sequential lane.
         groups: dict[Path, list[tuple]] = {}
         for provider in providers:

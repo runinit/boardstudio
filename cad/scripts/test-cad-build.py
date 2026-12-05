@@ -142,7 +142,7 @@ class CadBuildTests(unittest.TestCase):
             if key == omit:
                 continue
             artifact_kind = ["rlib"] if (package == "boardstudio-cad" and kind == "lib") else (
-                ["cdylib", "rlib"] if (package == "boardstudio-cad-wasm" and kind == "lib") else [kind]
+                ["cdylib"] if (package == "boardstudio-cad-wasm" and kind == "lib") else [kind]
             )
             artifact = json.dumps({"reason": "compiler-artifact", "package_id": f"path+file:///cad/{package}#{package}@0.4.1",
                                    "target": {"kind": artifact_kind, "name": name},

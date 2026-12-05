@@ -5,10 +5,6 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
-[lib]
-name = "boardstudio_web"
-crate-type = ["cdylib", "rlib"]
-
 [[bin]]
 name = "boardstudio-web"
 path = "src/main.rs"
@@ -17,15 +13,11 @@ required-features = ["page"]
 [features]
 default = ["page"]
 page = ["boardstudio-web-host/page", "dep:boardstudio-web-runtime", "dep:boardstudio-web-ui-model", "dep:boardstudio-web-ui-shared", "dep:boardstudio-web-layout", "dep:boardstudio-web-pcb", "dep:boardstudio-web-parts", "dep:boardstudio-web-case", "dep:boardstudio-web-workspaces", "dep:boardstudio-web-catalogue", "dep:boardstudio-application", "dep:boardstudio_core", "dep:dioxus", "dep:dioxus-web", "dep:gloo-timers", "dep:serde_json", "dep:tracing-subscriber", "dep:tracing-wasm"]
-cad-worker = ["boardstudio-web-worker-host/cad", "dep:serde_json"]
-mechanical-worker = ["boardstudio-web-worker-host/mechanical", "dep:serde_json"]
-service-worker = ["dep:boardstudio-web-worker-host"]
 
 [dependencies]
 boardstudio-application = { path = "../application", optional = true }
 boardstudio_core = { path = "../core", optional = true }
 boardstudio-web-host = { path = "crates/host", optional = true }
-boardstudio-web-worker-host = { path = "crates/worker-host", optional = true }
 boardstudio-web-runtime = { path = "crates/runtime", optional = true }
 boardstudio-web-ui-model = { path = "crates/ui-model", optional = true }
 boardstudio-web-ui-shared = { path = "crates/ui-shared", optional = true }

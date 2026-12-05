@@ -22,7 +22,7 @@ thread_local! {
         const { RefCell::new(BoundedCache::new(MAX_CACHED_PRINTED_MESHES, MAX_CACHED_PRINTED_MESH_BYTES)) };
 }
 
-#[cfg(any(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 pub(super) fn clear_caches() {
     CACHE.with(|cache| cache.borrow_mut().clear());
     PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().clear());

@@ -21,7 +21,7 @@ pub(super) fn validate_legacy_step_export(value: Option<bool>) -> Result<(), Str
 }
 
 impl Request {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn new(revision: u64, specs: Vec<KeycapSpec>, printable: bool) -> Self {
         Self {
             revision,

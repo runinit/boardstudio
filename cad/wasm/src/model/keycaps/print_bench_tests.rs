@@ -1,8 +1,8 @@
 //! Native release benchmark for printable keycap generation (`keycaps::build` in printable mode).
 //!
 //! Run with:
-//! `cargo run --manifest-path cad/Cargo.toml -p boardstudio-cad-wasm --example keycap_print_bench --release`
-use boardstudio_cad_wasm::{
+//! `cargo test --manifest-path cad/Cargo.toml -p boardstudio-cad-wasm --release keycap_print_bench -- --ignored --nocapture`
+use super::{
     NativeKeycapBody, build_keycaps_native, clear_keycap_caches_native, keycap_geometry_key_native,
 };
 use boardstudio_contracts::{KeycapMount, KeycapProfile, KeycapSpec, Pose2, Side, Vec2};
@@ -352,10 +352,12 @@ fn bench_worker_partitions(specs: &[KeycapSpec], iterations: usize, expected: (u
     }
 }
 
-fn main() {
-    let iterations: usize = std::env::args()
-        .nth(1)
-        .map(|arg| arg.parse().expect("iterations"))
+#[test]
+#[ignore = "manual release benchmark: cargo test --manifest-path cad/Cargo.toml -p boardstudio-cad-wasm --release keycap_print_bench -- --ignored --nocapture"]
+fn keycap_print_bench() {
+    let iterations: usize = std::env::var("KEYCAP_BENCH_ITERATIONS")
+        .ok()
+        .and_then(|arg| arg.parse().ok())
         .unwrap_or(5);
     println!(
         "{:<26} {:>4} {:>10} {:>10} {:>9}  digest",
