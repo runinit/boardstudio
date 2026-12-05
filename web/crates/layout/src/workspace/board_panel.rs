@@ -9,9 +9,9 @@ use boardstudio_application::Scope;
 use boardstudio_model::model::{CornerStyle, Operation, OutlineFeature};
 use boardstudio_web_ui_model::{selection::SelectionAdapter, tree, use_app_store};
 use boardstudio_web_ui_shared::{
-    inspector_primitives::{KeyValueRow, PanelSection, StatusBadgeTone, SummaryCard},
+    inspector_primitives::{PanelSection, StatusBadgeTone, SummaryCard},
     objects_tree::SharedObjectsTree,
-    ui::button::{Button, ButtonVariant},
+    ui::icons,
     workbench_actions::WorkbenchActions,
 };
 use dioxus::prelude::*;
@@ -207,16 +207,6 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
                 badge_tone: StatusBadgeTone::Ready,
                 subtitle: outline_subtitle,
                 class: "mb-1".to_owned(),
-                div { class: "mt-2 grid gap-2",
-                    KeyValueRow { label: "Outline".to_owned(), value: mode_label.to_owned() }
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        button_type: "button",
-                        class: "justify-self-start",
-                        onclick: move |_| on_edit_outline.call(()),
-                        "Edit outline"
-                    }
-                }
             }
             section { class: "od-panel-section",
                 SharedObjectsTree {
@@ -242,14 +232,7 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
                         class: if outline_selected { "objects-tree-item is-selected" } else { "objects-tree-item" },
                         onclick: move |_| on_edit_outline.call(()),
                         span { class: "objects-tree-glyph",
-                            svg {
-                                view_box: "0 0 16 16",
-                                fill: "none",
-                                stroke: "currentColor",
-                                stroke_width: "1.3",
-                                "aria-hidden": "true",
-                                path { d: "M3 3h10v10H3zM6 6h4M6 9h4" }
-                            }
+                            icons::Maximize { class: "size-3.5" }
                         }
                         span { class: "objects-tree-label", "Board edge" }
                         span { class: "objects-tree-meta", "{mode_label} · {radius_mm:.1} mm radius" }
@@ -261,14 +244,7 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
                             class: "objects-tree-item pl-4",
                             onclick: move |_| on_edit_outline.call(()),
                             span { class: "objects-tree-glyph",
-                                svg {
-                                    view_box: "0 0 16 16",
-                                    fill: "none",
-                                    stroke: "currentColor",
-                                    stroke_width: "1.3",
-                                    "aria-hidden": "true",
-                                    rect { x: "3", y: "4", width: "10", height: "8", rx: "1" }
-                                }
+                                icons::SlidersHorizontal { class: "size-3.5" }
                             }
                             span { class: "objects-tree-label", "{label}" }
                             span { class: "objects-tree-meta", "{meta}" }

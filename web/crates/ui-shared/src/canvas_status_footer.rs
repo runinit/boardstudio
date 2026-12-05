@@ -283,11 +283,19 @@ pub struct CanvasBottomDockProps {
     /// Optional snap-guide status readout.
     #[props(default)]
     pub snap_guide: Option<String>,
+    /// Optional leading pill content inside the right viewport pill (e.g. Parts generator status/Apply).
+    #[props(default)]
+    pub leading_pill: Option<Element>,
     /// Current view mode (`false` = 2D, `true` = 3D); `None` hides the switch (Case).
     #[props(default)]
     pub view_mode: Option<bool>,
     #[props(default)]
     pub on_view_mode: Option<EventHandler<bool>>,
+    /// Optional Split view toggle (Parts workspace) rendered inside the `2D | 3D` segment.
+    #[props(default)]
+    pub split_view: Option<bool>,
+    #[props(default)]
+    pub on_split_view: Option<EventHandler<()>>,
     #[props(default = 100.0)]
     pub zoom_percent: f64,
     #[props(default = 1.0)]
@@ -390,7 +398,10 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
     let zoom_disabled = using_3d_bridge && !bridge_active;
     let fit_board_disabled = !props.board_available || zoom_disabled;
     let on_toggle_pan = props.on_toggle_pan.filter(|_| !using_3d_bridge);
-    let has_right_controls = show_switch
+    let has_leading_pill = props.leading_pill.is_some();
+    let split_active = props.split_view == Some(true);
+    let has_right_controls = has_leading_pill
+        || show_switch
         || on_toggle_pan.is_some()
         || on_zoom_out.is_some()
         || on_zoom_in.is_some()
@@ -467,23 +478,46 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
             }
             if has_right_controls {
                 div { class: "canvas-dock-pill", role: "group", aria_label: "Canvas view controls",
+                    if let Some(leading) = props.leading_pill {
+                        {leading}
+                    }
                     if show_switch {
-                        ToggleGroup {
-                            aria_label: "View mode",
-                            class: "view-seg",
-                            horizontal: true,
-                            pressed: Some(if view_3d { [1].into_iter().collect() } else { [0].into_iter().collect() }),
-                            on_pressed_change: move |next: HashSet<usize>| {
-                                if let Some(handler) = &on_view_mode {
-                                    if next.contains(&1) {
-                                        handler.call(true);
-                                    } else if next.contains(&0) {
-                                        handler.call(false);
+                        div { class: "view-seg-wrap",
+                            ToggleGroup {
+                                aria_label: "View mode",
+                                class: "view-seg",
+                                horizontal: true,
+                                pressed: Some(if split_active {
+                                    HashSet::new()
+                                } else if view_3d {
+                                    [1].into_iter().collect()
+                                } else {
+                                    [0].into_iter().collect()
+                                }),
+                                on_pressed_change: move |next: HashSet<usize>| {
+                                    if let Some(handler) = &on_view_mode {
+                                        if next.contains(&1) {
+                                            handler.call(true);
+                                        } else if next.contains(&0) {
+                                            handler.call(false);
+                                        }
                                     }
+                                },
+                                ToggleItem { index: 0usize, title: "2D view", "2D" }
+                                ToggleItem { index: 1usize, title: "3D view", "3D" }
+                            }
+                            if let Some(on_split) = props.on_split_view {
+                                span { class: "ctrl-sep", aria_hidden: "true" }
+                                button {
+                                    class: "dock-ctrl parts-split",
+                                    r#type: "button",
+                                    aria_pressed: split_active,
+                                    title: "Split footprint and 3D model",
+                                    onkeydown: crate::keyboard::stop_space_pan,
+                                    onclick: move |_| on_split.call(()),
+                                    "Split"
                                 }
-                            },
-                            ToggleItem { index: 0usize, title: "2D view", "2D" }
-                            ToggleItem { index: 1usize, title: "3D view", "3D" }
+                            }
                         }
                     }
                     if on_zoom_out.is_some() || on_zoom_in.is_some() {
@@ -549,7 +583,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                         }
                         if let Some(fit_board) = on_fit_board {
                             button {
-                                class: "dock-ctrl",
+                                class: "dock-ctrl dock-fit-board",
                                 r#type: "button",
                                 aria_label: "Fit board",
                                 title: "Fit board",
@@ -562,7 +596,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                         }
                         if let Some(fit_selection) = props.on_fit_selection {
                             button {
-                                class: "dock-ctrl",
+                                class: "dock-ctrl dock-fit-selection",
                                 r#type: "button",
                                 aria_label: "Fit selection",
                                 title: "Fit selection",

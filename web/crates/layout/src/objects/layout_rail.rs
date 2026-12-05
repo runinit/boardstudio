@@ -10,6 +10,7 @@ mod types;
 mod view;
 
 pub(super) use feedback::raise_toast;
+pub(super) use tokens::glyph;
 pub(super) use types::GLYPH_ANCHOR;
 pub use types::{
     LayoutTransformRuntime, LayoutTransformTool, RailDeleteAction, RailTarget, ToolActivation,

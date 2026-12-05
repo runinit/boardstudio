@@ -10,7 +10,7 @@ pub(super) fn vec2_fields(
 ) -> Element {
     let on_commit = EventHandler::new(on_commit);
     rsx! {
-        div { class: "grid gap-2.5",
+        div { class: "od-field-row",
             OutlineCoordinate {
                 label: "{label} X",
                 value: value.x,

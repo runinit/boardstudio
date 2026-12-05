@@ -20,6 +20,8 @@ pub fn SelectedDefinition(
                     KeyValueRow { label: "Definition ID".to_owned(), value: info.definition_id.to_owned(), wrap: true }
                     KeyValueRow { label: "Source".to_owned(), value: "BoardStudio assembly preset".to_owned() }
                     KeyValueRow { label: "Composition".to_owned(), value: info.composition_label().to_owned() }
+                    KeyValueRow { label: "Mount".to_owned(), value: info.mount_label().to_owned() }
+                    KeyValueRow { label: "Switch profile".to_owned(), value: format!("{} · from selected part", info.mount_label()) }
                     KeyValueRow { label: "Cutout".to_owned(), value: info.cutout_label().to_owned() }
                     if let Some(entry) = entry.as_ref() {
                         if let Some((width, height)) = envelope_size(&entry.definition) {

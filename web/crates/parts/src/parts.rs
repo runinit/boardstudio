@@ -26,7 +26,7 @@ use boardstudio_web_ui_shared::use_owner_generation;
 mod component_model_editor;
 mod details;
 mod details_logic;
-mod generator_settings;
+pub(crate) mod generator_settings;
 mod model_transform;
 mod module_profile_editor;
 mod modules_catalogue;
@@ -380,11 +380,10 @@ pub fn PartsInspectorPanel(
     #[props(default)] workspace: Option<Signal<boardstudio_web_ui_model::Workspace>>,
     #[props(default)] view_generation: Option<Signal<u64>>,
     #[props(default)] on_created: Option<EventHandler<()>>,
+    #[props(default)] on_open_catalog: Option<EventHandler<()>>,
 ) -> Element {
-    let mut assembly_selection_sig = use_context::<PartsAssemblySelection>().0;
-    let mut assembly_orientation_sig = use_context::<PartsAssemblyOrientation>().0;
-    let mut selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let mut preview_activation = use_context::<PartsPreviewActivation>().0;
+    let assembly_selection_sig = use_context::<PartsAssemblySelection>().0;
+    let assembly_orientation_sig = use_context::<PartsAssemblyOrientation>().0;
     let active_assembly = assembly_selection_sig();
     let catalogue = use_catalogue(&snapshot, &scope);
     let noop_created = use_callback(|_: ()| {});
@@ -469,36 +468,33 @@ pub fn PartsInspectorPanel(
                 if let Some(preset_id) = active_assembly {
                     {
                         let info = assembly_editor::preset_info(preset_id);
+                        let mounting_mode = if info.hotswap { "Hotswap" } else { "Solder" };
+                        let led_orientation = match assembly_orientation_sig() {
+                            assembly_editor::SwitchOrientation::South => "South-facing LED",
+                            assembly_editor::SwitchOrientation::North => "North-facing LED",
+                        };
                         rsx! {
                             boardstudio_web_ui_shared::inspector_primitives::PanelSection {
                                 title: format!("Mounting · {}", info.name),
                                 aria_label: "Assembly mounting",
-                                boardstudio_web_ui_shared::inspector_primitives::ChoiceRow::<bool> {
-                                    aria_label: format!("Mounting mode for {}", info.name),
-                                    value: info.hotswap,
-                                    options: vec![
-                                        (false, "Solder".to_owned()),
-                                        (true, "Hotswap".to_owned()),
-                                    ],
-                                    on_select: move |hotswap| {
-                                        let next = info.with_hotswap(hotswap);
-                                        assembly_selection_sig.set(Some(next));
-                                        selection_generation.with_mut(|v| *v = v.wrapping_add(1));
-                                        preview_activation.with_mut(|v| *v = v.wrapping_add(1));
-                                    },
+                                boardstudio_web_ui_shared::inspector_primitives::KeyValueRow {
+                                    label: "Mounting mode".to_owned(),
+                                    value: mounting_mode.to_owned(),
                                 }
-                                if info.led {
-                                    boardstudio_web_ui_shared::inspector_primitives::ChoiceRow::<assembly_editor::SwitchOrientation> {
-                                        aria_label: "LED orientation".to_owned(),
-                                        value: assembly_orientation_sig(),
-                                        options: vec![
-                                            (assembly_editor::SwitchOrientation::South, "South-facing LED".to_owned()),
-                                            (assembly_editor::SwitchOrientation::North, "North-facing LED".to_owned()),
-                                        ],
-                                        on_select: move |next| {
-                                            assembly_orientation_sig.set(next);
-                                            selection_generation.with_mut(|v| *v = v.wrapping_add(1));
-                                        },
+                                boardstudio_web_ui_shared::inspector_primitives::KeyValueRow {
+                                    label: "LED orientation".to_owned(),
+                                    value: led_orientation.to_owned(),
+                                }
+                                p { class: "od-hint",
+                                    "Mounting is set once, in the Catalog placement footer where you place the part."
+                                }
+                                if let Some(on_open_catalog) = on_open_catalog {
+                                    Button {
+                                        variant: ButtonVariant::Secondary,
+                                        class: "justify-self-start {TOUCH_CLS}",
+                                        onclick: move |_| on_open_catalog.call(()),
+                                        boardstudio_web_ui_shared::ui::icons::Layers { class: "size-3.5" }
+                                        "Change in Catalog"
                                     }
                                 }
                             }
@@ -706,6 +702,12 @@ pub fn PartsPreviewWorkspace(
         catalogue::CatalogueSource::Imported => ProfileDefinitionSource::Imported,
     };
 
+    let preset_cutout = active_assembly.map(|preset| {
+        assembly_editor::preset_info(preset)
+            .cutout_label()
+            .to_owned()
+    });
+
     rsx! {
         PartsMechanicalProfileWorkspace {
             snapshot,
@@ -719,6 +721,7 @@ pub fn PartsPreviewWorkspace(
             recipe_pending,
             recipe_identity,
             preview_title,
+            preset_cutout,
             source,
         }
     }

@@ -24,11 +24,17 @@ pub(super) fn outline_controls(
     };
     let tag_identity = draft.identity.clone();
     let accepted_margin = outline.margin.map(|v| v.to_string()).unwrap_or_default();
+    let outline_custom = placement.outline.excluded
+        || placement.outline.margin.is_some()
+        || placement.outline.allow_body_overhang;
     rsx! {
         PanelAccordion {
             title: "Board outline".to_owned(),
+            aria_label: "Board outline".to_owned(),
             badge: if placement.outline.excluded { "Excluded" } else { "Included" },
-            fieldset { class: "grid min-w-0 gap-[9px] border-0 px-0 pt-0 pb-3", disabled: locked,
+            badge_tone: if placement.outline.excluded { StatusBadgeTone::Warn } else { StatusBadgeTone::Neutral },
+            default_open: outline_custom,
+            div { class: "grid min-w-0 gap-2",
                 CheckboxField {
                     inline: true,
                     label: "Include in outline",
@@ -109,7 +115,7 @@ pub(super) fn outline_controls(
                     },
                     disabled: locked,
                 }
-                small {
+                p { class: "od-hint m-0",
                     "Pad and drill support remains required when a part is excluded or body overhang is allowed."
                 }
             }

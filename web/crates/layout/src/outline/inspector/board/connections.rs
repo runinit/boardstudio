@@ -25,12 +25,12 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
     let selected_pt = canvas_ui.read().selected_point;
     rsx! {
         if !geometry.connections.is_empty() {
-            div {
-                class: "grid gap-1.5 [&_h4]:mt-1.5 [&_h4]:mb-0 [&_h4]:text-xs",
-                role: "group",
-                aria_label: "Outline connections",
-                h4 { "Connections" }
-                for (index, connection) in geometry.connections.iter().enumerate() {
+            SubSection { title: "Connections".to_owned(),
+                div {
+                    class: "grid gap-1.5",
+                    role: "group",
+                    aria_label: "Outline connections",
+                    for (index, connection) in geometry.connections.iter().enumerate() {
                     div {
                         class: "flex items-center gap-1.5 [&>button:first-child]:flex-1 [&>button:first-child]:text-left",
                         key: "outline-connection-{connection.id}",
@@ -77,6 +77,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                         }
                     }
                 }
+                }
             }
         }
         if let (Some(connection_id), Some(before)) = (
@@ -118,7 +119,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                             let point = &connection.points[index];
                             let world = connection_point_world(point, &geometry.outline_parts);
                             rsx! {
-                                h4 { "Connection point {index + 1} of {connection.points.len()}" }
+                                SubSection { title: format!("Connection point {} of {}", index + 1, connection.points.len()),
                                 {
                                     let session = session.clone();
                                     let before = before.clone();
@@ -235,7 +236,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                      }
                                 }
                                 div {
-                                    class: "max-h-[220px] overflow-auto border border-border",
+                                    class: "max-h-[220px] overflow-auto rounded-md border border-border",
                                     role: "group",
                                     aria_label: "Connection points",
                                     for (index, control) in connection.points.iter().enumerate() {
@@ -264,6 +265,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }

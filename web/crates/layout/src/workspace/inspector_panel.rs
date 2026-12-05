@@ -640,9 +640,7 @@ pub fn LayoutInspector(
                 }
             }
             if let Some(outline) = bundle.outline_inspector.clone() {
-                div { class: "-mx-4",
-                    OutlineVersionInspector { outline }
-                }
+                OutlineVersionInspector { outline }
             } else if let Some(view) = ctx.component_inspector.clone() {
                 inspector::LayoutComponentInspector {
                     view,

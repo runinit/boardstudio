@@ -1,4 +1,5 @@
 use super::*;
+use boardstudio_web_ui_shared::inspector_primitives::SubSection;
 
 pub(super) fn mirror_controls(
     owner: &LayoutComponentInspectorOwner,
@@ -24,9 +25,10 @@ pub(super) fn mirror_controls(
 
     rsx! {
         if let Some(mirrored) = relations.part_mirror {
-            PanelAccordion {
+            SubSection {
                 title: "Mirrored half".to_owned(),
                 badge: if mirrored { "Both halves" } else { "Local" },
+                badge_tone: if mirrored { StatusBadgeTone::Ready } else { StatusBadgeTone::Neutral },
                 CheckboxField {
                     inline: true,
                     id: "component-inspector-part-mirror",
@@ -46,18 +48,24 @@ pub(super) fn mirror_controls(
                         }
                     },
                 }
-                p { "A mirrored part edits both halves together and stops at the split axis." }
+                p { class: "od-hint m-0",
+                    "A mirrored part edits both halves together and stops at the split axis."
+                }
             }
         } else if let Some(mirrored_half) = relations.mirrored_half.as_ref() {
-            PanelAccordion {
+            SubSection {
                 title: "Mirrored half".to_owned(),
                 badge: match mirrored_half.state {
                     HalfExceptionState::Linked => "Linked",
                     HalfExceptionState::Local => "Local",
                     HalfExceptionState::Omitted => "Omitted",
                 },
-                div {
-                    p { "This part's state on the mirrored half." }
+                badge_tone: match mirrored_half.state {
+                    HalfExceptionState::Linked => StatusBadgeTone::Ready,
+                    HalfExceptionState::Local | HalfExceptionState::Omitted => StatusBadgeTone::Warn,
+                },
+                p { class: "od-hint m-0", "This part's state on the mirrored half." }
+                div { class: "flex flex-wrap gap-1.5",
                     Button {
                         variant: ButtonVariant::Secondary,
                         id: "component-inspector-mirrored-half-local",

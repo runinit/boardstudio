@@ -1,13 +1,13 @@
 //! Parts workspace root, persistent Parts state, and Parts→PCB handoff handlers.
 use crate::parts::pan_zoom::PartsStagePanZoom;
 use crate::parts::{
-    AttachedModuleNavigation, GeneratorDraftStore, GeneratorPreviewDraft, MatrixPresetId,
-    PartsAssemblyOrientation, PartsAssemblySelection, PartsInspectorPanel, PartsLibraryPanel,
-    PartsPreviewActivation, PartsPreviewWorkspace, PartsQuery, PartsSelection,
-    PartsSelectionGeneration, SwitchOrientation,
+    AttachedModuleNavigation, GeneratorDraftStore, GeneratorPreviewDraft, GeneratorPreviewStatus,
+    MatrixPresetId, PartsAssemblyOrientation, PartsAssemblySelection, PartsInspectorPanel,
+    PartsLibraryPanel, PartsPreviewActivation, PartsPreviewWorkspace, PartsQuery, PartsSelection,
+    PartsSelectionGeneration, SwitchOrientation, generator_settings,
 };
 use crate::preview_logic::{
-    PartsDockViewMode, PartsStageViewLayers, StageLayersSnapshot, Visibility,
+    PartsDockViewMode, PartsStageViewLayers, PartsViewMode, StageLayersSnapshot, Visibility,
     parts_stage_offers_view_switch, toggle_layer_in, visible_hidden,
 };
 pub use crate::workspace_logic::can_admit_mounted_module_to_pcb;
@@ -26,8 +26,7 @@ use boardstudio_web_ui_shared::{
     canvas_status_footer::{CanvasBottomDock, StatusFooter},
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
     stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_separator,
-        stage_view_shelf, use_stage_toolbar_state,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, use_stage_toolbar_state,
     },
     ui::button::{Button, ButtonVariant},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
@@ -44,7 +43,8 @@ pub struct PartsWorkspaceState {
     preview_activation: Signal<u64>,
     view_generation: Signal<u64>,
     generator_draft: Signal<Option<GeneratorPreviewDraft>>,
-    preview_3d: Signal<bool>,
+    view_mode: Signal<PartsViewMode>,
+    last_single_view: Signal<PartsViewMode>,
 }
 
 pub fn use_parts_workspace_state() -> PartsWorkspaceState {
@@ -57,7 +57,8 @@ pub fn use_parts_workspace_state() -> PartsWorkspaceState {
         preview_activation: use_signal(|| 0),
         view_generation: use_signal(|| 0),
         generator_draft: use_signal(|| None),
-        preview_3d: use_signal(|| false),
+        view_mode: use_signal(|| PartsViewMode::Footprint2D),
+        last_single_view: use_signal(|| PartsViewMode::Footprint2D),
     };
     use_context_provider(|| PartsAssemblySelection(state.assembly_selection));
     use_context_provider(|| PartsAssemblyOrientation(state.assembly_orientation));
@@ -93,8 +94,16 @@ impl PartsWorkspaceState {
         self.view_generation
     }
 
-    pub fn preview_3d(self) -> Signal<bool> {
-        self.preview_3d
+    pub fn view_mode(self) -> Signal<PartsViewMode> {
+        self.view_mode
+    }
+
+    pub fn last_single_view(self) -> Signal<PartsViewMode> {
+        self.last_single_view
+    }
+
+    pub fn generator_draft(self) -> Signal<Option<GeneratorPreviewDraft>> {
+        self.generator_draft
     }
 
     pub fn select_mounted_module(mut self, scope: Scope, definition_id: &str) {
@@ -112,31 +121,25 @@ impl PartsWorkspaceState {
 /// whose embedded inline preview keeps its own local controls.
 #[component]
 fn PartsDockViewScope(
-    preview_3d: Signal<bool>,
+    view_mode: Signal<PartsViewMode>,
     stage_layers: PartsStageViewLayers,
     stage_pan_zoom: PartsStagePanZoom,
     children: Element,
 ) -> Element {
-    use_context_provider(|| PartsDockViewMode(preview_3d));
+    use_context_provider(|| PartsDockViewMode(view_mode));
     use_context_provider(|| stage_layers);
     use_context_provider(|| stage_pan_zoom);
     children
 }
 
 #[component]
-fn PartsViewShelf(
-    preview_3d: bool,
-    on_view_mode: EventHandler<bool>,
-    stage_layers: PartsStageViewLayers,
-) -> Element {
+fn PartsViewShelf(view_mode: PartsViewMode, stage_layers: PartsStageViewLayers) -> Element {
     let snapshot = (stage_layers.layers)();
     let visibility = (stage_layers.visibility)();
     let hidden = visible_hidden(&snapshot.definition_id, &visibility);
     let def_id = snapshot.definition_id;
     rsx! {
-        {stage_view_shelf("Part preview mode", preview_3d, on_view_mode, None)}
-        if !preview_3d && !snapshot.layers.is_empty() {
-            {stage_separator()}
+        if view_mode.shows_2d() && !snapshot.layers.is_empty() {
             div {
                 id: "m1-parts-preview-layers-list",
                 class: "layout-toolbar-controls",
@@ -162,7 +165,75 @@ fn PartsViewShelf(
                     }
                 }
             }
+        } else {
+            span { class: "layout-toolbar-note px-1.5", "View mode is set in the bottom dock." }
         }
+    }
+}
+
+#[component]
+fn PartsGeneratorPill(
+    selected: PartsSelection,
+    selection_generation: Signal<u64>,
+    workspace: Signal<Workspace>,
+    mut generator_draft: Signal<Option<GeneratorPreviewDraft>>,
+) -> Element {
+    let runtime = use_app_store().runtime();
+    let active_draft = generator_draft().filter(|draft| {
+        generator_settings::owner_is_current(
+            &draft.owner,
+            &runtime,
+            selected,
+            selection_generation(),
+            workspace(),
+        )
+    });
+    let Some(draft) = active_draft else {
+        return rsx! {};
+    };
+    let (state_attr, label, ready_payload) = match &draft.status {
+        GeneratorPreviewStatus::Pending => ("pending", "Generating preview…", None),
+        GeneratorPreviewStatus::Ready => (
+            "unapplied",
+            "Preview not applied",
+            draft
+                .definition
+                .clone()
+                .map(|def| (draft.owner.clone(), def, draft.changed_parameters.clone())),
+        ),
+        GeneratorPreviewStatus::Failed(_) => ("failed", "Preview failed", None),
+    };
+    rsx! {
+        div { class: "parts-generator", "data-state": "{state_attr}",
+            span { class: "parts-generator-status", role: "status",
+                if state_attr == "pending" {
+                    boardstudio_web_ui_shared::ui::icons::LoaderCircle { class: "animate-spin" }
+                } else {
+                    boardstudio_web_ui_shared::ui::icons::CircleDot {}
+                }
+                span { "{label}" }
+            }
+            if let Some((owner, candidate, changed)) = ready_payload {
+                button {
+                    r#type: "button",
+                    class: "dock-ctrl parts-generator-apply",
+                    aria_label: "Apply generator preview",
+                    onclick: move |_| {
+                        let resolver = generator_settings::generator_apply_resolver(
+                            owner.clone(),
+                            candidate.clone(),
+                            changed.clone(),
+                        );
+                        match runtime.commit("parts-generator-settings", resolver) {
+                            Ok(_) => generator_draft.set(None),
+                            Err(err) => runtime.report(err.to_string()),
+                        }
+                    },
+                    "Apply"
+                }
+            }
+        }
+        span { class: "ctrl-sep", aria_hidden: "true" }
     }
 }
 
@@ -171,8 +242,10 @@ fn PartsBottomDock(
     errors: usize,
     warnings: usize,
     detail: String,
-    view_mode: Option<bool>,
+    parts_view_mode: Option<PartsViewMode>,
     on_view_mode: Option<EventHandler<bool>>,
+    on_split_view: Option<EventHandler<()>>,
+    leading_pill: Option<Element>,
     stage_pan_zoom: PartsStagePanZoom,
 ) -> Element {
     let on_zoom_out = use_callback({
@@ -187,7 +260,10 @@ fn PartsBottomDock(
         let pan_zoom = stage_pan_zoom.clone();
         move |()| pan_zoom.reset()
     });
-    let active_2d = (view_mode != Some(true))
+    let view_mode = parts_view_mode.map(|mode| mode == PartsViewMode::Model3D);
+    let split_view = parts_view_mode.map(|mode| mode == PartsViewMode::Split);
+    let active_2d = parts_view_mode
+        .is_none_or(PartsViewMode::shows_2d)
         .then(|| stage_pan_zoom.active_camera())
         .flatten();
     if let Some((_, cam)) = active_2d {
@@ -204,8 +280,11 @@ fn PartsBottomDock(
                 findings_errors: errors,
                 findings_warnings: warnings,
                 findings_detail: detail,
+                leading_pill,
                 view_mode,
                 on_view_mode,
+                split_view,
+                on_split_view,
                 zoom_percent,
                 zoom_scale_ratio,
                 on_zoom_out: Some(on_zoom_out),
@@ -220,8 +299,11 @@ fn PartsBottomDock(
                 findings_errors: errors,
                 findings_warnings: warnings,
                 findings_detail: detail,
+                leading_pill,
                 view_mode,
                 on_view_mode,
+                split_view,
+                on_split_view,
                 zoom_percent: 100.0,
             }
         }
@@ -292,6 +374,7 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         })
     };
     let on_module_attached = {
+        let runtime = runtime.clone();
         let mut adapter = adapter.clone();
         let parts_selection_generation = state.selection_generation();
         let parts_selection = state.selected();
@@ -338,12 +421,28 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         active_selection_kind.0.set(LayoutSelectionKind::Part);
         bridge.on_board_placed.call(());
     });
-    let mut preview_3d = state.preview_3d();
+    let mut view_mode_sig = state.view_mode();
+    let mut last_single_view = state.last_single_view();
     let assembly_selection = state.assembly_selection();
     let selected = state.selected();
     let selection_key = (current_scope.clone(), selected(), assembly_selection());
-    let mut preview_3d_for_handler = preview_3d;
-    let view_mode_handler = use_callback(move |show_3d: bool| preview_3d_for_handler.set(show_3d));
+    let view_mode_handler = use_callback(move |show_3d: bool| {
+        let next = if show_3d {
+            PartsViewMode::Model3D
+        } else {
+            PartsViewMode::Footprint2D
+        };
+        last_single_view.set(next);
+        view_mode_sig.set(next);
+    });
+    let split_view_handler = use_callback(move |()| {
+        if *view_mode_sig.peek() == PartsViewMode::Split {
+            view_mode_sig.set(*last_single_view.peek());
+        } else {
+            last_single_view.set(*view_mode_sig.peek());
+            view_mode_sig.set(PartsViewMode::Split);
+        }
+    });
     let toolbar_visible = !guide.active
         && current_scope
             .as_ref()
@@ -358,6 +457,9 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let panels = store.panels;
     let on_open_customize = use_callback(move |()| {
         select_panel(panels, Some(PanelSide::Inspector));
+    });
+    let on_open_catalog = use_callback(move |()| {
+        select_panel(panels, Some(PanelSide::Objects));
     });
 
     let (Some(scope), Some(snapshot)) = (current_scope, snapshot) else {
@@ -396,35 +498,26 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             workspace: Some(store.workspace),
             view_generation: Some(state.view_generation()),
             on_created: Some(on_open_customize),
+            on_open_catalog: Some(on_open_catalog),
         }
     };
-    let parts_summary = assembly_selection()
-        .map(assembly_preset_label)
-        .map(str::to_owned)
-        .or_else(|| {
-            selected().and_then(|(_, id)| {
-                let target = id.strip_prefix("module:").unwrap_or(&id);
-                snapshot
-                    .document
-                    .definitions
-                    .iter()
-                    .find(|def| def.id == target)
-                    .map(|def| def.name.clone())
-            })
-        });
     let controller_back = (bridge.controller_back)();
-    // The dock owns the 2D | 3D switch for footprint/assembly previews; a
-    // selected module source preview has no 2D/3D toggle. Reset to 2D whenever
+    // The dock owns the 2D | 3D | Split switch for footprint/assembly previews;
+    // a selected module source preview has no view toggle. Reset to 2D whenever
     // the selected item or assembly preset changes (including across module
     // previews that unmount `PartsPreviewPanel`).
     use_effect(use_reactive((&selection_key,), move |_| {
-        if *preview_3d.peek() {
-            preview_3d.set(false);
+        if *view_mode_sig.peek() != PartsViewMode::Footprint2D {
+            view_mode_sig.set(PartsViewMode::Footprint2D);
+        }
+        if *last_single_view.peek() != PartsViewMode::Footprint2D {
+            last_single_view.set(PartsViewMode::Footprint2D);
         }
     }));
     let offers_view_switch = parts_stage_offers_view_switch(selected(), &scope);
-    let view_mode = offers_view_switch.then_some(preview_3d());
+    let parts_view_mode = offers_view_switch.then_some(view_mode_sig());
     let on_view_mode = offers_view_switch.then_some(view_mode_handler);
+    let on_split_view = offers_view_switch.then_some(split_view_handler);
     let active_group = toolbar_state.active();
     let leading = controller_back.map(|on_back| {
         rsx! {
@@ -436,19 +529,10 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             }
         }
     });
-    let trailing = parts_summary.map(|summary| {
-        rsx! {
-            if offers_view_switch || controller_back.is_some() {
-                {stage_separator()}
-            }
-            span { class: "layout-toolbar-note px-1.5", "{summary}" }
-        }
-    });
     let shelf_content = if active_group == Some("view") && offers_view_switch {
         rsx! {
             PartsViewShelf {
-                preview_3d: preview_3d(),
-                on_view_mode: view_mode_handler,
+                view_mode: view_mode_sig(),
                 stage_layers,
             }
         }
@@ -473,9 +557,19 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         on_toggle: toolbar_state.on_toggle,
         on_close: toolbar_state.on_close,
         leading,
-        trailing,
+        trailing: None,
         shelf_content,
         visible: !guide.active,
+    });
+    let leading_pill = offers_view_switch.then(|| {
+        rsx! {
+            PartsGeneratorPill {
+                selected,
+                selection_generation: state.selection_generation(),
+                workspace: store.workspace,
+                generator_draft: state.generator_draft(),
+            }
+        }
     });
     let presented = presented_findings(&snapshot.scene.findings, &snapshot.document);
     let footer = StatusFooter::from_findings(&presented);
@@ -484,8 +578,10 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             errors: footer.errors,
             warnings: footer.warnings,
             detail: footer.detail,
-            view_mode,
+            parts_view_mode,
             on_view_mode,
+            on_split_view,
+            leading_pill,
             stage_pan_zoom: stage_pan_zoom.clone(),
         }
     };
@@ -495,7 +591,7 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                 Button { variant: ButtonVariant::Secondary, class: "flex-none whitespace-nowrap", onclick: move |_| on_back.call(()), "Back to PCB" }
             }
         }
-        PartsDockViewScope { preview_3d, stage_layers, stage_pan_zoom,
+        PartsDockViewScope { view_mode: view_mode_sig, stage_layers, stage_pan_zoom,
             PartsPreviewWorkspace {
                 snapshot,
                 scope: Some(scope),
@@ -521,19 +617,6 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     }
 }
 
-fn assembly_preset_label(preset: MatrixPresetId) -> &'static str {
-    match preset {
-        MatrixPresetId::MxSolder => "MX Solder",
-        MatrixPresetId::MxHotswap => "MX Hotswap",
-        MatrixPresetId::ChocSolder => "Choc V1 Solder",
-        MatrixPresetId::ChocHotswap => "Choc V1 Hotswap",
-        MatrixPresetId::MxRgb => "MX RGB",
-        MatrixPresetId::ChocRgb => "Choc V1 RGB",
-        MatrixPresetId::MxHotswapRgb => "MX Hotswap RGB",
-        MatrixPresetId::ChocHotswapRgb => "Choc V1 Hotswap RGB",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,7 +624,7 @@ mod tests {
     use dioxus::core::VirtualDom;
 
     #[test]
-    fn parts_view_shelf_exposes_preview_layers_in_2d_only() {
+    fn parts_view_shelf_exposes_preview_layers_in_2d_and_split() {
         fn host_2d() -> Element {
             let layers = use_signal(|| StageLayersSnapshot {
                 definition_id: "mx".to_owned(),
@@ -552,11 +635,9 @@ mod tests {
                 }],
             });
             let visibility = use_signal(Visibility::default);
-            let on_view_mode = use_callback(|_: bool| {});
             rsx! {
                 PartsViewShelf {
-                    preview_3d: false,
-                    on_view_mode,
+                    view_mode: PartsViewMode::Split,
                     stage_layers: PartsStageViewLayers { layers, visibility },
                 }
             }
@@ -574,20 +655,23 @@ mod tests {
     }
 
     #[test]
-    fn parts_bottom_dock_connects_2d_zoom_and_fit_controls() {
+    fn parts_bottom_dock_connects_2d_zoom_split_and_fit_controls() {
         fn host() -> Element {
             let stage_pan_zoom = PartsStagePanZoom::new();
             let owner = dioxus::dioxus_core::current_scope_id();
             let mut active = stage_pan_zoom.active_view_box;
             active.set(Some((owner, "-10 -10 20 20".to_owned())));
             let on_view_mode = use_callback(|_: bool| {});
+            let on_split_view = use_callback(|()| {});
             rsx! {
                 PartsBottomDock {
                     errors: 0,
                     warnings: 0,
                     detail: String::new(),
-                    view_mode: Some(false),
+                    parts_view_mode: Some(PartsViewMode::Split),
                     on_view_mode: Some(on_view_mode),
+                    on_split_view: Some(on_split_view),
+                    leading_pill: None,
                     stage_pan_zoom,
                 }
             }

@@ -178,7 +178,7 @@ pub(crate) mod ui {
     use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
     use boardstudio_web_ui_shared::ui::{
         alert::{Alert, AlertVariant},
-        button::Button,
+        button::{Button, ButtonSize, ButtonVariant},
         spinner::Spinner,
     };
     use dioxus::prelude::*;
@@ -197,6 +197,7 @@ pub(crate) mod ui {
         recipe_pending: bool,
         recipe_identity: String,
         preview_title: Option<String>,
+        #[props(default)] preset_cutout: Option<String>,
         source: ProfileDefinitionSource,
     ) -> Element {
         let mut editing = use_signal(|| false);
@@ -210,9 +211,11 @@ pub(crate) mod ui {
                 }
             };
         }
-        rsx! {
-            section { "aria-label": "Mechanical fit profile",
-                Button { onclick: {
+        let header_action = rsx! {
+            Button {
+                variant: ButtonVariant::Secondary,
+                size: ButtonSize::Sm,
+                onclick: {
                     let scope = scope.clone();
                     let id = definition.id.clone();
                     move |_| {
@@ -220,12 +223,17 @@ pub(crate) mod ui {
                         selection.set(Some((scope.clone(), id.clone())));
                         editing.set(true);
                     }
-                }, if profile_defined { "Edit profile" } else { "Define profile" } }
+                },
+                if profile_defined { "Edit profile" } else { "Define profile" }
             }
+        };
+        rsx! {
             PartsPreviewPanel {
                 definition: Some(Rc::new(preview_definition.unwrap_or_else(|| definition.clone()))),
                 recipe, recipe_error, recipe_pending, recipe_identity, preview_title,
                 scope, snapshot_token: snapshot.token, generator_draft,
+                header_action: Some(header_action),
+                preset_cutout,
             }
         }
     }

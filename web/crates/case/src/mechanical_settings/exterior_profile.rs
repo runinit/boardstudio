@@ -6,8 +6,7 @@
 use super::{Fields, MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{CherryLipSpec, ExteriorProfileSpec};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
-use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
-use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
+use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, PanelAccordion};
 use dioxus::prelude::*;
 
 /// Steepest customizable typing angle the wedge compiler accepts; mirrors
@@ -108,24 +107,19 @@ pub(crate) fn ExteriorProfileSection(
                         move |value| commit_profile(send, with_typing_angle(&profile, value))
                     },
                 }
-                div { class: "flex flex-wrap gap-1.5", role: "group", "aria-label": "Quick typing angles",
-                    for (label, angle) in TYPING_ANGLE_PRESETS {
-                        Button {
-                            variant: if (profile.typing_angle_deg - angle).abs() < 1e-6 {
-                                ButtonVariant::Default
-                            } else {
-                                ButtonVariant::Secondary
-                            },
-                            size: ButtonSize::Sm,
-                            aria_label: "Set typing angle to {label}",
-                            aria_pressed: (profile.typing_angle_deg - angle).abs() < 1e-6,
-                            onclick: {
-                                let profile = profile.clone();
-                                move |_| commit_profile(send, with_typing_angle(&profile, angle))
-                            },
-                            "{label}"
+                ChoiceRow::<i32> {
+                    aria_label: "Quick typing angles".to_owned(),
+                    value: (profile.typing_angle_deg * 10.0).round() as i32,
+                    options: TYPING_ANGLE_PRESETS
+                        .iter()
+                        .map(|(label, angle)| ((*angle * 10.0).round() as i32, (*label).to_owned()))
+                        .collect(),
+                    on_select: {
+                        let profile = profile.clone();
+                        move |tenths| {
+                            commit_profile(send, with_typing_angle(&profile, f64::from(tenths) / 10.0));
                         }
-                    }
+                    },
                 }
                 ToggleField {
                     label: "Limit front chin height",

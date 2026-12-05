@@ -1,3 +1,4 @@
+use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoiceGrid};
 use super::*;
 use boardstudio_model::model::{BATTERY_PRESETS, Vec3};
 
@@ -41,33 +42,96 @@ pub(crate) fn DiagnosticsSection(
 }
 
 #[component]
-pub(super) fn ConstructionSection(
+pub(super) fn ConstructionPresetSection(
     config: Rc<MechanicalConfiguration>,
     source: Source,
-    show_secondary: bool,
     banner: Element,
     editable: bool,
     send: Sender,
 ) -> Element {
     rsx! {
-        PanelSection { title: "Construction".to_owned(),
+        PanelSection { title: "Construction preset".to_owned(),
             {banner}
             if source.mechanical_state == MechanicalState::Auto {
                 Callout { "Auto-generated defaults · edits save to project" }
             }
             Fields { editable,
-                SelectField::<PlateMethod> { label: "Plate method", value: config.method.clone(), options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
-                SelectField::<MechanicalMount> { label: "Mount style", value: config.mount.clone(), options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
-                SelectField::<MechanicalBottomStyle> { label: "Bottom construction", value: config.bottom_style.clone().unwrap_or(MechanicalBottomStyle::Shell), disabled: config.mount == MechanicalMount::Gasket,
-                    options: vec![(MechanicalBottomStyle::Shell, "Tray shell".into()), (MechanicalBottomStyle::Sheet, "Flat sheet".into())],
-                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetBottomStyle(v)) }
-                if config.bottom_style == Some(MechanicalBottomStyle::Sheet) {
-                    ToggleField { label: "Add middle frame", checked: config.middle_frame.unwrap_or(false), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMiddleFrame(v)) }
+                architecture::PresetStrip { config, send }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn ArchitectureSectionAccordion(
+    config: Rc<MechanicalConfiguration>,
+    show_secondary: bool,
+    editable: bool,
+    send: Sender,
+) -> Element {
+    rsx! {
+        PanelAccordion { title: "Architecture & mount".to_owned(), default_open: true,
+            Fields { editable,
+                architecture::ArchitectureSection { config, send, hydrated: show_secondary }
+            }
+        }
+    }
+}
+
+const PROCESS_CARDS: [(PlateMethod, &str, &str, CaseSectionDiagram); 4] = [
+    (
+        PlateMethod::Printed,
+        "3D printed",
+        "FDM / SLA / MJF polymer",
+        CaseSectionDiagram::ProcessPrinted,
+    ),
+    (
+        PlateMethod::Cnc,
+        "CNC machined",
+        "Milled metal or plastic",
+        CaseSectionDiagram::ProcessCnc,
+    ),
+    (
+        PlateMethod::CutSheet,
+        "Cut sheet",
+        "Laser or waterjet sheet",
+        CaseSectionDiagram::CutSheet,
+    ),
+    (
+        PlateMethod::PcbFr4,
+        "PCB FR-4",
+        "Stacked FR-4 boards",
+        CaseSectionDiagram::Fr4,
+    ),
+];
+
+#[component]
+pub(super) fn ProcessManufacturingSection(
+    owner: ScopedOwner,
+    config: Rc<MechanicalConfiguration>,
+    assembly: Option<Rc<MechanicalAssembly>>,
+    editable: bool,
+    send: Sender,
+) -> Element {
+    let options = PROCESS_CARDS
+        .into_iter()
+        .map(|(method, label, detail, diagram)| VisualChoice::new(method, label, detail, diagram))
+        .collect();
+    rsx! {
+        PanelAccordion { title: "Process & manufacturing".to_owned(), default_open: false,
+            Fields { editable,
+                VisualChoiceGrid::<PlateMethod> {
+                    label: "Manufacturing process",
+                    hint: "Default process for case parts",
+                    selected: Some(config.method.clone()),
+                    options,
+                    on_select: move |method| send.send(MechanicalSettingsPatch::SetMethod(method)),
                 }
-                ToggleField { label: "Integrate plate frame into case", checked: config.integrated_plate_frame,
-                    disabled_reason: (config.mount == MechanicalMount::Gasket).then(|| "Not available for a gasket mount.".to_owned()),
-                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetIntegratedPlateFrame(v)) }
-                architecture::ArchitectureSection { architecture: config.architecture.clone(), tray_profile: config.tray_profile, tray_rim_height: config.tray_rim_height, send, hydrated: show_secondary }
+            }
+            DisclosureCard {
+                title: "Per-part overrides & JLCPCB presets".to_owned(),
+                default_open: false,
+                LazyManufacturingSection { owner, config, assembly, editable, send }
             }
         }
     }
@@ -154,7 +218,7 @@ pub(super) fn OpeningsHardwareSection(
 ) -> Element {
     let openings = config.openings.as_deref().unwrap_or_default();
     rsx! {
-        PanelAccordion { title: "Openings & hardware".to_owned(), default_open: false,
+        PanelAccordion { title: "Openings, battery & hardware".to_owned(), default_open: false,
             SubSection {
                 title: "Battery".to_owned(),
                 badge: config.battery.is_some().then(|| "Enabled".to_owned()),

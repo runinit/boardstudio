@@ -298,7 +298,7 @@ pub(super) fn placement_preview(
                                     }
                                 }
                             }
-                            text { transform: "scale(1,-1)", text_anchor: "middle", class: "pointer-events-none fill-geometry-label font-mono", style: "font-size:{preview_label_font}px", x: "0", y: "{preview_label_y}", "{reference}" }
+                            text { transform: "scale(1,-1)", text_anchor: "middle", class: "pointer-events-none fill-geometry-label font-sans [font-variant-numeric:tabular-nums]", style: "font-size:{preview_label_font}px", x: "0", y: "{preview_label_y}", "{reference}" }
                         }
                     }
                 };

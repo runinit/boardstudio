@@ -200,7 +200,8 @@ pub fn LayoutAlignToolbar(
                         close_layout_command_menu(open_menu);
                         align.on_align.call(command);
                     },
-                    "{command.label()}"
+                    {align_icon(command)}
+                    span { "{command.label()}" }
                 }
             }
         }
@@ -211,12 +212,25 @@ pub fn LayoutAlignToolbar(
                     close_layout_command_menu(open_menu);
                     on_show_relationships.call(());
                 },
-                "Relationships"
+                boardstudio_web_ui_shared::ui::icons::Link {}
+                span { "Relationships" }
             }
         }
         if let Some(reason) = align.disabled_reason.as_deref() {
             span { class: "layout-toolbar-note", "{reason}" }
         }
+    }
+}
+
+fn align_icon(command: AlignCommand) -> Element {
+    use boardstudio_web_ui_shared::ui::icons;
+    match command {
+        AlignCommand::Left => rsx! { icons::AlignLeft {} },
+        AlignCommand::CenterX => rsx! { icons::AlignCenter {} },
+        AlignCommand::Right => rsx! { icons::AlignRight {} },
+        AlignCommand::Top => rsx! { icons::AlignTop {} },
+        AlignCommand::CenterY => rsx! { icons::AlignMiddle {} },
+        AlignCommand::Bottom => rsx! { icons::AlignBottom {} },
     }
 }
 

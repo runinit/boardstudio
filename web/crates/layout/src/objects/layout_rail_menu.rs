@@ -1,5 +1,5 @@
 //! Contextual transform controls for the Layout shelf and the PCB inline lane.
-use super::layout_rail::LayoutTransformTool;
+use super::layout_rail::{GLYPH_ANCHOR, LayoutTransformTool, glyph};
 use super::workspace_state::{LayoutCommandMenu, close_layout_command_menu};
 use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 use dioxus::prelude::*;
@@ -113,7 +113,8 @@ pub fn LayoutTransformToolbar(
                         actions.on_selection_kind.call(LayoutSelectionKind::Row);
                     }
                 },
-                "{position_label}"
+                boardstudio_web_ui_shared::ui::icons::SlidersHorizontal {}
+                span { "{position_label}" }
             }
             for (tool, label, enabled) in tools {
                 button {
@@ -132,12 +133,34 @@ pub fn LayoutTransformToolbar(
                         close_layout_command_menu(open_menu);
                         actions.on_transform_tool.call(tool);
                     },
-                    "{tool.label()}"
+                    {transform_tool_icon(tool)}
+                    span { "{tool.label()}" }
                 }
             }
         }
         if !position_available && actions.pointer_tools_visible {
             span { class: "layout-toolbar-note", "Select a matrix, row, column, key or part to edit its transform." }
         }
+    }
+}
+
+fn transform_tool_icon(tool: LayoutTransformTool) -> Element {
+    match tool {
+        LayoutTransformTool::Origin => rsx! {
+            boardstudio_web_ui_shared::ui::icons::Crosshair {}
+        },
+        LayoutTransformTool::Anchor => rsx! {
+            svg { view_box: "-8 -8 16 16", "aria-hidden": "true",
+                path {
+                    d: "{GLYPH_ANCHOR}",
+                    style: "fill:none;stroke:currentColor;stroke-width:1.5px;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke",
+                }
+            }
+        },
+        other => rsx! {
+            svg { view_box: "-8 -8 16 16", "aria-hidden": "true",
+                {glyph(other, false, 0.0, "currentColor")}
+            }
+        },
     }
 }

@@ -410,7 +410,8 @@ fn LayoutAddControls(
                     close_layout_command_menu(open_menu);
                     on_add_matrix.call(());
                 },
-                "Matrix"
+                boardstudio_web_ui_shared::ui::icons::Plus {}
+                span { "Matrix" }
             }
             button {
                 r#type: "button",
@@ -421,7 +422,8 @@ fn LayoutAddControls(
                     close_layout_command_menu(open_menu);
                     on_mirror_half.call(());
                 },
-                "Mirror half"
+                boardstudio_web_ui_shared::ui::icons::ArrowLeftRight {}
+                span { "Mirror half" }
             }
             button {
                 r#type: "button",
@@ -433,7 +435,8 @@ fn LayoutAddControls(
                         browse.call(());
                     }
                 },
-                "Part…"
+                boardstudio_web_ui_shared::ui::icons::Plus {}
+                span { "Part…" }
             }
             button {
                 r#type: "button",
@@ -442,7 +445,8 @@ fn LayoutAddControls(
                     close_layout_command_menu(open_menu);
                     on_open_outline.call(());
                 },
-                "Outline…"
+                boardstudio_web_ui_shared::ui::icons::SlidersHorizontal {}
+                span { "Outline…" }
             }
         }
     }
@@ -484,7 +488,8 @@ fn LayoutViewControls(mut handles: Signal<bool>) -> Element {
             button {
                 r#type: "button", class: "layout-toolbar-control", aria_pressed: handles_visible,
                 onclick: move |_| handles.set(!handles_visible),
-                "Canvas handles"
+                boardstudio_web_ui_shared::ui::icons::Layers {}
+                span { "Canvas handles" }
             }
         }
     }
@@ -1161,7 +1166,7 @@ mod stage_chrome_tests {
                 );
             }
             assert_eq!(
-                rendered.contains("left:112px;top:128px"),
+                rendered.contains("left:112px;top:116px"),
                 projector_attached
             );
         }

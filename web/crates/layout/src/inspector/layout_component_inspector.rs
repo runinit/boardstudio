@@ -29,6 +29,7 @@ use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
 use boardstudio_web_ui_shared::ui::checkbox::CheckboxState;
 use boardstudio_web_ui_shared::ui::field::FieldError;
+use boardstudio_web_ui_shared::ui::icons;
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -345,6 +346,9 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     } else {
         StatusBadgeTone::Neutral
     };
+    let has_placement = (!group_selection && !layout_binding.layouts.is_empty())
+        || relations.part_mirror.is_some()
+        || relations.mirrored_half.is_some();
     rsx! {
         div {
             class: "grid min-w-0",
@@ -384,23 +388,25 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                     FieldError { "{message}" }
                 }
             }
-            PanelSection { title: "Placement".to_owned(),
-                if !group_selection && !layout_binding.layouts.is_empty() {
-                    {
-                        properties::layout_assignment(
-                            layout_binding,
-                            layout_choice,
-                            owner.clone(),
-                            props.on_action,
-                        )
+            if has_placement {
+                PanelSection { title: "Placement".to_owned(),
+                    if !group_selection && !layout_binding.layouts.is_empty() {
+                        {
+                            properties::layout_assignment(
+                                layout_binding,
+                                layout_choice,
+                                owner.clone(),
+                                props.on_action,
+                            )
+                        }
                     }
+                    {mirrors}
                 }
-                {mirrors}
-                {anchors}
-                if !group_selection {
-                    {outline}
-                    {constraint}
-                }
+            }
+            {anchors}
+            if !group_selection {
+                {outline}
+                {constraint}
             }
             if !relations.relationship_summary.is_empty() {
                 PanelSection { title: "Relations".to_owned(),
@@ -414,12 +420,13 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                 }
             }
             PanelSection { title: "Part library & wiring".to_owned(),
-                div { class: "flex flex-wrap gap-2",
+                div { class: "flex flex-wrap gap-1.5",
                     if let Some(on_browse_parts) = props.on_browse_parts {
                         Button {
                             variant: ButtonVariant::Secondary,
                             button_type: "button",
                             onclick: move |_| on_browse_parts.call(()),
+                            icons::Layers {}
                             "Open in Parts"
                         }
                     }
@@ -435,6 +442,7 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                                 })
                             }
                         },
+                        icons::Link {}
                         "Edit electrical connections"
                     }
                 }

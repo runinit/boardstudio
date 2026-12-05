@@ -7,6 +7,7 @@ use boardstudio_web_ui_model::{
     handoffs::{MatrixPresetId, SwitchOrientation},
 };
 use dioxus::prelude::*;
+use std::collections::BTreeSet;
 
 /// Data source for the existing Layout matrix-placement lifecycle. Saved
 /// assembly recipes carry only their source definitions; Core still validates
@@ -67,9 +68,10 @@ pub enum GeneratorPreviewStatus {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratorPreviewDraft {
-    pub(super) owner: GeneratorEditOwner,
-    pub(super) definition: Option<PartDefinition>,
-    pub(super) status: GeneratorPreviewStatus,
+    pub(crate) owner: GeneratorEditOwner,
+    pub(crate) definition: Option<PartDefinition>,
+    pub(crate) changed_parameters: BTreeSet<String>,
+    pub(crate) status: GeneratorPreviewStatus,
 }
 
 #[derive(Clone, Copy)]

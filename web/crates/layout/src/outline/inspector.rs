@@ -3,12 +3,13 @@ use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant
 
 use super::overlays::OutlineCoordinate;
 use super::state::{OutlineInspectorData, OutlineSession};
-use boardstudio_model::model::{CornerStyle, EditPhase, Vec2};
+use boardstudio_model::model::{EditPhase, Vec2};
 use boardstudio_web_layout_core::outline::OutlineActionKind;
 use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 
 use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_shared::dom;
+use boardstudio_web_ui_shared::inspector_primitives::{PanelSection, SubSection};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
 
@@ -29,15 +30,7 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
         .clone()
         .unwrap_or_default();
     let perimeter = outline.geometry.perimeter.clone();
-    let corner_value = match outline.settings.settings.corners {
-        CornerStyle::Sharp => "sharp",
-        CornerStyle::Fillet => "fillet",
-        CornerStyle::Chamfer => "chamfer",
-    };
     let active_selection = use_memo(use_reactive((&active_value,), |(value,)| Some(value)));
-    let corner_selection = use_memo(use_reactive((&corner_value,), |(value,)| {
-        Some(value.to_owned())
-    }));
     let point_attachment = use_memo(use_reactive(
         (&outline.geometry.connections,),
         move |(connections,)| {
@@ -74,142 +67,145 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
         .map(|perimeter| perimeter.points.len())
         .unwrap_or_default();
     rsx! {
-                    if perimeter_open() {
-                        if let Some(perimeter) = perimeter.as_ref() {
-                            section {
-                                class: "min-h-0 border-b border-border px-4 py-3.5 [&>p]:my-2 [&>p]:text-muted-foreground",
-                                "aria-label": "Perimeter",
-                                onkeydown: {
-                                    let mut selected_context = session.selected_context;
-                                    let scope = session.scope.clone();
-                                    let board_id = session.board_id.clone();
-                                    move |event: KeyboardEvent| {
-                                        crate::objects::stop_space_pan(event.clone());
-                                        if event.data().key().to_string() != "Escape" {
-                                            return;
-                                        }
-                                        event.prevent_default();
-                                        event.stop_propagation();
-                                        let Some(selected) = selected_context.read().clone() else {
-                                            return;
-                                        };
-                                        if selected.scope != scope
-                                            || !matches!(
-                                                selected.context,
-                                                crate::objects::TreeContext::Outline { board_id: selected_board }
-                                                if selected_board == board_id
+        if perimeter_open() {
+            if let Some(perimeter) = perimeter.as_ref() {
+                div {
+                    class: "grid min-w-0",
+                    onkeydown: {
+                        let mut selected_context = session.selected_context;
+                        let scope = session.scope.clone();
+                        let board_id = session.board_id.clone();
+                        move |event: KeyboardEvent| {
+                            crate::objects::stop_space_pan(event.clone());
+                            if event.data().key().to_string() != "Escape" {
+                                return;
+                            }
+                            event.prevent_default();
+                            event.stop_propagation();
+                            let Some(selected) = selected_context.read().clone() else {
+                                return;
+                            };
+                            if selected.scope != scope
+                                || !matches!(
+                                    selected.context,
+                                    crate::objects::TreeContext::Outline { board_id: selected_board }
+                                    if selected_board == board_id
+                                )
+                            {
+                                return;
+                            }
+                            selected_context
+                                .set(
+                                    Some(crate::objects::ScopedTreeContext {
+                                        scope: scope.clone(),
+                                        context: crate::objects::TreeContext::Board {
+                                            board_id: board_id.clone(),
+                                        },
+                                    }),
+                                );
+                            let focus_context = selected_context;
+                            let focus_scope = scope.clone();
+                            let focus_board_id = board_id.clone();
+                            spawn(async move {
+                                platform::sleep(0).await;
+                                if !focus_context
+                                    .read()
+                                    .as_ref()
+                                    .is_some_and(|selected| {
+                                        selected.scope == focus_scope
+                                            && matches!(
+                                                &selected.context,
+                                                crate::objects::TreeContext::Board { board_id }
+                                                if board_id == &focus_board_id
                                             )
-                                        {
-                                            return;
+                                    })
+                                {
+                                    return;
+                                }
+                                if let Some(input) =
+                                    dom::query("input[aria-label='Board name']")
+                                {
+                                    dom::focus(&input);
+                                }
+                            });
+                        }
+                    },
+                    PanelSection {
+                        title: "Perimeter".to_owned(),
+                        aria_label: "Perimeter",
+                        badge: format!("{point_count} pts"),
+                        div { class: "flex items-center justify-between gap-2",
+                            p { class: "od-hint",
+                                if outline.versions.active_version_id.is_some() {
+                                    "Fixed copy. Changes save as you edit."
+                                } else {
+                                    "First point change creates and activates a fixed copy."
+                                }
+                            }
+                            Button {
+                                variant: ButtonVariant::Secondary,
+                                button_type: "button",
+                                class: "flex-none",
+                                disabled: !enabled,
+                                onclick: move |_| perimeter_open.set(false),
+                                "Done"
+                            }
+                        }
+                        SubSection { title: format!("Point {} of {point_count}", point_index + 1),
+                            div { class: "od-field-row",
+                                OutlineCoordinate {
+                                    key: format!("{:?}:{:?}:{point_index}:x", session.scope, perimeter.target),
+                                    label: format!("Point {} X", point_index + 1),
+                                    value: point.x,
+                                    editable: enabled,
+                                    on_commit: {
+                                        let session = session.clone();
+                                        let target = perimeter.target.clone();
+                                        let mut points = perimeter.points.clone();
+                                        let world_points = perimeter.canvas_points.clone();
+                                        let anchor = perimeter.anchor;
+                                        move |value| {
+                                            if let (Some(point), Some(world)) = (
+                                                points.get_mut(point_index),
+                                                world_points.get(point_index),
+                                            ) {
+                                                let next = Vec2 { x: value, y: world.y };
+                                                *point = anchor.map_or(next, |anchor| anchor.local(next));
+                                            }
+                                            commit_perimeter_points(&session, &target, &points, point_index);
                                         }
-                                        selected_context
-                                            .set(
-                                                Some(crate::objects::ScopedTreeContext {
-                                                    scope: scope.clone(),
-                                                    context: crate::objects::TreeContext::Board {
-                                                        board_id: board_id.clone(),
-                                                    },
-                                                }),
-                                            );
-                                        let focus_context = selected_context;
-                                        let focus_scope = scope.clone();
-                                        let focus_board_id = board_id.clone();
-                                        spawn(async move {
-                                            platform::sleep(0).await;
-                                            if !focus_context
-                                                .read()
-                                                .as_ref()
-                                                .is_some_and(|selected| {
-                                                    selected.scope == focus_scope
-                                                        && matches!(
-                                                            &selected.context,
-                                                            crate::objects::TreeContext::Board { board_id }
-                                                            if board_id == &focus_board_id
-                                                        )
-                                                })
-                                            {
-                                                return;
-                                            }
-                                            if let Some(input) =
-                                                dom::query("input[aria-label='Board name']")
-                                            {
-                                                dom::focus(&input);
-                                            }
-                                        });
-                                    }
-                                },
-                                div { class: "flex items-center justify-between gap-2",
-                                    h2 { class: "m-0 text-[16px]! font-semibold!", "Perimeter" }
-                                    Button {
-                                        variant: ButtonVariant::Secondary,
-                                        button_type: "button",
-                                        disabled: !enabled,
-                                        onclick: move |_| perimeter_open.set(false),
-                                        "Done"
-                                    }
+                                    },
                                 }
-                                p {
-                                    if outline.versions.active_version_id.is_some() {
-                                        "This outline stays fixed when components move. Changes save as you edit."
-                                    } else {
-                                        "The first point change creates and activates a fixed copy. Generated stays available."
-                                    }
-                                }
-                                h3 { class: "mt-4 mb-2 text-[13px] font-semibold", "Point {point_index + 1} of {point_count}" }
-                                div { class: "grid gap-2.5",
-                                    OutlineCoordinate {
-                                        key: format!("{:?}:{:?}:{point_index}:x", session.scope, perimeter.target),
-                                        label: format!("Point {} X mm", point_index + 1),
-                                        value: point.x,
-                                        editable: enabled,
-                                        on_commit: {
-                                            let session = session.clone();
-                                            let target = perimeter.target.clone();
-                                            let mut points = perimeter.points.clone();
-                                            let world_points = perimeter.canvas_points.clone();
-                                            let anchor = perimeter.anchor;
-                                            move |value| {
-                                                if let (Some(point), Some(world)) = (
-                                                    points.get_mut(point_index),
-                                                    world_points.get(point_index),
-                                                ) {
-                                                    let next = Vec2 { x: value, y: world.y };
-                                                    *point = anchor.map_or(next, |anchor| anchor.local(next));
-                                                }
-                                                commit_perimeter_points(&session, &target, &points, point_index);
+                                OutlineCoordinate {
+                                    key: format!("{:?}:{:?}:{point_index}:y", session.scope, perimeter.target),
+                                    label: format!("Point {} Y", point_index + 1),
+                                    value: point.y,
+                                    editable: enabled,
+                                    on_commit: {
+                                        let session = session.clone();
+                                        let target = perimeter.target.clone();
+                                        let mut points = perimeter.points.clone();
+                                        let world_points = perimeter.canvas_points.clone();
+                                        let anchor = perimeter.anchor;
+                                        move |value| {
+                                            if let (Some(point), Some(world)) = (
+                                                points.get_mut(point_index),
+                                                world_points.get(point_index),
+                                            ) {
+                                                let next = Vec2 { x: world.x, y: value };
+                                                *point = anchor.map_or(next, |anchor| anchor.local(next));
                                             }
-                                        },
-                                    }
-                                    OutlineCoordinate {
-                                        key: format!("{:?}:{:?}:{point_index}:y", session.scope, perimeter.target),
-                                        label: format!("Point {} Y mm", point_index + 1),
-                                        value: point.y,
-                                        editable: enabled,
-                                        on_commit: {
-                                            let session = session.clone();
-                                            let target = perimeter.target.clone();
-                                            let mut points = perimeter.points.clone();
-                                            let world_points = perimeter.canvas_points.clone();
-                                            let anchor = perimeter.anchor;
-                                            move |value| {
-                                                if let (Some(point), Some(world)) = (
-                                                    points.get_mut(point_index),
-                                                    world_points.get(point_index),
-                                                ) {
-                                                    let next = Vec2 { x: world.x, y: value };
-                                                    *point = anchor.map_or(next, |anchor| anchor.local(next));
-                                                }
-                                                commit_perimeter_points(&session, &target, &points, point_index);
-                                            }
-                                        },
-                                    }
+                                            commit_perimeter_points(&session, &target, &points, point_index);
+                                        }
+                                    },
                                 }
-                                div { class: "my-3 flex flex-wrap gap-2",
-                                    Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
-    disabled: !enabled,
-    aria_label: "Insert after {point_index + 1}",
-    onclick: {
+                            }
+                            div { class: "flex flex-wrap gap-2",
+                                Button { variant: ButtonVariant::Secondary,
+                                    button_type: "button",
+                                    disabled: !enabled,
+                                    aria_label: "Insert after {point_index + 1}",
+                                    onclick: {
                                         let session = session.clone();
                                         let target = perimeter.target.clone();
                                         let mut points = perimeter.points.clone();
@@ -223,15 +219,13 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                                             commit_perimeter_points(&session, &target, &points, point_index);
                                         }
                                     },
-
-                                        "Insert after"
-
-                                     }
-                                    Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
-    disabled: !enabled || point_count <= 3,
-    aria_label: "Remove point {point_index + 1}",
-    onclick: {
+                                    "Insert after"
+                                }
+                                Button { variant: ButtonVariant::Secondary,
+                                    button_type: "button",
+                                    disabled: !enabled || point_count <= 3,
+                                    aria_label: "Remove point {point_index + 1}",
+                                    onclick: {
                                         let session = session.clone();
                                         let target = perimeter.target.clone();
                                         let mut points = perimeter.points.clone();
@@ -242,59 +236,59 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                                             commit_perimeter_points(&session, &target, &points, point_index);
                                         }
                                     },
-
-                                        "Remove point"
-
-                                     }
-                                }
-                                div {
-                                    class: "max-h-[220px] overflow-auto border border-border",
-                                    role: "group",
-                                    aria_label: "Outline points",
-                                    div {
-                                        class: "sticky top-0 grid grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 bg-card px-2 py-1.5 text-xs font-semibold text-muted-foreground",
-                                        aria_hidden: "true",
-                                        span { "Point" }
-                                        span { "X · mm" }
-                                        span { "Y · mm" }
-                                    }
-                                    for (index, point) in perimeter.canvas_points.iter().enumerate() {
-                                        ToggleGroup {
-                                            class: "w-full! rounded-none! p-0!",
-                                            aria_label: "Select outline point {index + 1}",
-                                            pressed: Some(
-                                                if index == point_index {
-                                                    std::collections::HashSet::from([0usize])
-                                                } else {
-                                                    std::collections::HashSet::new()
-                                                },
-                                            ),
-                                            on_pressed_change: move |_| canvas_ui.write().selected_point = index,
-                                            ToggleItem {
-                                                class: "grid! w-full! grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] gap-2 rounded-none! px-2 py-1.5 text-left text-xs! font-normal! tabular-nums max-[760px]:min-h-control-touch",
-                                                index: 0usize,
-                                                key: "outline-point-{index}",
-                                                aria_label: "Select outline point {index + 1}",
-                                                span { "{index + 1}" }
-                                                span { "{point.x:.3}" }
-                                                span { "{point.y:.3}" }
-                                            }
-                                        }
-                                    }
-                                }
-                                if let Some(message) = session
-                                    .feedback
-                                    .as_ref()
-                                    .and_then(|feedback| feedback.message.as_ref())
-                                {
-                                    Alert { variant: AlertVariant::Destructive,AlertDescription {  "Outline change failed: {message}"  } }
+                                    "Remove point"
                                 }
                             }
                         }
-                    } else {
-                        {board_outline_inspector(BoardInspectorView { outline: outline.clone(), draft_serial, active_selection, corner_selection, point_attachment })}
+                        div {
+                            class: "max-h-[220px] overflow-auto rounded-md border border-border",
+                            role: "group",
+                            aria_label: "Outline points",
+                            div {
+                                class: "sticky top-0 grid grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 bg-card px-2 py-1.5 text-xs font-semibold text-muted-foreground",
+                                aria_hidden: "true",
+                                span { "Point" }
+                                span { "X · mm" }
+                                span { "Y · mm" }
+                            }
+                            for (index, point) in perimeter.canvas_points.iter().enumerate() {
+                                ToggleGroup {
+                                    class: "w-full! rounded-none! p-0!",
+                                    aria_label: "Select outline point {index + 1}",
+                                    pressed: Some(
+                                        if index == point_index {
+                                            std::collections::HashSet::from([0usize])
+                                        } else {
+                                            std::collections::HashSet::new()
+                                        },
+                                    ),
+                                    on_pressed_change: move |_| canvas_ui.write().selected_point = index,
+                                    ToggleItem {
+                                        class: "grid! w-full! grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] gap-2 rounded-none! px-2 py-1.5 text-left text-xs! font-normal! tabular-nums max-[760px]:min-h-control-touch",
+                                        index: 0usize,
+                                        key: "outline-point-{index}",
+                                        aria_label: "Select outline point {index + 1}",
+                                        span { "{index + 1}" }
+                                        span { "{point.x:.3}" }
+                                        span { "{point.y:.3}" }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(message) = session
+                            .feedback
+                            .as_ref()
+                            .and_then(|feedback| feedback.message.as_ref())
+                        {
+                            Alert { variant: AlertVariant::Destructive,AlertDescription {  "Outline change failed: {message}"  } }
+                        }
                     }
                 }
+            }
+        } else {
+            {board_outline_inspector(BoardInspectorView { outline: outline.clone(), draft_serial, active_selection, point_attachment })}
+        }
+    }
 }
 
 fn commit_perimeter_points(
