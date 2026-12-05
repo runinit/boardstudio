@@ -571,7 +571,7 @@ mod tests {
         let raster = ShadowRaster::new(min_z, bounds, size);
 
         // Low wide base slab at z=0..0.5 covering [10..50, 10..50].
-        let base_tris = vec![
+        let base_tris = [
             [[10., 10., 0.], [50., 10., 0.], [50., 50., 0.]].map(Vec3::from),
             [[10., 10., 0.], [50., 50., 0.], [10., 50., 0.]].map(Vec3::from),
         ];

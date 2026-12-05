@@ -2638,3 +2638,79 @@ fn pick_leaves_aabb_missed_and_occluded_pick_only_objects_unexpanded() {
     assert_eq!(renderer.pick(on_pcb[0], on_pcb[1]).as_deref(), Some("pcb"));
     renderer.dispose();
 }
+
+#[wasm_bindgen_test]
+fn material_only_update_on_unbatched_vertex_colored_template_keeps_white_albedo() {
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+
+    let positions: [f32; 9] = [0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 4.0, 0.0];
+    let normals: [f32; 9] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let colors: [f32; 9] = [0.9, 0.1, 0.1, 0.1, 0.9, 0.1, 0.1, 0.1, 0.9];
+    let template = js_obj([
+        ("id", 0.into()),
+        ("geometryHash", 42_u32.into()),
+        ("positions", Float32Array::from(&positions[..]).into()),
+        ("normals", Float32Array::from(&normals[..]).into()),
+        ("colors", Float32Array::from(&colors[..]).into()),
+    ]);
+    let make_scene = |color_a: &str, color_b: &str| {
+        js_obj([
+            ("revision", 1.into()),
+            ("keepCamera", JsValue::TRUE),
+            ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+            ("meshTemplates", js_arr([template.clone().into()]).into()),
+            (
+                "bodies",
+                js_arr([
+                    js_obj([
+                        ("id", "part-a".into()),
+                        ("color", color_a.into()),
+                        ("mesh", js_obj([("templateId", 0.into())]).into()),
+                    ])
+                    .into(),
+                    js_obj([
+                        ("id", "part-b".into()),
+                        ("color", color_b.into()),
+                        ("mesh", js_obj([("templateId", 0.into())]).into()),
+                    ])
+                    .into(),
+                ])
+                .into(),
+            ),
+        ])
+    };
+
+    // Distinct colors keep both templated bodies unbatched alongside the board.
+    assert!(
+        renderer
+            .set_scene(make_scene("#ff0000", "#00ff00").into())
+            .unwrap()
+    );
+    let part_a_initial = renderer.objects.iter().find(|o| o.id == "part-a").unwrap();
+    assert_eq!(part_a_initial.base_color, Srgba::WHITE);
+
+    // Material-only update reuses the uploaded GPU mesh without materializing
+    // `item.mesh.colors`; vertex-colored templates must retain white albedo.
+    assert!(
+        renderer
+            .set_scene(make_scene("#112233", "#00ff00").into())
+            .unwrap()
+    );
+    let part_a = renderer.objects.iter().find(|o| o.id == "part-a").unwrap();
+    assert_eq!(part_a.base_color, Srgba::WHITE);
+    assert_eq!(part_a.object.material.physical.albedo, Srgba::WHITE);
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn reset_warm_scene_clears_synthetic_ground_state() {
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+    renderer.warm_programs().unwrap();
+    assert!(
+        !renderer.ground.has_scene_shadow(),
+        "warm_programs reset must clear synthetic ground placement and shadow keys"
+    );
+    renderer.dispose();
+}

@@ -123,14 +123,33 @@ fn needs_arc_upgrade(form: &str) -> bool {
                 while head < bytes.len() && matches!(bytes[head], b' ' | b'\t' | b'\n' | b'\r') {
                     head += 1;
                 }
-                for name in [b"fp_arc".as_slice(), b"gr_arc".as_slice()] {
-                    if bytes.len() >= head + name.len()
-                        && &bytes[head..head + name.len()] == name
-                        && bytes.get(head + name.len()).is_some_and(|end| {
-                            matches!(end, b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')')
-                        })
-                    {
+                if bytes.get(head) == Some(&b'"') {
+                    // `sexpr::head` accepts quoted atoms (e.g. `("fp_arc" ...)`).
+                    // Scan the quoted head; conservatively fall back to parsing
+                    // on any escape sequence or exact `fp_arc`/`gr_arc` match.
+                    let start = head + 1;
+                    let mut end = start;
+                    while end < bytes.len() {
+                        match bytes[end] {
+                            b'\\' => return true,
+                            b'"' => break,
+                            _ => end += 1,
+                        }
+                    }
+                    let token = &bytes[start..end];
+                    if token == b"fp_arc" || token == b"gr_arc" {
                         return true;
+                    }
+                } else {
+                    for name in [b"fp_arc".as_slice(), b"gr_arc".as_slice()] {
+                        if bytes.len() >= head + name.len()
+                            && &bytes[head..head + name.len()] == name
+                            && bytes.get(head + name.len()).is_some_and(|end| {
+                                matches!(end, b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')')
+                            })
+                        {
+                            return true;
+                        }
                     }
                 }
             }
@@ -156,8 +175,16 @@ mod tests {
             "(fp_arcx (start 0 0))",
             "(FP_ARC (start 0 0))",
             "(gr_ar (start 0 0))",
+            "(\"pad\" \"1\")",
         ] {
             assert!(!needs_arc_upgrade(form), "{form}");
+        }
+        for form in [
+            "(\"fp_arc\" (start 1 0) (end 0 1) (angle 90))",
+            "(\"gr_arc\" (start 1 0) (end 0 1) (angle 90))",
+            "( \"fp\\u{5f}arc\" (start 1 0))",
+        ] {
+            assert!(needs_arc_upgrade(form), "{form}");
         }
         // Any arc node head — however spaced — keeps the upgrade call.
         for form in [

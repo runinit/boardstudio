@@ -184,6 +184,15 @@ impl GroundStage {
         self.center.is_some() || self.shadow_key.is_some()
     }
 
+    /// Clear synthetic warm-up ground placement and cache keys while retaining
+    /// the compiled ground shader program and mesh.
+    pub(super) fn clear_scene(&mut self) {
+        self.center = None;
+        self.plane_key = None;
+        self.shadow_key = None;
+        self.mesh.material.shadow_visible = false;
+    }
+
     #[cfg(test)]
     pub(super) fn shadow_grid(&self) -> &[f32] {
         &self.shadow_grid

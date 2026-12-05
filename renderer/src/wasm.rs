@@ -695,7 +695,7 @@ impl Geometry for WorldLines {
 
 struct ShadowTriangleCache {
     z_cap: Option<(f32, f32)>,
-    triangles: Vec<[Vec3; 3]>,
+    triangles: Rc<[[Vec3; 3]]>,
 }
 
 struct RenderObject {
@@ -771,7 +771,7 @@ impl RenderObject {
         }
     }
 
-    fn build_filtered_shadow_triangles(&self, required_cap: Option<(f32, f32)>) -> Vec<[Vec3; 3]> {
+    fn build_filtered_shadow_triangles(&self, required_cap: Option<(f32, f32)>) -> Rc<[[Vec3; 3]]> {
         let keep = |triangle: &[Vec3; 3]| {
             !is_wall_triangle(triangle)
                 && required_cap.is_none_or(|(cap, offset_z)| {
@@ -782,9 +782,20 @@ impl RenderObject {
                 })
         };
         match &self.triangles {
-            RenderTriangles::Ready(triangles) => triangles.iter().copied().filter(keep).collect(),
+            RenderTriangles::Ready(triangles) => {
+                // Borrow the existing `Rc` slice directly when filtering drops nothing.
+                let Some(first_drop) = triangles.iter().position(|triangle| !keep(triangle)) else {
+                    return Rc::clone(triangles);
+                };
+                let mut kept = Vec::with_capacity(triangles.len().saturating_sub(1));
+                kept.extend_from_slice(&triangles[..first_drop]);
+                kept.extend(triangles[first_drop + 1..].iter().copied().filter(keep));
+                Rc::from(kept)
+            }
             RenderTriangles::PickOnly(mesh, triangles) => match triangles.get() {
-                Some(triangles) => triangles.iter().copied().filter(keep).collect(),
+                Some(triangles) => {
+                    Rc::from(triangles.iter().copied().filter(keep).collect::<Vec<_>>())
+                }
                 None => {
                     let mut kept = Vec::new();
                     for_each_triangle(mesh, |triangle| {
@@ -792,7 +803,7 @@ impl RenderObject {
                             kept.push(triangle);
                         }
                     });
-                    kept
+                    Rc::from(kept)
                 }
             },
         }
@@ -827,7 +838,7 @@ impl RenderObject {
         }
         std::cell::Ref::map(self.shadow_triangles.borrow(), |opt| {
             opt.as_ref()
-                .map(|cache| cache.triangles.as_slice())
+                .map(|cache| cache.triangles.as_ref())
                 .unwrap_or(&[])
         })
     }
@@ -1575,6 +1586,7 @@ impl Renderer {
         self.transient_board_fingerprint = None;
         self.focused_ids.clear();
         self.light.clear_shadow_map();
+        self.ground.clear_scene();
         self.directional_shadow_key = None;
         self.desired_directional_shadow_key = None;
         self.directional_shadow_dirty = false;
@@ -2201,6 +2213,7 @@ impl Renderer {
         self.transient_board = None;
         self.supersample = None;
         self.light.clear_shadow_map();
+        self.ground.clear_scene();
         self.directional_shadow_key = None;
         self.desired_directional_shadow_key = None;
         self.directional_shadow_dirty = false;

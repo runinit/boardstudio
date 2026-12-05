@@ -252,17 +252,31 @@ fn model_buffers_share_only_within_each_complete_packet() {
         base_scene: Some(Rc::new(CaseSceneBase::new(preview, Vec::new(), None))),
         ..Default::default()
     };
-    let model_rows = |scene: JsValue| {
-        Reflect::get(&scene, &"models".into())
+    let scene_packet = |instance, packet: usize| fixture.calls(instance, "setScene")[packet].get(2);
+    let model_rows = |scene: &JsValue| {
+        Reflect::get(scene, &"models".into())
             .unwrap()
             .unchecked_into::<Array>()
     };
-    let rows =
-        |instance, packet: usize| model_rows(fixture.calls(instance, "setScene")[packet].get(2));
+    let templates = |scene: &JsValue| {
+        let value = Reflect::get(scene, &"meshTemplates".into()).unwrap();
+        if value.is_undefined() {
+            None
+        } else {
+            Some(value.unchecked_into::<Array>())
+        }
+    };
     let field =
         |rows: &Array, index, key: &str| Reflect::get(&rows.get(index), &key.into()).unwrap();
-    let buffer = |rows: &Array, index, key: &str| {
-        Reflect::get(&field(rows, index, "mesh"), &key.into()).unwrap()
+    let buffer = |scene: &JsValue, rows: &Array, index, key: &str| {
+        let mesh = field(rows, index, "mesh");
+        let template_id = Reflect::get(&mesh, &"templateId".into()).unwrap();
+        if let Some(id) = template_id.as_f64() {
+            let entry = templates(scene).unwrap().get(id as u32);
+            Reflect::get(&entry, &key.into()).unwrap()
+        } else {
+            Reflect::get(&mesh, &key.into()).unwrap()
+        }
     };
     let submit = |source: &SceneMeshBuffers, sequence| {
         host.submit_scene_with_meshes_keyed(
@@ -278,7 +292,8 @@ fn model_buffers_share_only_within_each_complete_packet() {
         .unwrap()
     };
     assert!(submit(&source, 2));
-    let initial = rows(1, 1);
+    let initial_scene = scene_packet(1, 1);
+    let initial = model_rows(&initial_scene);
     assert!(!Object::is(&initial.get(0), &initial.get(1)));
     assert_eq!(
         field(&initial, 1, "id").as_string().as_deref(),
@@ -288,41 +303,59 @@ fn model_buffers_share_only_within_each_complete_packet() {
         field(&initial, 1, "color").as_string().as_deref(),
         Some("#0000ff")
     );
-    for key in ["positions", "normals"] {
+    let initial_templates = templates(&initial_scene).unwrap();
+    assert_eq!(initial_templates.length(), 1);
+    assert_eq!(
+        Reflect::get(&field(&initial, 0, "mesh"), &"templateId".into())
+            .unwrap()
+            .as_f64(),
+        Some(0.0)
+    );
+    assert_eq!(
+        Reflect::get(&field(&initial, 1, "mesh"), &"templateId".into())
+            .unwrap()
+            .as_f64(),
+        Some(0.0)
+    );
+    for key in ["positions", "normals", "lines"] {
         assert!(Object::is(
-            &buffer(&initial, 0, key),
-            &buffer(&initial, 1, key)
+            &buffer(&initial_scene, &initial, 0, key),
+            &buffer(&initial_scene, &initial, 1, key)
         ));
     }
-    assert!(Object::is(
-        &field(&initial, 0, "lines"),
-        &field(&initial, 1, "lines")
-    ));
-    let positions = buffer(&initial, 0, "positions").unchecked_into::<Float32Array>();
+    let positions =
+        buffer(&initial_scene, &initial, 0, "positions").unchecked_into::<Float32Array>();
     assert_eq!(positions.get_index(0).to_bits(), (-0.0_f32).to_bits());
 
     source.models[1] = replacement;
     assert!(submit(&source, 3));
     let retained = fixture.calls(1, "setSceneWithRetainedModels");
     assert_eq!(retained.len(), 1);
-    let attempt = model_rows(retained[0].get(2));
+    let attempt_scene = retained[0].get(2);
+    let attempt = model_rows(&attempt_scene);
     assert_eq!(field(&attempt, 0, "retain").as_bool(), Some(true));
     assert!(field(&attempt, 0, "mesh").is_undefined());
-    let updated = rows(1, 2);
-    assert!(!Object::is(&buffer(&updated, 0, "positions"), &positions));
+    let updated_scene = scene_packet(1, 2);
+    let updated = model_rows(&updated_scene);
+    assert!(templates(&updated_scene).is_none());
     assert!(!Object::is(
-        &buffer(&updated, 0, "positions"),
-        &buffer(&updated, 1, "positions")
+        &buffer(&updated_scene, &updated, 0, "positions"),
+        &positions
     ));
-    let updated_back = buffer(&updated, 1, "positions").unchecked_into::<Float32Array>();
+    assert!(!Object::is(
+        &buffer(&updated_scene, &updated, 0, "positions"),
+        &buffer(&updated_scene, &updated, 1, "positions")
+    ));
+    let updated_back =
+        buffer(&updated_scene, &updated, 1, "positions").unchecked_into::<Float32Array>();
     assert_eq!(updated_back.get_index(0), 4.0);
     assert!(!Object::is(
-        &buffer(&attempt, 1, "positions"),
+        &buffer(&attempt_scene, &attempt, 1, "positions"),
         &updated_back
     ));
     assert!(Object::is(
-        &buffer(&updated, 0, "normals"),
-        &buffer(&updated, 1, "normals")
+        &buffer(&updated_scene, &updated, 0, "normals"),
+        &buffer(&updated_scene, &updated, 1, "normals")
     ));
 
     Reflect::set(&control, &"retained".into(), &JsValue::TRUE).unwrap();
@@ -330,24 +363,26 @@ fn model_buffers_share_only_within_each_complete_packet() {
     assert!(submit(&source, 4));
     assert_eq!(fixture.calls(1, "setScene").len(), 3);
     let accepted = fixture.calls(1, "setSceneWithRetainedModels");
-    let accepted = model_rows(accepted[1].get(2));
+    let accepted = model_rows(&accepted[1].get(2));
     assert_eq!(field(&accepted, 0, "retain").as_bool(), Some(true));
 
     Reflect::set(&control, &"retained".into(), &JsValue::FALSE).unwrap();
     Reflect::set(&control, &"result".into(), &JsValue::FALSE).unwrap();
     source.models.truncate(1);
     assert!(!submit(&source, 5));
-    assert_eq!(rows(1, 3).length(), 1);
+    assert_eq!(model_rows(&scene_packet(1, 3)).length(), 1);
     Reflect::set(&control, &"result".into(), &JsValue::TRUE).unwrap();
     fixture.event("webglcontextlost");
     fixture.event("webglcontextrestored");
-    let replay = rows(2, 0);
+    let replay_scene = scene_packet(2, 0);
+    let replay = model_rows(&replay_scene);
     assert_eq!(replay.length(), 2);
     assert!(Object::is(
-        &buffer(&replay, 0, "normals"),
-        &buffer(&replay, 1, "normals")
+        &buffer(&replay_scene, &replay, 0, "normals"),
+        &buffer(&replay_scene, &replay, 1, "normals")
     ));
-    let replay_back = buffer(&replay, 1, "positions").unchecked_into::<Float32Array>();
+    let replay_back =
+        buffer(&replay_scene, &replay, 1, "positions").unchecked_into::<Float32Array>();
     assert!(!Object::is(&replay_back, &updated_back));
     assert_eq!(replay_back.get_index(0), 8.0);
 }

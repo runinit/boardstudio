@@ -1422,7 +1422,7 @@ fn solid_material(context: &three_d::core::Context, item: &SceneObject) -> Physi
         item.color,
         item.roughness,
         item.metallic,
-        item.mesh.colors.is_some(),
+        item.has_vertex_colors(),
     )
 }
 

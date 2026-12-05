@@ -238,6 +238,7 @@ pub fn build_board_local_geometry_with_hooks(
                     .collect(),
                 filled: surface.filled,
                 width_bits: surface.width.to_bits(),
+                back,
                 indexed: clipper.clip_state_token(),
             });
             let cached = cache_key.as_ref().and_then(|key| ring_cache.get(key));
@@ -430,14 +431,15 @@ pub fn build_board_local_geometry_with_hooks(
     })
 }
 
-/// Tessellated+clipped x/y for one exact input ring, shared across layers.
-/// z, normal and color always apply per surface at reuse, so the entry holds
-/// only the layer-independent x/y vertices and triangle indices.
+/// Tessellated+clipped x/y for one exact input ring on one board side.
+/// Triangle winding depends on the side normal (`+Z` vs `-Z`), so `back` is
+/// part of the key; z and color still apply per layer on the same side.
 #[derive(PartialEq, Eq, Hash)]
 struct RingCacheKey {
     points: Vec<[u32; 2]>,
     filled: bool,
     width_bits: u32,
+    back: bool,
     indexed: bool,
 }
 
@@ -617,6 +619,63 @@ mod tests {
     }
 
     #[test]
+    fn ring_cache_preserves_opposite_winding_between_front_and_back_layers() {
+        let outline = [[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [0.0, 15.0]];
+        let pad = [[10.0, 6.0], [14.0, 6.0], [14.0, 10.0], [10.0, 10.0]];
+        let contours = [BoardContourInput {
+            points: &outline,
+            hole: false,
+        }];
+        let holes: [Vec<[f32; 2]>; 0] = [];
+        let make_surface = |layer| BoardSurfaceInput {
+            layer,
+            points: &pad,
+            width: 0.0,
+            filled: true,
+            text: "",
+            rotation: 0.0,
+            text_size: 0.0,
+        };
+        let build = |layers: &[&'static str]| {
+            let surfaces: Vec<_> = layers.iter().map(|&l| make_surface(l)).collect();
+            build_board_local_geometry(
+                &BoardGeometryInput {
+                    thickness: 1.6,
+                    contours: &contours,
+                    surfaces: &surfaces,
+                    holes: &holes,
+                },
+                "pcb",
+                "light",
+            )
+            .unwrap()
+        };
+
+        let fresh_front = build(&["F.Cu"]).print_layers.pop().unwrap();
+        let fresh_back = build(&["B.Cu"]).print_layers.pop().unwrap();
+        assert_ne!(
+            fresh_front.indices, fresh_back.indices,
+            "front and back pads must wind oppositely for back-face culling"
+        );
+
+        for order in [["F.Cu", "B.Cu"], ["B.Cu", "F.Cu"]] {
+            let geom = build(&order);
+            let front = geom
+                .print_layers
+                .iter()
+                .find(|layer| layer.layer == "F.Cu")
+                .unwrap();
+            let back = geom
+                .print_layers
+                .iter()
+                .find(|layer| layer.layer == "B.Cu")
+                .unwrap();
+            assert_eq!(front, &fresh_front, "front mismatch for order {order:?}");
+            assert_eq!(back, &fresh_back, "back mismatch for order {order:?}");
+        }
+    }
+
+    #[test]
     fn ring_cache_reuse_is_surface_order_independent() {
         // Reuse must be exact in both directions: whichever layer computes
         // first, the other layer's mesh is bit-identical to a fresh build.
@@ -628,7 +687,7 @@ mod tests {
             hole: false,
         }];
         let holes = [hole.to_vec()];
-        let build = |layers: &[&str]| {
+        let build = |layers: &[&'static str]| {
             let surfaces: Vec<BoardSurfaceInput<'_>> = layers
                 .iter()
                 .map(|layer| BoardSurfaceInput {
