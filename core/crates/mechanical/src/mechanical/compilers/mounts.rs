@@ -9,6 +9,8 @@ use crate::model::*;
 
 pub(super) const M2_CLEARANCE: f64 = 2.2;
 pub(super) const INSERT_SEAT_DEPTH: f64 = 3.5;
+// Keep the exact receiver cylinder inside its polygonal bearing pad.
+pub(super) const BLIND_BOSS_PAD_RATIO: f64 = 0.95;
 const HEAD_CLEARANCE: f64 = 0.4;
 const HEAD_HEIGHT: f64 = 1.5;
 const HEAD_DIAMETER_FACTOR: f64 = 1.8;
@@ -24,10 +26,10 @@ pub(super) fn outboard_mounts(
     stock: &[Contour],
     exclude: &[Contour],
     prefix: &str,
+    radius: f64,
     z_range: (f64, f64),
 ) -> Result<Vec<Mount>, String> {
     let material = difference(stock, exclude)?;
-    let radius = M2_CLEARANCE / 2.0 + placement::radial_wall(ctx.config);
     let mut mounts = Vec::new();
     // Solve independently for each shell so a disconnected half is never skipped.
     for ring in stock.iter().filter(|ring| !ring.hole) {
@@ -94,6 +96,25 @@ pub(super) fn receiver_hardware(
             screw_length: (pass_thickness + seat_depth - 0.5).floor(),
         },
     )
+}
+
+pub(super) fn default_plate_mount_diameter(
+    config: &MechanicalConfiguration,
+    mode: PlateMount,
+    hole: f64,
+) -> f64 {
+    let nominal = hole + 2.0 * placement::radial_wall(config);
+    if mode != PlateMount::Top {
+        return nominal;
+    }
+    let (_, hardware) = receiver_hardware(config, "top-case", hole, 0.0, INSERT_SEAT_DEPTH);
+    crate::mechanical::dfm::process_profile(config, "top-case")
+        .and_then(|profile| {
+            crate::mechanical::dfm::DfmRuleSet::for_profile(profile).boss_radial_wall
+        })
+        .map_or(nominal, |(wall, _)| {
+            nominal.max((hardware.pilot_diameter + 2.0 * wall) / BLIND_BOSS_PAD_RATIO)
+        })
 }
 
 pub(super) fn head_pocket_ceiling(plate_top: f64) -> f64 {

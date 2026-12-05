@@ -92,10 +92,14 @@ fn cross_bore_is_clear(body: &CaseBody, origin: Vec3, axis: Vec3, radius: f64, d
         y: origin.y + axis.y * depth,
         z: origin.z + axis.z * depth,
     };
-    let bx_lo = p0.x.min(p1.x) - pad;
-    let bx_hi = p0.x.max(p1.x) + pad;
-    let by_lo = p0.y.min(p1.y) - pad;
-    let by_hi = p0.y.max(p1.y) + pad;
+    // A flat-ended horizontal bore grows radially, with only the clearance
+    // margin along its axis. The inner cavity starts beyond that blind end.
+    let x_pad = radius * axis.y.abs() + MARGIN;
+    let y_pad = radius * axis.x.abs() + MARGIN;
+    let bx_lo = p0.x.min(p1.x) - x_pad;
+    let bx_hi = p0.x.max(p1.x) + x_pad;
+    let by_lo = p0.y.min(p1.y) - y_pad;
+    let by_hi = p0.y.max(p1.y) + y_pad;
     let bz_lo = origin.z - pad;
     let bz_hi = origin.z + pad;
 

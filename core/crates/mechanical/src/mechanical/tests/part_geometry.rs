@@ -271,7 +271,7 @@ fn profile_openings_use_component_side_and_reject_invalid_extrusions() {
         .iter()
         .find(|b| b.body.id == "bottom")
         .unwrap();
-    assert!((bottom.body.openings.as_ref().unwrap()[0].z + 4.0).abs() < 1e-9);
+    assert!((body_openings(bottom)[0].z + 4.0).abs() < 1e-9);
 
     doc.mechanical.as_mut().unwrap().profiles[0]
         .openings

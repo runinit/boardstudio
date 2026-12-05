@@ -1006,6 +1006,28 @@ fn resolve_inner(
         }
         resolver.result.diagnostics.push(finding);
     }
+    for shell in &mut resolver.result.case.bodies {
+        // Gasket motion still evaluates the legacy seats and retaining shells.
+        if !gasket
+            && matches!(
+                shell.body.effective_role(),
+                BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
+            )
+            && shell.body.gasket.is_none()
+            && shell.body.pcb_source.is_none()
+            && let Err(message) =
+                compilers::exact_lowering::ensure_ops_shell(shell, &mut fillet_ops)
+        {
+            resolver.result.generation_blocked = true;
+            resolver.result.diagnostics.push(Finding {
+                id: format!("mechanical:shell-lowering:{}", shell.body.id),
+                severity: Severity::Error,
+                scope: Scope::Case,
+                message,
+                target_ids: vec![shell.body.id.clone()],
+            });
+        }
+    }
     compilers::sculpting::compile_sculpting(
         &ctx,
         &mut resolver.result.case.bodies,

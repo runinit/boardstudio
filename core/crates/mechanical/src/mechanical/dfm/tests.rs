@@ -66,18 +66,27 @@ fn lowered_tray_keeps_cavity_mount_and_seat_findings() {
         boss_diameter: Some(2.0),
         height: Some(2.0),
     }]);
-    legacy.body.features = Some(vec![CaseFeature::ConicalSeat {
-        id: "seat:other".into(),
-        at: Vec2 { x: 10.0, y: 10.0 },
-        z: 0.0,
-        height: 2.5,
-        diameter: 2.0,
-        end_diameter: 0.5,
-    }]);
-    legacy
-        .body
-        .feature_semantics
-        .insert("seat:other".into(), FeatureSemantic::Countersink);
+    legacy.body.features = Some(vec![
+        CaseFeature::ConicalSeat {
+            id: "seat:other".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            z: 0.0,
+            height: 2.5,
+            diameter: 2.0,
+            end_diameter: 0.5,
+        },
+        CaseFeature::RoundSeat {
+            id: "seat:insert".into(),
+            at: Vec2 { x: 1.5, y: 25.0 },
+            z: 3.5,
+            height: 1.5,
+            diameter: 0.5,
+        },
+    ]);
+    legacy.body.feature_semantics.extend([
+        ("seat:other".into(), FeatureSemantic::Countersink),
+        ("seat:insert".into(), FeatureSemantic::HeatSetInsert),
+    ]);
     let prepared = crate::case::prepare(&CaseAssemblyIR {
         revision: 0,
         bodies: vec![legacy.clone()],
@@ -109,6 +118,17 @@ fn lowered_tray_keeps_cavity_mount_and_seat_findings() {
         )
         .is_empty()
     );
+    assert!(
+        !lowered
+            .body
+            .ops
+            .iter()
+            .any(|op| op.id().starts_with("hole:"))
+    );
+    let prepared = crate::test_support::prepare_body(&lowered);
+    let details = BodyDetails::new(&prepared);
+    let bore = details.regions[0].mounts[0].bore.unwrap();
+    assert_eq!((bore.span.low, bore.span.high), (3.5, 5.0));
     let expected = check_part(&config, &legacy);
     for (code, target) in [
         ("cavity-radius", "bottom"),
@@ -682,11 +702,12 @@ fn profiled_cnc_cavities_clear_sharp_pcb_corners() {
                 .find(|body| body.body.id == "bottom")
                 .unwrap();
             assert_eq!(bottom.body.cavity_corner_radius, Some(radius));
-            let pocket = &bottom.regions[0].cavities[0];
+            let details = BodyDetails::new(bottom);
+            let pocket = details.regions[0].cavities[0].points.as_ref();
             assert!(pocket.len() > pcb.points.len());
             let pocket = Contour {
                 hole: false,
-                points: pocket.clone(),
+                points: pocket.to_vec(),
             };
             assert!(
                 crate::geometry2d::polygon_within_contours(&pcb.points, &[pocket]),

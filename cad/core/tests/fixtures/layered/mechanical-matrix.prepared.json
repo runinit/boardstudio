@@ -59,19 +59,104 @@
             "clearance": 0.0,
             "id": "bottom",
             "kind": "tray",
-            "mounts": [
+            "name": "bottom",
+            "ops": [
+              {
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -84.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 92.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 92.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -84.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -84.3,
+                    "y": 68.3
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -4.6
+              },
+              {
+                "id": "cavity:0:0",
+                "op": "subtract-prism",
+                "ring": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.3,
+                        "y": -60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": -60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": 60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.3,
+                        "y": 60.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.3,
+                    "y": 60.3
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -1.5999999999999996
+              },
               {
                 "at": {
                   "x": -30.0,
                   "y": 15.0
                 },
-                "holeDiameter": 2.2,
-                "id": "suspension-1",
-                "kind": "hole"
+                "id": "hole:suspension-1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 8.0,
+                "zMin": -4.6
               }
             ],
-            "name": "bottom",
-            "openings": [],
             "role": "bottom-case",
             "thickness": 3.0,
             "wallHeight": 9.6,
@@ -80,39 +165,10 @@
           },
           "regions": [
             {
-              "cavities": [
-                [
-                  {
-                    "x": -76.3,
-                    "y": 60.3
-                  },
-                  {
-                    "x": -76.3,
-                    "y": -60.3
-                  },
-                  {
-                    "x": 84.3,
-                    "y": -60.3
-                  },
-                  {
-                    "x": 84.3,
-                    "y": 60.3
-                  }
-                ]
-              ],
+              "cavities": [],
               "gaskets": [],
               "holes": [],
-              "mounts": [
-                {
-                  "at": {
-                    "x": -30.0,
-                    "y": 15.0
-                  },
-                  "holeDiameter": 2.2,
-                  "id": "suspension-1",
-                  "kind": "hole"
-                }
-              ],
+              "mounts": [],
               "outer": [
                 {
                   "x": -84.3,
@@ -519,28 +575,73 @@
             "clearance": 0.0,
             "id": "bottom",
             "kind": "plate",
-            "mounts": [
+            "name": "bottom",
+            "ops": [
+              {
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -92.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -92.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -92.3,
+                    "y": 68.3
+                  }
+                },
+                "zMax": -4.6,
+                "zMin": -7.6
+              },
               {
                 "at": {
                   "x": 30.0,
                   "y": 64.0
                 },
-                "holeDiameter": 2.2,
-                "id": "closure-1",
-                "kind": "hole"
+                "id": "hole:closure-1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": -4.6,
+                "zMin": -7.6
               },
               {
                 "at": {
                   "x": -30.0,
                   "y": 15.0
                 },
-                "holeDiameter": 2.2,
-                "id": "suspension-1",
-                "kind": "hole"
+                "id": "hole:suspension-1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": -4.6,
+                "zMin": -7.6
               }
             ],
-            "name": "bottom",
-            "openings": [],
             "role": "bottom-case",
             "thickness": 3.0,
             "wallHeight": 8.1,
@@ -552,26 +653,7 @@
               "cavities": [],
               "gaskets": [],
               "holes": [],
-              "mounts": [
-                {
-                  "at": {
-                    "x": 30.0,
-                    "y": 64.0
-                  },
-                  "holeDiameter": 2.2,
-                  "id": "closure-1",
-                  "kind": "hole"
-                },
-                {
-                  "at": {
-                    "x": -30.0,
-                    "y": 15.0
-                  },
-                  "holeDiameter": 2.2,
-                  "id": "suspension-1",
-                  "kind": "hole"
-                }
-              ],
+              "mounts": [],
               "outer": [
                 {
                   "x": -92.3,
@@ -641,19 +723,100 @@
             "clearance": 0.0,
             "id": "middle-frame",
             "kind": "plate",
-            "mounts": [
+            "name": "Middle frame",
+            "ops": [
+              {
+                "holes": [
+                  {
+                    "segments": [
+                      {
+                        "end": {
+                          "x": 76.3,
+                          "y": -60.3
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": -84.3,
+                          "y": -60.3
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": -84.3,
+                          "y": 60.3
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 76.3,
+                          "y": 60.3
+                        },
+                        "kind": "line"
+                      }
+                    ],
+                    "start": {
+                      "x": 76.3,
+                      "y": 60.3
+                    }
+                  }
+                ],
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -92.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -92.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -92.3,
+                    "y": 68.3
+                  }
+                },
+                "zMax": 3.5,
+                "zMin": -4.6
+              },
               {
                 "at": {
                   "x": 30.0,
                   "y": 64.0
                 },
-                "holeDiameter": 2.2,
-                "id": "closure-1",
-                "kind": "hole"
+                "id": "hole:closure-1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 3.5,
+                "zMin": -4.6
               }
             ],
-            "name": "Middle frame",
-            "openings": [],
             "role": "mid-layer",
             "thickness": 8.1,
             "wallThickness": 8.0,
@@ -683,17 +846,7 @@
                   }
                 ]
               ],
-              "mounts": [
-                {
-                  "at": {
-                    "x": 30.0,
-                    "y": 64.0
-                  },
-                  "holeDiameter": 2.2,
-                  "id": "closure-1",
-                  "kind": "hole"
-                }
-              ],
+              "mounts": [],
               "outer": [
                 {
                   "x": -92.3,
@@ -1381,31 +1534,95 @@
             "clearance": 0.0,
             "id": "bottom",
             "kind": "plate",
-            "mounts": [
+            "name": "bottom",
+            "ops": [
+              {
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -84.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 92.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 92.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -84.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -84.3,
+                    "y": 68.3
+                  }
+                },
+                "zMax": -4.6,
+                "zMin": -7.6
+              },
               {
                 "at": {
                   "x": 30.0,
                   "y": 64.0
                 },
-                "bossDiameter": 6.0,
-                "height": 4.0,
-                "holeDiameter": 2.2,
-                "id": "closure-1",
-                "kind": "boss"
+                "id": "boss:closure-1",
+                "op": "union-cylinder",
+                "radius": 3.0,
+                "zMax": -0.5999999999999996,
+                "zMin": -4.6
+              },
+              {
+                "at": {
+                  "x": 30.0,
+                  "y": 64.0
+                },
+                "id": "hole:closure-1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": -0.5999999999999996,
+                "zMin": -7.6
               },
               {
                 "at": {
                   "x": -30.0,
                   "y": 15.0
                 },
-                "bossDiameter": 6.0,
-                "height": 8.1,
-                "holeDiameter": 2.2,
-                "id": "suspension-1",
-                "kind": "boss"
+                "id": "boss:suspension-1",
+                "op": "union-cylinder",
+                "radius": 3.0,
+                "zMax": 3.5,
+                "zMin": -4.6
+              },
+              {
+                "at": {
+                  "x": -30.0,
+                  "y": 15.0
+                },
+                "id": "hole:suspension-1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 3.5,
+                "zMin": -7.6
               }
             ],
-            "name": "bottom",
             "role": "bottom-case",
             "thickness": 3.0,
             "wallThickness": 8.0,
@@ -1416,30 +1633,7 @@
               "cavities": [],
               "gaskets": [],
               "holes": [],
-              "mounts": [
-                {
-                  "at": {
-                    "x": 30.0,
-                    "y": 64.0
-                  },
-                  "bossDiameter": 6.0,
-                  "height": 4.0,
-                  "holeDiameter": 2.2,
-                  "id": "closure-1",
-                  "kind": "boss"
-                },
-                {
-                  "at": {
-                    "x": -30.0,
-                    "y": 15.0
-                  },
-                  "bossDiameter": 6.0,
-                  "height": 8.1,
-                  "holeDiameter": 2.2,
-                  "id": "suspension-1",
-                  "kind": "boss"
-                }
-              ],
+              "mounts": [],
               "outer": [
                 {
                   "x": -84.3,
@@ -1630,27 +1824,73 @@
             "clearance": 0.0,
             "id": "bottom",
             "kind": "plate",
-            "mounts": [
+            "name": "bottom",
+            "ops": [
+              {
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -92.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": -68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -92.3,
+                        "y": 68.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -92.3,
+                    "y": 68.3
+                  }
+                },
+                "zMax": -1.5999999999999996,
+                "zMin": -4.6
+              },
               {
                 "at": {
                   "x": 30.0,
                   "y": 64.0
                 },
-                "holeDiameter": 2.2,
-                "id": "closure-1",
-                "kind": "hole"
+                "id": "hole:closure-1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": -1.5999999999999996,
+                "zMin": -4.6
               },
               {
                 "at": {
                   "x": -30.0,
                   "y": 15.0
                 },
-                "holeDiameter": 2.2,
-                "id": "suspension-1",
-                "kind": "hole"
+                "id": "hole:suspension-1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": -1.5999999999999996,
+                "zMin": -4.6
               }
             ],
-            "name": "bottom",
             "role": "bottom-case",
             "thickness": 3.0,
             "wallThickness": 8.0,
@@ -1661,26 +1901,7 @@
               "cavities": [],
               "gaskets": [],
               "holes": [],
-              "mounts": [
-                {
-                  "at": {
-                    "x": 30.0,
-                    "y": 64.0
-                  },
-                  "holeDiameter": 2.2,
-                  "id": "closure-1",
-                  "kind": "hole"
-                },
-                {
-                  "at": {
-                    "x": -30.0,
-                    "y": 15.0
-                  },
-                  "holeDiameter": 2.2,
-                  "id": "suspension-1",
-                  "kind": "hole"
-                }
-              ],
+              "mounts": [],
               "outer": [
                 {
                   "x": -92.3,

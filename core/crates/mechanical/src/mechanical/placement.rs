@@ -512,7 +512,15 @@ pub(super) fn tray_suspension_mounts(
 ) -> Vec<Mount> {
     const HOLE_DIAMETER: f64 = 2.2;
     let setback = config.clearance.max(0.2);
-    let radius = HOLE_DIAMETER / 2.0 + radial_wall(config);
+    let nominal_diameter = HOLE_DIAMETER + 2.0 * radial_wall(config);
+    // Automatic tray posts must leave enough material around the actual blind
+    // seat, whose insert diameter can be larger than the screw clearance hole.
+    let receiver_diameter = super::dfm::bottom_rules(config)
+        .and_then(|rules| rules.boss_radial_wall)
+        .map_or(nominal_diameter, |(wall, _)| {
+            super::joints::bottom_receiver_diameter(config, HOLE_DIAMETER) + 2.0 * wall
+        });
+    let radius = nominal_diameter.max(receiver_diameter) / 2.0;
     let driver_upper = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
         + crate::mechanical::dfm::minimum_web(config);
     let fallback_upper = HOLE_DIAMETER / 2.0 + setback;

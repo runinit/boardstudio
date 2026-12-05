@@ -2,8 +2,8 @@ use super::*;
 use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
 pub(in crate::mechanical::compilers) use crate::test_support::body;
 use crate::test_support::{
-    catalogue_definition, configuration, definition, part_at, rectangle, switch_document,
-    two_piece_spec,
+    body_openings, catalogue_definition, configuration, definition, part_at, rectangle,
+    switch_document, two_piece_spec,
 };
 use std::collections::BTreeMap;
 
@@ -143,6 +143,48 @@ fn choc_top_mount_keeps_untouched_cavity_walls_exact_across_the_ledge() {
             .iter()
             .any(|entry| entry.body.id == "top-case")
     );
+}
+
+#[test]
+fn strict_cnc_top_case_accepts_the_two_piece_lower_skirt_cavity() {
+    let mut doc = document(EnclosureArchitecture::TwoPiece {
+        spec: TwoPieceSpec {
+            parting_seam_z: Some(3.0),
+            lip: Some(AlignmentLipSpec {
+                width: 1.0,
+                height: 0.8,
+                radial_clearance: 0.2,
+                vertical_clearance: 0.15,
+            }),
+            ..spec()
+        },
+    });
+    let config = doc.mechanical.as_mut().unwrap();
+    config.method = PlateMethod::Cnc;
+    let profile = ManufacturingProcessProfile::JlcCncMetal;
+    let mut process = crate::mechanical::default_layer_process("top-case", PlateMethod::Cnc, 3.0);
+    process.profile = Some(profile);
+    process.material = profile.material_options()[0].into();
+    config.part_processes = Some(vec![process]);
+
+    let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 60.0, 40.0)]);
+    let top = body(&assembly, "top-case");
+    assert_eq!(top.body.kind, CaseKind::Lid);
+    assert!(top.body.wall_height.unwrap() > 0.0);
+    assert!(top.body.thickness > 0.0);
+    assert!(
+        !assembly.diagnostics.iter().any(|finding| {
+            finding.severity == Severity::Error
+                && finding.id == "mechanical:dfm:cavity-radius:top-case"
+        }),
+        "{:?}",
+        assembly.diagnostics
+    );
+    assert!(top.body.ops.iter().any(|op| matches!(
+        op,
+        BodyOp::Extrude { id, holes, .. }
+            if id.starts_with("lower-skirt:") && holes.iter().any(has_arcs)
+    )));
 }
 
 #[test]
@@ -368,7 +410,7 @@ fn usb_cutout_follows_the_parting_seam_with_and_without_an_alignment_lip() {
                 assert!(shell.body.openings.is_none());
                 spans[0]
             } else {
-                let openings = shell.body.openings.as_ref().unwrap();
+                let openings = body_openings(shell);
                 assert_eq!(openings.len(), 1);
                 (openings[0].z, openings[0].z + openings[0].height)
             };

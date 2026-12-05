@@ -1,4 +1,6 @@
-//! Exact-shell lowering shared by the two-piece, sculpting, and joint compilers.
+//! Exact-shell lowering shared by housing, sculpting, and joint compilers.
+use crate::case::offset_polygon;
+use crate::mechanical::datums::shell_stock_bands;
 use crate::model::*;
 use std::collections::BTreeMap;
 
@@ -179,7 +181,7 @@ pub(in crate::mechanical) fn unique_op_id_in_ops(ops: &[BodyOp], base: &str) -> 
 /// onto `ops`, suppressing full-height drills at blind-receiver seat centers.
 ///
 /// Lid bosses hang from the roof slab underside (`base + wall_height - height`),
-/// matching `sculpting::stock_extrusions`; tray/plate bosses rise from the floor slab.
+/// matching the slab orientation; tray/plate bosses rise from the floor slab.
 /// Emits unique op IDs (`boss:{id}` / `hole:{id}`, appending `:{n}` on collision).
 pub(in crate::mechanical) fn lower_mounts_to_ops(
     span: MountShellSpan,
@@ -195,7 +197,9 @@ pub(in crate::mechanical) fn lower_mounts_to_ops(
     for mount in mounts {
         let mut hole_low = span.base;
         let mut hole_high = default_top;
-        if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
+        if mount.kind == MountKind::Boss
+            && let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height)
+        {
             let boss_base = if span.is_lid {
                 span.base + span.wall_height - height
             } else {
@@ -230,7 +234,7 @@ pub(in crate::mechanical) fn lower_mounts_to_ops(
 
 /// Lower legacy [`CaseFeature`]s to exact-shell [`BodyOp`]s.
 ///
-/// Shared by `two_piece::lower_pending_exact_shells` and `sculpting::ensure_ops_shell` so
+/// Shared by `two_piece::lower_pending_exact_shells` and `ensure_ops_shell` so
 /// `SupportPrism`, `RoundSeat`, and `ConicalSeat` lower identically everywhere.
 /// Returns an explicit error naming the first feature that cannot lower instead
 /// of silently dropping it. Equal-diameter conical seats lower to cylinders.
@@ -342,4 +346,124 @@ pub(super) fn lower_legacy_features_to_ops(
         }
     }
     Ok(())
+}
+
+/// Lower a legacy housing to stock and detail ops. Retain its contours and
+/// scalar stock dimensions for preparation, DFM, and module occupancy.
+pub(in crate::mechanical) fn ensure_ops_shell(
+    shell: &mut CaseIR,
+    fillet_ops: &mut FilletOps,
+) -> Result<(), String> {
+    if !shell.body.ops.is_empty() {
+        return Ok(());
+    }
+    if shell.body.gasket.is_some() || shell.body.pcb_source.is_some() {
+        return Err(format!(
+            "Case body '{}' requires legacy gasket or PCB geometry.",
+            shell.body.id
+        ));
+    }
+    let Some((slab_z_min, slab_z_max, wall_z_min, wall_z_max)) = shell_stock_bands(&shell.body)
+    else {
+        return Err(format!(
+            "Case body '{}' has no finite positive shell stock.",
+            shell.body.id
+        ));
+    };
+    let (mut ops, exact) = stock_extrusions(shell, slab_z_min, slab_z_max, wall_z_min, wall_z_max)?;
+    let span = MountShellSpan::from_body(&shell.body);
+    let features = shell.body.features.as_deref().unwrap_or_default();
+    let mut semantics = shell.body.feature_semantics.clone();
+    lower_mounts_to_ops(
+        span,
+        shell.body.mounts.as_deref().unwrap_or_default(),
+        features,
+        &semantics,
+        &mut ops,
+    );
+    lower_legacy_features_to_ops(features, &mut semantics, &mut ops)?;
+    shell.body.mounts = None;
+    shell.body.features = None;
+    shell.body.feature_semantics = semantics;
+    for (index, opening) in shell.body.openings.take().into_iter().flatten().enumerate() {
+        let key = format!("opening:{index}");
+        ops.push(BodyOp::SubtractPrism {
+            semantic: shell.body.feature_semantics.remove(&key),
+            id: format!("{key}:{}", ops.len()),
+            ring: ExactRing::from_polygon(&opening.points),
+            z_min: opening.z,
+            z_max: opening.z + opening.height,
+        });
+    }
+    shell.body.allow_multi_shell |= shell
+        .contours
+        .iter()
+        .filter(|ring| !ring.hole)
+        .nth(1)
+        .is_some();
+    shell.body.ops = ops;
+    for op in exact {
+        fillet_ops.push(&shell.body.id, op);
+    }
+    Ok(())
+}
+
+/// Extrude stock with its through holes, then cut cavities over the wall band.
+/// Separate cuts allow a cavity and a through hole to overlap in XY.
+fn stock_extrusions(
+    shell: &CaseIR,
+    slab_z_min: f64,
+    slab_z_max: f64,
+    wall_z_min: f64,
+    wall_z_max: f64,
+) -> Result<(Vec<BodyOp>, Vec<BodyOp>), String> {
+    // Shell contours are already-booleaned outlines, so cleaned grouping
+    // replaces the dummy-body `prepare` re-validation.
+    let mut ops = Vec::new();
+    let mut replacements = Vec::new();
+    for (i, (outer, holes)) in crate::case::group_outer_and_holes(&shell.contours, &shell.body.id)?
+        .into_iter()
+        .enumerate()
+    {
+        ops.push(extrude_op(
+            format!("shell-stock:{i}"),
+            &outer,
+            &holes,
+            slab_z_min.min(wall_z_min),
+            slab_z_max.max(wall_z_max),
+        ));
+        if wall_z_max <= wall_z_min {
+            continue;
+        }
+
+        let wall = shell.body.wall_thickness.unwrap_or(0.0);
+        if !wall.is_finite() || wall <= 0.0 {
+            return Err(format!(
+                "Case body '{}' has no wall thickness for its wall band.",
+                shell.body.id
+            ));
+        }
+        let raw_inner = offset_polygon(&outer, -wall, &shell.body.id)?;
+        let filleted = shell.body.cavity_corner_radius.and_then(|radius| {
+            crate::case::fillet_profile_with_arcs(&outer, &raw_inner, &outer, radius, false)
+        });
+        let (inner, exact) = filleted
+            .map_or((raw_inner, Vec::new()), |((_, sampled), (_, exact))| {
+                (sampled, exact)
+            });
+        for (j, points) in inner.iter().enumerate() {
+            let cavity = |ring| BodyOp::SubtractPrism {
+                id: format!("cavity:{i}:{j}"),
+                ring,
+                z_min: wall_z_min,
+                z_max: wall_z_max,
+                semantic: None,
+            };
+            ops.push(cavity(ExactRing::from_polygon(points)));
+            if let Some(ring) = exact.get(j).filter(|ring| has_arcs(ring)) {
+                replacements.push(cavity(ring.clone()));
+            }
+        }
+    }
+    Ok((ops, replacements))
 }

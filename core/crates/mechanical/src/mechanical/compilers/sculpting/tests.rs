@@ -1,5 +1,6 @@
 use super::*;
 use crate::geometry2d::contour_bounds;
+use crate::mechanical::compilers::exact_lowering::has_arcs;
 use crate::mechanical::{plate_case_ir, resolve};
 use crate::test_support::{
     assert_close, assert_prepares, body, body_by_role, configuration, framed_sandwich_layers,
@@ -149,13 +150,17 @@ fn ops_lowering_translates_every_feature_variant_and_bounds_blind_drills() {
 }
 
 #[test]
-fn default_profile_leaves_every_body_untouched() {
+fn default_profile_adds_no_sculpting_operations() {
     let doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     for shell in &assembly.case.bodies {
         assert!(
-            shell.body.ops.is_empty(),
+            !shell
+                .body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. })),
             "{} carries sculpting ops",
             shell.body.id
         );
@@ -475,32 +480,30 @@ fn lower_skirt_lid_lowering_keeps_walls_below_roof() {
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let top = body(&assembly, "top-case");
     assert_eq!(top.body.kind, CaseKind::Lid);
-    let slab = top
+    let stock = top
         .body
         .ops
         .iter()
         .find_map(|op| match op {
             BodyOp::Extrude {
                 id, z_min, z_max, ..
-            } if id.starts_with("sculpt:slab:") => Some((*z_min, *z_max)),
+            } if id.starts_with("shell-stock:") => Some((*z_min, *z_max)),
             _ => None,
         })
-        .expect("lowered lid must have a roof slab Extrude");
-    let wall = top
+        .expect("lowered lid stock");
+    let cavity = top
         .body
         .ops
         .iter()
         .find_map(|op| match op {
-            BodyOp::Extrude {
+            BodyOp::SubtractPrism {
                 id, z_min, z_max, ..
-            } if id.starts_with("sculpt:wall:") => Some((*z_min, *z_max)),
+            } if id.starts_with("cavity:") => Some((*z_min, *z_max)),
             _ => None,
         })
-        .expect("lowered lid must have a skirt wall Extrude");
-    assert!(
-        wall.1 <= slab.0 + 1e-9,
-        "Lid walls {wall:?} must sit below roof slab {slab:?}"
-    );
+        .expect("lowered lid cavity");
+    assert_close(cavity.0, stock.0);
+    assert_close(stock.1 - cavity.1, top.body.thickness);
     assert!(crate::case::prepare(&assembly.case).is_ok());
 }
 
@@ -647,18 +650,13 @@ fn cnc_cavity_corner_radius_preserved_when_sculpting_lowers_shell() {
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
     assert!(bottom.body.cavity_corner_radius.is_some());
-    let wall_holes = bottom
-        .body
-        .ops
-        .iter()
-        .find_map(|op| match op {
-            BodyOp::Extrude { id, holes, .. } if id.starts_with("sculpt:wall:") => Some(holes),
-            _ => None,
-        })
-        .expect("CNC sculpted tray must have wall Extrude");
     assert!(
-        wall_holes.iter().any(has_arcs),
-        "CNC cavity corner fillet must be preserved in lowered wall hole"
+        bottom.body.ops.iter().any(|op| matches!(
+            op,
+            BodyOp::SubtractPrism { id, ring, .. }
+                if id.starts_with("cavity:") && has_arcs(ring)
+        )),
+        "CNC cavity corner fillet must be preserved in the lowered cutter"
     );
     assert_prepares(&assembly);
 }
@@ -1037,20 +1035,25 @@ fn split_two_half_tray_tilts_both_halves_on_one_datum() {
         bottom.body.allow_multi_shell,
         "split halves must lower with allow_multi_shell preserved"
     );
-    let slabs: Vec<(f64, f64)> = bottom
+    let stock: Vec<(f64, f64)> = bottom
         .body
         .ops
         .iter()
         .filter_map(|op| match op {
             BodyOp::Extrude {
                 id, z_min, z_max, ..
-            } if id.starts_with("sculpt:slab:") => Some((*z_min, *z_max)),
+            } if id.starts_with("shell-stock:") => Some((*z_min, *z_max)),
             _ => None,
         })
         .collect();
-    assert_eq!(slabs.len(), 2, "one slab per half: {:?}", bottom.body.ops);
     assert_eq!(
-        slabs[0], slabs[1],
+        stock.len(),
+        2,
+        "one stock extrusion per half: {:?}",
+        bottom.body.ops
+    );
+    assert_eq!(
+        stock[0], stock[1],
         "both halves share identical wedge stock bounds"
     );
     let prepared = crate::case::prepare(&assembly.case).unwrap();

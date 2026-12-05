@@ -6,6 +6,8 @@ use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use std::borrow::Cow;
 
+const Z_EPSILON: f64 = 1e-7;
+
 #[derive(Clone, Copy)]
 pub struct ZSpan {
     pub low: f64,
@@ -180,7 +182,7 @@ impl<'a> BodyDetails<'a> {
                 } else {
                     (z_min - stock.low).abs()
                 };
-                (distance_to_face < 1e-7).then(|| RegionDetails {
+                (distance_to_face < Z_EPSILON).then(|| RegionDetails {
                     outer: Cow::Owned(sample(outer)),
                     holes: Cow::Owned(holes.iter().map(sample).collect()),
                     cavities: Vec::new(),
@@ -206,7 +208,11 @@ impl<'a> BodyDetails<'a> {
                     z_min,
                     z_max,
                     ..
-                } if *z_min < cavity_span.high && cavity_span.low < *z_max && wall_height > 0.0 => {
+                } if *z_min < cavity_span.high
+                    && cavity_span.low < *z_max
+                    && wall_height > 0.0
+                    && (body.kind != CaseKind::Tray || *z_min > stock.low + Z_EPSILON) =>
+                {
                     for hole in holes {
                         details.add_cavity(
                             hole,
@@ -239,19 +245,20 @@ impl<'a> BodyDetails<'a> {
                     z_max,
                     ..
                 } => {
-                    let id = id
+                    if let Some(id) = id
                         .strip_prefix("boss:")
                         .or_else(|| id.strip_prefix("blind-boss:"))
-                        .unwrap_or(id);
-                    details.add_mount(
-                        id,
-                        *at,
-                        RoundSection {
-                            diameter: radius * 2.0,
-                            span: ZSpan::new(*z_min, *z_max),
-                        },
-                        true,
-                    );
+                    {
+                        details.add_mount(
+                            id,
+                            *at,
+                            RoundSection {
+                                diameter: radius * 2.0,
+                                span: ZSpan::new(*z_min, *z_max),
+                            },
+                            true,
+                        );
+                    }
                 }
                 BodyOp::SubtractCylinder {
                     id,
@@ -331,6 +338,22 @@ impl<'a> BodyDetails<'a> {
                 _ => {}
             }
         }
+        // Lowering omits the through-drill for blind receivers. Keep the seat
+        // as a feature and use its bounded bore for the boss checks as well.
+        for mount in details
+            .regions
+            .iter_mut()
+            .flat_map(|region| &mut region.mounts)
+        {
+            if mount.boss.is_some() && mount.bore.is_none() {
+                mount.bore = details
+                    .features
+                    .iter()
+                    .filter_map(|feature| blind_bore(feature, mount.at))
+                    .min_by_key(|(lead, _)| *lead)
+                    .map(|(_, section)| section);
+            }
+        }
         details
     }
 
@@ -393,6 +416,39 @@ impl<'a> BodyDetails<'a> {
             }
         }
     }
+}
+
+fn blind_bore(detail: &FeatureDetail<'_>, center: Vec2) -> Option<(bool, RoundSection)> {
+    let lead = match detail.semantic? {
+        FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole => false,
+        FeatureSemantic::HeatSetInsertLead => true,
+        _ => return None,
+    };
+    let (at, diameter, z, height) = match detail.feature.as_ref() {
+        CaseFeature::RoundSeat {
+            at,
+            diameter,
+            z,
+            height,
+            ..
+        } => (*at, *diameter, *z, *height),
+        CaseFeature::ConicalSeat {
+            at,
+            diameter,
+            end_diameter,
+            z,
+            height,
+            ..
+        } => (*at, diameter.max(*end_diameter), *z, *height),
+        CaseFeature::SupportPrism { .. } => return None,
+    };
+    ((at.x - center.x).abs() < 1e-9 && (at.y - center.y).abs() < 1e-9).then_some((
+        lead,
+        RoundSection {
+            diameter,
+            span: ZSpan::new(z, z + height),
+        },
+    ))
 }
 
 fn sample(ring: &ExactRing) -> Vec<Vec2> {

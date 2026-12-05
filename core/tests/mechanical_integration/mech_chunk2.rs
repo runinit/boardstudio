@@ -871,16 +871,12 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                 for body in &prepared.bodies {
                     assert!(!body.regions.is_empty(), "{label}: {}", body.body.id);
                     if body.body.id == "middle-frame" {
-                        let mounts = body.body.mounts.as_deref().unwrap_or_default();
-                        assert!(
-                            mounts.iter().all(|mount| mount.kind != MountKind::Boss),
-                            "{label}"
-                        );
+                        let details =
+                            boardstudio_core_kernel::case::readers::BodyDetails::new(body);
+                        let mut mounts = details.regions.iter().flat_map(|region| &region.mounts);
+                        assert!(mounts.clone().all(|mount| mount.boss.is_none()), "{label}");
                         if mount_style != Gasket {
-                            assert!(
-                                mounts.iter().any(|mount| mount.id == "closure-1"),
-                                "{label}"
-                            );
+                            assert!(mounts.any(|mount| mount.id == "closure-1"), "{label}");
                         }
                     }
                 }

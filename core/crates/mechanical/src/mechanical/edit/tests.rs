@@ -1125,17 +1125,17 @@ fn ordinary_first_edit_on_auto_tray_preserves_suggested_suspension_mounts() {
     let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
     let edited = resolve(&effective, &contours);
     assert!(edited.closure_holes_blocking_fabrication());
-    let bottom = body(&edited, "bottom");
+    let prepared = prepare_body(body(&edited, "bottom"));
+    let details = BodyDetails::new(&prepared);
     for expected in &stored(&doc).mounts {
         assert!(
-            bottom
-                .body
-                .mounts
+            details
+                .regions
                 .iter()
-                .flatten()
-                .any(|m| m.at == expected.at),
-            "missing tray standoff after ordinary first edit: {:?}",
-            bottom.body.mounts
+                .flat_map(|region| &region.mounts)
+                .any(|mount| mount.boss.is_some() && mount.at == expected.at),
+            "missing tray standoff at {:?} after ordinary first edit",
+            expected.at
         );
     }
 }

@@ -47,6 +47,70 @@ fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
 }
 
 #[test]
+fn tray_and_rigid_matrix_housings_preserve_legacy_geometry() {
+    // Prepared housing inputs captured from the same matrix before BodyOp lowering.
+    let legacy: [(serde_json::Value, Vec<PreparedCaseIR>); 4] = serde_json::from_str(include_str!(
+        "fixtures/layered/mechanical-matrix.legacy-housings.json"
+    ))
+    .unwrap();
+    let lowered: Vec<(serde_json::Value, PreparedCaseAssemblyIR)> = serde_json::from_str(
+        include_str!("fixtures/layered/mechanical-matrix.prepared.json"),
+    )
+    .unwrap();
+    for (configuration, legacy_bodies) in legacy {
+        let (_, assembly) = lowered
+            .iter()
+            .find(|(key, _)| *key == configuration)
+            .unwrap();
+        for legacy_body in legacy_bodies {
+            let id = &legacy_body.body.id;
+            let context = format!("{configuration} / {id}");
+            let ops_body = assembly
+                .bodies
+                .iter()
+                .find(|body| body.body.id == *id)
+                .unwrap();
+            // build_case dispatches to build_regions and build_ops, respectively.
+            assert!(legacy_body.body.ops.is_empty(), "{context}");
+            assert!(!ops_body.body.ops.is_empty(), "{context}");
+            let [legacy, ops] = [&legacy_body, ops_body].map(|body| {
+                let model = build_case(body).unwrap_or_else(|error| panic!("{context}: {error}"));
+                let mesh = mesh_profile_for_analysis(&model, Some(1e-4))
+                    .unwrap_or_else(|error| panic!("{context}: {error}"));
+                assert!(mesh.mesh_closed_oriented, "{context}");
+                mesh
+            });
+            for (a, b) in legacy
+                .bounds
+                .iter()
+                .flatten()
+                .zip(ops.bounds.iter().flatten())
+            {
+                assert!((a - b).abs() < 1e-7, "{context}: bound {a} vs {b}");
+            }
+            let area = |mesh: &GeneratedAnalysisMesh| {
+                analysis_triangles(mesh)
+                    .map(|triangle| {
+                        let [a, b, c] = triangle.map(Point3::from);
+                        (b - a).cross(c - a).magnitude() / 2.
+                    })
+                    .sum::<f64>()
+            };
+            for (quantity, a, b) in [
+                (
+                    "volume",
+                    signed_volume(analysis_triangles(&legacy)),
+                    signed_volume(analysis_triangles(&ops)),
+                ),
+                ("face area", area(&legacy), area(&ops)),
+            ] {
+                assert!((a - b).abs() < 1e-3, "{context}: {quantity} {a} vs {b}");
+            }
+        }
+    }
+}
+
+#[test]
 fn core_cnc_shell_fillet_ops_export_cylindrical_walls_and_manifold_stl() {
     let shells: [PreparedCaseIR; 2] = serde_json::from_str(include_str!(
         "fixtures/layered/cnc-fillet-shells.prepared.json"

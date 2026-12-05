@@ -423,8 +423,11 @@ fn build_shells(
     let core = inset_windows(&rim, wall, "top-case").map_err(geometry_error)?;
     // Leave enough radial room for an entire receiver and its edge clearance
     // beyond the switch plate, without reusing the exterior as the plate outline.
+    let closure_diameter = mounts::M2_CLEARANCE + 2.0 * placement::radial_wall(config);
+    let plate_mount_diameter =
+        mounts::default_plate_mount_diameter(config, mode, mounts::M2_CLEARANCE);
     let fastener_band =
-        mounts::M2_CLEARANCE + 2.0 * (placement::radial_wall(config) + config.clearance.max(0.4));
+        closure_diameter.max(plate_mount_diameter) + 2.0 * config.clearance.max(0.4);
     let extra_rim = if tabbed {
         fastener_band + config.clearance.max(0.4)
     } else if integrated {
@@ -468,6 +471,7 @@ fn build_shells(
             &outer,
             &protected,
             placement::MOUNT_PROPOSAL_PREFIX,
+            closure_diameter / 2.0,
             (d.bottom_z, top_z),
         )
         .map_err(geometry_error)?,
@@ -560,8 +564,15 @@ fn build_shells(
             ));
         }
         plate_mounts = if authored.mounts.is_empty() {
-            mounts::outboard_mounts(ctx, &cavity, &protected, "plate-mount-", (d.floor_z, top_z))
-                .map_err(geometry_error)?
+            mounts::outboard_mounts(
+                ctx,
+                &cavity,
+                &protected,
+                "plate-mount-",
+                plate_mount_diameter / 2.0,
+                (d.floor_z, top_z),
+            )
+            .map_err(geometry_error)?
         } else {
             authored.mounts.clone()
         };
@@ -572,7 +583,9 @@ fn build_shells(
             ));
         }
         for mount in &mut plate_mounts {
-            let diameter = mounts::boss_diameter(config, mount);
+            let diameter = mount.boss_diameter.unwrap_or_else(|| {
+                mounts::default_plate_mount_diameter(config, mode, mount.hole_diameter)
+            });
             let radius = diameter / 2.0;
             if !profile_contains(&cavity, mount.at, radius) {
                 return Err((
@@ -664,7 +677,9 @@ fn build_shells(
     );
     if lower_skirt {
         top.body.kind = CaseKind::Lid;
-        top.body.wall_height = Some(d.plate_top - seam);
+        let skirt_height = d.plate_top - seam;
+        top.body.wall_height = Some(skirt_height);
+        top.body.cavity_corner_radius = dfm::cavity_corner_radius(config, "top-case", skirt_height);
     }
     top.body.role = Some(BodyRole::TopCase);
     top.body.wall_thickness = Some(wall);
@@ -766,7 +781,7 @@ fn build_shells(
                 top_ops.push(BodyOp::UnionCylinder {
                     id: format!("blind-boss:{}", mount.id),
                     at: mount.at,
-                    radius: radius * 0.95,
+                    radius: radius * mounts::BLIND_BOSS_PAD_RATIO,
                     z_min: d.plate_top,
                     z_max: receiver_top,
                     semantic: None,
@@ -875,7 +890,14 @@ fn shell_ops(
     let mut bottom_ops = profile_extrusions(outer, "bottom-stock", d.bottom_z, seam + lip_height)?;
     let mut fillet_ops = FilletOps::default();
     let mut exact_cuts = Vec::new();
-    let cavity = if let Some(radius) = bottom.body.cavity_corner_radius {
+    // The skirt and bottom share a cavity profile across the parting seam.
+    let radius = bottom
+        .body
+        .cavity_corner_radius
+        .into_iter()
+        .chain(top.body.cavity_corner_radius)
+        .max_by(f64::total_cmp);
+    let cavity = if let Some(radius) = radius {
         outer
             .iter()
             .flat_map(|ring| {

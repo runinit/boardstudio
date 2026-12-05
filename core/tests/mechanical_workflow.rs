@@ -290,12 +290,17 @@ fn closure_screws_have_matching_plate_holes_and_case_bosses() {
         .iter()
         .find(|body| body["body"]["id"] == "bottom")
         .unwrap();
-    assert_eq!(plate["body"]["mounts"][0]["kind"], "hole");
-    assert_eq!(bottom["body"]["mounts"][0]["kind"], "boss");
-    assert_eq!(
-        plate["body"]["mounts"][0]["at"],
-        bottom["body"]["mounts"][0]["at"]
-    );
+    let hole = &plate["body"]["mounts"][0];
+    assert_eq!(hole["kind"], "hole");
+    let ops = bottom["body"]["ops"].as_array().unwrap();
+    let boss = ops.iter().find(|op| op["id"] == "boss:closure-1").unwrap();
+    assert_eq!(boss["op"], "union-cylinder");
+    assert_eq!(boss["at"], hole["at"]);
+    assert_eq!(boss["radius"], 3.0);
+    let bore = ops.iter().find(|op| op["id"] == "hole:closure-1").unwrap();
+    assert_eq!(bore["op"], "subtract-cylinder");
+    assert_eq!(bore["at"], hole["at"]);
+    assert_eq!(bore["radius"], 1.1);
 }
 
 #[test]

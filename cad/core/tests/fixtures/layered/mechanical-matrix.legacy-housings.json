@@ -1,0 +1,468 @@
+[
+  [
+    {
+      "battery": false,
+      "bottomFoamThickness": 0.0,
+      "bottomStyle": "shell",
+      "flipped": false,
+      "integratedPlateFrame": false,
+      "internalGasket": false,
+      "middleFrame": false,
+      "mount": "tray"
+    },
+    [
+      {
+        "body": {
+          "boardId": "narrow",
+          "clearance": 0.0,
+          "id": "bottom",
+          "kind": "tray",
+          "mounts": [
+            {
+              "at": {
+                "x": -30.0,
+                "y": 15.0
+              },
+              "holeDiameter": 2.2,
+              "id": "suspension-1",
+              "kind": "hole"
+            }
+          ],
+          "name": "bottom",
+          "openings": [],
+          "role": "bottom-case",
+          "thickness": 3.0,
+          "wallHeight": 9.6,
+          "wallThickness": 8.0,
+          "z": -4.6
+        },
+        "regions": [
+          {
+            "cavities": [
+              [
+                {
+                  "x": -76.3,
+                  "y": 60.3
+                },
+                {
+                  "x": -76.3,
+                  "y": -60.3
+                },
+                {
+                  "x": 84.3,
+                  "y": -60.3
+                },
+                {
+                  "x": 84.3,
+                  "y": 60.3
+                }
+              ]
+            ],
+            "gaskets": [],
+            "holes": [],
+            "mounts": [
+              {
+                "at": {
+                  "x": -30.0,
+                  "y": 15.0
+                },
+                "holeDiameter": 2.2,
+                "id": "suspension-1",
+                "kind": "hole"
+              }
+            ],
+            "outer": [
+              {
+                "x": -84.3,
+                "y": 68.3
+              },
+              {
+                "x": -84.3,
+                "y": -68.3
+              },
+              {
+                "x": 92.3,
+                "y": -68.3
+              },
+              {
+                "x": 92.3,
+                "y": 68.3
+              }
+            ]
+          }
+        ],
+        "revision": 0
+      }
+    ]
+  ],
+  [
+    {
+      "battery": true,
+      "bottomFoamThickness": 0.0,
+      "bottomStyle": "sheet",
+      "flipped": true,
+      "integratedPlateFrame": false,
+      "internalGasket": false,
+      "middleFrame": true,
+      "mount": "tray"
+    },
+    [
+      {
+        "body": {
+          "boardId": "narrow",
+          "clearance": 0.0,
+          "id": "bottom",
+          "kind": "plate",
+          "mounts": [
+            {
+              "at": {
+                "x": 30.0,
+                "y": 64.0
+              },
+              "holeDiameter": 2.2,
+              "id": "closure-1",
+              "kind": "hole"
+            },
+            {
+              "at": {
+                "x": -30.0,
+                "y": 15.0
+              },
+              "holeDiameter": 2.2,
+              "id": "suspension-1",
+              "kind": "hole"
+            }
+          ],
+          "name": "bottom",
+          "openings": [],
+          "role": "bottom-case",
+          "thickness": 3.0,
+          "wallHeight": 8.1,
+          "wallThickness": 8.0,
+          "z": -7.6
+        },
+        "regions": [
+          {
+            "cavities": [],
+            "gaskets": [],
+            "holes": [],
+            "mounts": [
+              {
+                "at": {
+                  "x": 30.0,
+                  "y": 64.0
+                },
+                "holeDiameter": 2.2,
+                "id": "closure-1",
+                "kind": "hole"
+              },
+              {
+                "at": {
+                  "x": -30.0,
+                  "y": 15.0
+                },
+                "holeDiameter": 2.2,
+                "id": "suspension-1",
+                "kind": "hole"
+              }
+            ],
+            "outer": [
+              {
+                "x": -92.3,
+                "y": 68.3
+              },
+              {
+                "x": -92.3,
+                "y": -68.3
+              },
+              {
+                "x": 84.3,
+                "y": -68.3
+              },
+              {
+                "x": 84.3,
+                "y": 68.3
+              }
+            ]
+          }
+        ],
+        "revision": 0
+      },
+      {
+        "body": {
+          "boardId": "narrow",
+          "clearance": 0.0,
+          "id": "middle-frame",
+          "kind": "plate",
+          "mounts": [
+            {
+              "at": {
+                "x": 30.0,
+                "y": 64.0
+              },
+              "holeDiameter": 2.2,
+              "id": "closure-1",
+              "kind": "hole"
+            }
+          ],
+          "name": "Middle frame",
+          "openings": [],
+          "role": "mid-layer",
+          "thickness": 8.1,
+          "wallThickness": 8.0,
+          "z": -4.6
+        },
+        "regions": [
+          {
+            "cavities": [],
+            "gaskets": [],
+            "holes": [
+              [
+                {
+                  "x": 76.3,
+                  "y": 60.3
+                },
+                {
+                  "x": 76.3,
+                  "y": -60.3
+                },
+                {
+                  "x": -84.3,
+                  "y": -60.3
+                },
+                {
+                  "x": -84.3,
+                  "y": 60.3
+                }
+              ]
+            ],
+            "mounts": [
+              {
+                "at": {
+                  "x": 30.0,
+                  "y": 64.0
+                },
+                "holeDiameter": 2.2,
+                "id": "closure-1",
+                "kind": "hole"
+              }
+            ],
+            "outer": [
+              {
+                "x": -92.3,
+                "y": 68.3
+              },
+              {
+                "x": -92.3,
+                "y": -68.3
+              },
+              {
+                "x": 84.3,
+                "y": -68.3
+              },
+              {
+                "x": 84.3,
+                "y": 68.3
+              }
+            ]
+          }
+        ],
+        "revision": 0
+      }
+    ]
+  ],
+  [
+    {
+      "battery": true,
+      "bottomFoamThickness": 0.0,
+      "bottomStyle": "shell",
+      "flipped": false,
+      "integratedPlateFrame": true,
+      "internalGasket": false,
+      "middleFrame": false,
+      "mount": "rigid"
+    },
+    [
+      {
+        "body": {
+          "boardId": "narrow",
+          "clearance": 0.0,
+          "id": "bottom",
+          "kind": "plate",
+          "mounts": [
+            {
+              "at": {
+                "x": 30.0,
+                "y": 64.0
+              },
+              "bossDiameter": 6.0,
+              "height": 4.0,
+              "holeDiameter": 2.2,
+              "id": "closure-1",
+              "kind": "boss"
+            },
+            {
+              "at": {
+                "x": -30.0,
+                "y": 15.0
+              },
+              "bossDiameter": 6.0,
+              "height": 8.1,
+              "holeDiameter": 2.2,
+              "id": "suspension-1",
+              "kind": "boss"
+            }
+          ],
+          "name": "bottom",
+          "role": "bottom-case",
+          "thickness": 3.0,
+          "wallThickness": 8.0,
+          "z": -7.6
+        },
+        "regions": [
+          {
+            "cavities": [],
+            "gaskets": [],
+            "holes": [],
+            "mounts": [
+              {
+                "at": {
+                  "x": 30.0,
+                  "y": 64.0
+                },
+                "bossDiameter": 6.0,
+                "height": 4.0,
+                "holeDiameter": 2.2,
+                "id": "closure-1",
+                "kind": "boss"
+              },
+              {
+                "at": {
+                  "x": -30.0,
+                  "y": 15.0
+                },
+                "bossDiameter": 6.0,
+                "height": 8.1,
+                "holeDiameter": 2.2,
+                "id": "suspension-1",
+                "kind": "boss"
+              }
+            ],
+            "outer": [
+              {
+                "x": -84.3,
+                "y": 68.3
+              },
+              {
+                "x": -84.3,
+                "y": -68.3
+              },
+              {
+                "x": 92.3,
+                "y": -68.3
+              },
+              {
+                "x": 92.3,
+                "y": 68.3
+              }
+            ]
+          }
+        ],
+        "revision": 0
+      }
+    ]
+  ],
+  [
+    {
+      "battery": false,
+      "bottomFoamThickness": 0.0,
+      "bottomStyle": "sheet",
+      "flipped": true,
+      "integratedPlateFrame": true,
+      "internalGasket": false,
+      "middleFrame": false,
+      "mount": "rigid"
+    },
+    [
+      {
+        "body": {
+          "boardId": "narrow",
+          "clearance": 0.0,
+          "id": "bottom",
+          "kind": "plate",
+          "mounts": [
+            {
+              "at": {
+                "x": 30.0,
+                "y": 64.0
+              },
+              "holeDiameter": 2.2,
+              "id": "closure-1",
+              "kind": "hole"
+            },
+            {
+              "at": {
+                "x": -30.0,
+                "y": 15.0
+              },
+              "holeDiameter": 2.2,
+              "id": "suspension-1",
+              "kind": "hole"
+            }
+          ],
+          "name": "bottom",
+          "role": "bottom-case",
+          "thickness": 3.0,
+          "wallThickness": 8.0,
+          "z": -4.6
+        },
+        "regions": [
+          {
+            "cavities": [],
+            "gaskets": [],
+            "holes": [],
+            "mounts": [
+              {
+                "at": {
+                  "x": 30.0,
+                  "y": 64.0
+                },
+                "holeDiameter": 2.2,
+                "id": "closure-1",
+                "kind": "hole"
+              },
+              {
+                "at": {
+                  "x": -30.0,
+                  "y": 15.0
+                },
+                "holeDiameter": 2.2,
+                "id": "suspension-1",
+                "kind": "hole"
+              }
+            ],
+            "outer": [
+              {
+                "x": -92.3,
+                "y": 68.3
+              },
+              {
+                "x": -92.3,
+                "y": -68.3
+              },
+              {
+                "x": 84.3,
+                "y": -68.3
+              },
+              {
+                "x": 84.3,
+                "y": 68.3
+              }
+            ]
+          }
+        ],
+        "revision": 0
+      }
+    ]
+  ]
+]

@@ -1,9 +1,10 @@
+use crate::case::readers::MountDetail;
 use crate::geometry2d::{inside_outline, overlaps, points_bounds};
 use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap, edge_distance};
 use crate::model::*;
 use crate::test_support::{
-    body, catalogue_definition, configuration, definition, generator_definition, hardware, part_at,
-    rectangle, switch_document,
+    BodyDetails, body, body_openings, catalogue_definition, configuration, definition,
+    generator_definition, hardware, part_at, prepare_body, rectangle, switch_document,
 };
 use serde_json::json;
 
@@ -254,9 +255,9 @@ fn mounts_and_batteries_avoid_only_obstacles_in_their_z_slice() {
     assert!(map.overlaps_in_z_range(points, points_bounds(points), 8.0 - 2.0e-6, 12.0));
 }
 
-fn assert_clear_mounts(mounts: &[Mount], map: &KeepoutMap) {
+fn assert_clear_mounts(mounts: &[&MountDetail<'_>], map: &KeepoutMap) {
     for mount in mounts {
-        let radius = mount.boss_diameter.unwrap() / 2.;
+        let radius = mount.boss.unwrap().diameter / 2.;
         for obstacle in map.entries() {
             assert!(
                 obstacle.clears_circle(mount.at, radius),
@@ -271,7 +272,7 @@ fn assert_clear_mounts(mounts: &[Mount], map: &KeepoutMap) {
         for other in &mounts[..index] {
             assert!(
                 crate::geometry2d::distance(mount.at, other.at)
-                    >= (mount.boss_diameter.unwrap() + other.boss_diameter.unwrap()) / 2.
+                    >= (mount.boss.unwrap().diameter + other.boss.unwrap().diameter) / 2.
             );
         }
     }
@@ -293,7 +294,8 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     let assembly = crate::mechanical::resolve(&doc, &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let shell = body(&assembly, "bottom");
-    let [opening] = shell.body.openings.as_deref().unwrap() else {
+    let openings = body_openings(shell);
+    let [opening] = openings.as_slice() else {
         panic!("expected the Nano connector opening");
     };
     assert!(opening.z >= shell.body.z.unwrap() + shell.body.thickness);
@@ -317,7 +319,14 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
         doc.mechanical.as_ref().unwrap(),
     );
     assert!(assembly.suggested_mounts.is_empty());
-    assert_clear_mounts(shell.body.mounts.as_deref().unwrap_or(&[]), &map);
+    let prepared = prepare_body(shell);
+    let details = BodyDetails::new(&prepared);
+    let mounts: Vec<_> = details
+        .regions
+        .iter()
+        .flat_map(|region| &region.mounts)
+        .collect();
+    assert_clear_mounts(&mounts, &map);
 
     doc.mechanical.as_mut().unwrap().openings = Some(vec![MechanicalOpening {
         id: "user-usb".into(),
@@ -336,8 +345,8 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     }]);
     let user_opening = crate::mechanical::resolve(&doc, &pcb);
     assert_eq!(
-        body(&user_opening, "bottom").body.openings.as_deref(),
-        Some(std::slice::from_ref(opening))
+        body_openings(body(&user_opening, "bottom")),
+        std::slice::from_ref(opening)
     );
 
     doc.mechanical.as_mut().unwrap().openings = None;
@@ -358,14 +367,7 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     );
     crate::mechanical::edit::apply(&mut doc, &[], &edit).unwrap();
     let disabled = crate::mechanical::resolve(&doc, &pcb);
-    assert!(
-        body(&disabled, "bottom")
-            .body
-            .openings
-            .as_ref()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(body_openings(body(&disabled, "bottom")).is_empty());
     assert_eq!(
         doc.mechanical.as_ref().unwrap().disabled_auto_ports,
         ["mcu"]
@@ -377,8 +379,8 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
     crate::mechanical::edit::apply(&mut doc, &[], &edit).unwrap();
     let enabled = crate::mechanical::resolve(&doc, &pcb);
     assert_eq!(
-        body(&enabled, "bottom").body.openings.as_deref(),
-        Some(std::slice::from_ref(opening))
+        body_openings(body(&enabled, "bottom")),
+        std::slice::from_ref(opening)
     );
 }
 
@@ -474,11 +476,13 @@ fn staggered_tray_mounts_clear_switch_housing_sockets_stabilizer_and_diode() {
             "{kind:?}"
         );
     }
-    let mounts = body(&assembly, "bottom")
-        .body
-        .mounts
-        .as_deref()
-        .unwrap_or(&[]);
+    let prepared = prepare_body(body(&assembly, "bottom"));
+    let details = BodyDetails::new(&prepared);
+    let mounts: Vec<_> = details
+        .regions
+        .iter()
+        .flat_map(|region| &region.mounts)
+        .collect();
     assert!(assembly.suggested_suspension_mounts.is_empty());
     assert!(
         mounts
@@ -486,7 +490,7 @@ fn staggered_tray_mounts_clear_switch_housing_sockets_stabilizer_and_diode() {
             .all(|mount| !mount.id.starts_with("auto-suspension-"))
     );
     assert!(assembly.suggested_mounts.is_empty());
-    assert_clear_mounts(mounts, &map);
+    assert_clear_mounts(&mounts, &map);
 }
 
 fn support_outline(support: &MechanicalGasketSupport) -> [Vec2; 4] {
@@ -519,14 +523,14 @@ fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit()
     let mut doc = configured(vec![part], vec![nano()]);
     let pcb = vec![rectangle(-10., 0., 45., 54.)];
     let first = crate::mechanical::resolve(&doc, &pcb);
-    let opening = &body(&first, "bottom").body.openings.as_ref().unwrap()[0];
+    let opening = &body_openings(body(&first, "bottom"))[0];
     assert!(opening.z < -1.6);
     let mut flipped = doc.parts.clone();
     crate::mechanical::inputs::mirror_parts(&mut flipped, &doc, "board");
     doc.parts = flipped;
     let pcb = crate::mechanical::inputs::mirror_contours(pcb);
     let second = crate::mechanical::resolve(&doc, &pcb);
-    let reflected = &body(&second, "bottom").body.openings.as_ref().unwrap()[0];
+    let reflected = &body_openings(body(&second, "bottom"))[0];
     assert!(reflected.z > 0.);
     assert!(opening.points.iter().all(|point| {
         reflected
@@ -542,14 +546,7 @@ fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit()
     doc.definitions.push(mx());
     doc.boards[0].part_ids.push("key".into());
     let blocked = crate::mechanical::resolve(&doc, &pcb);
-    assert!(
-        body(&blocked, "bottom")
-            .body
-            .openings
-            .as_ref()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(body_openings(body(&blocked, "bottom")).is_empty());
     assert!(blocked.diagnostics.iter().any(|finding| {
         finding.id == "mechanical:auto-port-skipped:mcu"
             && finding.severity == Severity::Warning
@@ -567,14 +564,7 @@ fn automatic_ports_report_wall_reach_and_open_sides() {
             doc.mechanical.as_mut().unwrap().bottom_style = Some(MechanicalBottomStyle::Sheet);
         }
         let assembly = crate::mechanical::resolve(&doc, &pcb);
-        assert!(
-            body(&assembly, "bottom")
-                .body
-                .openings
-                .as_ref()
-                .unwrap()
-                .is_empty()
-        );
+        assert!(body_openings(body(&assembly, "bottom")).is_empty());
         assert!(assembly.diagnostics.iter().any(|finding| {
             finding.id == "mechanical:auto-port-skipped:mcu"
                 && finding.severity == Severity::Warning
@@ -821,14 +811,7 @@ fn side_switch_is_blocked_by_switch_housing_while_reverse_usb_passes_underneath(
         "reverse-mounted PcbBottom port should clear front switch housing: {:?}",
         assembly.diagnostics
     );
-    assert_eq!(
-        body(&assembly, "bottom")
-            .body
-            .openings
-            .as_deref()
-            .map(<[CaseOpening]>::len),
-        Some(1)
-    );
+    assert_eq!(body_openings(body(&assembly, "bottom")).len(), 1);
     assert!(assembly.diagnostics.iter().any(|finding| {
         finding.id == "mechanical:auto-port-skipped:pwr" && finding.severity == Severity::Warning
     }));
@@ -999,11 +982,11 @@ fn recessed_tray_gives_each_half_its_own_captive_standoffs_and_raised_rim() {
     // No closure joint drills through the captive plate: the plate carries no
     // mounts, while the tray floor carries suspension and bottom-only bosses.
     assert!(
-        tray.body
-            .mounts
+        BodyDetails::new(&prepare_body(tray))
+            .regions
             .iter()
-            .flatten()
-            .all(|mount| mount.kind == MountKind::Boss)
+            .flat_map(|region| &region.mounts)
+            .all(|mount| mount.boss.is_some())
     );
     // Every standoff has a matching PCB drill and a coaxial plate driver hole.
     for mount in &assembly.suggested_suspension_mounts {

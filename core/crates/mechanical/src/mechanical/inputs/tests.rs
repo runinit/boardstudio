@@ -765,13 +765,13 @@ fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document
         assert!(assembly.suggested_mounts.is_empty());
         if keys > 1 {
             assert!(!assembly.suggested_suspension_mounts.is_empty());
+            let prepared = prepare_body(bottom);
+            let details = BodyDetails::new(&prepared);
+            let placed = details.regions.iter().flat_map(|region| &region.mounts);
             assert!(assembly.suggested_suspension_mounts.iter().all(|mount| {
-                bottom
-                    .body
-                    .mounts
-                    .iter()
-                    .flatten()
-                    .any(|placed| placed.id == mount.id && placed.kind == MountKind::Boss)
+                placed
+                    .clone()
+                    .any(|candidate| candidate.id == mount.id && candidate.boss.is_some())
             }));
         }
     }

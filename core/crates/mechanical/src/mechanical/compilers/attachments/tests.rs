@@ -149,43 +149,37 @@ fn exposed_weight_sits_flush_with_pocket_fasteners_and_stack_layer() {
     assert!((lo.y - 10.0).abs() < 1e-9);
     assert!((hi.y - 30.0).abs() < 1e-9);
 
-    let openings = bottom.body.openings.as_ref().unwrap();
+    let prepared = prepare_body(bottom);
+    let details = BodyDetails::new(&prepared);
     let expected_pocket_depth = (bottom.body.thickness - 0.8).clamp(0.4, 3.0);
-    let pocket = openings
+    let pocket = details
+        .openings
         .iter()
-        .find(|opening| {
-            opening.z == bottom_z && (opening.height - expected_pocket_depth).abs() < 1e-9
+        .find(|detail| {
+            detail.opening.z == bottom_z
+                && (detail.opening.height - expected_pocket_depth).abs() < 1e-9
         })
         .expect("weight pocket in bottom");
-    assert_eq!(pocket.points.len(), 4);
-    let position = openings.iter().position(|o| o == pocket).unwrap();
-    assert_eq!(
-        bottom
-            .body
-            .feature_semantics
-            .get(&format!("opening:{position}")),
-        Some(&FeatureSemantic::WeightPocket)
-    );
+    assert_eq!(pocket.opening.points.len(), 4);
+    assert_eq!(pocket.semantic, Some(FeatureSemantic::WeightPocket));
 
-    let fasteners: Vec<_> = bottom
-        .body
-        .mounts
-        .as_ref()
-        .unwrap()
-        .iter()
-        .filter(|mount| mount.id.starts_with("weight-fastener:brass:"))
-        .collect();
-    assert_eq!(fasteners.len(), 4);
-    for mount in &fasteners {
-        assert_eq!(mount.hole_diameter, FASTENER_HOLE_DIAMETER);
-    }
+    let receivers = details.features.iter().filter(|detail| {
+        matches!(
+            detail.feature.as_ref(),
+            CaseFeature::RoundSeat { id, .. } if id.starts_with("seat:weight-fastener:brass:")
+        )
+    });
+    assert_eq!(receivers.count(), 4);
     let weight_holes = weight
         .body
         .mounts
         .as_ref()
         .unwrap()
         .iter()
-        .filter(|mount| mount.id.starts_with("weight-fastener:brass:"))
+        .filter(|mount| {
+            mount.id.starts_with("weight-fastener:brass:")
+                && mount.hole_diameter == FASTENER_HOLE_DIAMETER
+        })
         .count();
     assert_eq!(weight_holes, 4);
 
@@ -220,7 +214,7 @@ fn recessed_weight_sits_on_the_cavity_floor() {
         (weight_z - expected_z).abs() < 1e-9,
         "recessed weight seats into the bottom floor: {weight_z} vs {expected_z}"
     );
-    let openings = bottom.body.openings.as_ref().unwrap();
+    let openings = body_openings(bottom);
     assert!(
         openings.iter().any(|opening| {
             (opening.z - expected_z).abs() < 1e-9 && (opening.height - expected_recess).abs() < 1e-9
@@ -342,7 +336,7 @@ fn badges_cover_all_sides_with_valid_poses() {
     let bottom = body(&assembly, "bottom");
     let bottom_z = bottom.body.z.unwrap();
     assert_eq!(body(&assembly, "badge:bottom").body.z, Some(bottom_z));
-    let openings = bottom.body.openings.as_ref().unwrap();
+    let openings = body_openings(bottom);
     assert!(
         openings
             .iter()
@@ -412,23 +406,23 @@ fn daughterboard_cuts_bay_with_mounts() {
     let floor_z = bottom.body.z.unwrap() + bottom.body.thickness;
     // Standoffs sit intact on the solid bottom floor without a cavity-level pocket
     // deleting them across the same Z span (H1).
-    let openings = bottom.body.openings.as_deref().unwrap_or(&[]);
+    let openings = body_openings(bottom);
     assert!(
         !openings
             .iter()
             .any(|opening| (opening.z - floor_z).abs() < 1e-9 && opening.height == 1.6),
         "daughterboard cavity pocket must not delete standoffs: {openings:?}"
     );
-    let mounts: Vec<_> = bottom
-        .body
-        .mounts
-        .as_ref()
-        .unwrap()
+    let prepared = prepare_body(bottom);
+    let details = BodyDetails::new(&prepared);
+    let mounts: Vec<_> = details
+        .regions
         .iter()
+        .flat_map(|region| &region.mounts)
         .filter(|mount| mount.id.starts_with("daughterboard-mount:db1:"))
         .collect();
     assert_eq!(mounts.len(), 4);
-    assert!(mounts.iter().all(|mount| mount.kind == MountKind::Boss));
+    assert!(mounts.iter().all(|mount| mount.boss.is_some()));
     assert!(
         assembly
             .pcb_mount_requirements

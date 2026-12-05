@@ -6,6 +6,7 @@
 //! callers override individual fields when a test depends on specific metadata
 //! or aliasing.
 
+pub(crate) use crate::case::readers::BodyDetails;
 use crate::model::*;
 use serde_json::json;
 
@@ -427,6 +428,25 @@ pub(crate) fn body_by_role(assembly: &MechanicalAssembly, role: BodyRole) -> &Ca
         .iter()
         .find(|entry| entry.body.effective_role() == role)
         .unwrap_or_else(|| panic!("expected body with role {role:?}"))
+}
+
+#[track_caller]
+pub(crate) fn prepare_body(body: &CaseIR) -> PreparedCaseIR {
+    let mut assembly = crate::case::prepare(&CaseAssemblyIR {
+        revision: body.revision,
+        bodies: vec![body.clone()],
+    })
+    .unwrap_or_else(|error| panic!("{}: {error}", body.body.id));
+    assembly.bodies.remove(0)
+}
+
+#[track_caller]
+pub(crate) fn body_openings(body: &CaseIR) -> Vec<CaseOpening> {
+    BodyDetails::new(&prepare_body(body))
+        .openings
+        .into_iter()
+        .map(|detail| detail.opening.into_owned())
+        .collect()
 }
 
 pub(crate) fn two_piece_spec(

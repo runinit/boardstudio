@@ -7,7 +7,8 @@
 use crate::mechanical::resolve;
 use crate::model::*;
 use crate::test_support::{
-    body, configuration, definition, framed_sandwich_layers, part_at, rectangle, switch_document,
+    BodyDetails, body, configuration, definition, framed_sandwich_layers, part_at, prepare_body,
+    rectangle, switch_document,
 };
 
 fn body_z_span(body: &CaseIR) -> (f64, f64) {
@@ -231,20 +232,15 @@ fn cross_section_split_two_region_recessed_tray_retains_both_halves() {
     assert!(rim_top >= 7.5, "Split recessed tray rim must be >= 7.5 mm");
     assert_blind_roofs_safe(&assembly, 1.5);
 
-    let left_posts = bottom
-        .body
-        .mounts
+    let prepared = prepare_body(bottom);
+    let details = BodyDetails::new(&prepared);
+    let posts = details
+        .regions
         .iter()
-        .flatten()
-        .filter(|m| m.kind == MountKind::Boss && m.at.x < 105.0)
-        .count();
-    let right_posts = bottom
-        .body
-        .mounts
-        .iter()
-        .flatten()
-        .filter(|m| m.kind == MountKind::Boss && m.at.x > 105.0)
-        .count();
+        .flat_map(|region| &region.mounts)
+        .filter(|mount| mount.boss.is_some());
+    let left_posts = posts.clone().filter(|mount| mount.at.x < 105.0).count();
+    let right_posts = posts.filter(|mount| mount.at.x > 105.0).count();
     assert!(
         left_posts >= 3,
         "left half needs >= 3 posts, got {left_posts}"

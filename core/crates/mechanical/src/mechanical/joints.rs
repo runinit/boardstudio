@@ -116,13 +116,7 @@ pub(super) struct JointHardwareSpec {
 
 impl JointHardwareSpec {
     fn default_for_hole(hole_diameter: f64, span: f64, semantic: Option<FeatureSemantic>) -> Self {
-        let thread_diameter: f64 = if hole_diameter <= 2.4 {
-            2.0
-        } else if hole_diameter <= 2.8 {
-            2.5
-        } else {
-            3.0
-        };
+        let thread_diameter = screw_thread_diameter(hole_diameter);
         let thread = if (thread_diameter - 2.0).abs() < 1e-6 {
             "M2 × 0.4"
         } else if (thread_diameter - 2.5).abs() < 1e-6 {
@@ -130,13 +124,7 @@ impl JointHardwareSpec {
         } else {
             "M3 × 0.5"
         };
-        let pilot_diameter = match semantic {
-            Some(FeatureSemantic::HeatSetInsert) => {
-                (thread_diameter + 1.2).min(hole_diameter + 1.2)
-            }
-            Some(FeatureSemantic::TappedHole) => (thread_diameter * 0.85).max(1.0),
-            _ => hole_diameter,
-        };
+        let pilot_diameter = pilot_diameter(hole_diameter, thread_diameter, semantic);
         let seat_depth = span.clamp(0.5, 3.5);
         Self {
             designation: format!("{thread} socket head screw"),
@@ -233,6 +221,39 @@ fn seat_semantic_for_body(
         PlateMethod::Printed => Some(FeatureSemantic::HeatSetInsert),
         PlateMethod::CutSheet | PlateMethod::PcbFr4 => None,
     }
+}
+
+fn screw_thread_diameter(hole_diameter: f64) -> f64 {
+    if hole_diameter <= 2.4 {
+        2.0
+    } else if hole_diameter <= 2.8 {
+        2.5
+    } else {
+        3.0
+    }
+}
+
+fn pilot_diameter(
+    hole_diameter: f64,
+    thread_diameter: f64,
+    semantic: Option<FeatureSemantic>,
+) -> f64 {
+    match semantic {
+        Some(FeatureSemantic::HeatSetInsert) => (thread_diameter + 1.2).min(hole_diameter + 1.2),
+        Some(FeatureSemantic::TappedHole) => (thread_diameter * 0.85).max(1.0),
+        _ => hole_diameter,
+    }
+}
+
+pub(super) fn bottom_receiver_diameter(
+    config: &MechanicalConfiguration,
+    hole_diameter: f64,
+) -> f64 {
+    pilot_diameter(
+        hole_diameter,
+        screw_thread_diameter(hole_diameter),
+        seat_semantic_for_body(config, "bottom"),
+    )
 }
 
 fn emits_seat_features(kind: JointKind) -> bool {

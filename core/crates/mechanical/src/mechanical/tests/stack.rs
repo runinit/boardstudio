@@ -464,12 +464,13 @@ fn tray_supports_follow_the_floor_and_sheet_frames_have_no_bosses() {
                 .find(|b| b.body.id == "bottom")
                 .unwrap();
             assert!(
-                bottom
-                    .body
-                    .mounts
+                BodyDetails::new(&prepare_body(bottom))
+                    .regions
                     .iter()
-                    .flatten()
-                    .any(|m| m.id == "suspension" && m.kind == MountKind::Hole)
+                    .flat_map(|region| &region.mounts)
+                    .any(|mount| mount.id == "suspension"
+                        && mount.bore.is_some()
+                        && mount.boss.is_none())
             );
         } else {
             let spacer = &spacer.unwrap().body;
@@ -595,17 +596,12 @@ fn profiled_tray_standoffs_clear_bottom_components_and_the_pcb() {
                 "{process:?} {:?}",
                 assembly.diagnostics
             );
-            let body = &assembly
-                .case
-                .bodies
-                .iter()
-                .find(|body| body.body.id == "bottom")
-                .unwrap()
-                .body;
-            let standoff = &body.mounts.as_ref().unwrap()[0];
-            assert_eq!(standoff.kind, MountKind::Boss);
+            let prepared = prepare_body(body(&assembly, "bottom"));
+            let body = &prepared.body;
+            let details = BodyDetails::new(&prepared);
+            let standoff = details.regions[0].mounts[0].boss.unwrap();
             let expected = protrusion.max(2.5);
-            assert!((standoff.height.unwrap() - expected).abs() < 1e-7);
+            assert!((standoff.span.high - standoff.span.low - expected).abs() < 1e-7);
             assert!(
                 (body.z.unwrap() + body.thickness + config.pcb_thickness + expected).abs() < 1e-7
             );

@@ -613,6 +613,49 @@ fn rejects_revision_mismatch_empty_assembly_invalid_geometry_and_out_of_range_co
 }
 
 #[test]
+fn tray_details_distinguish_cavities_and_mount_bosses_from_other_ops() {
+    let outer = rectangle(0.0, 0.0, 30.0, 20.0, false);
+    let through = rectangle(5.0, 5.0, 4.0, 4.0, true);
+    let cavity = rectangle(2.0, 2.0, 26.0, 16.0, true);
+    let mut tray = input(CaseKind::Tray, vec![outer.clone()]);
+    let stock = |id: &str, hole: &Contour, z_min| BodyOp::Extrude {
+        id: id.into(),
+        outer: ExactRing::from_polygon(&outer.points),
+        holes: vec![ExactRing::from_polygon(&hole.points)],
+        z_min,
+        z_max: 12.0,
+        semantic: None,
+    };
+    let post = |id: &str, x| BodyOp::UnionCylinder {
+        id: id.into(),
+        at: Vec2 { x, y: 10.0 },
+        radius: 1.0,
+        z_min: 2.0,
+        z_max: 4.0,
+        semantic: None,
+    };
+    tray.body.ops = vec![
+        stock("stock", &through, 0.0),
+        stock("wall", &cavity, 2.0),
+        post("support-post", 8.0),
+        post("boss:mount", 12.0),
+    ];
+
+    let prepared = prepare(&assembly(tray)).unwrap();
+    let details = readers::BodyDetails::new(&prepared.bodies[0]);
+    let region = &details.regions[0];
+    let [cavity] = region.cavities.as_slice() else {
+        panic!("expected only the raised wall cavity");
+    };
+    assert_eq!(cavity.span.low, 2.0);
+    let [mount] = region.mounts.as_slice() else {
+        panic!("expected only the mount boss");
+    };
+    assert_eq!(mount.id, "mount");
+    assert!(mount.boss.is_some());
+}
+
+#[test]
 fn prepares_self_contained_ops_body_with_empty_contours_and_validates_pose_and_ops() {
     use boardstudio_contracts::Vec3;
     let rect_ring = ExactRing::from_polygon(&[

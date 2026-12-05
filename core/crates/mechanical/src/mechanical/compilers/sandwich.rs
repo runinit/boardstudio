@@ -310,7 +310,7 @@ mod tests {
     use super::*;
     use crate::mechanical::compilers::two_piece::tests::{compile, document};
     use crate::mechanical::resolve;
-    use crate::test_support::rectangle;
+    use crate::test_support::{BodyDetails, body_openings, prepare_body, rectangle};
 
     fn layer(id: &str, kind: StackLayerKind, thickness: f64, inset: Option<f64>) -> StackLayerSpec {
         StackLayerSpec {
@@ -374,11 +374,13 @@ mod tests {
                 (id, Some(role), Some(z), thickness)
             );
             assert!(
-                body.body
-                    .mounts
+                BodyDetails::new(&prepare_body(body))
+                    .regions
                     .iter()
-                    .flatten()
-                    .any(|mount| mount.id == bolt.id && mount.kind == MountKind::Hole)
+                    .flat_map(|region| &region.mounts)
+                    .any(|mount| mount.id == bolt.id
+                        && mount.bore.is_some()
+                        && mount.boss.is_none())
             );
         }
     }
@@ -527,7 +529,7 @@ mod tests {
             .iter()
             .find(|b| b.body.id == "layer:mid")
             .unwrap();
-        let openings = mid.body.openings.as_deref().unwrap_or(&[]);
+        let openings = body_openings(mid);
         assert!(
             openings.len() >= 2,
             "sandwich mid-layer must receive both manual opening and single-layer auto port: {openings:?}"
