@@ -3048,7 +3048,7 @@ fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpand
         let ring: Vec<JsValue> = (0..12)
             .map(|k| {
                 let angle = (k as f64) * std::f64::consts::TAU / 12.0;
-                js_point(cx + r * angle.cos(), cy + r * angle.sin()).into()
+                js_point(cx + r * angle.cos(), cy + r * angle.sin())
             })
             .collect();
         holes.push(js_arr(ring).into());

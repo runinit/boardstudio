@@ -291,6 +291,107 @@ impl Mesh {
     }
 }
 
+/// Fast sequential (zero-random-access) proof for `board_mesh`'s standard layout:
+/// - `positions[0..v]` are top-cap vertices at constant finite `top_z`,
+/// - `positions[v..2*v]` are bottom-cap vertices at constant finite `bot_z` with
+///   identical XY to `positions[0..v]`,
+/// - `indices[0..cap]` and `indices[cap..2*cap]` pair triangle `t` with `(i0+v, i1+v, i2+v)`
+///   or `(i0+v, i2+v, i1+v)` and all indices `< v`,
+/// - `positions[2*v..]` are 4-vertex wall quads `(a, b, c, d)` with `xy(a)==xy(d) && xy(b)==xy(c)`,
+/// - `indices[2*cap..]` only form triangles within a single wall quad (pigeonhole guarantees
+///   every wall triangle repeats an XY pair and has zero XY area).
+fn valid_sequential_board_cap_layout(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    cap_index_count: usize,
+) -> bool {
+    let Some(&first_top_idx) = indices.first() else {
+        return false;
+    };
+    let Some(&first_bot_idx) = indices.get(cap_index_count) else {
+        return false;
+    };
+    let Some(v_u32) = first_bot_idx.checked_sub(first_top_idx) else {
+        return false;
+    };
+    let v = v_u32 as usize;
+    let Some(two_v) = v.checked_mul(2) else {
+        return false;
+    };
+    if v == 0 || two_v > positions.len() {
+        return false;
+    }
+    let top_verts = &positions[..v];
+    let bot_verts = &positions[v..two_v];
+    let wall_verts = &positions[two_v..];
+    if !wall_verts.len().is_multiple_of(4) {
+        return false;
+    }
+    let top_z = top_verts[0][2];
+    let bot_z = bot_verts[0][2];
+    if !top_z.is_finite() || !bot_z.is_finite() {
+        return false;
+    }
+    let top_z_bits = top_z.to_bits();
+    let bot_z_bits = bot_z.to_bits();
+    for (top, bot) in top_verts.iter().zip(bot_verts.iter()) {
+        if top[2].to_bits() != top_z_bits
+            || bot[2].to_bits() != bot_z_bits
+            || top[0].to_bits() != bot[0].to_bits()
+            || top[1].to_bits() != bot[1].to_bits()
+        {
+            return false;
+        }
+    }
+    for (t_tri, b_tri) in indices[..cap_index_count].as_chunks::<3>().0.iter().zip(
+        indices[cap_index_count..cap_index_count * 2]
+            .as_chunks::<3>()
+            .0,
+    ) {
+        if t_tri[0] >= v_u32 || t_tri[1] >= v_u32 || t_tri[2] >= v_u32 {
+            return false;
+        }
+        let Some(b0) = b_tri[0].checked_sub(v_u32) else {
+            return false;
+        };
+        let Some(b1) = b_tri[1].checked_sub(v_u32) else {
+            return false;
+        };
+        let Some(b2) = b_tri[2].checked_sub(v_u32) else {
+            return false;
+        };
+        if b0 != t_tri[0]
+            || !((b1 == t_tri[1] && b2 == t_tri[2]) || (b1 == t_tri[2] && b2 == t_tri[1]))
+        {
+            return false;
+        }
+    }
+    for quad in wall_verts.as_chunks::<4>().0 {
+        if quad[0][0].to_bits() != quad[3][0].to_bits()
+            || quad[0][1].to_bits() != quad[3][1].to_bits()
+            || quad[1][0].to_bits() != quad[2][0].to_bits()
+            || quad[1][1].to_bits() != quad[2][1].to_bits()
+        {
+            return false;
+        }
+    }
+    let two_v_u32 = two_v as u32;
+    for w_tri in indices[cap_index_count * 2..].as_chunks::<3>().0 {
+        let (Some(a), Some(b), Some(c)) = (
+            w_tri[0].checked_sub(two_v_u32),
+            w_tri[1].checked_sub(two_v_u32),
+            w_tri[2].checked_sub(two_v_u32),
+        ) else {
+            return false;
+        };
+        let qa = a >> 2;
+        if (b >> 2) != qa || (c >> 2) != qa {
+            return false;
+        }
+    }
+    true
+}
+
 /// Verify that a non-zero `cap_index_count` matches `board_mesh`'s exact paired
 /// flat-cap + vertical-wall-remainder layout so `accumulate_board_caps` stays
 /// bit-identical to full-mesh rasterization even on untrusted external packets.
@@ -309,6 +410,11 @@ fn valid_board_cap_layout(
             .is_none_or(|n| n > total_indices)
     {
         return false;
+    }
+    if let Some(indices) = indices
+        && valid_sequential_board_cap_layout(positions, indices, cap_index_count)
+    {
+        return true;
     }
     let vertex = |idx: usize| -> Option<[f32; 3]> {
         let pos_idx = match indices {

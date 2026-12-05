@@ -401,8 +401,24 @@ pub(crate) struct DraftMesh {
 /// same-winding wall pair is dropped by extraction) unless some prism also
 /// carries the edge on a cap or the prisms wind it oppositely (crease).
 pub(crate) fn merge_draft_meshes(
-    meshes: Vec<DraftMesh>,
+    mut meshes: Vec<DraftMesh>,
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    // Fast path for single-prism bodies (plate, foams, gaskets — majority of a
+    // case assembly): skip building cross-prism `diagonals` and `edges` maps.
+    if meshes.len() == 1
+        && let Some(mesh) = meshes.pop()
+    {
+        if mesh.wall_only.is_empty() {
+            let mut starts = Vec::with_capacity(mesh.edges.len() * 3);
+            let mut ends = Vec::with_capacity(mesh.edges.len() * 3);
+            for (_, (a, b)) in mesh.edges {
+                starts.extend_from_slice(&a);
+                ends.extend_from_slice(&b);
+            }
+            return (mesh.positions, mesh.normals, starts, ends);
+        }
+        meshes.push(mesh);
+    }
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let total_edges: usize = meshes.iter().map(|m| m.edges.len()).sum();
@@ -628,24 +644,34 @@ fn triangle_face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<[f32; 3
 
 /// Count undirected cap-triangle edges by quantized key for surviving
 /// non-degenerate cap triangles (`len_sq >= 1e-12`), matching reference
-/// triangle extraction.
+/// triangle extraction, using pre-quantized cap vertex keys.
 fn count_cap_edges(
     caps: &[([f32; 3], [f32; 3])],
+    keys: &[[i32; 3]],
     triangles: &[[usize; 3]],
     top: bool,
 ) -> CapEdgeCounts {
     let mut counts = CapEdgeCounts::with_capacity_and_hasher(triangles.len() * 2, FxBuildHasher);
     for &[a, b, c] in triangles {
-        let (pa, pb, pc) = if top {
-            (caps[a].1, caps[b].1, caps[c].1)
+        let ((pa, pb, pc), (ka, kb, kc)) = if top {
+            (
+                (caps[a].1, caps[b].1, caps[c].1),
+                (keys[a], keys[b], keys[c]),
+            )
         } else {
-            (caps[c].0, caps[b].0, caps[a].0)
+            (
+                (caps[c].0, caps[b].0, caps[a].0),
+                (keys[c], keys[b], keys[a]),
+            )
         };
         if triangle_face_normal(pa, pb, pc).is_none() {
             continue;
         }
-        for (ea, eb) in [(pa, pb), (pb, pc), (pc, pa)] {
-            let (ku, kv) = (quantize_draft_point(ea), quantize_draft_point(eb));
+        for ((ea, eb), (ku, kv)) in [
+            ((pa, pb), (ka, kb)),
+            ((pb, pc), (kb, kc)),
+            ((pc, pa), (kc, ka)),
+        ] {
             if ku == kv {
                 continue;
             }
@@ -723,11 +749,39 @@ fn prism_mesh(
     if positions.is_empty() {
         return None;
     }
-    let top_counts = count_cap_edges(&caps, triangles, true);
-    let bottom_counts = count_cap_edges(&caps, triangles, false);
-    let is_outline = |counts: &CapEdgeCounts, a: [f32; 3], b: [f32; 3]| {
-        let (ka, kb) = (quantize_draft_point(a), quantize_draft_point(b));
-        matches!(counts.get(&(ka.min(kb), ka.max(kb))), Some((1, _, _)))
+    let bottom_z = ring.first().map(|&p| bottom(p));
+    let bottom_flat =
+        bottom_z.is_some_and(|z| z.is_finite() && ring.iter().all(|&p| bottom(p) == z));
+    let cap_top_keys: Vec<[i32; 3]> = caps
+        .iter()
+        .map(|(_, hi)| quantize_draft_point(*hi))
+        .collect();
+    let top_counts = count_cap_edges(&caps, &cap_top_keys, triangles, true);
+    // When the bottom cap is flat and unposed, every vertex has the exact same
+    // `(x, y)` as the top cap (only `z` differs), so top and bottom caps have
+    // identical surviving triangles and counts — skip building a second map.
+    let shared_flat_bottom = bottom_flat && pose.is_none();
+    let bottom_z_f32 = bottom_z.unwrap_or(z_top) as f32;
+    let bottom_counts = if shared_flat_bottom {
+        None
+    } else {
+        let cap_bot_keys: Vec<[i32; 3]> = caps
+            .iter()
+            .map(|(lo, _)| quantize_draft_point(*lo))
+            .collect();
+        Some(count_cap_edges(&caps, &cap_bot_keys, triangles, false))
+    };
+    let top_z_key = quantize_coord(z_top as f32);
+    let is_top_outline = |ka: [i32; 3], kb: [i32; 3]| {
+        matches!(top_counts.get(&(ka.min(kb), ka.max(kb))), Some((1, _, _)))
+    };
+    let is_bottom_outline = |ka: [i32; 3], kb: [i32; 3]| match &bottom_counts {
+        Some(counts) => matches!(counts.get(&(ka.min(kb), ka.max(kb))), Some((1, _, _))),
+        None => {
+            let ta = [ka[0], ka[1], top_z_key];
+            let tb = [kb[0], kb[1], top_z_key];
+            matches!(top_counts.get(&(ta.min(tb), ta.max(tb))), Some((1, _, _)))
+        }
     };
     let wall_vertex_count: usize = walls.iter().map(Vec::len).sum();
     let mut edges: DraftEdgeSet =
@@ -735,6 +789,10 @@ fn prism_mesh(
     let mut wall_only = Vec::new();
     for pairs in &walls {
         let n = pairs.len();
+        let wall_keys: Vec<([i32; 3], [i32; 3])> = pairs
+            .iter()
+            .map(|&(lo, hi)| (quantize_draft_point(lo), quantize_draft_point(hi)))
+            .collect();
         // Per-segment surviving wall normals (`tri1` = `(prev.0, next.0, next.1)`
         // carries the bottom edge and incoming vertical; `tri2` = `(prev.0, next.1, prev.1)`
         // carries the top edge and outgoing vertical). Using the exact `len_sq >= 1e-12`
@@ -742,19 +800,24 @@ fn prism_mesh(
         let mut tri1_normals = Vec::with_capacity(n);
         let mut tri2_normals = Vec::with_capacity(n);
         let mut prev = pairs[n - 1];
-        for &next in pairs {
+        let mut prev_k = wall_keys[n - 1];
+        for (&next, &next_k) in pairs.iter().zip(&wall_keys) {
             let n1 = triangle_face_normal(prev.0, next.0, next.1);
             let n2 = triangle_face_normal(prev.0, next.1, prev.1);
-            if n2.is_some() {
-                if is_outline(&top_counts, prev.1, next.1) {
-                    insert_draft_edge(&mut edges, prev.1, next.1);
+            if n2.is_some() && prev_k.1 != next_k.1 {
+                if is_top_outline(prev_k.1, next_k.1) {
+                    edges
+                        .entry((prev_k.1.min(next_k.1), prev_k.1.max(next_k.1)))
+                        .or_insert((prev.1, next.1));
                 } else {
                     wall_only.push((prev.1, next.1));
                 }
             }
-            if n1.is_some() {
-                if is_outline(&bottom_counts, prev.0, next.0) {
-                    insert_draft_edge(&mut edges, prev.0, next.0);
+            if n1.is_some() && prev_k.0 != next_k.0 {
+                if is_bottom_outline(prev_k.0, next_k.0) {
+                    edges
+                        .entry((prev_k.0.min(next_k.0), prev_k.0.max(next_k.0)))
+                        .or_insert((prev.0, next.0));
                 } else {
                     wall_only.push((prev.0, next.0));
                 }
@@ -762,6 +825,7 @@ fn prism_mesh(
             tri1_normals.push(n1);
             tri2_normals.push(n2);
             prev = next;
+            prev_k = next_k;
         }
         // Verticals survive when exactly one adjacent wall triangle survives
         // (boundary `count == 1`), or when both survive and crease (`dot < 0.866`).
@@ -778,45 +842,55 @@ fn prism_mesh(
                 (None, None) => false,
             };
             if keep {
-                insert_draft_edge(&mut edges, v.0, v.1);
+                let (k0, k1) = wall_keys[j];
+                if k0 != k1 {
+                    edges.entry((k0.min(k1), k0.max(k1))).or_insert((v.0, v.1));
+                }
             }
         }
     }
     // Triangulation outline edges (count 1) are feature edges on each cap:
     // with an adjacent wall they crease against it; long edges spanning
     // cleaned collinear middles or dropped tiny walls are cap-only boundaries.
-    for &(count, a, b) in top_counts.values() {
-        if count == 1 {
-            insert_draft_edge(&mut edges, a, b);
-        }
-    }
-    for &(count, a, b) in bottom_counts.values() {
-        if count == 1 {
-            insert_draft_edge(&mut edges, a, b);
-        }
-    }
-    // Interior cap edges (count 2) drop within one prism; record the flat-cap
-    // ones so the body merge can keep coincident opposite-winding pairs.
-    // Sloped bottoms never coincide with another prism's cap, so only the
-    // flat top and (when `bottom` is constant) the flat bottom qualify.
-    let bottom_z = ring.first().map(|&p| bottom(p));
-    let bottom_flat =
-        bottom_z.is_some_and(|z| z.is_finite() && ring.iter().all(|&p| bottom(p) == z));
     let mut cap_diagonals = Vec::new();
-    for &(count, a, b) in top_counts.values() {
-        if count == 2 {
+    let bot_z_key = quantize_coord(bottom_z_f32);
+    let bottom_plane = bottom_z.unwrap_or(z_top).to_bits();
+    for (&key, &(count, a, b)) in &top_counts {
+        if count == 1 {
+            edges.entry(key).or_insert((a, b));
+            if shared_flat_bottom {
+                let ba = [a[0], a[1], bottom_z_f32];
+                let bb = [b[0], b[1], bottom_z_f32];
+                let kba = [key.0[0], key.0[1], bot_z_key];
+                let kbb = [key.1[0], key.1[1], bot_z_key];
+                if kba != kbb {
+                    edges
+                        .entry((kba.min(kbb), kba.max(kbb)))
+                        .or_insert((ba, bb));
+                }
+            }
+        } else if count == 2 {
             cap_diagonals.push(CapDiagonal {
                 a,
                 b,
                 plane: z_top.to_bits(),
                 up: true,
             });
+            if shared_flat_bottom {
+                cap_diagonals.push(CapDiagonal {
+                    a: [b[0], b[1], bottom_z_f32],
+                    b: [a[0], a[1], bottom_z_f32],
+                    plane: bottom_plane,
+                    up: false,
+                });
+            }
         }
     }
-    if bottom_flat {
-        let bottom_plane = bottom_z.unwrap_or(z_top).to_bits();
-        for &(count, a, b) in bottom_counts.values() {
-            if count == 2 {
+    if let Some(bottom_counts) = &bottom_counts {
+        for (&key, &(count, a, b)) in bottom_counts {
+            if count == 1 {
+                edges.entry(key).or_insert((a, b));
+            } else if count == 2 && bottom_flat {
                 cap_diagonals.push(CapDiagonal {
                     a,
                     b,

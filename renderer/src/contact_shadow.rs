@@ -346,9 +346,24 @@ impl ShadowRaster {
         let low_base = low_start / 3;
         let high_base = high_start / 3;
 
-        let run = |get_tri: &dyn Fn(usize) -> Option<[Vec3; 3]>, grid: &mut [f32]| {
-            let [min_x, min_y, span_x, span_y] = self.bounds;
-            let size = self.size;
+        #[allow(clippy::too_many_arguments)]
+        #[inline(always)]
+        fn run_board_caps<F: Fn(usize) -> Option<[Vec3; 3]>>(
+            bounds: [f32; 4],
+            size: usize,
+            offset: Vec3,
+            cap_tris: usize,
+            low_base: usize,
+            high_base: usize,
+            weight_low: f32,
+            weight_high: f32,
+            caps: BoardShadowCaps,
+            weight_bot: f32,
+            weight_top: f32,
+            get_tri: F,
+            grid: &mut [f32],
+        ) {
+            let [min_x, min_y, span_x, span_y] = bounds;
             let inv_x = (size as f32) / span_x.max(1e-3);
             let inv_y = (size as f32) / span_y.max(1e-3);
 
@@ -418,6 +433,7 @@ impl ShadowRaster {
                         debug_assert_eq!(hb.z, high_z);
                         debug_assert_eq!(hc.z, high_z);
                     }
+                    let _ = (caps, weight_bot, weight_top);
                     let hax = (ha.x + offset.x - min_x) * inv_x;
                     let hay = (ha.y + offset.y - min_y) * inv_y;
                     let hbx = (hb.x + offset.x - min_x) * inv_x;
@@ -445,52 +461,104 @@ impl ShadowRaster {
                     }
                 }
             }
-        };
+        }
 
         match &mesh.indices {
             Indices::None => {
-                let get_tri = |tri_idx: usize| -> Option<[Vec3; 3]> {
-                    let base = tri_idx * 3;
-                    Some([
-                        *positions.get(base)?,
-                        *positions.get(base + 1)?,
-                        *positions.get(base + 2)?,
-                    ])
-                };
-                run(&get_tri, grid);
+                run_board_caps(
+                    self.bounds,
+                    self.size,
+                    offset,
+                    cap_tris,
+                    low_base,
+                    high_base,
+                    weight_low,
+                    weight_high,
+                    caps,
+                    weight_bot,
+                    weight_top,
+                    |tri_idx| {
+                        let base = tri_idx * 3;
+                        Some([
+                            *positions.get(base)?,
+                            *positions.get(base + 1)?,
+                            *positions.get(base + 2)?,
+                        ])
+                    },
+                    grid,
+                );
             }
             Indices::U8(indices) => {
-                let get_tri = |tri_idx: usize| -> Option<[Vec3; 3]> {
-                    let base = tri_idx * 3;
-                    Some([
-                        *positions.get(*indices.get(base)? as usize)?,
-                        *positions.get(*indices.get(base + 1)? as usize)?,
-                        *positions.get(*indices.get(base + 2)? as usize)?,
-                    ])
-                };
-                run(&get_tri, grid);
+                run_board_caps(
+                    self.bounds,
+                    self.size,
+                    offset,
+                    cap_tris,
+                    low_base,
+                    high_base,
+                    weight_low,
+                    weight_high,
+                    caps,
+                    weight_bot,
+                    weight_top,
+                    |tri_idx| {
+                        let base = tri_idx * 3;
+                        Some([
+                            *positions.get(*indices.get(base)? as usize)?,
+                            *positions.get(*indices.get(base + 1)? as usize)?,
+                            *positions.get(*indices.get(base + 2)? as usize)?,
+                        ])
+                    },
+                    grid,
+                );
             }
             Indices::U16(indices) => {
-                let get_tri = |tri_idx: usize| -> Option<[Vec3; 3]> {
-                    let base = tri_idx * 3;
-                    Some([
-                        *positions.get(*indices.get(base)? as usize)?,
-                        *positions.get(*indices.get(base + 1)? as usize)?,
-                        *positions.get(*indices.get(base + 2)? as usize)?,
-                    ])
-                };
-                run(&get_tri, grid);
+                run_board_caps(
+                    self.bounds,
+                    self.size,
+                    offset,
+                    cap_tris,
+                    low_base,
+                    high_base,
+                    weight_low,
+                    weight_high,
+                    caps,
+                    weight_bot,
+                    weight_top,
+                    |tri_idx| {
+                        let base = tri_idx * 3;
+                        Some([
+                            *positions.get(*indices.get(base)? as usize)?,
+                            *positions.get(*indices.get(base + 1)? as usize)?,
+                            *positions.get(*indices.get(base + 2)? as usize)?,
+                        ])
+                    },
+                    grid,
+                );
             }
             Indices::U32(indices) => {
-                let get_tri = |tri_idx: usize| -> Option<[Vec3; 3]> {
-                    let base = tri_idx * 3;
-                    Some([
-                        *positions.get(*indices.get(base)? as usize)?,
-                        *positions.get(*indices.get(base + 1)? as usize)?,
-                        *positions.get(*indices.get(base + 2)? as usize)?,
-                    ])
-                };
-                run(&get_tri, grid);
+                run_board_caps(
+                    self.bounds,
+                    self.size,
+                    offset,
+                    cap_tris,
+                    low_base,
+                    high_base,
+                    weight_low,
+                    weight_high,
+                    caps,
+                    weight_bot,
+                    weight_top,
+                    |tri_idx| {
+                        let base = tri_idx * 3;
+                        Some([
+                            *positions.get(*indices.get(base)? as usize)?,
+                            *positions.get(*indices.get(base + 1)? as usize)?,
+                            *positions.get(*indices.get(base + 2)? as usize)?,
+                        ])
+                    },
+                    grid,
+                );
             }
         }
     }
