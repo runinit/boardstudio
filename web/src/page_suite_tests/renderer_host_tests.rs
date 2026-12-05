@@ -267,7 +267,7 @@ fn model_buffers_share_only_within_each_complete_packet() {
     let submit = |source: &SceneMeshBuffers, sequence| {
         host.submit_scene_with_meshes_keyed(
             serde_json::json!({
-                "kind": "assembly", "view": "assembled", "keepCamera": true,
+                "view": "assembled", "keepCamera": true,
                 "hidden": [], "mechanicalStack": []
             }),
             Some(source),

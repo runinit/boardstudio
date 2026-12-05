@@ -326,7 +326,7 @@ class Smoke:
                     Renderer.prototype.setScene = function(packet) {
                         // Sample the old GPU scene at the last possible moment before
                         // canonical upload, even if delivery settles within one frame.
-                        const next = Boolean(packet.board?.surfaces?.length);
+                        const next = Boolean(packet.board?.surfaces?.length || packet.board?.holes?.length || packet.board?.prebuilt);
                         const moved = probe.moved;
                         if (probe.armed && !probe.handoff) {
                             probe.hold = {count: submissions(), released: probe.released,
