@@ -159,33 +159,42 @@ struct PartitionPoint {
     lines: Vec<([f64; 2], [f64; 2])>,
     circles: Vec<([f64; 2], f64)>,
 }
-fn ring_points(ring: &Ring) -> Vec<PartitionPoint> {
-    ring.iter_vertexes()
-        .enumerate()
-        .map(|(index, vertex)| {
-            let previous = (index + ring.vertex_count() - 1) % ring.vertex_count();
-            let lines = [index, previous]
+fn ring_points(ring: &Ring, reversed: bool) -> Vec<PartitionPoint> {
+    let count = ring.vertex_count();
+    let point_at = |index: usize| {
+        let vertex = ring.at(index);
+        let previous = (index + count - 1) % count;
+        // Reversing a hole matches `Ring::invert_direction_mut`, which reverses
+        // vertex order and swaps each vertex's outgoing/incoming source order.
+        let adjacent = if reversed {
+            [previous, index]
+        } else {
+            [index, previous]
+        };
+        let lines = adjacent
+            .into_iter()
+            .filter_map(|i| match &ring.sources()[i] {
+                Some(contours::Source::Line(a, b)) => Some((*a, *b)),
+                _ => None,
+            })
+            .collect();
+        PartitionPoint {
+            xy: [vertex.x, vertex.y],
+            lines,
+            circles: adjacent
                 .into_iter()
                 .filter_map(|i| match &ring.sources()[i] {
-                    Some(contours::Source::Line(a, b)) => Some((*a, *b)),
+                    Some(contours::Source::Circle(circle)) => Some((circle.center, circle.radius)),
                     _ => None,
                 })
-                .collect();
-            PartitionPoint {
-                xy: [vertex.x, vertex.y],
-                lines,
-                circles: [index, previous]
-                    .into_iter()
-                    .filter_map(|i| match &ring.sources()[i] {
-                        Some(contours::Source::Circle(circle)) => {
-                            Some((circle.center, circle.radius))
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-            }
-        })
-        .collect()
+                .collect(),
+        }
+    };
+    if reversed {
+        (0..count).rev().map(point_at).collect()
+    } else {
+        (0..count).map(point_at).collect()
+    }
 }
 struct PartitionIndex {
     points: Vec<PartitionPoint>,
@@ -201,16 +210,15 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             .flat_map(|band| [(band.low, &*band.lower), (band.high, &*band.upper)]),
     );
     for (z, profile) in profiles {
-        // Read holes in place: `ring_points` only collects per-vertex adjacent sources,
-        // whose set is invariant under the hole inversion `rings()` applies for winding,
-        // and `partitions` sorts candidates — so skipping the clone + invert keeps every
-        // split bit-identical while avoiding thousands of deep ring copies per plate.
-        by_z.entry(canonical_f64_bits(z)).or_default().extend(
-            profile
-                .iter()
-                .flat_map(|region| std::iter::once(region.outer()).chain(region.holes()))
-                .flat_map(ring_points),
-        );
+        // Read holes in place in inverted order so vertex & source visitation
+        // matches `Ring::invert_direction_mut` without cloning rings.
+        by_z.entry(canonical_f64_bits(z))
+            .or_default()
+            .extend(profile.iter().flat_map(|region| {
+                std::iter::once((region.outer(), false))
+                    .chain(region.holes().iter().map(|hole| (hole, true)))
+                    .flat_map(|(ring, reversed)| ring_points(ring, reversed))
+            }));
     }
     // Deduplicate vertices across z-levels while preserving their combined line/circle sources.
     let mut dedup_map: FxHashMap<[u64; 2], usize> = FxHashMap::default();
@@ -721,6 +729,8 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
     }
     let mut patches: Vec<_> = patches.into_iter().map(Some).collect();
     let mut faces = vec![];
+    // Reuse one heap across disconnected components sharing a surface key.
+    let mut candidates = BinaryHeap::with_capacity(patches.len().saturating_mul(2));
     for seed_index in (0..patches.len()).rev() {
         let Some(seed) = patches[seed_index].take() else {
             continue;
@@ -738,7 +748,7 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
         let mut strips = vec![seed.strip];
         // The former scan chose the earliest surviving patch adjacent to the
         // current boundary. Keep that order even when an edge is canceled.
-        let mut candidates = BinaryHeap::with_capacity(patches.len().saturating_mul(2));
+        candidates.clear();
         let enqueue = |edge, candidates: &mut BinaryHeap<_>| {
             candidates.extend(adjacent[&edge].iter().map(|&i| Reverse((i, edge))));
         };
@@ -1204,6 +1214,37 @@ mod tests {
                     .is_some_and(|points| points.contains(&[2., 0.])),
                 "circle ({center:?}, {radius}) must index the shared vertex"
             );
+        }
+    }
+
+    #[test]
+    fn reversed_hole_ring_points_match_inverted_clone_in_order() {
+        let mut pline = Polyline::new_closed();
+        pline.add(0., 0., 0.);
+        pline.add(4., 0., 0.5);
+        pline.add(4., 3., 0.);
+        pline.add(0., 3., 0.);
+        let sources = vec![
+            Some(contours::Source::Line([0., 0.], [4., 0.])),
+            Some(contours::Source::Circle(contours::CircleSource {
+                id: Rc::from("arc"),
+                center: [4., 1.5],
+                radius: 1.5,
+            })),
+            Some(contours::Source::Line([4., 3.], [0., 3.])),
+            Some(contours::Source::Line([0., 3.], [0., 0.])),
+        ];
+        let hole = Ring::from_parts(pline, sources);
+        let mut inverted = hole.clone();
+        inverted.invert_direction_mut();
+
+        let in_place = ring_points(&hole, true);
+        let from_clone = ring_points(&inverted, false);
+        assert_eq!(in_place.len(), from_clone.len());
+        for (a, b) in in_place.iter().zip(&from_clone) {
+            assert_eq!(a.xy, b.xy);
+            assert_eq!(a.lines, b.lines);
+            assert_eq!(a.circles, b.circles);
         }
     }
 }

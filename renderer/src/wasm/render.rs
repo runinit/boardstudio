@@ -435,6 +435,7 @@ impl Renderer {
                 // move over instead of rebuilding on the next hybrid frame.
                 let mut uploaded = self.upload(item, fingerprint);
                 let old = &mut self.objects[index];
+                uploaded.scene_order = old.scene_order;
                 if uploaded.edges_pending
                     && old.edges.is_some()
                     && old.fingerprint.geometry == fingerprint.geometry
@@ -512,7 +513,11 @@ impl Renderer {
                 object.base_transform = object.base_transform * delta;
             }
             if let Some(body) = &object.body {
+                let prev_groups = object.groups.clone();
                 refresh_body_groups(&object.id, body, &mut object.groups, &self.mechanical_stack);
+                if object.groups != prev_groups {
+                    touched_ids.insert(object.id.clone());
+                }
             }
             let next_explode = object_explode_with_ranks(
                 &stack_ranks,
@@ -1016,13 +1021,8 @@ impl Renderer {
     }
 
     pub(super) fn section_equation(&self) -> (Vec4, Vec3, f32) {
-        let standalone = self
-            .objects
-            .iter()
-            .filter(|o| {
-                o.visible && (self.transient_board.is_none() || !is_board_body(&o.id, &o.groups))
-            })
-            .chain(self.transient_board.iter().flatten().filter(|o| o.visible))
+        let standalone = displayed_objects(&self.objects, self.transient_board.as_deref())
+            .filter(|o| o.visible)
             .filter_map(|object| Some((object.world_transform(), object.local_aabb?)));
         let batched = self.batches.iter().flat_map(|batch| {
             let base = batch.base_transform;
@@ -1086,6 +1086,7 @@ impl Renderer {
         );
         if !self.has_any_renderables() {
             self.section_clip = None;
+            self.sync_legends();
             if update_shadows {
                 self.state_dirty = false;
                 if self.directional_shadow_key.is_some()
@@ -2278,6 +2279,7 @@ impl MeshBatch {
                 m_viewer_selected || m_layer_selected || focused_ids.iter().any(|f| f == &m.id);
             let needs_override = m.pose != Mat4::identity()
                 || m_albedo != batch_albedo
+                || m_layer_selected
                 || m_selected != batch_selected;
             m.needs_override = needs_override;
             m.excluded = needs_override;
@@ -2430,12 +2432,12 @@ impl MeshBatch {
                 edges.geometry.update_segments(&segs);
             }
         }
-        if self.masked_members.is_empty() {
+        if next_masked.is_empty() {
             self.render_object.fingerprint.geometry = self.base_geometry_hash;
         } else {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             self.base_geometry_hash.hash(&mut hasher);
-            self.masked_members.hash(&mut hasher);
+            next_masked.hash(&mut hasher);
             self.render_object.fingerprint.geometry = hasher.finish();
         }
         self.render_object.shadow_footprint.borrow_mut().take();
@@ -2619,8 +2621,9 @@ fn apply_object_state(
 ) {
     let (final_albedo, viewer_selected) =
         resolve_albedo(&item.id, &item.groups, item.base_color, state, highlight);
-    let selected =
-        viewer_selected || item.id == state.selected_layer || focused_ids.contains(&item.id);
+    let selected = viewer_selected
+        || (!state.selected_layer.is_empty() && item.id == state.selected_layer)
+        || focused_ids.contains(&item.id);
     apply_batch_render_object_state(item, final_albedo, selected, state, clip);
 }
 
