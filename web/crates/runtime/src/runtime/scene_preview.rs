@@ -17,14 +17,14 @@ impl Runtime {
     /// Read-only live clearance snapshot for the accepted revision at
     /// `scope`, shared by Case handle drags and Layout-originated part
     /// drags. Resolved and cached per accepted identity by the host
-    /// (`host::captured_case::live_clearance_cached`, failures included),
+    /// ([`crate::captured_case::live_clearance_snapshot_cached`], failures included),
     /// so repeated reads never re-resolve; the Move path stays synchronous.
     pub fn live_clearance_snapshot(
         &self,
         scope: &Scope,
     ) -> Option<Rc<boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot>> {
         let accepted = self.accepted_snapshot()?;
-        boardstudio_web_host::cad_jobs::live_clearance_snapshot_cached(&accepted, scope).ok()
+        crate::captured_case::live_clearance_snapshot_cached(&accepted, scope).ok()
     }
 
     pub fn native_case_preview(&self) -> Option<Rc<NativePreviewSnapshot>> {
@@ -622,9 +622,7 @@ impl Runtime {
         {
             return false;
         }
-        if boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached(accepted, case_scope)
-            .is_none()
-        {
+        if crate::captured_case::try_resolved_mechanical_cached(accepted, case_scope).is_none() {
             return false;
         }
         let has_imported_board = accepted
@@ -1258,7 +1256,7 @@ mod tests {
         };
 
         assert!(!runtime.has_cached_case_prefetch(&accepted, &left_scope));
-        boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&accepted, &left_scope).unwrap();
+        crate::captured_case::resolved_mechanical_cached(&accepted, &left_scope).unwrap();
         // Unflipped half still requires its prebuilt board before prefetch is complete.
         assert!(!runtime.has_cached_case_prefetch(&accepted, &left_scope));
 
@@ -1299,8 +1297,7 @@ mod tests {
 
         // The flipped half needs its own prebuilt board, not the left half's.
         assert!(!runtime.has_cached_case_prefetch(&accepted, &right_scope));
-        boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&accepted, &right_scope)
-            .unwrap();
+        crate::captured_case::resolved_mechanical_cached(&accepted, &right_scope).unwrap();
         assert!(!runtime.has_cached_case_prefetch(&accepted, &right_scope));
         let right_key = super::pcb_preview_fingerprint(&accepted, &right_scope).unwrap();
         assert_ne!(right_key, key);

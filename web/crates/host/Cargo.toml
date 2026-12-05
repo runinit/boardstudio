@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Browser host services for the BoardStudio page: storage, CAD worker client, renderer host and CAD job capture."
+description = "Browser host services for the BoardStudio page: storage, CAD worker client, and renderer host."
 
 [features]
-# The page's host services (storage, renderer host, CAD job capture).
-page = ["boardstudio-web-worker-host/cad", "boardstudio-web-worker-host/mechanical", "dep:boardstudio-application", "dep:boardstudio-core-kernel", "dep:boardstudio-core-mechanical", "dep:boardstudio-model", "dep:serde_json"]
+# The page's host services (storage, CAD worker client, renderer host).
+page = ["boardstudio-web-worker-host/cad", "boardstudio-web-worker-host/mechanical", "dep:boardstudio-application", "dep:boardstudio-core-kernel", "dep:boardstudio-model", "dep:serde_json"]
 # Test-only hooks the page suite drives; forwards so run-wasm-tests.py's
 # `--features page,boardstudio-web-host/test-support` enables both crates.
 test-support = ["boardstudio-web-worker-host?/test-support"]
@@ -18,7 +18,6 @@ dioxus = { version = "=0.7.10", default-features = false, features = ["minimal"]
 boardstudio-web-worker-host = { path = "../worker-host", optional = true }
 boardstudio-application = { path = "../../../application", optional = true }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel", optional = true }
-boardstudio-core-mechanical = { path = "../../../core/crates/mechanical", optional = true }
 boardstudio-model = { path = "../../../core/crates/model", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"], optional = true }

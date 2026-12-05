@@ -1,14 +1,14 @@
 //! Private page-action admission for Case generation.
 //!
 //! This is the page-level projection of the shared Core capability used again
-//! by `cad_jobs::preparation_request`.
+//! by [`boardstudio_web_runtime::captured_case::prepare_captured_case`].
 
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_model::model::SceneDelta;
 #[cfg(not(target_arch = "wasm32"))]
-use boardstudio_web_host::cad_jobs::effective_inputs_cached;
+use boardstudio_web_runtime::captured_case::effective_inputs_cached;
 
 pub fn is_ready_for_snapshot(
     snapshot: &AcceptedSnapshot,
@@ -26,7 +26,8 @@ pub fn is_ready_for_snapshot(
 
 fn accepted_inputs_are_clear(snapshot: &AcceptedSnapshot, scope: &Scope) -> bool {
     #[cfg(target_arch = "wasm32")]
-    let inputs = boardstudio_web_host::cad_jobs::try_effective_inputs_cached(snapshot, scope);
+    let inputs =
+        boardstudio_web_runtime::captured_case::try_effective_inputs_cached(snapshot, scope);
     #[cfg(not(target_arch = "wasm32"))]
     let inputs = effective_inputs_cached(snapshot, scope).ok();
     inputs.is_some_and(|inputs| inputs.case_findings_are_clear())

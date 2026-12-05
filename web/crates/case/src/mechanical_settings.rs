@@ -34,9 +34,9 @@ use boardstudio_model::model::{
     MechanicalGasketSupport, MechanicalMount, Mount, MountKind, PartDefinition, PlateMethod,
     Severity,
 };
-use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
+use boardstudio_web_runtime::captured_case::captured_case_inputs_cached;
 #[cfg(target_arch = "wasm32")]
-use boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached;
+use boardstudio_web_runtime::captured_case::try_resolved_mechanical_cached;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{

@@ -2,7 +2,9 @@
 
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::case_readiness::case_outline_available;
-use boardstudio_web_host::cad_jobs::{resolved_mechanical_cached, try_resolved_mechanical_cached};
+use boardstudio_web_runtime::captured_case::{
+    resolved_mechanical_cached, try_resolved_mechanical_cached,
+};
 use boardstudio_web_runtime::runtime::{MechanicalPackageBlocker, MechanicalPackageScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

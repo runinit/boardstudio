@@ -11,13 +11,7 @@ pub mod host;
 pub mod browser;
 
 #[cfg(feature = "page")]
-mod captured_case;
-
-#[cfg(feature = "page")]
-pub mod cad_jobs {
-    pub use crate::captured_case::*;
-    pub use boardstudio_web_worker_host::cad_jobs::*;
-}
+pub use boardstudio_web_worker_host::cad_jobs;
 
 #[cfg(feature = "page")]
 pub use boardstudio_web_worker_host::cad_qualification;

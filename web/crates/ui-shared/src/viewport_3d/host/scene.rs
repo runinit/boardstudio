@@ -272,7 +272,7 @@ fn project_case(
             if preview
                 .is_none_or(|p| scene.snapshot.document.revision > p.pcb.preview().revision) =>
         {
-            boardstudio_web_host::cad_jobs::captured_case_inputs_cached(
+            boardstudio_web_runtime::captured_case::captured_case_inputs_cached(
                 &scene.snapshot,
                 &scene.scope,
             )
@@ -1071,7 +1071,8 @@ fn model_entries(
 mod tests {
     use super::*;
     use boardstudio_model::model::{ExplosionGroup, PreparedCaseAssemblyIR, Vec2};
-    use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult, resolved_mechanical_cached};
+    use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult};
+    use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
     use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 

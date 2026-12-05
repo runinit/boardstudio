@@ -13,12 +13,12 @@ use boardstudio_web_host::renderer_host::{BoardMeshReply, BoardMeshes};
 use futures_channel::oneshot;
 #[cfg(target_arch = "wasm32")]
 use {
-    boardstudio_web_host::accepted_mechanical::{
-        MechanicalResolution, MechanicalWorkerFrame, PreviewWithoutSurfaces,
-    },
-    boardstudio_web_host::cad_jobs::{
+    crate::captured_case::{
         captured_case_inputs_cached, mechanical_request, publish_mechanical_resolution,
         try_resolved_mechanical_cached,
+    },
+    boardstudio_web_host::accepted_mechanical::{
+        MechanicalResolution, MechanicalWorkerFrame, PreviewWithoutSurfaces,
     },
     boardstudio_web_host::renderer_host::PendingBoardMeshes,
     js_sys::Uint8Array,

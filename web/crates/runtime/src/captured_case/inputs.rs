@@ -2,7 +2,7 @@ use super::cache::{CAPTURED_CASE_CACHE, EFFECTIVE_INPUTS_CACHE, RESOLVED_MECHANI
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_mechanical::mechanical::MechanicalInputs;
 use boardstudio_model::model::*;
-use boardstudio_web_worker_host::cad_jobs::CadJobError;
+use boardstudio_web_host::cad_jobs::CadJobError;
 use std::rc::Rc;
 use std::sync::Arc;
 

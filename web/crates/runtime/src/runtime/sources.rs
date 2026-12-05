@@ -86,11 +86,11 @@ impl Runtime {
             document: std::sync::Arc::new(proposed),
             ..accepted.clone()
         };
-        let effective_document = boardstudio_web_host::cad_jobs::captured_case_document(
-            &proposal_projection_input,
-            &scope,
-        )
-        .map_err(|error| format!("Could not project proposed mechanical settings: {error:?}"))?;
+        let effective_document =
+            crate::captured_case::captured_case_document(&proposal_projection_input, &scope)
+                .map_err(|error| {
+                    format!("Could not project proposed mechanical settings: {error:?}")
+                })?;
         let configuration = effective_document
             .mechanical
             .clone()
@@ -123,7 +123,7 @@ impl Runtime {
         scope: Scope,
     ) -> Result<(Rc<MechanicalAssembly>, MechanicalConfiguration), String> {
         self.ensure_keycaps_source_current(&accepted, &scope)?;
-        boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&accepted, &scope)
+        crate::captured_case::resolved_mechanical_cached(&accepted, &scope)
             .map_err(|error| format!("Could not resolve accepted mechanical settings: {error:?}"))
     }
 
@@ -227,11 +227,8 @@ impl Runtime {
         let physical_inputs;
         let document = if physical_case {
             // Borrow the cached projection instead of cloning the whole `ProjectDoc`.
-            physical_inputs =
-                boardstudio_web_host::cad_jobs::captured_case_inputs_cached(&accepted, &scope)
-                    .map_err(|error| {
-                        format!("Could not capture physical Case keycaps: {error:?}")
-                    })?;
+            physical_inputs = crate::captured_case::captured_case_inputs_cached(&accepted, &scope)
+                .map_err(|error| format!("Could not capture physical Case keycaps: {error:?}"))?;
             &physical_inputs.0
         } else {
             &accepted.document

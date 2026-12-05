@@ -15,6 +15,7 @@ pub mod archive_export {
     }
 }
 pub mod bundled_models;
+pub mod captured_case;
 pub mod case_generation_lifecycle;
 pub mod case_preview;
 pub mod firmware_position_projection;

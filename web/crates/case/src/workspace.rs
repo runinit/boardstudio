@@ -527,8 +527,9 @@ pub fn on_show_mechanical_finding_handler(
             return;
         };
         let (token, revision) = (snapshot.token, snapshot.document.revision);
-        let resolution =
-            boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached(&snapshot, scope);
+        let resolution = boardstudio_web_runtime::captured_case::try_resolved_mechanical_cached(
+            &snapshot, scope,
+        );
         let scene = runtime
             .cad_scene()
             .filter(|scene| &scene.scope == scope && Some(scene.token) == captured_token);

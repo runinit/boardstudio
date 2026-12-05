@@ -39,12 +39,14 @@ use boardstudio_model::model::{
     PrepareExportRequest, PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc,
 };
 
+use crate::captured_case::{
+    CapturedPcbSource, captured_case_inputs_cached, captured_pcb_source, prepare_captured_case,
+};
 use crate::platform::{self, CadWorker, DocumentStore, Files as _, SavedProject, Scheduler as _};
 use boardstudio_web_host::cad_jobs::{
     CadCollisionQuery, CadGeneratedAnalysis, CadGeneratedAnalysisRequest, CadJobError,
     CadOperation, CadRequest, CadResult, CadSnapshotIdentity, CadStepImportOptions, CadVendorStep,
-    MAX_SAFE_INTEGER, captured_case_inputs_cached, captured_pcb_source, prepare_captured_case,
-    validate_reply,
+    MAX_SAFE_INTEGER, validate_reply,
 };
 
 fn new_cad_worker() -> Result<Rc<CadWorker>, String> {
@@ -103,7 +105,7 @@ fn captured_board_contours(
 
 struct PhysicalStepAssembly {
     prepared: boardstudio_web_host::cad_jobs::PreparedCadSnapshot,
-    pcb_source: Option<boardstudio_web_host::cad_jobs::CapturedPcbSource>,
+    pcb_source: Option<CapturedPcbSource>,
     pcb_source_thickness: Option<f64>,
 }
 

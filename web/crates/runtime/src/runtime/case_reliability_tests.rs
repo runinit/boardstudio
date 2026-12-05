@@ -605,12 +605,12 @@ fn recording_package_worker() -> (Rc<CadWorker>, PackageRequests) {
 
 #[test]
 fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
+    use crate::captured_case::resolved_mechanical_cached;
     use boardstudio_application::Resolution;
     use boardstudio_core_mechanical::mechanical::change::{
         MechanicalChange, MechanicalEdit, MechanicalTarget,
     };
     use boardstudio_model::model::EditOperation;
-    use boardstudio_web_host::cad_jobs::resolved_mechanical_cached;
 
     let catalogue = boardstudio_core_kernel::generators::catalogue().unwrap();
     let definition = |source: &str| {

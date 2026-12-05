@@ -1,8 +1,8 @@
 //! PCB handoff, physical STEP assembly and mechanical package exports.
 use super::*;
+use crate::captured_case::{captured_case_inputs_cached, resolved_mechanical_cached};
 use crate::mechanical_package::{body_process_method, case_body_role};
 use boardstudio_model::model::{BodyRole, PlateMethod, Severity};
-use boardstudio_web_host::cad_jobs::{captured_case_inputs_cached, resolved_mechanical_cached};
 
 fn reject_plan_errors(plan: &ElectricalPlan, draft: bool) -> Result<(), String> {
     if draft {
@@ -234,7 +234,7 @@ impl Runtime {
                 .iter()
                 .map(|(_, body, _)| body.body.id.as_str())
                 .collect();
-            let prepared = match boardstudio_web_host::cad_jobs::prepared_case_bodies_cached(
+            let prepared = match crate::captured_case::prepared_case_bodies_cached(
                 initial_snapshot,
                 scope,
                 &keep,

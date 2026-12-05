@@ -1,8 +1,9 @@
 //! Source-backed PCB preparation shared by mechanical export and collision.
+use crate::captured_case::CapturedPcbSource;
 use boardstudio_application::CoreEngine;
 use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::{Asset, CaseAssemblyIR, CaseIR, Contour};
-use boardstudio_web_host::cad_jobs::{CapturedPcbSource, PreparedCadSnapshot};
+use boardstudio_web_host::cad_jobs::PreparedCadSnapshot;
 
 pub(crate) fn verify_source_digest(asset: &Asset, bytes: &[u8]) -> Result<(), String> {
     if sha256_hex(bytes) != asset.sha256 {

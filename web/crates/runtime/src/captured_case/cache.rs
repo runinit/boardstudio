@@ -3,7 +3,7 @@ use boardstudio_core_mechanical::mechanical::{
     ClosureProposalCache, LiveClearanceSnapshot, MechanicalInputs,
 };
 use boardstudio_model::model::*;
-use boardstudio_web_worker_host::cad_jobs::CadJobError;
+use boardstudio_web_host::cad_jobs::CadJobError;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -95,7 +95,7 @@ pub(super) struct ResolvedMechanicalCacheEntry {
 
 pub(super) enum CasePreparation {
     // Subset exports see a cache miss until a full request has passed the
-    // host's admission checks and prepared CAD on demand.
+    // runtime admission checks and prepared CAD on demand.
     AwaitingFullRequest,
     // The resolver already prepared this assembly's case; a full request
     // admits it without preparing again. Subset exports still miss.
@@ -122,7 +122,7 @@ thread_local! {
         const { RefCell::new(CaseCache::new()) };
 }
 
-/// Release every project-scoped host cache (captured case inputs, effective
+/// Release every project-scoped case cache (captured case inputs, effective
 /// inputs, resolved mechanical assemblies and live clearance snapshots).
 /// Called when the accepted project changes so a new document can never read
 /// the previous project's cached projections.

@@ -67,8 +67,7 @@ pub(crate) enum PreviewPcbCaller {
 
 /// Compute the deterministic input fingerprint for keycap CAD preview generation.
 pub fn keycaps_input_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<[u8; 32]> {
-    let captured =
-        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(snapshot, scope).ok()?;
+    let captured = crate::captured_case::captured_case_inputs_cached(snapshot, scope).ok()?;
     let document = &captured.0;
     let keycaps = document.keycaps.as_ref()?;
     let board = document

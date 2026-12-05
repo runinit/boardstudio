@@ -21,7 +21,7 @@ use boardstudio_application::{CoreEngine, SessionEpoch, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot;
 #[cfg(test)]
 use boardstudio_model::model::*;
-use boardstudio_web_worker_host::cad_jobs::CadJobError;
+use boardstudio_web_host::cad_jobs::CadJobError;
 use cache::LIVE_CLEARANCE_CACHE;
 #[cfg(test)]
 use cache::{CasePreparation, RESOLVED_MECHANICAL_CACHE};

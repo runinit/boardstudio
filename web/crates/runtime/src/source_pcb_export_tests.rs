@@ -4,9 +4,8 @@ use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::CaseAssemblyIR;
 #[path = "source_pcb_test_fixture.rs"]
 mod fixture;
-use boardstudio_web_host::cad_jobs::{
-    CadSnapshotIdentity, PreparedCadSnapshot, captured_pcb_source,
-};
+use crate::captured_case::captured_pcb_source;
+use boardstudio_web_host::cad_jobs::{CadSnapshotIdentity, PreparedCadSnapshot};
 
 #[test]
 fn source_pcb_nested_curve_ownership_survives_core_preparation() {

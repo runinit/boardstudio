@@ -311,7 +311,7 @@ fn WorkspaceRouter() -> Element {
                 }
                 boardstudio_web_host::renderer_host::prewarm_scratch_canvas().await;
                 if idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted)
-                    && boardstudio_web_host::cad_jobs::try_resolved_mechanical_cached(
+                    && boardstudio_web_runtime::captured_case::try_resolved_mechanical_cached(
                         &accepted,
                         &case_scope,
                     )

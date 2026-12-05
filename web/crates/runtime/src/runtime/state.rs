@@ -905,7 +905,7 @@ impl PreviewState {
             collision.generated_analysis_cache.borrow_mut().clear();
             collision.generated_analysis_prepared.borrow_mut().clear();
             crate::case_generation_lifecycle::clear_physical_fingerprint_cache();
-            boardstudio_web_host::cad_jobs::clear_captured_case_caches();
+            crate::captured_case::clear_captured_case_caches();
         } else if scope_changed {
             // Cancel only an in-flight keycap preview request; retain the warm
             // keycap worker, keycap mesh cache, Case exact CadScene, and Case

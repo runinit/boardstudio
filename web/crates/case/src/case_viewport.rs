@@ -20,7 +20,7 @@ use crate::shared_viewer::{
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::Scope;
 use boardstudio_model::model::MechanicalAssembly;
-use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
+use boardstudio_web_runtime::captured_case::captured_case_inputs_cached;
 use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
 use boardstudio_web_ui_shared::ui::{
@@ -868,7 +868,8 @@ mod tests {
         let snapshot = runtime.model().accepted.unwrap();
         let owner = ScopedOwner::capture(&snapshot, scope.clone());
         let (assembly, _) =
-            boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&snapshot, &scope).unwrap();
+            boardstudio_web_runtime::captured_case::resolved_mechanical_cached(&snapshot, &scope)
+                .unwrap();
         let (displayed, exact) = use_case_scenes(
             &runtime,
             Some(&scope),

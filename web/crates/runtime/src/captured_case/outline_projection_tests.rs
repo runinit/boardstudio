@@ -3,7 +3,7 @@ use super::*;
 use boardstudio_core_kernel::{generators, geometry};
 use boardstudio_core_mechanical::mechanical::{self, ClosureProposalCache};
 use boardstudio_model::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
-use boardstudio_web_worker_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
+use boardstudio_web_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
 use serde_json::json;
 
 fn tabbed_board() -> ProjectDoc {
@@ -126,7 +126,7 @@ fn compare(
         assert_eq!(
             wire(&request.outline),
             wire(&Some(
-                boardstudio_web_worker_host::accepted_mechanical::MechanicalOutline::from(outline)
+                boardstudio_web_host::accepted_mechanical::MechanicalOutline::from(outline)
             ))
         );
     }

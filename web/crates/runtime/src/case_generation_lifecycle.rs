@@ -20,7 +20,7 @@ const PHYSICAL_FINGERPRINT_CACHE_CAP: usize = 8;
 
 /// Release the cached physical fingerprints so the next project never reuses
 /// the previous project's Case result identity. Called when the accepted
-/// project changes, alongside the host's `clear_captured_case_caches`.
+/// project changes, alongside [`crate::captured_case::clear_captured_case_caches`].
 pub(crate) fn clear_physical_fingerprint_cache() {
     PHYSICAL_FINGERPRINT_CACHE.with(|cache| cache.borrow_mut().clear());
 }
@@ -213,9 +213,9 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
     // A render can ask for a rebind before the accepted worker resolves. Keep the
     // prior scene and retry after delivery instead of synchronously resolving linked supports.
     #[cfg(target_arch = "wasm32")]
-    let inputs = boardstudio_web_host::cad_jobs::try_effective_inputs_cached(snapshot, scope)?;
+    let inputs = crate::captured_case::try_effective_inputs_cached(snapshot, scope)?;
     #[cfg(not(target_arch = "wasm32"))]
-    let inputs = boardstudio_web_host::cad_jobs::effective_inputs_cached(snapshot, scope).ok()?;
+    let inputs = crate::captured_case::effective_inputs_cached(snapshot, scope).ok()?;
     let computed = case_fingerprint_for_inputs(snapshot, scope, &inputs);
 
     PHYSICAL_FINGERPRINT_CACHE.with(|cache| {

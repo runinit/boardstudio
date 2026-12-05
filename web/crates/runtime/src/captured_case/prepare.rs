@@ -6,8 +6,8 @@ use super::inputs::{captured_case_inputs_cached, check_scope_current, mechanical
 use boardstudio_application::{AcceptedSnapshot, CoreEngine, Scope};
 use boardstudio_core_mechanical::mechanical::ClosureProposalCache;
 use boardstudio_model::model::*;
-use boardstudio_web_worker_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
-use boardstudio_web_worker_host::cad_jobs::{
+use boardstudio_web_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
+use boardstudio_web_host::cad_jobs::{
     CadJobError, CadSnapshotIdentity, PreparedCadSnapshot, revision_supported_by_cad_boundary,
 };
 use std::borrow::Cow;
@@ -213,7 +213,7 @@ pub(super) fn prepared_case_cached(
 }
 
 /// Reuse the cached full-assembly prepared CAD for single-process JLC exports,
-/// filtered to `keep` body ids. Reads only the host cache (populated by Case
+/// filtered to `keep` body ids. Reads only the runtime cache (populated by Case
 /// preview/generation or a Full export) without resolving on a miss, so callers
 /// fall back to a direct `CoreEngine::prepare_case` of their subset. Returns
 /// `None` when there is no cached preparation or none of its bodies is kept.
@@ -395,7 +395,7 @@ pub(super) fn preparation_inputs(
     }
     let captured = captured_case_inputs_cached(snapshot, scope)?;
     let (effective_document, effective_scene) = (&captured.0, &captured.1);
-    // Core leaves the stack unset for a legacy board with saved authored bodies.
+    // Check whether the effective document has a mechanical configuration for this board.
     let configured = effective_document
         .mechanical
         .as_ref()

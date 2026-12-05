@@ -5,6 +5,7 @@
 //! owner while retaining their existing, distinct Core preview producers.
 
 use crate::bundled_models::model_extension;
+use crate::captured_case::captured_case_inputs_cached;
 use crate::fingerprint::content_fingerprint;
 use crate::model_delivery::{
     PreviewLease, PreviewSlot, capture_board_contours, capture_board_preview_request,
@@ -13,7 +14,6 @@ use crate::model_delivery::{
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::Contour;
 use boardstudio_model::model::{Part, PcbPreview, ProjectDoc, Transform, Vec2};
-use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
 use boardstudio_web_host::renderer_host::{CaseSceneBase, PendingBoardMeshes};
 use std::{
     collections::{BTreeMap, BTreeSet},
