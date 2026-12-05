@@ -87,7 +87,25 @@ impl<T: WireElement, const N: usize> WireElement for [T; N] {
 #[derive(Default)]
 struct Payload(Vec<u8>);
 
+fn wire_bytes<T: WireElement>(values: &[T]) -> usize {
+    values.len().saturating_mul(T::WIDTH)
+}
+
+fn mesh_bytes(
+    positions: &[impl WireElement],
+    normals: &[impl WireElement],
+    indices: Option<&[u32]>,
+) -> usize {
+    wire_bytes(positions)
+        .saturating_add(wire_bytes(normals))
+        .saturating_add(indices.map_or(0, wire_bytes))
+}
+
 impl Payload {
+    fn with_capacity(bytes: usize) -> Self {
+        Self(Vec::with_capacity(bytes))
+    }
+
     fn section<T: WireElement>(&mut self, values: &[T]) -> Section {
         let section = Section {
             offset: self.0.len() as u32,
@@ -117,7 +135,34 @@ pub fn encode_board_local_geometry(
     key: BoardMeshKey,
     geometry: &BoardLocalGeometry,
 ) -> Result<Vec<u8>, String> {
-    let mut payload = Payload::default();
+    // Pre-size the payload exactly: a 625-key board writes ~66 MiB, and
+    // growing from empty re-copies every byte ~2x. Capacity never affects
+    // the encoded bytes.
+    let mut bytes = mesh_bytes(
+        &geometry.body.positions,
+        &geometry.body.normals,
+        geometry.body.indices.as_deref(),
+    )
+    .saturating_add(wire_bytes(&geometry.body.colors));
+    for layer in &geometry.print_layers {
+        bytes = bytes.saturating_add(mesh_bytes(
+            &layer.positions,
+            &layer.normals,
+            layer.indices.as_deref(),
+        ));
+    }
+    for stroke in &geometry.selection_strokes {
+        bytes = bytes.saturating_add(mesh_bytes(
+            &stroke.positions,
+            &stroke.normals,
+            stroke.indices.as_deref(),
+        ));
+    }
+    bytes = bytes.saturating_add(wire_bytes(&geometry.feature_edges));
+    for hole in &geometry.holes {
+        bytes = bytes.saturating_add(wire_bytes(hole));
+    }
+    let mut payload = Payload::with_capacity(bytes);
     let header = BoardMeshHeader {
         key,
         body: payload.mesh(

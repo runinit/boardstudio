@@ -1342,3 +1342,61 @@ fn decoupled_tab_and_slot_chord_error_reduces_tab_vertices_while_preserving_kica
         assert!((radius - expected).abs() <= 0.002, "{radius} vs {expected}");
     }
 }
+
+#[test]
+fn preview_matches_parsed_export_content() {
+    // `finish_preview` parses the finished `.kicad_pcb` text: the preview
+    // must match a fresh parse of the export content in every pad, drill,
+    // outline, silkscreen, text, courtyard, layer and coordinate. (Only
+    // diagnostics differ: the preview also carries export-time findings.)
+    let plan = prepare(
+        courtyard_document(),
+        ExportTarget::Board {
+            board_id: "board".into(),
+        },
+    );
+    let artifact = finish_export(FinishExportRequest {
+        plan: plan.clone(),
+        results: vec![],
+    })
+    .unwrap();
+    let preview = finish_preview(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
+    .unwrap();
+    assert_eq!(artifact.files.len(), 1);
+    let reparsed =
+        boardstudio_core_kicad_source::preview::board(&artifact.files[0].content, preview.revision)
+            .unwrap();
+    assert_eq!(preview.revision, reparsed.revision);
+    assert_eq!(preview.thickness, reparsed.thickness);
+    assert_eq!(preview.contours, reparsed.contours);
+    assert_eq!(preview.surfaces, reparsed.surfaces);
+    assert_eq!(preview.holes, reparsed.holes);
+    assert_eq!(preview.models, reparsed.models);
+}
+
+#[test]
+fn validate_forms_canonicalizes_without_restore_when_escapeless() {
+    // No backslash anywhere: quoted restoration would rebuild the identical
+    // tree, so validation skips straight to canonicalization.
+    let forms = validate_generated_forms(
+        "(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 0))",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        forms,
+        ["(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 0))"]
+    );
+}
+
+#[test]
+fn validate_forms_restores_kicad_escapes_with_backslashes() {
+    // A backslash escape keeps the full restore path: `\n` re-interprets to
+    // a newline for canonicalization, then re-escapes for KiCad output.
+    let forms =
+        validate_generated_forms("(gr_text \"a\\nb\" (at 0 0) (layer \"F.SilkS\"))", &[]).unwrap();
+    assert_eq!(forms, ["(gr_text \"a\\nb\" (at 0 0) (layer \"F.SilkS\"))"]);
+}

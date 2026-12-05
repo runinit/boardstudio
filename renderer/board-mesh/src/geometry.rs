@@ -97,14 +97,29 @@ fn tessellate_contours_with(
     context: &str,
 ) -> Result<VertexBuffers<[f32; 2], u32>, String> {
     let mut buffers = VertexBuffers::new();
+    tessellate_contours_into(tessellator, &mut buffers, contours, fill_rule, context)?;
+    Ok(buffers)
+}
+
+/// Fill `buffers` with the tessellation, clearing first: lyon appends, so a
+/// shared scratch buffer must reset here (the single choke point) and never
+/// rely on callers to clear.
+fn tessellate_contours_into(
+    tessellator: &mut FillTessellator,
+    buffers: &mut VertexBuffers<[f32; 2], u32>,
+    contours: &[BoardContour<'_>],
+    fill_rule: lyon_tessellation::FillRule,
+    context: &str,
+) -> Result<(), String> {
+    buffers.vertices.clear();
+    buffers.indices.clear();
     tessellate_rings(
         tessellator,
         contours.iter().map(|contour| contour.points),
         fill_rule,
-        &mut buffers,
+        buffers,
     )
-    .map_err(|error| format!("{context} failed: {error}"))?;
-    Ok(buffers)
+    .map_err(|error| format!("{context} failed: {error}"))
 }
 
 fn tessellate_rings<'a>(
@@ -259,6 +274,13 @@ struct ClipFlags {
     possible_holes: bool,
 }
 
+/// Reused lyon scratch state for the surface pipeline: the fill tessellator
+/// plus its output buffers, threaded as one argument.
+pub(crate) struct FillScratch<'a> {
+    pub(crate) tessellator: &'a mut FillTessellator,
+    pub(crate) buffers: &'a mut VertexBuffers<[f32; 2], u32>,
+}
+
 pub struct SurfaceClipper {
     outlines: Vec<ClipRing>,
     holes: Vec<ClipRing>,
@@ -339,6 +361,19 @@ impl SurfaceClipper {
         }
     }
 
+    /// Whether the outline edge indexes are built. Clipped results are
+    /// computed identically either way, but the ring cache keys on it so a
+    /// mesh clipped before promotion is never reused after (or vice versa).
+    pub(crate) fn clip_state_token(&self) -> bool {
+        let Some(promotion) = self.promotion.as_ref() else {
+            return false;
+        };
+        let Some(Some(list)) = promotion.indexes.get() else {
+            return false;
+        };
+        list.iter().any(Option::is_some)
+    }
+
     #[inline]
     fn collect_overlapping_holes(&self, bbox: [f32; 4], out: &mut Vec<usize>) {
         match &self.hole_grid {
@@ -357,7 +392,7 @@ impl SurfaceClipper {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[cfg(test)]
     pub(crate) fn clip(&self, mesh: &mut MeshData) -> Result<(), String> {
-        self.clip_with_tessellator(mesh, &mut FillTessellator::new())
+        self.clip_with_tessellator(mesh, &mut FillTessellator::new(), &mut VertexBuffers::new())
     }
 
     /// Fast path for a filled surface (e.g. a THT pad) that lies strictly inside
@@ -371,6 +406,7 @@ impl SurfaceClipper {
         z: f32,
         normal: [f32; 3],
         tessellator: &mut FillTessellator,
+        buffers: &mut VertexBuffers<[f32; 2], u32>,
     ) -> Result<Option<MeshData>, String> {
         if self.outlines.is_empty() || points.len() < 3 {
             return Ok(None);
@@ -390,7 +426,7 @@ impl SurfaceClipper {
         let mut overlapping = Vec::new();
         self.collect_overlapping_holes(bbox, &mut overlapping);
         if overlapping.is_empty() {
-            return surface_mesh_with(tessellator, points, z, normal).map(Some);
+            return surface_mesh_into(tessellator, buffers, points, z, normal).map(Some);
         }
         // Only apply when every overlapping hole is strictly inside this single
         // surface (and for >1 holes, pairwise disjoint by bbox).
@@ -419,14 +455,15 @@ impl SurfaceClipper {
                 hole: true,
             });
         }
-        let buffers = tessellate_contours_with(
+        tessellate_contours_into(
             tessellator,
+            buffers,
             &contours,
             FillRule::EvenOdd,
             "PCB surface-with-holes tessellation",
         )?;
         let mut mesh = MeshData::default();
-        append_layer(&mut mesh, &buffers, z, normal);
+        append_layer(&mut mesh, buffers, z, normal);
         Ok(Some(mesh))
     }
 
@@ -434,6 +471,7 @@ impl SurfaceClipper {
         &self,
         mesh: &mut MeshData,
         tessellator: &mut FillTessellator,
+        buffers: &mut VertexBuffers<[f32; 2], u32>,
     ) -> Result<(), String> {
         let promotion = self.promotion.as_ref();
         // Require more triangles to amortize a scan of an index-eligible outline.
@@ -466,7 +504,10 @@ impl SurfaceClipper {
         {
             return self.clip_with(
                 mesh,
-                tessellator,
+                FillScratch {
+                    tessellator,
+                    buffers,
+                },
                 self.outlines.iter().zip(indexes.iter()),
                 |(ring, _)| ring,
                 |(ring, index), polygon| match index {
@@ -483,7 +524,10 @@ impl SurfaceClipper {
         let input_indices = mesh.indices.len();
         self.clip_with(
             mesh,
-            tessellator,
+            FillScratch {
+                tessellator,
+                buffers,
+            },
             self.outlines.iter(),
             |ring| ring,
             |ring, polygon| triangle_fully_inside(polygon, &ring.points),
@@ -528,7 +572,7 @@ impl SurfaceClipper {
     fn clip_with<'a, R: Copy>(
         &self,
         mesh: &mut MeshData,
-        tessellator: &mut FillTessellator,
+        scratch: FillScratch<'_>,
         outlines: impl Iterator<Item = R> + Clone,
         ring: impl Fn(R) -> &'a ClipRing,
         contains: impl Fn(R, &[[f32; 2]; 3]) -> bool,
@@ -539,7 +583,6 @@ impl SurfaceClipper {
         let mut clip_rings = Vec::new();
         let mut hole_indices = Vec::new();
         let mut overlay = self.overlay.borrow_mut();
-        let mut buffers = VertexBuffers::new();
         'triangles: for triangle in mesh.indices.as_chunks::<3>().0 {
             let positions = triangle.map(|i| mesh.positions[i as usize]);
             let polygon = positions.map(|p| [p[0], p[1]]);
@@ -611,16 +654,16 @@ impl SurfaceClipper {
             }
             let normal = mesh.normals[triangle[0] as usize];
             for shape in shapes {
-                buffers.vertices.clear();
-                buffers.indices.clear();
+                scratch.buffers.vertices.clear();
+                scratch.buffers.indices.clear();
                 tessellate_rings(
-                    &mut *tessellator,
+                    &mut *scratch.tessellator,
                     shape.iter().map(Vec::as_slice),
                     FillRule::EvenOdd,
-                    &mut buffers,
+                    &mut *scratch.buffers,
                 )
                 .map_err(|error| format!("PCB surface clipping failed: {error}"))?;
-                append_layer(&mut result, &buffers, positions[0][2], normal);
+                append_layer(&mut result, scratch.buffers, positions[0][2], normal);
             }
         }
         *mesh = result;
@@ -1133,6 +1176,16 @@ pub fn surface_mesh_with(
     z: f32,
     normal: [f32; 3],
 ) -> Result<MeshData, String> {
+    surface_mesh_into(tessellator, &mut VertexBuffers::new(), points, z, normal)
+}
+
+pub(crate) fn surface_mesh_into(
+    tessellator: &mut FillTessellator,
+    buffers: &mut VertexBuffers<[f32; 2], u32>,
+    points: &[[f32; 2]],
+    z: f32,
+    normal: [f32; 3],
+) -> Result<MeshData, String> {
     if points.len() < 3 {
         return Ok(MeshData::default());
     }
@@ -1140,14 +1193,15 @@ pub fn surface_mesh_with(
         points,
         hole: false,
     }];
-    let buffers = tessellate_contours_with(
+    tessellate_contours_into(
         tessellator,
+        buffers,
         &contours,
         FillRule::EvenOdd,
         "PCB surface tessellation",
     )?;
     let mut mesh = MeshData::default();
-    append_layer(&mut mesh, &buffers, z, normal);
+    append_layer(&mut mesh, buffers, z, normal);
     Ok(mesh)
 }
 
@@ -1167,6 +1221,24 @@ pub fn stroke_mesh_with(
     z: f32,
     normal: [f32; 3],
 ) -> Result<MeshData, String> {
+    stroke_mesh_into(
+        tessellator,
+        &mut VertexBuffers::new(),
+        points,
+        width,
+        z,
+        normal,
+    )
+}
+
+pub(crate) fn stroke_mesh_into(
+    tessellator: &mut StrokeTessellator,
+    buffers: &mut VertexBuffers<[f32; 2], u32>,
+    points: &[[f32; 2]],
+    width: f32,
+    z: f32,
+    normal: [f32; 3],
+) -> Result<MeshData, String> {
     if points.len() < 2 {
         return Ok(MeshData::default());
     }
@@ -1177,18 +1249,19 @@ pub fn stroke_mesh_with(
     }
     path.end(false);
     let path = path.build();
-    let mut buffers: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    buffers.vertices.clear();
+    buffers.indices.clear();
     tessellator
         .tessellate_path(
             &path,
             &StrokeOptions::default().with_line_width(width.max(0.01)),
-            &mut BuffersBuilder::new(&mut buffers, |vertex: StrokeVertex<'_, '_>| {
+            &mut BuffersBuilder::new(buffers, |vertex: StrokeVertex<'_, '_>| {
                 [vertex.position().x, vertex.position().y]
             }),
         )
         .map_err(|error| format!("PCB stroke tessellation failed: {error}"))?;
     let mut mesh = MeshData::default();
-    append_layer(&mut mesh, &buffers, z, normal);
+    append_layer(&mut mesh, buffers, z, normal);
     Ok(mesh)
 }
 
@@ -1282,10 +1355,10 @@ pub fn feature_edges(mesh: &MeshData) -> Vec<[[f32; 3]; 2]> {
 /// Inline 64-bit Fx/SplitMix64 `BuildHasher` so the edge map needs zero new
 /// Cargo crates. The fixed seed keeps iteration deterministic for a given mesh.
 #[derive(Clone, Default)]
-struct FxBuildHasher;
+pub(crate) struct FxBuildHasher;
 
 #[derive(Clone)]
-struct FxHasher(u64);
+pub(crate) struct FxHasher(u64);
 
 impl std::hash::BuildHasher for FxBuildHasher {
     type Hasher = FxHasher;
@@ -1744,7 +1817,10 @@ mod tests {
                 clipper
                     .clip_with(
                         &mut stock,
-                        &mut FillTessellator::new(),
+                        FillScratch {
+                            tessellator: &mut FillTessellator::new(),
+                            buffers: &mut VertexBuffers::new(),
+                        },
                         clipper.outlines.iter(),
                         |ring| ring,
                         |ring, polygon| triangle_fully_inside(polygon, &ring.points),
@@ -2057,10 +2133,13 @@ mod tests {
         for i in 0..41 {
             let clipper = SurfaceClipper::new(&contours, &holes);
             let mut fill = FillTessellator::new();
+            let mut buffers = VertexBuffers::new();
             let mut trial = meshes.clone();
             let start = Instant::now();
             for mesh in &mut trial {
-                clipper.clip_with_tessellator(mesh, &mut fill).unwrap();
+                clipper
+                    .clip_with_tessellator(mesh, &mut fill, &mut buffers)
+                    .unwrap();
             }
             let elapsed = start.elapsed().as_secs_f64() * 1000.;
             if i != 0 {
@@ -2241,13 +2320,16 @@ mod tests {
         let holes = [hole];
         let clipper = SurfaceClipper::new(&contours, &holes);
         let mut fill = FillTessellator::new();
+        let mut buffers = VertexBuffers::new();
 
         let fast = clipper
-            .try_tessellate_filled_with_holes(&pad, 1.6, [0., 0., 1.], &mut fill)
+            .try_tessellate_filled_with_holes(&pad, 1.6, [0., 0., 1.], &mut fill, &mut buffers)
             .unwrap()
             .expect("pad strictly inside outline containing its drill must use fast path");
         let mut slow = surface_mesh_with(&mut fill, &pad, 1.6, [0., 0., 1.]).unwrap();
-        clipper.clip_with_tessellator(&mut slow, &mut fill).unwrap();
+        clipper
+            .clip_with_tessellator(&mut slow, &mut fill, &mut buffers)
+            .unwrap();
 
         let area = |m: &MeshData| -> f64 {
             m.indices

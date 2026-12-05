@@ -526,6 +526,19 @@ fn net_lookup(
 }
 
 fn validate_plan(plan: &ExportPlan) -> Result<(), ArtifactError> {
+    validate_plan_structure(plan)?;
+    if plan.fingerprint != plan_fingerprint(plan)? {
+        return Err(err(
+            ArtifactErrorCode::MismatchedResults,
+            "Export plan snapshot was modified",
+        ));
+    }
+    Ok(())
+}
+
+/// Every [`validate_plan`] check except the fingerprint recomparison: token,
+/// revision, format, job IDs and net-allocator state, in the same order.
+fn validate_plan_structure(plan: &ExportPlan) -> Result<(), ArtifactError> {
     if plan.snapshot_token.is_empty() || plan.revision != plan.captured_document.revision {
         return Err(err(
             ArtifactErrorCode::StaleResult,
@@ -555,12 +568,6 @@ fn validate_plan(plan: &ExportPlan) -> Result<(), ArtifactError> {
             + 1
     {
         return Err(validation("Invalid net allocator state"));
-    }
-    if plan.fingerprint != plan_fingerprint(plan)? {
-        return Err(err(
-            ArtifactErrorCode::MismatchedResults,
-            "Export plan snapshot was modified",
-        ));
     }
     Ok(())
 }

@@ -147,7 +147,9 @@ fn prepare(request: PrepareExportRequest, fabrication: bool) -> Result<ExportPla
         model_paths: request.model_paths.clone(),
     };
     plan.fingerprint = plan_fingerprint(&plan)?;
-    validate_plan(&plan)?;
+    // The fingerprint was just computed from this same unmodified plan, so
+    // recomparing it would only re-hash the whole plan to prove hash == hash.
+    validate_plan_structure(&plan)?;
     Ok(plan)
 }
 
