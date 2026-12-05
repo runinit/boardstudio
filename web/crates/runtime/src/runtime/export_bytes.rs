@@ -1374,8 +1374,7 @@ mod tests {
 
         // close_export_worker resets back-off so the next export spawns helpers again.
         runtime.workers.close_export_worker();
-        *runtime.test.export_worker.borrow_mut() =
-            Some(recording_keycaps_worker(Rc::default()));
+        *runtime.test.export_worker.borrow_mut() = Some(recording_keycaps_worker(Rc::default()));
         runtime.export_keycaps_stl();
         assert_eq!(runtime.files.take_downloads().len(), 1);
         assert!(runtime.test.export_helper_workers.borrow().is_empty());

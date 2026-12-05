@@ -262,7 +262,10 @@ pub(crate) fn project(
             || !(0.8..=2.0).contains(&settings.wall_thickness)
         {
             Some("Keycap wall thickness must be 0.8–2 mm")
-        } else if !size.x.is_finite()
+        } else if key
+            .units
+            .is_some_and(|u| !u.x.is_finite() || !u.y.is_finite() || u.x <= 0.0 || u.y <= 0.0)
+            || !size.x.is_finite()
             || !size.y.is_finite()
             || !(12.0..=150.0).contains(&size.x)
             || !(12.0..=150.0).contains(&size.y)
