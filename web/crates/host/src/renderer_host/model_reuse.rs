@@ -126,6 +126,8 @@ mod tests {
             normals: Rc::from([0., 0., 1.]),
             colors: None,
             lines: Some(Rc::from([1., 2., 3., 4., 5., 6.])),
+            edge_starts: None,
+            edge_ends: None,
         };
         let old = SceneMeshBuffers {
             base_scene: Some(base(2.0)),

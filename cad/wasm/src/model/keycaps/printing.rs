@@ -94,6 +94,8 @@ fn extract_and_validate_mesh(result: &Manifold) -> Result<MeshData, String> {
     let mut output = MeshData {
         positions: Vec::with_capacity(tri_count * 9),
         normals: Vec::with_capacity(tri_count * 9),
+        edge_starts: None,
+        edge_ends: None,
     };
     for triangle in indexed.tri_verts.as_chunks::<3>().0 {
         let points = [0, 1, 2].map(|i| {

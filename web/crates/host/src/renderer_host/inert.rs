@@ -217,6 +217,8 @@ mod tests {
                     normals: Rc::from([0.0_f32; 9].as_slice()),
                     colors: None,
                     lines: None,
+                    edge_starts: None,
+                    edge_ends: None,
                 },
             }],
         };

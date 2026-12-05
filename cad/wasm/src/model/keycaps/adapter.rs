@@ -146,6 +146,8 @@ fn placed_mesh(mesh: &MeshData, spec: &Spec) -> Result<MeshData, String> {
     let mut output = MeshData {
         positions: Vec::with_capacity(mesh.positions.len()),
         normals: Vec::with_capacity(mesh.normals.len()),
+        edge_starts: None,
+        edge_ends: None,
     };
     let mut checked = empty_mesh();
     for (positions, normals) in mesh

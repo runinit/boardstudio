@@ -63,6 +63,8 @@ fn preview_reply(request: &CadRequest) -> CadReply {
             name: body.body.name.clone(),
             positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].into(),
             normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0].into(),
+            edge_starts: None,
+            edge_ends: None,
         })
         .collect();
     success_reply(

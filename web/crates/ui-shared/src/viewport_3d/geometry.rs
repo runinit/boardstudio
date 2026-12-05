@@ -315,6 +315,8 @@ pub(super) fn procedural_layout_geometry(
             normals: Rc::from(normals),
             colors: None,
             lines: None,
+            edge_starts: None,
+            edge_ends: None,
         }
     };
     let prism = |placement, near, far, z_range| {

@@ -165,6 +165,8 @@ fn same_mesh(a: &SceneMeshEntry, b: &SceneMeshEntry) -> bool {
         && same_buffer(&a.normals, &b.normals)
         && optional_match(&a.colors, &b.colors)
         && optional_match(&a.lines, &b.lines)
+        && optional_match(&a.edge_starts, &b.edge_starts)
+        && optional_match(&a.edge_ends, &b.edge_ends)
 }
 
 #[cfg(test)]
@@ -184,6 +186,8 @@ mod tests {
             normals: Rc::from([0., 0., 1.]),
             colors: Some(Rc::from([0., 1., 0.])),
             lines: Some(Rc::from([1., 1., 1., 2., 2., 2.])),
+            edge_starts: None,
+            edge_ends: None,
         }
     }
 
@@ -247,6 +251,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["top", "lines", "add"]
         );
+    }
+
+    #[test]
+    fn same_mesh_tracks_precomputed_edge_halves() {
+        let edged = || {
+            let mut entry = mesh("edges");
+            entry.edge_starts = Some(Rc::from([0., 0., 0.]));
+            entry.edge_ends = Some(Rc::from([1., 0., 0.]));
+            entry
+        };
+        assert!(same_mesh(&edged(), &edged()));
+        assert!(!same_mesh(&mesh("edges"), &edged()));
+        let mut changed = edged();
+        changed.edge_ends = Some(Rc::from([2., 0., 0.]));
+        assert!(!same_mesh(&edged(), &changed));
+        let mut dropped = edged();
+        dropped.edge_starts = None;
+        assert!(!same_mesh(&edged(), &dropped));
     }
 
     #[test]
@@ -343,6 +365,11 @@ mod tests {
             |mesh: &mut SceneMeshEntry| mesh.normals = Rc::from([1., 0., 0.]),
             |mesh: &mut SceneMeshEntry| mesh.colors = Some(Rc::from([0., 0., 1.])),
             |mesh: &mut SceneMeshEntry| mesh.lines = None,
+            |mesh: &mut SceneMeshEntry| mesh.edge_starts = Some(Rc::from([0., 0., 0.])),
+            |mesh: &mut SceneMeshEntry| {
+                mesh.edge_starts = Some(Rc::from([0., 0., 0.]));
+                mesh.edge_ends = Some(Rc::from([1., 0., 0.]));
+            },
         ] {
             let mut next = old.clone();
             change(&mut next.models[0]);

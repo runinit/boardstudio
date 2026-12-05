@@ -113,6 +113,8 @@ fn empty_mesh() -> MeshData {
     MeshData {
         positions: Vec::new(),
         normals: Vec::new(),
+        edge_starts: None,
+        edge_ends: None,
     }
 }
 

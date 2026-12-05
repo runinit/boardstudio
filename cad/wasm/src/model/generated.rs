@@ -236,6 +236,9 @@ fn full_assembly_data_timed(
     let mut mesh = MeshData {
         positions: Vec::with_capacity(total),
         normals: Vec::with_capacity(total),
+        // The concatenated legacy mesh carries no edges; per-body entries do.
+        edge_starts: None,
+        edge_ends: None,
     };
     for body in &bodies {
         mesh.positions.extend_from_slice(&body.mesh.positions);

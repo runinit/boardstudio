@@ -371,7 +371,229 @@ fn reflex_in_triangle(a: Vec2, b: Vec2, c: Vec2, mut reflex: impl Iterator<Item 
     })
 }
 
-type DraftMesh = (Vec<f32>, Vec<f32>);
+/// Tessellated draft prism with analytic feature edges.
+///
+/// `edge_starts`/`edge_ends` hold the same quantized undirected edge set that
+/// triangle-based feature extraction would report for `positions`, derived
+/// analytically from the wall rings and cap triangulation in `O(vertices)`
+/// instead of `O(triangles)` hash grouping. `cap_diagonals` carries the
+/// interior cap edges (dropped within one prism) so stacked prisms can keep
+/// the ones that coincide with an opposite-winding cap (see below).
+pub(crate) struct DraftMesh {
+    pub(crate) positions: Vec<f32>,
+    pub(crate) normals: Vec<f32>,
+    pub(crate) edge_starts: Vec<f32>,
+    pub(crate) edge_ends: Vec<f32>,
+    pub(crate) cap_diagonals: Vec<CapDiagonal>,
+    /// Wall top/bottom edges that are NOT cap-triangulation outline edges
+    /// (sub-segments spanning cleaned collinear middles). Alone they are
+    /// wall-only boundaries, but a stacked prism carrying the same directed
+    /// edge makes a coplanar same-winding pair that extraction drops, so the
+    /// body merge decides them (see `merge_draft_meshes`).
+    pub(crate) wall_only: Vec<([f32; 3], [f32; 3])>,
+}
+
+/// Merge prism soups and their analytic edges into one body.
+///
+/// Positions concatenate; edges merge by quantized undirected key. Two
+/// cross-prism rules complete the per-prism set: coincident opposite-winding
+/// cap diagonals crease and join the set, while wall-only sub-segments shared
+/// by two stacked prisms as the same directed edge cancel (their coplanar
+/// same-winding wall pair is dropped by extraction) unless some prism also
+/// carries the edge on a cap or the prisms wind it oppositely (crease).
+pub(crate) fn merge_draft_meshes(
+    meshes: Vec<DraftMesh>,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut edges: DraftEdgeSet = DraftEdgeSet::new();
+    let mut diagonals: CapDiagonalSet = CapDiagonalSet::new();
+    // Wall-only sub-segments per undirected key: directed occurrences plus
+    // first endpoints. A key already in `edges` has a cap occurrence in some
+    // prism (wall-only edges never enter per-prism sets), hence a wall/cap
+    // crease, and skips cancellation.
+    let mut sub: WallOnlySet = WallOnlySet::new();
+    for mesh in meshes {
+        if positions.is_empty() {
+            positions = mesh.positions;
+            normals = mesh.normals;
+        } else {
+            positions.extend(mesh.positions);
+            normals.extend(mesh.normals);
+        }
+        for (a, b) in mesh
+            .edge_starts
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(mesh.edge_ends.as_chunks::<3>().0.iter())
+        {
+            insert_draft_edge(&mut edges, *a, *b);
+        }
+        for diagonal in mesh.cap_diagonals {
+            let (ka, kb) = (
+                quantize_draft_point(diagonal.a),
+                quantize_draft_point(diagonal.b),
+            );
+            if ka == kb {
+                continue;
+            }
+            let slot = diagonals
+                .entry(((ka.min(kb), ka.max(kb)), diagonal.plane))
+                .or_insert((false, false, diagonal.a, diagonal.b));
+            if diagonal.up {
+                slot.0 = true;
+            } else {
+                slot.1 = true;
+            }
+        }
+        for (a, b) in mesh.wall_only {
+            let (ka, kb) = (quantize_draft_point(a), quantize_draft_point(b));
+            if ka == kb {
+                continue;
+            }
+            sub.entry((ka.min(kb), ka.max(kb)))
+                .or_insert_with(|| (Vec::new(), (a, b)))
+                .0
+                .push((ka, kb));
+        }
+    }
+    for (_, (up, down, a, b)) in diagonals {
+        if up && down {
+            insert_draft_edge(&mut edges, a, b);
+        }
+    }
+    for (key, (directed, (a, b))) in &sub {
+        if edges.contains_key(key) {
+            continue;
+        }
+        // One occurrence is a wall-only boundary; mixed directions crease;
+        // only a repeated same-directed edge cancels.
+        let mixed = directed.iter().any(|dir| *dir != directed[0]);
+        if mixed || directed.len() < 2 {
+            insert_draft_edge(&mut edges, *a, *b);
+        }
+    }
+    let (edge_starts, edge_ends) = flatten_draft_edges(edges);
+    (positions, normals, edge_starts, edge_ends)
+}
+
+/// An interior cap-triangle edge: shared by two coplanar cap triangles, so it
+/// is dropped within one prism. When a stacked prism carries the same
+/// quantized edge on the same plane with opposite winding (coincident slab
+/// top / rim bottom caps from identical triangulations), the pair creases
+/// (`dot == -1`) and triangle extraction keeps it, so the merge must emit it.
+pub(crate) struct CapDiagonal {
+    pub(crate) a: [f32; 3],
+    pub(crate) b: [f32; 3],
+    /// Pre-pose cap plane (`z_top`, or the flat bottom `z`) as `f64` bits.
+    /// One body shares one pose, so equal plane keys mean coincident
+    /// post-pose planes regardless of that pose.
+    pub(crate) plane: u64,
+    /// Top (`true`) vs bottom (`false`) cap winding.
+    pub(crate) up: bool,
+}
+
+/// Quantized undirected draft edges under construction, keyed canonically.
+pub(crate) type DraftEdgeSet =
+    std::collections::BTreeMap<([i32; 3], [i32; 3]), ([f32; 3], [f32; 3])>;
+
+/// Interior cap diagonals per (quantized edge, plane): up/down winding flags
+/// plus first endpoints.
+type CapDiagonalSet =
+    std::collections::BTreeMap<(([i32; 3], [i32; 3]), u64), (bool, bool, [f32; 3], [f32; 3])>;
+
+/// Wall-only sub-segments per undirected key: directed occurrences plus first
+/// endpoints.
+type WallOnlySet = std::collections::BTreeMap<
+    ([i32; 3], [i32; 3]),
+    (Vec<([i32; 3], [i32; 3])>, ([f32; 3], [f32; 3])),
+>;
+
+/// Cap-triangle edge uses per quantized key: occurrence count plus first
+/// index pair.
+type CapEdgeCounts = std::collections::BTreeMap<([i32; 3], [i32; 3]), (usize, (usize, usize))>;
+
+/// Quantize one coordinate to 0.1 µm, matching feature extraction exactly.
+fn quantize_coord(value: f32) -> i32 {
+    (value as f64 * 10000.0)
+        .round()
+        .clamp(i32::MIN as f64, i32::MAX as f64) as i32
+}
+
+pub(crate) fn quantize_draft_point(point: [f32; 3]) -> [i32; 3] {
+    [
+        quantize_coord(point[0]),
+        quantize_coord(point[1]),
+        quantize_coord(point[2]),
+    ]
+}
+
+/// Insert one undirected edge (`ka <= kb`, zero-length keys skipped),
+/// keeping the first endpoints like triangle extraction's `first_a`/`first_b`.
+pub(crate) fn insert_draft_edge(edges: &mut DraftEdgeSet, a: [f32; 3], b: [f32; 3]) {
+    let (ka, kb) = (quantize_draft_point(a), quantize_draft_point(b));
+    if ka == kb {
+        return;
+    }
+    edges.entry((ka.min(kb), ka.max(kb))).or_insert((a, b));
+}
+
+/// Flatten a merged edge set into split start/end buffers (`3 * N` each).
+/// `BTreeMap` order keeps the output deterministic across runs.
+pub(crate) fn flatten_draft_edges(edges: DraftEdgeSet) -> (Vec<f32>, Vec<f32>) {
+    let mut starts = Vec::with_capacity(edges.len() * 3);
+    let mut ends = Vec::with_capacity(edges.len() * 3);
+    for (_, (a, b)) in edges {
+        starts.extend_from_slice(&a);
+        ends.extend_from_slice(&b);
+    }
+    (starts, ends)
+}
+
+/// Face normal of one wall triangle, computed with the exact `f32` operation
+/// order of triangle-based feature extraction so the `< 0.866` vertical-crease
+/// test agrees bit-for-bit.
+fn wall_triangle_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let len_sq = cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2];
+    let inv_len = len_sq.sqrt().recip();
+    [cross[0] * inv_len, cross[1] * inv_len, cross[2] * inv_len]
+}
+
+/// Count undirected cap-triangle edges by quantized key, exactly like
+/// triangle extraction groups them. Count-1 edges are the cap outline;
+/// count-2 edges are interior diagonals. The rim bridge is a slit (two index
+/// pairs, one quantized pair), so it cancels here just as its two coplanar
+/// cap triangles cancel in extraction.
+fn cap_triangle_edge_counts(
+    caps: &[([f32; 3], [f32; 3])],
+    triangles: &[[usize; 3]],
+) -> CapEdgeCounts {
+    let mut counts = std::collections::BTreeMap::new();
+    for &[a, b, c] in triangles {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let (ku, kv) = (
+                quantize_draft_point(caps[u].1),
+                quantize_draft_point(caps[v].1),
+            );
+            if ku == kv {
+                continue;
+            }
+            counts
+                .entry((ku.min(kv), ku.max(kv)))
+                .or_insert((0, (u.min(v), u.max(v))))
+                .0 += 1;
+        }
+    }
+    counts
+}
 
 fn prism_mesh(
     ring: &[Vec2],
@@ -398,6 +620,16 @@ fn prism_mesh(
     let caps = ring.iter().map(vertex_pair).collect::<Option<Vec<_>>>()?;
     if caps.iter().all(|(low, high)| low == high) {
         return None;
+    }
+    // Collect wall vertex pairs up front (`vertex_pair` is pure, so the wall
+    // loop below emits bit-identical triangles): analytic edges then share
+    // the exact `f32` vertices of the rendered walls.
+    let mut walls: Vec<Vec<([f32; 3], [f32; 3])>> = Vec::with_capacity(wall_rings.len());
+    for wall in wall_rings {
+        if wall.is_empty() {
+            return None;
+        }
+        walls.push(wall.iter().map(&vertex_pair).collect::<Option<Vec<_>>>()?);
     }
     let faces = 2 * (triangles.len() + wall_rings.iter().map(|ring| ring.len()).sum::<usize>());
     let (mut positions, mut normals) =
@@ -426,7 +658,103 @@ fn prism_mesh(
             prev = next;
         }
     }
-    (!positions.is_empty()).then_some((positions, normals))
+    if positions.is_empty() {
+        return None;
+    }
+    let counts = cap_triangle_edge_counts(&caps, triangles);
+    let is_outline = |a: [f32; 3], b: [f32; 3]| {
+        let (ka, kb) = (quantize_draft_point(a), quantize_draft_point(b));
+        matches!(counts.get(&(ka.min(kb), ka.max(kb))), Some((1, _)))
+    };
+    let mut edges: DraftEdgeSet = DraftEdgeSet::new();
+    let mut wall_only = Vec::new();
+    for pairs in &walls {
+        let n = pairs.len();
+        // Every non-degenerate wall segment creases against both caps: wall
+        // planes contain the vertical direction, so they meet the flat top
+        // (and flat or moderately sloped bottom) at `dot < 0.866`. Outline
+        // segments join the edge set directly; sub-segments of a cleaned
+        // triangulation edge are wall-only boundaries that the body merge
+        // cancels when a stacked prism repeats them.
+        let mut prev = pairs[n - 1];
+        for next in pairs {
+            if prev.0 != prev.1 || next.0 != next.1 {
+                for (a, b) in [(prev.1, next.1), (prev.0, next.0)] {
+                    if is_outline(a, b) {
+                        insert_draft_edge(&mut edges, a, b);
+                    } else {
+                        wall_only.push((a, b));
+                    }
+                }
+            }
+            prev = *next;
+        }
+        // Verticals crease exactly when the adjacent wall faces do.
+        for j in 0..n {
+            let v = pairs[j];
+            if v.0 == v.1 {
+                continue;
+            }
+            // First-seen triangle order: tri1 of the incoming quad, then tri2
+            // of the outgoing quad (caps never contain a true vertical).
+            let incoming = wall_triangle_normal(pairs[(j + n - 1) % n].0, v.0, v.1);
+            let outgoing = wall_triangle_normal(v.0, pairs[(j + 1) % n].1, v.1);
+            let dot =
+                incoming[0] * outgoing[0] + incoming[1] * outgoing[1] + incoming[2] * outgoing[2];
+            if dot < 0.866 {
+                insert_draft_edge(&mut edges, v.0, v.1);
+            }
+        }
+    }
+    // Triangulation outline edges (count 1) are feature edges on both caps:
+    // with an adjacent wall they crease against it; long edges spanning
+    // cleaned collinear middles are cap-only boundaries. Collapsed wedge
+    // segments (zero height at both ends) arrive here too: the flat top and
+    // the sloped bottom still meet in a crease along them.
+    for (count, (a, b)) in counts.values() {
+        if *count != 1 {
+            continue;
+        }
+        insert_draft_edge(&mut edges, caps[*a].1, caps[*b].1);
+        insert_draft_edge(&mut edges, caps[*a].0, caps[*b].0);
+    }
+    // Interior cap edges (count 2) drop within one prism; record the flat-cap
+    // ones so the body merge can keep coincident opposite-winding pairs.
+    // Sloped bottoms never coincide with another prism's cap, so only the
+    // flat top and (when `bottom` is constant) the flat bottom qualify.
+    let bottom_z = ring.first().map(|&p| bottom(p));
+    let bottom_flat =
+        bottom_z.is_some_and(|z| z.is_finite() && ring.iter().all(|&p| bottom(p) == z));
+    let mut cap_diagonals = Vec::new();
+    for (count, (a, b)) in counts.values() {
+        if *count != 2 {
+            continue;
+        }
+        cap_diagonals.push(CapDiagonal {
+            a: caps[*a].1,
+            b: caps[*b].1,
+            plane: z_top.to_bits(),
+            up: true,
+        });
+        if bottom_flat {
+            cap_diagonals.push(CapDiagonal {
+                a: caps[*b].0,
+                b: caps[*a].0,
+                // `bottom_z` is `Some` exactly when `bottom_flat` holds.
+                plane: bottom_z.unwrap_or(z_top).to_bits(),
+                up: false,
+            });
+        }
+    }
+    let (edge_starts, edge_ends) = flatten_draft_edges(edges);
+    Some(DraftMesh {
+        positions,
+        normals,
+        edge_starts,
+        edge_ends,
+        cap_diagonals,
+        wall_only,
+    })
 }
 
 fn solid_prism(
@@ -594,6 +922,8 @@ fn proxy_entry(
         normals: normals.into(),
         colors: None,
         lines: lines.map(std::rc::Rc::from),
+        edge_starts: None,
+        edge_ends: None,
     })
 }
 
@@ -730,12 +1060,142 @@ pub(crate) fn boss_cylinder_proxy(
     proxy_entry(id, positions, normals, lines)
 }
 
+/// Independent triangle-based feature-edge reference for parity tests: the
+/// same degenerate skip, face normal, canonical key and boundary-or-crease
+/// rule as production extraction, grouped by a `BTreeMap` instead of the
+/// `Fx` hash map (order-free set comparison).
+#[cfg(test)]
+pub(crate) fn triangle_feature_edge_set(
+    positions: &[f32],
+) -> std::collections::BTreeSet<([i32; 3], [i32; 3])> {
+    struct Entry {
+        normal: [f32; 3],
+        count: usize,
+        crease: bool,
+    }
+    let mut edges: std::collections::BTreeMap<([i32; 3], [i32; 3]), Entry> =
+        std::collections::BTreeMap::new();
+    for flat in positions.as_chunks::<9>().0 {
+        let p = [
+            [flat[0], flat[1], flat[2]],
+            [flat[3], flat[4], flat[5]],
+            [flat[6], flat[7], flat[8]],
+        ];
+        let a = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+        let b = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+        let cross = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let len_sq = cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2];
+        if len_sq < 1e-12 {
+            continue;
+        }
+        let inv_len = len_sq.sqrt().recip();
+        let normal = [cross[0] * inv_len, cross[1] * inv_len, cross[2] * inv_len];
+        for i in 0..3 {
+            let (ea, eb) = (p[i], p[(i + 1) % 3]);
+            let (ka, kb) = (quantize_draft_point(ea), quantize_draft_point(eb));
+            let key = if ka <= kb { (ka, kb) } else { (kb, ka) };
+            match edges.entry(key) {
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    let entry = slot.get_mut();
+                    let first = entry.normal;
+                    let dot = first[0] * normal[0] + first[1] * normal[1] + first[2] * normal[2];
+                    entry.crease |= dot < 0.866;
+                    entry.count += 1;
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(Entry {
+                        normal,
+                        count: 1,
+                        crease: false,
+                    });
+                }
+            }
+        }
+    }
+    edges
+        .into_iter()
+        .filter(|(_, entry)| entry.crease || entry.count == 1)
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// Quantized undirected set of analytic split edge halves.
+#[cfg(test)]
+pub(crate) fn analytic_edge_set(
+    starts: &[f32],
+    ends: &[f32],
+) -> std::collections::BTreeSet<([i32; 3], [i32; 3])> {
+    assert_eq!(starts.len(), ends.len());
+    assert!(starts.len().is_multiple_of(3));
+    starts
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(ends.as_chunks::<3>().0.iter())
+        .map(|(a, b)| {
+            let (ka, kb) = (quantize_draft_point(*a), quantize_draft_point(*b));
+            assert_ne!(ka, kb, "analytic edges never collapse a key");
+            if ka <= kb { (ka, kb) } else { (kb, ka) }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn points(coords: &[[f64; 2]]) -> Vec<Vec2> {
         coords.iter().map(|&[x, y]| Vec2 { x, y }).collect()
+    }
+
+    /// Merged analytic edges must equal triangle extraction exactly
+    /// (quantized undirected set), with matching alignment and finiteness.
+    /// Single prisms merge exactly like production bodies, so wall-only
+    /// sub-segments and cap diagonals take the same path.
+    fn assert_edges_match(mesh: DraftMesh) {
+        let (positions, _, edge_starts, edge_ends) = merge_draft_meshes(vec![mesh]);
+        assert_eq!(edge_starts.len(), edge_ends.len());
+        assert!(edge_starts.len().is_multiple_of(3));
+        assert!(edge_starts.iter().chain(&edge_ends).all(|v| v.is_finite()));
+        assert_eq!(
+            analytic_edge_set(&edge_starts, &edge_ends),
+            triangle_feature_edge_set(&positions),
+        );
+    }
+
+    /// Poses under test: identity, translation, and a rotated frame.
+    fn test_poses() -> Vec<Option<Pose3>> {
+        let (sin, cos) = 30f64.to_radians().sin_cos();
+        vec![
+            None,
+            Some(Pose3::translation(2., -3., 5.)),
+            Some(Pose3 {
+                origin: Vec3 {
+                    x: 10.,
+                    y: -5.,
+                    z: 3.,
+                },
+                x_axis: Vec3 {
+                    x: cos,
+                    y: sin,
+                    z: 0.,
+                },
+                y_axis: Vec3 {
+                    x: -sin,
+                    y: cos,
+                    z: 0.,
+                },
+                z_axis: Vec3 {
+                    x: 0.,
+                    y: 0.,
+                    z: 1.,
+                },
+            }),
+        ]
     }
 
     #[test]
@@ -805,9 +1265,9 @@ mod tests {
         }
         let bow_tie = points(&[[0., 0.], [4., 4.], [4., 0.], [0., 4.]]);
         assert!(triangulate_simple_polygon(&bow_tie).is_empty());
-        let (positions, _) = extruded_polygon_mesh(&bow_tie, 0., 1., None).unwrap();
+        let mesh = extruded_polygon_mesh(&bow_tie, 0., 1., None).unwrap();
         assert_eq!(
-            positions.len(),
+            mesh.positions.len(),
             12 * 9,
             "degenerate stock uses its XY bounds"
         );
@@ -861,15 +1321,15 @@ mod tests {
                 y: -sin,
                 z: -cos,
             };
-            let (positions, normals) =
-                sloped_prism_mesh(&ring, 5., (origin, normal), pose).unwrap();
-            assert_eq!(positions.len(), 12 * 9);
+            let mesh = sloped_prism_mesh(&ring, 5., (origin, normal), pose).unwrap();
+            assert_eq!(mesh.positions.len(), 12 * 9);
             let shift = pose.unwrap_or_default().origin;
-            for (point, faced) in positions
+            for (point, faced) in mesh
+                .positions
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .zip(normals.as_chunks::<3>().0)
+                .zip(mesh.normals.as_chunks::<3>().0)
             {
                 let [x, y, z] = [
                     f64::from(point[0]) - shift.x,
@@ -912,14 +1372,15 @@ mod tests {
     fn rim_caps_leave_the_cavity_open_and_wall_normals_face_it() {
         let outer = points(&[[0., 0.], [5., 0.], [5., 5.], [0., 5.]]);
         let inner = points(&[[1., 1.], [4., 1.], [2., 4.]]);
-        let (positions, normals) = hollow_rim_mesh(&outer, &inner, 0., 2., None).unwrap();
+        let mesh = hollow_rim_mesh(&outer, &inner, 0., 2., None).unwrap();
         let mut top_area = 0.;
         let mut cavity_faces = 0;
-        for (triangle, normals) in positions
+        for (triangle, normals) in mesh
+            .positions
             .as_chunks::<9>()
             .0
             .iter()
-            .zip(normals.as_chunks::<9>().0)
+            .zip(mesh.normals.as_chunks::<9>().0)
         {
             if normals[2] > 0. {
                 let [a, b, c] = [0, 3, 6].map(|i| Vec2 {
@@ -1096,5 +1557,212 @@ mod tests {
                 p(1., 5.),
             ]
         ));
+    }
+
+    #[test]
+    fn analytic_edges_match_extraction_for_extruded_prisms() {
+        let rings = [
+            // Rectangle, L, concave C, triangle, and a rectangle with a
+            // collinear midpoint (long triangulation edge over wall halves).
+            vec![[0., 0.], [4., 0.], [4., 4.], [0., 4.]],
+            vec![[0., 0.], [4., 0.], [4., 1.], [1., 1.], [1., 4.], [0., 4.]],
+            vec![
+                [0., 0.],
+                [4., 0.],
+                [4., 1.],
+                [1., 1.],
+                [1., 3.],
+                [4., 3.],
+                [4., 4.],
+                [0., 4.],
+            ],
+            vec![[0., 0.], [5., 0.], [2., 4.]],
+            vec![[0., 0.], [2., 0.], [4., 0.], [4., 4.], [0., 4.]],
+        ];
+        for coords in rings {
+            let mut ring = points(&coords);
+            for _ in 0..2 {
+                for pose in test_poses() {
+                    let mesh = extruded_polygon_mesh(&ring, 0., 2., pose).unwrap();
+                    assert_edges_match(mesh);
+                }
+                ring.reverse();
+            }
+        }
+        // Rectangle: 4 top + 4 bottom + 4 verticals, no cap diagonals.
+        let (_, _, starts, _) = merge_draft_meshes(vec![
+            extruded_polygon_mesh(
+                &points(&[[0., 0.], [4., 0.], [4., 4.], [0., 4.]]),
+                0.,
+                2.,
+                None,
+            )
+            .unwrap(),
+        ]);
+        assert_eq!(starts.len(), 12 * 3);
+        // L footprint: 6 + 6 + 6, including the concave vertical crease.
+        let (_, _, starts, _) = merge_draft_meshes(vec![
+            extruded_polygon_mesh(
+                &points(&[[0., 0.], [4., 0.], [4., 1.], [1., 1.], [1., 4.], [0., 4.]]),
+                0.,
+                2.,
+                None,
+            )
+            .unwrap(),
+        ]);
+        assert_eq!(starts.len(), 18 * 3);
+    }
+
+    #[test]
+    fn analytic_edges_match_extraction_for_hollow_rims() {
+        let outer = points(&[[0., 0.], [6., 0.], [6., 6.], [0., 6.]]);
+        let inners = [
+            points(&[[2., 2.], [4., 2.], [3., 4.]]),
+            points(&[[1., 1.], [5., 1.], [5., 5.], [1., 5.]]),
+            points(&[[1., 2.], [3., 1.], [5., 2.], [4., 5.], [2., 5.]]),
+        ];
+        for inner in &inners {
+            for pose in test_poses() {
+                let mesh = hollow_rim_mesh(&outer, inner, 0., 2., pose).unwrap();
+                assert_edges_match(mesh);
+            }
+        }
+        // Rect ring: 14 outer (the bridge splits one wall edge and the
+        // dropped collinear hole leaves a long triangulation edge plus the
+        // slit) + 12 inner + 2 slit/long top/bottom pairs = 30.
+        let (_, _, starts, _) = merge_draft_meshes(vec![
+            hollow_rim_mesh(
+                &outer,
+                &points(&[[1., 1.], [5., 1.], [5., 5.], [1., 5.]]),
+                0.,
+                2.,
+                None,
+            )
+            .unwrap(),
+        ]);
+        assert_eq!(starts.len(), 30 * 3);
+        // With a triangular cavity whose hole vertex is not collinear with
+        // the bridge, the bridge stays interior to two coplanar cap
+        // triangles: the rim carries no edge across the annulus.
+        let (_, _, starts, ends) = merge_draft_meshes(vec![
+            hollow_rim_mesh(
+                &outer,
+                &points(&[[2., 2.], [4., 3.], [3., 5.]]),
+                0.,
+                2.,
+                None,
+            )
+            .unwrap(),
+        ]);
+        for (a, b) in starts
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(ends.as_chunks::<3>().0.iter())
+        {
+            let outer_vertex = |p: &[f32; 3]| {
+                (p[0] == 0. || p[0] == 6. || p[1] == 0. || p[1] == 6.) && (p[2] == 0. || p[2] == 2.)
+            };
+            let inner_vertex = |p: &[f32; 3]| {
+                [[2., 2.], [4., 3.], [3., 5.]].contains(&[p[0], p[1]]) && (p[2] == 0. || p[2] == 2.)
+            };
+            assert!(
+                (outer_vertex(a) && outer_vertex(b)) || (inner_vertex(a) && inner_vertex(b)),
+                "no bridge edge across the annulus: {a:?}-{b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn analytic_edges_match_extraction_for_sloped_prisms() {
+        let mut ring = points(&[[0., 0.], [4., 0.], [4., 4.], [0., 4.]]);
+        let l_ring = points(&[[0., 0.], [4., 0.], [4., 1.], [1., 1.], [1., 4.], [0., 4.]]);
+        let origin = Vec3 {
+            x: 0.,
+            y: 0.,
+            z: 2.,
+        };
+        for _ in 0..2 {
+            for degrees in [0f64, 7., 15.] {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let normal = Vec3 {
+                    x: 0.,
+                    y: -sin,
+                    z: -cos,
+                };
+                for pose in test_poses() {
+                    assert_edges_match(
+                        sloped_prism_mesh(&ring, 5., (origin, normal), pose).unwrap(),
+                    );
+                    assert_edges_match(
+                        sloped_prism_mesh(&l_ring, 5., (origin, normal), pose).unwrap(),
+                    );
+                }
+            }
+            ring.reverse();
+        }
+        // Wedge contact: the bottom plane meets the top along the y=0 wall
+        // segment (both ends at z=5)...
+        let contact = sloped_prism_mesh(
+            &points(&[[0., 0.], [4., 0.], [4., 4.], [0., 4.]]),
+            5.,
+            (
+                Vec3 {
+                    x: 0.,
+                    y: 0.,
+                    z: 5.,
+                },
+                Vec3 {
+                    x: 0.,
+                    y: 0.5,
+                    z: 1.,
+                },
+            ),
+            None,
+        )
+        .unwrap();
+        assert_edges_match(contact);
+        // ...and at the single corner (0, 0) for a doubly-sloped plane.
+        let corner = sloped_prism_mesh(
+            &points(&[[0., 0.], [4., 0.], [4., 4.], [0., 4.]]),
+            5.,
+            (
+                Vec3 {
+                    x: 0.,
+                    y: 0.,
+                    z: 5.,
+                },
+                Vec3 {
+                    x: 0.25,
+                    y: 0.25,
+                    z: 1.,
+                },
+            ),
+            None,
+        )
+        .unwrap();
+        assert_edges_match(corner);
+        for pose in test_poses() {
+            assert_edges_match(
+                sloped_prism_mesh(
+                    &points(&[[0., 0.], [4., 0.], [4., 4.], [0., 4.]]),
+                    5.,
+                    (
+                        Vec3 {
+                            x: 0.,
+                            y: 0.,
+                            z: 5.,
+                        },
+                        Vec3 {
+                            x: 0.,
+                            y: 0.5,
+                            z: 1.,
+                        },
+                    ),
+                    pose,
+                )
+                .unwrap(),
+            );
+        }
     }
 }

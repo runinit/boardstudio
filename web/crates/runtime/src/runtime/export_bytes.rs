@@ -708,6 +708,8 @@ mod tests {
             name: spec.reference.clone(),
             positions: positions.into(),
             normals: normals.into(),
+            edge_starts: None,
+            edge_ends: None,
         }
     }
 

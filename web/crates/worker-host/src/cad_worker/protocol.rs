@@ -98,12 +98,15 @@ pub fn decode_result(value: JsValue) -> Result<CadResult, String> {
     for body in body_values.iter() {
         let id = string_field(&body, "id")?;
         let name = string_field(&body, "name")?;
-        let CadMesh { positions, normals } = decode_mesh(body)?;
+        let CadMesh { positions, normals } = decode_mesh(body.clone())?;
+        let (edge_starts, edge_ends) = decode_body_edges(&body)?;
         bodies.push(CadBodyMesh {
             id,
             name,
             positions: positions.into(),
             normals: normals.into(),
+            edge_starts,
+            edge_ends,
         });
     }
     let bounds = nullable_field(&value, "bounds", decode_loose)?;
@@ -464,6 +467,34 @@ pub(super) fn decode_mesh(value: JsValue) -> Result<CadMesh, String> {
         positions: read_f32_buffer(js_get(&value, "positions")?)?,
         normals: read_f32_buffer(js_get(&value, "normals")?)?,
     })
+}
+
+/// Optional precomputed `edgeStarts`/`edgeEnds` halves. Both travel together
+/// (or both stay omitted, as for keycaps and vendor STEP); halves must match
+/// in length, align to whole vertices, and stay finite.
+fn decode_body_edges(
+    body: &JsValue,
+) -> Result<(Option<std::rc::Rc<[f32]>>, Option<std::rc::Rc<[f32]>>), String> {
+    let optional_half = |field: &str| {
+        let value = js_get(body, field)?;
+        if value.is_null() || value.is_undefined() {
+            Ok(None)
+        } else {
+            read_f32_buffer(value).map(Some)
+        }
+    };
+    match (optional_half("edgeStarts")?, optional_half("edgeEnds")?) {
+        (None, None) => Ok((None, None)),
+        (Some(starts), Some(ends)) => {
+            if !crate::cad_jobs::valid_edge_buffers(&starts, &ends) {
+                return Err(
+                    "CAD body edge halves must match in length, align to 3, and stay finite".into(),
+                );
+            }
+            Ok((Some(starts.into()), Some(ends.into())))
+        }
+        _ => Err("CAD body edgeStarts and edgeEnds must be present together".into()),
+    }
 }
 
 pub(super) fn string_field(value: &JsValue, name: &str) -> Result<String, String> {

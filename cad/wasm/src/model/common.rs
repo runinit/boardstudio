@@ -6,6 +6,11 @@ use wasm_bindgen::prelude::*;
 pub(crate) struct MeshData {
     pub(crate) positions: Vec<f32>,
     pub(crate) normals: Vec<f32>,
+    /// Precomputed split feature edges (`3 * N` floats each), matching
+    /// `BodyInput.edgeStarts`/`edgeEnds`. `Some` only for generated case
+    /// bodies; keycaps and vendor STEP keep `None`.
+    pub(crate) edge_starts: Option<Vec<f32>>,
+    pub(crate) edge_ends: Option<Vec<f32>>,
 }
 
 pub(crate) struct BodyMeshData {
@@ -42,6 +47,16 @@ pub(crate) fn set(target: &Object, key: &str, value: &JsValue) -> Result<(), JsV
     Ok(())
 }
 
+fn set_edge_arrays(value: &Object, mesh: &MeshData) -> Result<(), JsValue> {
+    // Both halves travel together (or both stay omitted); an empty pair is a
+    // valid "precomputed: 0 feature edges" signal.
+    if let (Some(starts), Some(ends)) = (mesh.edge_starts.as_ref(), mesh.edge_ends.as_ref()) {
+        set(value, "edgeStarts", &Float32Array::from(starts.as_slice()))?;
+        set(value, "edgeEnds", &Float32Array::from(ends.as_slice()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn mesh_to_js(mesh: &MeshData) -> Result<JsValue, JsValue> {
     let value = Object::new();
     set(
@@ -54,6 +69,7 @@ pub(crate) fn mesh_to_js(mesh: &MeshData) -> Result<JsValue, JsValue> {
         "normals",
         &Float32Array::from(mesh.normals.as_slice()),
     )?;
+    set_edge_arrays(&value, mesh)?;
     Ok(value.into())
 }
 
@@ -83,6 +99,7 @@ pub(crate) fn case_result_to_js(result: CaseResultData) -> Result<JsValue, JsVal
                 "normals",
                 &Float32Array::from(body.mesh.normals.as_slice()),
             )?;
+            set_edge_arrays(&value, &body.mesh)?;
             bodies.push(&value);
         }
         set(&value, "bodies", &bodies)?;

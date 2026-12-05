@@ -453,6 +453,8 @@ pub(super) fn read_step_model_data_for_test(
         mesh: super::common::MeshData {
             positions: asset.mesh.positions,
             normals: asset.mesh.normals,
+            edge_starts: None,
+            edge_ends: None,
         },
         min: asset.bounds.min,
         max: asset.bounds.max,
