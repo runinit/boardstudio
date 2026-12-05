@@ -318,6 +318,10 @@ struct TestRuntimeState {
     in_process_drives: RefCell<Vec<futures_channel::oneshot::Receiver<()>>>,
     #[cfg(all(test, not(target_arch = "wasm32")))]
     export_worker: RefCell<Option<Rc<CadWorker>>>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    export_helper_workers: RefCell<std::collections::VecDeque<Rc<CadWorker>>>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    export_pool_size: Cell<Option<usize>>,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

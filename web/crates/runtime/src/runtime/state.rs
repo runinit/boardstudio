@@ -65,6 +65,7 @@ pub(super) enum WorkerSlotState {
 }
 
 const EXPORT_WORKER_IDLE_TIMEOUT_MS: u32 = 60_000;
+const MAX_EXPORT_WORKERS: usize = 3;
 const EXPORT_CANCELLED_RETRY_MESSAGE: &str = "Export cancelled; please retry.";
 
 enum ExportWaitOutcome {
@@ -80,6 +81,7 @@ struct ExportWaiter {
 #[derive(Default)]
 struct ExportWorkerSlot {
     worker: Option<Rc<CadWorker>>,
+    helpers: Vec<Option<Rc<CadWorker>>>,
     active: Option<OperationId>,
     active_cancel_reason: Option<&'static str>,
     waiters: VecDeque<ExportWaiter>,
@@ -89,20 +91,48 @@ struct ExportWorkerSlot {
 }
 
 impl ExportWorkerSlot {
-    fn close_idle_worker(&mut self) {
+    fn has_any_worker(&self) -> bool {
+        self.worker.is_some() || self.helpers.iter().any(Option::is_some)
+    }
+
+    fn any_worker_closed(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.is_closed())
+            || self
+                .helpers
+                .iter()
+                .flatten()
+                .any(|helper| helper.is_closed())
+    }
+
+    fn close_idle_workers(&mut self) {
         if let Some(worker) = self.worker.take() {
             worker.close();
+        }
+        for helper in self.helpers.drain(..).flatten() {
+            helper.close();
         }
         self.idle_timer = None;
         self.visibility_guard = None;
         self.idle_generation = self.idle_generation.wrapping_add(1);
     }
 
+    fn close_if_idle(&mut self) {
+        if self.active.is_none() && self.waiters.is_empty() {
+            self.close_idle_workers();
+        }
+    }
+
+    fn close_if_idle_generation(&mut self, generation: u64) {
+        if self.idle_generation == generation {
+            self.close_if_idle();
+        }
+    }
+
     fn close_and_fail_waiters(&mut self, reason: &'static str) {
         if self.active.is_some() {
             self.active_cancel_reason = Some(reason);
         }
-        self.close_idle_worker();
+        self.close_idle_workers();
         while let Some(waiter) = self.waiters.pop_front() {
             let _ = waiter.tx.send(ExportWaitOutcome::Cancelled(reason));
         }
@@ -381,79 +411,103 @@ impl CadWorkerPool {
         }
     }
 
-    pub(super) fn get_or_create_export_worker(
+    pub(super) fn get_or_create_export_workers(
         &self,
-        create: impl FnOnce() -> Result<Rc<CadWorker>, String>,
-    ) -> Result<Rc<CadWorker>, String> {
+        desired_count: usize,
+        mut create: impl FnMut() -> Result<Rc<CadWorker>, String>,
+    ) -> Result<Vec<Rc<CadWorker>>, String> {
+        let desired_count = desired_count.clamp(1, MAX_EXPORT_WORKERS);
         let mut slot = self.export_slot.borrow_mut();
-        if let Some(worker) = slot.worker.as_ref().filter(|worker| !worker.is_closed()) {
-            return Ok(worker.clone());
+        let mut workers = Vec::with_capacity(desired_count);
+
+        let primary = match slot.worker.as_ref().filter(|worker| !worker.is_closed()) {
+            Some(worker) => worker.clone(),
+            None => {
+                slot.worker = None;
+                match create() {
+                    Ok(worker) => {
+                        slot.worker = Some(worker.clone());
+                        worker
+                    }
+                    Err(error) => {
+                        slot.close_idle_workers();
+                        return Err(error);
+                    }
+                }
+            }
+        };
+        workers.push(primary);
+
+        let helper_slots = desired_count - 1;
+        if slot.helpers.len() < helper_slots {
+            slot.helpers.resize_with(helper_slots, || None);
         }
-        slot.worker = None;
-        let worker = create()?;
-        slot.worker = Some(worker.clone());
+        for index in 0..helper_slots {
+            let helper = match slot.helpers[index]
+                .as_ref()
+                .filter(|worker| !worker.is_closed())
+            {
+                Some(worker) => worker.clone(),
+                None => {
+                    slot.helpers[index] = None;
+                    match create() {
+                        Ok(worker) => {
+                            slot.helpers[index] = Some(worker.clone());
+                            worker
+                        }
+                        Err(error) => {
+                            slot.close_idle_workers();
+                            return Err(error);
+                        }
+                    }
+                }
+            };
+            workers.push(helper);
+        }
+
         if slot.visibility_guard.is_none() {
             let weak = Rc::downgrade(&self.export_slot);
             slot.visibility_guard = platform::attach_visibility_hidden_listener(move || {
                 if let Some(slot_rc) = weak.upgrade() {
-                    let mut slot = slot_rc.borrow_mut();
-                    if slot.active.is_none() && slot.waiters.is_empty() {
-                        slot.close_idle_worker();
-                    }
+                    slot_rc.borrow_mut().close_if_idle();
                 }
             });
         }
-        Ok(worker)
+        Ok(workers)
     }
 
     pub(super) fn release_export_slot(
         &self,
         operation_id: OperationId,
-        worker: Option<&Rc<CadWorker>>,
-        evict_worker: bool,
+        evict_workers: bool,
     ) -> Option<&'static str> {
         let mut slot = self.export_slot.borrow_mut();
-        let cancel_reason = if slot.active == Some(operation_id) {
-            slot.active_cancel_reason.take()
-        } else {
-            None
-        };
-        if let Some(worker) = worker
-            && (evict_worker || worker.is_closed())
-            && slot
-                .worker
-                .as_ref()
-                .is_some_and(|retained| Rc::ptr_eq(retained, worker))
-        {
-            slot.close_idle_worker();
+        if slot.active != Some(operation_id) {
+            return None;
         }
-        if slot.active == Some(operation_id) {
-            slot.active = None;
-            while let Some(waiter) = slot.waiters.pop_front() {
-                if waiter.tx.send(ExportWaitOutcome::Acquired).is_ok() {
-                    slot.active = Some(waiter.operation_id);
-                    return cancel_reason;
-                }
+        let cancel_reason = slot.active_cancel_reason.take();
+        if evict_workers || slot.any_worker_closed() {
+            slot.close_idle_workers();
+        }
+        slot.active = None;
+        while let Some(waiter) = slot.waiters.pop_front() {
+            if waiter.tx.send(ExportWaitOutcome::Acquired).is_ok() {
+                slot.active = Some(waiter.operation_id);
+                return cancel_reason;
             }
-            if platform::is_document_hidden() {
-                slot.close_idle_worker();
-            } else if slot.worker.is_some() {
-                slot.idle_generation = slot.idle_generation.wrapping_add(1);
-                let generation = slot.idle_generation;
-                let weak = Rc::downgrade(&self.export_slot);
-                slot.idle_timer =
-                    platform::start_idle_timer(EXPORT_WORKER_IDLE_TIMEOUT_MS, move || {
-                        if let Some(slot_rc) = weak.upgrade() {
-                            let mut slot = slot_rc.borrow_mut();
-                            if slot.idle_generation == generation
-                                && slot.active.is_none()
-                                && slot.waiters.is_empty()
-                            {
-                                slot.close_idle_worker();
-                            }
-                        }
-                    });
-            }
+        }
+        if platform::is_document_hidden() {
+            slot.close_idle_workers();
+        } else if slot.has_any_worker() {
+            slot.idle_generation = slot.idle_generation.wrapping_add(1);
+            let generation = slot.idle_generation;
+            let weak = Rc::downgrade(&self.export_slot);
+            slot.idle_timer =
+                platform::start_idle_timer(EXPORT_WORKER_IDLE_TIMEOUT_MS, move || {
+                    if let Some(slot_rc) = weak.upgrade() {
+                        slot_rc.borrow_mut().close_if_idle_generation(generation);
+                    }
+                });
         }
         cancel_reason
     }
@@ -467,6 +521,45 @@ impl CadWorkerPool {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn retained_export_worker(&self) -> Option<Rc<CadWorker>> {
         self.export_slot.borrow().worker.clone()
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn retained_export_helpers(&self) -> Vec<Rc<CadWorker>> {
+        self.export_slot
+            .borrow()
+            .helpers
+            .iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn retained_export_helper_count(&self) -> usize {
+        self.export_slot
+            .borrow()
+            .helpers
+            .iter()
+            .flatten()
+            .filter(|worker| !worker.is_closed())
+            .count()
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn export_idle_generation_for_test(&self) -> u64 {
+        self.export_slot.borrow().idle_generation
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn trigger_export_idle_timer_for_test(&self, generation: u64) {
+        self.export_slot
+            .borrow_mut()
+            .close_if_idle_generation(generation);
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn trigger_export_visibility_hidden_for_test(&self) {
+        self.export_slot.borrow_mut().close_if_idle();
     }
 
     pub(super) fn cancel_export(&self, operation_id: OperationId) {
@@ -497,7 +590,7 @@ impl CadWorkerPool {
 pub(super) struct ExportSlotGuard<'a> {
     workers: &'a CadWorkerPool,
     operation: OperationId,
-    pub(super) worker: Option<Rc<CadWorker>>,
+    pub(super) has_workers: bool,
     pub(super) evict_worker: bool,
     released: bool,
 }
@@ -507,7 +600,7 @@ impl<'a> ExportSlotGuard<'a> {
         Self {
             workers,
             operation,
-            worker: None,
+            has_workers: false,
             evict_worker: false,
             released: false,
         }
@@ -516,18 +609,15 @@ impl<'a> ExportSlotGuard<'a> {
     pub(super) fn release(mut self) -> Option<&'static str> {
         self.released = true;
         self.workers
-            .release_export_slot(self.operation, self.worker.as_ref(), self.evict_worker)
+            .release_export_slot(self.operation, self.evict_worker)
     }
 }
 
 impl Drop for ExportSlotGuard<'_> {
     fn drop(&mut self) {
         if !self.released {
-            let _ = self.workers.release_export_slot(
-                self.operation,
-                self.worker.as_ref(),
-                self.evict_worker,
-            );
+            let evict = self.evict_worker || self.has_workers;
+            let _ = self.workers.release_export_slot(self.operation, evict);
         }
     }
 }

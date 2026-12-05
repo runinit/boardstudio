@@ -435,7 +435,11 @@ pub struct CadWorker {
     #[cfg(test)]
     reply: Box<MockCadReply>,
     #[cfg(test)]
+    keycaps_print_reply: Option<Box<MockKeycapsPrintReply>>,
+    #[cfg(test)]
     ready: Cell<bool>,
+    #[cfg(test)]
+    fail_ready: Cell<bool>,
     #[cfg(test)]
     closed: Cell<bool>,
     #[cfg(test)]
@@ -446,6 +450,11 @@ pub struct CadWorker {
 type MockCadResponse = Pin<Box<dyn Future<Output = Result<CadReply, String>>>>;
 #[cfg(test)]
 type MockCadReply = dyn Fn(&CadRequest) -> MockCadResponse;
+#[cfg(test)]
+type MockKeycapsPrintResponse = Pin<Box<dyn Future<Output = Result<CadResult, String>>>>;
+#[cfg(test)]
+type MockKeycapsPrintReply =
+    dyn Fn(&str, &str, &CadSnapshotIdentity, &[KeycapSpec]) -> MockKeycapsPrintResponse;
 
 impl CadWorker {
     #[cfg(test)]
@@ -460,7 +469,38 @@ impl CadWorker {
     {
         Self {
             reply: Box::new(move |request| Box::pin(reply(request))),
+            keycaps_print_reply: None,
             ready: Cell::new(true),
+            fail_ready: Cell::new(false),
+            closed: Cell::new(false),
+            cancellations: RefCell::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn mock_keycaps_print(
+        reply: impl Fn(&str, &str, &CadSnapshotIdentity, &[KeycapSpec]) -> Result<CadResult, String>
+        + 'static,
+    ) -> Self {
+        Self::mock_keycaps_print_async(move |request_id, job_id, identity, specs| {
+            std::future::ready(reply(request_id, job_id, identity, specs))
+        })
+    }
+
+    #[cfg(test)]
+    pub fn mock_keycaps_print_async<F>(
+        reply: impl Fn(&str, &str, &CadSnapshotIdentity, &[KeycapSpec]) -> F + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<CadResult, String>> + 'static,
+    {
+        Self {
+            reply: Box::new(|_| Box::pin(std::future::ready(Err("unexpected CAD request".into())))),
+            keycaps_print_reply: Some(Box::new(move |request_id, job_id, identity, specs| {
+                Box::pin(reply(request_id, job_id, identity, specs))
+            })),
+            ready: Cell::new(true),
+            fail_ready: Cell::new(false),
             closed: Cell::new(false),
             cancellations: RefCell::default(),
         }
@@ -471,6 +511,11 @@ impl CadWorker {
         let worker = Self::mock(reply);
         worker.ready.set(false);
         worker
+    }
+
+    #[cfg(test)]
+    pub fn fail_ready(&self) {
+        self.fail_ready.set(true);
     }
 
     pub fn new(_url: &str) -> Result<Self, String> {
@@ -505,7 +550,7 @@ impl CadWorker {
 
     pub async fn ready(&self) -> Result<(), String> {
         #[cfg(test)]
-        if !self.is_closed() {
+        if !self.is_closed() && !self.fail_ready.get() {
             return Ok(());
         }
         Err("CAD unavailable natively".into())
@@ -542,11 +587,21 @@ impl CadWorker {
 
     pub async fn request_keycaps_print(
         &self,
-        _request_id: String,
-        _job_id: String,
-        _identity: CadSnapshotIdentity,
-        _specs: Vec<KeycapSpec>,
+        request_id: String,
+        job_id: String,
+        identity: CadSnapshotIdentity,
+        specs: Vec<KeycapSpec>,
     ) -> Result<CadResult, String> {
+        #[cfg(test)]
+        if !self.is_closed()
+            && let Some(reply) = self.keycaps_print_reply.as_ref()
+        {
+            let result = reply(&request_id, &job_id, &identity, &specs).await;
+            if !self.is_closed() {
+                return result;
+            }
+        }
+        let _ = (request_id, job_id, identity, specs);
         Err("CAD unavailable natively".into())
     }
 
