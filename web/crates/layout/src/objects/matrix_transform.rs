@@ -20,7 +20,7 @@ use boardstudio_model::model::{
     Mirror, PartDefinition, Vec2, convert_offset_available,
 };
 use boardstudio_web_layout_core::layout_delete::selected_matrix_cells;
-use boardstudio_web_layout_core::mirror_links::matrix_is_linked;
+use boardstudio_web_layout_core::mirror_links::{matrix_is_linked, partner_layout};
 use boardstudio_web_layout_core::{
     matrix_by_id, rail_drag::nudge_session_is_ready, scene_by_id, scene_cell_in,
 };
@@ -29,7 +29,7 @@ use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, ToggleField, format_numeric,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, PanelAccordion, PanelSection, RelationCard, RelationLine,
+    ChoiceRow, PanelAccordion, PanelSection, RelationCard, RelationLine, SubSection,
 };
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -780,8 +780,7 @@ pub fn MatrixTransformInspector(
                         {deg(Field::ColumnSplay, "Splay", column_angle(*splay_angle, *rotation, &affect()))}
                     }
                     {mm(Field::ColumnSpread, "Spread", spread.unwrap_or(*pitch))}
-                    div { class: "grid gap-1",
-                        span { class: "text-[11px] font-semibold text-muted-foreground", "Splay affects" }
+                    SubSection { title: "Splay affects".to_owned(),
                         ChoiceRow::<MatrixSplayAffect> {
                             aria_label: "Splay affects".to_owned(),
                             value: affect(),
@@ -935,6 +934,23 @@ fn anchor_controls(
     } else {
         "Pick anchor"
     };
+    let linked = controller
+        .runtime
+        .0
+        .scope()
+        .zip(controller.runtime.0.model().accepted)
+        .and_then(|(scope, snapshot)| {
+            let active = snapshot.document.layouts.iter().find(|layout| {
+                layout.board_id == scope.board_id && layout.matrix_ids.contains(&owner.matrix_id)
+            })?;
+            let partner = partner_layout(&snapshot.document.layouts, active)?;
+            let carrier = if active.mirror_link.is_some() {
+                active.id.clone()
+            } else {
+                partner.id.clone()
+            };
+            Some((scope.board_id, carrier, partner.name.clone()))
+        });
     rsx! {
         PanelSection { title: "Relations".to_owned(),
             RelationCard {
@@ -953,6 +969,51 @@ fn anchor_controls(
                             }
                         }
                     }),
+                }
+                if let Some((board_id, link_id, partner_name)) = linked {
+                    RelationLine {
+                        label: "Mirror link".to_owned(),
+                        value: format!("Linked to {partner_name}"),
+                        action_label: "Unlink".to_owned(),
+                        on_action: EventHandler::new({
+                            let runtime = controller.runtime.0.clone();
+                            move |()| {
+                                let (board_id, link_id) = (board_id.clone(), link_id.clone());
+                                error.set(
+                                    runtime
+                                        .commit(
+                                            "layout-matrix-unlink",
+                                            EditResolver::new(
+                                                "layout-matrix-unlink",
+                                                move |accepted: &AcceptedSnapshot| {
+                                                    let Some(mut layout) = accepted
+                                                        .document
+                                                        .layouts
+                                                        .iter()
+                                                        .find(|l| {
+                                                            l.id == link_id
+                                                                && l.board_id == board_id
+                                                        })
+                                                        .cloned()
+                                                    else {
+                                                        return Resolution::Retire(
+                                                            "The selected layout no longer exists."
+                                                                .into(),
+                                                        );
+                                                    };
+                                                    layout.mirror_link = None;
+                                                    Resolution::submit(
+                                                        vec![link_id.clone()],
+                                                        EditOperation::SetLayout { layout },
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                        .err(),
+                                );
+                            }
+                        }),
+                    }
                 }
             }
             if let Some(anchor) = anchor {
@@ -981,9 +1042,13 @@ fn anchor_controls(
                         }
                     }
                 }
-                {toggle(controller, Field::MatrixFollowX, "Follow X", anchor.follow.x, error)}
-                {toggle(controller, Field::MatrixFollowY, "Follow Y", anchor.follow.y, error)}
-                {toggle(controller, Field::MatrixFollowRotation, "Follow rotation", anchor.follow.rotation, error)}
+                SubSection { title: "Follow".to_owned(),
+                    div { class: "flex flex-wrap gap-3",
+                        {toggle(controller, Field::MatrixFollowX, "X", anchor.follow.x, error)}
+                        {toggle(controller, Field::MatrixFollowY, "Y", anchor.follow.y, error)}
+                        {toggle(controller, Field::MatrixFollowRotation, "Rotation", anchor.follow.rotation, error)}
+                    }
+                }
                 if let Some(partner) = partner { {action(controller, Field::MatrixDetachConfirm, "Confirm detach", Value::Text(partner), error)} }
                 else { {action(controller, Field::MatrixDetach, "Detach", Value::Bool(true), error)} }
             }

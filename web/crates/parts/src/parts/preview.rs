@@ -57,6 +57,8 @@ pub fn PartsPreviewPanel(
     snapshot_token: SnapshotToken,
     generator_draft: Option<GeneratorPreviewDraft>,
     #[props(default = false)] start_in_3d: bool,
+    #[props(default)] header_action: Option<Element>,
+    #[props(default)] preset_cutout: Option<String>,
 ) -> Element {
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
     let selection_generation = use_context::<PartsSelectionGeneration>().0;
@@ -132,18 +134,21 @@ pub fn PartsPreviewPanel(
         let lease_slot = lease_slot.clone();
         move || lease_slot.invalidate()
     });
-    // Dock-driven stage previews share the workspace dock's 2D/3D mode while
-    // embedded inline previews keep their own local toggle.
+    // Dock-driven stage previews share the workspace dock's 2D/3D/Split mode
+    // while embedded inline previews keep their own local 2D/3D toggle.
     let dock_view_mode = try_use_context::<PartsDockViewMode>();
     let dock_driven = dock_view_mode.is_some();
     let mut local_show_3d = use_signal(|| start_in_3d);
-    let show_3d = move || effective_show_3d(dock_view_mode.map(|mode| mode.0()), local_show_3d());
-    let set_show_3d = use_callback(move |value: bool| {
+    let view_mode =
+        move || effective_view_mode(dock_view_mode.map(|mode| mode.0()), local_show_3d());
+    let show_3d = move || view_mode().shows_3d();
+    let show_2d = move || view_mode().shows_2d();
+    let set_view_mode = use_callback(move |value: PartsViewMode| {
         if let Some(mode) = dock_view_mode {
             let mut dock = mode.0;
             dock.set(value);
         } else {
-            local_show_3d.set(value);
+            local_show_3d.set(value.shows_3d());
         }
     });
     let previous_activation = use_hook(|| Rc::new(RefCell::new(None::<(String, u64, u64)>)));
@@ -162,7 +167,7 @@ pub fn PartsPreviewPanel(
                         Some((previous_definition.as_str(), previous_activation)),
                         (definition_id.as_str(), activation_generation),
                     ) {
-                        set_show_3d.call(false);
+                        set_view_mode.call(PartsViewMode::Footprint2D);
                     }
                     if previous_generation != generation {
                         lease_slot.invalidate_generation(previous_generation);
@@ -294,8 +299,8 @@ pub fn PartsPreviewPanel(
         .clone()
         .filter(|(owner, _)| owner_is_current(owner, &current_owner))
         .map(|(_, result)| result);
-    let published_layers = match (&definition, show_3d(), &matching) {
-        (Some(def), false, Some(Ok(content))) => StageLayersSnapshot {
+    let published_layers = match (&definition, show_2d(), &matching) {
+        (Some(def), true, Some(Ok(content))) => StageLayersSnapshot {
             definition_id: def.id.clone(),
             layers: content.layers.clone(),
         },
@@ -354,9 +359,9 @@ pub fn PartsPreviewPanel(
             pressed: Some([usize::from(show_3d())].into_iter().collect()),
             on_pressed_change: move |next: std::collections::HashSet<usize>| {
                 if next.contains(&0) {
-                    set_show_3d.call(false);
+                    set_view_mode.call(PartsViewMode::Footprint2D);
                     lease_slot.invalidate();
-                } else if next.contains(&1) { set_show_3d.call(true); }
+                } else if next.contains(&1) { set_view_mode.call(PartsViewMode::Model3D); }
             },
             ToggleItem { index: 0usize, aria_label: "2D footprint", class: "max-[960px]:min-h-11 max-[960px]:min-w-11 [@media(pointer:coarse)]:min-h-control-touch [@media(pointer:coarse)]:min-w-control-touch",
                 svg { class: "fill-none stroke-current stroke-[1.5]", view_box: "0 0 20 20", "aria-hidden": "true",
@@ -377,97 +382,200 @@ pub fn PartsPreviewPanel(
     let sample_failed = matching_sample
         .as_ref()
         .is_none_or(|result| result.is_err());
-    let content_3d = rsx! {
-        if recipe_pending {
-            div { role: "status", Spinner {} "Preparing assembly footprint preview…" }
-        } else { match matching_sample {
-            None => rsx! { div { role: "status", Spinner {} "Preparing isolated 3D sample…" } },
-            Some(Err(error)) => rsx! { Alert { variant: AlertVariant::Destructive, "3D Parts preview failed: {error}" } },
-            Some(Ok(preview)) => rsx! { PartsSampleViewer { preview, view_controls: view_controls.clone() } },
-        }}
+    let mode = view_mode();
+    let sample_ready = matching_sample.as_ref().is_some_and(Result::is_ok);
+    let content_3d = mode.shows_3d().then(|| {
+        rsx! {
+            if recipe_pending {
+                div { class: "parts-pane-message", role: "status", Spinner {} p { "Preparing assembly footprint preview…" } }
+            } else { match matching_sample {
+                None => rsx! { div { class: "parts-pane-message", role: "status", Spinner {} p { "Preparing isolated 3D sample…" } } },
+                Some(Err(error)) => rsx! {
+                    div { class: "parts-pane-message", role: "status",
+                        strong { "3D preview unavailable" }
+                        p { "{error}" }
+                    }
+                },
+                Some(Ok(preview)) => rsx! { PartsSampleViewer { preview, view_controls: view_controls.clone() } },
+            }}
+        }
+    });
+    let svg_bg_class = if dock_driven {
+        "block w-full h-full min-h-[200px] bg-transparent touch-none"
+    } else {
+        "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px] [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:flex-1 [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:h-[180px]"
     };
-    let content_2d = rsx! {
-        if recipe_pending {
-            div { role: "status", Spinner {} "Preparing assembly footprint preview…" }
-        } else { match matching {
-            None => rsx! {
-                div { role: "status", Spinner {} "Preparing {definition.name} footprint preview…" }
-            },
-            Some(Err(PreviewFailure::Unsupported)) => rsx! {
-                div { role: "status", Callout { "A source-backed Parts preview is not available for this definition yet." } }
-            },
-            Some(Err(PreviewFailure::Failed(error))) => rsx! {
-                Alert { variant: AlertVariant::Destructive, "Footprint preview failed: {error}" }
-            },
-            Some(Ok(content)) => rsx! {
-            if let Some(notice) = definition.envelope_notice.as_deref().filter(|notice| !notice.is_empty()) {
-                div { role: "status", Callout { variant: CalloutVariant::Warning, "{notice}" } }
-            }
-            PartsPanZoomSvg {
-                class: "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px] [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:flex-1 [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:h-[180px]".to_owned(),
-                view_box: content.view_box.clone(),
-                aria_label: format!("{} footprint preview", definition.name),
-                g { transform: "scale(1,-1)",
-                    for (part_index, member) in content.members.iter().enumerate() {
-                        { let part_hidden = hidden.contains(&format!("part:{part_index}"));
-                          let transform = format!("translate({} {}) rotate({})", member.at.x, member.at.y, member.rotation);
-                          rsx! {
-                            g { transform: "{transform}",
-                                if !part_hidden {
-                                    if let Some(outline) = &member.outline
-                                        && !hidden.contains(&format!("outline:{}", outline.label)) {
-                                        if outline.label == "Keycap" {
-                                            if let Some((x, y, width, height)) =
-                                                footprint_graphics::points_rect(&outline.points)
-                                            {
-                                                g { class: "pointer-events-none [&_rect]:fill-geometry-body [&_rect]:[fill-opacity:0.75] [&_rect]:stroke-geometry-outline [&_rect]:stroke-[0.22]", "data-layer": "Keycap",
-                                                    rect { x: "{x}", y: "{y}", width: "{width}", height: "{height}", rx: "0.9" }
+    let content_2d = mode.shows_2d().then(|| {
+        rsx! {
+            if recipe_pending {
+                div { class: "parts-pane-message", role: "status", Spinner {} p { "Preparing assembly footprint preview…" } }
+            } else { match matching {
+                None => rsx! {
+                    div { class: "parts-pane-message", role: "status", Spinner {} p { "Preparing {definition.name} footprint preview…" } }
+                },
+                Some(Err(PreviewFailure::Unsupported)) => rsx! {
+                    div { class: "parts-pane-message", role: "status",
+                        strong { "Footprint preview unavailable" }
+                        p { "A source-backed Parts preview is not available for this definition yet." }
+                    }
+                },
+                Some(Err(PreviewFailure::Failed(error))) => rsx! {
+                    div { class: "parts-pane-message", role: "status",
+                        Alert { variant: AlertVariant::Destructive, "Footprint preview failed: {error}" }
+                    }
+                },
+                Some(Ok(content)) => rsx! {
+                if let Some(notice) = definition.envelope_notice.as_deref().filter(|notice| !notice.is_empty()) {
+                    div { role: "status", Callout { variant: CalloutVariant::Warning, "{notice}" } }
+                }
+                PartsPanZoomSvg {
+                    class: svg_bg_class.to_owned(),
+                    view_box: content.view_box.clone(),
+                    aria_label: format!("{} footprint preview", definition.name),
+                    g { transform: "scale(1,-1)",
+                        for (part_index, member) in content.members.iter().enumerate() {
+                            { let part_hidden = hidden.contains(&format!("part:{part_index}"));
+                              let transform = format!("translate({} {}) rotate({})", member.at.x, member.at.y, member.rotation);
+                              rsx! {
+                                g { transform: "{transform}",
+                                    if !part_hidden {
+                                        if let Some(outline) = &member.outline
+                                            && !hidden.contains(&format!("outline:{}", outline.label)) {
+                                            if outline.label == "Keycap" {
+                                                if let Some((x, y, width, height)) =
+                                                    footprint_graphics::points_rect(&outline.points)
+                                                {
+                                                    g { class: "pointer-events-none [&_rect]:fill-geometry-body [&_rect]:[fill-opacity:0.75] [&_rect]:stroke-geometry-outline [&_rect]:stroke-[0.22]", "data-layer": "Keycap",
+                                                        rect { x: "{x}", y: "{y}", width: "{width}", height: "{height}", rx: "0.9" }
+                                                    }
                                                 }
+                                            } else {
+                                                polygon { class: "fill-geometry-fill stroke-geometry-board stroke-[0.3]", "data-layer": "{outline.label}", points: polygon_points(&outline.points) }
                                             }
-                                        } else {
-                                            polygon { class: "fill-geometry-fill stroke-geometry-board stroke-[0.3]", "data-layer": "{outline.label}", points: polygon_points(&outline.points) }
                                         }
-                                    }
-                                    for pad in &member.definition.pads {
-                                        { let pad_copper = copper_id(pad, &member.definition, &member.side);
-                                          let pad_visible = !hidden.contains(&pad_copper);
-                                          rsx! {
-                                            if pad_visible {
-                                                { render_pad(
-                                                    pad,
-                                                    pad_copper.trim_start_matches("copper:"),
-                                                    hidden.contains("drills"),
-                                                    hidden.contains("pad-labels"),
-                                                ) }
+                                        for pad in &member.definition.pads {
+                                            { let pad_copper = copper_id(pad, &member.definition, &member.side);
+                                              let pad_visible = !hidden.contains(&pad_copper);
+                                              rsx! {
+                                                if pad_visible {
+                                                    { render_pad(
+                                                        pad,
+                                                        pad_copper.trim_start_matches("copper:"),
+                                                        hidden.contains("drills"),
+                                                        hidden.contains("pad-labels"),
+                                                    ) }
+                                                }
+                                              }
                                             }
-                                          }
                                         }
-                                    }
-                                    for (index, graphic) in member.drawings.iter().enumerate() {
-                                        { let graphic_hidden = hidden.contains(&format!("graphics:{}", graphic.layer));
-                                          rsx! { GraphicElement { key: "{part_index}-{index}", graphic: graphic.clone(), hidden: graphic_hidden } }
+                                        for (index, graphic) in member.drawings.iter().enumerate() {
+                                            { let graphic_hidden = hidden.contains(&format!("graphics:{}", graphic.layer));
+                                              rsx! { GraphicElement { key: "{part_index}-{index}", graphic: graphic.clone(), hidden: graphic_hidden } }
+                                            }
                                         }
                                     }
                                 }
+                              }
                             }
-                          }
+                        }
+                    }
+                }
+                if !dock_driven {
+                    PartsPreviewLayers { layers: content.layers, hidden, on_toggle: toggle_layer }
+                }
+                },
+            }}
+        }
+    });
+    let heading = preview_title
+        .as_deref()
+        .map(str::to_owned)
+        .unwrap_or_else(|| placement_label(&definition).to_owned());
+    if dock_driven {
+        let dims = footprint_dimensions(&definition, preset_cutout.as_deref());
+        let has_dims =
+            dims.cutout.is_some() || dims.courtyard.is_some() || dims.plate_gap.is_some();
+        let grid_pattern_id = format!("parts-drafting-grid-{}", dioxus::core::current_scope_id().0);
+        return rsx! {
+            section { class: "parts-preview", "aria-label": "Parts footprint preview",
+                div { class: "parts-preview-flow",
+                    header { class: "parts-stage-header",
+                        h2 { "{heading}" }
+                        if let Some(action) = header_action {
+                            {action}
+                        }
+                    }
+                    div { class: "parts-preview-panes", "data-mode": mode.data_mode(),
+                        if let Some(content_2d) = content_2d {
+                            section { class: "parts-preview-pane", "aria-label": "Footprint",
+                                h3 { class: "parts-pane-label", "Footprint" }
+                                if has_dims {
+                                    div { class: "parts-pane-dims", "aria-label": "Footprint dimensions",
+                                        if let Some(cutout) = &dims.cutout {
+                                            span { class: "dim-cut",
+                                                b { "Cutout " }
+                                                span { class: "parts-units", "{cutout}" }
+                                            }
+                                        }
+                                        if let Some(courtyard) = &dims.courtyard {
+                                            span { class: "dim-court",
+                                                b { "Courtyard " }
+                                                span { class: "parts-units", "{courtyard}" }
+                                            }
+                                        }
+                                        if let Some(gap) = &dims.plate_gap {
+                                            span { class: "dim-clear",
+                                                b { "Plate gap " }
+                                                span { class: "parts-units", "{gap}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "parts-pane-drawing",
+                                    svg {
+                                        class: "parts-drafting-grid",
+                                        width: "100%",
+                                        height: "100%",
+                                        "aria-hidden": "true",
+                                        defs {
+                                            pattern {
+                                                id: "{grid_pattern_id}",
+                                                width: "20",
+                                                height: "20",
+                                                pattern_units: "userSpaceOnUse",
+                                                circle { cx: "1", cy: "1", r: "1" }
+                                            }
+                                        }
+                                        rect { width: "100%", height: "100%", fill: "url(#{grid_pattern_id})" }
+                                    }
+                                    div { id: "stage-2d", class: "parts-pane-surface", "data-stage-mode": "2d",
+                                        {content_2d}
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(content_3d) = content_3d {
+                            section { class: "parts-preview-pane parts-model-pane", "aria-label": "3D model",
+                                h3 { class: "parts-pane-label", "3D model" }
+                                div { class: "parts-pane-drawing",
+                                    div { id: "stage-3d", class: "parts-pane-surface", "data-stage-mode": "3d",
+                                        {content_3d}
+                                    }
+                                }
+                                if sample_ready {
+                                    footer { class: "parts-pane-footer", "Drag or use arrow keys to orbit" }
+                                }
+                            }
                         }
                     }
                 }
             }
-            if !dock_driven {
-                PartsPreviewLayers { layers: content.layers, hidden, on_toggle: toggle_layer }
-            }
-            },
-        }}
-    };
-    let stage = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
-        boardstudio_web_ui_shared::canvas_surface::StageMode::from_assembly_3d(show_3d()),
-    );
+        };
+    }
     rsx! {
         section { class: "relative order-2 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl bg-card shadow-sm [section[aria-roledescription=carousel]_&]:order-none [section[aria-roledescription=carousel]_&]:min-h-[260px] [section[aria-roledescription=carousel]_&]:h-[320px] [section[aria-roledescription=carousel]_&]:p-3 [section[aria-roledescription=carousel]_&]:bg-canvas", "aria-label": "Parts footprint preview",
-            h2 { class: "display-font flex-none min-h-[72px] m-0 pt-5 pr-[120px] pb-5 pl-4 text-[17px] font-normal [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:p-0 [section[aria-roledescription=carousel]_&]:text-base", "{preview_title.as_deref().map(str::to_owned).unwrap_or_else(|| placement_label(&definition).to_owned())}" }
-            if !dock_driven && (!show_3d() || recipe_pending || sample_failed) {
+            h2 { class: "display-font flex-none min-h-[72px] m-0 pt-5 pr-[120px] pb-5 pl-4 text-[17px] font-normal [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:p-0 [section[aria-roledescription=carousel]_&]:text-base", "{heading}" }
+            if !show_3d() || recipe_pending || sample_failed {
                 div { class: "absolute right-3 top-3 z-10 [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:my-2 [section[aria-roledescription=carousel]_&]:self-start", {view_controls.clone()} }
             }
             if let Some(draft) = generator_draft.as_ref() {
@@ -477,15 +585,9 @@ pub fn PartsPreviewPanel(
                     GeneratorPreviewStatus::Failed(error) => rsx! { Alert { variant: AlertVariant::Destructive, "Generator preview failed; showing the accepted footprint: {error}" } },
                 }
             }
-            if dock_driven {
-                // Mutually-exclusive full-bleed stage layer: exactly one of the
-                // 2D/3D branches renders inside, never both simultaneously.
-                div { id: "{stage.id}", class: "{stage.class}", "data-stage-mode": "{stage.data_stage_mode}",
-                    if show_3d() { {content_3d.clone()} } else { {content_2d.clone()} }
-                }
-            } else if show_3d() {
+            if let Some(content_3d) = content_3d {
                 {content_3d}
-            } else {
+            } else if let Some(content_2d) = content_2d {
                 {content_2d}
             }
         }

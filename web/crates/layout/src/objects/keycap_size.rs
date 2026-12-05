@@ -348,6 +348,7 @@ pub fn KeySizeControls(state: KeySizeState) -> Element {
                 aria_label: "Size preset".to_owned(),
                 value: active_preset,
                 options: preset_options,
+                wrap: true,
                 disabled: !editable,
                 on_select: on_preset_select,
             }

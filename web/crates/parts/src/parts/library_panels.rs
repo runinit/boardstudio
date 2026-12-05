@@ -4,7 +4,7 @@ use boardstudio_web_catalogue::catalogue::{CatalogCategory, catalog_category};
 use boardstudio_web_ui_model::{PtrRc, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, TextField};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    SectionHeading, StatusBadgeTone, StickyActionFooter,
+    ChoiceRow, SectionHeading, StatusBadgeTone, StickyActionFooter,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,14 @@ fn entry_spec_meta(entry: &CatalogEntry) -> String {
         (_, p, None) if p > 0 => format!("{p} pads"),
         (_, 0, Some((w, h))) => format!("{w:.1} × {h:.1} mm"),
         _ => details_logic::category_label(&entry.definition).to_owned(),
+    }
+}
+
+fn footer_title(base: &str, placed_count: usize) -> String {
+    if placed_count > 0 {
+        format!("{base} · placed ×{placed_count}")
+    } else {
+        base.to_owned()
     }
 }
 
@@ -122,6 +130,7 @@ pub fn PartsLibraryPanel(
     let mut generation = use_context::<PartsSelectionGeneration>().0;
     let mut preview_activation = use_context::<PartsPreviewActivation>().0;
     let mut assembly_selection = use_context::<PartsAssemblySelection>().0;
+    let mut assembly_orientation = use_context::<PartsAssemblyOrientation>().0;
     let catalogue = use_catalogue(&snapshot, &scope);
 
     let active_category = category();
@@ -213,6 +222,31 @@ pub fn PartsLibraryPanel(
             preview_activation.with_mut(|value| *value = value.wrapping_add(1));
         }
     });
+    let placement_counts = use_memo(use_reactive((&snapshot.token, &scope), {
+        let document = snapshot.document.clone();
+        move |(_, scope)| {
+            let board_part_ids: Option<std::collections::HashSet<&str>> =
+                scope.as_ref().and_then(|s| {
+                    document
+                        .boards
+                        .iter()
+                        .find(|board| board.id == s.board_id)
+                        .map(|board| board.part_ids.iter().map(String::as_str).collect())
+                });
+            let mut by_def = std::collections::HashMap::<String, usize>::new();
+            let mut total = 0usize;
+            for part in &document.parts {
+                if board_part_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(part.id.as_str()))
+                {
+                    *by_def.entry(part.definition_id.clone()).or_default() += 1;
+                    total += 1;
+                }
+            }
+            (by_def, total)
+        }
+    }));
     let catalog_rows = catalog_rows.read();
     let (content, footer) = if let Some((by_id, default_id, visible_assemblies, groups)) =
         catalog_rows.as_ref()
@@ -309,18 +343,67 @@ pub fn PartsLibraryPanel(
             }
         };
 
+        let placement_counts_ref = placement_counts.read();
+        let (placed_by_def, placed_total) = &*placement_counts_ref;
+        let placed_total = *placed_total;
+        let placed_hint = (placed_total > 0).then(|| {
+            let mut ws = workspace;
+            let plural = if placed_total == 1 { "" } else { "s" };
+            rsx! {
+                p { class: "od-catalog-footer-hint",
+                    "{placed_total} placement{plural} on the board. "
+                    button {
+                        r#type: "button",
+                        class: "od-footer-link",
+                        onclick: move |_| ws.set(Workspace::Layout),
+                        "View in Layout"
+                    }
+                }
+            }
+        });
         let error = placement_error.map(|message| {
             rsx! { Alert { variant: AlertVariant::Destructive, "{message}" } }
         });
         let sticky = if let Some(preset_id) = active_assembly {
             let info = assembly_editor::preset_info(preset_id);
+            let placed_count = placed_by_def.get(info.definition_id).copied().unwrap_or(0);
+            let title = footer_title(info.name, placed_count);
+            let asm_options = rsx! {
+                ChoiceRow::<bool> {
+                    aria_label: format!("Mounting mode for {}", info.name),
+                    value: info.hotswap,
+                    options: vec![
+                        (false, "Solder".to_owned()),
+                        (true, "Hotswap".to_owned()),
+                    ],
+                    on_select: move |hotswap| {
+                        let next = info.with_hotswap(hotswap);
+                        assembly_selection.set(Some(next));
+                        generation.with_mut(|v| *v = v.wrapping_add(1));
+                        preview_activation.with_mut(|v| *v = v.wrapping_add(1));
+                    },
+                }
+                ChoiceRow::<assembly_editor::SwitchOrientation> {
+                    aria_label: "LED orientation".to_owned(),
+                    value: assembly_orientation(),
+                    options: vec![
+                        (assembly_editor::SwitchOrientation::South, "South-facing LED".to_owned()),
+                        (assembly_editor::SwitchOrientation::North, "North-facing LED".to_owned()),
+                    ],
+                    on_select: move |next| {
+                        assembly_orientation.set(next);
+                        generation.with_mut(|v| *v = v.wrapping_add(1));
+                    },
+                }
+                {error}
+            };
             rsx! {
                 StickyActionFooter {
-                    title: info.name.to_owned(),
+                    title,
                     badge: "Assembly",
                     badge_tone: StatusBadgeTone::Neutral,
                     subtitle: format!("{} · {}", info.composition_label(), info.cutout_label()),
-                    options: error,
+                    options: Some(asm_options),
                     Button {
                         variant: ButtonVariant::Default,
                         button_type: "button",
@@ -335,11 +418,15 @@ pub fn PartsLibraryPanel(
                         onclick: move |_| on_open_customize.call(()),
                         "Customize…"
                     }
+                    if let Some(hint) = placed_hint {
+                        {hint}
+                    }
                 }
             }
         } else if let Some(entry) = selected_entry {
             let def = &entry.definition;
-            let title = preferred_label(def).to_owned();
+            let placed_count = placed_by_def.get(&def.id).copied().unwrap_or(0);
+            let title = footer_title(preferred_label(def), placed_count);
             let badge = details_logic::category_label(def);
             let subtitle = entry_footer_subtitle(entry);
             let is_controller = matches!(def.kind, PartKind::Controller);
@@ -395,6 +482,9 @@ pub fn PartsLibraryPanel(
                         class: "od-footer-link",
                         onclick: move |_| on_open_customize.call(()),
                         "Customize…"
+                    }
+                    if let Some(hint) = placed_hint {
+                        {hint}
                     }
                 }
             }
@@ -473,40 +563,22 @@ pub fn PartsLibraryPanel(
                     },
                 }
             }
-            {
-                let filter_options = std::iter::once((CatalogFilter::All, "All"))
-                    .chain(std::iter::once((CatalogFilter::Assemblies, "Assemblies")))
+            ChoiceRow::<CatalogFilter> {
+                aria_label: "Filter parts".to_owned(),
+                value: active_category,
+                wrap: true,
+                options: std::iter::once((CatalogFilter::All, "All".to_owned()))
+                    .chain(std::iter::once((
+                        CatalogFilter::Assemblies,
+                        "Assemblies".to_owned(),
+                    )))
                     .chain(
                         CatalogCategory::ALL
                             .iter()
-                            .map(|&cat| (CatalogFilter::Category(cat), cat.label())),
-                    );
-                rsx! {
-                    div {
-                        class: "flex flex-wrap items-stretch gap-[3px] min-w-0 p-[3px] bg-muted border border-border rounded-[7px]",
-                        role: "group",
-                        aria_label: "Filter parts",
-                        for (option_value, label) in filter_options {
-                            {
-                                let pressed = option_value == active_category;
-                                rsx! {
-                                    button {
-                                        key: "{label}",
-                                        r#type: "button",
-                                        aria_pressed: pressed,
-                                        class: if pressed {
-                                            "flex-none h-[26px] min-h-[26px] px-2 border-0 rounded-[5px] bg-card text-selected-foreground shadow-sm text-[11px] font-semibold leading-none whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch"
-                                        } else {
-                                            "flex-none h-[26px] min-h-[26px] px-2 border-0 rounded-[5px] bg-transparent text-muted-foreground hover:text-foreground text-[11px] font-semibold leading-none whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch"
-                                        },
-                                        onclick: move |_| category.set(option_value),
-                                        "{label}"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                            .map(|&cat| (CatalogFilter::Category(cat), cat.label().to_owned())),
+                    )
+                    .collect(),
+                on_select: move |next| category.set(next),
             }
             {content}
             {footer}

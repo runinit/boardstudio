@@ -446,7 +446,7 @@ class Smoke:
         probe = """(() => {
             const buttons = [...document.querySelectorAll('button,[role="button"]')]
                 .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
-            if (buttons.some(button => button.getAttribute('aria-label') === 'Mount style')) {
+            if (buttons.some(button => button.getAttribute('aria-label') === 'Apply Recessed Tray preset')) {
                 return 'open';
             }
             if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
@@ -483,7 +483,7 @@ class Smoke:
                 "Live preview disabled")
         before = self.project()
         if mechanical_mounts(before) != ["rigid"]:
-            self.select_option("Mount style", "Rigid mount")
+            self.button("Rigid")
             wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                               and mechanical_mounts(project) == ["rigid"] else None),
                      "rigid mount save", 60)
@@ -689,7 +689,7 @@ class Smoke:
                 "Live preview enabled")
         before = self.project()
         if mechanical_mounts(before) != ["gasket"]:
-            self.select_option("Mount style", "Gasket mount")
+            self.button("Gasket")
             wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                               and mechanical_mounts(project) == ["gasket"] else None),
                      "gasket mount save", 60)
@@ -811,13 +811,13 @@ class Smoke:
             "exact geometry after gasket Undo", 120)
         before_preset = self.project()
         # Dragging a gasket selects it in the inspector; return to Assembly
-        # settings so Mount style is visible, then switch to Rigid mount so
+        # settings so Architecture controls are visible, then switch to Rigid so
         # draggable mount handles exist on the 2x2 Choc fixture.
         if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
                 .some(el => el.textContent.trim() === 'Assembly settings'
                     && el.getClientRects().length && !el.disabled)"""):
             self.button("Assembly settings")
-        self.select_option("Mount style", "Rigid mount")
+        self.button("Rigid")
         rigid_doc = wait_for(lambda: (project if (project := self.persisted_after(before_preset["revision"]))
                                       and mechanical_mounts(project) == ["rigid"] else None),
                              "rigid mount save", 60)
@@ -825,10 +825,10 @@ class Smoke:
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry for Rigid mount", 120)
-        # Expand "Openings & hardware", add a Rigid suspension mount, and place
+        # Expand "Openings, battery & hardware", add a Rigid suspension mount, and place
         # it in the open center between the 2x2 switches (9, 8.5) so exact
         # geometry builds cleanly and Edit mounts handles appear.
-        self.click("summary", "Openings & hardware")
+        self.click("summary", "Openings, battery & hardware")
         self.button("Add suspension mount")
         added_doc = wait_for(lambda: self.persisted_after(rigid_doc["revision"]),
                              "add suspension mount save", 60)

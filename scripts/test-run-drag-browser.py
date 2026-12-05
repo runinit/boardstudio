@@ -40,7 +40,7 @@ class DragBrowserTests(unittest.TestCase):
                     expected.append("Open Case workspace")
                 if settings in ("closed", "guide"):
                     expected.append("Open full case settings")
-                expected += ["Build", ("Mount style", "Rigid mount"), "Update preview"]
+                expected += ["Build", "Rigid", "Update preview"]
                 self.assertEqual(events, expected)
                 self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])
 
@@ -124,7 +124,7 @@ class DragBrowserTests(unittest.TestCase):
                 if settings in ("closed", "guide"):
                     expected.append("Open full case settings")
                 expected += ["Build", '[aria-label="Live preview"]',
-                             ("Mount style", "Gasket mount"), "Update preview", "Build"]
+                             "Gasket", "Update preview", "Build"]
                 self.assertEqual(events, expected)
                 self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])
 

@@ -4,19 +4,22 @@ use super::super::state::{OutlineInspectorData, OutlineSession};
 use super::vec2_fields::vec2_fields;
 use crate::outline_settings::OutlineEdit;
 use boardstudio_model::model::{
-    Contour, CornerStyle, Operation, OutlineControlPoint, OutlineFeature, Side, Vec2,
-    polygon_signed_area,
+    Contour, CornerStyle, Operation, OutlineCleanupStyle, OutlineControlPoint, OutlineFeature,
+    OutlineGapJoin, Side, Vec2, polygon_signed_area,
 };
 use boardstudio_web_layout_core::outline::{
     OutlineActionKind, OutlineDrawTool, OutlineVersionOwnership, PerimeterAnchor,
     attach_connection_point, connection_point_world, move_connection_point,
 };
+use boardstudio_web_ui_shared::inspector_fields::CheckboxField;
+use boardstudio_web_ui_shared::inspector_primitives::{
+    ChoiceRow, ItemCard, PanelAccordion, PanelSection, StatusBadgeTone, SubSection,
+};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
-use boardstudio_web_ui_shared::ui::checkbox::{Checkbox, CheckboxState};
+use boardstudio_web_ui_shared::ui::checkbox::CheckboxState;
 use boardstudio_web_ui_shared::ui::field::FieldError;
-use boardstudio_web_ui_shared::ui::label::Label;
 use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 use dioxus::prelude::*;
 
@@ -58,7 +61,6 @@ pub(super) struct BoardInspectorView {
     pub(super) outline: OutlineInspectorData,
     pub(super) draft_serial: Signal<u64>,
     pub(super) active_selection: Memo<Option<String>>,
-    pub(super) corner_selection: Memo<Option<String>>,
     pub(super) point_attachment: Memo<Option<String>>,
 }
 
@@ -84,106 +86,128 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
     let can_freeze = versions.has_linked_active_version();
     let can_refine = versions.has_generated && versions.active_version_id.is_none();
     let delete_version_id = versions.active_version_id.clone();
+    let show_advanced_cleanup = versions.has_generated || versions.active_version_id.is_some();
+    let gap_repair = settings::outline_gap_repair(&view);
+    let gap_count = outline.settings.gaps.len();
     rsx! {
-        section { class: "border-b border-border px-4 py-3.5 [&>p]:my-2 [&>p]:text-muted-foreground", "aria-label": "Board outline",
-        onkeydown: crate::objects::stop_space_pan,
-            div { class: "flex items-center justify-between gap-2",
-                h2 { class: "m-0 text-[16px]! font-semibold!", "Board outline" }
-                span { class: "text-muted-foreground text-xs", "{session.board_name}" }
-            }
-            p { "{ownership_summary(active_ownership)}" }
-            p { "{geometry.contours.len()} accepted contours" }
-            if let Some((view_box, paths)) = contour_view {
-                svg {
-                    class: "my-3 block h-[150px] w-full border border-border bg-canvas",
-                    role: "img",
-                    "aria-label": "Accepted active board outline",
-                    view_box: "{view_box}",
-                    g { transform: "scale(1,-1)",
-                        for (index, (points, hole)) in paths.iter().enumerate() {
-                            polygon {
-                                key: "outline-preview-{index}",
-                                class: if *hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
-                                points: "{points}",
+        div {
+            class: "grid min-w-0",
+            onkeydown: crate::objects::stop_space_pan,
+            PanelSection {
+                title: "Board outline".to_owned(),
+                aria_label: "Board outline".to_owned(),
+                badge: session.board_name.clone(),
+                badge_tone: StatusBadgeTone::Neutral,
+                p { class: "od-hint m-0",
+                    "{ownership_summary(active_ownership)} · {geometry.contours.len()} accepted contours"
+                }
+                if let Some((view_box, paths)) = contour_view {
+                    svg {
+                        class: "block h-[150px] w-full rounded-md border border-border bg-canvas",
+                        role: "img",
+                        "aria-label": "Accepted active board outline",
+                        view_box: "{view_box}",
+                        g { transform: "scale(1,-1)",
+                            for (index, (points, hole)) in paths.iter().enumerate() {
+                                polygon {
+                                    key: "outline-preview-{index}",
+                                    class: if *hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                                    points: "{points}",
+                                }
                             }
                         }
                     }
                 }
-            }
-            div { class: "grid gap-3 mt-3 text-foreground",
-                {versions::version_controls(&view, active_choice, active_ownership)}
-                {settings::outline_settings(&view, active_ownership)}
-            }
-            if geometry.perimeter.as_ref().is_some_and(|perimeter| perimeter.points.len() >= 3) {
-                Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
-    disabled: !enabled,
-    onclick: move |_| {
-                canvas_ui.write().selected_point = 0;
-                perimeter_open.set(true);
-            },
-
-                    "Edit perimeter points"
-
-                 }
-            }
-            section {
-                class: "mt-4 grid gap-2 border-t border-border pt-3 [&_h3]:m-0 [&_h3]:text-xs [&>p]:m-0 [&>p]:text-xs [&>p]:text-muted-foreground",
-                "aria-label": "Manual geometry",
-                h3 { "Manual geometry" }
-                {features::manual_features(session, versions, geometry)}
-                {connections::connection_controls(&view)}
-                {drawing::drawing_controls(&view)}
-            }
-            div { class: "mt-3 flex flex-wrap gap-2 [&_button]:min-h-9",
-                Button {
-                    variant: ButtonVariant::Secondary,
-                    button_type: "button",
-                    disabled: !session.enabled,
-                    onclick: move |_| copy_session.dispatch(OutlineActionKind::Copy),
-                    "Copy outline"
+                div { class: "grid min-w-0 gap-2.5",
+                    {versions::version_controls(&view, active_choice, active_ownership)}
+                    {settings::outline_primary_settings(&view, active_ownership)}
                 }
-                if can_freeze {
+                div { class: "flex flex-wrap gap-1.5",
+                    if geometry.perimeter.as_ref().is_some_and(|perimeter| perimeter.points.len() >= 3) {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            button_type: "button",
+                            disabled: !enabled,
+                            onclick: move |_| {
+                                canvas_ui.write().selected_point = 0;
+                                perimeter_open.set(true);
+                            },
+                            "Edit perimeter points"
+                        }
+                    }
                     Button {
                         variant: ButtonVariant::Secondary,
                         button_type: "button",
                         disabled: !session.enabled,
-                        onclick: {
-                            let version_id = versions.active_version_id.clone().unwrap_or_default();
-                            move |_| freeze_session.dispatch(OutlineActionKind::Freeze { version_id: version_id.clone() })
-                        },
-
-                        "Freeze into an edited copy"
-
+                        onclick: move |_| copy_session.dispatch(OutlineActionKind::Copy),
+                        "Copy outline"
+                    }
+                    if can_freeze {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            button_type: "button",
+                            disabled: !session.enabled,
+                            onclick: {
+                                let version_id = versions.active_version_id.clone().unwrap_or_default();
+                                move |_| freeze_session.dispatch(OutlineActionKind::Freeze { version_id: version_id.clone() })
+                            },
+                            "Freeze into an edited copy"
+                        }
+                    }
+                    if can_refine {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            button_type: "button",
+                            disabled: !session.enabled,
+                            onclick: move |_| refine_session.dispatch(OutlineActionKind::Refine),
+                            "Refine outline"
+                        }
+                    }
+                    if let Some(version_id) = delete_version_id {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            button_type: "button",
+                            disabled: !session.enabled,
+                            onclick: move |_| delete_session.dispatch(OutlineActionKind::Delete { version_id: version_id.clone() }),
+                            "Delete outline"
+                        }
                     }
                 }
-                if can_refine {
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        button_type: "button",
-                        disabled: !session.enabled,
-                        onclick: move |_| refine_session.dispatch(OutlineActionKind::Refine),
-
-                        "Refine outline"
-
-                    }
-                }
-                if let Some(version_id) = delete_version_id {
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        button_type: "button",
-                        disabled: !session.enabled,
-                        onclick: move |_| delete_session.dispatch(OutlineActionKind::Delete { version_id: version_id.clone() }),
-                        "Delete outline"
-                    }
+                if let Some(message) = session
+                    .feedback
+                    .as_ref()
+                    .and_then(|feedback| feedback.message.as_ref())
+                {
+                    Alert { variant: AlertVariant::Destructive, AlertDescription { "Outline change failed: {message}" } }
                 }
             }
-            if let Some(message) = session
-                .feedback
-                .as_ref()
-                .and_then(|feedback| feedback.message.as_ref())
-            {
-                Alert { variant: AlertVariant::Destructive,AlertDescription {  "Outline change failed: {message}"  } }
+            if let Some(gap_repair) = gap_repair {
+                PanelAccordion {
+                    title: "Gap repair".to_owned(),
+                    aria_label: "Gap repair".to_owned(),
+                    badge: format!("{gap_count}"),
+                    badge_tone: StatusBadgeTone::Warn,
+                    default_open: false,
+                    {gap_repair}
+                }
+            }
+            PanelAccordion {
+                title: "Manual geometry".to_owned(),
+                aria_label: "Manual geometry".to_owned(),
+                default_open: false,
+                div { class: "grid min-w-0 gap-2.5",
+                    {features::manual_features(session, versions, geometry)}
+                    {connections::connection_controls(&view)}
+                    {drawing::drawing_controls(&view)}
+                }
+            }
+            if show_advanced_cleanup {
+                PanelAccordion {
+                    title: "Advanced cleanup and clearance".to_owned(),
+                    aria_label: "Advanced cleanup and clearance".to_owned(),
+                    default_open: false,
+                    {settings::outline_cleanup_settings(&view, active_ownership)}
+                }
             }
         }
     }

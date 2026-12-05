@@ -337,9 +337,11 @@ fn GeneratorForm(
         request_commit.clear_error();
         let request_owner = callback_owner.clone();
         let mut preview_store = store;
+        let changed_keys = changed_parameters.peek().clone();
         preview_store.set(Some(GeneratorPreviewDraft {
             owner: request_owner.clone(),
             definition: None,
+            changed_parameters: changed_keys.clone(),
             status: GeneratorPreviewStatus::Pending,
         }));
         // Upload completion can request a preview before the new props render.
@@ -382,11 +384,13 @@ fn GeneratorForm(
                 Ok(candidate) => GeneratorPreviewDraft {
                     owner: request_owner,
                     definition: Some(candidate),
+                    changed_parameters: changed_keys,
                     status: GeneratorPreviewStatus::Ready,
                 },
                 Err(error) => GeneratorPreviewDraft {
                     owner: request_owner,
                     definition: None,
+                    changed_parameters: changed_keys,
                     status: GeneratorPreviewStatus::Failed(error),
                 },
             }));

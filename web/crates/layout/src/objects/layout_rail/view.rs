@@ -205,22 +205,25 @@ fn projected_handle_rail(
     let target_px = if dom::match_media("(pointer: coarse)") {
         44.0
     } else {
-        18.0
+        28.0
     };
     let has_shelf = tokens.len() > 1;
     let has_preceding = !tokens.is_empty() || anchor_button.is_some() || has_shelf;
-    let base_items = usize::from(!tokens.is_empty())
-        + usize::from(anchor_button.is_some())
+    let front_width = tokens.first().map_or(0.0, |token| {
+        (token.0.label().len() as f64 * 6.5 + 36.0).max(target_px + 28.0)
+    });
+    let extra_base_items = usize::from(anchor_button.is_some())
         + usize::from(has_shelf)
         + usize::from(delete_action.is_some());
     let sep_width = if delete_action.is_some() && has_preceding {
-        5.0
+        9.0
     } else {
         0.0
     };
-    let base_width = 8.0 + (target_px + 3.0) * base_items.max(1) as f64 - 3.0 + sep_width;
+    let base_width = (10.0 + front_width + (target_px + 4.0) * extra_base_items as f64 + sep_width)
+        .max(target_px + 10.0);
     let shelf_width = if has_shelf {
-        (tokens.len() - 1) as f64 * (target_px + 3.0) + 6.0
+        (tokens.len() - 1) as f64 * (target_px + 4.0) + 10.0
     } else {
         0.0
     };
@@ -229,7 +232,7 @@ fn projected_handle_rail(
         anchor,
         stage_size,
         dock_clearance,
-        (base_width, target_px + 6.0),
+        (base_width, target_px + 8.0),
         shelf_width,
     );
     // Keep the rail anchored in place while actively dragging (matches OpenDesign placeRail).
@@ -417,11 +420,14 @@ fn projected_rail_token(
             onpointerleave: move |_| leave.blur_token(),
             onfocus: move |_| focus.choose_token(tool, tool.label(), &value),
             onblur: move |_| blur.blur_token(),
-            if tool == T::Origin { "⊙" }
+            if tool == T::Origin { span { "aria-hidden": "true", "⊙" } }
             else {
                 svg { view_box: "-8 -8 16 16", "aria-hidden": "true",
                     {glyph(tool, quick, angle, "currentColor")}
                 }
+            }
+            if is_front {
+                span { "{tool.label()}" }
             }
         }
     }

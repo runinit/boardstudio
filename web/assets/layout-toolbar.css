@@ -67,6 +67,12 @@
   box-shadow: none;
 }
 
+.layout-toolbar-control svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
 .layout-toolbar-control:is(button, select):enabled {
   cursor: pointer;
 }
@@ -198,8 +204,8 @@
 }
 
 .handle-rail {
-  --rail-target: 18px;
-  --rail-pad: 3px;
+  --rail-target: 28px;
+  --rail-pad: 4px;
   position: absolute;
   z-index: 6;
   width: max-content;
@@ -217,9 +223,9 @@
 .handle-rail .rail-card {
   display: flex;
   align-items: center;
-  padding: 2px var(--rail-pad);
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  padding: var(--rail-pad);
+  border: 1px solid var(--border);
+  border-radius: 8px;
   background: var(--card);
   box-shadow: var(--theme-shadow-sm);
 }
@@ -232,7 +238,7 @@
 .handle-rail :is(.rail-base, .rail-options) {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
 }
 
 .handle-rail .rail-base {
@@ -248,20 +254,35 @@
   flex: none;
   place-items: center;
   width: var(--rail-target);
-  height: var(--rail-target);
+  min-height: var(--rail-target);
   min-width: 0;
-  min-height: 0;
   padding: 0;
   border: 0;
-  border-radius: 3px;
+  border-radius: 5px;
   background: transparent;
   color: var(--foreground);
   touch-action: none;
 }
 
+.handle-rail .rail-front {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  min-width: var(--rail-target);
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .handle-rail svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
+  flex: none;
 }
 
 .handle-rail .rail-stack svg {

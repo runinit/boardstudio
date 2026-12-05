@@ -457,7 +457,7 @@ pub fn LayoutCanvasScene(props: LayoutCanvasProps) -> Element {
                     key: "spacing-ghost-note-{axis_x}",
                     transform: "translate({axis_x} {note_y}) scale(1,-1)",
                     text_anchor: "middle",
-                    class: "pointer-events-none fill-warning font-mono",
+                    class: "pointer-events-none fill-warning font-sans [font-variant-numeric:tabular-nums]",
                     "data-ghost-note": "spacing",
                     style: "font-size:{label_font}px",
                     "{note}"
@@ -468,7 +468,7 @@ pub fn LayoutCanvasScene(props: LayoutCanvasProps) -> Element {
                     key: "{dimmed.label()}-focus-label",
                     transform: "translate({label_x} {label_top + px(10.0)}) scale(1,-1)",
                     text_anchor: "middle",
-                    class: "pointer-events-none fill-muted-foreground font-mono",
+                    class: "pointer-events-none fill-muted-foreground font-sans [font-variant-numeric:tabular-nums]",
                     "data-focus-label": "split",
                     style: "font-size:{label_font}px",
                     "data-dimmed-half": "{dimmed.label()}",
@@ -758,7 +758,7 @@ fn PartContents(
             text {
                 transform: if matches!(part.side, Side::Back) { "scale(-1,-1)" } else { "scale(1,-1)" },
                 text_anchor: "middle",
-                class: "pointer-events-none fill-geometry-label font-mono",
+                class: "pointer-events-none fill-geometry-label font-sans [font-variant-numeric:tabular-nums]",
                 style: "font-size:{label_font}px",
                 "data-part-label": "",
                 x: "0",

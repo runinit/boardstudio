@@ -12,12 +12,12 @@ pub(super) fn manual_features(
     let mut canvas_ui = session.ui.canvas_ui;
     rsx! {
         if !geometry.geometry_features.is_empty() {
-            div {
-                class: "grid gap-1.5 [&_h4]:mt-1.5 [&_h4]:mb-0 [&_h4]:text-xs",
-                role: "group",
-                aria_label: "Saved outline geometry",
-                h4 { "Saved geometry" }
-                for (index, feature) in geometry.geometry_features.iter().enumerate() {
+            SubSection { title: "Saved geometry".to_owned(),
+                div {
+                    class: "grid gap-1.5",
+                    role: "group",
+                    aria_label: "Saved outline geometry",
+                    for (index, feature) in geometry.geometry_features.iter().enumerate() {
                     {
                         let feature_id = feature.id().to_owned();
                         let selected = canvas_ui.read().selected_feature_id.as_deref() == Some(feature_id.as_str());
@@ -94,6 +94,7 @@ pub(super) fn manual_features(
                         }
                     }
                 }
+                }
             }
         }
         if let Some(feature) = geometry
@@ -102,10 +103,7 @@ pub(super) fn manual_features(
             .find(|feature| Some(feature.id()) == canvas_ui.read().selected_feature_id.as_deref())
         {
             if let OutlineFeature::Rect { center, size, anchor_part_id, .. } = feature {
-                fieldset {
-                    class: "m-0 grid min-w-0 gap-2 border border-border p-2 [&_legend]:px-1 [&_legend]:text-xs [&_legend]:text-muted-foreground [&_h4]:mt-1.5 [&_h4]:mb-0 [&_h4]:text-xs",
-                    disabled: !enabled,
-                    legend { "Selected rectangle" }
+                ItemCard { title: "Selected rectangle".to_owned(),
                     {
                         let anchor = anchor_part_id
                             .as_deref()
@@ -131,54 +129,56 @@ pub(super) fn manual_features(
                             });
                         })
                     }
-                    OutlineDimension {
-                        label: "Rectangle width",
-                        value: size.x,
-                        minimum: 0.001,
-                        editable: enabled,
-                        on_commit: commit_feature_edit(
-                            session.clone(),
-                            feature.clone(),
-                            active_version.clone(),
-                            |after, value| {
-                                if let OutlineFeature::Rect { size, .. } = after {
-                                    size.x = value;
-                                }
-                            },
-                        ),
-                    }
-                    OutlineDimension {
-                        label: "Rectangle height",
-                        value: size.y,
-                        minimum: 0.001,
-                        editable: enabled,
-                        on_commit: commit_feature_edit(
-                            session.clone(),
-                            feature.clone(),
-                            active_version.clone(),
-                            |after, value| {
-                                if let OutlineFeature::Rect { size, .. } = after {
-                                    size.y = value;
-                                }
-                            },
-                        ),
-                    }
-                    if let OutlineFeature::Rect { radius, .. } = feature {
+                    div { class: "od-field-row",
                         OutlineDimension {
-                            label: "Rectangle corner radius",
-                            value: *radius,
-                            minimum: 0.0,
+                            label: "Rectangle width",
+                            value: size.x,
+                            minimum: 0.001,
                             editable: enabled,
                             on_commit: commit_feature_edit(
                                 session.clone(),
                                 feature.clone(),
                                 active_version.clone(),
                                 |after, value| {
-                                    if let OutlineFeature::Rect { radius, .. } = after {
-                                        *radius = value;
+                                    if let OutlineFeature::Rect { size, .. } = after {
+                                        size.x = value;
                                     }
                                 },
                             ),
+                        }
+                        OutlineDimension {
+                            label: "Rectangle height",
+                            value: size.y,
+                            minimum: 0.001,
+                            editable: enabled,
+                            on_commit: commit_feature_edit(
+                                session.clone(),
+                                feature.clone(),
+                                active_version.clone(),
+                                |after, value| {
+                                    if let OutlineFeature::Rect { size, .. } = after {
+                                        size.y = value;
+                                    }
+                                },
+                            ),
+                        }
+                        if let OutlineFeature::Rect { radius, .. } = feature {
+                            OutlineDimension {
+                                label: "Rectangle corner radius",
+                                value: *radius,
+                                minimum: 0.0,
+                                editable: enabled,
+                                on_commit: commit_feature_edit(
+                                    session.clone(),
+                                    feature.clone(),
+                                    active_version.clone(),
+                                    |after, value| {
+                                        if let OutlineFeature::Rect { radius, .. } = after {
+                                            *radius = value;
+                                        }
+                                    },
+                                ),
+                            }
                         }
                     }
                 }

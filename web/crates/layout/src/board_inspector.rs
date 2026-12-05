@@ -3,10 +3,10 @@ use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
-use boardstudio_model::model::EditOperation;
+use boardstudio_model::model::{CornerStyle, EditOperation, Operation, OutlineFeature};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::TextCommitField;
-use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, PanelSection};
+use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, PanelSection, StatusBadgeTone};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use dioxus::prelude::*;
@@ -43,6 +43,11 @@ pub struct BoardInspectorProjection {
     owner: BoardInspectorOwner,
     pub board_name: String,
     pub outline_status: &'static str,
+    pub outline_ready: bool,
+    pub outline_mode: String,
+    pub outline_padding: String,
+    pub outline_corners: String,
+    pub cutouts: Vec<(String, String)>,
     pub placed_parts: usize,
     pub editable: bool,
 }
@@ -204,17 +209,95 @@ fn project_current(
         .iter()
         .filter(|id| snapshot.document.parts.iter().any(|part| part.id == **id))
         .count();
-    let outline_status = if snapshot
+    let outline_ready = snapshot
         .scene
         .board_readiness
         .iter()
         .find(|readiness| readiness.board_id == board.id)
-        .is_some_and(|readiness| readiness.outline)
-    {
+        .is_some_and(|readiness| readiness.outline);
+    let outline_status = if outline_ready {
         "Resolved"
     } else {
         "Not defined"
     };
+    let board_outline = snapshot
+        .document
+        .board_outlines
+        .iter()
+        .find(|entry| entry.board_id == board.id);
+    let active_version = board_outline.and_then(|entry| {
+        entry
+            .active_version_id
+            .as_ref()
+            .and_then(|id| entry.versions.iter().find(|v| v.id == *id))
+    });
+    let outline_mode = match active_version {
+        Some(version) => format!("Custom · {}", version.name),
+        None if outline_ready => "Auto-fit".to_owned(),
+        None => "Not defined".to_owned(),
+    };
+    let active_features: Vec<&OutlineFeature> = if let Some(version) = active_version {
+        version.geometry.features.iter().collect()
+    } else {
+        board
+            .outline_ids
+            .iter()
+            .filter_map(|id| {
+                snapshot
+                    .document
+                    .outline
+                    .iter()
+                    .find(|f| f.id() == id.as_str())
+            })
+            .collect()
+    };
+    let outline_padding = active_features
+        .iter()
+        .find_map(|feature| match feature {
+            OutlineFeature::PartEnvelope { margin, .. } => Some(format!("{margin:.1} mm")),
+            _ => None,
+        })
+        .unwrap_or_else(|| "—".to_owned());
+    let outline_corners = active_version
+        .map(|v| &v.geometry.settings)
+        .or_else(|| {
+            board_outline
+                .and_then(|entry| entry.generated_last_valid.as_ref())
+                .map(|snap| &snap.settings)
+        })
+        .map_or_else(
+            || "—".to_owned(),
+            |settings| match settings.corners {
+                CornerStyle::Sharp => "Sharp".to_owned(),
+                CornerStyle::Fillet => format!("Fillet · {:.1} mm", settings.size),
+                CornerStyle::Chamfer => format!("Chamfer · {:.1} mm", settings.size),
+            },
+        );
+    let cutouts = active_features
+        .iter()
+        .enumerate()
+        .filter_map(|(index, feature)| match feature {
+            OutlineFeature::Rect {
+                size, operation, ..
+            } => Some((
+                match operation {
+                    Operation::Add => format!("Addition {}", index + 1),
+                    Operation::Subtract => format!("Cutout {}", index + 1),
+                },
+                format!("{:.1} × {:.1} mm", size.x, size.y),
+            )),
+            OutlineFeature::Polygon {
+                points, operation, ..
+            } => Some((
+                match operation {
+                    Operation::Add => format!("Polygon addition {}", index + 1),
+                    Operation::Subtract => format!("Cutout {}", index + 1),
+                },
+                format!("{} pts", points.len()),
+            )),
+            OutlineFeature::PartEnvelope { .. } => None,
+        })
+        .collect();
     Some(BoardInspectorProjection {
         owner: BoardInspectorOwner {
             scope,
@@ -227,6 +310,11 @@ fn project_current(
         },
         board_name: board.name.clone(),
         outline_status,
+        outline_ready,
+        outline_mode,
+        outline_padding,
+        outline_corners,
+        cutouts,
         placed_parts,
         editable: model.lifecycle == Lifecycle::Ready,
     })
@@ -295,6 +383,7 @@ fn BoardInspectorBody(
             title: "Board outline".to_owned(),
             aria_label: "Board Inspector",
             badge: projection.outline_status,
+            badge_tone: if projection.outline_ready { StatusBadgeTone::Ready } else { StatusBadgeTone::Warn },
             TextCommitField {
                 label: "Board name".to_owned(),
                 value: accepted_name.clone(),
@@ -315,7 +404,9 @@ fn BoardInspectorBody(
                 FieldError { "{message}" }
             }
             div { class: "grid",
-                KeyValueRow { label: "Outline".to_owned(), value: projection.outline_status.to_owned() }
+                KeyValueRow { label: "Outline".to_owned(), value: projection.outline_mode.clone() }
+                KeyValueRow { label: "Padding".to_owned(), value: projection.outline_padding.clone() }
+                KeyValueRow { label: "Corners".to_owned(), value: projection.outline_corners.clone() }
                 KeyValueRow { label: "Placed parts".to_owned(), value: projection.placed_parts.to_string() }
             }
             if let Some(on_edit_outline) = on_edit_outline {
@@ -324,11 +415,21 @@ fn BoardInspectorBody(
                     button_type: "button",
                     class: "justify-self-start",
                     onclick: move |_| on_edit_outline.call(()),
+                    boardstudio_web_ui_shared::ui::icons::SlidersHorizontal { class: "size-[13px]" }
                     "Edit outline"
                 }
             }
             p { class: "od-hint",
                 "Select a key, component, or matrix on the canvas or in Board to edit its properties."
+            }
+        }
+        if !projection.cutouts.is_empty() {
+            PanelSection { title: "Cutouts".to_owned(), badge: projection.cutouts.len().to_string(),
+                div { class: "grid",
+                    for (index, (label, meta)) in projection.cutouts.iter().enumerate() {
+                        KeyValueRow { key: "cutout-{index}", label: label.clone(), value: meta.clone() }
+                    }
+                }
             }
         }
     }
@@ -363,6 +464,11 @@ mod tests {
             },
             board_name: "Board".into(),
             outline_status: "Ready",
+            outline_ready: true,
+            outline_mode: "Auto-fit".into(),
+            outline_padding: "2.0 mm".into(),
+            outline_corners: "Fillet · 2.0 mm".into(),
+            cutouts: Vec::new(),
             placed_parts: 3,
             editable: true,
         }

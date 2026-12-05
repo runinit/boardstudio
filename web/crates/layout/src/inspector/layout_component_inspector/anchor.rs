@@ -1,4 +1,5 @@
 use super::*;
+use boardstudio_web_ui_shared::inspector_primitives::SubSection;
 
 #[derive(Clone, Debug, PartialEq)]
 struct AnchorDraft {
@@ -167,125 +168,139 @@ pub(super) fn use_anchor_controls(
                 }
             }
         };
+    let anchor_badge = if layout_binding.anchor.is_some() {
+        "Anchored"
+    } else {
+        "Detached"
+    };
+    let anchor_badge_tone = if layout_binding.anchor.is_some() {
+        StatusBadgeTone::Ready
+    } else {
+        StatusBadgeTone::Neutral
+    };
     rsx! {
         if selection_count <= 1 && !layout_binding.anchor_choices.is_empty() {
-            h3 { class: "flex items-baseline justify-between text-[13px]",
-                "Part anchor"
-                small { "column vocabulary" }
-            }
+            PanelAccordion {
+                title: "Part anchor".to_owned(),
+                aria_label: "Part anchor".to_owned(),
+                badge: anchor_badge,
+                badge_tone: anchor_badge_tone,
+                default_open: layout_binding.anchor.is_some(),
+                div { class: "grid min-w-0 gap-2.5",
             if let Some(anchor) = layout_binding.anchor.as_ref() {
-                p {
+                p { class: "od-hint m-0",
                     "Anchored to {anchor.key_label()} · follows {anchor_follow_text.as_deref().unwrap_or(\"none\")}"
                 }
-                h3 { class: "flex items-baseline justify-between text-[13px]",
-                    "Carried from the anchor"
-                    small { "anchor frame" }
-                }
-                div { class: "grid grid-cols-2 gap-2",
-                    {
-                        anchor_number_field(
-                            "Spread (mm)",
-                            "Anchor spread millimetres",
-                            "spread",
-                            anchor.spread,
-                            Rc::new(PartAnchorValueChange::Spread),
-                        )
-                    }
-                    {
-                        anchor_number_field(
-                            "Stagger (mm)",
-                            "Anchor stagger millimetres",
-                            "stagger",
-                            anchor.stagger,
-                            Rc::new(PartAnchorValueChange::Stagger),
-                        )
-                    }
-                    {
-                        anchor_number_field(
-                            "Splay (degrees)",
-                            "Anchor splay degrees",
-                            "splay",
-                            anchor.splay,
-                            Rc::new(PartAnchorValueChange::Splay),
-                        )
-                    }
-                }
-                h3 { class: "flex items-baseline justify-between text-[13px]",
-                    "This part only"
-                    small { "millimetres, degrees" }
-                }
-                div { class: "grid grid-cols-2 gap-2",
-                    {
-                        anchor_number_field(
-                            "Offset X (mm)",
-                            "Anchor offset X millimetres",
-                            "offset-x",
-                            anchor.offset.x,
-                            Rc::new({
-                                let y = anchor.offset.y;
-                                move |x| PartAnchorValueChange::Offset(Vec2 { x, y })
-                            }),
-                        )
-                    }
-                    {
-                        anchor_number_field(
-                            "Offset Y (mm)",
-                            "Anchor offset Y millimetres",
-                            "offset-y",
-                            anchor.offset.y,
-                            Rc::new({
-                                let x = anchor.offset.x;
-                                move |y| PartAnchorValueChange::Offset(Vec2 { x, y })
-                            }),
-                        )
-                    }
-                    {
-                        anchor_number_field(
-                            "Rotation (degrees)",
-                            "Anchor rotation degrees",
-                            "rotation",
-                            anchor.rotation,
-                            Rc::new(PartAnchorValueChange::Rotation),
-                        )
+                SubSection {
+                    title: "Carried from the anchor".to_owned(),
+                    badge: "anchor frame",
+                    div { class: "od-field-row",
+                        {
+                            anchor_number_field(
+                                "Spread (mm)",
+                                "Anchor spread millimetres",
+                                "spread",
+                                anchor.spread,
+                                Rc::new(PartAnchorValueChange::Spread),
+                            )
+                        }
+                        {
+                            anchor_number_field(
+                                "Stagger (mm)",
+                                "Anchor stagger millimetres",
+                                "stagger",
+                                anchor.stagger,
+                                Rc::new(PartAnchorValueChange::Stagger),
+                            )
+                        }
+                        {
+                            anchor_number_field(
+                                "Splay (degrees)",
+                                "Anchor splay degrees",
+                                "splay",
+                                anchor.splay,
+                                Rc::new(PartAnchorValueChange::Splay),
+                            )
+                        }
                     }
                 }
-                fieldset { class: "flex flex-wrap gap-3", disabled: anchor_locked,
-                    legend { "Follow" }
-                    CheckboxField {
-                        inline: true,
-                        label: "X",
-                        id: "anchor-follow-x",
-                        aria_label: "Follow X",
-                        disabled: anchor_locked,
-                        checked: if anchor_follow.is_some_and(|follow| follow.x) { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                        on_checked_change: {
-                            let apply = apply_follow.clone();
-                            move |next| apply(0, next)
-                        },
+                SubSection {
+                    title: "This part only".to_owned(),
+                    badge: "mm, deg",
+                    div { class: "od-field-row",
+                        {
+                            anchor_number_field(
+                                "Offset X (mm)",
+                                "Anchor offset X millimetres",
+                                "offset-x",
+                                anchor.offset.x,
+                                Rc::new({
+                                    let y = anchor.offset.y;
+                                    move |x| PartAnchorValueChange::Offset(Vec2 { x, y })
+                                }),
+                            )
+                        }
+                        {
+                            anchor_number_field(
+                                "Offset Y (mm)",
+                                "Anchor offset Y millimetres",
+                                "offset-y",
+                                anchor.offset.y,
+                                Rc::new({
+                                    let x = anchor.offset.x;
+                                    move |y| PartAnchorValueChange::Offset(Vec2 { x, y })
+                                }),
+                            )
+                        }
+                        {
+                            anchor_number_field(
+                                "Rotation (degrees)",
+                                "Anchor rotation degrees",
+                                "rotation",
+                                anchor.rotation,
+                                Rc::new(PartAnchorValueChange::Rotation),
+                            )
+                        }
                     }
-                    CheckboxField {
-                        inline: true,
-                        label: "Y",
-                        id: "anchor-follow-y",
-                        aria_label: "Follow Y",
-                        disabled: anchor_locked,
-                        checked: if anchor_follow.is_some_and(|follow| follow.y) { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                        on_checked_change: {
-                            let apply = apply_follow.clone();
-                            move |next| apply(1, next)
-                        },
-                    }
-                    CheckboxField {
-                        inline: true,
-                        label: "Rotation",
-                        id: "anchor-follow-rotation",
-                        aria_label: "Follow rotation",
-                        disabled: anchor_locked,
-                        checked: if anchor_follow.is_some_and(|follow| follow.rotation) { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                        on_checked_change: {
-                            let apply = apply_follow.clone();
-                            move |next| apply(2, next)
-                        },
+                }
+                SubSection { title: "Follow".to_owned(),
+                    div { class: "flex flex-wrap gap-3",
+                        CheckboxField {
+                            inline: true,
+                            label: "X",
+                            id: "anchor-follow-x",
+                            aria_label: "Follow X",
+                            disabled: anchor_locked,
+                            checked: if anchor_follow.is_some_and(|follow| follow.x) { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                            on_checked_change: {
+                                let apply = apply_follow.clone();
+                                move |next| apply(0, next)
+                            },
+                        }
+                        CheckboxField {
+                            inline: true,
+                            label: "Y",
+                            id: "anchor-follow-y",
+                            aria_label: "Follow Y",
+                            disabled: anchor_locked,
+                            checked: if anchor_follow.is_some_and(|follow| follow.y) { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                            on_checked_change: {
+                                let apply = apply_follow.clone();
+                                move |next| apply(1, next)
+                            },
+                        }
+                        CheckboxField {
+                            inline: true,
+                            label: "Rotation",
+                            id: "anchor-follow-rotation",
+                            aria_label: "Follow rotation",
+                            disabled: anchor_locked,
+                            checked: if anchor_follow.is_some_and(|follow| follow.rotation) { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                            on_checked_change: {
+                                let apply = apply_follow.clone();
+                                move |next| apply(2, next)
+                            },
+                        }
                     }
                 }
                 Button {
@@ -299,9 +314,9 @@ pub(super) fn use_anchor_controls(
                     "Detach"
                 }
             } else {
-                p { "Detached · placed from the half origin." }
+                p { class: "od-hint m-0", "Detached · placed from the half origin." }
             }
-            div { class: "grid grid-cols-2 gap-2",
+            SubSection { title: "Pick anchor".to_owned(),
                 SelectField::<String> {
                     id: "anchor-matrix",
                     label: "Anchor matrix",
@@ -315,52 +330,56 @@ pub(super) fn use_anchor_controls(
                         .collect(),
                     on_commit: move |choice: String| draft.write().matrix_id = choice,
                 }
-                NumericField {
-                    id: "anchor-row",
-                    label: "Row",
-                    step: Some(1.0),
-                    min: Some(1.0),
-                    value: current.row.parse::<f64>().unwrap_or(1.0),
-                    aria_label: "Anchor row",
-                    disabled_reason: anchor_locked.then(|| "Anchor is unavailable".to_owned()),
-                    on_commit: move |value: f64| draft.write().row = value.to_string(),
+                div { class: "od-field-row",
+                    NumericField {
+                        id: "anchor-row",
+                        label: "Row",
+                        step: Some(1.0),
+                        min: Some(1.0),
+                        value: current.row.parse::<f64>().unwrap_or(1.0),
+                        aria_label: "Anchor row",
+                        disabled_reason: anchor_locked.then(|| "Anchor is unavailable".to_owned()),
+                        on_commit: move |value: f64| draft.write().row = value.to_string(),
+                    }
+                    NumericField {
+                        id: "anchor-column",
+                        label: "Column",
+                        step: Some(1.0),
+                        min: Some(1.0),
+                        value: current.column.parse::<f64>().unwrap_or(1.0),
+                        aria_label: "Anchor column",
+                        disabled_reason: anchor_locked.then(|| "Anchor is unavailable".to_owned()),
+                        on_commit: move |value: f64| draft.write().column = value.to_string(),
+                    }
                 }
-                NumericField {
-                    id: "anchor-column",
-                    label: "Column",
-                    step: Some(1.0),
-                    min: Some(1.0),
-                    value: current.column.parse::<f64>().unwrap_or(1.0),
-                    aria_label: "Anchor column",
-                    disabled_reason: anchor_locked.then(|| "Anchor is unavailable".to_owned()),
-                    on_commit: move |value: f64| draft.write().column = value.to_string(),
-                }
-                CheckboxField {
-                    inline: true,
-                    label: "X",
-                    id: "pick-follow-x",
-                    aria_label: "Pick follows X",
-                    disabled: anchor_locked,
-                    checked: if current.follow.x { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                    on_checked_change: move |next| draft.write().follow.x = next == CheckboxState::Checked,
-                }
-                CheckboxField {
-                    inline: true,
-                    label: "Y",
-                    id: "pick-follow-y",
-                    aria_label: "Pick follows Y",
-                    disabled: anchor_locked,
-                    checked: if current.follow.y { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                    on_checked_change: move |next| draft.write().follow.y = next == CheckboxState::Checked,
-                }
-                CheckboxField {
-                    inline: true,
-                    label: "Rotation",
-                    id: "pick-follow-rotation",
-                    aria_label: "Pick follows rotation",
-                    disabled: anchor_locked,
-                    checked: if current.follow.rotation { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                    on_checked_change: move |next| draft.write().follow.rotation = next == CheckboxState::Checked,
+                div { class: "flex flex-wrap gap-3",
+                    CheckboxField {
+                        inline: true,
+                        label: "X",
+                        id: "pick-follow-x",
+                        aria_label: "Pick follows X",
+                        disabled: anchor_locked,
+                        checked: if current.follow.x { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                        on_checked_change: move |next| draft.write().follow.x = next == CheckboxState::Checked,
+                    }
+                    CheckboxField {
+                        inline: true,
+                        label: "Y",
+                        id: "pick-follow-y",
+                        aria_label: "Pick follows Y",
+                        disabled: anchor_locked,
+                        checked: if current.follow.y { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                        on_checked_change: move |next| draft.write().follow.y = next == CheckboxState::Checked,
+                    }
+                    CheckboxField {
+                        inline: true,
+                        label: "Rotation",
+                        id: "pick-follow-rotation",
+                        aria_label: "Pick follows rotation",
+                        disabled: anchor_locked,
+                        checked: if current.follow.rotation { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                        on_checked_change: move |next| draft.write().follow.rotation = next == CheckboxState::Checked,
+                    }
                 }
                 Button {
                     button_type: "button",
@@ -404,6 +423,8 @@ pub(super) fn use_anchor_controls(
                         }
                     },
                     "Pick anchor key"
+                }
+            }
                 }
             }
         }

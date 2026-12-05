@@ -17,7 +17,7 @@ use boardstudio_web_layout_core::rail_gesture::{
 };
 use dioxus::prelude::*;
 
-pub(super) fn glyph(tool: T, quick: bool, deg: f64, stroke: &str) -> Element {
+pub(in crate::objects) fn glyph(tool: T, quick: bool, deg: f64, stroke: &str) -> Element {
     let s = format!(
         "fill:none;stroke:{stroke};stroke-width:1.5px;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke"
     );

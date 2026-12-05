@@ -1131,3 +1131,42 @@ fn foam_toggles_omit_the_layer_off_and_restore_the_default_on() {
         }
     );
 }
+
+#[test]
+fn effective_architecture_and_preset_detection_match_curated_presets() {
+    use super::architecture::*;
+    use boardstudio_model::model::TrayProfile;
+    use boardstudio_web_runtime::test_support::default_mech_config;
+
+    let mut config = default_mech_config("board");
+    config.architecture = None;
+    config.mount = MechanicalMount::Tray;
+    assert_eq!(effective_architecture_kind(&config), ArchitectureKind::Tray);
+    assert_eq!(active_preset(&config), Some(CasePreset::RecessedTray));
+
+    config.tray_profile = Some(TrayProfile::LowProfile);
+    assert_eq!(active_preset(&config), None);
+
+    config.tray_profile = None;
+    config.tray_rim_height = Some(9.5);
+    assert_eq!(active_preset(&config), None);
+
+    config.tray_rim_height = None;
+    for preset in [
+        CasePreset::RecessedTray,
+        CasePreset::TopMount,
+        CasePreset::FloatingPcbGasket,
+        CasePreset::PlateTabGasket,
+        CasePreset::SandwichFramed,
+    ] {
+        config.architecture = Some(preset_architecture(preset));
+        assert_eq!(active_preset(&config), Some(preset));
+    }
+
+    config.architecture = default_architecture(ArchitectureKind::Rigid);
+    assert_eq!(
+        effective_architecture_kind(&config),
+        ArchitectureKind::Rigid
+    );
+    assert_eq!(active_preset(&config), None);
+}

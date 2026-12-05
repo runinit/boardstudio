@@ -30,9 +30,9 @@ use boardstudio_core_mechanical::mechanical::{
 };
 use boardstudio_model::model::{
     DfmQuickFix, EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalAssembly,
-    MechanicalBottomStyle, MechanicalConfiguration, MechanicalConstructionOwnership,
-    MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalMount, Mount, MountKind,
-    PartDefinition, PlateMethod, Severity,
+    MechanicalConfiguration, MechanicalConstructionOwnership, MechanicalGasketAnchor,
+    MechanicalGasketSupport, MechanicalMount, Mount, MountKind, PartDefinition, PlateMethod,
+    Severity,
 };
 use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
 #[cfg(target_arch = "wasm32")]
@@ -59,6 +59,7 @@ mod exterior_profile;
 mod gasket;
 mod part_mounting;
 mod tray;
+mod visual_cards;
 
 mod controls;
 mod sections;
@@ -82,7 +83,10 @@ use controls::{
     SettingsBanner, bottom_foam_toggle_patch, mount_label, mount_options, plate_foam_toggle_patch,
     submit_settings_request,
 };
-use sections::{ConstructionSection, DimensionsSection, OpeningsHardwareSection};
+use sections::{
+    ArchitectureSectionAccordion, ConstructionPresetSection, DimensionsSection,
+    OpeningsHardwareSection, ProcessManufacturingSection,
+};
 
 #[cfg(test)]
 use controls::gasket_group;
@@ -332,15 +336,32 @@ fn MechanicalSettingsBody(
     let stack_count = resolved_stack_rows(&scene.layers).len();
     rsx! {
         div { class: "flex flex-col min-w-0 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
-            ConstructionSection {
+            ConstructionPresetSection {
                 config: config.clone(),
                 source: source.clone(),
-                show_secondary,
                 banner,
                 editable,
                 send,
             }
+            ArchitectureSectionAccordion {
+                config: config.clone(),
+                show_secondary,
+                editable,
+                send,
+            }
             if show_secondary {
+                ProcessManufacturingSection {
+                    owner: status.identity,
+                    config: config.clone(),
+                    assembly: scene.assembly,
+                    editable,
+                    send,
+                }
+                exterior_profile::ExteriorProfileSection {
+                    profile: config.exterior_profile.clone(),
+                    editable,
+                    send,
+                }
                 DimensionsSection { config: config.clone(), editable, send }
                 PanelAccordion {
                     title: "Resolved stack height".to_owned(),
@@ -348,7 +369,6 @@ fn MechanicalSettingsBody(
                     default_open: false,
                     ResolvedStack { layers: scene.layers.clone(), selected: selected_layer, on_select_layer: state.on_select_layer }
                 }
-
                 OpeningsHardwareSection {
                     config: config.clone(),
                     auto_ports: source.auto_ports.clone(),
@@ -366,11 +386,6 @@ fn MechanicalSettingsBody(
                     editable,
                     send,
                 }
-                exterior_profile::ExteriorProfileSection {
-                    profile: config.exterior_profile.clone(),
-                    editable,
-                    send,
-                }
                 attachments::AttachmentsSection {
                     attachments: config.attachments.clone(),
                     port_options: attachment_port_options(
@@ -379,12 +394,6 @@ fn MechanicalSettingsBody(
                     ),
                     editable,
                     send,
-                }
-                PanelAccordion {
-                    title: "Manufacturing overrides".to_owned(),
-                    default_open: false,
-                    lazy: true,
-                    sections::LazyManufacturingSection { owner: status.identity, config: config.clone(), assembly: scene.assembly, editable, send }
                 }
             }
         }

@@ -312,6 +312,7 @@ pub(super) fn use_constraint_controls(
         PanelAccordion {
             title: "Layout constraint".to_owned(),
             badge: if active_constraint.is_some() { "Active" } else { "Optional" },
+            badge_tone: if active_constraint.is_some() { StatusBadgeTone::Ready } else { StatusBadgeTone::Neutral },
             default_open: active_constraint.is_some(),
                 if board_parts.iter().filter(|part| part.id != part_id).count() > 0 {
                     SelectField::<String> {
@@ -375,7 +376,7 @@ pub(super) fn use_constraint_controls(
                             ],
                             on_commit: move |choice: String| choose_offset_axes(offset_axes_from_value(&choice)),
                         }
-                        div { class: "grid grid-cols-2 gap-2",
+                        div { class: "od-field-row",
                             NumericField {
                                 id: "layout-constraint-offset-x",
                                 label: "Offset X (mm)",
@@ -423,9 +424,9 @@ pub(super) fn use_constraint_controls(
                             value: current.mirror_coordinate.parse::<f64>().unwrap_or_default(),
                             on_commit: move |value: f64| draft.write().mirror_coordinate = value.to_string(),
                         }
-                        p { "Footprint geometry stays unchanged. Use a handed definition where needed." }
+                        p { class: "od-hint m-0", "Footprint geometry stays unchanged. Use a handed definition where needed." }
                     } else {
-                        div { class: "grid grid-cols-2 gap-2",
+                        div { class: "od-field-row",
                             NumericField {
                                 id: "layout-constraint-line-x",
                                 label: "Line anchor X (mm)",
@@ -448,14 +449,14 @@ pub(super) fn use_constraint_controls(
                             value: current.mirror_line_angle.parse::<f64>().unwrap_or_default(),
                             on_commit: move |value: f64| draft.write().mirror_line_angle = value.to_string(),
                         }
-                        p { "Footprint geometry stays unchanged. Use a handed definition where needed." }
+                        p { class: "od-hint m-0", "Footprint geometry stays unchanged. Use a handed definition where needed." }
                     }
                     if active_constraint.is_some() {
-                        p { class: "text-[11px] leading-[1.45] text-muted-foreground",
+                        p { class: "od-hint m-0",
                             "{constraint_source_reference} drives {constraint_target_reference}."
                         }
                     }
-                    div { class: "flex flex-wrap gap-2 [&_button]:min-h-[34px]",
+                    div { class: "flex flex-wrap gap-1.5",
                         Button {
                             variant: ButtonVariant::Secondary,
                             button_type: "button",
@@ -476,7 +477,7 @@ pub(super) fn use_constraint_controls(
                         }
                     }
                 } else {
-                    p { "Add another part on this board to create a layout constraint." }
+                    p { class: "od-hint m-0", "Add another part on this board to create a layout constraint." }
                 }
         }
     }

@@ -8,20 +8,119 @@ use std::{
     rc::Rc,
 };
 
-/// Stage-scoped 2D/3D mode ownership for the Parts main-stage preview.
+/// Stage preview mode for the Parts workspace: single 2D footprint, single 3D
+/// model, or side-by-side Split view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PartsViewMode {
+    #[default]
+    Footprint2D,
+    Model3D,
+    Split,
+}
+
+impl PartsViewMode {
+    #[must_use]
+    pub const fn shows_2d(self) -> bool {
+        matches!(self, Self::Footprint2D | Self::Split)
+    }
+
+    #[must_use]
+    pub const fn shows_3d(self) -> bool {
+        matches!(self, Self::Model3D | Self::Split)
+    }
+
+    #[must_use]
+    pub const fn data_mode(self) -> &'static str {
+        match self {
+            Self::Footprint2D => "2d",
+            Self::Model3D => "3d",
+            Self::Split => "split",
+        }
+    }
+}
+
+/// Stage-scoped 2D/3D/Split mode ownership for the Parts main-stage preview.
 ///
 /// Provided ONLY around the main-stage `PartsPreviewWorkspace` inside
 /// `PartsWorkspace` — never around `PartsInspectorPanel`. `PartsPreviewPanel`
 /// reads it via `try_use_context`: `Some` means the workspace's
-/// `CanvasBottomDock` owns the `2D | 3D` switch, `None` means an embedded
-/// inline preview (e.g. in `PartsInspectorPanel`) keeps its own local toggle.
+/// `CanvasBottomDock` owns the `2D | 3D | Split` switch, `None` means an
+/// embedded inline preview (e.g. in `PartsInspectorPanel`) keeps its own local
+/// toggle.
 #[derive(Clone, Copy)]
-pub(crate) struct PartsDockViewMode(pub Signal<bool>);
+pub(crate) struct PartsDockViewMode(pub Signal<PartsViewMode>);
 
-/// Effective 3D visibility: the dock-owned mode wins when provided, otherwise
-/// the embedded inline preview keeps its own local toggle state.
-pub(crate) fn effective_show_3d(dock_mode: Option<bool>, local_show_3d: bool) -> bool {
-    dock_mode.unwrap_or(local_show_3d)
+/// Effective view mode: the dock-owned mode wins when provided, otherwise the
+/// embedded inline preview keeps its own local 2D/3D toggle state.
+pub(crate) fn effective_view_mode(
+    dock_mode: Option<PartsViewMode>,
+    local_show_3d: bool,
+) -> PartsViewMode {
+    dock_mode.unwrap_or(if local_show_3d {
+        PartsViewMode::Model3D
+    } else {
+        PartsViewMode::Footprint2D
+    })
+}
+
+/// Footprint dimension readouts shown beneath the Footprint pane heading.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FootprintDimensions {
+    pub(crate) cutout: Option<String>,
+    pub(crate) courtyard: Option<String>,
+    pub(crate) plate_gap: Option<String>,
+}
+
+fn contour_span(points: &[Vec2]) -> Option<(f64, f64)> {
+    let first = points.first()?;
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
+    for pt in &points[1..] {
+        min_x = min_x.min(pt.x);
+        max_x = max_x.max(pt.x);
+        min_y = min_y.min(pt.y);
+        max_y = max_y.max(pt.y);
+    }
+    let w = max_x - min_x;
+    let h = max_y - min_y;
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+pub(crate) fn footprint_dimensions(
+    definition: &PartDefinition,
+    preset_cutout: Option<&str>,
+) -> FootprintDimensions {
+    let profile = definition.mechanical_profile.as_ref();
+    let cutout = profile
+        .and_then(|p| p.cutouts.first())
+        .and_then(|c| contour_span(c))
+        .map(|(w, h)| format!("{w:.1} × {h:.1} mm"))
+        .or_else(|| preset_cutout.map(str::to_owned))
+        .or_else(|| {
+            let family = profile.and_then(|p| p.switch_family).or_else(|| {
+                boardstudio_core_mechanical::mechanical::generator_switch_family(definition, None)
+            })?;
+            Some(match family {
+                boardstudio_model::model::MechanicalSwitchFamily::Mx
+                | boardstudio_model::model::MechanicalSwitchFamily::GateronLowProfile => {
+                    "14.0 × 14.0 mm".to_owned()
+                }
+                boardstudio_model::model::MechanicalSwitchFamily::ChocV1
+                | boardstudio_model::model::MechanicalSwitchFamily::ChocV2 => {
+                    "13.8 × 13.8 mm".to_owned()
+                }
+            })
+        });
+    let courtyard = contour_span(&definition.courtyard).map(|(w, h)| format!("{w:.1} × {h:.1} mm"));
+    let plate_gap = profile
+        .and_then(|p| {
+            (p.plate_to_pcb.is_finite() && p.plate_to_pcb > 0.0).then_some(p.plate_to_pcb)
+        })
+        .map(|gap| format!("{gap:.2} mm"));
+    FootprintDimensions {
+        cutout,
+        courtyard,
+        plate_gap,
+    }
 }
 
 /// Reset the preview to 2D when the selected definition or its preview
@@ -553,10 +652,20 @@ mod tests {
 
     #[test]
     fn dock_driven_preview_uses_dock_mode_and_embedded_keeps_local_toggle() {
-        assert!(effective_show_3d(Some(true), false));
-        assert!(!effective_show_3d(Some(false), true));
-        assert!(effective_show_3d(None, true));
-        assert!(!effective_show_3d(None, false));
+        assert_eq!(
+            effective_view_mode(Some(PartsViewMode::Model3D), false),
+            PartsViewMode::Model3D
+        );
+        assert_eq!(
+            effective_view_mode(Some(PartsViewMode::Footprint2D), true),
+            PartsViewMode::Footprint2D
+        );
+        assert_eq!(
+            effective_view_mode(Some(PartsViewMode::Split), false),
+            PartsViewMode::Split
+        );
+        assert_eq!(effective_view_mode(None, true), PartsViewMode::Model3D);
+        assert_eq!(effective_view_mode(None, false), PartsViewMode::Footprint2D);
     }
 
     #[test]

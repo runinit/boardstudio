@@ -2,17 +2,11 @@
 //! selector plus the optional authored rim height. Each control commits its own
 //! [`MechanicalSettingsPatch`] (`SetTrayProfile` / `SetTrayRimHeight`); the pure
 //! helpers below supply the option labels and the profile-aware rim default.
+use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoiceGrid};
 use super::{MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::TrayProfile;
-use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
+use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
 use dioxus::prelude::*;
-
-pub(crate) fn tray_profile_options() -> Vec<(TrayProfile, String)> {
-    vec![
-        (TrayProfile::Recessed, "Recessed / High-profile".into()),
-        (TrayProfile::LowProfile, "Low-profile / Floating-key".into()),
-    ]
-}
 
 pub(crate) fn effective_tray_profile(profile: Option<TrayProfile>) -> TrayProfile {
     profile.unwrap_or_default()
@@ -38,12 +32,27 @@ pub(crate) fn TraySection(
     send: Sender,
 ) -> Element {
     let profile = effective_tray_profile(tray_profile);
+    let options = vec![
+        VisualChoice::new(
+            TrayProfile::Recessed,
+            "Recessed / High-profile",
+            "Rim frames the keycap skirts",
+            CaseSectionDiagram::Tray,
+        ),
+        VisualChoice::new(
+            TrayProfile::LowProfile,
+            "Low-profile / Floating-key",
+            "Rim sits flush below the switches",
+            CaseSectionDiagram::TrayLow,
+        ),
+    ];
     rsx! {
-        SelectField::<TrayProfile> {
+        VisualChoiceGrid::<TrayProfile> {
             label: "Tray profile",
-            value: profile,
-            options: tray_profile_options(),
-            on_commit: move |profile| send.send(MechanicalSettingsPatch::SetTrayProfile(profile)),
+            hint: "Rim wall height around the switch plate",
+            selected: Some(profile),
+            options,
+            on_select: move |next| send.send(MechanicalSettingsPatch::SetTrayProfile(next)),
         }
         ToggleField {
             label: "Custom rim height",

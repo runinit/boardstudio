@@ -235,11 +235,15 @@ pub fn ChoiceRow<T: Clone + PartialEq + 'static>(
     value: T,
     options: Vec<(T, String)>,
     on_select: EventHandler<T>,
+    #[props(default)] wrap: bool,
     #[props(default)] disabled: bool,
     #[props(into, optional)] disabled_reason: Option<String>,
 ) -> Element {
     rsx! {
-        div { class: "od-choice-row", role: "group", aria_label: "{aria_label}",
+        div {
+            class: if wrap { "od-choice-row is-wrap" } else { "od-choice-row" },
+            role: "group",
+            aria_label: "{aria_label}",
             for (index, (option_value, label)) in options.into_iter().enumerate() {
                 {
                     let pressed = option_value == value;

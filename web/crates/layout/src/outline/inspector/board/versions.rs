@@ -59,7 +59,6 @@ pub(super) fn version_controls(
                 rsx! {
                     TextField {
                         id: control_input_id, label: "Version name", aria_label: "Outline version name",
-                        class: "grid gap-[5px] text-xs text-muted-foreground", control_class: "",
                         maxlength: Some("120".to_owned()), aria_invalid: Some(name_draft.trim().is_empty()),
                         value: "{name_draft}", disabled: !enabled,
                         oninput: move |event: FormEvent| version_ui.write().version_name_draft = event.value(),
