@@ -317,7 +317,7 @@ class Smoke:
                     const pick = (renderer, point) => {
                         const [x, y, visible] = renderer.projectPoints(new Float32Array(point));
                         const id = visible ? renderer.pick(x, y) : null;
-                        return id?.replace(/^keycap-prism(?:-legend)?:/, '') ?? null;
+                        return id?.replace(/^keycap-prism:/, '') ?? null;
                     };
                     document.addEventListener('pointerup', event => {
                         if (probe.armed && event.isTrusted) probe.released = true;

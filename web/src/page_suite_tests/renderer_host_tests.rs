@@ -752,7 +752,9 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
         .unwrap()
         .as_f64();
     assert_eq!(rev2, Some(2.0));
-    assert!(fixture.calls(2, "fit").is_empty());
+    // One `fit` from the earlier `webglcontextrestored` replay on Renderer #2;
+    // `host_c`'s fresh `"layout:board-4"` upload relies on `setScene`'s initial fit.
+    assert_eq!(fixture.calls(2, "fit").len(), 1);
 
     host_c.park().unwrap();
     drop(host_c);

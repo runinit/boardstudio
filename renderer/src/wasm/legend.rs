@@ -4,7 +4,7 @@
 use super::*;
 use js_sys::{Uint8Array, Uint32Array};
 use std::{collections::HashMap, ops::Range};
-use three_d::{ElementBuffer, Interpolation, Texture2D, Wrapping};
+use three_d::{ElementBuffer, Interpolation, Mipmap, Texture2D, Wrapping};
 
 const VERTEX_SHADER: &str = "
 uniform mat4 u_view_projection;
@@ -39,7 +39,11 @@ out vec4 out_color;
 void main() {
     if (u_clip_enabled == 1 && dot(v_position, u_clip_plane.xyz) > u_clip_plane.w) discard;
     if (any(lessThan(v_uv, vec2(0.0))) || any(greaterThan(v_uv, vec2(1.0)))) discard;
-    float alpha = texture(u_atlas, v_cell + v_uv * u_cell_size).a * v_color.a;
+    vec2 st = v_cell + v_uv * u_cell_size;
+    // Texture2D::fill reverses rows before texSubImage2D, so top-down canvas
+    // row 0 lands at t = 1.0 and lower rows descend toward t = 0.0.
+    st.y = 1.0 - st.y;
+    float alpha = texture(u_atlas, st).a * v_color.a;
     if (alpha <= (1.0 / 255.0)) discard;
     out_color = vec4(v_color.rgb, alpha);
 }
@@ -171,13 +175,20 @@ impl LegendBatch {
         if start != local.len() {
             return Err(invalid());
         }
+        // Cap mipmap depth so the per-cell transparent gutter (~cell/12) stays
+        // >= 1 px at the coarsest mip level and adjacent cells cannot bleed.
+        let mipmap = (cell >= 32).then_some(Mipmap {
+            filter: Interpolation::Linear,
+            max_levels: if cell >= 64 { 3 } else { 2 },
+            max_ratio: 1,
+        });
         let atlas = Texture2D::new_empty::<[u8; 4]>(
             context,
             width,
             height,
             Interpolation::Linear,
             Interpolation::Linear,
-            None,
+            mipmap,
             Wrapping::ClampToEdge,
             Wrapping::ClampToEdge,
         );

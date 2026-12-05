@@ -32,8 +32,18 @@ impl Renderer {
         let Some(reservations) = retained_model_indices(&items.objects, &self.objects) else {
             return Ok(false);
         };
-        self.legends =
-            self.upload_legends(items.legend_atlas, items.legend_decals.unwrap_or_default())?;
+        self.legends = match self
+            .upload_legends(items.legend_atlas, items.legend_decals.unwrap_or_default())
+        {
+            Ok(batch) => batch,
+            Err(error) => {
+                web_sys::console::warn_2(
+                    &JsValue::from_str("Skipping keycap legends after scene upload failure:"),
+                    &error,
+                );
+                None
+            }
+        };
         self.focused_ids.clear();
         let taken_objects = std::mem::take(&mut self.objects);
         let was_empty = taken_objects.is_empty();
@@ -153,7 +163,16 @@ impl Renderer {
         }
 
         if let Some(decals) = input.legend_decals {
-            self.legends = self.upload_legends(input.legend_atlas, decals)?;
+            self.legends = match self.upload_legends(input.legend_atlas, decals) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    web_sys::console::warn_2(
+                        &JsValue::from_str("Skipping keycap legends after patch upload failure:"),
+                        &error,
+                    );
+                    None
+                }
+            };
         }
         self.objects
             .retain(|item| item.body.is_none() || !removals.contains(&item.id));

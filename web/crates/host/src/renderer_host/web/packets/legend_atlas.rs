@@ -1,20 +1,47 @@
 use crate::renderer_host::{LegendDecal, parse_css_color};
-use js_sys::{Array, Float32Array, Object, Reflect, Uint32Array};
+use js_sys::{Array, Float32Array, Object, Promise, Reflect, Uint32Array};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r##"
 const legendFont = '600 52px "Inter Variable", Inter, system-ui, sans-serif';
+let legendFontLoaded = false;
+let cachedAtlasKey = "";
+let cachedAtlas = null;
+
 // The shell mounts workbench-base.css after the page module starts. Start
-// loading the same bundled face here so a cold 3D mount can use it immediately.
-if (globalThis.document?.fonts && typeof FontFace === "function") {
+// loading the same bundled face here so a cold 3D mount can await it in
+// parallel with the renderer module and rasterize with Inter on first frame.
+const legendFontPromise = (() => {
+    if (!(globalThis.document?.fonts && typeof FontFace === "function")) {
+        return Promise.resolve();
+    }
     const url = new URL("assets/fonts/inter-latin-variable.woff2", document.baseURI);
     const face = new FontFace("Inter Variable", `url("${url.href}")`, { weight: "100 900" });
     document.fonts.add(face);
-    face.load().catch(() => document.fonts.delete(face));
+    const load = face.load().then(
+        () => {
+            legendFontLoaded = true;
+            cachedAtlasKey = "";
+            cachedAtlas = null;
+        },
+        () => {
+            document.fonts.delete(face);
+        },
+    );
+    const timeout = new Promise(resolve => setTimeout(resolve, 150));
+    return Promise.race([load, timeout]);
+})();
+
+export function bsLegendFontReady() {
+    return legendFontPromise;
 }
 
 export function bsRasterizeLegendAtlas(labels) {
+    const key = `${legendFontLoaded ? "1" : "0"}\u0000${labels.join("\u0000")}`;
+    if (cachedAtlas && cachedAtlasKey === key) {
+        return cachedAtlas;
+    }
     const powerOfTwo = n => 2 ** Math.ceil(Math.log2(n));
     // WebGL2 guarantees at least 2048 in each dimension. Keep 64px cells
     // through 1024 distinct labels and reduce the cell size on larger boards.
@@ -51,10 +78,16 @@ export function bsRasterizeLegendAtlas(labels) {
         ctx.restore();
     }
     const rgba = ctx.getImageData(0, 0, width, height).data;
-    return { width, height, cell, pixels: new Uint8Array(rgba.buffer) };
+    const atlas = { width, height, cell, pixels: new Uint8Array(rgba.buffer) };
+    cachedAtlasKey = key;
+    cachedAtlas = atlas;
+    return atlas;
 }
 "##)]
 extern "C" {
+    #[wasm_bindgen(js_name = bsLegendFontReady)]
+    pub(in super::super) fn font_ready() -> Promise;
+
     #[wasm_bindgen(catch, js_name = bsRasterizeLegendAtlas)]
     fn rasterize(labels: &Array) -> Result<Object, JsValue>;
 }

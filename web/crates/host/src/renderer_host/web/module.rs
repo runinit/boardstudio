@@ -51,12 +51,13 @@ pub async fn renderer_module_js() -> Result<JsValue, String> {
             return Ok(promise.clone());
         }
         let url = crate::dom::resource_url("assets/renderer/boardstudio_renderer_wasm.js")?;
+        let font_ready = super::packets::legend_font_ready();
         let load = Function::new_with_args(
-            "url",
-            "return import(url).then(async module => { await module.default(); return module; })",
+            "url, fontReady",
+            "return Promise.all([import(url).then(async module => { await module.default(); return module; }), fontReady]).then(([module]) => module)",
         );
         let promise = load
-            .call1(&JsValue::NULL, &url.into())
+            .call2(&JsValue::NULL, &url.into(), &font_ready.into())
             .and_then(JsCast::dyn_into::<Promise>)
             .map_err(js_error)?;
         *slot = Some(promise.clone());

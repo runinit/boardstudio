@@ -1,7 +1,7 @@
 // Local-coordinate keycap display-mesh constructor.
 
 use super::{MeshData, empty_mesh, validate};
-use boardstudio_contracts::{KeycapMount, KeycapSpec};
+use boardstudio_contracts::{KeycapMount, KeycapSpec, keycap_roof};
 
 pub(crate) struct KeycapMeshTemplate {
     pub(crate) shell: MeshData,
@@ -135,23 +135,16 @@ fn dish_ring(mut ring: Vec<[f64; 3]>, spec: &KeycapSpec, baseline: f64) -> Vec<[
     if spec.dish_depth == 0.0 {
         return ring;
     }
+    let slope = spec.tilt.to_radians().tan();
     for point in &mut ring {
         let sag = dish_sag(spec, point[0], point[1]);
-        point[2] = baseline + point[1] * spec.tilt.to_radians().tan() - sag;
+        point[2] = keycap_roof::surface_z(baseline, slope, point[1], sag);
     }
     ring
 }
 
 fn dish_sag(spec: &KeycapSpec, x: f64, y: f64) -> f64 {
-    let depth = spec.dish_depth;
-    if depth == 0.0 {
-        return 0.0;
-    }
-    let maximum_radius = spec.top_size.y / 2.0;
-    let distance = if spec.spherical { x.hypot(y) } else { y.abs() };
-    let radius = (maximum_radius * maximum_radius + depth * depth) / (2.0 * depth);
-    let under_root = (radius * radius - distance * distance).max(0.0);
-    (depth - (radius - under_root.sqrt())).clamp(0.0, depth)
+    keycap_roof::dish_sag(spec.top_size.y * 0.5, spec.dish_depth, spec.spherical, x, y)
 }
 
 fn add_roof(
@@ -183,7 +176,12 @@ fn add_roof(
                 [
                     x,
                     y,
-                    baseline + y * spec.tilt.to_radians().tan() - dish_sag(spec, x, y),
+                    keycap_roof::surface_z(
+                        baseline,
+                        spec.tilt.to_radians().tan(),
+                        y,
+                        dish_sag(spec, x, y),
+                    ),
                 ]
             })
             .collect::<Vec<_>>();

@@ -1322,3 +1322,187 @@ fn shadow_triangles_skip_wall_quads_but_keep_every_horizontal_triangle() {
     assert_eq!(full.len(), 4);
     assert_eq!(kept, full[..2]);
 }
+
+#[wasm_bindgen_test]
+fn legend_atlas_preserves_top_down_orientation_across_atlas_rows() {
+    let (width, height) = (160_u32, 160_u32);
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let mut renderer = Renderer::new(canvas).unwrap();
+    renderer.resize(width, height);
+
+    // 2x2 cells of 8x8 pixels in top-down canvas order (matching getImageData):
+    // - Cell 0 (row 0, col 0; canvas y in 0..8): opaque white in TOP half (rows 1..4).
+    // - Cell 2 (row 1, col 0; canvas y in 8..16): opaque white in BOTTOM half (rows 12..15).
+    let (atlas_w, atlas_h, cell) = (16_usize, 16_usize, 8_usize);
+    let mut rgba = vec![0_u8; atlas_w * atlas_h * 4];
+    for y in 1..4 {
+        for x in 1..7 {
+            let i = (y * atlas_w + x) * 4;
+            rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    for y in 12..15 {
+        for x in 1..7 {
+            let i = (y * atlas_w + x) * 4;
+            rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+
+    let quad = |x0: f32, x1: f32, z: f32| -> [f32; 18] {
+        [
+            x0, -4., z, x1, -4., z, x1, 4., z, x0, -4., z, x1, 4., z, x0, 4., z,
+        ]
+    };
+    let quad_normals = [0., 0., 1.].repeat(6);
+    let body = |id: &str, x0: f32, x1: f32| {
+        let entry = js_mesh_entry(id, &quad(x0, x1, 2.0), Some(&quad_normals), None);
+        js_set(&entry, "color", &"#f8fafc".into());
+        entry.into()
+    };
+
+    // Two decal quads 0.05 mm above the roofs. Top edge (+Y = +4) has v = 0,
+    // bottom edge (-Y = -4) has v = 1 (matching geometry/legend.rs).
+    let decal_positions: [f32; 24] = [
+        -10., -4., 2.05, -2., -4., 2.05, -2., 4., 2.05, -10., 4., 2.05, // cap-top (cell 0)
+        2., -4., 2.05, 10., -4., 2.05, 10., 4., 2.05, 2., 4., 2.05, // cap-bot (cell 2)
+    ];
+    let decal_uvs: [f32; 32] = [
+        0., 1., 0., 0., 1., 1., 0., 0., 1., 0., 0., 0., 0., 0., 0., 0., // cell 0 (row 0)
+        0., 1., 0., 0.5, 1., 1., 0., 0.5, 1., 0., 0., 0.5, 0., 0., 0., 0.5, // cell 2 (row 1)
+    ];
+    let decal_colors: Vec<f32> = [1., 0., 0., 1.].repeat(8);
+    let decal_indices: [u32; 12] = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        ("board", js_rect_board(1.6, -14., -8., 14., 8.).into()),
+        (
+            "bodies",
+            js_arr([
+                body("keycap-prism:cap-top", -10., -2.),
+                body("keycap-prism:cap-bot", 2., 10.),
+            ])
+            .into(),
+        ),
+        (
+            "legendAtlas",
+            js_obj([
+                ("width", (atlas_w as u32).into()),
+                ("height", (atlas_h as u32).into()),
+                ("cell", (cell as u32).into()),
+                ("pixels", js_sys::Uint8Array::from(rgba.as_slice()).into()),
+            ])
+            .into(),
+        ),
+        (
+            "legendDecals",
+            js_obj([
+                ("positions", Float32Array::from(&decal_positions[..]).into()),
+                ("uvs", Float32Array::from(&decal_uvs[..]).into()),
+                ("colors", Float32Array::from(decal_colors.as_slice()).into()),
+                (
+                    "indices",
+                    js_sys::Uint32Array::from(&decal_indices[..]).into(),
+                ),
+                (
+                    "owners",
+                    js_arr([
+                        js_obj([
+                            ("id", "keycap-prism:cap-top".into()),
+                            ("vertexCount", 4.into()),
+                        ])
+                        .into(),
+                        js_obj([
+                            ("id", "keycap-prism:cap-bot".into()),
+                            ("vertexCount", 4.into()),
+                        ])
+                        .into(),
+                    ])
+                    .into(),
+                ),
+            ])
+            .into(),
+        ),
+    ]);
+
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    renderer.view("top");
+    renderer.render().unwrap();
+
+    let pixels = RenderTarget::screen(&renderer.context, width, height).read_color::<[u8; 4]>();
+    let non_zero = pixels.iter().filter(|p| p[3] > 0).count();
+    let sample = |world_x: f32, world_y: f32| -> ([u8; 4], (usize, usize)) {
+        let projected = renderer.project_points(&[world_x, world_y, 2.05]);
+        assert_eq!(projected.get_index(2), 1.0, "sample point must be visible");
+        let px = (projected.get_index(0).round() as i32).clamp(0, width as i32 - 1) as usize;
+        let py = (projected.get_index(1).round() as i32).clamp(0, height as i32 - 1) as usize;
+        (pixels[py * width as usize + px], (px, py))
+    };
+    let is_red_ink = |[r, g, b, _]: [u8; 4]| r > 180 && g < 80 && b < 80;
+
+    // cap-top uses cell 0 (inked in top half -> +Y): top red, bottom clean.
+    let (p_top, xy_top) = sample(-6.0, 2.0);
+    assert!(
+        is_red_ink(p_top),
+        "cell 0 top half should have red ink: {p_top:?} at {xy_top:?} (non_zero={non_zero}, objects={}, legends={})",
+        renderer.objects.len(),
+        renderer.legends.is_some(),
+    );
+    let (p_bot, xy_bot) = sample(-6.0, -2.0);
+    assert!(
+        !is_red_ink(p_bot),
+        "cell 0 bottom half should stay clean: {p_bot:?} at {xy_bot:?}"
+    );
+    // cap-bot uses cell 2 (row 1, inked in bottom half -> -Y): bottom red, top clean.
+    let (p2_top, xy2_top) = sample(6.0, 2.0);
+    assert!(
+        !is_red_ink(p2_top),
+        "cell 2 top half should stay clean: {p2_top:?} at {xy2_top:?}"
+    );
+    let (p2_bot, xy2_bot) = sample(6.0, -2.0);
+    assert!(
+        is_red_ink(p2_bot),
+        "cell 2 bottom half should have red ink: {p2_bot:?} at {xy2_bot:?}"
+    );
+}
+
+#[wasm_bindgen_test]
+fn invalid_legend_input_does_not_reject_scene_or_body_patch() {
+    let mut renderer = new_renderer();
+    let bad_atlas = js_obj([
+        ("width", 16.into()),
+        ("height", 16.into()),
+        ("cell", 8.into()),
+        ("pixels", js_sys::Uint8Array::new_with_length(4).into()),
+    ]);
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        ("legendAtlas", bad_atlas.clone().into()),
+        ("legendDecals", js_obj([]).into()),
+    ]);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    assert!(renderer.legends.is_none());
+
+    let patch = js_obj([
+        ("revision", 2.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        ("legendAtlas", bad_atlas.into()),
+        ("legendDecals", js_obj([]).into()),
+    ]);
+    assert!(renderer.patch_bodies(patch.into()).unwrap());
+    assert!(renderer.legends.is_none());
+}

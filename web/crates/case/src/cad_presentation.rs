@@ -965,10 +965,11 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                         platform::sleep(delay_ms).await;
                     }
                     // A cold Case canvas holds its first upload until the worker
-                    // finishes the board meshes. Start CAD after that upload so the
-                    // exact scene cannot land mid-init as a second scene submission.
+                    // finishes the board meshes. By the time those meshes land,
+                    // the Case canvas is mounted, so always keep the post-paint
+                    // settle delay here so exact CAD cannot collide with init.
                     if wait_for_pending_board_meshes(&runtime).await {
-                        after_first_paint_exact_first(skip_settle).await;
+                        after_first_paint_exact_first(false).await;
                     }
                     start_automatic_generation(&runtime, automatic_generation, owner, sequence);
                 });

@@ -1,6 +1,8 @@
 #[path = "packets/legend_atlas.rs"]
 mod legend_atlas;
 
+pub(super) use legend_atlas::font_ready as legend_font_ready;
+
 use super::super::{
     CaseBoardSource, CaseSceneBase, LivePreviewBuffers, SceneMeshBuffers, SceneMeshEntry, Status,
     body_patch::BodyPatch, parse_css_color,
@@ -254,8 +256,13 @@ pub(super) fn body_patch_packet(
             Reflect::set(&packet, &key.into(), &value.into()).map_err(js_error)?;
         }
     }
-    if let Some(legends) = delta.legends {
-        legend_atlas::attach(&packet, legends).map_err(js_error)?;
+    if let Some(legends) = delta.legends
+        && let Err(error) = legend_atlas::attach(&packet, legends)
+    {
+        web_sys::console::warn_2(
+            &JsValue::from_str("Skipping keycap legends after patch atlas error:"),
+            &error,
+        );
     }
     Ok(packet.into())
 }
@@ -314,8 +321,13 @@ fn attach_mesh_buffers(
         models.set(idx as u32, value);
     }
     Reflect::set(packet, &"models".into(), &models)?;
-    if !meshes.legends.is_empty() {
-        legend_atlas::attach(packet, &meshes.legends)?;
+    if !meshes.legends.is_empty()
+        && let Err(error) = legend_atlas::attach(packet, &meshes.legends)
+    {
+        web_sys::console::warn_2(
+            &JsValue::from_str("Skipping keycap legends after scene atlas error:"),
+            &error,
+        );
     }
     Ok(())
 }

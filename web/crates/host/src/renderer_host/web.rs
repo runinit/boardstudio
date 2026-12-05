@@ -157,10 +157,12 @@ async fn warm_scratch_canvas(constructor: Function, still_live: impl Fn() -> boo
         let live = scratch.host.canvas.active();
         if !scratch_pool_has_room() || !live {
             // The pool filled mid-warm (3 keyed scenes parked) or the canvas
-            // died: keep a live partial warmup in the slot so the next 3D
-            // mount still adopts it via `take_warm` instead of restarting
-            // shader compilation at step 0. The slot sits outside `WARM_POOL`,
-            // so this never clobbers keyed Case canvases or capacity rules.
+            // died: keep a live partial warmup in the single bounded
+            // `SCRATCH_WARMING` slot (at most 1 extra context outside the
+            // 3-slot `WARM_POOL`, released on `take_warm` or `clear_warm_pool`
+            // on project close) so the next 3D mount adopts it instead of
+            // restarting shader compilation at step 0 without evicting keyed
+            // Case canvases.
             if live {
                 SCRATCH_WARMING.with_borrow_mut(|slot| *slot = Some(scratch));
             }
