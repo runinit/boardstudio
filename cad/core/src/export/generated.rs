@@ -97,11 +97,15 @@ impl Writer {
             )));
         }
         let mut written = Vec::with_capacity(faces.len());
+        // Reused across faces: cap faces with hundreds of hole rings would otherwise
+        // allocate one `uses` vec per ring.
+        let mut bounds = Vec::new();
+        let mut uses = Vec::new();
         for (face, (surface, same_sense)) in faces.iter().zip(surfaces) {
-            let mut bounds = Vec::with_capacity(face.rings.len());
+            bounds.clear();
             let outer = outer_bound(topology, face);
             for (index, ring) in face.rings.iter().enumerate() {
-                let mut uses = Vec::with_capacity(ring.len());
+                uses.clear();
                 for edge in ring {
                     let curve = edges[edge.index].ok_or("STEP face uses an edge with no curve")?;
                     let sense = logical(edge.forward);

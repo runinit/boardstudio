@@ -1,15 +1,14 @@
 //! Tessellate the validated layer boundaries in model coordinates.
 use super::bands::canonical_f64_bits;
 use super::brep::wrap_angle;
-use super::brep::{EdgeCurve, EdgeUse, Face, Point3, Strip, Support, Topology, Vector3};
-use crate::model::closed_oriented_shell_triangle_iter;
+use super::brep::{
+    EdgeCurve, EdgeUse, Face, FxHashMap, FxHashSet, Point3, Strip, Support, Topology, Vector3,
+    fx_map_with_capacity,
+};
 use boardstudio_contracts::{ExportMeshOptions, Pose3};
 use cgmath::InnerSpace;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet, hash_map::Entry},
-};
+use std::{borrow::Cow, collections::hash_map::Entry};
 
 type Result<T> = std::result::Result<T, String>;
 const MAX_ARC_STEPS: usize = 4096;
@@ -76,7 +75,7 @@ pub(crate) fn tessellate_with_retries(
     deflection: f64,
     angular: f64,
 ) -> Result<(Vec<FaceMesh>, u32)> {
-    let cap_levels: HashSet<_> = faces
+    let cap_levels: FxHashSet<_> = faces
         .iter()
         .filter(|face| face.strips.is_empty())
         .filter_map(|face| match face.support {
@@ -90,9 +89,9 @@ pub(crate) fn tessellate_with_retries(
         .iter()
         .map(|face| render_strips(topology, face, &cap_levels))
         .collect();
-    let mut cap_arcs = HashSet::new();
+    let mut cap_arcs = FxHashSet::default();
     let mut unstripped_edges = Vec::new();
-    let mut seen_unstripped = HashSet::new();
+    let mut seen_unstripped = FxHashSet::default();
     for (face, face_strips) in faces.iter().zip(&strips) {
         if !face_strips.is_empty() {
             continue;
@@ -114,8 +113,8 @@ pub(crate) fn tessellate_with_retries(
 
     // Only edges paired by a wall strip need a common sample count. Independent
     // circles (including coaxial holes and exteriors) keep their own chord budget.
-    let mut neighbors = HashMap::<usize, Vec<usize>>::new();
-    let mut tightened = HashSet::new();
+    let mut neighbors: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+    let mut tightened = FxHashSet::default();
     for (face, strips) in faces.iter().zip(&strips) {
         for strip in strips.iter() {
             let [lower, upper] = [strip.lower.index, strip.upper.index];
@@ -134,7 +133,7 @@ pub(crate) fn tessellate_with_retries(
     let mut attempts: u32 = 0;
     let faces = loop {
         let mut samples = EdgeSamples::default();
-        let mut groups = HashSet::new();
+        let mut groups = FxHashSet::default();
         for &seed in neighbors.keys() {
             if !groups.insert(seed) {
                 continue;
@@ -199,14 +198,43 @@ pub(crate) fn tessellate_with_retries(
     if faces.iter().any(|face| face.triangles.is_empty()) {
         return Err("Layered tessellation left a source face empty".into());
     }
-    let tri_count: usize = faces.iter().map(|face| face.triangles.len()).sum();
-    if !closed_oriented_shell_triangle_iter(
-        faces.iter().flat_map(FaceMesh::triangle_points),
-        tri_count,
-    ) {
+    if !closed_oriented_shell(&faces) {
         return Err("Layered tessellation has an open or inconsistently wound shell".into());
     }
     Ok((faces, attempts))
+}
+
+/// Same predicate as `mesh::closed_oriented_edges_iter` over canonical f64 vertex
+/// bits: a non-finite or degenerate triangle fails, and every undirected edge must be
+/// shared by exactly two oppositely-oriented triangles. FxHash keeps this linear
+/// whole-shell check off the STL critical path on multi-hundred-hole plates.
+fn closed_oriented_shell(faces: &[FaceMesh]) -> bool {
+    let tri_count: usize = faces.iter().map(|face| face.triangles.len()).sum();
+    let mut counts = fx_map_with_capacity(tri_count.saturating_mul(3) / 2 + 1);
+    for triangle in faces.iter().flat_map(FaceMesh::triangle_points) {
+        let mut keys = [[0u64; 3]; 3];
+        for (key, point) in keys.iter_mut().zip(triangle) {
+            if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
+                return false;
+            }
+            // Exact coordinate identity, with signed zero canonicalized; never weld a gap.
+            *key = [point.x, point.y, point.z].map(canonical_f64_bits);
+        }
+        let [k0, k1, k2] = keys;
+        for (a, b) in [(k0, k1), (k1, k2), (k2, k0)] {
+            if a == b {
+                return false;
+            }
+            let (key, direction) = if a < b { ((a, b), 1i64) } else { ((b, a), -1) };
+            let (count, orientation): &mut (u32, i64) = counts.entry(key).or_insert((0, 0));
+            *count += 1;
+            *orientation += direction;
+        }
+    }
+    !counts.is_empty()
+        && counts
+            .values()
+            .all(|&(count, orientation)| count == 2 && orientation == 0)
 }
 
 // Both f64 analysis and f32 rendering use these strips. An internal Z break
@@ -216,7 +244,7 @@ pub(crate) fn tessellate_with_retries(
 fn render_strips<'a>(
     topology: &Topology,
     face: &'a Face,
-    cap_levels: &HashSet<u64>,
+    cap_levels: &FxHashSet<u64>,
 ) -> Cow<'a, [Strip]> {
     let strips = &face.strips;
     let height = |edge: EdgeUse| topology.vertices[edge.vertices(topology)[0]].z;
@@ -307,7 +335,7 @@ fn same_section(topology: &Topology, a: EdgeUse, b: EdgeUse) -> bool {
 }
 
 #[derive(Default)]
-struct EdgeSamples(HashMap<usize, Vec<Point3>>);
+struct EdgeSamples(FxHashMap<usize, Vec<Point3>>);
 
 impl EdgeSamples {
     fn insert(&mut self, topology: &Topology, index: usize, steps: usize) -> Result<()> {
@@ -702,8 +730,8 @@ mod tests {
                 .map(|strip| [strip.lower.index, strip.upper.index])
                 .collect::<Vec<_>>()
         };
-        let uncapped = HashSet::new();
-        let capped = HashSet::from([canonical_f64_bits(high)]);
+        let uncapped = FxHashSet::default();
+        let capped = FxHashSet::from_iter([canonical_f64_bits(high)]);
         // The thin interval can merge in either direction. The shared cap at
         // its upper edge requires it to merge into the strip below.
         assert_eq!(
@@ -715,7 +743,7 @@ mod tests {
             [[0, 2], [2, 3]]
         );
 
-        let both_capped = HashSet::from([canonical_f64_bits(low), canonical_f64_bits(high)]);
+        let both_capped = FxHashSet::from_iter([canonical_f64_bits(low), canonical_f64_bits(high)]);
         assert_eq!(
             ranges(&render_strips(&topology, &face, &both_capped)),
             [[0, 1], [1, 2], [2, 3]]
@@ -773,7 +801,7 @@ mod tests {
                 },
             ],
         };
-        let cap_levels = HashSet::new();
+        let cap_levels = FxHashSet::default();
         assert_eq!(middle as f32, low as f32);
         let merged = render_strips(&topology, &face, &cap_levels);
         assert_eq!(merged.len(), 1);

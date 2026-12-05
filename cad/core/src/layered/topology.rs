@@ -1,7 +1,7 @@
 use super::bands::canonical_f64_bits;
 use super::brep::{
-    self, Edge, EdgeCurve, EdgeUse, Face, Point3, Region, Ring as EdgeRing, Strip, Support,
-    Topology, Vector3,
+    self, Edge, EdgeCurve, EdgeUse, Face, FxHashMap, Point3, Region, Ring as EdgeRing, Strip,
+    Support, Topology, Vector3, fx_map_with_capacity,
 };
 use super::contours::{self, Profile, Ring};
 use super::feature::Feature;
@@ -9,7 +9,7 @@ use cavalier_contours::polyline::*;
 use cgmath::{EuclideanSpace, InnerSpace};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap, HashMap},
+    collections::{BTreeMap, BinaryHeap},
     rc::Rc,
 };
 type Result<T> = std::result::Result<T, String>;
@@ -52,8 +52,8 @@ struct Patch {
 }
 #[derive(Default)]
 struct Cache {
-    vertices: HashMap<[u64; 3], usize>,
-    edges: HashMap<EdgeKey, usize>,
+    vertices: FxHashMap<[u64; 3], usize>,
+    edges: FxHashMap<EdgeKey, usize>,
     topology: Topology,
 }
 type EdgeKey = ([u64; 3], [u64; 3], [u64; 4]);
@@ -189,7 +189,7 @@ fn ring_points(ring: &Ring) -> Vec<PartitionPoint> {
 }
 struct PartitionIndex {
     points: Vec<PartitionPoint>,
-    by_circle: HashMap<[u64; 3], Vec<[f64; 2]>>,
+    by_circle: FxHashMap<[u64; 3], Vec<[f64; 2]>>,
 }
 fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
@@ -201,14 +201,21 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             .flat_map(|band| [(band.low, &*band.lower), (band.high, &*band.upper)]),
     );
     for (z, profile) in profiles {
-        by_z.entry(canonical_f64_bits(z))
-            .or_default()
-            .extend(rings(profile).iter().flat_map(ring_points));
+        // Read holes in place: `ring_points` only collects per-vertex adjacent sources,
+        // whose set is invariant under the hole inversion `rings()` applies for winding,
+        // and `partitions` sorts candidates — so skipping the clone + invert keeps every
+        // split bit-identical while avoiding thousands of deep ring copies per plate.
+        by_z.entry(canonical_f64_bits(z)).or_default().extend(
+            profile
+                .iter()
+                .flat_map(|region| std::iter::once(region.outer()).chain(region.holes()))
+                .flat_map(ring_points),
+        );
     }
     // Deduplicate vertices across z-levels while preserving their combined line/circle sources.
-    let mut dedup_map: HashMap<[u64; 2], usize> = HashMap::new();
+    let mut dedup_map: FxHashMap<[u64; 2], usize> = FxHashMap::default();
     let mut points: Vec<PartitionPoint> = Vec::new();
-    let mut by_circle: HashMap<[u64; 3], Vec<[f64; 2]>> = HashMap::new();
+    let mut by_circle: FxHashMap<[u64; 3], Vec<[f64; 2]>> = FxHashMap::default();
     for p in by_z.into_values().flatten() {
         let xy_key = [canonical_f64_bits(p.xy[0]), canonical_f64_bits(p.xy[1])];
         if let Some(&idx) = dedup_map.get(&xy_key) {
@@ -254,16 +261,21 @@ fn arc_distance(center: [f64; 2], from: [f64; 2], to: [f64; 2], sign: f64) -> f6
         .rem_euclid(std::f64::consts::TAU)
 }
 
-fn partitions(
+/// Splits one boundary segment at every partition point, reusing `out` across segments.
+/// `out` holds `(t, xy, rank)` sorted by `(t, xy)`; endpoints outrank authored
+/// junctions, which outrank geometric matches. Callers only read `t`/`xy`.
+fn partitions_into<'s>(
     a: PlineVertex,
     b: PlineVertex,
     source: Option<&contours::Source>,
     index: &PartitionIndex,
-) -> Vec<(f64, [f64; 2])> {
+    out: &'s mut Vec<(f64, [f64; 2], u8)>,
+) -> &'s [(f64, [f64; 2], u8)] {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Partitions);
+    out.clear();
     // Endpoints outrank authored junctions, which outrank geometric matches.
-    let mut values = vec![(0., [a.x, a.y], 2), (1., [b.x, b.y], 2)];
+    out.extend([(0., [a.x, a.y], 2), (1., [b.x, b.y], 2)]);
     if a.bulge == 0. {
         let dx = b.x - a.x;
         let dy = b.y - a.y;
@@ -291,7 +303,7 @@ fn partitions(
             if same_source || (dx * y - dy * x).abs() <= cross_tolerance {
                 let t = (x * dx + y * dy) / length;
                 if t > 0. && t < 1. {
-                    values.push((t, p.xy, u8::from(same_source)));
+                    out.push((t, p.xy, u8::from(same_source)));
                 }
             }
         }
@@ -312,27 +324,29 @@ fn partitions(
                 }
                 let distance = arc_distance(circle.center, first, xy, sign);
                 if distance > 0. && distance < span {
-                    values.push((distance / span, xy, 1));
+                    out.push((distance / span, xy, 1));
                 }
             }
         }
     }
-    let compare_xy =
-        |a: [f64; 2], b: [f64; 2]| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]));
-    values.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| compare_xy(a.1, b.1)));
-    values.dedup_by(|next, kept| {
-        if (next.2 == 2 && kept.2 == 2)
-            || (next.1[0] - kept.1[0]).hypot(next.1[1] - kept.1[1]) > contours::POSITION_EPS
-        {
-            return false;
-        }
-        // Resolve ties by coordinate so wall and cap traversals agree in either direction.
-        if next.2 > kept.2 || (next.2 == kept.2 && compare_xy(next.1, kept.1).is_lt()) {
-            *kept = *next;
-        }
-        true
-    });
-    values.into_iter().map(|(t, xy, _)| (t, xy)).collect()
+    if out.len() > 2 {
+        let compare_xy =
+            |a: [f64; 2], b: [f64; 2]| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]));
+        out.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| compare_xy(a.1, b.1)));
+        out.dedup_by(|next, kept| {
+            if (next.2 == 2 && kept.2 == 2)
+                || (next.1[0] - kept.1[0]).hypot(next.1[1] - kept.1[1]) > contours::POSITION_EPS
+            {
+                return false;
+            }
+            // Resolve ties by coordinate so wall and cap traversals agree in either direction.
+            if next.2 > kept.2 || (next.2 == kept.2 && compare_xy(next.1, kept.1).is_lt()) {
+                *kept = *next;
+            }
+            true
+        });
+    }
+    out
 }
 fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], features: &[Feature]) {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
@@ -384,10 +398,16 @@ fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], feature
         }
     }
 }
-fn ring_wire(cache: &mut Cache, ring: &Ring, z: f64, points: &PartitionIndex) -> Result<EdgeRing> {
+fn ring_wire(
+    cache: &mut Cache,
+    ring: &Ring,
+    z: f64,
+    points: &PartitionIndex,
+    scratch: &mut Vec<(f64, [f64; 2], u8)>,
+) -> Result<EdgeRing> {
     let mut edges = vec![];
     for (index, (a, b)) in ring.iter_segments().enumerate() {
-        let ts = partitions(a, b, ring.sources()[index].as_ref(), points);
+        let ts = partitions_into(a, b, ring.sources()[index].as_ref(), points, scratch);
         for pair in ts.windows(2) {
             edges.push(cache.edge(
                 Point3::new(pair[0].1[0], pair[0].1[1], z),
@@ -531,13 +551,21 @@ fn wall_patches(
     bands: &[Band],
     points: &PartitionIndex,
     cache: &mut Cache,
+    lower_scratch: &mut Vec<(f64, [f64; 2], u8)>,
+    upper_scratch: &mut Vec<(f64, [f64; 2], u8)>,
 ) -> Result<BTreeMap<SurfaceKey, Vec<Patch>>> {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::WallPatches);
     let mut groups: BTreeMap<SurfaceKey, Vec<Patch>> = BTreeMap::new();
     for band in bands {
         let lower = rings(&band.lower);
-        let upper = rings(&band.upper);
+        // Non-cone bands share one profile `Rc` for both faces; cloning the ring `Vec`
+        // only bumps `Rc`s (holes were already inverted once above).
+        let upper = if Rc::ptr_eq(&band.lower, &band.upper) {
+            lower.clone()
+        } else {
+            rings(&band.upper)
+        };
         if lower.len() != upper.len() {
             return Err(format!(
                 "varying profile changes contour ownership in z={}..{}",
@@ -551,6 +579,8 @@ fn wall_patches(
                     band.low, band.high
                 ));
             }
+            // One comparison per ring pair: the whole-ring path cannot change mid-ring.
+            let same = low.same_path(high);
 
             for (index, ((a, b), (c, d))) in
                 low.iter_segments().zip(high.iter_segments()).enumerate()
@@ -561,13 +591,14 @@ fn wall_patches(
                         band.low, band.high
                     ));
                 }
-                let lower = partitions(a, b, low.sources()[index].as_ref(), points);
+                let lower =
+                    partitions_into(a, b, low.sources()[index].as_ref(), points, lower_scratch);
                 // Non-cone bands share identical lower/upper rings: reuse the lower
                 // partitions instead of re-walking the same segment index twice.
-                let upper = if low.same_path(high) {
-                    lower.clone()
+                let upper = if same {
+                    lower
                 } else {
-                    partitions(c, d, high.sources()[index].as_ref(), points)
+                    partitions_into(c, d, high.sources()[index].as_ref(), points, upper_scratch)
                 };
                 if lower.len() != upper.len() {
                     return Err(format!(
@@ -680,7 +711,9 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
             }]);
         }
     }
-    let mut adjacent = HashMap::<usize, Vec<usize>>::new();
+    // Patches tile a grid, so unique wall edges run ~2x the patch count.
+    let mut adjacent: FxHashMap<usize, Vec<usize>> =
+        fx_map_with_capacity(patches.len().saturating_mul(2));
     for (index, patch) in patches.iter().enumerate() {
         for edge in patch.wire {
             adjacent.entry(edge.index).or_default().push(index);
@@ -696,7 +729,7 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
         let reversed = seed.reversed;
         // Tombstones preserve the former insertion order when choosing each wire's seed.
         let mut boundary = seed.wire.map(Some).to_vec();
-        let mut boundary_edges: HashMap<_, _> = seed
+        let mut boundary_edges: FxHashMap<_, _> = seed
             .wire
             .iter()
             .enumerate()
@@ -705,7 +738,7 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
         let mut strips = vec![seed.strip];
         // The former scan chose the earliest surviving patch adjacent to the
         // current boundary. Keep that order even when an edge is canceled.
-        let mut candidates = BinaryHeap::new();
+        let mut candidates = BinaryHeap::with_capacity(patches.len().saturating_mul(2));
         let enqueue = |edge, candidates: &mut BinaryHeap<_>| {
             candidates.extend(adjacent[&edge].iter().map(|&i| Reverse((i, edge))));
         };
@@ -735,7 +768,7 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
                 }
             }
         }
-        let mut outgoing = HashMap::<_, Vec<_>>::new();
+        let mut outgoing: FxHashMap<usize, Vec<usize>> = fx_map_with_capacity(boundary.len());
         for (i, edge) in boundary.iter().enumerate() {
             if let Some(edge) = edge {
                 outgoing
@@ -887,13 +920,28 @@ pub(super) fn assemble(bands: &[Band], features: &[Feature]) -> Result<Region> {
     propagate_cone_partitions(&mut points, bands, features);
     let mut cache = Cache::default();
     let mut faces = vec![];
+    // Reused across every `partitions_into` call so segment splitting allocates once.
+    let mut lower_scratch = Vec::new();
+    let mut upper_scratch = Vec::new();
     for cap in caps {
         for region in cap.profile {
             let (outer, holes) = region.into_parts();
-            let mut wires = vec![ring_wire(&mut cache, &outer, cap.z, &points)?];
+            let mut wires = vec![ring_wire(
+                &mut cache,
+                &outer,
+                cap.z,
+                &points,
+                &mut lower_scratch,
+            )?];
             for mut hole in holes {
                 hole.invert_direction_mut();
-                wires.push(ring_wire(&mut cache, &hole, cap.z, &points)?);
+                wires.push(ring_wire(
+                    &mut cache,
+                    &hole,
+                    cap.z,
+                    &points,
+                    &mut lower_scratch,
+                )?);
             }
             faces.push(Face {
                 rings: wires,
@@ -907,7 +955,15 @@ pub(super) fn assemble(bands: &[Band], features: &[Feature]) -> Result<Region> {
             });
         }
     }
-    for patches in wall_patches(bands, &points, &mut cache)?.into_values() {
+    for patches in wall_patches(
+        bands,
+        &points,
+        &mut cache,
+        &mut lower_scratch,
+        &mut upper_scratch,
+    )?
+    .into_values()
+    {
         faces.extend(merge(patches, &cache.topology)?);
     }
     Region::new(cache.topology, faces)
@@ -1013,18 +1069,20 @@ mod tests {
                     circles: vec![],
                 })
                 .collect(),
-            by_circle: HashMap::new(),
+            by_circle: FxHashMap::default(),
         };
-        let partitions = partitions(
+        let mut scratch = Vec::new();
+        let splits = partitions_into(
             PlineVertex::new(0., 0., 0.),
             PlineVertex::new(8., 6., 0.),
             None,
             &points,
+            &mut scratch,
         );
         assert_eq!(
-            partitions
-                .into_iter()
-                .map(|(_, point)| point)
+            splits
+                .iter()
+                .map(|(_, point, _)| *point)
                 .collect::<Vec<_>>(),
             [[0., 0.], junction, [8., 6.]]
         );
@@ -1051,17 +1109,19 @@ mod tests {
                 circles: vec![],
             })
             .collect(),
-            by_circle: HashMap::new(),
+            by_circle: FxHashMap::default(),
         };
         let split = |a: [f64; 2], b: [f64; 2]| {
-            partitions(
+            let mut scratch = Vec::new();
+            partitions_into(
                 PlineVertex::new(a[0], a[1], 0.),
                 PlineVertex::new(b[0], b[1], 0.),
                 Some(&source),
                 &points,
+                &mut scratch,
             )
-            .into_iter()
-            .map(|(_, xy)| xy)
+            .iter()
+            .map(|(_, xy, _)| *xy)
             .collect::<Vec<_>>()
         };
         assert_eq!(split(first, last), [first, junction, last]);
@@ -1099,11 +1159,12 @@ mod tests {
             .unwrap()
             .push(existing);
         propagate_cone_partitions(&mut index, &[band], &[feature]);
+        let mut scratch = Vec::new();
         for (ring, expected) in [(lower, existing), (upper, [0., 2.])] {
             let (a, b) = ring.iter_segments().next().unwrap();
-            let partition = partitions(a, b, ring.sources()[0].as_ref(), &index);
+            let partition = partitions_into(a, b, ring.sources()[0].as_ref(), &index, &mut scratch);
             assert_eq!(partition.len(), 3);
-            assert_eq!(partition[1], (0.5, expected));
+            assert_eq!((partition[1].0, partition[1].1), (0.5, expected));
         }
     }
 

@@ -1,7 +1,10 @@
 use super::writer::{List, Ref, StepResult, Writer};
-use crate::layered::brep::{Point3, Vector3};
+use crate::layered::brep::{FxHashMap, Point3, Vector3};
 use boardstudio_contracts::Pose3;
-use std::fmt::{self, Display};
+use std::{
+    cell::RefCell,
+    fmt::{self, Display},
+};
 
 impl Writer {
     pub(super) fn pose_placement(&mut self, pose: Pose3) -> StepResult<Ref> {
@@ -24,7 +27,7 @@ impl Writer {
     }
 
     fn direction(&mut self, v: Vector3) -> StepResult<Ref> {
-        let length = v.x.hypot(v.y).hypot(v.z);
+        let length = vector_length(v);
         if !length.is_finite() || length == 0. {
             return Err("non-finite or zero direction");
         }
@@ -86,11 +89,29 @@ impl Writer {
 
     pub(super) fn line(&mut self, start: Point3, end: Point3) -> StepResult<Ref> {
         let delta = end - start;
-        let magnitude = delta.x.hypot(delta.y).hypot(delta.z);
+        let magnitude = vector_length(delta);
         let origin = self.point(start)?;
         let axis = self.direction(delta)?;
         let vector = self.entity(format_args!("VECTOR('', {axis}, {})", Real(magnitude)));
         Ok(self.entity(format_args!("LINE('', {origin}, {vector})")))
+    }
+}
+
+/// Length of a 3D vector, with an exact fast path for axis-aligned grid edges.
+///
+/// `hypot` chains dominate STEP `DIRECTION`/`LINE` emission on rectilinear plates; an
+/// axis-aligned length is just the nonzero component (bit-identical to `hypot` — pinned
+/// by the byte-stable single-body STEP fixtures and stress export digests). NaN in any
+/// slot falls through to `hypot` via the `== 0.` comparisons.
+fn vector_length(v: Vector3) -> f64 {
+    if v.y == 0. && v.z == 0. {
+        v.x.abs()
+    } else if v.x == 0. && v.z == 0. {
+        v.y.abs()
+    } else if v.x == 0. && v.y == 0. {
+        v.z.abs()
+    } else {
+        v.x.hypot(v.y).hypot(v.z)
     }
 }
 
@@ -108,7 +129,7 @@ impl StackBuf {
     }
 }
 
-fn write_step_real(f: &mut fmt::Formatter<'_>, real: &str) -> fmt::Result {
+fn write_step_real(f: &mut impl fmt::Write, real: &str) -> fmt::Result {
     if let Some((mantissa, exponent)) = real.split_once('e') {
         f.write_str(mantissa)?;
         if !mantissa.contains('.') {
@@ -119,6 +140,40 @@ fn write_step_real(f: &mut fmt::Formatter<'_>, real: &str) -> fmt::Result {
     } else {
         f.write_str(real)
     }
+}
+
+// Memoized STEP real formatting: rectilinear plates repeat a few hundred distinct
+// coordinates across hundreds of thousands of entity fields. Pure-function memo, so
+// output stays byte-identical; the bound caps residency on long-lived worker threads.
+thread_local! {
+    static REAL_CACHE: RefCell<FxHashMap<u64, String>> = RefCell::new(FxHashMap::default());
+}
+
+const REAL_CACHE_BOUND: usize = 8192;
+
+fn format_step_real(value: f64) -> String {
+    use fmt::Write as _;
+    let mut stack = StackBuf {
+        buf: [0; 48],
+        len: 0,
+    };
+    let fallback;
+    let text = if write!(&mut stack, "{value:?}").is_ok() {
+        match stack.as_str() {
+            Ok(text) => text,
+            Err(_) => {
+                fallback = format!("{value:?}");
+                &fallback
+            }
+        }
+    } else {
+        fallback = format!("{value:?}");
+        &fallback
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    // `String` writes are infallible; normalization only adds '.'/'E'.
+    let _ = write_step_real(&mut out, text);
+    out
 }
 
 impl fmt::Write for StackBuf {
@@ -136,16 +191,21 @@ impl fmt::Write for StackBuf {
 
 impl Display for Real {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use fmt::Write as _;
-        let value = self.0;
-        let mut stack = StackBuf {
-            buf: [0; 48],
-            len: 0,
-        };
-        if write!(&mut stack, "{value:?}").is_ok() {
-            write_step_real(f, stack.as_str()?)
-        } else {
-            write_step_real(f, &format!("{value:?}"))
-        }
+        REAL_CACHE.with(|cache| {
+            if let Ok(borrowed) = cache.try_borrow()
+                && let Some(hit) = borrowed.get(&self.0.to_bits())
+            {
+                return f.write_str(hit);
+            }
+            let formatted = format_step_real(self.0);
+            let result = f.write_str(&formatted);
+            if let Ok(mut cache) = cache.try_borrow_mut() {
+                if cache.len() > REAL_CACHE_BOUND {
+                    cache.clear();
+                }
+                cache.insert(self.0.to_bits(), formatted);
+            }
+            result
+        })
     }
 }

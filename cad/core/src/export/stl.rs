@@ -1,10 +1,13 @@
 use crate::{
-    layered::{brep::Point3, tessellation},
+    layered::{
+        brep::{Point3, fx_map_with_capacity, fx_set_with_capacity},
+        tessellation,
+    },
     mesh::{degraded_triangle_normal, place_triangle},
     model::{ExactModel, shell_signed_volume},
 };
 use boardstudio_contracts::{ExportMeshOptions, StlVerificationReport};
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::hash_map::Entry;
 
 const HEADER: &[u8] = b"BoardStudio binary STL; units=mm; watertight=true";
 type Vertex = [f32; 3];
@@ -32,6 +35,7 @@ pub fn export_stl_with_report(
         let meshes =
             tessellation::tessellate(topology, faces, options.deflection_mm, options.angular_rad)
                 .map_err(|error| format!("STL body shell {shell_index}: {error}"))?;
+        facets.reserve(meshes.iter().map(|mesh| mesh.triangles.len()).sum());
         let start = facets.len();
         for (index, points) in meshes
             .iter()
@@ -93,14 +97,18 @@ pub fn export_stl_with_report(
     bytes.extend_from_slice(HEADER);
     bytes.resize(80, 0);
     bytes.extend_from_slice(&triangles.to_le_bytes());
+    // One 50-byte record per triangle (normal + 3 vertices + zero attribute flags):
+    // a single memcpy instead of thirteen `extend_from_slice` calls.
     for (vertices, normal) in facets {
-        for value in [normal, vertices[0], vertices[1], vertices[2]]
-            .into_iter()
-            .flatten()
-        {
-            bytes.extend_from_slice(&value.to_le_bytes());
+        let mut record = [0u8; 50];
+        for (slot, value) in record.as_chunks_mut::<4>().0.iter_mut().zip(
+            [normal, vertices[0], vertices[1], vertices[2]]
+                .into_iter()
+                .flatten(),
+        ) {
+            *slot = value.to_le_bytes();
         }
-        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&record);
     }
     Ok((
         bytes,
@@ -132,7 +140,7 @@ fn validate_manifold(
     let mut opposite = vec![usize::MAX; corner_count];
     let mut vertices = Vec::with_capacity(corner_count);
     {
-        let mut edges = HashMap::with_capacity(corner_count / 2);
+        let mut edges = fx_map_with_capacity(corner_count / 2);
         for [a, b, c] in triangles {
             for (start, end) in [(a, b), (b, c), (c, a)] {
                 if start == end {
@@ -169,7 +177,7 @@ fn validate_manifold(
     let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::ManifoldVertices);
     // Cross each outgoing edge, then take the next edge of its opposite triangle.
     // This walks a cycle around the vertex. A second cycle means a pinched vertex.
-    let mut visited = HashSet::with_capacity(triangle_count / 2);
+    let mut visited = fx_set_with_capacity(triangle_count / 2);
     for (corner, vertex) in vertices.into_iter().enumerate() {
         if opposite[corner] == usize::MAX {
             continue;
