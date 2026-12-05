@@ -113,8 +113,50 @@ Locked from native `case_export_bench` + Radeon 780M `Stress 200`/`Stress 625` t
 
 ---
 
+## Wave 4 — Template-Aware Batching, Scheduling, Worker Board Packet & Open Path (3 Disjoint Parallel Lanes)
+
+Locked from Claude Opus 5.5 High read-only research on post-Wave 3 Radeon 780M traces (`c92a24f6e`):
+- Cold-Case LoAF is one synchronous `canvas_init` task (`252 ms` on Stress 625, `110 ms` on Stress 200), ~75–80% of which repeats per-instance copies, hashing, edge extraction, and contact-shadow rasterization across ~1,250 identical switch/keycap meshes.
+- `router.rs` chains shader warm-up behind the `370–800 ms` worker join (and misses the no-shadow directional light variant used by live gasket preview/section/wireframe), causing `71–111 ms` `warm_programs` or `79–85 ms` `first_draw` stalls and `~60 ms` gasket-drag first-Move.
+- `preview_pcb_worker_rtt` cold-boots an unprewarmed preview worker lane and repeats footprint rendering + pad tessellation across 625 identical switches; `Session::open` runs `prepare_open` twice (`131 ms` `open_document` on Stress 625); Split 42 runs 21 CAD bodies serially on `w0`.
+
+### Lane 4A: Renderer Template-Aware Batches, Exact Shadow Cuts & No-Shadow Warm-Up (Antigravity / `gemini-4-hydrogen` High)
+- **Owned files (strictly disjoint):**
+  - `renderer/src/wasm.rs`, `renderer/src/wasm/{render,scene,ground,edges,gpu_mesh,live_preview_tests}.rs`, `renderer/src/contact_shadow.rs`
+  - `web/crates/host/src/renderer_host/web/{packets,scene}.rs`, `web/crates/host/src/renderer_host/body_patch.rs`
+- **Deliverables:**
+  1. Add renderer sub-spans (`bs:shadow_raster`, `bs:shadow_expand`, `bs:batch_edges`, `bs:body_edges`, `bs:mesh_fingerprint`).
+  2. Template-aware batching + template-once wire transport (`packets.rs` -> `wasm.rs`): forward model `geometry_hash`, compute `edge_segments_from_triangles` once per unique template + transform per member, fingerprint by `(template_hash, transform)`, and drop redundant `all_triangles.clone()`.
+  3. Exact contact-shadow cuts (`ground.rs`, `contact_shadow.rs`): run coverage check before lazy `shadow_triangles()` expansion and prefilter vertical walls / above-z-cap triangles once per template/batch while keeping the contact-shadow grid bit-identical.
+  4. Warm the no-shadow directional-light material variant in `warm_programs_step` (or keep a cleared shadow texture bound during live preview) and accelerate first-pick lazy chunk construction so gasket-drag first-Move drops substantially with zero visual diff.
+
+### Lane 4B: Scheduling, Shader Warm-Up Decoupling & Multi-Lane Worker Prewarm (Codex / `gpt-6.2-sol` High)
+- **Owned files (strictly disjoint):**
+  - `web/src/shell/router.rs`
+  - `web/crates/host/src/renderer_host/web.rs`, `web/crates/host/src/renderer_host/web/canvas.rs`
+  - `web/crates/case/src/cad_presentation.rs`
+  - `web/crates/runtime/src/runtime/{state,exports,projects}.rs`, `web/crates/runtime/src/runtime/sources/accepted_mechanical.rs`
+- **Deliverables:**
+  1. Decouple scratch-canvas shader warm-up from `join(prefetch_pcb_preview, prefetch_accepted_mechanical_settings)` in `router.rs` so warm-up runs concurrently and survives intra-project non-3D tab switches (while cancelling cleanly on project close / `session_epoch` change / `use_drop`), and eliminate unnecessary 25 ms mount sleep in `canvas.rs` when a warmed/warming canvas is ready.
+  2. Prewarm **both** mechanical and preview-PCB worker lanes early at project open so the preview lane never cold-boots a 5.7 MB WASM module inside `preview_pcb_worker_rtt`.
+  3. Idle-prewarm CAD worker `w1` (after `w0` is warm, never cold-spawning on the critical path) so Split 42's 21 CAD bodies parallelize across 2 warm workers.
+
+### Lane 4C: Worker `board_packet` / `preview_pcb` & Single-Pass `prepare_open` (Muse / `muse-spark-1.3` Max)
+- **Owned files (strictly disjoint):**
+  - `renderer/board-mesh/`
+  - `web/crates/worker-host/src/accepted_mechanical.rs`, `web/crates/worker-host/src/accepted_mechanical/{board_packet,preview_metadata}.rs`
+  - `core/crates/artifact/src/artifact/kicad/`
+  - `core/crates/engine/tests/workspace_perf_bench.rs`
+  - `application/src/session/persistence.rs`, `core/crates/engine/src/{dispatch,lib}.rs`
+- **Deliverables:**
+  1. Eliminate duplicate `prepare_open` in `Session::open` (`persistence.rs`, `dispatch.rs`) and redundant double `refresh_resolved` in `recompute` (`dispatch.rs`, `lib.rs`) with identical error messages and session semantics.
+  2. Add native `board_packet` benchmark rows (`Split 42`, `Stress 200`, `Stress 625`) in `workspace_perf_bench.rs`, optimize `preview_pcb` footprint caching / avoid redundant `.kicad_pcb` text round-trip on preview (keeping KiCad export byte-identical), and deduplicate repeated pad-shape tessellation in `renderer/board-mesh/` with visual & geometric parity.
+
+---
+
 ## Wave Status Tracker
 - [x] **Wave 0** — Lanes 0A (`705edb42c`), 0B (`21f4c8d78`) + GPU boot (`452 ms`), Stress 200 (`170 ms` open / `334 ms` cold Case), Stress 625 (`402 ms` open / `627 ms` cold Case) & native stress baselines
 - [x] **Wave 1** — Lanes 1A (`79fcda336`, `546c6371e`), 1B (`7c09424f6` — Stress 625 print `31,469 → 90.6 ms` / 347×), 1C+1D (`086b5b2d4` — Stress 625 rigid closure `78.5/77.3 → 21.5/4.7 ms` / 16.6× warm, bit-identical digests) + Split 42 `settle=1000` `Layout 2D→3D` & `Layout 3D→Case` LoAFs eliminated (`0.0 ms`) + Sonnet 5.5 High review & Medium fixes
 - [x] **Wave 2** — Lanes 2B (`10f4db8bc`, `9669e582d` — dropped `keycap-legend:` CAD bodies, `DejaVuSans.ttf`, `lyon`/`ttf-parser`; `boardstudio_cad_wasm_bg.wasm` now `7,942 KiB` raw / `2,795 KiB` gz), 2A (`c2171f521` — shared `keycap_roof` + `OffscreenCanvas` 2D legend atlas + single-draw-call WebGL2 decal shader, deleted 5×7 `glyph.rs`), Pass XD (`53af03f`), 2C (`98217b089` — exact-first Case CAD + preserved partial `SCRATCH_WARMING` + single-sequence `gasket-drag`) + Opus 5.5 High review fixes (`2e3be6a4` — Blocker B1 V-flip with WebGL2 pixel test, M1/M2/M3/L1/L2/L3/L6/L7) + `{ willReadFrequently: true }` (`bs:scene_packet` `22.1 → 8.6 ms`) & `gasket-drag` pointer-capture fix (`66.8 ms` median). GPU verified: Split 42 `settle=1000` 0.00 ms `postMaxLoafMs`/`settleMaxLoafMs` across all rows; Stress 200 cold Case `333.9 → 263.1 ms` (-21%), `Layout 3D → Keycaps 3D` `45.5 ms` (`0.0 ms` LoAF); Stress 625 cold Case `626.6 → 575.9 ms`, `Layout 3D → Keycaps 3D` `62.4 ms`, zero crash/OOM.
 - [x] **Wave 3** — Lanes 3A-1 (`7f44a8baf` — calibrated `plan_preview_batches` to eliminate 428 ms cold `w1`/`w2` over-spill, zero-dep binary `f64` PCB drill-pair codec cutting isolated WASM decode `11.11 → 0.48 ms` on Stress 200 / `50.36 → 2.41 ms` on Stress 625, and `core/crates/mechanical` compile `13.46 → 4.15 ms` / mechanical checks `3.23 → 0.59 ms` with bit-identical closure digests), 3A-2 (`3131ba84f` — merged GPU `MeshBatch` draws for repeated keycaps/switches/components, cold-mount `set_state`/`apply_state_inner`/`accept_body_patch` coalescing, O(1) `board_finalize`, O(N) `board.models` lookup, shared `Float32Array` dedupe in `packets.rs`), 3A-3 (`a131c41e0` — `FxHasher` BRep/tessellation/STL manifold validation, zero-clone topology partitions, memoized STEP `Real` formatting & axis-aligned fast path; interleaved 3×9 native `case_export_bench` -28% across all assemblies: Stress 625 export `134.5 → 96.8 ms`, STEP `26.3 → 16.3 ms` -38%, STL `72.6 → 53.3 ms` -27%, all 59 body digests bit-identical) + two Codex Sol (`gpt-6.2-sol` High) read-only reviews with all 17 findings fixed (`6062f1e`, `4b33438b`, 20/20 Chrome WebGL2 renderer tests, 425/425 `cad-test`, full `scripts/check.py` exit 0) + release Radeon 780M GPU verified (3-run medians): Stress 625 cold `w1`/`w2` boot `428.8/427.9 → 0.0/0.0 ms`, `first_draw` `122.0 → 28.2 ms` (`6.9 ms` warmed), `shadow_pass` `22.2 → 0.4 ms` (55×), `build_scene` `61.2 → 28.5 ms`, `board_finalize` `33.9 → 0.0 ms`, cold Case `stableMs` `727.1 → 649.7 ms` (5-step cold tour `1782.5 → 1610.9 ms`, -172 ms), warm Case `65.4 → 31.9 ms` (`0.0 ms` LoAF), `Layout 2D → 3D` `stableMs` `610.7 → 409.6 ms` (-201 ms), `Layout 3D → Case` `106.5 → 72.3 ms`; Stress 200 5-step cold tour `1111.7 → 987.7 ms` (-124 ms), `Layout 3D → Case` `107.8 → 82.5 ms` (`stableMs` `168.9 → 121.6 ms`), pan `31.1 → 23.6 ms`; Split 42 `settle=1000` cold Case `stableMs` `270.0 → 235.2 ms`, `first_draw` `11.7 → 2.5 ms` (4.7×), warm Case `contentMs` `38.9 → 29.3 ms` (`0.0 ms` LoAF), `gasket-drag` `59.94 ms`.
+- [ ] **Wave 4** — Lanes 4A, 4B, 4C (template-aware batching & exact shadow cuts, shader warm-up & multi-lane worker prewarm, `board_packet`/`preview_pcb` & single `prepare_open`) + merge + Sol 6.2 High review + full checks + release GPU benchmarks
