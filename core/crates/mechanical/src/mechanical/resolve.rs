@@ -1007,14 +1007,10 @@ fn resolve_inner(
         resolver.result.diagnostics.push(finding);
     }
     for shell in &mut resolver.result.case.bodies {
-        // Gasket motion still evaluates the legacy seats and retaining shells.
-        if !gasket
-            && matches!(
-                shell.body.effective_role(),
-                BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
-            )
-            && shell.body.gasket.is_none()
-            && shell.body.pcb_source.is_none()
+        if matches!(
+            shell.body.effective_role(),
+            BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
+        ) && shell.body.pcb_source.is_none()
             && let Err(message) =
                 compilers::exact_lowering::ensure_ops_shell(shell, &mut fillet_ops)
         {

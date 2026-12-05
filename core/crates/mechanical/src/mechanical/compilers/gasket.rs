@@ -142,8 +142,8 @@ impl ArchitectureCompiler for GasketCompiler {
 /// [`lower_pending_exact_shells`](super::two_piece::lower_pending_exact_shells):
 /// this only stages stock, cavity, and [`BodyOp::StepRabbet`](crate::model::BodyOp)
 /// ops here, while mounts, features, and openings lower from the built bodies
-/// themselves at the end of Stage 3. Bodies without a lip or magnetic step
-/// keep their legacy representation untouched.
+/// themselves at the end of Stage 3. Housings without a lip or magnetic step
+/// use the shared shell lowering at that stage.
 fn exact_shell_ops_for_lip_step(
     compiler: &GasketCompiler,
     ctx: &CompileContext<'_>,

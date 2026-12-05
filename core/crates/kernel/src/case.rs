@@ -5,7 +5,7 @@
 use crate::geometry::automatic::fillet_case_ring;
 use crate::geometry2d::polygon_path;
 use crate::model::{
-    CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, ExactRing, PreparedCaseAssemblyIR,
+    CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, ExactRing, Gasket, PreparedCaseAssemblyIR,
     PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, Vec2,
 };
 use boardstudio_contracts::{
@@ -137,15 +137,7 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
                 cavities = rounded;
             }
             if let Some(gasket) = &ir.body.gasket {
-                let groove_outer = offset_single(&outer, -gasket.inset, &ir.body.id)?;
-                let groove_inner =
-                    offset_single(&outer, -(gasket.inset + gasket.width), &ir.body.id)?;
-                for mut groove in groove_outer {
-                    let mut holes: Vec<_> = groove_inner
-                        .iter()
-                        .filter(|inner| inner.iter().all(|&point| polygon_contains(&groove, point)))
-                        .cloned()
-                        .collect();
+                for (mut groove, mut holes) in gasket_profiles(&outer, gasket, &ir.body.id)? {
                     if let Some(radius) = ir.body.cavity_corner_radius
                         && gasket.width > 2.0 * radius
                         && let Some(rounded) = fillet_profile(&groove, &holes, &outer, radius, true)
@@ -280,6 +272,27 @@ fn clean_unoffset_contours(
 
 type ProfileRegion = (Vec<Vec2>, Vec<Vec<Vec2>>);
 type ExactProfileRegion = (ExactRing, Vec<ExactRing>);
+
+/// Derive the annular rim cuts shared by legacy preparation and BodyOp lowering.
+pub fn gasket_profiles(
+    exterior: &[Vec2],
+    gasket: &Gasket,
+    id: &str,
+) -> Result<Vec<ProfileRegion>, String> {
+    let outer = offset_single(exterior, -gasket.inset, id)?;
+    let inner = offset_single(exterior, -(gasket.inset + gasket.width), id)?;
+    Ok(outer
+        .into_iter()
+        .map(|groove| {
+            let holes = inner
+                .iter()
+                .filter(|inner| inner.iter().all(|&point| polygon_contains(&groove, point)))
+                .cloned()
+                .collect();
+            (groove, holes)
+        })
+        .collect())
+}
 
 pub fn fillet_profile(
     exterior: &[Vec2],
@@ -431,19 +444,8 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
                 "Case body '{id}' wall height and thickness must be positive"
             ));
         }
-        if let Some(gasket) = &body.gasket
-            && (!gasket.inset.is_finite()
-                || !gasket.width.is_finite()
-                || !gasket.depth.is_finite()
-                || gasket.inset < 0.0
-                || gasket.width <= 0.0
-                || gasket.depth <= 0.0
-                || gasket.inset + gasket.width >= thickness
-                || gasket.depth >= height)
-        {
-            return Err(format!(
-                "Case body '{id}' gasket groove must fit within the wall rim"
-            ));
+        if let Some(gasket) = &body.gasket {
+            validate_gasket(id, gasket, thickness, height)?;
         }
     }
     validate_features_and_openings(body)?;
@@ -478,6 +480,28 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+pub fn validate_gasket(
+    id: &str,
+    gasket: &Gasket,
+    wall_thickness: f64,
+    wall_height: f64,
+) -> Result<(), String> {
+    if !gasket.inset.is_finite()
+        || !gasket.width.is_finite()
+        || !gasket.depth.is_finite()
+        || gasket.inset < 0.0
+        || gasket.width <= 0.0
+        || gasket.depth <= 0.0
+        || gasket.inset + gasket.width >= wall_thickness
+        || gasket.depth >= wall_height
+    {
+        return Err(format!(
+            "Case body '{id}' gasket groove must fit within the wall rim"
+        ));
     }
     Ok(())
 }

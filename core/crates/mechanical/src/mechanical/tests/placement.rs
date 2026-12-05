@@ -601,11 +601,8 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
     let assembly = crate::mechanical::resolve(&doc, &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let shell = body(&assembly, "bottom");
-    let port = shell
-        .body
-        .openings
-        .as_ref()
-        .unwrap()
+    let openings = body_openings(shell);
+    let port = openings
         .iter()
         .find(|opening| {
             opening.points.len() == 4
@@ -691,8 +688,8 @@ fn internal_default_hardware_follows_the_retainer_process() {
         );
         let top_case = body(&assembly, "top-case");
         assert_eq!(top_case.body.role, Some(BodyRole::TopCase));
-        assert!(top_case.body.features.iter().flatten().any(|feature| {
-            matches!(feature, CaseFeature::RoundSeat { id, .. } if id.starts_with(seat))
+        assert!(BodyDetails::read_features(&top_case.body).any(|detail| {
+            matches!(detail.feature.as_ref(), CaseFeature::RoundSeat { id, .. } if id.starts_with(seat))
         }));
         assert_eq!(
             assembly

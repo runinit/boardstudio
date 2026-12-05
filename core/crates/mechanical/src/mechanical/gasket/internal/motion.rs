@@ -1,6 +1,7 @@
 //! Clearance of vertically swept moving bodies against finalized case material.
 use super::super::shared::*;
 use super::constants::*;
+use crate::case::readers::BodyDetails;
 use crate::geometry::BooleanOverlayRule::{self, Difference, Intersect, Union};
 use crate::geometry2d::{
     FloatPath, aabbs_overlap, contour_bounds, convex_hull, iter_bounds, points_bounds,
@@ -513,6 +514,7 @@ fn circle(at: Vec2, radius: f64, material: bool) -> FloatPath {
 
 fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
     let body = &prepared.body;
+    let details = BodyDetails::new(prepared);
     let base = body.z.unwrap_or(0.0);
     let (slab_bottom, slab_top) = crate::mechanical::datums::plate_stock_range(body);
     let wall_height = body.wall_height.unwrap_or(0.0);
@@ -557,6 +559,20 @@ fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
                 ));
             }
         }
+        if let Some(gasket) = &body.gasket {
+            let (low, high) = if body.kind == CaseKind::Lid {
+                (wall_bottom, wall_bottom + gasket.depth)
+            } else {
+                (wall_top - gasket.depth, wall_top)
+            };
+            sections.extend(region.gaskets.iter().map(|groove| {
+                let profile = std::iter::once(&groove.outer)
+                    .chain(&groove.holes)
+                    .map(|points| polygon_path(points))
+                    .collect();
+                Section::new(low, high, profile, Difference)
+            }));
+        }
     }
     let mut mount_cuts = Vec::new();
     for mount in prepared.regions.iter().flat_map(|region| &region.mounts) {
@@ -589,21 +605,21 @@ fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
             Difference,
         ));
     }
-    for feature in body.features.iter().flatten() {
+    for detail in &details.features {
         if let CaseFeature::SupportPrism {
             id,
             points,
             z,
             height,
-        } = feature
+        } = detail.feature.as_ref()
         {
             sections
                 .push(Section::new(*z, z + height, vec![polygon_path(points)], Union).support(id));
         }
     }
     sections.extend(mount_cuts);
-    for feature in body.features.iter().flatten() {
-        let (at, z, height, radius) = match feature {
+    for detail in &details.features {
+        let (at, z, height, radius) = match detail.feature.as_ref() {
             CaseFeature::RoundSeat {
                 at,
                 z,
@@ -628,7 +644,8 @@ fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
             Difference,
         ));
     }
-    sections.extend(body.openings.iter().flatten().map(|opening| {
+    sections.extend(details.openings.iter().map(|detail| {
+        let opening = &detail.opening;
         Section::new(
             opening.z,
             opening.z + opening.height,
@@ -1649,11 +1666,11 @@ pub(super) fn clear_foam(
         .bodies
         .iter()
         .filter(|body| matches!(body.body.id.as_str(), "bottom" | "top-case"))
-        .flat_map(|body| body.body.features.iter().flatten())
-        .filter_map(|feature| match feature {
+        .flat_map(|body| BodyDetails::read_features(&body.body))
+        .filter_map(|detail| match detail.feature.into_owned() {
             CaseFeature::SupportPrism {
                 points, z, height, ..
-            } => Some((points.clone(), *z, *z + *height)),
+            } => Some((points, z, z + height)),
             _ => None,
         })
         .collect();
@@ -1724,6 +1741,85 @@ pub(super) fn clear_foam(
 mod tests {
     use super::*;
     use crate::geometry2d::inside_outline;
+    use crate::mechanical::compilers::exact_lowering::{FilletOps, ensure_ops_shell};
+    use crate::test_support::{prepare_body, rectangle};
+
+    #[test]
+    fn gasket_rim_ops_preserve_cut_material_in_trays_and_lids() {
+        let has_arcs = |ring: &ExactRing| {
+            ring.segments
+                .iter()
+                .any(|segment| matches!(segment, RingSegment::Arc { .. }))
+        };
+        for (kind, groove_band) in [(CaseKind::Tray, (7.5, 8.0)), (CaseKind::Lid, (0.0, 0.5))] {
+            for radius in [None, Some(0.4), Some(0.75)] {
+                let mut through_hole = rectangle(2.0, 15.0, 4.5, 20.0);
+                through_hole.hole = true;
+                let mut shell = CaseIR {
+                    revision: 0,
+                    contours: vec![rectangle(0.0, 0.0, 60.0, 40.0), through_hole],
+                    body: CaseBody {
+                        id: "gasket-rim".into(),
+                        kind: kind.clone(),
+                        thickness: 2.0,
+                        wall_thickness: Some(4.0),
+                        wall_height: Some(6.0),
+                        cavity_corner_radius: radius,
+                        gasket: Some(Gasket {
+                            inset: 1.0,
+                            width: 1.5,
+                            depth: 0.5,
+                        }),
+                        ..CaseBody::default()
+                    },
+                };
+                let legacy = prepare_body(&shell);
+                let mut fillets = FilletOps::default();
+                ensure_ops_shell(&mut shell, &mut fillets).unwrap();
+                let lowered = prepare_body(&shell);
+                assert!(lowered.body.gasket.is_none());
+                assert_eq!(BodyDetails::new(&lowered).gasket_groove_depth, Some(0.5));
+                let mut clipper = crate::geometry::OutlineClipper::default();
+                let old = sections(&legacy);
+                let new = sections(&lowered);
+                for (low, high) in [groove_band, (3.0, 4.0)] {
+                    let band = ZRange::new(low, high);
+                    let a = section_material(old.iter(), band, &mut clipper);
+                    let b = section_material(new.iter(), band, &mut clipper);
+                    assert!(!a.is_empty());
+                    assert!(
+                        combine(&a, &b, Difference).is_empty()
+                            && combine(&b, &a, Difference).is_empty(),
+                        "{kind:?} radius {radius:?}, band {low}..{high}"
+                    );
+                }
+                fillets.apply(&mut shell.body);
+                let published = prepare_body(&shell);
+                let arcs_expected = radius == Some(0.4);
+                assert!(published.body.ops.iter().any(|op| matches!(op,
+                    BodyOp::SubtractPrism { id, ring, z_min, z_max, .. }
+                        if id.starts_with("gasket-groove:") && (*z_min, *z_max) == groove_band
+                            && has_arcs(ring) == arcs_expected
+                )));
+                assert!(published.body.ops.iter().any(|op| matches!(op,
+                    BodyOp::Extrude { id, outer, z_min, z_max, .. }
+                        if id.starts_with("gasket-groove-inner:") && (*z_min, *z_max) == groove_band
+                            && has_arcs(outer) == arcs_expected
+                )));
+            }
+        }
+    }
+
+    fn support(id: &str, points: &[Vec2], z_min: f64, z_max: f64) -> BodyOp {
+        BodyOp::UnionPrism {
+            id: id.into(),
+            ring: ExactRing::from_polygon(points),
+            z_min,
+            z_max,
+            semantic: None,
+            allow_exterior: false,
+        }
+    }
 
     fn rectangle_build() -> (ProjectDoc, Vec<Contour>) {
         let input: serde_json::Value = serde_json::from_str(include_str!(
@@ -1871,8 +1967,17 @@ mod tests {
             .unwrap();
         // Hold the finalized floor fixed. Normal resolution lowers the floor to
         // fit known components, which would conceal a regression in the sweep.
-        floor.body.z = Some(-7.1);
-        floor.body.thickness = 2.5;
+        for op in &mut floor.body.ops {
+            match op {
+                BodyOp::Extrude { id, z_min, .. } if id.starts_with("shell-stock:") => {
+                    *z_min = -7.1
+                }
+                BodyOp::SubtractPrism { id, z_min, .. } if id.starts_with("cavity:") => {
+                    *z_min = -4.6
+                }
+                _ => {}
+            }
+        }
         let mut config = document.mechanical.clone().unwrap();
         config.gasket_travel = Some(0.5);
         let settings = config.internal_gasket.as_ref().unwrap();
@@ -1916,25 +2021,11 @@ mod tests {
             .iter()
             .position(|body| body.body.id == "bottom")
             .unwrap();
-        let support = |top| CaseFeature::SupportPrism {
-            id: "hard-stop:0".into(),
-            points: rectangle(20.0, 20.0, 24.0, 24.0).points,
-            z: -1.8,
-            height: top + 1.8,
-        };
-        assembly.case.bodies[bottom]
-            .body
-            .features
-            .get_or_insert_with(Vec::new)
-            .push(support(-1.7));
+        let points = rectangle(20.0, 20.0, 24.0, 24.0).points;
+        let hard_stop = |top| support("hard-stop:0", &points, -1.8, top);
+        assembly.case.bodies[bottom].body.ops.push(hard_stop(-1.7));
         validate(config, settings, &assembly, &[]).unwrap();
-        *assembly.case.bodies[bottom]
-            .body
-            .features
-            .as_mut()
-            .unwrap()
-            .last_mut()
-            .unwrap() = support(-1.69);
+        *assembly.case.bodies[bottom].body.ops.last_mut().unwrap() = hard_stop(-1.69);
         let error = validate(config, settings, &assembly, &[]).unwrap_err();
         assert!(
             error.contains("pcb-reference collides with bottom during downward travel"),
@@ -2027,34 +2118,12 @@ mod tests {
             .find(|b| b.body.id == "bottom")
             .unwrap()
             .body
-            .features
-            .as_mut()
-            .unwrap()
+            .ops
             .extend([
-                CaseFeature::SupportPrism {
-                    id: "foam-support".into(),
-                    points: square(30.),
-                    z: 0.5,
-                    height: 1.0,
-                },
-                CaseFeature::SupportPrism {
-                    id: "bottom-foam-support".into(),
-                    points: square(40.),
-                    z: -2.5,
-                    height: 0.5,
-                },
-                CaseFeature::SupportPrism {
-                    id: "travel-only".into(),
-                    points: square(60.),
-                    z: 3.1,
-                    height: 0.1,
-                },
-                CaseFeature::SupportPrism {
-                    id: "above-foam".into(),
-                    points: square(50.),
-                    z: 4.,
-                    height: 0.3,
-                },
+                support("foam-support", &square(30.), 0.5, 1.5),
+                support("bottom-foam-support", &square(40.), -2.5, -2.),
+                support("travel-only", &square(60.), 3.1, 3.2),
+                support("above-foam", &square(50.), 4., 4.3),
             ]);
         assert!(
             validate(config, settings, &assembly, &[])
@@ -2111,15 +2180,8 @@ mod tests {
             .find(|b| b.body.id == "bottom")
             .unwrap()
             .body
-            .features
-            .as_mut()
-            .unwrap()
-            .push(CaseFeature::SupportPrism {
-                id: "pcb-collision".into(),
-                points: square(70.),
-                z: -1.,
-                height: 2.,
-            });
+            .ops
+            .push(support("pcb-collision", &square(70.), -1., 1.));
         clear_foam(config, settings, &mut assembly).unwrap();
         assert!(
             validate(config, settings, &assembly, &[])

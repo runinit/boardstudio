@@ -2,6 +2,7 @@
 use crate::support::query::{arr, ids};
 use crate::support::session::{resolve_mechanical, resolve_request};
 use boardstudio_core::{CoreEngine, model::*};
+use boardstudio_core_kernel::case::readers::BodyDetails;
 use serde_json::{Value, json};
 
 fn prepare(ir: CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
@@ -320,10 +321,8 @@ fn adoption_reachability_countersunk_hardware_still_emits_contained_surface_seat
     let hardware = &case["request"]["document"]["mechanical"]["internalGasket"]["hardware"];
     assert_eq!(hardware["headProfile"], "countersunk");
     assert_eq!(hardware["lengthDatum"], "overall");
-    let features = prepared.body.features.unwrap();
-    let heads: Vec<_> = features
-        .iter()
-        .filter_map(|feature| match feature {
+    let heads: Vec<_> = BodyDetails::read_features(&prepared.body)
+        .filter_map(|detail| match detail.feature.into_owned() {
             CaseFeature::ConicalSeat {
                 at,
                 z,
@@ -336,8 +335,8 @@ fn adoption_reachability_countersunk_hardware_still_emits_contained_surface_seat
         .collect();
     assert_eq!(heads.len(), 4);
     for (at, z, height, diameter) in heads {
-        assert_eq!(Some(*z), prepared.body.z);
-        assert!(*z + height < z + prepared.body.thickness);
+        assert_eq!(Some(z), prepared.body.z);
+        assert!(z + height < z + prepared.body.thickness);
         let radius = diameter / 2.;
         // This retained source has a rectangular floor; every head fits inside it.
         for axis in [0, 1] {
@@ -372,21 +371,16 @@ fn adoption_reachability_countersunk_hardware_still_emits_contained_surface_seat
 #[test]
 fn adoption_reachability_deeper_insert_seats_still_start_at_the_part_surface() {
     let (_, _, prepared) = adoption_reachability_case("sealed-round-seat");
-    let seats: Vec<_> = prepared
-        .body
-        .features
-        .as_ref()
-        .unwrap()
-        .iter()
-        .filter_map(|feature| match feature {
+    let seats: Vec<_> = BodyDetails::read_features(&prepared.body)
+        .filter_map(|detail| match detail.feature.into_owned() {
             CaseFeature::RoundSeat { z, height, .. } => Some((z, height)),
             _ => None,
         })
         .collect();
     assert_eq!(seats.len(), 4);
     for (z, height) in seats {
-        assert_eq!(Some(*z), prepared.body.z);
-        assert_eq!(*height, 5.);
+        assert_eq!(Some(z), prepared.body.z);
+        assert_eq!(height, 5.);
         assert_eq!(prepared.body.thickness - height, 1.5);
     }
 }
@@ -405,11 +399,14 @@ fn authored_opening_geometry_survives_tray_preparation() {
             164.,
         ),
     ] {
-        let (fixture, case, prepared) = adoption_reachability_case(id);
+        let (fixture, case, mut prepared) = adoption_reachability_case(id);
         let prototype: PreparedCaseIR = serde_json::from_str(original).unwrap();
-        let openings = prepared.body.openings.as_ref().unwrap();
+        let details = BodyDetails::new(&prepared);
+        let openings = &details.openings;
         let source = prototype.body.openings.as_ref().unwrap();
+        assert!(openings.len() >= source.len(), "{id}");
         for (actual, expected) in openings.iter().zip(source) {
+            let actual = &actual.opening;
             assert_eq!(actual.points, expected.points, "{id}");
             assert_eq!(actual.height, expected.height, "{id}");
             assert!(actual.z > prepared.body.z.unwrap(), "{id}");
@@ -422,38 +419,36 @@ fn authored_opening_geometry_survives_tray_preparation() {
             case["expectedBackend"]["removedVolumeMm3"], removed_volume,
             "{id}"
         );
-        let mut body = serde_json::to_value(&prepared).unwrap();
-        body["body"]["openings"] = json!(&openings[source.len()..]);
+        // Compare the base body after stripping just the prototype's cuts.
+        let mut opening_index = 0;
+        prepared.body.ops.retain(|op| {
+            if !op.id().starts_with("opening:") {
+                return true;
+            }
+            opening_index += 1;
+            opening_index > source.len()
+        });
+        let mut opening_index = 0;
+        for (op_index, op) in prepared.body.ops.iter_mut().enumerate() {
+            if let BodyOp::SubtractPrism { id, .. } = op
+                && id.starts_with("opening:")
+            {
+                *id = format!("opening:{opening_index}:{op_index}");
+                opening_index += 1;
+            }
+        }
+        let body = serde_json::to_value(&prepared).unwrap();
         if std::env::var_os("BLESS_MECHANICAL_FIXTURES").is_some() {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/adoption-reachability.json");
             let mut on_disk: Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            let mut baseline_body = body.clone();
-            baseline_body["body"]
-                .as_object_mut()
-                .unwrap()
-                .remove("featureSemantics");
-            on_disk["baselinePreparedBottom"] = baseline_body;
+            on_disk["baselinePreparedBottom"] = body;
             let mut text = serde_json::to_string_pretty(&on_disk).unwrap();
             text.push('\n');
             std::fs::write(&path, text).unwrap();
         } else {
-            let mut actual_body = body["body"].clone();
-            actual_body
-                .as_object_mut()
-                .unwrap()
-                .remove("featureSemantics");
-            let mut expected_body = fixture["baselinePreparedBottom"]["body"].clone();
-            expected_body
-                .as_object_mut()
-                .unwrap()
-                .remove("featureSemantics");
-            assert_eq!(actual_body, expected_body, "{id}");
-            assert_eq!(
-                body["regions"], fixture["baselinePreparedBottom"]["regions"],
-                "{id}"
-            );
+            assert_eq!(body, fixture["baselinePreparedBottom"], "{id}");
         }
     }
 }
@@ -476,9 +471,9 @@ fn internal_case_has_nominal_plate_stable_exterior_and_independent_insert_closur
         .find(|b| b["body"]["name"] == "Top case")
         .expect("top case");
     assert!(
-        arr(&top["body"]["features"])
+        arr(&top["body"]["ops"])
             .iter()
-            .any(|f| f["kind"] == "round-seat")
+            .any(|op| op["op"] == "subtract-cylinder")
     );
     assert_eq!(arr(&original["gasketSupports"]).len(), 4);
     let support = &original["gasketSupports"][0];
@@ -682,9 +677,9 @@ fn explicit_overall_length_and_countersink_are_resolved_together() {
         .find(|b| b["body"]["id"] == "bottom")
         .unwrap()["body"];
     assert_eq!(
-        arr(&bottom["features"])
+        arr(&bottom["ops"])
             .iter()
-            .filter(|f| f["kind"] == "conical-seat")
+            .filter(|op| op["op"] == "subtract-cone")
             .count(),
         4
     );
@@ -762,21 +757,21 @@ fn longer_screw_precedes_a_supported_downward_boss_fallback() {
             .clone()
     };
     assert!(
-        !top(&no_boss)["features"]
+        !top(&no_boss)["ops"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["kind"] == "support-prism")
+            .any(|op| op["op"] == "union-prism")
     );
     doc["mechanical"]["internalGasket"]["hardware"]["screwLengths"] = json!([12]);
     let fallback = resolve_internal(doc);
     assert_eq!(fallback["generationBlocked"], false, "{fallback}");
     assert_eq!(
-        top(&fallback)["features"]
+        top(&fallback)["ops"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|f| f["kind"] == "support-prism")
+            .filter(|op| op["op"] == "union-prism")
             .count(),
         4
     );
@@ -1176,6 +1171,12 @@ fn default_internal_travel_preserves_preload_and_access_reaches_the_retainer() {
         .iter()
         .find(|b| b["body"]["id"] == "top-case")
         .unwrap();
-    assert_eq!(retainer["body"]["openings"][0]["z"], -20.0);
-    assert_eq!(retainer["body"]["openings"][0]["height"], 40.0);
+    let cut = arr(&retainer["body"]["ops"])
+        .iter()
+        .find(|op| {
+            op["op"] == "subtract-prism" && op["id"].as_str().unwrap().starts_with("opening:")
+        })
+        .unwrap();
+    assert_eq!(cut["zMin"], -20.0);
+    assert_eq!(cut["zMax"], 20.0);
 }

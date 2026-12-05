@@ -65,9 +65,85 @@ pub struct BodyDetails<'a> {
     pub regions: Vec<RegionDetails<'a>>,
     pub features: Vec<FeatureDetail<'a>>,
     pub openings: Vec<OpeningDetail<'a>>,
+    pub gasket_groove_depth: Option<f64>,
 }
 
 impl<'a> BodyDetails<'a> {
+    /// Read supports and seats independently of the body's planar regions.
+    pub fn read_features(body: &'a CaseBody) -> impl Iterator<Item = FeatureDetail<'a>> {
+        let legacy = body.features.iter().flatten().map(|feature| {
+            let (CaseFeature::SupportPrism { id, .. }
+            | CaseFeature::RoundSeat { id, .. }
+            | CaseFeature::ConicalSeat { id, .. }) = feature;
+            FeatureDetail {
+                feature: Cow::Borrowed(feature),
+                semantic: body.feature_semantics.get(id).copied(),
+            }
+        });
+        let lowered = body.ops.iter().enumerate().filter_map(|(index, op)| {
+            let (feature, semantic) = match op {
+                BodyOp::SubtractCylinder {
+                    id,
+                    at,
+                    radius,
+                    z_min,
+                    z_max,
+                    semantic,
+                } if mount_bore_id(id, *semantic).is_none() => (
+                    CaseFeature::RoundSeat {
+                        id: feature_id(id, index).into(),
+                        at: *at,
+                        z: *z_min,
+                        height: z_max - z_min,
+                        diameter: radius * 2.0,
+                    },
+                    *semantic,
+                ),
+                BodyOp::SubtractCone {
+                    id,
+                    at,
+                    r_bottom,
+                    r_top,
+                    z_min,
+                    z_max,
+                    semantic,
+                } => (
+                    CaseFeature::ConicalSeat {
+                        id: feature_id(id, index).into(),
+                        at: *at,
+                        z: *z_min,
+                        height: z_max - z_min,
+                        diameter: r_bottom * 2.0,
+                        end_diameter: r_top * 2.0,
+                    },
+                    *semantic,
+                ),
+                BodyOp::UnionPrism {
+                    id,
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic,
+                    allow_exterior: false,
+                } => (
+                    CaseFeature::SupportPrism {
+                        id: feature_id(id, index).into(),
+                        points: sample(ring),
+                        z: *z_min,
+                        height: z_max - z_min,
+                    },
+                    *semantic,
+                ),
+                _ => return None,
+            };
+            Some(FeatureDetail {
+                feature: Cow::Owned(feature),
+                semantic,
+            })
+        });
+        legacy.chain(lowered)
+    }
+
     /// Project construction details onto the case footprints for planar checks.
     /// CAD still consumes the original op sequence.
     pub fn new(part: &'a PreparedCaseIR) -> Self {
@@ -97,8 +173,9 @@ impl<'a> BodyDetails<'a> {
                     mounts: Vec::new(),
                 })
                 .collect(),
-            features: Vec::new(),
+            features: Self::read_features(body).collect(),
             openings: Vec::new(),
+            gasket_groove_depth: body.gasket.as_ref().map(|gasket| gasket.depth),
         };
         if body.ops.is_empty() {
             for (region, source) in details.regions.iter_mut().zip(&part.regions) {
@@ -136,17 +213,6 @@ impl<'a> BodyDetails<'a> {
                     }
                 }));
             }
-            details
-                .features
-                .extend(body.features.iter().flatten().map(|feature| {
-                    let (CaseFeature::SupportPrism { id, .. }
-                    | CaseFeature::RoundSeat { id, .. }
-                    | CaseFeature::ConicalSeat { id, .. }) = feature;
-                    FeatureDetail {
-                        feature: Cow::Borrowed(feature),
-                        semantic: body.feature_semantics.get(id).copied(),
-                    }
-                }));
             details
                 .openings
                 .extend(
@@ -190,7 +256,7 @@ impl<'a> BodyDetails<'a> {
                 })
             }));
         }
-        for (index, op) in body.ops.iter().enumerate() {
+        for op in &body.ops {
             match op {
                 BodyOp::SubtractPrism {
                     id,
@@ -202,6 +268,16 @@ impl<'a> BodyDetails<'a> {
                     || *semantic == Some(FeatureSemantic::AcousticCavity) =>
                 {
                     details.add_cavity(ring, ZSpan::new(*z_min, *z_max), body.cavity_corner_radius);
+                }
+                BodyOp::SubtractPrism {
+                    id, z_min, z_max, ..
+                } if id.starts_with("gasket-groove:") => {
+                    let depth = z_max - z_min;
+                    details.gasket_groove_depth = Some(
+                        details
+                            .gasket_groove_depth
+                            .map_or(depth, |other| depth.max(other)),
+                    );
                 }
                 BodyOp::Extrude {
                     holes,
@@ -268,10 +344,7 @@ impl<'a> BodyDetails<'a> {
                     z_max,
                     semantic,
                 } => {
-                    if let Some(id) = id
-                        .strip_prefix("hole:")
-                        .filter(|_| matches!(semantic, None | Some(FeatureSemantic::AccessHole)))
-                    {
+                    if let Some(id) = mount_bore_id(id, *semantic) {
                         details.add_mount(
                             id,
                             *at,
@@ -281,59 +354,7 @@ impl<'a> BodyDetails<'a> {
                             },
                             false,
                         );
-                    } else {
-                        details.features.push(FeatureDetail {
-                            feature: Cow::Owned(CaseFeature::RoundSeat {
-                                id: feature_id(id, index).into(),
-                                at: *at,
-                                z: *z_min,
-                                height: z_max - z_min,
-                                diameter: radius * 2.0,
-                            }),
-                            semantic: *semantic,
-                        });
                     }
-                }
-                BodyOp::SubtractCone {
-                    id,
-                    at,
-                    r_bottom,
-                    r_top,
-                    z_min,
-                    z_max,
-                    semantic,
-                    ..
-                } => {
-                    details.features.push(FeatureDetail {
-                        feature: Cow::Owned(CaseFeature::ConicalSeat {
-                            id: feature_id(id, index).into(),
-                            at: *at,
-                            z: *z_min,
-                            height: z_max - z_min,
-                            diameter: r_bottom * 2.0,
-                            end_diameter: r_top * 2.0,
-                        }),
-                        semantic: *semantic,
-                    });
-                }
-                BodyOp::UnionPrism {
-                    id,
-                    ring,
-                    z_min,
-                    z_max,
-                    semantic,
-                    allow_exterior: false,
-                    ..
-                } => {
-                    details.features.push(FeatureDetail {
-                        feature: Cow::Owned(CaseFeature::SupportPrism {
-                            id: feature_id(id, index).into(),
-                            points: sample(ring),
-                            z: *z_min,
-                            height: z_max - z_min,
-                        }),
-                        semantic: *semantic,
-                    });
                 }
                 _ => {}
             }
@@ -478,6 +499,11 @@ fn sample(ring: &ExactRing) -> Vec<Vec2> {
         );
     }
     tessellate_exact_ring(ring, 0.005)
+}
+
+fn mount_bore_id(id: &str, semantic: Option<FeatureSemantic>) -> Option<&str> {
+    id.strip_prefix("hole:")
+        .filter(|_| matches!(semantic, None | Some(FeatureSemantic::AccessHole)))
 }
 
 fn feature_id(op_id: &str, index: usize) -> &str {

@@ -682,8 +682,8 @@ pub(super) fn check_with_fixes(
         {
             check.pocket_tool(cavity.span.high - cavity.span.low, cavity.corner_radius);
         }
-        if let Some(gasket) = &body.gasket {
-            check.pocket_floor("gasket-groove", body.thickness + wall_height - gasket.depth);
+        if let Some(depth) = details.gasket_groove_depth {
+            check.pocket_floor("gasket-groove", body.thickness + wall_height - depth);
         }
         let base = details.stock.low;
         let top = details.stock.high;

@@ -47,9 +47,9 @@ fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
 }
 
 #[test]
-fn tray_and_rigid_matrix_housings_preserve_legacy_geometry() {
+fn matrix_housings_preserve_legacy_geometry() {
     // Prepared housing inputs captured from the same matrix before BodyOp lowering.
-    let legacy: [(serde_json::Value, Vec<PreparedCaseIR>); 4] = serde_json::from_str(include_str!(
+    let legacy: [(serde_json::Value, Vec<PreparedCaseIR>); 6] = serde_json::from_str(include_str!(
         "fixtures/layered/mechanical-matrix.legacy-housings.json"
     ))
     .unwrap();

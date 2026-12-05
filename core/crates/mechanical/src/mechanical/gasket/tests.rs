@@ -1,8 +1,9 @@
 use super::*;
 use crate::geometry2d::point_ring_distance;
 use crate::test_support::{
-    assert_close, assert_prepares, body, catalogue_definition, configuration, definition, part_at,
-    part_full, rect_points, rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,
+    BodyDetails, assert_close, assert_prepares, body, body_openings, catalogue_definition,
+    configuration, definition, part_at, part_full, prepare_body, rect_points, rectangle,
+    rectangle_gasket_fixture, switch_document, two_piece_spec,
 };
 
 #[test]
@@ -67,6 +68,9 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
             "style {style:?} emitted fallback warning"
         );
         assert_prepares(&assembly);
+        for id in ["bottom", "top-case"] {
+            assert!(!body(&assembly, id).body.ops.is_empty(), "{style:?} / {id}");
+        }
 
         let gasket_bodies: Vec<_> = assembly
             .case
@@ -146,29 +150,23 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                         .any(|m| m.material.as_deref() == Some("Silicone O-ring"))
                 );
                 let bottom = body(&assembly, "bottom");
+                let prepared = prepare_body(bottom);
+                let details = BodyDetails::new(&prepared);
                 assert!(
-                        bottom
-                            .body
+                        details
                             .features
                             .iter()
-                            .flatten()
-                            .any(|f| matches!(f, CaseFeature::SupportPrism { id, .. } if id.starts_with("retainer:")))
+                            .any(|f| matches!(f.feature.as_ref(), CaseFeature::SupportPrism { id, .. } if id.starts_with("retainer:")))
                     );
                 // B4: Closure lands must remain outside every O-ring relief channel opening.
-                let gasket_openings: Vec<_> = bottom
-                    .body
+                let gasket_openings: Vec<_> = details
                     .openings
                     .iter()
-                    .flatten()
-                    .enumerate()
-                    .filter(|(idx, _)| {
-                        bottom.body.feature_semantics.get(&format!("opening:{idx}"))
-                            == Some(&FeatureSemantic::GasketSeat)
-                    })
-                    .map(|(_, opening)| opening)
+                    .filter(|detail| detail.semantic == Some(FeatureSemantic::GasketSeat))
+                    .map(|detail| &detail.opening)
                     .collect();
-                for feature in bottom.body.features.iter().flatten() {
-                    if let CaseFeature::RoundSeat { id, at, .. } = feature
+                for feature in details.features {
+                    if let CaseFeature::RoundSeat { id, at, .. } = feature.feature.as_ref()
                         && id.starts_with("closure:")
                     {
                         assert!(
@@ -605,18 +603,20 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
         assert_close(pad.body.thickness, 1.7);
     }
     // Outboard bottom-entry screws with blind upper receivers.
-    let features = lower.body.features.clone().unwrap_or_default();
-    assert!(features.iter().any(|feature| matches!(
-        feature,
-        CaseFeature::RoundSeat { id, .. } if id.starts_with("bore:")
-    )));
+    assert!(
+        BodyDetails::read_features(&lower.body).any(|feature| matches!(
+            feature.feature.as_ref(),
+            CaseFeature::RoundSeat { id, .. } if id.starts_with("bore:")
+        ))
+    );
     let top = body(&assembly, "top-case");
-    let top_features = top.body.features.clone().unwrap_or_default();
-    assert!(top_features.iter().any(|feature| matches!(
-        feature,
-        CaseFeature::RoundSeat { id, .. }
-        if id.starts_with("insert:") || id.starts_with("tap:")
-    )));
+    assert!(
+        BodyDetails::read_features(&top.body).any(|feature| matches!(
+            feature.feature.as_ref(),
+            CaseFeature::RoundSeat { id, .. }
+            if id.starts_with("insert:") || id.starts_with("tap:")
+        ))
+    );
     assert!(
         assembly
             .generated_hardware
@@ -706,10 +706,8 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
     }
     // The split pad pockets void across the seam in the upper shell.
     assert!(
-        top.body
-            .openings
+        body_openings(top)
             .iter()
-            .flatten()
             .any(|opening| opening.z <= 5.0 && opening.z + opening.height >= 6.7 - 1e-9),
         "upper shell voids the split pockets"
     );
@@ -1020,12 +1018,8 @@ fn screw_lands_clear_the_swept_tab_envelope() {
     );
     // Closure rails stay outside the swept PCB + tab + lateral envelope.
     let bottom = body(&assembly, "bottom");
-    let lands: Vec<_> = bottom
-        .body
-        .features
-        .iter()
-        .flatten()
-        .filter_map(|feature| match feature {
+    let lands: Vec<_> = BodyDetails::read_features(&bottom.body)
+        .filter_map(|detail| match detail.feature.into_owned() {
             CaseFeature::SupportPrism { id, points, .. } if id.starts_with("land:") => Some(points),
             _ => None,
         })
@@ -1035,7 +1029,7 @@ fn screw_lands_clear_the_swept_tab_envelope() {
         for point in land {
             let dist = contours
                 .iter()
-                .map(|ring| point_ring_distance(*point, &ring.points))
+                .map(|ring| point_ring_distance(point, &ring.points))
                 .fold(f64::INFINITY, f64::min);
             assert!(
                 dist >= 0.5 - 1e-6,

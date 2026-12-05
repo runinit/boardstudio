@@ -220,18 +220,27 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
             "Split 42 gasket case should emit {side} Poron pads"
         );
     }
-    assert!(
-        assembly.case.bodies.iter().any(|entry| entry
-            .body
-            .openings
-            .as_ref()
-            .is_some_and(|openings| !openings.is_empty())),
-        "Split 42 gasket case should cut USB port openings"
-    );
-    assert!(
-        boardstudio_core_kernel::case::prepare(&assembly.case).is_ok(),
-        "Split 42 CaseAssemblyIR must prepare cleanly"
-    );
+    for assembly in [&assembly, &eff_assembly] {
+        let prepared = boardstudio_core_kernel::case::prepare(&assembly.case)
+            .expect("Split 42 CaseAssemblyIR must prepare cleanly");
+        for id in ["bottom", "top-case"] {
+            let housing = prepared
+                .bodies
+                .iter()
+                .find(|entry| entry.body.id == id)
+                .unwrap();
+            assert!(
+                !housing.body.ops.is_empty(),
+                "Split 42 {id} must emit BodyOps"
+            );
+        }
+        assert!(
+            prepared.bodies.iter().any(|entry| tagged_cuts(&entry.body)
+                .iter()
+                .any(|cut| cut.semantic == boardstudio_model::model::FeatureSemantic::PortCutout)),
+            "Split 42 gasket case should cut USB port openings"
+        );
+    }
 }
 
 /// One semantically tagged cut across both body representations (legacy

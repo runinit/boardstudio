@@ -244,16 +244,10 @@ fn gasket_mode_places_discrete_supports_and_retaining_frame_from_defaults() {
             .any(|b| b.body.id == "top-case" && b.body.role == Some(BodyRole::TopCase))
     );
     assert!(
-        result
-            .case
-            .bodies
+        BodyDetails::new(&prepare_body(body(&result, "bottom")))
+            .openings
             .iter()
-            .find(|b| b.body.id == "bottom")
-            .unwrap()
-            .body
-            .feature_semantics
-            .values()
-            .any(|s| *s == FeatureSemantic::GasketSeat)
+            .any(|detail| detail.semantic == Some(FeatureSemantic::GasketSeat))
     );
 }
 
@@ -317,13 +311,8 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
     doc.mechanical = Some(c);
     let resolved = resolve(&doc, &[rectangle(0.0, 0.0, 50.0, 50.0)]);
     assert!(!resolved.generation_blocked, "{:?}", resolved.diagnostics);
-    let bottom = &resolved
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == "bottom")
-        .unwrap()
-        .body;
+    let bottom_case = body(&resolved, "bottom");
+    let bottom = &bottom_case.body;
     let top_case = resolved
         .case
         .bodies
@@ -338,10 +327,10 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
             < 1e-9
     );
     assert!(
-        bottom
-            .feature_semantics
-            .values()
-            .any(|s| *s == FeatureSemantic::GasketSeat)
+        BodyDetails::new(&prepare_body(bottom_case))
+            .openings
+            .iter()
+            .any(|detail| detail.semantic == Some(FeatureSemantic::GasketSeat))
     );
 }
 #[test]

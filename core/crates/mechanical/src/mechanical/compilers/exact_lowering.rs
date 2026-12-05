@@ -1,5 +1,5 @@
 //! Exact-shell lowering shared by housing, sculpting, and joint compilers.
-use crate::case::offset_polygon;
+use crate::case::{fillet_profile_with_arcs, gasket_profiles, offset_polygon, validate_gasket};
 use crate::mechanical::datums::shell_stock_bands;
 use crate::model::*;
 use std::collections::BTreeMap;
@@ -243,7 +243,12 @@ pub(super) fn lower_legacy_features_to_ops(
     semantics: &mut BTreeMap<String, FeatureSemantic>,
     ops: &mut Vec<BodyOp>,
 ) -> Result<(), String> {
-    for feature in features {
+    // As in legacy CAD and motion checks, build every support before drilling
+    // the seats so a later support cannot fill a bore where the two overlap.
+    let (supports, seats) = features
+        .iter()
+        .partition::<Vec<_>, _>(|feature| matches!(feature, CaseFeature::SupportPrism { .. }));
+    for feature in supports.into_iter().chain(seats) {
         match feature {
             CaseFeature::RoundSeat {
                 id,
@@ -357,9 +362,9 @@ pub(in crate::mechanical) fn ensure_ops_shell(
     if !shell.body.ops.is_empty() {
         return Ok(());
     }
-    if shell.body.gasket.is_some() || shell.body.pcb_source.is_some() {
+    if shell.body.pcb_source.is_some() {
         return Err(format!(
-            "Case body '{}' requires legacy gasket or PCB geometry.",
+            "Case body '{}' requires legacy PCB geometry.",
             shell.body.id
         ));
     }
@@ -384,6 +389,7 @@ pub(in crate::mechanical) fn ensure_ops_shell(
     lower_legacy_features_to_ops(features, &mut semantics, &mut ops)?;
     shell.body.mounts = None;
     shell.body.features = None;
+    shell.body.gasket = None;
     shell.body.feature_semantics = semantics;
     for (index, opening) in shell.body.openings.take().into_iter().flatten().enumerate() {
         let key = format!("opening:{index}");
@@ -443,10 +449,20 @@ fn stock_extrusions(
                 shell.body.id
             ));
         }
+        lower_gasket_grooves(
+            &shell.body,
+            i,
+            &outer,
+            &holes,
+            (wall_z_min, wall_z_max),
+            &mut ops,
+            &mut replacements,
+        )?;
         let raw_inner = offset_polygon(&outer, -wall, &shell.body.id)?;
-        let filleted = shell.body.cavity_corner_radius.and_then(|radius| {
-            crate::case::fillet_profile_with_arcs(&outer, &raw_inner, &outer, radius, false)
-        });
+        let filleted = shell
+            .body
+            .cavity_corner_radius
+            .and_then(|radius| fillet_profile_with_arcs(&outer, &raw_inner, &outer, radius, false));
         let (inner, exact) = filleted
             .map_or((raw_inner, Vec::new()), |((_, sampled), (_, exact))| {
                 (sampled, exact)
@@ -466,4 +482,89 @@ fn stock_extrusions(
         }
     }
     Ok((ops, replacements))
+}
+
+fn lower_gasket_grooves(
+    body: &CaseBody,
+    region: usize,
+    exterior: &[Vec2],
+    through_holes: &[Vec<Vec2>],
+    (wall_z_min, wall_z_max): (f64, f64),
+    ops: &mut Vec<BodyOp>,
+    replacements: &mut Vec<BodyOp>,
+) -> Result<(), String> {
+    let Some(gasket) = &body.gasket else {
+        return Ok(());
+    };
+    validate_gasket(
+        &body.id,
+        gasket,
+        body.wall_thickness.unwrap_or_default(),
+        body.wall_height.unwrap_or_default(),
+    )?;
+    let (z_min, z_max) = if body.kind == CaseKind::Lid {
+        (wall_z_min, wall_z_min + gasket.depth)
+    } else {
+        (wall_z_max - gasket.depth, wall_z_max)
+    };
+    let radius = body
+        .cavity_corner_radius
+        .filter(|radius| gasket.width > 2.0 * radius);
+    let grooves = gasket_profiles(exterior, gasket, &body.id)?;
+    let mut restored_stock = false;
+    for (index, (outer, holes)) in grooves.into_iter().enumerate() {
+        let filleted = radius
+            .and_then(|radius| fillet_profile_with_arcs(&outer, &holes, exterior, radius, true));
+        let ((outer, holes), exact) = match filleted {
+            Some((sampled, exact)) => (sampled, Some(exact)),
+            None => ((outer, holes), None),
+        };
+        let cut = |ring| BodyOp::SubtractPrism {
+            id: format!("gasket-groove:{region}:{index}"),
+            ring,
+            z_min,
+            z_max,
+            semantic: None,
+        };
+        ops.push(cut(ExactRing::from_polygon(&outer)));
+        if let Some((outer, _)) = &exact
+            && has_arcs(outer)
+        {
+            replacements.push(cut(outer.clone()));
+        }
+        for (inner, points) in holes.iter().enumerate() {
+            let restore = |outer| BodyOp::Extrude {
+                id: format!("gasket-groove-inner:{region}:{index}:{inner}"),
+                outer,
+                holes: Vec::new(),
+                z_min,
+                z_max,
+                semantic: None,
+            };
+            ops.push(restore(ExactRing::from_polygon(points)));
+            restored_stock = true;
+            if let Some(ring) = exact.as_ref().and_then(|(_, holes)| holes.get(inner))
+                && has_arcs(ring)
+            {
+                replacements.push(restore(ring.clone()));
+            }
+        }
+    }
+    // The inner extrusions can refill slab holes. Re-cut those holes in this
+    // band, then let the caller cut the cavity through the restored stock.
+    if restored_stock {
+        ops.extend(
+            through_holes
+                .iter()
+                .enumerate()
+                .map(|(index, points)| BodyOp::SubtractPrism {
+                    id: format!("gasket-stock-hole:{region}:{index}"),
+                    ring: ExactRing::from_polygon(points),
+                    z_min,
+                    z_max,
+                    semantic: None,
+                }),
+        );
+    }
+    Ok(())
 }

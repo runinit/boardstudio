@@ -493,21 +493,21 @@ fn shared_lowering_translates_every_feature_variant() {
     )
     .unwrap();
     assert!(
-        matches!(&ops[0], BodyOp::SubtractCylinder { id, radius, z_min, z_max, semantic, .. }
+        matches!(&ops[1], BodyOp::SubtractCylinder { id, radius, z_min, z_max, semantic, .. }
                 if id.starts_with("seat") && (*radius - 1.6).abs() < 1e-9
                     && (*z_min, *z_max) == (3.5, 5.5)
                     && *semantic == Some(FeatureSemantic::HeatSetInsert)),
         "{ops:?}"
     );
     assert!(
-        matches!(&ops[1], BodyOp::SubtractCone { id, r_bottom, r_top, semantic, .. }
+        matches!(&ops[2], BodyOp::SubtractCone { id, r_bottom, r_top, semantic, .. }
                 if id.starts_with("cone") && (*r_bottom - 2.0).abs() < 1e-9
                     && (*r_top - 1.1).abs() < 1e-9
                     && *semantic == Some(FeatureSemantic::Countersink)),
         "{ops:?}"
     );
     assert!(
-        matches!(&ops[2], BodyOp::UnionPrism { id, z_min, z_max, allow_exterior, .. }
+        matches!(&ops[0], BodyOp::UnionPrism { id, z_min, z_max, allow_exterior, .. }
                 if id.starts_with("rib") && (*z_min, *z_max) == (3.5, 4.5) && !allow_exterior),
         "{ops:?}"
     );
