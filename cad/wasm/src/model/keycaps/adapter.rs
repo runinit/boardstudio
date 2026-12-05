@@ -2,7 +2,7 @@
 
 use super::super::common::{BodyMeshData, MeshData};
 use super::{
-    BoundedCache, empty_mesh,
+    BoundedCache, empty_mesh, mesh_bytes,
     mesh_template::{KeycapMeshTemplate, add_triangle, build_keycap_mesh_template},
     validate,
 };
@@ -12,20 +12,15 @@ use std::{cell::RefCell, rc::Rc};
 const MAX_KEYCAPS_PER_REQUEST: usize = 4096;
 const MAX_CACHED_TEMPLATES: usize = 64;
 const MAX_CACHED_MESH_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CACHED_PRINTED_MESHES: usize = 128;
-const MAX_CACHED_PRINTED_MESH_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
     static CACHE: RefCell<BoundedCache<KeycapMeshTemplate>> =
         const { RefCell::new(BoundedCache::new(MAX_CACHED_TEMPLATES, MAX_CACHED_MESH_BYTES)) };
-    static PRINTED_MESH_CACHE: RefCell<BoundedCache<Rc<MeshData>>> =
-        const { RefCell::new(BoundedCache::new(MAX_CACHED_PRINTED_MESHES, MAX_CACHED_PRINTED_MESH_BYTES)) };
 }
 
 #[cfg(test)]
 pub(super) fn clear_caches() {
     CACHE.with(|cache| cache.borrow_mut().clear());
-    PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().clear());
     super::printing::clear_caches();
 }
 
@@ -50,23 +45,8 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
         let geom_key = geometry_key(spec);
 
         if printable {
-            let printed =
-                match PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().get_cloned(&geom_key)) {
-                    Some(cached) => cached,
-                    None => {
-                        let built =
-                            Rc::new(super::printing::mesh_for_spec(spec, &geom_key).map_err(
-                                |error| format!("Keycap '{}' print failed: {error}", spec.id),
-                            )?);
-                        let bytes = mesh_bytes(&built);
-                        PRINTED_MESH_CACHE.with(|cache| {
-                            cache
-                                .borrow_mut()
-                                .insert(geom_key.clone(), Rc::clone(&built), bytes)
-                        });
-                        built
-                    }
-                };
+            let printed = super::printing::mesh_for_spec(spec, &geom_key)
+                .map_err(|error| format!("Keycap '{}' print failed: {error}", spec.id))?;
             let cap_mesh = placed_mesh(&printed, spec)?;
             bodies.push(BodyMeshData {
                 id: format!("keycap:{}", spec.id),
@@ -76,27 +56,16 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
             continue;
         }
 
-        let key = template_key_for(&geom_key, spec);
-
-        let template = match CACHE.with(|cache| cache.borrow_mut().take(&key)) {
+        let template = match CACHE.with(|cache| cache.borrow_mut().take(&geom_key)) {
             Some(template) => template,
             None => build_keycap_mesh_template(spec)?,
         };
 
-        let placed = (|| -> Result<(MeshData, Option<MeshData>), String> {
-            let cap_mesh = placed_mesh(&display_cap_mesh(&template), spec)?;
-            let legend = template
-                .legend
-                .as_ref()
-                .map(|legend| placed_mesh(legend, spec))
-                .transpose()?;
-            Ok((cap_mesh, legend))
-        })();
-        let (cap_mesh, legend_mesh) = match placed {
-            Ok(meshes) => meshes,
+        let cap_mesh = match placed_mesh(&display_cap_mesh(&template), spec) {
+            Ok(mesh) => mesh,
             Err(error) => {
                 // The red/cache-retention-red.log regression pins this cache reinsert.
-                cache_template(key, template);
+                cache_template(geom_key, template);
                 return Err(error);
             }
         };
@@ -106,15 +75,8 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
             name: spec.reference.clone(),
             mesh: Rc::new(cap_mesh),
         });
-        if let Some(legend) = legend_mesh {
-            bodies.push(BodyMeshData {
-                id: format!("keycap-legend:{}", spec.id),
-                name: format!("{} legend", spec.reference),
-                mesh: Rc::new(legend),
-            });
-        }
 
-        cache_template(key, template);
+        cache_template(geom_key, template);
     }
     Ok(bodies)
 }
@@ -135,25 +97,8 @@ pub fn geometry_key(spec: &Spec) -> String {
     )
 }
 
-fn template_key_for(geom_key: &str, spec: &Spec) -> String {
-    format!("{geom_key}|{:?}", spec.legend)
-}
-
-#[cfg(test)]
-fn template_key(spec: &Spec) -> String {
-    let geom_key = geometry_key(spec);
-    template_key_for(&geom_key, spec)
-}
-
-fn mesh_bytes(mesh: &MeshData) -> usize {
-    (mesh.positions.len() + mesh.normals.len()) * 4
-}
-
 fn template_bytes(template: &KeycapMeshTemplate) -> usize {
-    mesh_bytes(&template.shell)
-        + mesh_bytes(&template.stem)
-        + mesh_bytes(&template.socket)
-        + template.legend.as_ref().map(mesh_bytes).unwrap_or(0)
+    mesh_bytes(&template.shell) + mesh_bytes(&template.stem) + mesh_bytes(&template.socket)
 }
 
 fn cache_template(key: String, template: KeycapMeshTemplate) {
@@ -290,15 +235,13 @@ mod tests {
     }
 
     #[test]
-    fn preview_keeps_cap_and_legend_ids_and_cached_local_geometry() {
+    fn preview_keeps_cap_id_and_cached_local_geometry() {
         let mut first = spec();
         first.pose.at.x = 30.0;
         let first_bodies = build(&[first.clone()]).expect("valid preview");
-        assert_eq!(first_bodies.len(), 2);
+        assert_eq!(first_bodies.len(), 1);
         assert_eq!(first_bodies[0].id, "keycap:adapter");
-        assert_eq!(first_bodies[1].id, "keycap-legend:adapter");
         assert_eq!(first_bodies[0].name, "A1");
-        assert_eq!(first_bodies[1].name, "A1 legend");
         assert!(!first_bodies[0].mesh.positions.is_empty());
         assert_eq!(
             first_bodies[0].mesh.positions.len(),
@@ -306,15 +249,14 @@ mod tests {
         );
 
         let original_x = first_bodies[0].mesh.positions[0];
+        let original_z = first_bodies[0].mesh.positions[2];
         let mut moved = first;
         moved.pose.at.x += 10.0;
         moved.z += 2.0;
         let moved_bodies = build(&[moved]).expect("cached local template remains reusable");
+        assert_eq!(moved_bodies.len(), 1);
         assert!((moved_bodies[0].mesh.positions[0] - original_x - 10.0).abs() < 1e-5);
-        assert!(
-            (moved_bodies[1].mesh.positions[2] - first_bodies[1].mesh.positions[2] - 2.0).abs()
-                < 1e-5
-        );
+        assert!((moved_bodies[0].mesh.positions[2] - original_z - 2.0).abs() < 1e-5);
     }
 
     #[test]
@@ -387,16 +329,16 @@ mod tests {
         valid.height = 8.21;
         valid.legend = "A1".into();
         let warmed = build(std::slice::from_ref(&valid)).expect("warm valid template");
-        assert_eq!(warmed.len(), 2);
+        assert_eq!(warmed.len(), 1);
 
         let mut invalid_pose = valid.clone();
         invalid_pose.pose.at.x = f64::NAN;
-        assert_eq!(template_key(&valid), template_key(&invalid_pose));
+        assert_eq!(geometry_key(&valid), geometry_key(&invalid_pose));
         let pose_result = build(&[invalid_pose]);
 
         let mut invalid_travel = valid.clone();
         invalid_travel.travel = f64::NAN;
-        assert_eq!(template_key(&valid), template_key(&invalid_travel));
+        assert_eq!(geometry_key(&valid), geometry_key(&invalid_travel));
         let travel_result = build(&[invalid_travel]);
 
         assert!(
@@ -414,7 +356,7 @@ mod tests {
         moved.pose.rotation = 31.0;
         moved.z = 2.25;
         let cached = build(&[moved]).expect("valid moved cache hit");
-        assert_eq!(cached.len(), 2);
+        assert_eq!(cached.len(), 1);
         for body in &cached {
             assert_finite_mesh(&body.mesh);
         }
@@ -428,15 +370,15 @@ mod tests {
 
         let valid = flat_g20();
         let warmed = build(std::slice::from_ref(&valid)).expect("warm valid template");
-        assert_eq!(warmed.len(), 2);
+        assert_eq!(warmed.len(), 1);
         for body in &warmed {
             assert_finite_mesh(&body.mesh);
         }
 
         let mut collapsed = valid.clone();
         collapsed.pose.at.x = 1.0e10;
-        let key = template_key(&valid);
-        assert_eq!(key, template_key(&collapsed));
+        let key = geometry_key(&valid);
+        assert_eq!(key, geometry_key(&collapsed));
         let collapse_result = build(&[collapsed]);
         let cached_after_rejection = CACHE.with(|cache| cache.borrow().contains(&key));
 
@@ -472,11 +414,11 @@ mod tests {
         let batch = build_printable(&[first.clone(), second.clone()]).expect("printable batch");
         assert_eq!(batch.len(), 2);
         let key = geometry_key(&first);
-        assert!(PRINTED_MESH_CACHE.with(|cache| cache.borrow().contains(&key)));
-        assert_eq!(PRINTED_MESH_CACHE.with(|cache| cache.borrow().len()), 1);
+        assert!(super::super::printing::cache_contains(&key));
+        assert_eq!(super::super::printing::cache_len(), 1);
 
         clear_caches();
-        assert!(!PRINTED_MESH_CACHE.with(|cache| cache.borrow().contains(&key)));
+        assert!(!super::super::printing::cache_contains(&key));
         let uncached_second = build_printable(&[second]).expect("uncached second cap");
         assert_eq!(
             batch[1]
@@ -509,12 +451,31 @@ mod tests {
     }
 
     #[test]
-    fn geometry_key_ignores_unused_profile_and_row_metadata() {
+    fn geometry_key_ignores_unused_profile_row_and_legend_metadata() {
         let first = spec();
         let mut second = first.clone();
         second.profile = KeycapProfile::Sa;
         second.row = 1;
+        second.legend = "Esc".into();
+        second.color = "#111111".into();
+        second.legend_color = "#ffffff".into();
         assert_eq!(geometry_key(&first), geometry_key(&second));
-        assert_eq!(template_key(&first), template_key(&second));
+
+        clear_caches();
+        let specs: Vec<_> = (0..200)
+            .map(|i| {
+                let mut item = flat_g20();
+                item.id = format!("k-{i}");
+                item.legend = format!("L{i}");
+                item
+            })
+            .collect();
+        let bodies = build(&specs).expect("200 mixed-legend preview caps");
+        assert_eq!(bodies.len(), 200);
+        assert_eq!(
+            CACHE.with(|cache| cache.borrow().len()),
+            1,
+            "preview template cache must key by geometry only, avoiding 64-entry thrash"
+        );
     }
 }

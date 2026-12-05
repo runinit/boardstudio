@@ -1,6 +1,6 @@
 // Local-coordinate keycap display-mesh constructor.
 
-use super::{MeshData, empty_mesh, lettering, validate};
+use super::{MeshData, empty_mesh, validate};
 use boardstudio_contracts::{KeycapMount, KeycapSpec};
 
 pub(crate) struct KeycapMeshTemplate {
@@ -8,7 +8,6 @@ pub(crate) struct KeycapMeshTemplate {
     // Stem and socket stay separate for display, even where they overlap.
     pub(crate) stem: MeshData,
     pub(crate) socket: MeshData,
-    pub(crate) legend: Option<MeshData>,
 }
 
 /// Build a local-coordinate display template. Placement, cache ownership and
@@ -17,12 +16,10 @@ pub(crate) fn build_keycap_mesh_template(spec: &KeycapSpec) -> Result<KeycapMesh
     validate(spec)?;
     let shell = build_shell_mesh(spec)?;
     let (stem, socket) = build_mount_meshes(spec, true)?;
-    let legend = lettering::mesh(spec)?;
     Ok(KeycapMeshTemplate {
         shell,
         stem,
         socket,
-        legend,
     })
 }
 
@@ -145,7 +142,7 @@ fn dish_ring(mut ring: Vec<[f64; 3]>, spec: &KeycapSpec, baseline: f64) -> Vec<[
     ring
 }
 
-pub(super) fn dish_sag(spec: &KeycapSpec, x: f64, y: f64) -> f64 {
+fn dish_sag(spec: &KeycapSpec, x: f64, y: f64) -> f64 {
     let depth = spec.dish_depth;
     if depth == 0.0 {
         return 0.0;
@@ -696,79 +693,6 @@ mod tests {
             (actual[1][2] - expected_top).abs() < 1e-5,
             "top bound {} should follow the authored tilt to {expected_top}",
             actual[1][2]
-        );
-    }
-
-    #[test]
-    fn bundled_o_legend_is_separate_and_keeps_its_counter() {
-        let mut spec = flat_g20();
-        spec.legend = "O".into();
-        let template = build_keycap_mesh_template(&spec).expect("supported bundled-font legend");
-        let legend = template.legend.as_ref().expect("legend is a separate mesh");
-        assert_valid_mesh(legend);
-        let legend_bounds = bounds(legend);
-        assert!(legend_bounds[0][0] >= -spec.top_size.x / 2.0 + 1.0);
-        assert!(legend_bounds[1][0] <= spec.top_size.x / 2.0 - 1.0);
-        assert!(
-            legend_bounds[1][2] > spec.height,
-            "raised legend has visible relief"
-        );
-        assert!(
-            !contains(legend, [0.0, 0.0, spec.height]),
-            "the O counter remains unfilled"
-        );
-
-        let single_glyph_width = legend_bounds[1][0] - legend_bounds[0][0];
-        spec.legend = "A1".into();
-        let multi_legend = build_keycap_mesh_template(&spec)
-            .expect("multi-character bundled-font legend")
-            .legend
-            .expect("multi-character legend remains separate");
-        assert_valid_mesh(&multi_legend);
-        let multi_bounds = bounds(&multi_legend);
-        assert!(
-            multi_bounds[1][0] - multi_bounds[0][0] > single_glyph_width,
-            "font advances place both glyphs in the fitted legend"
-        );
-    }
-
-    #[test]
-    fn legend_top_tracks_the_spherical_dish_and_tilt() {
-        let mut spec = flat_g20();
-        spec.dish_depth = 0.5;
-        spec.spherical = true;
-        spec.tilt = 6.0;
-        spec.legend = "A".into();
-        let template = build_keycap_mesh_template(&spec).expect("valid tilted legend");
-        let legend = template.legend.as_ref().expect("separate legend mesh");
-        let mut raised_vertices = 0;
-        let mut embedded_vertices = 0;
-        for vertex in legend.positions.as_chunks::<3>().0.iter() {
-            let x = f64::from(vertex[0]);
-            let y = f64::from(vertex[1]);
-            let distance = x.hypot(y);
-            let half_depth = spec.top_size.y / 2.0;
-            let radius = (half_depth.powi(2) + spec.dish_depth.powi(2)) / (2.0 * spec.dish_depth);
-            let sag = (spec.dish_depth
-                - (radius - (radius.powi(2) - distance.powi(2)).max(0.0).sqrt()))
-            .clamp(0.0, spec.dish_depth);
-            let surface = spec.height + y * spec.tilt.to_radians().tan() - sag;
-            let offset = f64::from(vertex[2]) - surface;
-            if (offset - 0.03).abs() < 1e-5 {
-                raised_vertices += 1;
-            } else if (offset + 0.15).abs() < 1e-5 {
-                embedded_vertices += 1;
-            } else {
-                panic!(
-                    "legend vertex ({x},{y},{}) is not attached to its dish/tilt surface",
-                    vertex[2]
-                );
-            }
-        }
-        assert!(raised_vertices > 0, "legend has raised surface vertices");
-        assert!(
-            embedded_vertices > 0,
-            "legend has embedded surface vertices"
         );
     }
 

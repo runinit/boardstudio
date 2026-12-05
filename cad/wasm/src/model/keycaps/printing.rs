@@ -2,7 +2,7 @@
 #[cfg(test)]
 use super::mesh_template::KeycapMeshTemplate;
 use super::{
-    BoundedCache, MeshData,
+    BoundedCache, MeshData, mesh_bytes,
     mesh_template::{add_triangle, build_shell_and_stem_meshes},
 };
 use boardstudio_contracts::KeycapSpec;
@@ -15,24 +15,27 @@ use std::{cell::RefCell, rc::Rc};
 /// A 10 nm simplification tolerance removes near-collinear slivers from the shell-stem union.
 const SIMPLIFY_TOLERANCE_MM: f64 = 1e-5;
 
-const MAX_CACHED_SHELL_STEM_SOLIDS: usize = 64;
-const ESTIMATED_BYTES_PER_MANIFOLD_TRI: usize = 200;
-const MAX_CACHED_SHELL_STEM_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CACHED_PRINTED_MESHES: usize = 128;
+const MAX_CACHED_PRINTED_MESH_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
-    static SHELL_STEM_CACHE: RefCell<BoundedCache<Rc<Manifold>>> =
-        const { RefCell::new(BoundedCache::new(MAX_CACHED_SHELL_STEM_SOLIDS, MAX_CACHED_SHELL_STEM_BYTES)) };
+    static PRINTED_MESH_CACHE: RefCell<BoundedCache<Rc<MeshData>>> =
+        const { RefCell::new(BoundedCache::new(MAX_CACHED_PRINTED_MESHES, MAX_CACHED_PRINTED_MESH_BYTES)) };
 }
 
 #[cfg(test)]
 pub(super) fn clear_caches() {
-    SHELL_STEM_CACHE.with(|cache| cache.borrow_mut().clear());
+    PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
-fn shell_stem_bytes(solid: &Manifold) -> usize {
-    solid
-        .num_tri()
-        .saturating_mul(ESTIMATED_BYTES_PER_MANIFOLD_TRI)
+#[cfg(test)]
+pub(super) fn cache_contains(key: &str) -> bool {
+    PRINTED_MESH_CACHE.with(|cache| cache.borrow().contains(key))
+}
+
+#[cfg(test)]
+pub(super) fn cache_len() -> usize {
+    PRINTED_MESH_CACHE.with(|cache| cache.borrow().len())
 }
 
 #[cfg(test)]
@@ -45,35 +48,36 @@ pub(super) fn mesh(template: &KeycapMeshTemplate) -> Result<MeshData, String> {
 pub(super) fn mesh_cached(
     template: &KeycapMeshTemplate,
     geometry_key: &str,
-) -> Result<MeshData, String> {
-    let shell_stem = cached_shell_stem(geometry_key, || {
-        build_shell_stem(&template.shell, &template.stem)
-    })?;
-    extract_and_validate_mesh(&shell_stem)
+) -> Result<Rc<MeshData>, String> {
+    cached_printed_mesh(geometry_key, || {
+        let shell_stem = build_shell_stem(&template.shell, &template.stem)?;
+        extract_and_validate_mesh(&shell_stem)
+    })
 }
 
-pub(super) fn mesh_for_spec(spec: &KeycapSpec, geometry_key: &str) -> Result<MeshData, String> {
-    let shell_stem = cached_shell_stem(geometry_key, || {
+pub(super) fn mesh_for_spec(spec: &KeycapSpec, geometry_key: &str) -> Result<Rc<MeshData>, String> {
+    cached_printed_mesh(geometry_key, || {
         let (shell, stem) = build_shell_and_stem_meshes(spec)?;
-        build_shell_stem(&shell, &stem)
-    })?;
-    extract_and_validate_mesh(&shell_stem)
+        let shell_stem = build_shell_stem(&shell, &stem)?;
+        extract_and_validate_mesh(&shell_stem)
+    })
 }
 
-fn cached_shell_stem(
+fn cached_printed_mesh(
     geometry_key: &str,
-    build: impl FnOnce() -> Result<Manifold, String>,
-) -> Result<Rc<Manifold>, String> {
-    if let Some(cached) = SHELL_STEM_CACHE.with(|cache| cache.borrow_mut().get_cloned(geometry_key))
+    build: impl FnOnce() -> Result<MeshData, String>,
+) -> Result<Rc<MeshData>, String> {
+    if let Some(cached) =
+        PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().get_cloned(geometry_key))
     {
         return Ok(cached);
     }
     let built = Rc::new(build()?);
-    let cost = shell_stem_bytes(&built);
-    SHELL_STEM_CACHE.with(|cache| {
+    let bytes = mesh_bytes(&built);
+    PRINTED_MESH_CACHE.with(|cache| {
         cache
             .borrow_mut()
-            .insert(geometry_key.to_owned(), Rc::clone(&built), cost);
+            .insert(geometry_key.to_owned(), Rc::clone(&built), bytes);
     });
     Ok(built)
 }
@@ -232,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_stem_cache_reuses_geometry_across_legends_bit_identically() {
+    fn printed_mesh_cache_reuses_geometry_across_legends_bit_identically() {
         clear_caches();
         let spec_a = test_spec("A");
         let spec_b = test_spec("B");
@@ -243,7 +247,7 @@ mod tests {
 
         let uncached_b = mesh(&template_b).expect("uncached cap B");
         let _cached_a = mesh_cached(&template_a, geom_key).expect("cached cap A");
-        assert!(SHELL_STEM_CACHE.with(|cache| cache.borrow().contains(geom_key)));
+        assert!(PRINTED_MESH_CACHE.with(|cache| cache.borrow().contains(geom_key)));
         let cached_b = mesh_cached(&template_b, geom_key).expect("cached cap B");
 
         assert_eq!(
@@ -310,19 +314,19 @@ mod tests {
     }
 
     #[test]
-    fn shell_stem_cache_budgets_estimated_bytes_and_mesh_for_spec_matches_template() {
+    fn printed_mesh_cache_budgets_bytes_and_mesh_for_spec_matches_template() {
         clear_caches();
         let spec = test_spec("A");
         let geom_key = "dcs-1u-bytes";
         let from_spec = mesh_for_spec(&spec, geom_key).expect("mesh_for_spec");
-        let cached_bytes = SHELL_STEM_CACHE.with(|cache| {
+        let cached_bytes = PRINTED_MESH_CACHE.with(|cache| {
             let borrowed = cache.borrow();
             assert!(borrowed.contains(geom_key));
             borrowed.total_cost()
         });
+        assert_eq!(cached_bytes, mesh_bytes(&from_spec));
         assert!(cached_bytes > 0);
-        assert_eq!(cached_bytes % ESTIMATED_BYTES_PER_MANIFOLD_TRI, 0);
-        assert!(cached_bytes <= MAX_CACHED_SHELL_STEM_BYTES);
+        assert!(cached_bytes <= MAX_CACHED_PRINTED_MESH_BYTES);
 
         let template = build_keycap_mesh_template(&spec).expect("valid template");
         let from_template = mesh(&template).expect("mesh from template");

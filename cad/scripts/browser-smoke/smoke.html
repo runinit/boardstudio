@@ -124,15 +124,15 @@ try {
   check('invalid input is rejected, not trapped', /Invalid CAD input/.test(rejection(() => preview_body_json(JSON.stringify({ revision: 1 }), '', () => {})) ?? ''));
 
   const preview = build_keycaps({ revision: 5, specs: [spec] });
-  check('keycap preview has cap and legend bodies and no STEP', preview.step.length === 0 && preview.bodies.length === 2
-    && preview.bodies[1].id === 'keycap-legend:key-a');
+  check('keycap preview has cap body and no STEP', preview.step.length === 0 && preview.bodies.length === 1
+    && preview.bodies[0].id === 'keycap:key-a');
   const firstX = preview.bodies[0].positions[0];
   structuredClone(preview.bodies[0].positions, { transfer: [preview.bodies[0].positions.buffer] });
   check('transferring a result buffer detaches only that copy', preview.bodies[0].positions.byteLength === 0);
   const again = build_keycaps({ revision: 6, specs: [spec] });
   check('cached keycap geometry survives a transfer', again.bodies[0].positions[0] === firstX, again.bodies[0].positions[0]);
   const printable = build_keycaps({ revision: 6, printable: true, specs: [{ ...spec, dishDepth: 0, spherical: false }] });
-  check('printable keycap build fuses cap and legend into one mesh body',
+  check('printable keycap build emits one blank mesh body',
     printable.step.length === 0 && printable.bodies.length === 1 && printable.bodies[0].id === 'keycap:key-a'
     && printable.bodies[0].positions.length % 9 === 0);
   check('stale keycap STEP request is refused explicitly',

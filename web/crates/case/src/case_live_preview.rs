@@ -434,11 +434,7 @@ fn blocker_scene_ids(capture: &CaseLiveCapture, hit: &LiveInterference) -> Vec<S
         LiveBlockerKind::SiblingGasket => {
             vec![format!("gasket:{id}:lower"), format!("gasket:{id}:upper")]
         }
-        LiveBlockerKind::KeycapEnvelope => vec![
-            format!("keycap:{id}"),
-            format!("keycap-legend:{id}"),
-            id.to_owned(),
-        ],
+        LiveBlockerKind::KeycapEnvelope => vec![format!("keycap:{id}"), id.to_owned()],
         _ => vec![id.to_owned()],
     };
     if let Some(reference) = capture.part_references.get(id)
@@ -1030,7 +1026,7 @@ mod tests {
                 &capture,
                 &hit("s1", "part-1", LiveBlockerKind::KeycapEnvelope, 1.0)
             ),
-            ["keycap:part-1", "keycap-legend:part-1", "part-1", "SW1"]
+            ["keycap:part-1", "part-1", "SW1"]
         );
         assert_eq!(
             blocker_scene_ids(

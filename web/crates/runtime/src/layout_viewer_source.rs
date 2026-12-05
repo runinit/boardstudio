@@ -282,10 +282,7 @@ impl LayoutPreviewSnapshot {
         if !self.is_current_for_pick(snapshot, scope, source_generation) {
             return None;
         }
-        if let Some(id) = model_reference
-            .strip_prefix("keycap:")
-            .or_else(|| model_reference.strip_prefix("keycap-legend:"))
-        {
+        if let Some(id) = model_reference.strip_prefix("keycap:") {
             let keycaps = keycaps?;
             if keycaps.scope != scope
                 || keycaps.generation == 0

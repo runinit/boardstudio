@@ -127,9 +127,8 @@ module.exports = async ({ backend, fixture, operation, sequence, isStartup }) =>
         if (input && op === 'export-step') check(reply.step instanceof Uint8Array && reply.step.length > 0
           && !reply.mesh && !reply.bodies, 'invalid STEP-only output');
         if (keycaps) {
-          const expected = keycaps.specs.flatMap(s => operation === 'print' ? [`keycap:${s.id}`]
-            : [`keycap:${s.id}`, `keycap-legend:${s.id}`]);
-          check(JSON.stringify(reply.bodies.map(b => b.id)) === JSON.stringify(expected), 'incomplete cap/legend bodies');
+          const expected = keycaps.specs.map(s => `keycap:${s.id}`);
+          check(JSON.stringify(reply.bodies.map(b => b.id)) === JSON.stringify(expected), 'incomplete cap bodies');
         }
         let metadata = {};
         if (vendor && !contract) {

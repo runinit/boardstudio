@@ -138,16 +138,13 @@ pub(super) fn retained_pick_part(
     board_id: &str,
     reference: &str,
 ) -> Option<String> {
-    let id = reference
-        .strip_prefix("keycap:")
-        .or_else(|| reference.strip_prefix("keycap-legend:"))
-        .unwrap_or(reference);
+    let id = reference.strip_prefix("keycap:").unwrap_or(reference);
     procedural_part_for_pick(document, board_id, id)
 }
 
 /// Renderer object IDs that show a selected Part: its housing or delivered model
 /// (Layout names delivered models after their exact Part, so mirrored halves that
-/// share a `reference` highlight independently) and its keycap and legend.
+/// share a `reference` highlight independently) and its keycap.
 pub(super) fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
     part_ids
         .iter()
@@ -155,7 +152,6 @@ pub(super) fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
             [
                 id.clone(),
                 format!("keycap:{id}"),
-                format!("keycap-legend:{id}"),
                 format!("{}{id}", super::super::geometry::PROCEDURAL_KEYCAP_PREFIX),
                 format!("{}{id}", super::super::geometry::PROCEDURAL_LEGEND_PREFIX),
             ]

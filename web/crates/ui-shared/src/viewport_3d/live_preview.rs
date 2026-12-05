@@ -96,7 +96,7 @@ pub(super) struct LiveBaseline<'a> {
     /// Parts drawn by a delivered model (no placeholder housing).
     pub delivered_parts: BTreeSet<&'a str>,
     pub board_reference: Option<&'a BoardReference>,
-    /// Rendered CAD keycap and legend body ids (`keycap:<part>`, `keycap-legend:<part>`).
+    /// Rendered CAD keycap body ids (`keycap:<part>`).
     pub keycap_body_ids: BTreeSet<&'a str>,
 }
 
@@ -145,7 +145,7 @@ fn board_contours<'a>(scene: &'a SceneDelta, board_id: &str) -> Option<&'a [Cont
 /// - delivered models on authored boards (`part.id`) move about their canonical
 ///   `PcbModel` seat; on imported boards the asset's models stay put (they never
 ///   follow Layout parts), so a delivered part gets no override;
-/// - CAD keycaps and legends move in board-local space, as they are drawn.
+/// - CAD keycaps move in board-local space, as they are drawn.
 ///
 /// A changed board outline rides along, keeping the accepted drills only while no
 /// part moved (pads move with parts; their batched copper refreshes on commit).
@@ -218,18 +218,13 @@ pub(super) fn build_live_preview_buffers(
             continue;
         }
         moved = true;
-        for prefix in ["keycap:", "keycap-legend:"] {
-            let id = format!("{prefix}{}", part.id);
-            if baseline.keycap_body_ids.contains(id.as_str()) {
-                push(id, rigid_2d_delta_matrix(from, to, None));
-            }
+        let keycap_id = format!("keycap:{}", part.id);
+        let has_cad_keycap = baseline.keycap_body_ids.contains(keycap_id.as_str());
+        if has_cad_keycap {
+            push(keycap_id, rigid_2d_delta_matrix(from, to, None));
         }
         let procedural_pose = || rigid_2d_delta_matrix(from, to, baseline.board_reference);
-        if switch_definitions.contains(part.definition_id.as_str())
-            && !baseline
-                .keycap_body_ids
-                .contains(format!("keycap:{}", part.id).as_str())
-        {
+        if switch_definitions.contains(part.definition_id.as_str()) && !has_cad_keycap {
             let pose = procedural_pose();
             push(format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id), pose);
             let doc = baseline.document;
@@ -550,7 +545,7 @@ mod tests {
             model_parts: &model_parts,
             delivered_parts: BTreeSet::from(["left/sw"]),
             board_reference: None,
-            keycap_body_ids: BTreeSet::from(["keycap:left/sw", "keycap-legend:left/sw"]),
+            keycap_body_ids: BTreeSet::from(["keycap:left/sw"]),
         };
         let mut target = (*empty_scene(1)).clone();
         target.transforms.clone_from(&transforms);
@@ -567,14 +562,10 @@ mod tests {
         else {
             panic!("expected rigid overrides");
         };
-        assert_eq!(
-            buffers.ids,
-            ["keycap:left/sw", "keycap-legend:left/sw", "left/sw"]
-        );
+        assert_eq!(buffers.ids, ["keycap:left/sw", "left/sw"]);
         let matrices = buffers.matrices.as_chunks::<16>().0;
-        assert_eq!(matrices[0], matrices[1]);
         let destination = [10., 12., 3.];
-        for (matrix, seat) in [(matrices[0], [2., 5., 3.]), (matrices[2], [3., 5., 3.])] {
+        for (matrix, seat) in [(matrices[0], [2., 5., 3.]), (matrices[1], [3., 5., 3.])] {
             assert_eq!(
                 transformed_module_points(&seat, &matrix.map(f64::from)),
                 destination

@@ -231,13 +231,7 @@ impl CadWorker {
         self.ready().await?;
         let expected = specs
             .iter()
-            .flat_map(|spec| {
-                let mut ids = vec![format!("keycap:{}", spec.id)];
-                if !printable && !spec.legend.trim().is_empty() {
-                    ids.push(format!("keycap-legend:{}", spec.id));
-                }
-                ids
-            })
+            .map(|spec| format!("keycap:{}", spec.id))
             .collect::<Vec<_>>();
         let revision = identity.revision;
         let frame = serde_json::to_string(&WireRequest::<PreparedCaseAssemblyIR> {

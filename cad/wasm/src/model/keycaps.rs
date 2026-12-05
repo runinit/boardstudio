@@ -4,9 +4,6 @@ use super::common::{CaseResultData, case_result_to_js, deserialize, js_error};
 use wasm_bindgen::prelude::*;
 
 mod adapter;
-// Wave 2B removes print-only helpers in lettering.rs; kept untouched in Wave 1B.
-#[allow(dead_code)]
-mod lettering;
 mod mesh_template;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod print_bench_tests;
@@ -119,6 +116,10 @@ fn empty_mesh() -> MeshData {
     }
 }
 
+pub(super) fn mesh_bytes(mesh: &MeshData) -> usize {
+    (mesh.positions.len() + mesh.normals.len()) * 4
+}
+
 include!("keycaps/validation.rs");
 
 #[wasm_bindgen]
@@ -220,7 +221,11 @@ mod print_tests {
         input["specs"][0]["legend"] = "O".into();
         let result = build(serde_json::from_value(input).unwrap())
             .expect("tilted legend must form a closed print operand");
-        assert_eq!(result.bodies.unwrap().len(), 1, "legend is merged into cap");
+        assert_eq!(
+            result.bodies.unwrap().len(),
+            1,
+            "printable keycap emits one blank cap body"
+        );
     }
 
     #[test]
