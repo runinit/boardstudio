@@ -1361,7 +1361,16 @@ impl Renderer {
             self.render_into(ss.render_target(), &ss_camera);
             ss.blit_to_screen(&self.context);
         }
+        self.reset_warm_scene();
+    }
+
+    /// Remove the synthetic scene when the page claims a partially warmed
+    /// renderer. The context keeps every program compiled by earlier steps.
+    #[wasm_bindgen(js_name = resetWarmScene)]
+    pub fn reset_warm_scene(&mut self) {
         self.objects.clear();
+        self.bounds_center = Vec3::new(0.0, 0.0, 0.0);
+        self.bounds_radius = 1.0;
         self.board_base = None;
         self.transient_board = None;
         self.transient_board_fingerprint = None;
@@ -1504,9 +1513,11 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = fit)]
     pub fn fit(&mut self) {
-        // Fit restores the user's display projection before measuring the scene.
-        self.focused_ids.clear();
-        self.apply_state();
+        // Clearing focus restores the user's display projection before fitting.
+        if !self.focused_ids.is_empty() {
+            self.focused_ids.clear();
+            self.apply_state();
+        }
         self.fit_camera();
     }
 
@@ -2062,4 +2073,36 @@ fn hex_color(value: &str) -> Option<[f32; 4]> {
         blue as f32 / 255.0,
         1.0,
     ])
+}
+
+#[cfg(test)]
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn fit_refreshes_display_only_when_clearing_focus() {
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    let mut renderer = Renderer::new(canvas).unwrap();
+    renderer.bounds_center = Vec3::new(1.0, 2.0, 3.0);
+    for focused in [false, true] {
+        renderer.yaw = -1.0;
+        renderer.ambient.intensity = 0.99;
+        if focused {
+            renderer.focused_ids.push("previous-focus".into());
+        }
+
+        renderer.fit();
+
+        assert_eq!(renderer.target, renderer.bounds_center);
+        assert_eq!(renderer.yaw, 0.78);
+        assert!(renderer.focused_ids.is_empty());
+        assert_eq!(
+            renderer.ambient.intensity,
+            if focused { 0.36 } else { 0.99 }
+        );
+    }
 }

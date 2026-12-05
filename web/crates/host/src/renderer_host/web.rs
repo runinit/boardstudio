@@ -18,121 +18,6 @@ use canvas::{release_context, release_renderer};
 use js_sys::{Array, Function, Object, Reflect};
 pub use module::{RendererModule, cached_renderer_module, renderer_module, renderer_module_js};
 
-/// Preload the packaged renderer JS/WASM module into the shared cache without
-/// creating a canvas or WebGL2 context.
-pub async fn prewarm_renderer_module() {
-    let _ = renderer_module().await;
-}
-
-/// Whether an unkeyed scratch canvas is already parked in the warm pool.
-pub fn has_parked_scratch_canvas() -> bool {
-    WARM_POOL.with(|pool| {
-        pool.borrow().iter().any(|canvas| {
-            !canvas.disposed.get() && !canvas.lost.get() && canvas.scene_key.borrow().is_none()
-        })
-    })
-}
-
-/// Build an unkeyed scratch WebGL2 canvas, compile its shader programs across
-/// a yield boundary (to keep LoAF small), and park it in `WARM_POOL` without
-/// ever evicting a keyed scene canvas.
-pub async fn prewarm_scratch_canvas() {
-    let should_skip = WARM_POOL.with(|pool| {
-        let pool = pool.borrow();
-        pool.len() >= WARM_POOL_CAPACITY
-            || pool.iter().any(|canvas| {
-                !canvas.disposed.get() && !canvas.lost.get() && canvas.scene_key.borrow().is_none()
-            })
-    });
-    if should_skip {
-        return;
-    }
-    let Some(module) = cached_renderer_module() else {
-        return;
-    };
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let Some(document) = window.document() else {
-        return;
-    };
-    let Ok(element) = document
-        .create_element("canvas")
-        .and_then(|el| el.dyn_into::<HtmlCanvasElement>().map_err(JsValue::from))
-    else {
-        return;
-    };
-    element.set_width(8);
-    element.set_height(8);
-    let Ok(constructor) = module.renderer_constructor() else {
-        return;
-    };
-    let Ok(host) = RendererPageHost::construct(constructor, element, Rc::new(|_| {})) else {
-        return;
-    };
-    let canvas = host.canvas.clone();
-    // Yield between WebGL2 context creation and shader compilation so neither
-    // task spikes LoAF on its own.
-    gloo_timers::future::TimeoutFuture::new(0).await;
-    let pool_full_or_has_scratch = || {
-        WARM_POOL.with(|pool| {
-            let pool = pool.borrow();
-            pool.len() >= WARM_POOL_CAPACITY
-                || pool.iter().any(|existing| {
-                    !existing.disposed.get()
-                        && !existing.lost.get()
-                        && existing.scene_key.borrow().is_none()
-                })
-        })
-    };
-    if pool_full_or_has_scratch() || canvas.disposed.get() || canvas.lost.get() {
-        let _ = dispose_canvas(&canvas);
-        return;
-    }
-    if canvas.has_method("warmProgramsStep") {
-        // One or two programs per step with a yield between them, so the
-        // warm-up never lands as a single ~80 ms main-thread task.
-        let mut step = 0_u32;
-        loop {
-            match host.call("warmProgramsStep", &[step.into()]) {
-                Ok(more) if more.as_bool() == Some(true) => step += 1,
-                Ok(_) => break,
-                Err(_) => {
-                    let _ = dispose_canvas(&canvas);
-                    return;
-                }
-            }
-            gloo_timers::future::TimeoutFuture::new(0).await;
-            // Another prewarm may have parked a scratch canvas meanwhile.
-            if pool_full_or_has_scratch() || canvas.disposed.get() || canvas.lost.get() {
-                let _ = dispose_canvas(&canvas);
-                return;
-            }
-        }
-        if pool_full_or_has_scratch() {
-            let _ = dispose_canvas(&canvas);
-            return;
-        }
-    } else if canvas.has_method("warmPrograms") && host.call("warmPrograms", &[]).is_err() {
-        let _ = dispose_canvas(&canvas);
-        return;
-    }
-    let _ = canvas.mark("parked");
-    if let Ok(listener) = canvas.listen(canvas.element.as_ref(), "webglcontextlost") {
-        canvas.listeners.borrow_mut().push(listener);
-    }
-    canvas.parked.set(true);
-    WARM_POOL.with(|pool| {
-        let mut pool = pool.borrow_mut();
-        if pool.len() < WARM_POOL_CAPACITY {
-            pool.push(canvas);
-        } else {
-            canvas.parked.set(false);
-            let _ = dispose_canvas(&canvas);
-        }
-    });
-    drop(host);
-}
 use packets::{Canvas, clear_live_proxies};
 use std::{
     cell::{Cell, RefCell},
@@ -140,6 +25,143 @@ use std::{
 };
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::HtmlCanvasElement;
+
+/// Preload the packaged renderer JS/WASM module into the shared cache without
+/// creating a canvas or WebGL2 context.
+pub async fn prewarm_renderer_module() {
+    let _ = renderer_module().await;
+}
+
+/// Whether a scratch canvas is available, including one still warming.
+pub fn has_parked_scratch_canvas() -> bool {
+    WARM_POOL.with_borrow(|pool| pool.iter().any(is_parked_scratch))
+        || SCRATCH_WARMING.with_borrow(|slot| {
+            slot.as_ref()
+                .is_some_and(|scratch| scratch.host.canvas.active())
+        })
+}
+
+fn is_parked_scratch(canvas: &Rc<Canvas>) -> bool {
+    !canvas.disposed.get() && !canvas.lost.get() && canvas.scene_key.borrow().is_none()
+}
+
+fn scratch_pool_has_room() -> bool {
+    WARM_POOL
+        .with_borrow(|pool| pool.len() < WARM_POOL_CAPACITY && !pool.iter().any(is_parked_scratch))
+}
+
+struct ScratchWarming {
+    host: RendererPageHost,
+    next_step: u32,
+}
+
+impl ScratchWarming {
+    fn new(constructor: Function) -> Result<Self, JsValue> {
+        let element: HtmlCanvasElement = web_sys::window()
+            .and_then(|window| window.document())
+            .ok_or("Renderer document unavailable")?
+            .create_element("canvas")?
+            .dyn_into()?;
+        element.set_width(8);
+        element.set_height(8);
+        let host = RendererPageHost::construct(constructor, element, Rc::new(|_| {}))
+            .map_err(|error| JsValue::from_str(&error))?;
+        let canvas = &host.canvas;
+        let listener = canvas.listen(canvas.element.as_ref(), "webglcontextlost")?;
+        canvas.listeners.borrow_mut().push(listener);
+        Ok(Self { host, next_step: 0 })
+    }
+
+    fn advance(&mut self) -> Result<bool, String> {
+        if self.host.canvas.has_method("warmProgramsStep") {
+            self.host
+                .call("warmProgramsStep", &[self.next_step.into()])
+                .map(|more| {
+                    self.next_step += 1;
+                    more.as_bool() == Some(true)
+                })
+        } else {
+            if self.host.canvas.has_method("warmPrograms") {
+                self.host.call("warmPrograms", &[])?;
+            }
+            Ok(false)
+        }
+    }
+
+    fn into_canvas(self) -> Result<Rc<Canvas>, String> {
+        // The warm-up stages a synthetic scene. Keep the context and its
+        // compiled programs, and let the first real draw compile any misses.
+        if self.next_step != 0 {
+            self.host.call("resetWarmScene", &[])?;
+        }
+        self.host.canvas.parked.set(true);
+        Ok(Rc::clone(&self.host.canvas))
+    }
+}
+
+/// Warm a scratch canvas while Case waits for its viewport.
+pub async fn prewarm_scratch_canvas() {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let still_needed = || {
+        document
+            .query_selector("canvas[data-case-viewer-canvas][data-renderer-state=active]")
+            .is_ok_and(|canvas| canvas.is_none())
+    };
+    prewarm_scratch_canvas_while(still_needed).await;
+}
+
+/// Warm an unkeyed WebGL2 canvas across tasks. The scratch slot owns it across
+/// yields, so a mount can claim it even after the router cancels this future.
+pub async fn prewarm_scratch_canvas_while(still_live: impl Fn() -> bool) {
+    if !scratch_pool_has_room() || !still_live() {
+        return;
+    }
+    let Some(constructor) =
+        cached_renderer_module().and_then(|module| module.renderer_constructor().ok())
+    else {
+        return;
+    };
+    warm_scratch_canvas(constructor, still_live).await;
+}
+
+async fn warm_scratch_canvas(constructor: Function, still_live: impl Fn() -> bool) {
+    let canvas = SCRATCH_WARMING.with_borrow_mut(|slot| {
+        if !slot.as_ref().is_some_and(|scratch| {
+            let canvas = &scratch.host.canvas;
+            canvas.active() && Object::is(canvas.constructor.as_ref(), constructor.as_ref())
+        }) {
+            *slot = ScratchWarming::new(constructor).ok();
+        }
+        slot.as_ref()
+            .map(|scratch| Rc::downgrade(&scratch.host.canvas))
+    });
+    let Some(canvas) = canvas else { return };
+
+    loop {
+        // Keep context creation and individual shader steps in separate tasks.
+        gloo_timers::future::TimeoutFuture::new(0).await;
+        if !still_live() {
+            return;
+        }
+        let scratch = SCRATCH_WARMING.with_borrow_mut(|slot| {
+            slot.take_if(|scratch| Rc::as_ptr(&scratch.host.canvas) == canvas.as_ptr())
+        });
+        let Some(mut scratch) = scratch else { return };
+        if !scratch_pool_has_room() || !scratch.host.canvas.active() {
+            return;
+        }
+        match scratch.advance() {
+            Ok(true) => SCRATCH_WARMING.with_borrow_mut(|slot| *slot = Some(scratch)),
+            Ok(false) => {
+                let _ = scratch.host.park();
+                return;
+            }
+            Err(_) => return,
+        }
+    }
+}
 
 /// A view's lease on a (possibly pooled) renderer canvas. Parking returns the
 /// canvas to the warm pool; once another view re-acquires it, the canvas lease
@@ -152,10 +174,12 @@ pub struct RendererPageHost {
 
 thread_local! {
     static WARM_POOL: RefCell<Vec<Rc<Canvas>>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH_WARMING: RefCell<Option<ScratchWarming>> = const { RefCell::new(None) };
 }
 
-/// Dispose and release all parked warm WebGL2 renderer hosts.
+/// Dispose and release all parked and warming WebGL2 renderer hosts.
 pub fn clear_warm_pool() {
+    drop(SCRATCH_WARMING.take());
     let parked: Vec<_> = WARM_POOL.with(|pool| pool.borrow_mut().drain(..).collect());
     for canvas in parked {
         canvas.parked.set(false);
@@ -202,44 +226,46 @@ fn take_warm(
     scene_key: Option<&str>,
     case_scene: Option<CaseCanvasScene<'_>>,
 ) -> Option<Rc<Canvas>> {
+    let reusable = |canvas: &Canvas| {
+        Object::is(canvas.constructor.as_ref(), constructor.as_ref())
+            && !canvas.disposed.get()
+            && !canvas.lost.get()
+    };
     loop {
-        let warm = WARM_POOL.with(|pool| {
-            let mut pool = pool.borrow_mut();
-            // 1. Exact scene_key hit: instant reuse with zero `setScene` upload.
-            if let Some(key) = scene_key
-                && let Some(pos) = pool
-                    .iter()
+        let parked = WARM_POOL.with_borrow_mut(|pool| {
+            // Prefer the exact scene, then a retained same-location Case
+            // scene, then a parked unkeyed canvas.
+            let exact = scene_key.and_then(|key| {
+                pool.iter()
                     .rposition(|canvas| canvas.scene_key.borrow().as_deref() == Some(key))
+            });
+            exact
+                .or_else(|| {
+                    let scene = case_scene?;
+                    pool.iter().rposition(|canvas| canvas.has_case_scene(scene))
+                })
+                .or_else(|| {
+                    pool.iter()
+                        .rposition(|canvas| canvas.scene_key.borrow().is_none())
+                })
+                .map(|pos| pool.remove(pos))
+        });
+        let warm = if let Some(parked) = parked {
+            parked
+        } else {
+            if let Some(scratch) = SCRATCH_WARMING.take()
+                && reusable(&scratch.host.canvas)
+                && let Ok(canvas) = scratch.into_canvas()
             {
-                return Some(pool.remove(pos));
+                return Some(canvas);
             }
-            // A changed Case projection can reuse the complete same-location
-            // scene and its GPU buffers while the new PCB is being prepared.
-            if let Some(scene) = case_scene
-                && let Some(pos) = pool.iter().rposition(|canvas| canvas.has_case_scene(scene))
-            {
-                return Some(pool.remove(pos));
-            }
-            // Otherwise prefer an unkeyed scratch canvas (e.g. Parts/draft) so
-            //    we never clobber a keyed Case/Layout 3D canvas that is still warm.
-            if let Some(pos) = pool
-                .iter()
-                .rposition(|canvas| canvas.scene_key.borrow().is_none())
-            {
-                return Some(pool.remove(pos));
-            }
-            // An unkeyed scratch mount leaves parked keyed scenes alone even
-            // when the pool is full. It can dispose its own canvas on unmount.
-            if scene_key.is_none() || pool.len() < WARM_POOL_CAPACITY {
-                return None;
-            }
-            // 4. Pool is full of other keyed scenes: evict the oldest (LRU) slot.
-            Some(pool.remove(0))
-        })?;
-        let reusable = Object::is(warm.constructor.as_ref(), constructor.as_ref())
-            && !warm.disposed.get()
-            && !warm.lost.get();
-        if reusable {
+            // An unkeyed mount leaves other keyed scenes in the pool, even
+            // at capacity. A keyed mount can recycle the oldest slot.
+            WARM_POOL.with_borrow_mut(|pool| {
+                (scene_key.is_some() && pool.len() >= WARM_POOL_CAPACITY).then(|| pool.remove(0))
+            })?
+        };
+        if reusable(&warm) {
             return Some(warm);
         }
         warm.parked.set(false);
@@ -332,12 +358,7 @@ impl RendererPageHost {
             if same_ready_case {
                 retained_camera = canvas.camera_command();
             }
-            let keep_state = same_ready_case
-                || reuse_scene
-                    && request.initial_display_state.as_ref().is_some_and(|state| {
-                        canvas.last_display_state.borrow().as_ref() == Some(state)
-                    });
-            Self::reacquire(canvas, status, keep_state)?
+            Self::reacquire(canvas, status, same_ready_case || reuse_scene)?
         } else {
             let element: HtmlCanvasElement = web_sys::window()
                 .and_then(|window| window.document())
@@ -411,11 +432,9 @@ impl RendererPageHost {
     /// Take a new lease on a parked warm canvas and forget the previous view's
     /// per-mount state: its focus, handles and camera placement (in the
     /// renderer and in the replay packets) and its debug counters. The
-    /// uploaded scene and its replay source stay for warm reuse. When
-    /// `keep_state` holds (a warm scene reuse with an identical display
-    /// state), the renderer's display state and its replay packet are kept
-    /// and `resetView`'s state wipe is skipped. The parked canvas keeps its
-    /// measured CSS size so a same-size reattach resizes nothing.
+    /// uploaded scene and its replay source stay for warm reuse. A reused
+    /// scene retains its display state until `start` applies any new state.
+    /// The parked canvas keeps its CSS size for same-size reattachment.
     fn reacquire(canvas: Rc<Canvas>, status: Status, keep_state: bool) -> Result<Self, String> {
         let lease = canvas.lease.get().wrapping_add(1);
         canvas.lease.set(lease);
@@ -470,9 +489,31 @@ impl RendererPageHost {
             initial_display_state,
         } = request;
         let retain_case = self.canvas.defer_case_scene(case_scene);
-        if reuse_scene || retain_case {
+        let reused = reuse_scene || retain_case;
+        let keep_camera =
+            input.get("keepCamera").and_then(serde_json::Value::as_bool) == Some(true);
+        // An empty renderer fits its first scene even when later updates to
+        // that scene should preserve the camera.
+        let needs_fit = reused || (keep_camera && self.canvas.scene_base_valid.get());
+        if reused {
             self.canvas.sequence.set(sequence);
+            if !retain_case {
+                let state = initial_display_state.or_else(|| {
+                    self.canvas
+                        .last_display_state
+                        .borrow()
+                        .is_some()
+                        .then(|| serde_json::json!({}))
+                });
+                if let Some(state) = state
+                    && !self.display_matches(&state)
+                {
+                    self.set_display_state(state)?;
+                }
+            }
         } else {
+            // The renderer's initial fit uses the backing buffer's aspect ratio.
+            self.canvas.resize().map_err(js_error)?;
             // Apply the initial display state on an empty renderer before
             // `setScene` so `accept_scene` runs `apply_state` once in the real
             // mode instead of twice (default state then `use_renderer_updates`).
@@ -490,12 +531,12 @@ impl RendererPageHost {
         // `ResizeObserver` (and its pre-draw follow-up) still corrects any
         // size drift without forcing layout inside the Dioxus mount.
         let backing_warm = self.canvas.element.width() > 1 && self.canvas.element.height() > 1;
-        if !((reuse_scene || retain_case) && backing_warm) {
+        if reused && !backing_warm {
             self.canvas.resize().map_err(js_error)?;
         }
         if let Some(pose) = initial_pose {
             self.view(pose)?;
-        } else {
+        } else if needs_fit {
             self.fit()?;
         }
         self.canvas.mark("active").map_err(js_error)?;
@@ -644,6 +685,159 @@ impl Drop for RendererPageHost {
         }
         if let Err(error) = self.dispose() {
             self.canvas.emit_status(RendererStatus::Error(error));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::poll;
+    use gloo_timers::future::TimeoutFuture;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    struct EmptyPool;
+
+    impl Drop for EmptyPool {
+        fn drop(&mut self) {
+            clear_warm_pool();
+        }
+    }
+
+    fn test_constructor() -> Function {
+        Function::new_with_args(
+            "canvas",
+            r#"
+            this.steps = [];
+            this.resets = this.disposals = 0;
+            this.warmProgramsStep = step => {
+                this.steps.push(step);
+                return step < 7;
+            };
+            this.resetWarmScene = () => { ++this.resets; };
+            this.dispose = () => { ++this.disposals; };
+            this.free = this.resetView = this.resetTransientView = () => {};
+            this.calls = [];
+            this.setScene = () => { this.calls.push("scene"); return true; };
+            this.resize = () => this.calls.push("resize");
+            this.fit = () => this.calls.push("fit");
+            this.view = () => this.calls.push("view");
+            "#,
+        )
+    }
+
+    fn property(value: &JsValue, name: &str) -> JsValue {
+        Reflect::get(value, &name.into()).unwrap()
+    }
+
+    fn test_host(constructor: &Function) -> RendererPageHost {
+        ScratchWarming::new(constructor.clone()).unwrap().host
+    }
+
+    fn park_scene(constructor: &Function, key: &str) -> Rc<Canvas> {
+        let host = test_host(constructor);
+        *host.canvas.scene_key.borrow_mut() = Some(key.into());
+        host.park().unwrap();
+        Rc::clone(&host.canvas)
+    }
+
+    #[wasm_bindgen_test]
+    async fn mount_claims_partial_warmup_after_keyed_hits_and_before_eviction() {
+        clear_warm_pool();
+        let _pool = EmptyPool;
+        let constructor = test_constructor();
+        let mut warming = std::pin::pin!(warm_scratch_canvas(constructor.clone(), || true));
+        assert!(poll!(&mut warming).is_pending());
+        TimeoutFuture::new(0).await;
+        assert!(poll!(&mut warming).is_pending());
+
+        let scratch =
+            SCRATCH_WARMING.with_borrow(|slot| Rc::clone(&slot.as_ref().unwrap().host.canvas));
+        let renderer = scratch.renderer.borrow().clone();
+        let steps: Array = property(&renderer, "steps").unchecked_into();
+        assert_eq!(steps.to_vec(), [JsValue::from(0)]);
+        assert!(has_parked_scratch_canvas());
+
+        let layout = park_scene(&constructor, "layout");
+        park_scene(&constructor, "keycaps");
+        park_scene(&constructor, "old-case");
+        let exact = take_warm(&constructor, Some("layout"), None).unwrap();
+        assert!(Rc::ptr_eq(&exact, &layout));
+        let exact = RendererPageHost::reacquire(exact, Rc::new(|_| {}), true).unwrap();
+        exact.park().unwrap();
+
+        let adopted = take_warm(&constructor, Some("new-case"), None).unwrap();
+        assert!(Rc::ptr_eq(&adopted, &scratch));
+        let adopted = RendererPageHost::reacquire(adopted, Rc::new(|_| {}), false).unwrap();
+        warming.await;
+        assert!(!has_parked_scratch_canvas());
+        assert_eq!(steps.to_vec(), [JsValue::from(0)]);
+        assert_eq!(property(&renderer, "resets").as_f64(), Some(1.0));
+        assert_eq!(property(&renderer, "disposals").as_f64(), Some(0.0));
+
+        adopted.park().unwrap();
+        for key in ["layout", "keycaps", "old-case"] {
+            assert!(has_parked_scene(key));
+        }
+        assert_eq!(property(&renderer, "disposals").as_f64(), Some(1.0));
+        drop(adopted);
+        assert_eq!(property(&renderer, "disposals").as_f64(), Some(1.0));
+    }
+
+    #[wasm_bindgen_test]
+    async fn workspace_cancellation_stops_shader_steps_and_project_close_releases_scratch() {
+        clear_warm_pool();
+        let _pool = EmptyPool;
+        let constructor = test_constructor();
+        let live = Cell::new(true);
+        let mut warming = Box::pin(warm_scratch_canvas(constructor, || live.get()));
+        assert!(poll!(&mut warming).is_pending());
+        live.set(false);
+        warming.await;
+
+        let renderer = SCRATCH_WARMING
+            .with_borrow(|slot| slot.as_ref().unwrap().host.canvas.renderer.borrow().clone());
+        let steps: Array = property(&renderer, "steps").unchecked_into();
+        assert_eq!(steps.length(), 0);
+        assert!(has_parked_scratch_canvas());
+        clear_warm_pool();
+        assert!(!has_parked_scratch_canvas());
+        assert_eq!(property(&renderer, "disposals").as_f64(), Some(1.0));
+    }
+
+    #[wasm_bindgen_test]
+    fn initial_scene_fits_at_the_canvas_size_and_explicit_camera_requests_still_work() {
+        for (existing_scene, keep_camera, pose, expected) in [
+            (false, false, None, vec!["resize", "scene"]),
+            (false, true, None, vec!["resize", "scene"]),
+            (true, true, None, vec!["resize", "scene", "fit"]),
+            (false, true, Some("top"), vec!["resize", "scene", "view"]),
+        ] {
+            let host = test_host(&test_constructor());
+            host.canvas.scene_base_valid.set(existing_scene);
+            let host = host
+                .start(
+                    super::super::PooledSceneRequest {
+                        input: serde_json::json!({"keepCamera": keep_camera}),
+                        meshes: None,
+                        sequence: 1,
+                        scene_key: None,
+                        case_scene: None,
+                        initial_pose: pose,
+                        initial_display_state: None,
+                    },
+                    false,
+                )
+                .unwrap();
+            let renderer = host.canvas.renderer.borrow();
+            let calls: Array = property(&renderer, "calls").unchecked_into();
+            assert_eq!(
+                calls
+                    .iter()
+                    .map(|value| value.as_string().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
         }
     }
 }

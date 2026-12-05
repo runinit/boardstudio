@@ -285,32 +285,41 @@ fn WorkspaceRouter() -> Element {
                 ) else {
                     return;
                 };
+                // Effects cancel the task on navigation or drop. Also check
+                // before each shader step because the tab can change before
+                // the cancellation effect runs.
+                let still_live = || {
+                    *workspace.peek() == active_workspace
+                        && idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted)
+                };
                 let runtime_cached = runtime.has_cached_case_prefetch(&accepted, &case_scope)
                     && boardstudio_web_host::renderer_host::cached_renderer_module().is_some();
-                if should_skip_idle_prefetch(prefetched_key.borrow().as_ref(), &key, runtime_cached)
-                {
-                    *prefetched_key.borrow_mut() = Some(key);
+                if !should_skip_idle_prefetch(
+                    prefetched_key.borrow().as_ref(),
+                    &key,
+                    runtime_cached,
+                ) {
+                    runtime.prewarm_mechanical_worker();
+                    runtime.prewarm_case_preview_worker(&case_scope);
+                    futures_util::future::join(
+                        runtime.prefetch_pcb_preview(accepted.clone(), case_scope.clone()),
+                        runtime.prefetch_accepted_mechanical_settings(
+                            accepted.clone(),
+                            case_scope.clone(),
+                        ),
+                    )
+                    .await;
+                    if !still_live() {
+                        return;
+                    }
+                    boardstudio_web_host::renderer_host::prewarm_renderer_module().await;
+                }
+                if !still_live() {
                     return;
                 }
-                runtime.prewarm_mechanical_worker();
-                runtime.prewarm_case_preview_worker(&case_scope);
-                futures_util::future::join(
-                    runtime.prefetch_pcb_preview(accepted.clone(), case_scope.clone()),
-                    runtime.prefetch_accepted_mechanical_settings(
-                        accepted.clone(),
-                        case_scope.clone(),
-                    ),
-                )
-                .await;
-                if !idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted) {
-                    return;
-                }
-                boardstudio_web_host::renderer_host::prewarm_renderer_module().await;
-                if !idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted) {
-                    return;
-                }
-                boardstudio_web_host::renderer_host::prewarm_scratch_canvas().await;
-                if idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted)
+                #[cfg(target_arch = "wasm32")]
+                boardstudio_web_host::renderer_host::prewarm_scratch_canvas_while(still_live).await;
+                if still_live()
                     && boardstudio_web_runtime::captured_case::try_resolved_mechanical_cached(
                         &accepted,
                         &case_scope,

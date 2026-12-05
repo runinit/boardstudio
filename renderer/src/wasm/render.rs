@@ -94,9 +94,10 @@ impl Renderer {
         self.live_preview_active = false;
         self.update_scene_bounds();
         self.apply_state();
-        // A `keepCamera` scene re-fits only when it replaces an empty scene and no
-        // explicit pose/orbit/pan/zoom has placed the camera yet.
-        if !items.keep_camera || (was_empty && !self.objects.is_empty() && !self.camera_placed) {
+        // Fit a renderer's first scene even when subsequent updates ask to
+        // keep the camera. An explicit pose still takes priority over that
+        // default, including the morph from an empty scene.
+        if !items.keep_camera || (was_empty && !self.camera_placed) {
             self.fit_camera();
         } else {
             self.update_camera();
