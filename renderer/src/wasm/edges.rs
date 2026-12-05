@@ -70,46 +70,63 @@ impl EdgeTemplate {
 pub(super) struct EdgeInstances {
     context: three_d::core::Context,
     template: Rc<EdgeTemplate>,
-    start: InstanceBuffer<Vec3>,
-    end: InstanceBuffer<Vec3>,
+    start: InstanceBuffer<[f32; 3]>,
+    end: InstanceBuffer<[f32; 3]>,
     count: u32,
     aabb: AxisAlignedBoundingBox,
     transformation: Mat4,
 }
 
 impl EdgeInstances {
+    pub(super) fn from_split(
+        context: &three_d::core::Context,
+        template: &Rc<EdgeTemplate>,
+        starts: &[[f32; 3]],
+        ends: &[[f32; 3]],
+        known_aabb: Option<(Vec3, Vec3)>,
+    ) -> Self {
+        debug_assert_eq!(starts.len(), ends.len());
+        let count = starts.len().min(ends.len());
+        let aabb = if count == 0 {
+            AxisAlignedBoundingBox::EMPTY
+        } else if let Some((low, high)) = known_aabb {
+            let pad = Vec3::new(EDGE_AABB_PAD, EDGE_AABB_PAD, EDGE_AABB_PAD);
+            AxisAlignedBoundingBox::new_with_positions(&[low - pad, high + pad])
+        } else {
+            let (low, high) = bounds_of(
+                starts[..count]
+                    .iter()
+                    .chain(&ends[..count])
+                    .copied()
+                    .map(Vec3::from),
+            );
+            let pad = Vec3::new(EDGE_AABB_PAD, EDGE_AABB_PAD, EDGE_AABB_PAD);
+            AxisAlignedBoundingBox::new_with_positions(&[low - pad, high + pad])
+        };
+        Self {
+            context: context.clone(),
+            template: template.clone(),
+            start: InstanceBuffer::new_with_data(context, &starts[..count]),
+            end: InstanceBuffer::new_with_data(context, &ends[..count]),
+            count: count as u32,
+            aabb,
+            transformation: Mat4::identity(),
+        }
+    }
+
     pub(super) fn new(
         context: &three_d::core::Context,
         template: &Rc<EdgeTemplate>,
         segments: &[[[f32; 3]; 2]],
+        known_aabb: Option<(Vec3, Vec3)>,
     ) -> Self {
         let mut start = Vec::with_capacity(segments.len());
         let mut end = Vec::with_capacity(segments.len());
-        let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-        let mut high = -low;
         for &[a, b] in segments {
-            let (a, b) = (Vec3::from(a), Vec3::from(b));
-            for point in [a, b] {
-                low.x = low.x.min(point.x);
-                low.y = low.y.min(point.y);
-                low.z = low.z.min(point.z);
-                high.x = high.x.max(point.x);
-                high.y = high.y.max(point.y);
-                high.z = high.z.max(point.z);
-            }
             start.push(a);
             end.push(b);
         }
-        let pad = Vec3::new(EDGE_AABB_PAD, EDGE_AABB_PAD, EDGE_AABB_PAD);
-        Self {
-            context: context.clone(),
-            template: template.clone(),
-            start: InstanceBuffer::new_with_data(context, &start),
-            end: InstanceBuffer::new_with_data(context, &end),
-            count: segments.len() as u32,
-            aabb: AxisAlignedBoundingBox::new_with_positions(&[low - pad, high + pad]),
-            transformation: Mat4::identity(),
-        }
+        Self::from_split(context, template, &start, &end, known_aabb)
     }
 
     #[cfg(test)]
@@ -127,14 +144,13 @@ impl EdgeInstances {
         let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
         let mut high = -low;
         for &[a, b] in segments {
-            let (a, b) = (Vec3::from(a), Vec3::from(b));
             for point in [a, b] {
-                low.x = low.x.min(point.x);
-                low.y = low.y.min(point.y);
-                low.z = low.z.min(point.z);
-                high.x = high.x.max(point.x);
-                high.y = high.y.max(point.y);
-                high.z = high.z.max(point.z);
+                low.x = low.x.min(point[0]);
+                low.y = low.y.min(point[1]);
+                low.z = low.z.min(point[2]);
+                high.x = high.x.max(point[0]);
+                high.y = high.y.max(point[1]);
+                high.z = high.z.max(point[2]);
             }
             start.push(a);
             end.push(b);

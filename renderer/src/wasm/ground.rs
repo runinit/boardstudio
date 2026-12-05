@@ -1,5 +1,5 @@
 use super::*;
-use crate::contact_shadow::{SHADOW_FALLOFF_CAP, ShadowRaster, finish_shadow};
+use crate::contact_shadow::{SHADOW_FALLOFF_CAP, ShadowFootprint, ShadowRaster, finish_shadow};
 use three_d::{Interpolation, Texture2D, Wrapping};
 
 const SHADOW_SIZE: usize = 128;
@@ -311,25 +311,32 @@ impl GroundStage {
                         dense_misses.push((object, offset, bounds));
                         continue;
                     }
-                    let triangles = object.shadow_triangles_for_raster(cap, offset.z, bounds.1.z);
-                    if !triangles.is_empty() {
-                        raster.accumulate_mesh(
-                            &mut self.shadow_grid,
-                            &mut self.shadow_scratch,
-                            &triangles,
-                            offset,
-                            bounds,
-                            &mut footprint,
-                        );
-                    }
-                } else {
-                    raster.accumulate(
+                    accumulate_translation_object(
+                        &raster,
                         &mut self.shadow_grid,
-                        object
-                            .triangles()
-                            .iter()
-                            .map(|triangle| triangle.map(|p| (pose * p.extend(1.0)).truncate())),
+                        &mut self.shadow_scratch,
+                        object,
+                        offset,
+                        bounds,
+                        &mut footprint,
                     );
+                } else {
+                    match &object.triangles {
+                        RenderTriangles::Ready(triangles) => {
+                            raster.accumulate(
+                                &mut self.shadow_grid,
+                                triangles.iter().map(|triangle| {
+                                    triangle.map(|p| (pose * p.extend(1.0)).truncate())
+                                }),
+                            );
+                        }
+                        RenderTriangles::PickOnly(mesh, _) => {
+                            let mut writer = raster.writer(&mut self.shadow_grid);
+                            for_each_cpu_mesh_triangle(mesh, |triangle| {
+                                writer.push(triangle.map(|p| (pose * p.extend(1.0)).truncate()));
+                            });
+                        }
+                    }
                 }
             }
             dense_misses.sort_unstable_by(|a, b| a.2.0.z.total_cmp(&b.2.0.z));
@@ -339,17 +346,15 @@ impl GroundStage {
                     bounds,
                     object.shadow_triangle_count_hint(),
                 ) {
-                    let triangles = object.shadow_triangles_for_raster(cap, offset.z, bounds.1.z);
-                    if !triangles.is_empty() {
-                        raster.accumulate_mesh(
-                            &mut self.shadow_grid,
-                            &mut self.shadow_scratch,
-                            &triangles,
-                            offset,
-                            bounds,
-                            &mut object.shadow_footprint.borrow_mut(),
-                        );
-                    }
+                    accumulate_translation_object(
+                        &raster,
+                        &mut self.shadow_grid,
+                        &mut self.shadow_scratch,
+                        object,
+                        offset,
+                        bounds,
+                        &mut object.shadow_footprint.borrow_mut(),
+                    );
                 }
             }
             let pixels =
@@ -376,6 +381,45 @@ impl GroundStage {
             far.max(camera.z_far()),
         );
         target.render(&ground_camera, [&self.mesh], &[]);
+    }
+}
+
+fn accumulate_translation_object(
+    raster: &ShadowRaster,
+    grid: &mut [f32],
+    scratch: &mut [f32],
+    object: &RenderObject,
+    offset: Vec3,
+    bounds: (Vec3, Vec3),
+    footprint: &mut Option<ShadowFootprint>,
+) {
+    match &object.triangles {
+        RenderTriangles::Ready(triangles) => {
+            raster.accumulate_mesh(grid, scratch, triangles, offset, bounds, footprint);
+        }
+        RenderTriangles::PickOnly(mesh, _) => {
+            if let Some(caps) = object.shadow_caps.filter(|_| object.finite_shadow_vertices) {
+                raster.accumulate_mesh_iter(
+                    grid,
+                    scratch,
+                    (caps.cap_indices / 3) * 2,
+                    bounds,
+                    offset,
+                    footprint,
+                    |r, target| r.accumulate_board_caps(target, mesh, caps, offset),
+                );
+            } else {
+                raster.accumulate_mesh_iter(
+                    grid,
+                    scratch,
+                    mesh_triangle_count(mesh),
+                    bounds,
+                    offset,
+                    footprint,
+                    |r, target| r.accumulate_cpu_mesh(target, mesh, offset),
+                );
+            }
+        }
     }
 }
 

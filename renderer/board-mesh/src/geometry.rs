@@ -1065,7 +1065,15 @@ pub fn box_corners(size: [f32; 3]) -> [[f32; 3]; 8] {
 }
 
 pub fn board_mesh(contours: &[BoardContour<'_>], thickness: f32) -> Result<MeshData, String> {
+    board_mesh_with_cap_indices(contours, thickness).map(|(mesh, _)| mesh)
+}
+
+pub fn board_mesh_with_cap_indices(
+    contours: &[BoardContour<'_>],
+    thickness: f32,
+) -> Result<(MeshData, u32), String> {
     let buffers = tessellate_contours(contours, FillRule::EvenOdd, "PCB outline tessellation")?;
+    let cap_index_count = (buffers.indices.as_chunks::<3>().0.len() * 3) as u32;
     let mut mesh = MeshData::default();
     append_layer(&mut mesh, &buffers, thickness, [0.0, 0.0, 1.0]);
     append_layer(&mut mesh, &buffers, 0.0, [0.0, 0.0, -1.0]);
@@ -1090,7 +1098,7 @@ pub fn board_mesh(contours: &[BoardContour<'_>], thickness: f32) -> Result<MeshD
             );
         }
     }
-    Ok(mesh)
+    Ok((mesh, cap_index_count))
 }
 
 /// Analytic feature edges for an extruded `board_mesh`.
@@ -1104,6 +1112,31 @@ pub fn board_mesh_feature_edges(
     contours: &[BoardContour<'_>],
     thickness: f32,
 ) -> Vec<[[f32; 3]; 2]> {
+    let mut edges = Vec::new();
+    collect_board_mesh_feature_edges(contours, thickness, |a, b| edges.push([a, b]));
+    edges
+}
+
+/// Split-buffer variant of [`board_mesh_feature_edges`] returning `(starts, ends)`
+/// directly for zero-copy GPU instancing.
+pub fn board_mesh_feature_edges_split(
+    contours: &[BoardContour<'_>],
+    thickness: f32,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    collect_board_mesh_feature_edges(contours, thickness, |a, b| {
+        starts.push(a);
+        ends.push(b);
+    });
+    (starts, ends)
+}
+
+fn collect_board_mesh_feature_edges(
+    contours: &[BoardContour<'_>],
+    thickness: f32,
+    mut emit: impl FnMut([f32; 3], [f32; 3]),
+) {
     let key = |p: [f32; 3]| {
         [
             quantize_coord(p[0]),
@@ -1113,7 +1146,6 @@ pub fn board_mesh_feature_edges(
     };
     let mut seen: std::collections::HashSet<([i32; 3], [i32; 3]), FxBuildHasher> =
         std::collections::HashSet::with_hasher(FxBuildHasher);
-    let mut edges = Vec::new();
     let mut push = |mut a: [f32; 3], mut b: [f32; 3]| {
         let (mut ka, mut kb) = (key(a), key(b));
         if ka == kb {
@@ -1124,7 +1156,7 @@ pub fn board_mesh_feature_edges(
             std::mem::swap(&mut ka, &mut kb);
         }
         if seen.insert((ka, kb)) {
-            edges.push([a, b]);
+            emit(a, b);
         }
     };
     let has_height = thickness.abs() > 1e-6;
@@ -1163,7 +1195,6 @@ pub fn board_mesh_feature_edges(
             }
         }
     }
-    edges
 }
 
 pub fn surface_mesh(points: &[[f32; 2]], z: f32, normal: [f32; 3]) -> Result<MeshData, String> {
@@ -1367,18 +1398,56 @@ impl std::hash::BuildHasher for FxBuildHasher {
     }
 }
 
+impl FxHasher {
+    const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+    #[inline]
+    fn add_word(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
 impl std::hash::Hasher for FxHasher {
     fn write(&mut self, bytes: &[u8]) {
-        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-        for chunk in bytes.chunks(8) {
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.add_word(u64::from_le_bytes(chunk));
+        }
+        if !rem.is_empty() {
             let mut word = 0u64;
-            for (i, &b) in chunk.iter().enumerate() {
+            for (i, &b) in rem.iter().enumerate() {
                 word |= (b as u64) << (8 * i);
             }
-            self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
+            self.add_word(word);
         }
         self.0 ^= bytes.len() as u64;
     }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add_word(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add_word(u64::from(i));
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.add_word(u64::from(i as u32));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_word(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_word(i as u64);
+    }
+
     fn finish(&self) -> u64 {
         let mut z = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

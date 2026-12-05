@@ -1266,11 +1266,13 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
     let body =
         |object: &&RenderObject| object.id == "pcb" && is_board_body(&object.id, &object.groups);
     let board = worker.objects.iter().find(body).unwrap();
-    let Some(BoardEdges(segments)) = &board.precomputed_edges else {
+    let Some(edges) = &board.precomputed_edges else {
         panic!("worker board should retain the uploaded edge segments");
     };
-    assert_eq!(segments.len(), geometry.feature_edges.len());
-    let segments = segments.clone();
+    assert_eq!(edges.starts.len(), geometry.feature_edge_starts.len());
+    assert_eq!(edges.ends.len(), geometry.feature_edge_ends.len());
+    let starts = edges.starts.clone();
+    let ends = edges.ends.clone();
     worker
         .set_state(js_obj([("mode", "wireframe".into())]).into())
         .unwrap();
@@ -1282,10 +1284,11 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
     assert!(restored.set_scene(saved.into()).unwrap());
     assert_eq!(objects(&restored), expected);
     let board = restored.objects.iter().find(body).unwrap();
-    let Some(BoardEdges(restored_segments)) = &board.precomputed_edges else {
+    let Some(restored_edges) = &board.precomputed_edges else {
         panic!("restored board should reuse the cached edge segments");
     };
-    assert!(Rc::ptr_eq(&segments, restored_segments));
+    assert!(Rc::ptr_eq(&starts, &restored_edges.starts));
+    assert!(Rc::ptr_eq(&ends, &restored_edges.ends));
     assert_eq!(buffer.byte_length() as usize, binary.len());
 }
 
@@ -2474,8 +2477,8 @@ fn covered_pick_only_board_stays_unexpanded_and_contact_shadow_matches_unfiltere
         );
     }
     assert!(
-        pcb.shadow_triangles.borrow().is_none(),
-        "covered PickOnly board must not expand shadow_triangles"
+        pcb.shadow_footprint.borrow().is_none(),
+        "covered PickOnly board must not build a shadow_footprint"
     );
 
     // Compare ground.shadow_grid() bit-for-bit against unfiltered rasterization of all casters.
@@ -2711,6 +2714,247 @@ fn reset_warm_scene_clears_synthetic_ground_state() {
     assert!(
         !renderer.ground.has_scene_shadow(),
         "warm_programs reset must clear synthetic ground placement and shadow keys"
+    );
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_and_validate() {
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+
+    let plate_tris: [f32; 18] = [
+        -5., -5., 1., 5., -5., 1., 5., 5., 1., -5., -5., 1., 5., 5., 1., -5., 5., 1.,
+    ];
+    let plate_norms = [0., 0., 1.].repeat(6);
+    let edge_starts: [f32; 6] = [-5., -5., 1., 5., -5., 1.];
+    let edge_ends: [f32; 6] = [5., -5., 1., 5., 5., 1.];
+
+    let plate = js_mesh_entry("plate", &plate_tris, Some(&plate_norms), None);
+    js_set(
+        &plate,
+        "edgeStarts",
+        &Float32Array::from(&edge_starts[..]).into(),
+    );
+    js_set(
+        &plate,
+        "edgeEnds",
+        &Float32Array::from(&edge_ends[..]).into(),
+    );
+
+    // A body with both CAD `lines` and empty `edgeStarts`/`edgeEnds` keeps `edges_pending = false`.
+    let lined = js_mesh_entry("top-case", &plate_tris, Some(&plate_norms), None);
+    js_set(
+        &lined,
+        "lines",
+        &Float32Array::from(&edge_starts[..]).into(),
+    );
+    js_set(&lined, "edgeStarts", &Float32Array::from(&[][..]).into());
+    js_set(&lined, "edgeEnds", &Float32Array::from(&[][..]).into());
+
+    // A body with empty `edgeStarts`/`edgeEnds` and no `lines` skips fallback triangle extraction.
+    let empty_edges_body = js_mesh_entry("foam", &plate_tris, Some(&plate_norms), None);
+    js_set(
+        &empty_edges_body,
+        "edgeStarts",
+        &Float32Array::from(&[][..]).into(),
+    );
+    js_set(
+        &empty_edges_body,
+        "edgeEnds",
+        &Float32Array::from(&[][..]).into(),
+    );
+
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "exploded".into()),
+        ("mode", "wireframe".into()),
+        (
+            "mechanicalStack",
+            js_stack(&[
+                ("pcb", 0.0, 1.6),
+                ("plate", 2.0, 1.5),
+                ("top-case", 4.0, 2.0),
+            ]),
+        ),
+        (
+            "bodies",
+            js_arr([plate.into(), lined.into(), empty_edges_body.into()]).into(),
+        ),
+    ]);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+
+    let plate_obj = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    if let RenderTriangles::PickOnly(_, cell) = &plate_obj.triangles {
+        assert!(
+            cell.get().is_none(),
+            "BodyInput with edgeStarts/edgeEnds must stay PickOnly and unexpanded"
+        );
+    } else {
+        panic!("BodyInput with edgeStarts/edgeEnds must use RenderTriangles::PickOnly");
+    }
+    assert!(
+        plate_obj.edges.is_some(),
+        "wireframe mode must upload EdgeInstances from precomputed split buffers"
+    );
+    let expected_z_offset = explode_offset(stack_index_with_ranks(
+        &precompute_stack_ranks(&[
+            StackLayerInput {
+                id: "pcb".into(),
+                z: 0.0,
+                thickness: 1.6,
+            },
+            StackLayerInput {
+                id: "plate".into(),
+                z: 2.0,
+                thickness: 1.5,
+            },
+            StackLayerInput {
+                id: "top-case".into(),
+                z: 4.0,
+                thickness: 2.0,
+            },
+        ]),
+        "plate",
+    ));
+    let edges = plate_obj.precomputed_edges.as_ref().unwrap();
+    assert_eq!(edges.starts.len(), 2);
+    assert_eq!(edges.starts[0], [-5.0, -5.0, 1.0 + expected_z_offset]);
+    assert_eq!(edges.ends[1], [5.0, 5.0, 1.0 + expected_z_offset]);
+
+    let lined_obj = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "top-case")
+        .unwrap();
+    assert!(lined_obj.lines.is_some());
+    assert!(lined_obj.edges.is_none());
+    assert!(!lined_obj.edges_pending);
+
+    let foam_obj = renderer.objects.iter().find(|o| o.id == "foam").unwrap();
+    assert!(foam_obj.edges.is_none());
+    assert!(!foam_obj.edges_pending);
+    if let RenderTriangles::PickOnly(_, cell) = &foam_obj.triangles {
+        assert!(
+            cell.get().is_none(),
+            "empty edgeStarts/edgeEnds must not fall back to edge_segments_from_triangles"
+        );
+    }
+
+    // Invalid edge buffers must be rejected cleanly.
+    let invalid_cases = [
+        ("missing edgeEnds", Some(&edge_starts[..]), None),
+        ("missing edgeStarts", None, Some(&edge_ends[..])),
+        (
+            "mismatched lengths",
+            Some(&edge_starts[..]),
+            Some(&[1.0_f32, 2.0, 3.0][..]),
+        ),
+        (
+            "non-multiple of 3",
+            Some(&[1.0_f32, 2.0][..]),
+            Some(&[3.0_f32, 4.0][..]),
+        ),
+        (
+            "non-finite float",
+            Some(&[f32::NAN, 0.0, 0.0][..]),
+            Some(&[1.0_f32, 0.0, 0.0][..]),
+        ),
+    ];
+    for (label, starts, ends) in invalid_cases {
+        let bad = js_mesh_entry("bad", &plate_tris, Some(&plate_norms), None);
+        if let Some(s) = starts {
+            js_set(&bad, "edgeStarts", &Float32Array::from(s).into());
+        }
+        if let Some(e) = ends {
+            js_set(&bad, "edgeEnds", &Float32Array::from(e).into());
+        }
+        let bad_scene = js_obj([
+            ("revision", 2.into()),
+            ("bodies", js_arr([bad.into()]).into()),
+        ]);
+        assert!(
+            renderer.set_scene(bad_scene.into()).is_err(),
+            "{label} should return Err"
+        );
+    }
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpanded() {
+    let mut holes = Vec::new();
+    for i in 0..196 {
+        let x = -14.0 + (i % 14) as f32 * 2.0;
+        let y = -10.0 + (i / 14) as f32 * 1.5;
+        holes.push(
+            js_arr([
+                js_point(x as f64, y as f64),
+                js_point((x + 0.5) as f64, y as f64),
+                js_point((x + 0.5) as f64, (y + 0.5) as f64),
+                js_point(x as f64, (y + 0.5) as f64),
+            ])
+            .into(),
+        );
+    }
+    let board = js_rect_board(1.6, -18., -14., 18., 14.);
+    js_set(&board, "holes", &js_arr(holes).into());
+
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        ("mechanicalStack", js_stack(&[("pcb", 0.0, 1.6)])),
+        ("board", board.into()),
+    ]);
+
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+
+    let pcb = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "pcb" && is_board_body(&o.id, &o.groups))
+        .expect("pcb body");
+    assert!(pcb.shadow_caps.is_some(), "pcb should carry shadow_caps");
+    if let RenderTriangles::PickOnly(_, cell) = &pcb.triangles {
+        assert!(
+            cell.get().is_none(),
+            "uncovered pcb PickOnly triangles must never allocate Vec<[Vec3; 3]>"
+        );
+    } else {
+        panic!("pcb should be PickOnly");
+    }
+    assert!(
+        pcb.shadow_footprint.borrow().is_some(),
+        "uncovered dense pcb should cache a 128x128 ShadowFootprint"
+    );
+
+    let rect = renderer.ground.shadow_rect();
+    let expected_raster = crate::contact_shadow::ShadowRaster::new(-1.6, rect, 128);
+    let mut expected_grid = vec![0.0_f32; 128 * 128];
+    let pose = pcb.world_transform();
+    expected_raster.accumulate(
+        &mut expected_grid,
+        pcb.triangles()
+            .iter()
+            .map(|t| t.map(|p| (pose * p.extend(1.0)).truncate())),
+    );
+    let _expected_pixels = crate::contact_shadow::finish_shadow(
+        &mut expected_grid,
+        &mut vec![0.0_f32; 128 * 128],
+        128,
+    );
+    assert!(
+        renderer
+            .ground
+            .shadow_grid()
+            .iter()
+            .map(|v| v.to_bits())
+            .eq(expected_grid.iter().map(|v| v.to_bits())),
+        "ground shadow_grid with shadow_caps must be bit-identical to full-triangle rasterization"
     );
     renderer.dispose();
 }

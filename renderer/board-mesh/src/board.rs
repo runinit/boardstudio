@@ -1,8 +1,8 @@
 use lyon_tessellation::{FillTessellator, StrokeTessellator, VertexBuffers};
 
 use crate::geometry::{
-    BoardContour, FxBuildHasher, MeshData, SurfaceClipper, board_mesh, board_mesh_feature_edges,
-    polygon_area, stroke_mesh, stroke_mesh_into, surface_mesh_into,
+    BoardContour, FxBuildHasher, MeshData, SurfaceClipper, board_mesh_feature_edges_split,
+    board_mesh_with_cap_indices, polygon_area, stroke_mesh, stroke_mesh_into, surface_mesh_into,
 };
 use crate::text::text_mesh;
 
@@ -45,6 +45,7 @@ pub struct BoardBodyGeometry {
     pub normals: Vec<[f32; 3]>,
     pub colors: Vec<[u8; 4]>,
     pub indices: Option<Vec<u32>>,
+    pub cap_index_count: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,7 +72,8 @@ pub struct BoardLocalGeometry {
     pub body: BoardBodyGeometry,
     pub print_layers: Vec<BoardPrintLayerGeometry>,
     pub selection_strokes: Vec<BoardSelectionStrokeGeometry>,
-    pub feature_edges: Vec<[[f32; 3]; 2]>,
+    pub feature_edge_starts: Vec<[f32; 3]>,
+    pub feature_edge_ends: Vec<[f32; 3]>,
     pub holes: Vec<Vec<[f32; 2]>>,
 }
 
@@ -161,7 +163,7 @@ pub fn build_board_local_geometry_with_hooks(
 
     let body = {
         let t0 = hooks.now();
-        let mesh = board_mesh(&contour_refs, input.thickness)?;
+        let (mesh, cap_index_count) = board_mesh_with_cap_indices(&contour_refs, input.thickness)?;
         let colors = board_body_colors(&mesh.normals, board_style, theme);
         let indices = omit_sequential_indices(mesh.positions.len(), mesh.indices);
         hooks.measure("bs:board_body_mesh", t0);
@@ -170,6 +172,7 @@ pub fn build_board_local_geometry_with_hooks(
             normals: mesh.normals,
             colors,
             indices,
+            cap_index_count,
         }
     };
 
@@ -397,9 +400,9 @@ pub fn build_board_local_geometry_with_hooks(
         })
         .collect();
 
-    let feature_edges = {
+    let (feature_edge_starts, feature_edge_ends) = {
         let t0 = hooks.now();
-        let edges = board_mesh_feature_edges(&contour_refs, input.thickness);
+        let edges = board_mesh_feature_edges_split(&contour_refs, input.thickness);
         hooks.measure("bs:board_edges", t0);
         edges
     };
@@ -426,7 +429,8 @@ pub fn build_board_local_geometry_with_hooks(
         body,
         print_layers,
         selection_strokes,
-        feature_edges,
+        feature_edge_starts,
+        feature_edge_ends,
         holes: input.holes.to_vec(),
     })
 }
@@ -574,7 +578,10 @@ mod tests {
         assert_eq!(geom.body.positions.len(), geom.body.colors.len());
         assert_eq!(geom.print_layers.len(), 3);
         assert_eq!(geom.selection_strokes.len(), 1);
-        assert!(!geom.feature_edges.is_empty());
+        assert!(!geom.feature_edge_starts.is_empty());
+        assert_eq!(geom.feature_edge_starts.len(), geom.feature_edge_ends.len());
+        assert!(geom.body.cap_index_count > 0);
+        assert!(geom.body.cap_index_count.is_multiple_of(3));
         assert_eq!(geom.holes.len(), 1);
     }
 
@@ -912,7 +919,11 @@ mod tests {
             let total_ms = start.elapsed().as_secs_f64() * 1000.0;
             assert!(!geometry.body.positions.is_empty());
             assert!(!geometry.print_layers.is_empty());
-            assert!(!geometry.feature_edges.is_empty());
+            assert!(!geometry.feature_edge_starts.is_empty());
+            assert_eq!(
+                geometry.feature_edge_starts.len(),
+                geometry.feature_edge_ends.len()
+            );
             let body_tris = geometry
                 .body
                 .indices
@@ -935,11 +946,11 @@ mod tests {
             assert_eq!(body_tris, 869136);
             assert_eq!(print_tris, 115946);
             assert_eq!(geometry.print_layers.len(), 5);
-            assert_eq!(geometry.feature_edges.len(), 428276);
+            assert_eq!(geometry.feature_edge_starts.len(), 428276);
             println!(
                 "iter={iteration} total={total_ms:.2}ms body_tris={body_tris} print_tris={print_tris} layers={} edges={}",
                 geometry.print_layers.len(),
-                geometry.feature_edges.len(),
+                geometry.feature_edge_starts.len(),
             );
             for (name, ms) in hooks.measures.borrow().iter() {
                 println!("    {name}: {ms:.2}ms");

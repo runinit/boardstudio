@@ -230,7 +230,12 @@ fn cached_board_meshes_from_geometry(
     let mut board_body =
         scene_object_from_cpu_mesh("pcb", body_mesh, srgba(BOARD_BODY_COLOR), 0.78, 0.0);
     board_body.groups.push("PCB".into());
-    board_body.precomputed_edges = Some(BoardEdges(Rc::new(geometry.feature_edges)));
+    board_body.shadow_caps =
+        BoardShadowCaps::from_cpu_mesh(&board_body.mesh, geometry.body.cap_index_count);
+    board_body.precomputed_edges = Some(BoardEdges::from_split(
+        geometry.feature_edge_starts,
+        geometry.feature_edge_ends,
+    ));
 
     let mut selection_strokes = geometry
         .selection_strokes
@@ -383,15 +388,16 @@ fn is_keycap_id(id: &str) -> bool {
 }
 
 /// The board body tessellated from `contours` in world space, coloured by
-/// [`board_body_palette`].
+/// [`board_body_palette`], alongside its flat-cap index count.
 pub(super) fn board_body_mesh(
     contours: &[BoardContour<'_>],
     thickness: f32,
     pcb_transform: Mat4,
     board_style: &str,
     theme: &str,
-) -> Result<MeshData, JsValue> {
-    let mut mesh = board_mesh(contours, thickness).map_err(|error| JsValue::from_str(&error))?;
+) -> Result<(MeshData, u32), JsValue> {
+    let (mut mesh, cap_index_count) = board_mesh_with_cap_indices(contours, thickness)
+        .map_err(|error| JsValue::from_str(&error))?;
     let (face_color, edge_color) = board_body_palette(board_style, theme);
     mesh.colors = Some(
         mesh.normals
@@ -406,7 +412,7 @@ pub(super) fn board_body_mesh(
             .collect(),
     );
     translate_mesh(&mut mesh, pcb_transform);
-    Ok(mesh)
+    Ok((mesh, cap_index_count))
 }
 
 /// The workbench blue selection stroke around each outer board contour, in world space.
@@ -1038,7 +1044,49 @@ fn build_body_object_with_ranks_and_templates(
             tpl.has_instance_lines = true;
         }
     }
+    object.precomputed_edges = match (body.edge_starts, body.edge_ends) {
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(JsValue::from_str(
+                "Body edgeStarts and edgeEnds must both be provided",
+            ));
+        }
+        (Some(mut starts), Some(mut ends)) => {
+            if starts.len() != ends.len()
+                || !starts.len().is_multiple_of(3)
+                || starts.iter().chain(&ends).any(|value| !value.is_finite())
+            {
+                return Err(JsValue::from_str(
+                    "Body edgeStarts and edgeEnds must contain matching finite 3D coordinates",
+                ));
+            }
+            if transform != Mat4::identity() {
+                transform_flat_points(&mut starts, transform);
+                transform_flat_points(&mut ends, transform);
+            }
+            Some(BoardEdges::from_flat(starts, ends))
+        }
+    };
     Ok(Some(object))
+}
+
+fn transform_flat_points(coords: &mut [f32], transform: Mat4) {
+    if transform == Mat4::identity() {
+        return;
+    }
+    if is_pure_translation(transform) {
+        let offset = transform.w.truncate();
+        for p in coords.as_chunks_mut::<3>().0 {
+            p[0] += offset.x;
+            p[1] += offset.y;
+            p[2] += offset.z;
+        }
+        return;
+    }
+    for p in coords.as_chunks_mut::<3>().0 {
+        let v = (transform * Vec3::new(p[0], p[1], p[2]).extend(1.0)).truncate();
+        *p = [v.x, v.y, v.z];
+    }
 }
 
 pub(super) fn push_mesh(
@@ -1253,6 +1301,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
         model: None,
         retain_model: false,
         precomputed_edges: None,
+        shadow_caps: None,
     }
 }
 

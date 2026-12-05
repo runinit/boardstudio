@@ -1,10 +1,78 @@
 use std::ops::Range;
-use three_d::Vec3;
+use three_d::{CpuMesh, Indices, Positions, Vec3};
 
 const HEIGHT_FALLOFF: f32 = 0.09;
 const MIN_COVERAGE: f32 = 0.28;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const SHADOW_FALLOFF_CAP: f32 = (1.0 / MIN_COVERAGE - 1.0) / HEIGHT_FALLOFF;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BoardShadowCaps {
+    pub(crate) cap_indices: usize,
+    pub(crate) top_z: f32,
+    pub(crate) bottom_z: f32,
+}
+
+impl BoardShadowCaps {
+    pub(crate) fn from_cpu_mesh(mesh: &CpuMesh, cap_index_count: u32) -> Option<Self> {
+        let cap_indices = cap_index_count as usize;
+        if cap_indices == 0 || !cap_indices.is_multiple_of(3) {
+            return None;
+        }
+        let Positions::F32(positions) = &mesh.positions else {
+            return None;
+        };
+        let (top_idx, bot_idx, total_indices) = match &mesh.indices {
+            Indices::None => (0, cap_indices, positions.len()),
+            Indices::U8(indices) => (
+                *indices.first()? as usize,
+                *indices.get(cap_indices)? as usize,
+                indices.len(),
+            ),
+            Indices::U16(indices) => (
+                *indices.first()? as usize,
+                *indices.get(cap_indices)? as usize,
+                indices.len(),
+            ),
+            Indices::U32(indices) => (
+                *indices.first()? as usize,
+                *indices.get(cap_indices)? as usize,
+                indices.len(),
+            ),
+        };
+        if cap_indices.checked_mul(2).is_none_or(|n| n > total_indices) {
+            return None;
+        }
+        let top_z = positions.get(top_idx)?.z;
+        let bottom_z = positions.get(bot_idx)?.z;
+        (top_z.is_finite() && bottom_z.is_finite()).then_some(Self {
+            cap_indices,
+            top_z,
+            bottom_z,
+        })
+    }
+}
+
+pub(crate) fn for_each_cpu_mesh_triangle(mesh: &CpuMesh, mut visit: impl FnMut([Vec3; 3])) {
+    fn indexed<I: Copy + Into<u32>>(
+        positions: &[Vec3],
+        indices: &[I],
+        visit: &mut impl FnMut([Vec3; 3]),
+    ) {
+        for triangle in indices.as_chunks::<3>().0 {
+            visit(triangle.map(|index| positions[index.into() as usize]));
+        }
+    }
+    let Positions::F32(positions) = &mesh.positions else {
+        return;
+    };
+    match &mesh.indices {
+        Indices::None => positions.as_chunks::<3>().0.iter().copied().for_each(visit),
+        Indices::U8(indices) => indexed(positions, indices, &mut visit),
+        Indices::U16(indices) => indexed(positions, indices, &mut visit),
+        Indices::U32(indices) => indexed(positions, indices, &mut visit),
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn rasterize_contact_shadow(
@@ -147,14 +215,37 @@ impl ShadowRaster {
         bounds: (Vec3, Vec3),
         cached: &mut Option<ShadowFootprint>,
     ) {
+        self.accumulate_mesh_iter(
+            grid,
+            scratch,
+            triangles.len(),
+            bounds,
+            offset,
+            cached,
+            |raster, target| {
+                raster.accumulate(target, triangles.iter().map(|t| t.map(|p| p + offset)));
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn accumulate_mesh_iter(
+        &self,
+        grid: &mut [f32],
+        scratch: &mut [f32],
+        tri_count: usize,
+        bounds: (Vec3, Vec3),
+        offset: Vec3,
+        cached: &mut Option<ShadowFootprint>,
+        mut rasterize: impl FnMut(&ShadowRaster, &mut [f32]),
+    ) {
         let (cols, rows) = self.pixel_ranges(bounds);
         let area = cols.len() * rows.len();
         if area == 0 {
             return;
         }
-        let posed = || triangles.iter().map(move |t| t.map(|p| p + offset));
-        if triangles.len() <= area {
-            self.accumulate(grid, posed());
+        if tri_count <= area {
+            rasterize(self, grid);
             return;
         }
         let row_range = |row| row * self.size + cols.start..row * self.size + cols.end;
@@ -165,7 +256,7 @@ impl ShadowRaster {
             for row in rows.clone() {
                 scratch[row_range(row)].fill(0.);
             }
-            self.accumulate(scratch, posed());
+            rasterize(self, scratch);
             let mut pixels = Vec::with_capacity(area);
             for row in rows.clone() {
                 pixels.extend_from_slice(&scratch[row_range(row)]);
@@ -181,88 +272,351 @@ impl ShadowRaster {
         }
     }
 
-    pub(crate) fn accumulate(&self, grid: &mut [f32], triangles: impl Iterator<Item = [Vec3; 3]>) {
-        let Self {
-            min_z,
-            bounds,
-            size,
-        } = *self;
-        let [min_x, min_y, span_x, span_y] = bounds;
-        let inv_x = (size as f32) / span_x.max(1e-3);
-        let inv_y = (size as f32) / span_y.max(1e-3);
-        // Triangles entirely above the falloff cap fade to zero coverage.
-        let z_cap = min_z + SHADOW_FALLOFF_CAP;
+    pub(crate) fn accumulate_cpu_mesh(&self, grid: &mut [f32], mesh: &CpuMesh, offset: Vec3) {
+        let mut writer = self.writer(grid);
+        for_each_cpu_mesh_triangle(mesh, |tri| writer.push(tri.map(|p| p + offset)));
+    }
 
-        for [a, b, c] in triangles {
-            if a.z.min(b.z).min(c.z) > z_cap {
-                continue;
-            }
-            let ax = (a.x - min_x) * inv_x;
-            let ay = (a.y - min_y) * inv_y;
-            let bx = (b.x - min_x) * inv_x;
-            let by = (b.y - min_y) * inv_y;
-            let cx = (c.x - min_x) * inv_x;
-            let cy = (c.y - min_y) * inv_y;
+    /// Single-pass flat-cap rasterizer for `board_mesh`-built bodies.
+    ///
+    /// Walks only `0 .. cap_indices / 3` triangles instead of both caps + walls,
+    /// rejecting sub-pixel triangles in one pass and only touching the higher-Z
+    /// cap when `weight_high > 0.0` and at least one pixel in its bounding box
+    /// still sits below `weight_high`. Output is bit-identical to rasterizing
+    /// all `board_mesh` triangles.
+    pub(crate) fn accumulate_board_caps(
+        &self,
+        grid: &mut [f32],
+        mesh: &CpuMesh,
+        caps: BoardShadowCaps,
+        offset: Vec3,
+    ) {
+        if self.size == 0
+            || caps.cap_indices == 0
+            || !caps.cap_indices.is_multiple_of(3)
+            || !caps.top_z.is_finite()
+            || !caps.bottom_z.is_finite()
+        {
+            return;
+        }
+        let Positions::F32(positions) = &mesh.positions else {
+            return;
+        };
+        let total_indices = match &mesh.indices {
+            Indices::None => positions.len(),
+            Indices::U8(indices) => indices.len(),
+            Indices::U16(indices) => indices.len(),
+            Indices::U32(indices) => indices.len(),
+        };
+        if caps
+            .cap_indices
+            .checked_mul(2)
+            .is_none_or(|n| n > total_indices)
+        {
+            self.accumulate_cpu_mesh(grid, mesh, offset);
+            return;
+        }
 
-            let tri_min_x = ax.min(bx).min(cx);
-            let tri_max_x = ax.max(bx).max(cx);
-            let tri_min_y = ay.min(by).min(cy);
-            let tri_max_y = ay.max(by).max(cy);
-            if tri_max_x < 0.0
-                || tri_min_x >= size as f32
-                || tri_max_y < 0.0
-                || tri_min_y >= size as f32
-            {
-                continue;
+        let z_cap = self.min_z + SHADOW_FALLOFF_CAP;
+        let cap_weight = |z_local: f32| -> f32 {
+            let z_world = z_local + offset.z;
+            if !z_world.is_finite() || z_world > z_cap {
+                return 0.0;
             }
-            let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-            if area.abs() < 1e-4 {
-                continue;
-            }
-            let avg_z = average_height(a.z, b.z, c.z);
-            let weight = coverage(avg_z, min_z);
-            if weight <= 0.0 {
-                continue;
-            }
-            let sign = if area > 0.0 { 1.0 } else { -1.0 };
+            let avg_z = average_height(z_world, z_world, z_world);
+            let weight = coverage(avg_z, self.min_z);
+            if weight <= 0.0 { 0.0 } else { weight }
+        };
+        let weight_top = cap_weight(caps.top_z);
+        let weight_bot = cap_weight(caps.bottom_z);
+        if weight_top <= 0.0 && weight_bot <= 0.0 {
+            return;
+        }
+        let (low_start, weight_low, high_start, weight_high) = if weight_bot >= weight_top {
+            (caps.cap_indices, weight_bot, 0usize, weight_top)
+        } else {
+            (0usize, weight_top, caps.cap_indices, weight_bot)
+        };
+        let cap_tris = caps.cap_indices / 3;
+        let low_base = low_start / 3;
+        let high_base = high_start / 3;
 
-            // Exact pixel-center bounds: pixel `px` is covered only when its
-            // center `px + 0.5` lies inside the triangle extent. Pixels outside
-            // fail the edge tests below, so iterating them only burns sub-texel
-            // fill work; the raster output is bit-identical.
-            let x0 = (tri_min_x - 0.5).ceil().max(0.0) as isize;
-            let x1 = (tri_max_x - 0.5).floor().min((size - 1) as f32) as isize;
-            let y0 = (tri_min_y - 0.5).ceil().max(0.0) as isize;
-            let y1 = (tri_max_y - 0.5).floor().min((size - 1) as f32) as isize;
-            if x0 > x1 || y0 > y1 {
-                continue;
-            }
-            let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
+        let run = |get_tri: &dyn Fn(usize) -> Option<[Vec3; 3]>, grid: &mut [f32]| {
+            let [min_x, min_y, span_x, span_y] = self.bounds;
+            let size = self.size;
+            let inv_x = (size as f32) / span_x.max(1e-3);
+            let inv_y = (size as f32) / span_y.max(1e-3);
 
-            // Edge functions seeded at the left pixel center, then stepped by
-            // dE/dx across the row instead of re-evaluating the full products.
-            let e0_dx = -(by - ay) * sign;
-            let e1_dx = -(cy - by) * sign;
-            let e2_dx = -(ay - cy) * sign;
-            let x_left = x0 as f32 + 0.5;
-            for py in y0..=y1 {
-                let y = py as f32 + 0.5;
-                let row = py * size;
-                let mut e0 = ((bx - ax) * (y - ay) - (by - ay) * (x_left - ax)) * sign;
-                let mut e1 = ((cx - bx) * (y - by) - (cy - by) * (x_left - bx)) * sign;
-                let mut e2 = ((ax - cx) * (y - cy) - (ay - cy) * (x_left - cx)) * sign;
-                for px in x0..=x1 {
-                    if e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 {
-                        let cell = &mut grid[row + px];
-                        if weight > *cell {
-                            *cell = weight;
-                        }
+            for t in 0..cap_tris {
+                let Some([la, lb, lc]) = get_tri(low_base + t) else {
+                    return;
+                };
+                let ax = (la.x + offset.x - min_x) * inv_x;
+                let ay = (la.y + offset.y - min_y) * inv_y;
+                let bx = (lb.x + offset.x - min_x) * inv_x;
+                let by = (lb.y + offset.y - min_y) * inv_y;
+                let cx = (lc.x + offset.x - min_x) * inv_x;
+                let cy = (lc.y + offset.y - min_y) * inv_y;
+
+                let tri_min_x = ax.min(bx).min(cx);
+                let tri_max_x = ax.max(bx).max(cx);
+                let tri_min_y = ay.min(by).min(cy);
+                let tri_max_y = ay.max(by).max(cy);
+                if !(tri_max_x >= 0.0
+                    && tri_min_x < size as f32
+                    && tri_max_y >= 0.0
+                    && tri_min_y < size as f32)
+                {
+                    continue;
+                }
+                let x0 = (tri_min_x - 0.5).ceil().max(0.0) as isize;
+                let x1 = (tri_max_x - 0.5).floor().min((size - 1) as f32) as isize;
+                let y0 = (tri_min_y - 0.5).ceil().max(0.0) as isize;
+                let y1 = (tri_max_y - 0.5).floor().min((size - 1) as f32) as isize;
+                if x0 > x1 || y0 > y1 {
+                    continue;
+                }
+                let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+                if area.abs() < 1e-4 {
+                    continue;
+                }
+                let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
+                rasterize_projected_triangle(
+                    grid, size, ax, ay, bx, by, cx, cy, area, weight_low, x0, x1, y0, y1,
+                );
+
+                if weight_high > 0.0
+                    && (y0..=y1).any(|py| {
+                        let row = py * size;
+                        grid[row + x0..=row + x1]
+                            .iter()
+                            .any(|&cell| cell < weight_high)
+                    })
+                    && let Some([ha, hb, hc]) = get_tri(high_base + t)
+                {
+                    #[cfg(debug_assertions)]
+                    {
+                        let low_z = if weight_bot >= weight_top {
+                            caps.bottom_z
+                        } else {
+                            caps.top_z
+                        };
+                        let high_z = if weight_bot >= weight_top {
+                            caps.top_z
+                        } else {
+                            caps.bottom_z
+                        };
+                        debug_assert_eq!(la.z, low_z);
+                        debug_assert_eq!(lb.z, low_z);
+                        debug_assert_eq!(lc.z, low_z);
+                        debug_assert_eq!(ha.z, high_z);
+                        debug_assert_eq!(hb.z, high_z);
+                        debug_assert_eq!(hc.z, high_z);
                     }
-                    e0 += e0_dx;
-                    e1 += e1_dx;
-                    e2 += e2_dx;
+                    let hax = (ha.x + offset.x - min_x) * inv_x;
+                    let hay = (ha.y + offset.y - min_y) * inv_y;
+                    let hbx = (hb.x + offset.x - min_x) * inv_x;
+                    let hby = (hb.y + offset.y - min_y) * inv_y;
+                    let hcx = (hc.x + offset.x - min_x) * inv_x;
+                    let hcy = (hc.y + offset.y - min_y) * inv_y;
+                    let h_area = (hbx - hax) * (hcy - hay) - (hby - hay) * (hcx - hax);
+                    if h_area.abs() >= 1e-4 {
+                        rasterize_projected_triangle(
+                            grid,
+                            size,
+                            hax,
+                            hay,
+                            hbx,
+                            hby,
+                            hcx,
+                            hcy,
+                            h_area,
+                            weight_high,
+                            x0,
+                            x1,
+                            y0,
+                            y1,
+                        );
+                    }
                 }
             }
+        };
+
+        match &mesh.indices {
+            Indices::None => {
+                let get_tri = |tri_idx: usize| -> Option<[Vec3; 3]> {
+                    let base = tri_idx * 3;
+                    Some([
+                        *positions.get(base)?,
+                        *positions.get(base + 1)?,
+                        *positions.get(base + 2)?,
+                    ])
+                };
+                run(&get_tri, grid);
+            }
+            Indices::U8(indices) => {
+                let get_tri = |tri_idx: usize| -> Option<[Vec3; 3]> {
+                    let base = tri_idx * 3;
+                    Some([
+                        *positions.get(*indices.get(base)? as usize)?,
+                        *positions.get(*indices.get(base + 1)? as usize)?,
+                        *positions.get(*indices.get(base + 2)? as usize)?,
+                    ])
+                };
+                run(&get_tri, grid);
+            }
+            Indices::U16(indices) => {
+                let get_tri = |tri_idx: usize| -> Option<[Vec3; 3]> {
+                    let base = tri_idx * 3;
+                    Some([
+                        *positions.get(*indices.get(base)? as usize)?,
+                        *positions.get(*indices.get(base + 1)? as usize)?,
+                        *positions.get(*indices.get(base + 2)? as usize)?,
+                    ])
+                };
+                run(&get_tri, grid);
+            }
+            Indices::U32(indices) => {
+                let get_tri = |tri_idx: usize| -> Option<[Vec3; 3]> {
+                    let base = tri_idx * 3;
+                    Some([
+                        *positions.get(*indices.get(base)? as usize)?,
+                        *positions.get(*indices.get(base + 1)? as usize)?,
+                        *positions.get(*indices.get(base + 2)? as usize)?,
+                    ])
+                };
+                run(&get_tri, grid);
+            }
+        }
+    }
+
+    pub(crate) fn writer<'a>(&self, grid: &'a mut [f32]) -> ShadowGridWriter<'a> {
+        let [min_x, min_y, span_x, span_y] = self.bounds;
+        ShadowGridWriter {
+            grid,
+            min_z: self.min_z,
+            min_x,
+            min_y,
+            inv_x: (self.size as f32) / span_x.max(1e-3),
+            inv_y: (self.size as f32) / span_y.max(1e-3),
+            z_cap: self.min_z + SHADOW_FALLOFF_CAP,
+            size: self.size,
+        }
+    }
+
+    pub(crate) fn accumulate(&self, grid: &mut [f32], triangles: impl Iterator<Item = [Vec3; 3]>) {
+        if self.size == 0 {
+            return;
+        }
+        let mut writer = self.writer(grid);
+        for tri in triangles {
+            writer.push(tri);
+        }
+    }
+}
+
+pub(crate) struct ShadowGridWriter<'a> {
+    grid: &'a mut [f32],
+    min_z: f32,
+    min_x: f32,
+    min_y: f32,
+    inv_x: f32,
+    inv_y: f32,
+    z_cap: f32,
+    size: usize,
+}
+
+impl ShadowGridWriter<'_> {
+    #[inline(always)]
+    pub(crate) fn push(&mut self, [a, b, c]: [Vec3; 3]) {
+        if self.size == 0 || a.z.min(b.z).min(c.z) > self.z_cap {
+            return;
+        }
+        let ax = (a.x - self.min_x) * self.inv_x;
+        let ay = (a.y - self.min_y) * self.inv_y;
+        let bx = (b.x - self.min_x) * self.inv_x;
+        let by = (b.y - self.min_y) * self.inv_y;
+        let cx = (c.x - self.min_x) * self.inv_x;
+        let cy = (c.y - self.min_y) * self.inv_y;
+
+        let tri_min_x = ax.min(bx).min(cx);
+        let tri_max_x = ax.max(bx).max(cx);
+        let tri_min_y = ay.min(by).min(cy);
+        let tri_max_y = ay.max(by).max(cy);
+        if !(tri_max_x >= 0.0
+            && tri_min_x < self.size as f32
+            && tri_max_y >= 0.0
+            && tri_min_y < self.size as f32)
+        {
+            return;
+        }
+        // Exact pixel-center bounds: pixel `px` is covered only when its
+        // center `px + 0.5` lies inside the triangle extent. Checked before
+        // `area`, `avg_z`, and `coverage()` so sub-pixel triangles skip them.
+        let x0 = (tri_min_x - 0.5).ceil().max(0.0) as isize;
+        let x1 = (tri_max_x - 0.5).floor().min((self.size - 1) as f32) as isize;
+        let y0 = (tri_min_y - 0.5).ceil().max(0.0) as isize;
+        let y1 = (tri_max_y - 0.5).floor().min((self.size - 1) as f32) as isize;
+        if x0 > x1 || y0 > y1 {
+            return;
+        }
+        let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        if area.abs() < 1e-4 {
+            return;
+        }
+        let avg_z = average_height(a.z, b.z, c.z);
+        let weight = coverage(avg_z, self.min_z);
+        if weight <= 0.0 {
+            return;
+        }
+        let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
+        rasterize_projected_triangle(
+            self.grid, self.size, ax, ay, bx, by, cx, cy, area, weight, x0, x1, y0, y1,
+        );
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn rasterize_projected_triangle(
+    grid: &mut [f32],
+    size: usize,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    cx: f32,
+    cy: f32,
+    area: f32,
+    weight: f32,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+) {
+    let sign = if area > 0.0 { 1.0 } else { -1.0 };
+    // Edge functions seeded at the left pixel center, then stepped by
+    // dE/dx across the row instead of re-evaluating the full products.
+    let e0_dx = -(by - ay) * sign;
+    let e1_dx = -(cy - by) * sign;
+    let e2_dx = -(ay - cy) * sign;
+    let x_left = x0 as f32 + 0.5;
+    for py in y0..=y1 {
+        let y = py as f32 + 0.5;
+        let row = py * size;
+        let mut e0 = ((bx - ax) * (y - ay) - (by - ay) * (x_left - ax)) * sign;
+        let mut e1 = ((cx - bx) * (y - by) - (cy - by) * (x_left - bx)) * sign;
+        let mut e2 = ((ax - cx) * (y - cy) - (ay - cy) * (x_left - cx)) * sign;
+        for px in x0..=x1 {
+            if e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 {
+                let cell = &mut grid[row + px];
+                if weight > *cell {
+                    *cell = weight;
+                }
+            }
+            e0 += e0_dx;
+            e1 += e1_dx;
+            e2 += e2_dx;
         }
     }
 }
@@ -680,5 +1034,228 @@ mod tests {
         );
         let fast_pixels = finish_shadow(&mut fast_grid, &mut scratch, size);
         assert_eq!(fast_pixels, expected_pixels);
+    }
+
+    #[test]
+    fn accumulate_board_caps_is_bit_identical_to_full_board_mesh_rasterization() {
+        use boardstudio_board_mesh::{BoardContour, board_mesh_with_cap_indices};
+
+        let assert_bit_identical = |contours: &[BoardContour<'_>],
+                                    thickness: f32,
+                                    min_z: f32,
+                                    bounds: [f32; 4],
+                                    offset: Vec3,
+                                    size: usize,
+                                    sequential: bool,
+                                    label: &str| {
+            let (data, cap_index_count) = board_mesh_with_cap_indices(contours, thickness).unwrap();
+            let mesh = if sequential {
+                let positions: Vec<Vec3> = data
+                    .indices
+                    .iter()
+                    .map(|&idx| Vec3::from(data.positions[idx as usize]))
+                    .collect();
+                CpuMesh {
+                    positions: Positions::F32(positions),
+                    indices: Indices::None,
+                    ..CpuMesh::default()
+                }
+            } else {
+                CpuMesh {
+                    positions: Positions::F32(
+                        data.positions.iter().copied().map(Vec3::from).collect(),
+                    ),
+                    indices: Indices::U32(data.indices.clone()),
+                    ..CpuMesh::default()
+                }
+            };
+            let caps = BoardShadowCaps::from_cpu_mesh(&mesh, cap_index_count).unwrap();
+
+            let mut full_tris = Vec::new();
+            for_each_cpu_mesh_triangle(&mesh, |t| full_tris.push(t.map(|p| p + offset)));
+
+            let raster = ShadowRaster::new(min_z, bounds, size);
+            let mut expected_grid = vec![0.0_f32; size * size];
+            raster.accumulate(&mut expected_grid, full_tris.into_iter());
+
+            let mut fast_grid = vec![0.0_f32; size * size];
+            raster.accumulate_board_caps(&mut fast_grid, &mesh, caps, offset);
+
+            assert!(
+                fast_grid
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .eq(expected_grid.iter().map(|v| v.to_bits())),
+                "{label}: raw shadow_grid must be bit-identical"
+            );
+
+            let expected_pixels =
+                finish_shadow(&mut expected_grid, &mut vec![0.0; size * size], size);
+            let fast_pixels = finish_shadow(&mut fast_grid, &mut vec![0.0; size * size], size);
+            assert_eq!(
+                fast_pixels, expected_pixels,
+                "{label}: finish_shadow pixels must be bit-identical"
+            );
+        };
+
+        let circle = |cx: f32, cy: f32, r: f32, n: usize| -> Vec<[f32; 2]> {
+            (0..n)
+                .map(|i| {
+                    let a = std::f32::consts::TAU * i as f32 / n as f32;
+                    [cx + r * a.cos(), cy + r * a.sin()]
+                })
+                .collect()
+        };
+
+        // 1. Rectangular + concave L-shape + multi-hole + rotated/diagonal contour boards
+        let rect = [[0.0, 0.0], [40.0, 0.0], [40.0, 24.0], [0.0, 24.0]];
+        let concave = [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 14.0],
+            [22.0, 14.0],
+            [22.0, 28.0],
+            [0.0, 28.0],
+        ];
+        let diagonal = [[5.0, 1.0], [37.0, 9.0], [29.0, 31.0], [-2.0, 21.0]];
+        let hole_a = [[6.0, 4.0], [11.0, 4.0], [11.0, 9.0], [6.0, 9.0]];
+        let hole_b = circle(17.0, 10.0, 1.8, 24);
+        let degenerate_hole = [[30.0, 30.0], [30.0, 30.0], [30.0, 30.0]];
+
+        for (name, outer) in [
+            ("rect", &rect[..]),
+            ("concave", &concave[..]),
+            ("diagonal", &diagonal[..]),
+        ] {
+            let contours = [
+                BoardContour {
+                    points: outer,
+                    hole: false,
+                },
+                BoardContour {
+                    points: &hole_a,
+                    hole: true,
+                },
+                BoardContour {
+                    points: &hole_b,
+                    hole: true,
+                },
+            ];
+            for sequential in [false, true] {
+                assert_bit_identical(
+                    &contours,
+                    1.6,
+                    0.0,
+                    [-8.0, -8.0, 56.0, 48.0],
+                    Vec3::new(1.25, -0.75, 0.0),
+                    128,
+                    sequential,
+                    &format!("{name} seq={sequential}"),
+                );
+            }
+        }
+
+        // 2. Stress-like dense drill board (hundreds of tiny drills -> >99% sub-pixel)
+        let dense_outer = [
+            [-10.0, -10.0],
+            [190.0, -10.0],
+            [190.0, 150.0],
+            [-10.0, 150.0],
+        ];
+        let dense_drills: Vec<Vec<[f32; 2]>> = (0..400)
+            .map(|i| {
+                let cx = 2.0 + (i % 20) as f32 * 9.0;
+                let cy = 2.0 + (i / 20) as f32 * 7.0;
+                circle(cx, cy, 0.45, 24)
+            })
+            .collect();
+        let mut dense_contours = vec![BoardContour {
+            points: &dense_outer,
+            hole: false,
+        }];
+        for hole in &dense_drills {
+            dense_contours.push(BoardContour {
+                points: hole,
+                hole: true,
+            });
+        }
+        assert_bit_identical(
+            &dense_contours,
+            1.6,
+            -2.0,
+            [-30.0, -30.0, 240.0, 200.0],
+            Vec3::new(0.0, 0.0, -1.6),
+            128,
+            false,
+            "dense drills",
+        );
+
+        // 3. offset.z where top cap > z_cap while bottom cap <= z_cap
+        let tall_contours = [
+            BoardContour {
+                points: &diagonal,
+                hole: false,
+            },
+            BoardContour {
+                points: &hole_a,
+                hole: true,
+            },
+        ];
+        assert_bit_identical(
+            &tall_contours,
+            30.0,
+            0.0,
+            [-8.0, -8.0, 56.0, 48.0],
+            Vec3::new(0.0, 0.0, 5.0),
+            64,
+            false,
+            "top above z_cap, bottom below z_cap",
+        );
+
+        // 4. offset.z where both caps > z_cap
+        assert_bit_identical(
+            &tall_contours,
+            1.6,
+            0.0,
+            [-8.0, -8.0, 56.0, 48.0],
+            Vec3::new(0.0, 0.0, SHADOW_FALLOFF_CAP + 2.0),
+            64,
+            false,
+            "both caps above z_cap",
+        );
+
+        // 5. Negative thickness and zero thickness + degenerate contour
+        for (label, thickness) in [("negative thickness", -2.4), ("zero thickness", 0.0)] {
+            assert_bit_identical(
+                &tall_contours,
+                thickness,
+                -3.0,
+                [-8.0, -8.0, 56.0, 48.0],
+                Vec3::new(0.3, -0.2, 0.5),
+                64,
+                false,
+                label,
+            );
+        }
+        let deg_contours = [
+            BoardContour {
+                points: &diagonal,
+                hole: false,
+            },
+            BoardContour {
+                points: &degenerate_hole,
+                hole: true,
+            },
+        ];
+        assert_bit_identical(
+            &deg_contours,
+            1.6,
+            0.0,
+            [-8.0, -8.0, 56.0, 48.0],
+            Vec3::new(0.0, 0.0, 0.0),
+            64,
+            false,
+            "degenerate hole",
+        );
     }
 }

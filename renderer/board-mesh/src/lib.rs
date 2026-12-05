@@ -18,7 +18,8 @@ pub use board::{
 };
 pub use geometry::{
     BoardContour, MeshData, SurfaceClipper, append_retained_drills, board_mesh,
-    board_mesh_feature_edges, box_corners, feature_edges_from_triangles, polygon_area, stroke_mesh,
-    stroke_mesh_with, surface_mesh, surface_mesh_with,
+    board_mesh_feature_edges, board_mesh_feature_edges_split, board_mesh_with_cap_indices,
+    box_corners, feature_edges_from_triangles, polygon_area, stroke_mesh, stroke_mesh_with,
+    surface_mesh, surface_mesh_with,
 };
 pub use text::text_mesh;

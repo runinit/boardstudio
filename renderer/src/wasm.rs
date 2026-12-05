@@ -24,14 +24,17 @@ use scene::{
 };
 
 use crate::{
-    ModelMesh, decode_stl, decode_wrl, is_stale_scene_revision,
+    ModelMesh,
+    contact_shadow::{BoardShadowCaps, for_each_cpu_mesh_triangle},
+    decode_stl, decode_wrl, is_stale_scene_revision,
     math::{
         aabb_corners, camera_pan_delta, is_board_body, is_print_layer, live_pose_matrices,
         pcb_model_transform, physical_pcb_transform, ray_intersects_aabb,
     },
 };
 use boardstudio_board_mesh::{
-    BoardContour, MeshData, board_mesh, box_corners, feature_edges_from_triangles, stroke_mesh,
+    BoardContour, MeshData, board_mesh, board_mesh_with_cap_indices, box_corners,
+    feature_edges_from_triangles, stroke_mesh,
 };
 // Keep stack helpers private while exercising the same source in native tests.
 include!("mechanical.rs");
@@ -412,6 +415,10 @@ struct BodyInput {
     mesh: MeshInput,
     #[serde(deserialize_with = "optional_float_buffer")]
     lines: Option<Vec<f32>>,
+    #[serde(deserialize_with = "optional_float_buffer")]
+    edge_starts: Option<Vec<f32>>,
+    #[serde(deserialize_with = "optional_float_buffer")]
+    edge_ends: Option<Vec<f32>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -458,7 +465,29 @@ struct ModelPlacement {
 /// Analytic feature-edge segments, shared across canvases and expanded to
 /// quads on the GPU (`EdgeInstances`).
 #[derive(Clone)]
-struct BoardEdges(Rc<Vec<[[f32; 3]; 2]>>);
+struct BoardEdges {
+    starts: Rc<[[f32; 3]]>,
+    ends: Rc<[[f32; 3]]>,
+}
+
+impl BoardEdges {
+    fn from_split(starts: Vec<[f32; 3]>, ends: Vec<[f32; 3]>) -> Self {
+        Self {
+            starts: Rc::from(starts),
+            ends: Rc::from(ends),
+        }
+    }
+
+    fn from_flat(starts: Vec<f32>, ends: Vec<f32>) -> Self {
+        let to_points = |flat: Vec<f32>| -> Rc<[[f32; 3]]> {
+            flat.as_chunks::<3>().0.iter().copied().collect()
+        };
+        Self {
+            starts: to_points(starts),
+            ends: to_points(ends),
+        }
+    }
+}
 
 /// Deduplicated local-space mesh template shared across placed instances.
 pub(super) struct SceneMeshTemplate {
@@ -521,6 +550,8 @@ struct SceneObject {
     /// across canvases so `ensure_edges` only uploads the instances without
     /// triangle-hash extraction.
     precomputed_edges: Option<BoardEdges>,
+    /// Flat top/bottom cap metadata for single-pass contact shadow rasterization.
+    shadow_caps: Option<BoardShadowCaps>,
 }
 
 impl SceneObject {
@@ -693,11 +724,6 @@ impl Geometry for WorldLines {
     }
 }
 
-struct ShadowTriangleCache {
-    z_cap: Option<(f32, f32)>,
-    triangles: Rc<[[Vec3; 3]]>,
-}
-
 struct RenderObject {
     id: String,
     groups: Vec<String>,
@@ -709,10 +735,8 @@ struct RenderObject {
     triangles: RenderTriangles,
     /// Lazily built 64-triangle AABB chunks for objects over 500 triangles.
     pick_chunks: std::cell::OnceCell<Vec<PickChunk>>,
-    /// Walls-free (and optionally Z-capped) triangle cache for contact-shadow
-    /// rasterization under translation-only poses.
-    shadow_triangles: std::cell::RefCell<Option<ShadowTriangleCache>>,
     shadow_footprint: std::cell::RefCell<Option<crate::contact_shadow::ShadowFootprint>>,
+    shadow_caps: Option<BoardShadowCaps>,
     local_aabb: Option<(Vec3, Vec3)>,
     finite_shadow_vertices: bool,
     lines: Option<Gm<WorldLines, SectionMaterial>>,
@@ -732,22 +756,6 @@ struct RenderObject {
     /// Accepted scene draw/pick order for deterministic equal-depth pick ties
     /// across standalone objects, batch members, and live-preview overrides.
     scene_order: usize,
-}
-
-enum ShadowTrianglesRef<'a> {
-    Borrowed(&'a [[Vec3; 3]]),
-    Cached(std::cell::Ref<'a, [[Vec3; 3]]>),
-}
-
-impl std::ops::Deref for ShadowTrianglesRef<'_> {
-    type Target = [[Vec3; 3]];
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Borrowed(slice) => slice,
-            Self::Cached(reference) => reference,
-        }
-    }
 }
 
 impl RenderObject {
@@ -772,8 +780,8 @@ impl RenderObject {
     }
 
     fn shadow_triangle_count_hint(&self) -> usize {
-        if let Some(cache) = self.shadow_triangles.borrow().as_ref() {
-            return cache.triangles.len();
+        if let Some(caps) = self.shadow_caps {
+            return (caps.cap_indices / 3) * 2;
         }
         self.raw_triangle_count()
     }
@@ -785,82 +793,6 @@ impl RenderObject {
                 triangles.get_or_init(|| mesh_triangles(mesh))
             }
         }
-    }
-
-    fn build_filtered_shadow_triangles(&self, required_cap: Option<(f32, f32)>) -> Rc<[[Vec3; 3]]> {
-        let keep = |triangle: &[Vec3; 3]| {
-            !is_wall_triangle(triangle)
-                && required_cap.is_none_or(|(cap, offset_z)| {
-                    (triangle[0].z + offset_z)
-                        .min(triangle[1].z + offset_z)
-                        .min(triangle[2].z + offset_z)
-                        <= cap
-                })
-        };
-        match &self.triangles {
-            RenderTriangles::Ready(triangles) => {
-                // Borrow the existing `Rc` slice directly when filtering drops nothing.
-                let Some(first_drop) = triangles.iter().position(|triangle| !keep(triangle)) else {
-                    return Rc::clone(triangles);
-                };
-                let mut kept = Vec::with_capacity(triangles.len().saturating_sub(1));
-                kept.extend_from_slice(&triangles[..first_drop]);
-                kept.extend(triangles[first_drop + 1..].iter().copied().filter(keep));
-                Rc::from(kept)
-            }
-            RenderTriangles::PickOnly(mesh, triangles) => match triangles.get() {
-                Some(triangles) => {
-                    Rc::from(triangles.iter().copied().filter(keep).collect::<Vec<_>>())
-                }
-                None => {
-                    let mut kept = Vec::new();
-                    for_each_triangle(mesh, |triangle| {
-                        if keep(&triangle) {
-                            kept.push(triangle);
-                        }
-                    });
-                    Rc::from(kept)
-                }
-            },
-        }
-    }
-
-    /// Triangles for the contact-shadow raster of a translation-only pose.
-    /// Already-expanded `Ready` meshes borrow their contiguous slice directly
-    /// (zero scan/copy — `ShadowRaster::accumulate_mesh` skips vertical walls
-    /// and `z > cap` inline), while lazy `PickOnly` meshes expand once into a
-    /// wall- and cap-filtered cache only if coverage does not skip them.
-    fn shadow_triangles_for_raster(
-        &self,
-        cap: f32,
-        offset_z: f32,
-        world_high_z: f32,
-    ) -> ShadowTrianglesRef<'_> {
-        if let RenderTriangles::Ready(triangles) = &self.triangles {
-            return ShadowTrianglesRef::Borrowed(triangles);
-        }
-        let required_cap = (world_high_z > cap).then_some((cap, offset_z));
-        let needs_rebuild = {
-            let borrow = self.shadow_triangles.borrow();
-            !matches!(
-                borrow.as_ref(),
-                Some(cache) if cache.z_cap == required_cap
-                    || (required_cap.is_some() && cache.z_cap.is_none())
-            )
-        };
-        if needs_rebuild {
-            let _span = PerfSpan::new("bs:shadow_expand");
-            let triangles = self.build_filtered_shadow_triangles(required_cap);
-            *self.shadow_triangles.borrow_mut() = Some(ShadowTriangleCache {
-                z_cap: required_cap,
-                triangles,
-            });
-        }
-        ShadowTrianglesRef::Cached(std::cell::Ref::map(self.shadow_triangles.borrow(), |opt| {
-            opt.as_ref()
-                .map(|cache| cache.triangles.as_ref())
-                .unwrap_or(&[])
-        }))
     }
 }
 
@@ -1539,6 +1471,7 @@ impl Renderer {
                 model: None,
                 retain_model: false,
                 precomputed_edges: None,
+                shadow_caps: None,
             }
         };
         let mut synthetic = BuiltScene::empty();
@@ -2376,31 +2309,13 @@ fn mesh_triangle_count(mesh: &CpuMesh) -> usize {
 
 fn mesh_triangles(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
     let mut triangles = Vec::with_capacity(mesh_triangle_count(mesh));
-    for_each_triangle(mesh, |triangle| triangles.push(triangle));
+    for_each_cpu_mesh_triangle(mesh, |triangle| triangles.push(triangle));
     triangles
-}
-
-fn for_each_triangle(mesh: &CpuMesh, mut visit: impl FnMut([Vec3; 3])) {
-    fn indexed<I: Copy + Into<u32>>(
-        positions: &[Vec3],
-        indices: &[I],
-        visit: &mut impl FnMut([Vec3; 3]),
-    ) {
-        for triangle in indices.as_chunks::<3>().0 {
-            visit(triangle.map(|index| positions[index.into() as usize]));
-        }
-    }
-    let positions = mesh_positions(mesh);
-    match &mesh.indices {
-        Indices::None => positions.as_chunks::<3>().0.iter().copied().for_each(visit),
-        Indices::U8(indices) => indexed(positions, indices, &mut visit),
-        Indices::U16(indices) => indexed(positions, indices, &mut visit),
-        Indices::U32(indices) => indexed(positions, indices, &mut visit),
-    }
 }
 
 /// Whether a triangle projects to exactly zero XY area because two vertices
 /// share an XY position (vertical wall quads).
+#[cfg(test)]
 fn is_wall_triangle([a, b, c]: &[Vec3; 3]) -> bool {
     let same_xy = |p: &Vec3, q: &Vec3| p.x == q.x && p.y == q.y;
     same_xy(a, b) || same_xy(b, c) || same_xy(a, c)
@@ -2410,7 +2325,7 @@ fn is_wall_triangle([a, b, c]: &[Vec3; 3]) -> bool {
 #[cfg(test)]
 fn mesh_triangles_without_walls(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
     let mut kept = Vec::new();
-    for_each_triangle(mesh, |triangle| {
+    for_each_cpu_mesh_triangle(mesh, |triangle| {
         if !is_wall_triangle(&triangle) {
             kept.push(triangle);
         }

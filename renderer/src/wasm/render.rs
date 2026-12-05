@@ -448,6 +448,12 @@ impl Renderer {
                     let old = &mut self.objects[index];
                     update_reused_material(&self.context, old, &item, fingerprint);
                     old.body = item.body;
+                    if item.precomputed_edges.is_some() && old.precomputed_edges.is_none() {
+                        old.precomputed_edges = item.precomputed_edges;
+                    }
+                    if item.shadow_caps.is_some() {
+                        old.shadow_caps = item.shadow_caps;
+                    }
                     continue;
                 }
                 // Same geometry, changed appearance: the fresh mesh upload
@@ -987,20 +993,17 @@ impl Renderer {
             boardstudio_board_mesh::append_retained_drills(&mut contour_refs, &base.holes);
         }
         let mut built = BuiltScene::empty();
-        push_data(
-            &mut built,
-            "pcb",
-            board_body_mesh(
-                &contour_refs,
-                base.thickness,
-                base.pcb_transform,
-                &base.board_style,
-                &self.state.theme,
-            )?,
-            BOARD_BODY_COLOR,
-            0.78,
-            0.0,
-        );
+        let (body_mesh, cap_index_count) = board_body_mesh(
+            &contour_refs,
+            base.thickness,
+            base.pcb_transform,
+            &base.board_style,
+            &self.state.theme,
+        )?;
+        push_data(&mut built, "pcb", body_mesh, BOARD_BODY_COLOR, 0.78, 0.0);
+        if let Some(body) = built.objects.last_mut() {
+            body.shadow_caps = BoardShadowCaps::from_cpu_mesh(&body.mesh, cap_index_count);
+        }
         for stroke in board_selection_meshes(&outline.contours, base.thickness, base.pcb_transform)?
         {
             push_data(
@@ -1364,7 +1367,7 @@ impl Renderer {
         } else if has_precomputed_edges {
             (
                 RenderTriangles::PickOnly(item.mesh.clone(), Default::default()),
-                true,
+                item.lines.is_empty(),
             )
         } else {
             let triangles = mesh_triangles(&item.mesh);
@@ -1397,8 +1400,8 @@ impl Renderer {
             visible: true,
             triangles,
             pick_chunks: std::cell::OnceCell::new(),
-            shadow_triangles: std::cell::RefCell::new(None),
             shadow_footprint: Default::default(),
+            shadow_caps: item.shadow_caps,
             local_aabb,
             finite_shadow_vertices,
             lines,
@@ -1506,6 +1509,12 @@ fn accepted_placement(mut old: RenderObject, item: SceneObject) -> RenderObject 
     old.model = item.model;
     old.base_transform = item.base_transform;
     old.pcb_placed = item.pcb_placed;
+    if item.precomputed_edges.is_some() {
+        old.precomputed_edges = item.precomputed_edges;
+    }
+    if item.shadow_caps.is_some() {
+        old.shadow_caps = item.shadow_caps;
+    }
     // A new scene is the accepted placement; live poses never carry over.
     old.pose = Mat4::identity();
     old
@@ -1549,20 +1558,30 @@ fn ensure_edges(
     }
     let _edges_span = PerfSpan::new("bs:body_edges");
     item.edges_pending = false;
-    let generated;
-    let segments = match &item.precomputed_edges {
-        Some(BoardEdges(segments)) => segments.as_slice(),
+    let edge_instances = match &item.precomputed_edges {
+        Some(edges) => {
+            if edges.starts.is_empty() {
+                return;
+            }
+            EdgeInstances::from_split(
+                context,
+                template,
+                &edges.starts,
+                &edges.ends,
+                item.local_aabb,
+            )
+        }
         None => {
-            generated = edge_segments_from_triangles(item.triangles());
-            &generated
+            let generated = edge_segments_from_triangles(item.triangles());
+            if generated.is_empty() {
+                return;
+            }
+            EdgeInstances::new(context, template, &generated, item.local_aabb)
         }
     };
-    if segments.is_empty() {
-        return;
-    }
     let edge_material = Renderer::line_material(context);
     item.edges = Some(Gm::new(
-        EdgeInstances::new(context, template, segments),
+        edge_instances,
         SectionMaterial {
             physical: edge_material,
             section: None,
@@ -2114,8 +2133,8 @@ impl MeshBatch {
             visible: true,
             triangles: RenderTriangles::Ready(Rc::clone(&all_triangles)),
             pick_chunks: std::cell::OnceCell::new(),
-            shadow_triangles: std::cell::RefCell::new(None),
             shadow_footprint: Default::default(),
+            shadow_caps: None,
             local_aabb: full_aabb,
             finite_shadow_vertices,
             lines,
@@ -2243,7 +2262,6 @@ impl MeshBatch {
             }
             self.render_object.fingerprint.geometry = self.base_geometry_hash;
             self.render_object.shadow_footprint.borrow_mut().take();
-            self.render_object.shadow_triangles.borrow_mut().take();
             self.render_object.pick_chunks = std::cell::OnceCell::new();
             self.render_object.triangles = RenderTriangles::Ready(Rc::clone(&self.all_triangles));
             self.triangles_dirty = false;
@@ -2357,7 +2375,7 @@ impl MeshBatch {
         };
         let edge_material = Renderer::line_material(context);
         self.render_object.edges = Some(Gm::new(
-            EdgeInstances::new(context, template, segments),
+            EdgeInstances::new(context, template, segments, self.render_object.local_aabb),
             SectionMaterial {
                 physical: edge_material,
                 section: None,
@@ -2609,7 +2627,6 @@ impl MeshBatch {
             }
             self.render_object.triangles = RenderTriangles::Ready(Rc::from(tris));
         }
-        self.render_object.shadow_triangles.borrow_mut().take();
         self.render_object.pick_chunks = std::cell::OnceCell::new();
         self.triangles_dirty = false;
     }
@@ -2670,8 +2687,18 @@ fn build_member_override(
     };
     let tris = all_triangles[m.tri_range.clone()].to_vec();
     let edges_pending = !tris.is_empty() && m.line_range.is_empty();
-    let precomputed_edges = all_edge_segments
-        .and_then(|segs| edge_range.map(|r| BoardEdges(Rc::new(segs[r.clone()].to_vec()))));
+    let precomputed_edges = all_edge_segments.and_then(|segs| {
+        edge_range.map(|r| {
+            let slice = &segs[r.clone()];
+            let mut starts = Vec::with_capacity(slice.len());
+            let mut ends = Vec::with_capacity(slice.len());
+            for &[a, b] in slice {
+                starts.push(a);
+                ends.push(b);
+            }
+            BoardEdges::from_split(starts, ends)
+        })
+    });
     let physical = material_from_parts(context, base_color, roughness, metallic, has_vertex_colors);
     RenderObject {
         id: m.id.clone(),
@@ -2683,8 +2710,8 @@ fn build_member_override(
         visible: m.visible,
         triangles: RenderTriangles::Ready(Rc::from(tris)),
         pick_chunks: std::cell::OnceCell::new(),
-        shadow_triangles: std::cell::RefCell::new(None),
         shadow_footprint: Default::default(),
+        shadow_caps: None,
         local_aabb: m.local_aabb,
         finite_shadow_vertices: true,
         lines,

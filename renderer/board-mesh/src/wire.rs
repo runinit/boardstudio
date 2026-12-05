@@ -41,9 +41,12 @@ pub struct BoardMeshHeader {
     pub key: BoardMeshKey,
     body: Mesh,
     colors: Section,
+    #[serde(default)]
+    cap_index_count: u32,
     print_layers: Vec<PrintLayer>,
     selection_strokes: Vec<Mesh>,
-    feature_edges: Section,
+    feature_edge_starts: Section,
+    feature_edge_ends: Section,
     holes: Vec<Section>,
 }
 
@@ -158,7 +161,9 @@ pub fn encode_board_local_geometry(
             stroke.indices.as_deref(),
         ));
     }
-    bytes = bytes.saturating_add(wire_bytes(&geometry.feature_edges));
+    bytes = bytes
+        .saturating_add(wire_bytes(&geometry.feature_edge_starts))
+        .saturating_add(wire_bytes(&geometry.feature_edge_ends));
     for hole in &geometry.holes {
         bytes = bytes.saturating_add(wire_bytes(hole));
     }
@@ -171,6 +176,7 @@ pub fn encode_board_local_geometry(
             geometry.body.indices.as_deref(),
         ),
         colors: payload.section(&geometry.body.colors),
+        cap_index_count: geometry.body.cap_index_count,
         print_layers: geometry
             .print_layers
             .iter()
@@ -188,7 +194,8 @@ pub fn encode_board_local_geometry(
             .iter()
             .map(|mesh| payload.mesh(&mesh.positions, &mesh.normals, mesh.indices.as_deref()))
             .collect(),
-        feature_edges: payload.section(&geometry.feature_edges),
+        feature_edge_starts: payload.section(&geometry.feature_edge_starts),
+        feature_edge_ends: payload.section(&geometry.feature_edge_ends),
         holes: geometry
             .holes
             .iter()
@@ -296,12 +303,19 @@ impl BoardMeshHeader {
         if colors.len() != body.positions.len() {
             return Err("Invalid board mesh colors".into());
         }
-        let feature_edges = self
-            .feature_edges
-            .floats::<6>(source)?
-            .into_iter()
-            .map(|[a, b, c, d, e, f]| [[a, b, c], [d, e, f]])
-            .collect();
+        let total_indices = body.indices.as_ref().map_or(body.positions.len(), Vec::len);
+        if !self.cap_index_count.is_multiple_of(3)
+            || (self.cap_index_count as usize)
+                .checked_mul(2)
+                .is_none_or(|count| count > total_indices)
+        {
+            return Err("Invalid board mesh cap index count".into());
+        }
+        let feature_edge_starts = self.feature_edge_starts.floats::<3>(source)?;
+        let feature_edge_ends = self.feature_edge_ends.floats::<3>(source)?;
+        if feature_edge_starts.len() != feature_edge_ends.len() {
+            return Err("Invalid board mesh feature edges".into());
+        }
         let print_layers = self
             .print_layers
             .into_iter()
@@ -327,6 +341,7 @@ impl BoardMeshHeader {
                     normals: body.normals,
                     colors,
                     indices: body.indices,
+                    cap_index_count: self.cap_index_count,
                 },
                 print_layers,
                 selection_strokes: self
@@ -334,7 +349,8 @@ impl BoardMeshHeader {
                     .into_iter()
                     .map(|mesh| mesh.decode(source))
                     .collect::<Result<_, _>>()?,
-                feature_edges,
+                feature_edge_starts,
+                feature_edge_ends,
                 holes: self
                     .holes
                     .iter()
@@ -383,4 +399,131 @@ pub fn decode_board_local_geometry(
     let header: BoardMeshHeader =
         serde_json::from_slice(&packet[4..end]).map_err(|error| error.to_string())?;
     header.decode(&ByteSections(&packet[payload..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BoardContourInput, BoardGeometryInput, BoardSurfaceInput, build_board_local_geometry,
+    };
+
+    fn sample_board_geometry() -> BoardLocalGeometry {
+        let outline = [[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [0.0, 15.0]];
+        let hole = [[5.0, 5.0], [7.0, 5.0], [7.0, 7.0], [5.0, 7.0]];
+        let pad = [[10.0, 6.0], [14.0, 6.0], [14.0, 10.0], [10.0, 10.0]];
+        let contours = [BoardContourInput {
+            points: &outline,
+            hole: false,
+        }];
+        let surfaces = [BoardSurfaceInput {
+            layer: "F.Cu",
+            points: &pad,
+            width: 0.0,
+            filled: true,
+            text: "",
+            rotation: 0.0,
+            text_size: 0.0,
+        }];
+        let holes = [hole.to_vec()];
+        build_board_local_geometry(
+            &BoardGeometryInput {
+                thickness: 1.6,
+                contours: &contours,
+                surfaces: &surfaces,
+                holes: &holes,
+            },
+            "pcb",
+            "light",
+        )
+        .unwrap()
+    }
+
+    fn repack_packet_header(packet: &[u8], mutate: impl FnOnce(&mut BoardMeshHeader)) -> Vec<u8> {
+        let prefix = *packet.first_chunk::<4>().unwrap();
+        let (end, payload) = board_mesh_header_bounds(prefix, packet.len()).unwrap();
+        let mut header: BoardMeshHeader = serde_json::from_slice(&packet[4..end]).unwrap();
+        mutate(&mut header);
+        let new_header = serde_json::to_vec(&header).unwrap();
+        let new_payload = (4 + new_header.len()).next_multiple_of(4);
+        let mut out = Vec::with_capacity(new_payload + packet.len() - payload);
+        out.extend_from_slice(&(new_header.len() as u32).to_le_bytes());
+        out.extend_from_slice(&new_header);
+        out.resize(new_payload, 0);
+        out.extend_from_slice(&packet[payload..]);
+        out
+    }
+
+    #[test]
+    fn wire_roundtrip_preserves_cap_index_count_and_split_feature_edges() {
+        let geometry = sample_board_geometry();
+        assert!(geometry.body.cap_index_count > 0);
+        assert!(!geometry.feature_edge_starts.is_empty());
+        assert_eq!(
+            geometry.feature_edge_starts.len(),
+            geometry.feature_edge_ends.len()
+        );
+
+        let packet = encode_board_local_geometry(
+            BoardMeshKey {
+                key: "board-1".into(),
+                fingerprint: 42,
+            },
+            &geometry,
+        )
+        .unwrap();
+        let (decoded_key, decoded) = decode_board_local_geometry(&packet).unwrap();
+        assert_eq!(decoded_key.key, "board-1");
+        assert_eq!(decoded_key.fingerprint, 42);
+        assert_eq!(decoded, geometry);
+    }
+
+    #[test]
+    fn wire_decode_defaults_missing_cap_index_count_and_rejects_corrupted_headers() {
+        let geometry = sample_board_geometry();
+        let packet = encode_board_local_geometry(
+            BoardMeshKey {
+                key: "board-1".into(),
+                fingerprint: 7,
+            },
+            &geometry,
+        )
+        .unwrap();
+
+        // Missing `cap_index_count` field in JSON defaults to 0 via `#[serde(default)]`.
+        let prefix = *packet.first_chunk::<4>().unwrap();
+        let (end, payload) = board_mesh_header_bounds(prefix, packet.len()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&packet[4..end]).unwrap();
+        value.as_object_mut().unwrap().remove("cap_index_count");
+        let stripped_header = serde_json::to_vec(&value).unwrap();
+        let stripped_payload = (4 + stripped_header.len()).next_multiple_of(4);
+        let mut legacy = Vec::with_capacity(stripped_payload + packet.len() - payload);
+        legacy.extend_from_slice(&(stripped_header.len() as u32).to_le_bytes());
+        legacy.extend_from_slice(&stripped_header);
+        legacy.resize(stripped_payload, 0);
+        legacy.extend_from_slice(&packet[payload..]);
+        let (_, legacy_decoded) = decode_board_local_geometry(&legacy).unwrap();
+        assert_eq!(legacy_decoded.body.cap_index_count, 0);
+
+        // Non-multiple-of-3 cap_index_count is rejected.
+        let bad_mod = repack_packet_header(&packet, |h| h.cap_index_count += 1);
+        assert!(decode_board_local_geometry(&bad_mod).is_err());
+
+        // 2 * cap_index_count > total_indices is rejected.
+        let total = geometry
+            .body
+            .indices
+            .as_ref()
+            .map_or(geometry.body.positions.len(), Vec::len);
+        let too_large = repack_packet_header(&packet, |h| {
+            h.cap_index_count = ((total / 2 + 3) / 3 * 3) as u32;
+        });
+        assert!(decode_board_local_geometry(&too_large).is_err());
+
+        // Mismatched feature_edge_starts / feature_edge_ends counts are rejected.
+        let mismatched_edges = repack_packet_header(&packet, |h| {
+            h.feature_edge_ends.count = h.feature_edge_ends.count.saturating_sub(1);
+        });
+        assert!(decode_board_local_geometry(&mismatched_edges).is_err());
+    }
 }
