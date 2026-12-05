@@ -431,7 +431,7 @@ pub fn PartsLibraryPanel(
             let subtitle = entry_footer_subtitle(entry);
             let is_controller = matches!(def.kind, PartKind::Controller);
             let definition_id = def.id.clone();
-            let kind = def.kind.clone();
+            let kind = def.kind;
             let can_apply_to_key = matrix_input_available(def);
             let place_controller = controller_placement_enabled && is_controller;
             let apply_unavailable = apply_to_key && !can_apply_to_key && !place_controller;
@@ -471,7 +471,7 @@ pub fn PartsLibraryPanel(
                             onclick: move |_| on_place_component.call(
                                 crate::part_placement::ComponentPlacementAction::PartsInspector {
                                     definition_id: definition_id.clone(),
-                                    kind: kind.clone(),
+                                    kind,
                                 }
                             ),
                             if apply_to_key { "Apply to selected key" } else { "+ Place on board" }

@@ -395,7 +395,8 @@ pub(super) fn preparation_inputs(
     }
     let captured = captured_case_inputs_cached(snapshot, scope)?;
     let (effective_document, effective_scene) = (&captured.0, &captured.1);
-    // Check whether the effective document has a mechanical configuration for this board.
+    // Core leaves the stack unset for a legacy board with saved authored bodies,
+    // so readiness checks whether `mechanical` is configured for this board.
     let configured = effective_document
         .mechanical
         .as_ref()

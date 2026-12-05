@@ -905,14 +905,6 @@ mod collision_check;
 
 pub use crate::types::{CollisionCheckInput, CollisionCheckReport};
 
-pub fn deployment_prefix() -> Result<&'static str, String> {
-    platform::deployment_prefix()
-}
-
-pub fn resource_url(path: &str) -> Result<String, String> {
-    platform::resource_url(path)
-}
-
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
     feature = "test-support",

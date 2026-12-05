@@ -402,7 +402,7 @@ fn apply_definition_edit(
             return Err("Name is required.".into());
         }
         DefinitionEdit::Name(name) => definition.name = name.trim().to_owned(),
-        DefinitionEdit::Kind(kind) => definition.kind = kind.clone(),
+        DefinitionEdit::Kind(kind) => definition.kind = *kind,
         DefinitionEdit::CourtyardWidth(value) => {
             let width = valid_number(*value, true, COURTYARD_NUMBERS)?;
             let (_, height, center) = courtyard_bounds(&definition.courtyard);

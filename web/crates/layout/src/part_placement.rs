@@ -830,7 +830,7 @@ mod browser {
                 definition,
             } => (
                 definition.id.clone(),
-                definition.kind.clone(),
+                definition.kind,
                 false,
                 Some((module_definition_id, definition)),
                 PlacementIntent::Existing,
@@ -1027,7 +1027,7 @@ mod browser {
         let src_def =
             source_definition.map(|(m, d)| placement_source_definition(&snap.document, &m, d));
         let def_id = src_def.as_ref().map(|d| d.id.clone()).unwrap_or(def_id);
-        let kind = src_def.as_ref().map(|d| d.kind.clone()).unwrap_or(kind);
+        let kind = src_def.as_ref().map(|d| d.kind).unwrap_or(kind);
         let pcb_live = chooser_live(
             ui.with(|s| s.chooser.clone()).as_ref(),
             &c.host.runtime,

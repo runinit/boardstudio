@@ -152,9 +152,7 @@ fn AddObjectChoice(
     on_place: EventHandler<super::part_placement::ComponentPlacementAction>,
 ) -> Element {
     let linked_definition_id = definition_id.clone();
-    let linked_kind = kind.clone();
     let mirror_definition_id = definition_id.clone();
-    let mirror_kind = kind.clone();
     rsx! {
         Item { size: ItemSize::Xs, class: "p-0",
         div { role: "group", "aria-label": "Add {label}", class: "w-full",
@@ -165,7 +163,7 @@ fn AddObjectChoice(
                 onclick: move |_| on_place.call(
                     super::part_placement::ComponentPlacementAction::AddObject {
                         definition_id: linked_definition_id.clone(),
-                        kind: linked_kind.clone(),
+                        kind,
                     }
                 ),
                 "{label}"
@@ -177,7 +175,7 @@ fn AddObjectChoice(
                     onclick: move |_| on_place.call(
                         super::part_placement::ComponentPlacementAction::AddMirrorOnlyObject {
                             definition_id: mirror_definition_id.clone(),
-                            kind: mirror_kind.clone(),
+                            kind,
                         }
                     ),
                     "Only this half"
@@ -215,7 +213,7 @@ pub fn AddObjectComponentChooser(
                         ItemGroup { class: "gap-px",
                             for entry in items {
                                 { let definition_id = entry.definition.id.clone();
-                                  let kind = entry.definition.kind.clone();
+                                  let kind = entry.definition.kind;
                                   let label = preferred_label(&entry.definition);
                                   rsx! { AddObjectChoice {
                                       definition_id,
@@ -239,7 +237,7 @@ pub fn AddObjectComponentChooser(
                     ItemGroup { class: "gap-px",
                         for entry in results {
                             { let definition_id = entry.definition.id.clone();
-                              let kind = entry.definition.kind.clone();
+                              let kind = entry.definition.kind;
                               let label = preferred_label(&entry.definition);
                               rsx! { AddObjectChoice {
                                   definition_id,

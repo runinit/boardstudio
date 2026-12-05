@@ -8,8 +8,8 @@
 //! Serde formats preserve `boardstudio-model`'s exact wire layout byte for
 //! byte: document bytes, fingerprints, and hashes depend on it. In particular
 //! [`EnvelopeSource`] keeps the null-preserving layout (missing fields
-//! serialize as explicit `null`), and the fieldless enums keep the union of
-//! derives (`Copy`, `Eq`) from both previous homes.
+//! serialize as explicit `null`), and [`PartKind`] / [`EnvelopeOrigin`] keep
+//! the union of derives (`Copy`, `Eq`) from both previous homes.
 use serde::{Deserialize, Serialize};
 
 use crate::{Side, Vec2, Vec3};
