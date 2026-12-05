@@ -35,6 +35,7 @@ pub(super) struct BatchMember {
     pub(super) groups: Vec<String>,
     pub(super) body: Option<BodyPlacement>,
     pub(super) model: Option<ModelPlacement>,
+    pub(super) template: Option<TemplateInstance>,
     pub(super) fingerprint: MeshFingerprint,
     pub(super) local_aabb: Option<(Vec3, Vec3)>,
     pub(super) vertex_range: Range<usize>,
@@ -66,11 +67,11 @@ pub(super) struct MeshBatch {
     normals: Vec<Vec3>,
     colors: Option<Vec<Srgba>>,
     all_indices: Vec<u32>,
-    pub(super) all_triangles: Vec<[Vec3; 3]>,
+    pub(super) all_triangles: Rc<[[Vec3; 3]]>,
     all_lines: Vec<Vec3>,
     full_aabb: Option<(Vec3, Vec3)>,
     full_lines_aabb: AxisAlignedBoundingBox,
-    all_edge_segments: Option<Vec<[[f32; 3]; 2]>>,
+    pub(super) all_edge_segments: Option<Vec<[[f32; 3]; 2]>>,
     edge_ranges: Vec<Range<usize>>,
     pub(super) members: Vec<BatchMember>,
     pub(super) render_object: RenderObject,
@@ -229,7 +230,7 @@ impl Renderer {
                 let mut chunk_verts = 0usize;
                 let mut split_at = 0usize;
                 for (_, item) in &group {
-                    let verts = mesh_positions(&item.mesh).len();
+                    let verts = item.vertex_count();
                     if split_at > 0 && chunk_verts + verts > MAX_BATCH_VERTICES {
                         break;
                     }
@@ -244,8 +245,10 @@ impl Renderer {
                 }
                 let (chunk_slots, chunk_objects): (Vec<usize>, Vec<SceneObject>) =
                     chunk.into_iter().unzip();
-                let fps: Vec<MeshFingerprint> =
-                    chunk_objects.iter().map(mesh_fingerprint).collect();
+                let fps: Vec<MeshFingerprint> = {
+                    let _fp_span = PerfSpan::new("bs:mesh_fingerprint");
+                    chunk_objects.iter().map(mesh_fingerprint).collect()
+                };
                 let geom_fp = compute_batch_geometry_fingerprint(&key, &chunk_objects, &fps);
                 if let Some(pos) = previous_batches.iter().position(|old| {
                     old.geometry_fingerprint == geom_fp && old.members.iter().all(|m| m.active)
@@ -269,18 +272,35 @@ impl Renderer {
         }
         unbatched_items.sort_unstable_by_key(|(slot, _)| *slot);
         self.next_scene_order = total_slots;
+        let unbatched_fps: Vec<MeshFingerprint> = {
+            let _fp_span = PerfSpan::new("bs:mesh_fingerprint");
+            unbatched_items
+                .iter()
+                .map(|(slot, item)| {
+                    if retained.contains_key(slot) {
+                        MeshFingerprint {
+                            geometry: 0,
+                            attributes: 0,
+                            material: [0; 3],
+                        }
+                    } else {
+                        mesh_fingerprint(item)
+                    }
+                })
+                .collect()
+        };
 
         self.objects = {
             let _upload_span = PerfSpan::new("bs:accept_upload");
             unbatched_items
                 .into_iter()
-                .map(|(slot, item)| {
+                .zip(unbatched_fps)
+                .map(|((slot, item), fingerprint)| {
                     if let Some(old) = retained.remove(&slot) {
                         let mut placed = accepted_placement(old, item);
                         placed.scene_order = slot;
                         return placed;
                     }
-                    let fingerprint = mesh_fingerprint(&item);
                     let reuse = previous_by_id.get_mut(item.id.as_str()).and_then(|bucket| {
                         bucket
                             .iter()
@@ -1303,7 +1323,12 @@ impl Renderer {
         material
     }
 
-    pub(super) fn upload(&self, item: SceneObject, fingerprint: MeshFingerprint) -> RenderObject {
+    pub(super) fn upload(
+        &self,
+        mut item: SceneObject,
+        fingerprint: MeshFingerprint,
+    ) -> RenderObject {
+        item.materialize_template_mesh();
         let geometry = GpuMesh::new(&self.context, &item.mesh);
         let print_layer = is_print_layer(&item.groups);
         let has_precomputed_edges = item.precomputed_edges.is_some();
@@ -1344,7 +1369,7 @@ impl Renderer {
         } else {
             let triangles = mesh_triangles(&item.mesh);
             let edges_pending = !triangles.is_empty() && item.lines.is_empty();
-            (RenderTriangles::Ready(triangles), edges_pending)
+            (RenderTriangles::Ready(Rc::from(triangles)), edges_pending)
         };
         let lines = (!item.lines.is_empty()).then(|| {
             make_world_lines(
@@ -1372,7 +1397,7 @@ impl Renderer {
             visible: true,
             triangles,
             pick_chunks: std::cell::OnceCell::new(),
-            shadow_triangles: std::cell::OnceCell::new(),
+            shadow_triangles: std::cell::RefCell::new(None),
             shadow_footprint: Default::default(),
             local_aabb,
             finite_shadow_vertices,
@@ -1522,6 +1547,7 @@ fn ensure_edges(
     if !item.visible || !item.edges_pending || !displays_edges(item, state, is_scene_object) {
         return;
     }
+    let _edges_span = PerfSpan::new("bs:body_edges");
     item.edges_pending = false;
     let generated;
     let segments = match &item.precomputed_edges {
@@ -1586,9 +1612,7 @@ fn shadow_casters<'a>(
     transient: Option<&'a [RenderObject]>,
 ) -> Vec<&'a RenderObject> {
     visible_scene_objects(objects, batches, transient)
-        .filter(|o| {
-            o.id != "pcb-selection" && !is_print_layer(&o.groups) && !o.triangles().is_empty()
-        })
+        .filter(|o| o.id != "pcb-selection" && !is_print_layer(&o.groups) && o.has_triangles())
         .collect()
 }
 
@@ -1705,7 +1729,7 @@ fn batch_key(item: &SceneObject) -> Option<BatchKey> {
             .body
             .as_ref()
             .is_some_and(|b| b.explosion_group.is_some())
-        || mesh_positions(&item.mesh).is_empty()
+        || item.vertex_count() == 0
     {
         return None;
     }
@@ -1725,8 +1749,8 @@ fn batch_key(item: &SceneObject) -> Option<BatchKey> {
         color: [c.r, c.g, c.b, c.a],
         roughness_bits: item.roughness.to_bits(),
         metallic_bits: item.metallic.to_bits(),
-        has_vertex_colors: item.mesh.colors.is_some(),
-        has_lines: !item.lines.is_empty(),
+        has_vertex_colors: item.has_vertex_colors(),
+        has_lines: item.line_count() > 0,
         is_keycap: scene::is_keycap_body_id(&item.id) || item.groups.iter().any(|g| g == "Keycaps"),
         explode_bits: item.explode.to_bits(),
         pcb_placed: item.pcb_placed,
@@ -1811,6 +1835,29 @@ fn make_world_lines(
     )
 }
 
+pub(super) fn is_rigid_or_uniform_scale(transform: Mat4) -> bool {
+    let c0 = transform.x.truncate();
+    let c1 = transform.y.truncate();
+    let c2 = transform.z.truncate();
+    let l0 = c0.magnitude2();
+    let l1 = c1.magnitude2();
+    let l2 = c2.magnitude2();
+    if !l0.is_finite() || !l1.is_finite() || !l2.is_finite() || l0 < 1e-6 {
+        return false;
+    }
+    let tol = 1e-4 * l0;
+    (l1 - l0).abs() <= tol
+        && (l2 - l0).abs() <= tol
+        && c0.dot(c1).abs() <= tol
+        && c1.dot(c2).abs() <= tol
+        && c0.dot(c2).abs() <= tol
+}
+
+fn transform_is_finite(transform: Mat4) -> bool {
+    let cols: [[f32; 4]; 4] = transform.into();
+    cols.iter().flatten().all(|v| v.is_finite())
+}
+
 impl MeshBatch {
     #[allow(clippy::too_many_arguments)]
     fn upload(
@@ -1835,13 +1882,13 @@ impl MeshBatch {
         let has_lines = key.has_lines;
         let is_keycap = key.is_keycap;
 
-        let total_verts: usize = objects.iter().map(|o| mesh_positions(&o.mesh).len()).sum();
-        let total_lines: usize = objects.iter().map(|o| o.lines.len()).sum();
+        let total_verts: usize = objects.iter().map(SceneObject::vertex_count).sum();
+        let total_lines: usize = objects.iter().map(SceneObject::line_count).sum();
         let mut positions = Vec::with_capacity(total_verts);
         let mut normals = Vec::with_capacity(total_verts);
         let mut colors = has_vertex_colors.then(|| Vec::with_capacity(total_verts));
-        let mut all_indices = Vec::new();
-        let mut all_triangles = Vec::new();
+        let mut all_indices = Vec::with_capacity(total_verts);
+        let mut all_triangles = Vec::with_capacity(total_verts / 3);
         let mut all_lines = Vec::with_capacity(total_lines);
         let mut members = Vec::with_capacity(objects.len());
         let mut finite_shadow_vertices = true;
@@ -1851,75 +1898,154 @@ impl MeshBatch {
             let i_start = all_indices.len();
             let t_start = all_triangles.len();
             let l_start = all_lines.len();
-
-            let item_positions = mesh_positions(&item.mesh);
-            let item_normals = item.mesh.normals.as_deref().unwrap_or_default();
-            positions.extend_from_slice(item_positions);
-            if item_normals.len() == item_positions.len() {
-                normals.extend_from_slice(item_normals);
-            } else {
-                normals.resize(positions.len(), Vec3::new(0.0, 0.0, 1.0));
-            }
-            if let Some(dst_colors) = &mut colors {
-                if let Some(src_colors) = &item.mesh.colors {
-                    dst_colors.extend_from_slice(src_colors);
-                } else {
-                    dst_colors.resize(positions.len(), Srgba::WHITE);
-                }
-            }
             let base_v = v_start as u32;
-            match &item.mesh.indices {
-                Indices::None => {
-                    for i in 0..item_positions.len() as u32 {
-                        all_indices.push(base_v + i);
-                    }
-                    for tri in item_positions.as_chunks::<3>().0 {
-                        all_triangles.push(*tri);
-                    }
-                }
-                Indices::U8(indices) => {
-                    for &idx in indices {
-                        all_indices.push(base_v + u32::from(idx));
-                    }
-                    for tri in indices.as_chunks::<3>().0 {
-                        all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
-                    }
-                }
-                Indices::U16(indices) => {
-                    for &idx in indices {
-                        all_indices.push(base_v + u32::from(idx));
-                    }
-                    for tri in indices.as_chunks::<3>().0 {
-                        all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
-                    }
-                }
-                Indices::U32(indices) => {
-                    for &idx in indices {
-                        all_indices.push(base_v + idx);
-                    }
-                    for tri in indices.as_chunks::<3>().0 {
-                        all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
-                    }
-                }
-            }
-            all_lines.extend_from_slice(&item.lines);
 
-            let (m_low, m_high) = bounds_of(
-                item_positions
-                    .iter()
-                    .chain(&item.lines)
-                    .copied()
-                    .inspect(|point| {
-                        finite_shadow_vertices &=
-                            point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                    }),
-            );
+            let member_template = if let Some(tpl_inst) = item.template {
+                let tpl = &tpl_inst.template;
+                let transform = tpl_inst.transform;
+                let identity = transform == Mat4::identity();
+                let pure_translation = !identity && super::scene::is_pure_translation(transform);
+                if identity {
+                    positions.extend_from_slice(&tpl.positions);
+                } else if pure_translation {
+                    let offset = transform.w.truncate();
+                    positions.extend(tpl.positions.iter().map(|&p| p + offset));
+                } else {
+                    positions.extend(
+                        tpl.positions
+                            .iter()
+                            .map(|&p| (transform * p.extend(1.0)).truncate()),
+                    );
+                }
+                if !tpl.has_explicit_normals && !(identity || pure_translation) {
+                    for [a, b, c] in positions[v_start..].as_chunks::<3>().0 {
+                        let n = (*b - *a).cross(*c - *a).normalize();
+                        normals.extend_from_slice(&[n, n, n]);
+                    }
+                } else if identity || pure_translation {
+                    normals.extend_from_slice(&tpl.normals);
+                } else {
+                    let normal_matrix = transform
+                        .invert()
+                        .unwrap_or_else(Mat4::identity)
+                        .transpose();
+                    normals.extend(
+                        tpl.normals
+                            .iter()
+                            .map(|&n| (normal_matrix * n.extend(0.0)).truncate().normalize()),
+                    );
+                }
+                if let Some(dst_colors) = &mut colors {
+                    if let Some(src_colors) = &tpl.colors {
+                        dst_colors.extend_from_slice(src_colors);
+                    } else {
+                        dst_colors.resize(positions.len(), Srgba::WHITE);
+                    }
+                }
+                for i in 0..tpl.positions.len() as u32 {
+                    all_indices.push(base_v + i);
+                }
+                for tri in positions[v_start..].as_chunks::<3>().0 {
+                    all_triangles.push(*tri);
+                }
+                if tpl_inst.has_instance_lines {
+                    all_lines.extend_from_slice(&item.lines);
+                } else if !tpl.lines.is_empty() {
+                    if identity {
+                        all_lines.extend_from_slice(&tpl.lines);
+                    } else if pure_translation {
+                        let offset = transform.w.truncate();
+                        all_lines.extend(tpl.lines.iter().map(|&p| p + offset));
+                    } else {
+                        all_lines.extend(
+                            tpl.lines
+                                .iter()
+                                .map(|&p| (transform * p.extend(1.0)).truncate()),
+                        );
+                    }
+                }
+                finite_shadow_vertices &= tpl.finite_vertices && transform_is_finite(transform);
+                Some(tpl_inst)
+            } else {
+                let item_positions = mesh_positions(&item.mesh);
+                let item_normals = item.mesh.normals.as_deref().unwrap_or_default();
+                positions.extend_from_slice(item_positions);
+                if item_normals.len() == item_positions.len() {
+                    normals.extend_from_slice(item_normals);
+                } else {
+                    normals.resize(positions.len(), Vec3::new(0.0, 0.0, 1.0));
+                }
+                if let Some(dst_colors) = &mut colors {
+                    if let Some(src_colors) = &item.mesh.colors {
+                        dst_colors.extend_from_slice(src_colors);
+                    } else {
+                        dst_colors.resize(positions.len(), Srgba::WHITE);
+                    }
+                }
+                match &item.mesh.indices {
+                    Indices::None => {
+                        for i in 0..item_positions.len() as u32 {
+                            all_indices.push(base_v + i);
+                        }
+                        for tri in item_positions.as_chunks::<3>().0 {
+                            all_triangles.push(*tri);
+                        }
+                    }
+                    Indices::U8(indices) => {
+                        for &idx in indices {
+                            all_indices.push(base_v + u32::from(idx));
+                        }
+                        for tri in indices.as_chunks::<3>().0 {
+                            all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
+                        }
+                    }
+                    Indices::U16(indices) => {
+                        for &idx in indices {
+                            all_indices.push(base_v + u32::from(idx));
+                        }
+                        for tri in indices.as_chunks::<3>().0 {
+                            all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
+                        }
+                    }
+                    Indices::U32(indices) => {
+                        for &idx in indices {
+                            all_indices.push(base_v + idx);
+                        }
+                        for tri in indices.as_chunks::<3>().0 {
+                            all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
+                        }
+                    }
+                }
+                all_lines.extend_from_slice(&item.lines);
+                None
+            };
+
+            let (m_low, m_high) = if member_template.is_some() && finite_shadow_vertices {
+                bounds_of(
+                    positions[v_start..]
+                        .iter()
+                        .chain(&all_lines[l_start..])
+                        .copied(),
+                )
+            } else {
+                bounds_of(
+                    positions[v_start..]
+                        .iter()
+                        .chain(&all_lines[l_start..])
+                        .copied()
+                        .inspect(|point| {
+                            finite_shadow_vertices &=
+                                point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+                        }),
+                )
+            };
             let local_aabb = m_low.x.is_finite().then_some((m_low, m_high));
             members.push(BatchMember {
                 id: item.id,
                 groups: item.groups,
                 body: item.body,
                 model: item.model,
+                template: member_template,
                 fingerprint: fp,
                 local_aabb,
                 vertex_range: v_start..positions.len(),
@@ -1969,6 +2095,7 @@ impl MeshBatch {
             groups.push("Keycaps".to_owned());
         }
         let edges_pending = !all_triangles.is_empty() && !has_lines;
+        let all_triangles: Rc<[[Vec3; 3]]> = Rc::from(all_triangles);
         let render_object = RenderObject {
             id: String::new(),
             groups,
@@ -1985,9 +2112,9 @@ impl MeshBatch {
             },
             model: None,
             visible: true,
-            triangles: RenderTriangles::Ready(all_triangles.clone()),
+            triangles: RenderTriangles::Ready(Rc::clone(&all_triangles)),
             pick_chunks: std::cell::OnceCell::new(),
-            shadow_triangles: std::cell::OnceCell::new(),
+            shadow_triangles: std::cell::RefCell::new(None),
             shadow_footprint: Default::default(),
             local_aabb: full_aabb,
             finite_shadow_vertices,
@@ -2082,6 +2209,7 @@ impl MeshBatch {
         {
             member.body = item.body;
             member.model = item.model;
+            member.template = item.template;
             member.fingerprint = fp;
             member.pose = Mat4::identity();
             member.active = true;
@@ -2115,7 +2243,9 @@ impl MeshBatch {
             }
             self.render_object.fingerprint.geometry = self.base_geometry_hash;
             self.render_object.shadow_footprint.borrow_mut().take();
-            self.render_object.triangles = RenderTriangles::Ready(self.all_triangles.clone());
+            self.render_object.shadow_triangles.borrow_mut().take();
+            self.render_object.pick_chunks = std::cell::OnceCell::new();
+            self.render_object.triangles = RenderTriangles::Ready(Rc::clone(&self.all_triangles));
             self.triangles_dirty = false;
         }
         self.all_default_visible = true;
@@ -2145,6 +2275,7 @@ impl MeshBatch {
         };
         *Rc::make_mut(&mut placeholder.mesh) = mesh;
         placeholder.lines = self.all_lines[m.line_range.clone()].to_vec();
+        placeholder.template = m.template.clone();
         placeholder.cached_fingerprint = Some(m.fingerprint);
         placeholder.geometry_hash = Some(m.fingerprint.geometry);
         placeholder
@@ -2168,15 +2299,37 @@ impl MeshBatch {
         {
             return;
         }
+        let _edges_span = PerfSpan::new("bs:batch_edges");
         self.render_object.edges_pending = false;
         if self.all_edge_segments.is_none() {
             let mut segments = Vec::new();
             let mut ranges = Vec::with_capacity(self.members.len());
             for m in &self.members {
                 let start = segments.len();
-                segments.extend(edge_segments_from_triangles(
-                    &self.all_triangles[m.tri_range.clone()],
-                ));
+                if let Some(tpl) = &m.template
+                    && is_rigid_or_uniform_scale(tpl.transform)
+                {
+                    let local_edges = tpl.template.local_edges();
+                    if super::scene::is_pure_translation(tpl.transform) {
+                        let offset = tpl.transform.w.truncate();
+                        segments.extend(local_edges.iter().map(|&[a, b]| {
+                            [
+                                [a[0] + offset.x, a[1] + offset.y, a[2] + offset.z],
+                                [b[0] + offset.x, b[1] + offset.y, b[2] + offset.z],
+                            ]
+                        }));
+                    } else {
+                        segments.extend(local_edges.iter().map(|&[a, b]| {
+                            let ta = (tpl.transform * Vec3::from(a).extend(1.0)).truncate();
+                            let tb = (tpl.transform * Vec3::from(b).extend(1.0)).truncate();
+                            [[ta.x, ta.y, ta.z], [tb.x, tb.y, tb.z]]
+                        }));
+                    }
+                } else {
+                    segments.extend(edge_segments_from_triangles(
+                        &self.all_triangles[m.tri_range.clone()],
+                    ));
+                }
                 ranges.push(start..segments.len());
             }
             self.all_edge_segments = Some(segments);
@@ -2446,7 +2599,7 @@ impl MeshBatch {
 
     fn sync_active_triangles(&mut self) {
         if self.masked_members.is_empty() {
-            self.render_object.triangles = RenderTriangles::Ready(self.all_triangles.clone());
+            self.render_object.triangles = RenderTriangles::Ready(Rc::clone(&self.all_triangles));
         } else {
             let mut tris = Vec::with_capacity(self.all_triangles.len());
             for m in &self.members {
@@ -2454,8 +2607,10 @@ impl MeshBatch {
                     tris.extend_from_slice(&self.all_triangles[m.tri_range.clone()]);
                 }
             }
-            self.render_object.triangles = RenderTriangles::Ready(tris);
+            self.render_object.triangles = RenderTriangles::Ready(Rc::from(tris));
         }
+        self.render_object.shadow_triangles.borrow_mut().take();
+        self.render_object.pick_chunks = std::cell::OnceCell::new();
         self.triangles_dirty = false;
     }
 }
@@ -2526,9 +2681,9 @@ fn build_member_override(
         fingerprint: m.fingerprint,
         model: m.model.clone(),
         visible: m.visible,
-        triangles: RenderTriangles::Ready(tris),
+        triangles: RenderTriangles::Ready(Rc::from(tris)),
         pick_chunks: std::cell::OnceCell::new(),
-        shadow_triangles: std::cell::OnceCell::new(),
+        shadow_triangles: std::cell::RefCell::new(None),
         shadow_footprint: Default::default(),
         local_aabb: m.local_aabb,
         finite_shadow_vertices: true,

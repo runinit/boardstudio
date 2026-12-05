@@ -670,6 +670,7 @@ fn lazy_edges_shadow_skips_and_handle_updates_preserve_rendering_invariants() {
 #[wasm_bindgen_test]
 fn body_identity_upload_matches_the_matrix_path() {
     let mesh = || MeshInput {
+        template_id: None,
         positions: vec![0., 0., 1., 2., 0., 1., 0., 2., 1.],
         normals: [0., 0., 1.].repeat(3),
         colors: None,
@@ -2086,5 +2087,554 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
     let empty_scene = js_obj([("revision", 2.into()), ("theme", "light".into())]);
     assert!(renderer.set_scene(empty_scene.into()).unwrap());
     assert!(!renderer.ground.has_scene_shadow());
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn template_batching_fingerprints_and_per_template_edges_match_inline_and_direct_extraction() {
+    // 3D wedge/L-prism with non-coplanar faces so crease edges exist and differ from non-uniform scale.
+    #[rustfmt::skip]
+    let wedge_positions: Vec<f32> = vec![
+        // Bottom (z=0)
+        0., 0., 0.,  2., 0., 0.,  2., 1., 0.,
+        0., 0., 0.,  2., 1., 0.,  0., 1., 0.,
+        // Sloped roof (z=1 at y=0, z=0.4 at y=1) -> ~31 deg crease with vertical walls
+        0., 0., 1.,  2., 1., 0.4,  2., 0., 1.,
+        0., 0., 1.,  0., 1., 0.4,  2., 1., 0.4,
+        // Front wall (y=0)
+        0., 0., 0.,  0., 0., 1.,  2., 0., 1.,
+        0., 0., 0.,  2., 0., 1.,  2., 0., 0.,
+        // Back wall (y=1)
+        0., 1., 0.,  2., 1., 0.,  2., 1., 0.4,
+        0., 1., 0.,  2., 1., 0.4,  0., 1., 0.4,
+        // Left wall (x=0)
+        0., 0., 0.,  0., 1., 0.,  0., 1., 0.4,
+        0., 0., 0.,  0., 1., 0.4,  0., 0., 1.,
+        // Right wall (x=2)
+        2., 0., 0.,  2., 0., 1.,  2., 1., 0.4,
+        2., 0., 0.,  2., 1., 0.4,  2., 1., 0.,
+    ];
+    let tri_count = wedge_positions.len() / 9;
+    let wedge_normals = {
+        let mut n = Vec::with_capacity(wedge_positions.len());
+        for tri in wedge_positions.as_chunks::<3>().0.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(Vec3::from);
+            let face_n = (b - a).cross(c - a).normalize();
+            n.extend_from_slice(&[face_n.x, face_n.y, face_n.z].repeat(3));
+        }
+        n
+    };
+
+    // Canonicalize undirected segment endpoints to integer-quantized tuples for set comparison.
+    let canonical_edge_set = |segments: &[[[f32; 3]; 2]]| -> Vec<([i32; 3], [i32; 3])> {
+        let q = |p: [f32; 3]| {
+            [
+                (p[0] * 1000.0).round() as i32,
+                (p[1] * 1000.0).round() as i32,
+                (p[2] * 1000.0).round() as i32,
+            ]
+        };
+        let mut out: Vec<_> = segments
+            .iter()
+            .map(|&[a, b]| {
+                let (qa, qb) = (q(a), q(b));
+                if qa <= qb { (qa, qb) } else { (qb, qa) }
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    };
+
+    // 1. Direct per-template edge-set parity across rigid, mirrored (-1), uniform scale, and non-uniform fallback.
+    let tpl = Rc::new(SceneMeshTemplate {
+        geometry_hash: 0x1234_5678_9abc_def0,
+        attributes_hash: 0x0fed_cba9_8765_4321,
+        positions: wedge_positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .copied()
+            .map(Vec3::from)
+            .collect(),
+        normals: wedge_normals
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .copied()
+            .map(Vec3::from)
+            .collect(),
+        colors: None,
+        lines: Vec::new(),
+        has_explicit_normals: true,
+        finite_vertices: true,
+        local_edges: std::cell::OnceCell::new(),
+    });
+    assert_eq!(tpl.positions.len(), tri_count * 3);
+
+    let cases: [(&str, Mat4, bool); 5] = [
+        (
+            "translation",
+            Mat4::from_translation(Vec3::new(10., -5., 2.)),
+            true,
+        ),
+        (
+            "rotation_3d",
+            Mat4::from_translation(Vec3::new(3., 4., 1.))
+                * Mat4::from_angle_z(three_d::degrees(37.0))
+                * Mat4::from_angle_x(three_d::degrees(22.0)),
+            true,
+        ),
+        (
+            "mirrored_negative_scale",
+            Mat4::from_translation(Vec3::new(-4., 2., 0.))
+                * Mat4::from_nonuniform_scale(-1.0, 1.0, 1.0),
+            true,
+        ),
+        (
+            "uniform_scale_negative",
+            Mat4::from_translation(Vec3::new(0., 0., 3.)) * Mat4::from_scale(-2.0),
+            true,
+        ),
+        (
+            "nonuniform_scale_fallback",
+            Mat4::from_nonuniform_scale(2.0, 1.0, 0.25),
+            false,
+        ),
+    ];
+
+    for (label, transform, expected_angle_preserving) in cases {
+        assert_eq!(
+            render::is_rigid_or_uniform_scale(transform),
+            expected_angle_preserving,
+            "{label}"
+        );
+        let transformed_tris: Vec<[Vec3; 3]> = tpl
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|tri| tri.map(|p| (transform * p.extend(1.0)).truncate()))
+            .collect();
+        let direct = edge_segments_from_triangles(&transformed_tris);
+        if expected_angle_preserving {
+            let from_template: Vec<[[f32; 3]; 2]> = tpl
+                .local_edges()
+                .iter()
+                .map(|&[a, b]| {
+                    let ta = (transform * Vec3::from(a).extend(1.0)).truncate();
+                    let tb = (transform * Vec3::from(b).extend(1.0)).truncate();
+                    [[ta.x, ta.y, ta.z], [tb.x, tb.y, tb.z]]
+                })
+                .collect();
+            assert_eq!(
+                canonical_edge_set(&from_template),
+                canonical_edge_set(&direct),
+                "per-template edge set mismatch for {label}"
+            );
+        }
+    }
+
+    // 2. Fingerprinting distinguishes transforms and geometry hashes.
+    let make_tpl_obj = |hash: u64, transform: Mat4| {
+        let mut obj = scene::empty_object_for_batch_restore();
+        let cols: [[f32; 4]; 4] = transform.into();
+        let tpl_clone = SceneMeshTemplate {
+            geometry_hash: hash,
+            attributes_hash: tpl.attributes_hash,
+            positions: tpl.positions.clone(),
+            normals: tpl.normals.clone(),
+            colors: tpl.colors.clone(),
+            lines: tpl.lines.clone(),
+            has_explicit_normals: tpl.has_explicit_normals,
+            finite_vertices: tpl.finite_vertices,
+            local_edges: std::cell::OnceCell::new(),
+        };
+        obj.template = Some(TemplateInstance {
+            template: Rc::new(tpl_clone),
+            transform,
+            transform_bits: cols.map(|c| c.map(f32::to_bits)),
+            has_instance_lines: false,
+        });
+        obj
+    };
+    let fp_a = mesh_fingerprint(&make_tpl_obj(
+        111,
+        Mat4::from_translation(Vec3::new(1., 0., 0.)),
+    ));
+    let fp_b = mesh_fingerprint(&make_tpl_obj(
+        111,
+        Mat4::from_translation(Vec3::new(2., 0., 0.)),
+    ));
+    let fp_c = mesh_fingerprint(&make_tpl_obj(
+        222,
+        Mat4::from_translation(Vec3::new(1., 0., 0.)),
+    ));
+    assert_ne!(fp_a.geometry, fp_b.geometry);
+    assert_ne!(fp_a.geometry, fp_c.geometry);
+
+    // 3. Full scene packet with `meshTemplates` matches inline-mesh batching and shares `Rc` triangles.
+    let build_scene_pkt = |use_templates: bool| -> JsValue {
+        let board = js_rect_board(1.6, -30., -30., 30., 30.);
+        let board_models = js_arr((0..8).map(|i| {
+            let x = (i as f64) * 5.0 - 17.5;
+            let rot = (i as f64) * 45.0;
+            let sx = if i % 2 == 0 { 1.0 } else { -1.0 };
+            js_obj([
+                ("id", JsValue::from_str(&format!("sw:{i}"))),
+                ("reference", JsValue::from_str(&format!("SW{i}"))),
+                ("scale", js_vec3(sx, 1.0, 1.0)),
+                (
+                    "pose",
+                    js_obj([("at", js_point(x, 0.)), ("rotation", rot.into())]).into(),
+                ),
+            ])
+            .into()
+        }));
+        js_set(&board, "models", &board_models.into());
+        let models = js_arr((0..8).map(|i| {
+            let id = format!("sw:{i}");
+            let mesh = if use_templates {
+                js_obj([("templateId", 0.into())]).into()
+            } else {
+                js_mesh(&wedge_positions, Some(&wedge_normals))
+            };
+            js_obj([("id", id.into()), ("mesh", mesh)]).into()
+        }));
+        let scene = js_obj([
+            ("revision", 1.into()),
+            ("mode", "hybrid".into()),
+            ("board", board.into()),
+            ("models", models.into()),
+        ]);
+        if use_templates {
+            let tpl_js = js_obj([
+                ("id", 0.into()),
+                ("geometryHash", JsValue::from(0xfeed_beef_u64)),
+                (
+                    "positions",
+                    Float32Array::from(wedge_positions.as_slice()).into(),
+                ),
+                (
+                    "normals",
+                    Float32Array::from(wedge_normals.as_slice()).into(),
+                ),
+            ]);
+            js_set(&scene, "meshTemplates", &js_arr([tpl_js.into()]).into());
+        }
+        scene.into()
+    };
+
+    let mut templated = new_renderer();
+    templated.resize(320, 240);
+    assert!(templated.set_scene(build_scene_pkt(true)).unwrap());
+    templated
+        .set_state(js_obj([("mode", "hybrid".into())]).into())
+        .unwrap();
+
+    let mut inline = new_renderer();
+    inline.resize(320, 240);
+    assert!(inline.set_scene(build_scene_pkt(false)).unwrap());
+    inline
+        .set_state(js_obj([("mode", "hybrid".into())]).into())
+        .unwrap();
+
+    assert_eq!(templated.batches.len(), 1);
+    assert_eq!(inline.batches.len(), 1);
+    assert_eq!(
+        templated.batches[0].all_triangles.len(),
+        inline.batches[0].all_triangles.len()
+    );
+    // O(1) Rc sharing: RenderTriangles::Ready points directly to MeshBatch::all_triangles.
+    assert_eq!(
+        templated.batches[0].render_object.triangles().as_ptr(),
+        templated.batches[0].all_triangles.as_ptr()
+    );
+    assert_eq!(
+        templated.batches[0].render_object.local_aabb,
+        inline.batches[0].render_object.local_aabb
+    );
+    assert!(templated.batches[0].render_object.edges.is_some());
+    assert_eq!(
+        canonical_edge_set(templated.batches[0].all_edge_segments.as_deref().unwrap()),
+        canonical_edge_set(inline.batches[0].all_edge_segments.as_deref().unwrap())
+    );
+    templated.dispose();
+    inline.dispose();
+}
+
+#[wasm_bindgen_test]
+fn covered_pick_only_board_stays_unexpanded_and_contact_shadow_matches_unfiltered() {
+    // Board at z=0..1.6 with >128 triangles (courtesy of many square cutouts), completely covered
+    // by a wider solid bottom slab at z=-2..0, plus a batch of 6 switches above the board with
+    // vertical walls and triangles above SHADOW_FALLOFF_CAP.
+    let mut holes = Vec::new();
+    for i in 0..256 {
+        let x = -16.0 + (i % 16) as f32 * 2.0;
+        let y = -12.0 + (i / 16) as f32 * 1.5;
+        holes.push(
+            js_arr([
+                js_point(x as f64, y as f64),
+                js_point((x + 0.6) as f64, y as f64),
+                js_point((x + 0.6) as f64, (y + 0.6) as f64),
+                js_point(x as f64, (y + 0.6) as f64),
+            ])
+            .into(),
+        );
+    }
+    let board = js_rect_board(1.6, -20., -15., 20., 15.);
+    js_set(&board, "holes", &js_arr(holes).into());
+
+    // Wide solid bottom slab covering [-25..25, -20..20] at z=-3.0 (below pcb's z=-1.6..0.0).
+    let bottom_tris: [f32; 18] = [
+        -25., -20., -3., 25., -20., -3., 25., 20., -3., -25., -20., -3., 25., 20., -3., -25., 20.,
+        -3.,
+    ];
+    let bottom_norms = [0., 0., 1.].repeat(6);
+    let mut bodies = vec![js_mesh_entry("bottom", &bottom_tris, Some(&bottom_norms), None).into()];
+    // 6 batched keycaps with horizontal cap at z=2.0, vertical wall, and triangle above z_cap.
+    let high_z = 40.0_f32;
+    let mut cap_tris = Vec::new();
+    for i in 0..6 {
+        let x = -12.0 + (i as f32) * 4.5;
+        let tris = [
+            // Horizontal cap
+            x,
+            -2.,
+            2.,
+            x + 3.,
+            -2.,
+            2.,
+            x + 3.,
+            2.,
+            2.,
+            x,
+            -2.,
+            2.,
+            x + 3.,
+            2.,
+            2.,
+            x,
+            2.,
+            2.,
+            // Vertical wall sharing XY
+            x,
+            -2.,
+            0.,
+            x,
+            -2.,
+            2.,
+            x + 3.,
+            -2.,
+            2.,
+            // Above SHADOW_FALLOFF_CAP
+            x,
+            -2.,
+            high_z,
+            x + 3.,
+            -2.,
+            high_z,
+            x,
+            2.,
+            high_z,
+        ];
+        cap_tris.push(tris);
+        let entry = js_mesh_entry(&format!("keycap-prism:k{i}"), &tris, None, None);
+        js_set(&entry, "color", &"#e2e8f0".into());
+        bodies.push(entry.into());
+    }
+
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        (
+            "mechanicalStack",
+            js_stack(&[("bottom", -2.0, 1.0), ("pcb", 0.0, 1.6)]),
+        ),
+        ("board", board.into()),
+        ("bodies", js_arr(bodies).into()),
+    ]);
+
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+
+    // Board body is PickOnly; because bottom covered it, its PickOnly triangles were never expanded!
+    let pcb = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "pcb" && is_board_body(&o.id, &o.groups))
+        .expect("pcb body");
+    assert!(pcb.raw_triangle_count() > 128);
+    if let RenderTriangles::PickOnly(_, cell) = &pcb.triangles {
+        assert!(
+            cell.get().is_none(),
+            "covered PickOnly board triangles must stay unexpanded during contact shadow pass"
+        );
+    }
+    assert!(
+        pcb.shadow_triangles.borrow().is_none(),
+        "covered PickOnly board must not expand shadow_triangles"
+    );
+
+    // Compare ground.shadow_grid() bit-for-bit against unfiltered rasterization of all casters.
+    let rect = renderer.ground.shadow_rect();
+    let expected_raster = crate::contact_shadow::ShadowRaster::new(-3.0, rect, 128);
+    let mut expected_grid = vec![0.0_f32; 128 * 128];
+    for obj in renderer
+        .visible_objects()
+        .filter(|o| o.id != "pcb-selection" && !is_print_layer(&o.groups))
+    {
+        let pose = obj.world_transform();
+        expected_raster.accumulate(
+            &mut expected_grid,
+            obj.triangles()
+                .iter()
+                .map(|t| t.map(|p| (pose * p.extend(1.0)).truncate())),
+        );
+    }
+    let _expected_pixels = crate::contact_shadow::finish_shadow(
+        &mut expected_grid,
+        &mut vec![0.0_f32; 128 * 128],
+        128,
+    );
+    assert!(
+        renderer
+            .ground
+            .shadow_grid()
+            .iter()
+            .map(|v| v.to_bits())
+            .eq(expected_grid.iter().map(|v| v.to_bits())),
+        "ground shadow_grid must be bit-identical to unfiltered raster"
+    );
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn warm_programs_covers_no_shadow_live_preview_section_and_wireframe_without_recompile() {
+    let mut renderer = new_renderer();
+    renderer.resize(160, 120);
+    renderer.warm_programs().unwrap();
+    let warmed_count = renderer.context.programs.read().unwrap().len();
+    assert!(warmed_count > 0);
+
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        ("mode", "hybrid".into()),
+        ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+        (
+            "bodies",
+            js_arr([js_mesh_entry(
+                "plate",
+                &[-4., -4., 3., 4., -4., 3., 0., 4., 3.],
+                Some(&UNIT_NORMALS),
+                None,
+            )
+            .into()])
+            .into(),
+        ),
+    ]);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    renderer.render().unwrap();
+    let after_shadowed = renderer.context.programs.read().unwrap().len();
+    assert_eq!(
+        after_shadowed, warmed_count,
+        "shadowed render compiled extra program"
+    );
+
+    // Live preview clears the directional shadow map; no new program should compile.
+    let frame = js_frame(&["plate"], &js_translation_matrices(1, 1., 0., 0.));
+    renderer.set_live_preview(frame.into()).unwrap();
+    renderer.render().unwrap();
+    assert_eq!(
+        renderer.context.programs.read().unwrap().len(),
+        after_shadowed,
+        "live preview must reuse pre-warmed no-shadow programs"
+    );
+    renderer.set_live_preview(JsValue::NULL).unwrap();
+
+    // Section view & wireframe mode also run without directional shadow maps.
+    renderer
+        .set_state(js_obj([("view", "section".into()), ("sectionPlane", "YZ".into())]).into())
+        .unwrap();
+    renderer.render().unwrap();
+    assert_eq!(
+        renderer.context.programs.read().unwrap().len(),
+        after_shadowed,
+        "section view must reuse pre-warmed no-shadow programs"
+    );
+
+    renderer
+        .set_state(js_obj([("view", "assembled".into()), ("mode", "wireframe".into())]).into())
+        .unwrap();
+    renderer.render().unwrap();
+    assert_eq!(
+        renderer.context.programs.read().unwrap().len(),
+        after_shadowed,
+        "wireframe mode must reuse pre-warmed no-shadow programs"
+    );
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn pick_leaves_aabb_missed_and_occluded_pick_only_objects_unexpanded() {
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+
+    // PCB with silkscreen surface (PickOnly print layer) + board body (PickOnly) + foreground "top" slab
+    // covering the left half [-12..0, -6..6] at z=6.0.
+    let board = js_rect_board(1.6, -12., -6., 12., 6.);
+    let silk = js_obj([
+        ("layer", "F.SilkS".into()),
+        ("width", 0.2.into()),
+        (
+            "points",
+            Float32Array::from([-10.0_f32, 0.0, 10.0, 0.0].as_slice()).into(),
+        ),
+    ]);
+    js_set(&board, "surfaces", &js_arr([silk.into()]).into());
+    let top_tris: [f32; 18] = [
+        -12., -6., 6., 0., -6., 6., 0., 6., 6., -12., -6., 6., 0., 6., 6., -12., 6., 6.,
+    ];
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("keepCamera", JsValue::FALSE),
+        ("board", board.into()),
+        (
+            "bodies",
+            js_arr([js_mesh_entry("top", &top_tris, None, None).into()]).into(),
+        ),
+    ]);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    renderer.view("top");
+
+    let assert_pick_only_unexpanded = |renderer: &Renderer, msg: &str| {
+        for obj in renderer.objects.iter().filter(|o| o.id == "pcb") {
+            if let RenderTriangles::PickOnly(_, cell) = &obj.triangles {
+                assert!(cell.get().is_none(), "{msg}");
+            }
+            assert!(obj.pick_chunks.get().is_none(), "{msg}");
+        }
+    };
+
+    // 1. Ray completely misses all AABBs (far off-board).
+    let off_board = renderer.project_points(&[50.0, 50.0, 0.0]).to_vec();
+    assert_eq!(renderer.pick(off_board[0], off_board[1]), None);
+    assert_pick_only_unexpanded(
+        &renderer,
+        "AABB-missed PickOnly objects must stay unexpanded",
+    );
+
+    // 2. Ray hits foreground "top" at (-6, 0, 6), occluding PCB and print layers behind it.
+    let on_top = renderer.project_points(&[-6.0, 0.0, 6.0]).to_vec();
+    assert_eq!(renderer.pick(on_top[0], on_top[1]).as_deref(), Some("top"));
+    assert_pick_only_unexpanded(&renderer, "occluded PickOnly objects must stay unexpanded");
+
+    // 3. Ray hits exposed PCB at (+6, 3, 1.6).
+    let on_pcb = renderer.project_points(&[6.0, 3.0, 1.6]).to_vec();
+    assert_eq!(renderer.pick(on_pcb[0], on_pcb[1]).as_deref(), Some("pcb"));
     renderer.dispose();
 }

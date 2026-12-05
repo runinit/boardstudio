@@ -114,6 +114,25 @@ impl ShadowRaster {
         })
     }
 
+    /// Merge an already-cached [`ShadowFootprint`] into `grid` without touching triangles.
+    pub(crate) fn merge_footprint(
+        &self,
+        grid: &mut [f32],
+        bounds: (Vec3, Vec3),
+        footprint: &ShadowFootprint,
+    ) {
+        let (cols, rows) = self.pixel_ranges(bounds);
+        if cols.is_empty() || rows.is_empty() {
+            return;
+        }
+        let row_range = |row| row * self.size + cols.start..row * self.size + cols.end;
+        for (row, coverage) in rows.zip(footprint.pixels.chunks_exact(cols.len())) {
+            for (dst, &src) in grid[row_range(row)].iter_mut().zip(coverage) {
+                *dst = dst.max(src);
+            }
+        }
+    }
+
     /// Cache dense geometry under a translation-only pose (`offset`, zero when
     /// unposed) when its projected footprint costs less to retain and merge
     /// than walking the triangle soup. `bounds` are the translated bounds.
@@ -158,11 +177,7 @@ impl ShadowRaster {
             });
         }
         if let Some(footprint) = cached {
-            for (row, coverage) in rows.zip(footprint.pixels.chunks_exact(cols.len())) {
-                for (dst, &src) in grid[row_range(row)].iter_mut().zip(coverage) {
-                    *dst = dst.max(src);
-                }
-            }
+            self.merge_footprint(grid, bounds, footprint);
         }
     }
 
@@ -545,5 +560,125 @@ mod tests {
         let sample = |x: usize, y: usize| pixels[(size - 1 - y) * size + x];
         assert!(sample(32, 14) > 200);
         assert_eq!(sample(32, 49), 0);
+    }
+
+    #[test]
+    fn wall_and_z_cap_prefiltering_and_coverage_order_match_unfiltered_grid_bit_identically() {
+        let size = 64;
+        let bounds = [0.0, 0.0, 64.0, 64.0];
+        let min_z = 0.0_f32;
+        let cap = min_z + SHADOW_FALLOFF_CAP;
+        let raster = ShadowRaster::new(min_z, bounds, size);
+
+        // Low wide base slab at z=0..0.5 covering [10..50, 10..50].
+        let base_tris = vec![
+            [[10., 10., 0.], [50., 10., 0.], [50., 50., 0.]].map(Vec3::from),
+            [[10., 10., 0.], [50., 50., 0.], [10., 50., 0.]].map(Vec3::from),
+        ];
+
+        // Dense upper mesh with:
+        // - horizontal caps inside [14..44, 14..44] at z=2.0 (covered by base),
+        // - vertical walls (two vertices sharing XY),
+        // - triangles strictly above SHADOW_FALLOFF_CAP (z > cap),
+        // - plus an uncovered wing [52..60, 20..30] at z=1.0.
+        let mut dense_tris = Vec::new();
+        for i in 0..400 {
+            let x = 14.0 + (i % 20) as f32 * 1.1;
+            let y = 14.0 + (i / 20) as f32 * 1.1;
+            dense_tris
+                .push([[x, y, 2.0], [x + 1.0, y, 2.0], [x + 1.0, y + 1.0, 2.0]].map(Vec3::from));
+            // Vertical wall sharing XY on edge (x, y).
+            dense_tris.push([[x, y, 2.0], [x, y, 4.0], [x + 1.0, y, 4.0]].map(Vec3::from));
+            // Above Z cap.
+            let high_z = cap + 5.0;
+            dense_tris
+                .push([[x, y, high_z], [x + 1.0, y, high_z], [x, y + 1.0, high_z]].map(Vec3::from));
+        }
+        let wing_tris: Vec<[Vec3; 3]> = (0..150)
+            .flat_map(|i| {
+                let x = 52.0 + (i % 10) as f32 * 0.7;
+                let y = 20.0 + (i / 10) as f32 * 0.6;
+                [
+                    [[x, y, 1.0], [x + 0.5, y, 1.0], [x, y + 0.5, 1.0]].map(Vec3::from),
+                    // Vertical wall + above-cap tri on the uncovered wing too.
+                    [[x, y, 1.0], [x, y, 5.0], [x + 0.5, y, 5.0]].map(Vec3::from),
+                    [
+                        [x, y, cap + 3.0],
+                        [x + 0.5, y, cap + 3.0],
+                        [x, y + 0.5, cap + 3.0],
+                    ]
+                    .map(Vec3::from),
+                ]
+            })
+            .collect();
+
+        // Reference: unfiltered, no coverage skip.
+        let mut expected_grid = vec![0.0; size * size];
+        raster.accumulate(
+            &mut expected_grid,
+            base_tris
+                .iter()
+                .chain(&dense_tris)
+                .chain(&wing_tris)
+                .copied(),
+        );
+        let expected_pixels = finish_shadow(
+            &mut expected_grid.clone(),
+            &mut vec![0.0; size * size],
+            size,
+        );
+
+        // Prefiltered + coverage-first order (dense covered mesh skipped, uncovered wing prefiltered).
+        let is_wall = |[a, b, c]: &[Vec3; 3]| {
+            (a.x == b.x && a.y == b.y) || (b.x == c.x && b.y == c.y) || (a.x == c.x && a.y == c.y)
+        };
+        let prefilter = |tris: &[[Vec3; 3]]| -> Vec<[Vec3; 3]> {
+            tris.iter()
+                .copied()
+                .filter(|t| !is_wall(t) && t[0].z.min(t[1].z).min(t[2].z) <= cap)
+                .collect()
+        };
+
+        let mut fast_grid = vec![0.0; size * size];
+        let mut scratch = vec![0.0; size * size];
+        raster.accumulate(&mut fast_grid, base_tris.iter().copied());
+
+        let dense_bounds = (Vec3::new(14., 14., 2.0), Vec3::new(38.5, 38.5, cap + 5.0));
+        assert!(raster.covered(&fast_grid, dense_bounds, dense_tris.len()));
+        if !raster.covered(&fast_grid, dense_bounds, dense_tris.len()) {
+            let filtered = prefilter(&dense_tris);
+            raster.accumulate_mesh(
+                &mut fast_grid,
+                &mut scratch,
+                &filtered,
+                Vec3::new(0., 0., 0.),
+                dense_bounds,
+                &mut None,
+            );
+        }
+
+        let wing_bounds = (Vec3::new(52.0, 20.0, 1.0), Vec3::new(59.0, 29.0, cap + 3.0));
+        assert!(!raster.covered(&fast_grid, wing_bounds, wing_tris.len()));
+        let filtered_wing = prefilter(&wing_tris);
+        let mut cached_wing = None;
+        raster.accumulate_mesh(
+            &mut fast_grid,
+            &mut scratch,
+            &filtered_wing,
+            Vec3::new(0., 0., 0.),
+            wing_bounds,
+            &mut cached_wing,
+        );
+        assert!(cached_wing.is_some());
+
+        assert!(
+            fast_grid
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(expected_grid.iter().map(|v| v.to_bits())),
+            "raw contact-shadow grid must be bit-identical after prefiltering and coverage skip"
+        );
+        let fast_pixels = finish_shadow(&mut fast_grid, &mut scratch, size);
+        assert_eq!(fast_pixels, expected_pixels);
     }
 }

@@ -438,10 +438,104 @@ pub(super) fn board_selection_color(theme: &str) -> [f32; 4] {
     }
 }
 
+fn build_scene_templates(
+    inputs: Vec<MeshTemplateInput>,
+) -> Result<std::collections::HashMap<u32, Rc<SceneMeshTemplate>>, JsValue> {
+    let mut map = std::collections::HashMap::with_capacity(inputs.len());
+    for tpl in inputs {
+        if !tpl.positions.len().is_multiple_of(9) {
+            return Err(JsValue::from_str(
+                "Mesh template position buffer must contain complete triangles",
+            ));
+        }
+        if tpl
+            .colors
+            .as_ref()
+            .is_some_and(|colors| colors.len() != tpl.positions.len())
+        {
+            return Err(JsValue::from_str(
+                "Mesh template color buffer does not match positions",
+            ));
+        }
+        let positions: Vec<Vec3> = tpl
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .copied()
+            .map(Vec3::from)
+            .collect();
+        let has_explicit_normals = tpl.normals.len() == tpl.positions.len();
+        let normals: Vec<Vec3> = if has_explicit_normals {
+            tpl.normals
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .copied()
+                .map(Vec3::from)
+                .collect()
+        } else {
+            positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|[a, b, c]| [(*b - *a).cross(*c - *a).normalize(); 3])
+                .collect()
+        };
+        let colors = tpl
+            .colors
+            .as_ref()
+            .map(|colors| vertex_colors(colors.as_chunks::<3>().0));
+        let mut lines = Vec::new();
+        if let Some(raw_lines) = tpl.lines {
+            push_transformed_lines(&mut lines, raw_lines, Mat4::identity())?;
+        }
+        let finite_vertices = positions
+            .iter()
+            .chain(&lines)
+            .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
+        let geometry_hash = tpl.geometry_hash.unwrap_or_else(|| {
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            hash_vectors(&mut hash, &positions);
+            hash.finish()
+        });
+        let mut attr_hash = std::collections::hash_map::DefaultHasher::new();
+        has_explicit_normals.hash(&mut attr_hash);
+        hash_vectors(&mut attr_hash, &normals);
+        hash_vectors(&mut attr_hash, &lines);
+        colors.is_some().hash(&mut attr_hash);
+        if let Some(colors) = &colors {
+            for c in colors {
+                attr_hash.write(&[c.r, c.g, c.b, c.a]);
+            }
+        }
+        let built = Rc::new(SceneMeshTemplate {
+            geometry_hash,
+            attributes_hash: attr_hash.finish(),
+            positions,
+            normals,
+            colors,
+            lines,
+            has_explicit_normals,
+            finite_vertices,
+            local_edges: std::cell::OnceCell::new(),
+        });
+        if map.insert(tpl.id, built).is_some() {
+            return Err(JsValue::from_str("Duplicate mesh template id"));
+        }
+    }
+    Ok(map)
+}
+
 pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
     let mut output = BuiltScene::empty();
     output.revision = input.revision;
     output.keep_camera = input.keep_camera;
+    let templates = if input.mesh_templates.is_empty() {
+        None
+    } else {
+        Some(build_scene_templates(input.mesh_templates)?)
+    };
     // Stack height ranks are computed once; per-object explode lookups below
     // reuse them instead of re-sorting heights per body.
     let stack_ranks = precompute_stack_ranks(&input.mechanical_stack);
@@ -553,12 +647,16 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                         color,
                         0.55,
                         0.12,
+                        templates.as_ref(),
                     )?
                 };
                 if !loaded.retain
                     && let Some(lines) = loaded.lines
                 {
                     push_transformed_lines(&mut object.lines, lines, model_transform)?;
+                    if let Some(tpl) = &mut object.template {
+                        tpl.has_instance_lines = true;
+                    }
                 }
                 object.base_transform = pcb_transform;
                 object.pcb_placed = true;
@@ -608,7 +706,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             }
         }
         for body in input.bodies {
-            if let Some(object) = build_body_object_with_ranks(
+            if let Some(object) = build_body_object_with_ranks_and_templates(
                 body,
                 &input.theme,
                 &input.view,
@@ -616,6 +714,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 &input.hidden,
                 &input.mechanical_stack,
                 &stack_ranks,
+                templates.as_ref(),
             )? {
                 output.objects.push(object);
             }
@@ -860,6 +959,29 @@ pub(super) fn build_body_object_with_ranks(
     mechanical_stack: &[StackLayerInput],
     stack_ranks: &std::collections::HashMap<String, i32>,
 ) -> Result<Option<SceneObject>, JsValue> {
+    build_body_object_with_ranks_and_templates(
+        body,
+        theme,
+        view,
+        selected_layer,
+        hidden,
+        mechanical_stack,
+        stack_ranks,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_body_object_with_ranks_and_templates(
+    body: BodyInput,
+    theme: &str,
+    view: &str,
+    selected_layer: &str,
+    hidden: &[String],
+    mechanical_stack: &[StackLayerInput],
+    stack_ranks: &std::collections::HashMap<String, i32>,
+    templates: Option<&std::collections::HashMap<u32, Rc<SceneMeshTemplate>>>,
+) -> Result<Option<SceneObject>, JsValue> {
     let hidden = |id: &str| hidden.iter().any(|entry| entry == id);
     let placement = BodyPlacement {
         name: body.name,
@@ -904,12 +1026,17 @@ pub(super) fn build_body_object_with_ranks(
             }
         });
     let roughness = if keycap { 0.46 } else { 0.64 };
-    let mut object = mesh_object(&body.id, body.mesh, transform, color, roughness, 0.04)?;
+    let mut object = mesh_object(
+        &body.id, body.mesh, transform, color, roughness, 0.04, templates,
+    )?;
     object.groups = groups;
     object.explode = explode;
     object.body = Some(placement);
     if let Some(lines) = body.lines {
         push_transformed_lines(&mut object.lines, lines, transform)?;
+        if let Some(tpl) = &mut object.template {
+            tpl.has_instance_lines = true;
+        }
     }
     Ok(Some(object))
 }
@@ -924,9 +1051,29 @@ pub(super) fn push_mesh(
     metallic: f32,
 ) -> Result<(), JsValue> {
     output.objects.push(mesh_object(
-        id, mesh, transform, color, roughness, metallic,
+        id, mesh, transform, color, roughness, metallic, None,
     )?);
     Ok(())
+}
+
+fn transform_bits(transform: Mat4) -> [[u32; 4]; 4] {
+    let cols: [[f32; 4]; 4] = transform.into();
+    cols.map(|col| col.map(f32::to_bits))
+}
+
+fn transform_points(points: &[Vec3], transform: Mat4) -> Vec<Vec3> {
+    let identity = transform == Mat4::identity();
+    if identity {
+        points.to_vec()
+    } else if is_pure_translation(transform) {
+        let offset = transform.w.truncate();
+        points.iter().map(|&p| p + offset).collect()
+    } else {
+        points
+            .iter()
+            .map(|&p| (transform * p.extend(1.0)).truncate())
+            .collect()
+    }
 }
 
 fn mesh_object(
@@ -936,7 +1083,21 @@ fn mesh_object(
     color: [f32; 4],
     roughness: f32,
     metallic: f32,
+    templates: Option<&std::collections::HashMap<u32, Rc<SceneMeshTemplate>>>,
 ) -> Result<SceneObject, JsValue> {
+    if let Some(template_id) = mesh.template_id {
+        let template = templates
+            .and_then(|map| map.get(&template_id))
+            .ok_or_else(|| JsValue::from_str("Unknown mesh template id"))?;
+        let mut object = empty_object(id, color, roughness, metallic);
+        object.template = Some(TemplateInstance {
+            template: Rc::clone(template),
+            transform,
+            transform_bits: transform_bits(transform),
+            has_instance_lines: false,
+        });
+        return Ok(object);
+    }
     if !mesh.positions.len().is_multiple_of(9) {
         return Err(JsValue::from_str(
             "Mesh position buffer must contain complete triangles",
@@ -1012,6 +1173,48 @@ fn mesh_object(
     Ok(object)
 }
 
+impl SceneObject {
+    pub(super) fn materialize_template_mesh(&mut self) {
+        let Some(inst) = self.template.take() else {
+            return;
+        };
+        let tpl = &inst.template;
+        let identity = inst.transform == Mat4::identity();
+        let pure_translation = !identity && is_pure_translation(inst.transform);
+        let positions = transform_points(&tpl.positions, inst.transform);
+        let normals = if !tpl.has_explicit_normals && !(identity || pure_translation) {
+            positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|[a, b, c]| [(*b - *a).cross(*c - *a).normalize(); 3])
+                .collect()
+        } else if identity || pure_translation {
+            tpl.normals.clone()
+        } else {
+            let normal_matrix = inst
+                .transform
+                .invert()
+                .unwrap_or_else(Mat4::identity)
+                .transpose();
+            tpl.normals
+                .iter()
+                .map(|&n| (normal_matrix * n.extend(0.0)).truncate().normalize())
+                .collect()
+        };
+        *Rc::make_mut(&mut self.mesh) = CpuMesh {
+            positions: Positions::F32(positions),
+            indices: Indices::None,
+            normals: Some(normals),
+            colors: tpl.colors.clone(),
+            ..CpuMesh::default()
+        };
+        if !inst.has_instance_lines && !tpl.lines.is_empty() {
+            self.lines = transform_points(&tpl.lines, inst.transform);
+        }
+    }
+}
+
 pub(super) fn srgba(color: [f32; 4]) -> Srgba {
     srgba_from_bytes(srgba_bytes(color))
 }
@@ -1041,6 +1244,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
             normals: Some(Vec::new()),
             ..CpuMesh::default()
         }),
+        template: None,
         color: srgba(color),
         roughness,
         metallic,
@@ -1120,36 +1324,37 @@ fn append_print_mesh(
 
 fn batch_surfaces(objects: &mut Vec<SceneObject>) {
     let mut result: Vec<SceneObject> = Vec::with_capacity(objects.len());
-    for item in objects.drain(..) {
-        if is_print_layer(&item.groups)
-            && let Some(target) = result.iter_mut().find(|o| {
+    for mut item in objects.drain(..) {
+        if is_print_layer(&item.groups) {
+            item.materialize_template_mesh();
+            if let Some(target) = result.iter_mut().find(|o| {
                 o.groups == item.groups
                     && o.base_transform == item.base_transform
                     && o.pcb_placed == item.pcb_placed
                     && o.color == item.color
                     && o.mesh.colors.is_none()
                     && item.mesh.colors.is_none()
-            })
-        {
-            let positions = mesh_positions(&item.mesh);
-            let normals = item.mesh.normals.as_deref().unwrap_or_default();
-            let mesh = Rc::make_mut(&mut target.mesh);
-            let (indices, implicit): (&[u32], u32) = match &item.mesh.indices {
-                Indices::None => (&[], positions.len() as u32),
-                Indices::U32(indices) => (indices, 0),
-                _ => unreachable!("scene mesh indices are U32"),
-            };
-            append_print_mesh(
-                mesh,
-                positions.iter().copied(),
-                normals.iter().copied(),
-                indices.iter().copied().chain(0..implicit),
-            );
-            target.cached_fingerprint = None;
-            target.geometry_hash = None;
-        } else {
-            result.push(item);
+            }) {
+                let positions = mesh_positions(&item.mesh);
+                let normals = item.mesh.normals.as_deref().unwrap_or_default();
+                let mesh = Rc::make_mut(&mut target.mesh);
+                let (indices, implicit): (&[u32], u32) = match &item.mesh.indices {
+                    Indices::None => (&[], positions.len() as u32),
+                    Indices::U32(indices) => (indices, 0),
+                    _ => unreachable!("scene mesh indices are U32"),
+                };
+                append_print_mesh(
+                    mesh,
+                    positions.iter().copied(),
+                    normals.iter().copied(),
+                    indices.iter().copied().chain(0..implicit),
+                );
+                target.cached_fingerprint = None;
+                target.geometry_hash = None;
+                continue;
+            }
         }
+        result.push(item);
     }
     *objects = result;
 }
