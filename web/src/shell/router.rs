@@ -15,6 +15,8 @@ use boardstudio_web_pcb::{
     pcb_physical_setup::{ProjectSetupControls, use_physical_setup_provider},
     workspace::PcbWorkspace,
 };
+#[cfg(target_arch = "wasm32")]
+use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_model::{
     Workspace,
     selection::SelectionAdapter,
@@ -39,7 +41,10 @@ use boardstudio_web_workspaces::{
     use_active_layer_provider,
 };
 use dioxus::prelude::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[component]
 pub(crate) fn Editor() -> Element {
@@ -145,7 +150,7 @@ fn resolve_idle_prefetch_target(
     instance_selection: boardstudio_web_ui_model::state::InstanceSelection,
 ) -> Option<(AcceptedSnapshot, Scope, IdlePrefetchKey)> {
     let accepted = runtime.with_model(|model| {
-        if model.lifecycle == Lifecycle::Closed
+        if model.lifecycle != Lifecycle::Ready
             || model.gesture.is_some()
             || model.display_preview.is_some()
         {
@@ -189,7 +194,7 @@ fn idle_prefetch_still_live(
     *(workspace.peek()) != Workspace::Case
         && !*(assembly_3d.0.peek())
         && runtime.with_model(|model| {
-            model.lifecycle != Lifecycle::Closed
+            model.lifecycle == Lifecycle::Ready
                 && model.gesture.is_none()
                 && model.display_preview.is_none()
                 && model.accepted.as_ref().is_some_and(|live| {
@@ -200,14 +205,66 @@ fn idle_prefetch_still_live(
         })
 }
 
+#[cfg(target_arch = "wasm32")]
+fn use_project_prewarm(store: AppStore) {
+    let runtime = store.runtime();
+    let epoch = use_memo(move || {
+        if *store.lifecycle.read() != Lifecycle::Ready {
+            return None;
+        }
+        (store.snapshot_meta)().map(|meta| meta.session_epoch)
+    });
+    let scratch_task = use_hook(|| Rc::new(Cell::new(None::<dioxus::core::Task>)));
+    use_effect({
+        let scratch_task = scratch_task.clone();
+        move || {
+            if let Some(task) = scratch_task.take() {
+                task.cancel();
+            }
+            let Some(epoch) = epoch() else { return };
+            let current_runtime = runtime.clone();
+            let still_live = move || {
+                current_runtime.with_model(|model| {
+                    model.lifecycle == Lifecycle::Ready
+                        && model
+                            .accepted
+                            .as_ref()
+                            .is_some_and(|accepted| accepted.session_epoch == epoch)
+                })
+            };
+            if !still_live() {
+                return;
+            }
+            runtime.prewarm_mechanical_worker();
+            // Shader warm-up belongs to the project, so the workspace effect
+            // below can cancel its idle work without interrupting these steps.
+            scratch_task.set(Some(spawn(async move {
+                futures_util::future::join(
+                    boardstudio_web_host::renderer_host::prewarm_renderer_module(),
+                    boardstudio_web_runtime::platform::yield_for_paint(),
+                )
+                .await;
+                boardstudio_web_host::renderer_host::prewarm_scratch_canvas_while(still_live).await;
+            })));
+        }
+    });
+    use_drop(move || {
+        if let Some(task) = scratch_task.take() {
+            task.cancel();
+        }
+    });
+}
+
 #[component]
 fn WorkspaceRouter() -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:workspace_switch");
     let store = use_app_store();
     let runtime = store.runtime();
+    #[cfg(target_arch = "wasm32")]
+    use_project_prewarm(store);
     let assembly_3d = Assembly3dMode(use_signal(|| false));
     use_context_provider(|| assembly_3d);
-    let prewarm_task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
+    let prewarm_task = use_hook(|| Rc::new(Cell::new(None::<dioxus::core::Task>)));
     let prefetched_key = use_hook(|| Rc::new(RefCell::new(None::<IdlePrefetchKey>)));
     let initial_prefetch_location = use_hook(|| Rc::new(RefCell::new(None::<IdlePrefetchKey>)));
     let armed_at = use_hook(|| Rc::new(RefCell::new(None::<(IdlePrefetchKey, f64)>)));
@@ -229,7 +286,10 @@ fn WorkspaceRouter() -> Element {
             if let Some(prev) = prewarm_task.take() {
                 prev.cancel();
             }
-            if active_workspace == Workspace::Case || in_assembly_3d {
+            if active_workspace == Workspace::Case
+                || in_assembly_3d
+                || *store.lifecycle.read() != Lifecycle::Ready
+            {
                 return;
             }
             let (Some(meta), Some(scope)) = (meta, scope) else {
@@ -285,40 +345,44 @@ fn WorkspaceRouter() -> Element {
                 ) else {
                     return;
                 };
-                // Effects cancel the task on navigation or drop. Also check
-                // before each shader step because the tab can change before
-                // the cancellation effect runs.
+                // Navigation can invalidate this work before the effect cancels it.
                 let still_live = || {
                     *workspace.peek() == active_workspace
+                        && runtime.scope().as_ref() == Some(&scope)
                         && idle_prefetch_still_live(&runtime, workspace, assembly_3d, &accepted)
                 };
-                let runtime_cached = runtime.has_cached_case_prefetch(&accepted, &case_scope)
-                    && boardstudio_web_host::renderer_host::cached_renderer_module().is_some();
-                if !should_skip_idle_prefetch(
+                let prefetch = !should_skip_idle_prefetch(
                     prefetched_key.borrow().as_ref(),
                     &key,
-                    runtime_cached,
-                ) {
-                    runtime.prewarm_mechanical_worker();
+                    runtime.has_cached_case_prefetch(&accepted, &case_scope),
+                );
+                if prefetch {
                     runtime.prewarm_case_preview_worker(&case_scope);
-                    futures_util::future::join(
-                        runtime.prefetch_pcb_preview(accepted.clone(), case_scope.clone()),
-                        runtime.prefetch_accepted_mechanical_settings(
-                            accepted.clone(),
-                            case_scope.clone(),
-                        ),
-                    )
-                    .await;
-                    if !still_live() {
-                        return;
-                    }
-                    boardstudio_web_host::renderer_host::prewarm_renderer_module().await;
                 }
-                if !still_live() {
-                    return;
-                }
-                #[cfg(target_arch = "wasm32")]
-                boardstudio_web_host::renderer_host::prewarm_scratch_canvas_while(still_live).await;
+                futures_util::future::join(
+                    async {
+                        if prefetch {
+                            runtime
+                                .prefetch_pcb_preview(accepted.clone(), case_scope.clone())
+                                .await;
+                        }
+                    },
+                    async {
+                        if prefetch {
+                            runtime
+                                .prefetch_accepted_mechanical_settings(
+                                    accepted.clone(),
+                                    case_scope.clone(),
+                                )
+                                .await;
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        runtime
+                            .prewarm_case_preview_helper(&accepted, &case_scope, still_live)
+                            .await;
+                    },
+                )
+                .await;
                 if still_live()
                     && boardstudio_web_runtime::captured_case::try_resolved_mechanical_cached(
                         &accepted,

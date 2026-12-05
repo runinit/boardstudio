@@ -50,14 +50,18 @@ impl Runtime {
         self.worker_lanes.mechanical.has_worker()
     }
 
-    /// Boot and park the mechanical worker in the background once the active
-    /// workspace settles so the first Case visit avoids cold WASM startup.
+    /// Boot both independent worker lanes before sending their first request.
     pub fn prewarm_mechanical_worker(&self) {
-        if self.with_model(|model| model.lifecycle == Lifecycle::Closed) {
+        if self.with_model(|model| model.lifecycle != Lifecycle::Ready) {
             return;
         }
+        // The lanes reuse idle worker instances and retire in-flight requests
+        // by session epoch. Worker-side proposal caches also key on the epoch.
         self.worker_lanes
             .mechanical
+            .prewarm_worker(MechanicalWorker::new);
+        self.worker_lanes
+            .preview
             .prewarm_worker(MechanicalWorker::new);
     }
 

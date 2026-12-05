@@ -12,6 +12,37 @@ use std::{future::poll_fn, task::Poll};
 const CASE_BODY_MESH_CACHE_CAPACITY: usize = 64;
 
 impl Runtime {
+    /// Boot one CAD helper during Case idle prefetch, after the primary has
+    /// finished booting and the resolved assembly has parallel work.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn prewarm_case_preview_helper(
+        &self,
+        accepted: &AcceptedSnapshot,
+        scope: &Scope,
+        still_live: impl Fn() -> bool,
+    ) {
+        if !still_live()
+            || !web_sys::window()
+                .is_some_and(|window| window.navigator().hardware_concurrency() >= 4.0)
+            || !crate::captured_case::try_resolved_mechanical_cached(accepted, scope)
+                .is_some_and(|(assembly, _)| assembly.case.bodies.len() > 1)
+        {
+            return;
+        }
+        let Some(primary) = self.workers.case_preview_helper_primary(scope) else {
+            return;
+        };
+        if primary.ready().await.is_ok()
+            && still_live()
+            && self
+                .workers
+                .case_preview_helper_primary(scope)
+                .is_some_and(|current| Rc::ptr_eq(&current, &primary))
+        {
+            let _ = self.workers.case_preview_worker(scope, 1);
+        }
+    }
+
     fn require_accepted_scope(&self, alert: Option<&str>) -> Option<(AcceptedSnapshot, Scope)> {
         let source = self.accepted_snapshot().zip(self.scope());
         if source.is_none()
@@ -589,10 +620,11 @@ pub(super) fn estimate_body_cost_ms(body: &PreparedCaseIR) -> f64 {
 ///
 /// Sorts `bodies` descending by estimated cost (deterministic affinity + index tiebreak)
 /// and assigns each body to the slot with the lowest effective completion time:
-/// - `Ready` and `Warming` slots start at `0.0` ms queued work (`Ready` preferred on tie).
-/// - `Cold` slots start at `startup_ms * 2.0` when at least one warm (`Ready`/`Warming`)
-///   slot exists (or `startup_ms` when all slots are cold), so light/medium workloads
-///   stay on already-warm slots and only heavy workloads spill to cold slots.
+/// - `Ready` slots start at `0.0` ms queued work. If none are ready, an already
+///   booting slot gets the head start.
+/// - While a ready slot exists, unfinished and cold slots both pay the startup
+///   penalty. A background helper can still be hundreds of ms from ready.
+///   Only work that exceeds the penalty spills beyond the ready slots.
 /// - On equal load and readiness, role affinity breaks ties for warm-cache hits across edits.
 pub(super) fn plan_preview_batches(
     bodies: &[&PreparedCaseIR],
@@ -629,6 +661,7 @@ pub(super) fn plan_preview_batches(
     let has_warm_slot = slot_states
         .iter()
         .any(|state| matches!(state, WorkerSlotState::Ready | WorkerSlotState::Warming));
+    let has_ready_slot = slot_states.contains(&WorkerSlotState::Ready);
     let cold_startup_ms = if has_warm_slot {
         startup_ms * 2.0
     } else {
@@ -636,8 +669,9 @@ pub(super) fn plan_preview_batches(
     };
     let mut loads = (0..capacity)
         .map(|slot| match slot_states.get(slot).copied() {
-            Some(WorkerSlotState::Ready | WorkerSlotState::Warming) => 0.0,
-            Some(WorkerSlotState::Cold) | None => cold_startup_ms,
+            Some(WorkerSlotState::Ready) => 0.0,
+            Some(WorkerSlotState::Warming) if !has_ready_slot => 0.0,
+            Some(WorkerSlotState::Warming | WorkerSlotState::Cold) | None => cold_startup_ms,
         })
         .collect::<Vec<_>>();
     let readiness_rank = |slot: usize| match slot_states.get(slot).copied() {
@@ -1125,12 +1159,60 @@ mod tests {
                 assert_eq!(occupied, all_indices, "{cutouts} keys, {warm:?}");
                 assert!(cold1.is_empty() && cold2.is_empty());
             }
+            let [mut primary, helper]: [Vec<usize>; 2] = plan_preview_batches(
+                &refs,
+                &[WorkerSlotState::Ready, WorkerSlotState::Warming],
+                startup_ms,
+            )
+            .try_into()
+            .unwrap();
+            primary.sort_unstable();
+            assert_eq!(primary, all_indices, "{cutouts} keys with helper booting");
+            assert!(helper.is_empty());
 
             let ready = plan_preview_batches(&refs, &[WorkerSlotState::Ready; 3], startup_ms);
             assert!(ready.iter().all(|batch| !batch.is_empty()));
             let mut assigned = ready.into_iter().flatten().collect::<Vec<_>>();
             assigned.sort_unstable();
             assert_eq!(assigned, all_indices);
+        }
+    }
+
+    #[test]
+    fn split_42_sized_preview_uses_only_ready_workers() {
+        let mut bodies = vec![
+            synthetic_body("bottom", BodyRole::BottomCase, 320),
+            synthetic_body("top", BodyRole::TopCase, 280),
+            synthetic_body("plate", BodyRole::Plate, 240),
+            synthetic_body("plate-foam", BodyRole::Foam, 160),
+            synthetic_body("bottom-foam", BodyRole::Foam, 120),
+        ];
+        bodies.extend(
+            (0..16).map(|i| synthetic_body(&format!("gasket-{i}"), BodyRole::GasketElement, 40)),
+        );
+        let refs = bodies.iter().collect::<Vec<_>>();
+        let all_indices = (0..bodies.len()).collect::<Vec<_>>();
+        let startup_ms = super::super::state::DEFAULT_CAD_WORKER_STARTUP_MS;
+        for helper in [
+            WorkerSlotState::Cold,
+            WorkerSlotState::Warming,
+            WorkerSlotState::Ready,
+        ] {
+            let batches = plan_preview_batches(
+                &refs,
+                &[WorkerSlotState::Ready, helper, WorkerSlotState::Cold],
+                startup_ms,
+            );
+            let mut assigned = batches.iter().flatten().copied().collect::<Vec<_>>();
+            assigned.sort_unstable();
+            assert_eq!(assigned, all_indices, "{helper:?}");
+            assert!(batches[2].is_empty(), "{helper:?}");
+            if helper == WorkerSlotState::Ready {
+                assert!(batches[..2].iter().all(|batch| !batch.is_empty()));
+                assert!(batches[0].len().abs_diff(batches[1].len()) <= 2);
+            } else {
+                assert!(batches[1].is_empty(), "{helper:?}");
+            }
         }
     }
 
