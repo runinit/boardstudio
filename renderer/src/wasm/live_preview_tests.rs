@@ -1506,3 +1506,470 @@ fn invalid_legend_input_does_not_reject_scene_or_body_patch() {
     assert!(renderer.patch_bodies(patch.into()).unwrap());
     assert!(renderer.legends.is_none());
 }
+
+#[wasm_bindgen_test]
+fn cold_mount_coalesces_empty_set_state_and_noop_updates_without_shadow_rebuilds() {
+    let mut renderer = new_renderer();
+    renderer.resize(400, 240);
+
+    // Pre-scene setState updates lights/state without building edges or contact shadows.
+    let state = js_obj([
+        ("theme", "dark".into()),
+        ("mode", "shaded".into()),
+        ("view", "assembled".into()),
+        ("explodeAmount", 1.0.into()),
+    ]);
+    renderer.set_state(state.clone().into()).unwrap();
+    assert_eq!(renderer.ground.shadow_rebuilds, 0);
+    assert_eq!(renderer.ambient.intensity, 0.28);
+
+    // Empty setHandles short-circuits cleanly.
+    assert_eq!(renderer.set_handles(js_arr([]).into()).unwrap(), 0);
+    assert_eq!(renderer.ground.shadow_rebuilds, 0);
+
+    // Mounting a scene with 12 keycaps + 12 switches batches them and runs 1 shadow rebuild.
+    let mut bodies = Vec::new();
+    for idx in 0..12 {
+        let x = (idx % 4) as f32 * 10.0 - 15.0;
+        let y = (idx / 4) as f32 * 10.0 - 10.0;
+        let tri = [x - 2., y - 2., 3., x + 2., y - 2., 3., x, y + 2., 3.];
+        let cap = js_mesh_entry(
+            &format!("keycap-prism:k{idx}"),
+            &tri,
+            Some(&UNIT_NORMALS),
+            None,
+        );
+        js_set(&cap, "color", &"#f8fafc".into());
+        bodies.push(cap.into());
+        let sw_tri = [x - 2., y - 2., 2., x + 2., y - 2., 2., x, y + 2., 2.];
+        let sw = js_mesh_entry(&format!("k{idx}"), &sw_tri, Some(&UNIT_NORMALS), None);
+        js_set(&sw, "name", &format!("SW{idx}").into());
+        js_set(&sw, "color", &"#8c98a8".into());
+        bodies.push(sw.into());
+    }
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "dark".into()),
+        ("view", "assembled".into()),
+        (
+            "mechanicalStack",
+            js_stack(&[("pcb", 0., 1.6), ("plate", 3., 1.)]),
+        ),
+        ("board", js_rect_board(1.6, -24., -18., 24., 18.).into()),
+        ("bodies", js_arr(bodies).into()),
+    ]);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    assert_eq!(renderer.batches.len(), 2);
+    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+
+    // Identical setState is a complete no-op.
+    renderer.set_state(state.into()).unwrap();
+    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+
+    // A no-op body patch (same revision increment, no upserts/removals) skips shadow rebuild.
+    let noop_patch = js_obj([
+        ("revision", 2.into()),
+        ("theme", "dark".into()),
+        ("view", "assembled".into()),
+        (
+            "mechanicalStack",
+            js_stack(&[("pcb", 0., 1.6), ("plate", 3., 1.)]),
+        ),
+    ]);
+    assert!(renderer.patch_bodies(noop_patch.into()).unwrap());
+    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges_and_legends() {
+    let (width, height) = (320_u32, 240_u32);
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let mut renderer = Renderer::new(canvas).unwrap();
+    renderer.resize(width, height);
+
+    // 16 keys: 8 light keycaps + 8 dark keycaps + 16 switch housings.
+    let quad = |cx: f32, cy: f32, z: f32, half: f32| -> [f32; 18] {
+        [
+            cx - half,
+            cy - half,
+            z,
+            cx + half,
+            cy - half,
+            z,
+            cx + half,
+            cy + half,
+            z,
+            cx - half,
+            cy - half,
+            z,
+            cx + half,
+            cy + half,
+            z,
+            cx - half,
+            cy + half,
+            z,
+        ]
+    };
+    let quad_normals = [0., 0., 1.].repeat(6);
+    let key_center = |idx: usize| -> (f32, f32) {
+        (
+            (idx % 4) as f32 * 10.0 - 15.0,
+            (idx / 4) as f32 * 10.0 - 15.0,
+        )
+    };
+    let mut bodies = Vec::new();
+    for idx in 0..16 {
+        let (cx, cy) = key_center(idx);
+        let cap_color = if idx < 8 { "#f8fafc" } else { "#334155" };
+        let cap = js_mesh_entry(
+            &format!("keycap-prism:k{idx}"),
+            &quad(cx, cy, 4.0, 3.5),
+            Some(&quad_normals),
+            None,
+        );
+        js_set(&cap, "color", &cap_color.into());
+        bodies.push(cap.into());
+
+        let sw = js_mesh_entry(
+            &format!("k{idx}"),
+            &quad(cx, cy, 2.5, 3.5),
+            Some(&quad_normals),
+            None,
+        );
+        js_set(&sw, "name", &format!("SW{idx}").into());
+        js_set(&sw, "color", &"#8c98a8".into());
+        bodies.push(sw.into());
+    }
+
+    // Add a legend decal on k0 (solid white 8x8 atlas cell with red ink).
+    let rgba = vec![255_u8; 8 * 8 * 4];
+    let (k0x, k0y) = key_center(0);
+    let decal_positions: [f32; 12] = [
+        k0x - 3.,
+        k0y - 3.,
+        4.05,
+        k0x + 3.,
+        k0y - 3.,
+        4.05,
+        k0x + 3.,
+        k0y + 3.,
+        4.05,
+        k0x - 3.,
+        k0y + 3.,
+        4.05,
+    ];
+    let decal_uvs: [f32; 16] = [
+        0., 1., 0., 0., 1., 1., 0., 0., 1., 0., 0., 0., 0., 0., 0., 0.,
+    ];
+    let decal_colors: Vec<f32> = [1., 0., 0., 1.].repeat(4);
+    let decal_indices: [u32; 6] = [0, 1, 2, 0, 2, 3];
+
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        (
+            "mechanicalStack",
+            js_stack(&[("pcb", 0., 1.6), ("plate", 3., 1.)]),
+        ),
+        ("board", js_rect_board(1.6, -24., -24., 24., 24.).into()),
+        ("bodies", js_arr(bodies).into()),
+        (
+            "legendAtlas",
+            js_obj([
+                ("width", 8.into()),
+                ("height", 8.into()),
+                ("cell", 8.into()),
+                ("pixels", js_sys::Uint8Array::from(rgba.as_slice()).into()),
+            ])
+            .into(),
+        ),
+        (
+            "legendDecals",
+            js_obj([
+                ("positions", Float32Array::from(&decal_positions[..]).into()),
+                ("uvs", Float32Array::from(&decal_uvs[..]).into()),
+                ("colors", Float32Array::from(decal_colors.as_slice()).into()),
+                (
+                    "indices",
+                    js_sys::Uint32Array::from(&decal_indices[..]).into(),
+                ),
+                (
+                    "owners",
+                    js_arr([
+                        js_obj([("id", "keycap-prism:k0".into()), ("vertexCount", 4.into())])
+                            .into(),
+                    ])
+                    .into(),
+                ),
+            ])
+            .into(),
+        ),
+    ]);
+
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    // 2 keycap color batches + 1 switch batch = 3 batches (vs 32 individual objects).
+    assert_eq!(renderer.batches.len(), 3);
+    assert!(
+        renderer.objects.len() <= 2,
+        "only board/selection should remain unbatched: {}",
+        renderer.objects.len()
+    );
+    renderer.view("top");
+
+    let pick_world = |renderer: &Renderer, x: f32, y: f32, z: f32| {
+        let p = renderer.project_points(&[x, y, z]).to_vec();
+        assert_eq!(p[2], 1.0);
+        renderer.pick(p[0], p[1])
+    };
+    let (k15x, k15y) = key_center(15);
+    assert_eq!(
+        pick_world(&renderer, k0x, k0y, 4.0).as_deref(),
+        Some("keycap-prism:k0")
+    );
+    assert_eq!(
+        pick_world(&renderer, k15x, k15y, 4.0).as_deref(),
+        Some("keycap-prism:k15")
+    );
+
+    // Live preview drag + highlight excludes only the moved/tinted keys from batches.
+    let frame = js_frame(
+        &["keycap-prism:k0"],
+        &js_translation_matrices(1, 0., 20., 0.),
+    );
+    with_highlights(&frame, &[("keycap-prism:k5", &[1., 0., 0., 1.])]);
+    renderer.set_live_preview(frame.into()).unwrap();
+    let cap_batch_0 = &renderer.batches[0];
+    assert_eq!(cap_batch_0.overrides.len(), 2);
+    assert_eq!(
+        pick_world(&renderer, k0x, k0y, 4.0).as_deref(),
+        Some("k0"),
+        "moved keycap clears its old spot so switch below picks"
+    );
+    assert_eq!(
+        pick_world(&renderer, k0x, k0y + 20.0, 4.0).as_deref(),
+        Some("keycap-prism:k0")
+    );
+
+    // Legend follows the dragged keycap live.
+    renderer.render().unwrap();
+    let pixels = RenderTarget::screen(&renderer.context, width, height).read_color::<[u8; 4]>();
+    let moved_px = renderer.project_points(&[k0x, k0y + 20.0, 4.05]).to_vec();
+    assert_eq!(moved_px[2], 1.0);
+    let px = (moved_px[0].round() as i32).clamp(0, width as i32 - 1) as usize;
+    let py = (moved_px[1].round() as i32).clamp(0, height as i32 - 1) as usize;
+    let sample = pixels[py * width as usize + px];
+    assert!(
+        sample[0] > 180 && sample[1] < 80 && sample[2] < 80,
+        "dragged keycap legend should draw red ink at moved pose, got {sample:?}"
+    );
+
+    // Clearing live preview drops overrides and restores batch pick.
+    renderer.set_live_preview(JsValue::NULL).unwrap();
+    assert!(renderer.batches.iter().all(|b| b.overrides.is_empty()));
+    assert_eq!(
+        pick_world(&renderer, k0x, k0y, 4.0).as_deref(),
+        Some("keycap-prism:k0")
+    );
+
+    // Selection on a single batched keycap promotes only that key; group selection keeps 0 overrides.
+    renderer
+        .set_state(js_obj([("selectedIds", js_arr(["keycap-prism:k3".into()]).into())]).into())
+        .unwrap();
+    assert_eq!(renderer.batches[0].overrides.len(), 1);
+    renderer
+        .set_state(js_obj([("selectedIds", js_arr(["Keycaps".into()]).into())]).into())
+        .unwrap();
+    assert!(renderer.batches.iter().all(|b| b.overrides.is_empty()));
+
+    // Hiding a single keycap masks it out of the batch without creating an override.
+    renderer
+        .set_state(js_obj([("hidden", js_arr(["keycap-prism:k0".into()]).into())]).into())
+        .unwrap();
+    assert!(renderer.batches[0].overrides.is_empty());
+    assert_eq!(pick_world(&renderer, k0x, k0y, 4.0).as_deref(), Some("k0"));
+
+    // Hiding the Keycaps group hides keycap batches cleanly and reveals switches.
+    renderer
+        .set_state(js_obj([("hidden", js_arr(["Keycaps".into()]).into())]).into())
+        .unwrap();
+    assert_eq!(
+        pick_world(&renderer, k15x, k15y, 2.5).as_deref(),
+        Some("k15")
+    );
+
+    // Hybrid mode builds edges on switch batches while skipping keycap batches; wireframe builds both.
+    renderer
+        .set_state(js_obj([("mode", "hybrid".into())]).into())
+        .unwrap();
+    let sw_batch = renderer.batches.iter().find(|b| !b.is_keycap).unwrap();
+    assert!(sw_batch.render_object.edges.is_some());
+    assert!(
+        renderer
+            .batches
+            .iter()
+            .filter(|b| b.is_keycap)
+            .all(|b| b.render_object.edges.is_none())
+    );
+    renderer
+        .set_state(js_obj([("mode", "wireframe".into())]).into())
+        .unwrap();
+    assert!(
+        renderer
+            .batches
+            .iter()
+            .filter(|b| b.is_keycap)
+            .all(|b| b.render_object.edges.is_some())
+    );
+
+    // Exploded view offsets keycap batches by 12.0 * amount and updates pick.
+    renderer
+        .set_state(
+            js_obj([
+                ("mode", "shaded".into()),
+                ("view", "exploded".into()),
+                ("explodeAmount", 1.0.into()),
+            ])
+            .into(),
+        )
+        .unwrap();
+    let cap_batch = renderer.batches.iter().find(|b| b.is_keycap).unwrap();
+    assert_eq!(
+        cap_batch.render_object.object.geometry.transformation().w.z,
+        12.0
+    );
+    assert_eq!(
+        pick_world(&renderer, k0x, k0y, 16.0).as_deref(),
+        Some("keycap-prism:k0")
+    );
+
+    // Section view clips batched keycaps past the section plane.
+    renderer
+        .set_state(
+            js_obj([
+                ("view", "section".into()),
+                ("sectionPlane", "YZ".into()),
+                ("sectionPosition", 0.into()),
+            ])
+            .into(),
+        )
+        .unwrap();
+    assert!(renderer.section_clip.is_some());
+    // k15 is at x = +15 (> 0), so YZ clip at x = 0 clips it.
+    assert_ne!(
+        pick_world(&renderer, k15x, k15y, 4.0).as_deref(),
+        Some("keycap-prism:k15")
+    );
+    // k0 is at x = -15 (< 0), so it stays pickable.
+    assert_eq!(
+        pick_world(&renderer, k0x, k0y, 4.0).as_deref(),
+        Some("keycap-prism:k0")
+    );
+
+    // focusObjects resolves and frames a batched keycap.
+    assert!(
+        renderer
+            .focus_objects(js_arr(["keycap-prism:k4".into()]).into())
+            .unwrap()
+    );
+    assert_eq!(renderer.focused_ids, ["keycap-prism:k4"]);
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn batched_loaded_models_support_retained_reuse_lines_and_pcb_z_shift() {
+    let mut renderer = new_renderer();
+    renderer.resize(400, 240);
+    let make_scene = |revision: u32, retain_all_except: Option<usize>, move_x: f64| -> JsValue {
+        let board = js_rect_board(1.6, -24., -24., 24., 24.);
+        let board_models = js_arr((0..8).map(|i| {
+            let x = if retain_all_except == Some(i) {
+                move_x
+            } else {
+                (i as f64) * 5.0 - 17.5
+            };
+            let pose = js_obj([("at", js_point(x, 0.)), ("rotation", 0.into())]);
+            js_obj([
+                ("id", JsValue::from_str(&format!("sw:{i}"))),
+                ("reference", JsValue::from_str(&format!("SW{i}"))),
+                ("scale", js_vec3(1., 1., 1.)),
+                ("pose", pose.into()),
+            ])
+            .into()
+        }));
+        js_set(&board, "models", &board_models.into());
+        let models = js_arr((0..8).map(|i| {
+            let id = format!("sw:{i}");
+            if retain_all_except.is_some() && retain_all_except != Some(i) {
+                js_obj([("id", id.into()), ("retain", JsValue::TRUE)]).into()
+            } else {
+                js_obj([
+                    ("id", id.into()),
+                    ("mesh", js_mesh(&UNIT_TRI, Some(&UNIT_NORMALS))),
+                    ("lines", Float32Array::from(UNIT_LINE.as_slice()).into()),
+                ])
+                .into()
+            }
+        }));
+        js_obj([
+            ("revision", revision.into()),
+            ("keepCamera", JsValue::TRUE),
+            ("board", board.into()),
+            ("models", models.into()),
+        ])
+        .into()
+    };
+
+    assert!(renderer.set_scene(make_scene(1, None, 0.)).unwrap());
+    assert_eq!(renderer.batches.len(), 1);
+    assert!(renderer.batches[0].render_object.lines.is_some());
+    renderer.view("top");
+
+    // Retain all 8 switches while moving none: entire batch GPU upload is reused.
+    let tris_ptr = renderer.batches[0].render_object.triangles().as_ptr();
+    assert!(
+        renderer
+            .set_scene_with_retained_models(make_scene(2, Some(usize::MAX), 0.), 1.0)
+            .unwrap()
+    );
+    assert_eq!(renderer.batches.len(), 1);
+    assert_eq!(
+        renderer.batches[0].render_object.triangles().as_ptr(),
+        tris_ptr
+    );
+
+    // Retain 7 switches and move SW0 to x=19.0.
+    assert!(
+        renderer
+            .set_scene_with_retained_models(make_scene(3, Some(0), 19.0), 2.0)
+            .unwrap()
+    );
+    assert_eq!(renderer.batches.len(), 1);
+    let p = renderer.project_points(&[19.0, 0.0, 1.6]).to_vec();
+    assert_eq!(p[2], 1.0);
+    assert_eq!(renderer.pick(p[0], p[1]).as_deref(), Some("SW0"));
+
+    // pcb_z_shift patch shifts pcb_placed batches by -1.6.
+    let z_before = renderer.batches[0].base_transform.w.z;
+    let patch = js_obj([
+        ("revision", 4.into()),
+        ("view", "assembled".into()),
+        (
+            "mechanicalStack",
+            js_stack(&[("pcb", 0., 1.6), ("plate", 3., 1.)]),
+        ),
+    ]);
+    assert!(renderer.patch_bodies(patch.into()).unwrap());
+    assert!((renderer.batches[0].base_transform.w.z - (z_before - 1.6)).abs() < 1e-5);
+    renderer.dispose();
+}

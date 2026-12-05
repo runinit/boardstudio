@@ -142,6 +142,36 @@ pub(super) fn highlight_colors() -> Result<([f32; 4], [f32; 4]), String> {
     Ok(colors)
 }
 
+struct MeshJsKeys {
+    id: JsValue,
+    mesh: JsValue,
+    positions: JsValue,
+    normals: JsValue,
+    colors: JsValue,
+    lines: JsValue,
+    name: JsValue,
+    color: JsValue,
+    explosion_group: JsValue,
+    geometry_hash: JsValue,
+    retain: JsValue,
+}
+
+thread_local! {
+    static MESH_JS_KEYS: MeshJsKeys = MeshJsKeys {
+        id: JsValue::from_str("id"),
+        mesh: JsValue::from_str("mesh"),
+        positions: JsValue::from_str("positions"),
+        normals: JsValue::from_str("normals"),
+        colors: JsValue::from_str("colors"),
+        lines: JsValue::from_str("lines"),
+        name: JsValue::from_str("name"),
+        color: JsValue::from_str("color"),
+        explosion_group: JsValue::from_str("explosionGroup"),
+        geometry_hash: JsValue::from_str("geometryHash"),
+        retain: JsValue::from_str("retain"),
+    };
+}
+
 pub(super) fn mesh_entry_to_js(
     entry: &SceneMeshEntry,
     geometry_hash: Option<u64>,
@@ -154,42 +184,40 @@ pub(super) fn mesh_entry_to_js(
             .clone(),
         None => Float32Array::from(source.as_ref()),
     };
-    let mesh = Object::new();
-    if let Some(hash) = geometry_hash {
-        // Forwarded to the renderer's `MeshInput.geometryHash` so upload
-        // skips re-hashing every float. Sent as BigInt: a full-range u64
-        // does not survive JS f64 numbers.
-        Reflect::set(
-            &mesh,
-            &"geometryHash".into(),
-            &JsValue::bigint_from_str(&hash.to_string()),
-        )?;
-    }
-    Reflect::set(&mesh, &"positions".into(), &typed_array(&entry.positions))?;
-    Reflect::set(&mesh, &"normals".into(), &typed_array(&entry.normals))?;
-    if let Some(colors) = &entry.colors {
-        Reflect::set(&mesh, &"colors".into(), &typed_array(colors))?;
-    }
-    let obj = Object::new();
-    Reflect::set(&obj, &"id".into(), &JsValue::from_str(&entry.id))?;
-    Reflect::set(&obj, &"mesh".into(), &mesh)?;
-    if let Some(name) = &entry.name {
-        Reflect::set(&obj, &"name".into(), &JsValue::from_str(name))?;
-    }
-    if let Some(color) = &entry.color {
-        Reflect::set(&obj, &"color".into(), &JsValue::from_str(color))?;
-    }
-    if let Some(explosion_group) = &entry.explosion_group {
-        Reflect::set(
-            &obj,
-            &"explosionGroup".into(),
-            &JsValue::from_str(explosion_group),
-        )?;
-    }
-    if let Some(lines) = &entry.lines {
-        Reflect::set(&obj, &"lines".into(), &typed_array(lines))?;
-    }
-    Ok(obj.into())
+    MESH_JS_KEYS.with(|keys| {
+        let mesh = Object::new();
+        if let Some(hash) = geometry_hash {
+            // Forwarded to the renderer's `MeshInput.geometryHash` so upload
+            // skips re-hashing every float. Sent as BigInt: a full-range u64
+            // does not survive JS f64 numbers.
+            Reflect::set(&mesh, &keys.geometry_hash, &JsValue::from(hash))?;
+        }
+        Reflect::set(&mesh, &keys.positions, &typed_array(&entry.positions))?;
+        Reflect::set(&mesh, &keys.normals, &typed_array(&entry.normals))?;
+        if let Some(colors) = &entry.colors {
+            Reflect::set(&mesh, &keys.colors, &typed_array(colors))?;
+        }
+        let obj = Object::new();
+        Reflect::set(&obj, &keys.id, &JsValue::from_str(&entry.id))?;
+        Reflect::set(&obj, &keys.mesh, &mesh)?;
+        if let Some(name) = &entry.name {
+            Reflect::set(&obj, &keys.name, &JsValue::from_str(name))?;
+        }
+        if let Some(color) = &entry.color {
+            Reflect::set(&obj, &keys.color, &JsValue::from_str(color))?;
+        }
+        if let Some(explosion_group) = &entry.explosion_group {
+            Reflect::set(
+                &obj,
+                &keys.explosion_group,
+                &JsValue::from_str(explosion_group),
+            )?;
+        }
+        if let Some(lines) = &entry.lines {
+            Reflect::set(&obj, &keys.lines, &typed_array(lines))?;
+        }
+        Ok(obj.into())
+    })
 }
 
 /// Pointer identity of one uploaded live proxy: the render id plus the
@@ -298,28 +326,34 @@ fn attach_mesh_buffers(
     meshes: &SceneMeshBuffers,
     retained_models: &[bool],
 ) -> Result<(), JsValue> {
-    let bodies = Array::new_with_length(meshes.bodies.len() as u32);
-    for (idx, entry) in meshes.bodies.iter().enumerate() {
-        let hash = meshes.body_hashes.get(idx).copied().flatten();
-        bodies.set(idx as u32, mesh_entry_to_js(entry, hash, None)?);
-    }
-    Reflect::set(packet, &"bodies".into(), &bodies)?;
-    let models = Array::new_with_length(meshes.models.len() as u32);
     // All source allocations stay alive through the borrow of meshes, so an
     // address cannot be recycled while building this packet. JS owns each copy
     // and the renderer reads it synchronously without mutating or transferring it.
-    let mut model_buffers = HashMap::new();
-    for (idx, entry) in meshes.models.iter().enumerate() {
-        let value = if retained_models.get(idx) == Some(&true) {
-            let stub = Object::new();
-            Reflect::set(&stub, &"id".into(), &entry.id.as_str().into())?;
-            Reflect::set(&stub, &"retain".into(), &JsValue::TRUE)?;
-            stub.into()
-        } else {
-            mesh_entry_to_js(entry, None, Some(&mut model_buffers))?
-        };
-        models.set(idx as u32, value);
+    let mut shared_buffers = HashMap::new();
+    let bodies = Array::new_with_length(meshes.bodies.len() as u32);
+    for (idx, entry) in meshes.bodies.iter().enumerate() {
+        let hash = meshes.body_hashes.get(idx).copied().flatten();
+        bodies.set(
+            idx as u32,
+            mesh_entry_to_js(entry, hash, Some(&mut shared_buffers))?,
+        );
     }
+    Reflect::set(packet, &"bodies".into(), &bodies)?;
+    let models = Array::new_with_length(meshes.models.len() as u32);
+    MESH_JS_KEYS.with(|keys| -> Result<(), JsValue> {
+        for (idx, entry) in meshes.models.iter().enumerate() {
+            let value = if retained_models.get(idx) == Some(&true) {
+                let stub = Object::new();
+                Reflect::set(&stub, &keys.id, &JsValue::from_str(&entry.id))?;
+                Reflect::set(&stub, &keys.retain, &JsValue::TRUE)?;
+                stub.into()
+            } else {
+                mesh_entry_to_js(entry, None, Some(&mut shared_buffers))?
+            };
+            models.set(idx as u32, value);
+        }
+        Ok(())
+    })?;
     Reflect::set(packet, &"models".into(), &models)?;
     if !meshes.legends.is_empty()
         && let Err(error) = legend_atlas::attach(packet, &meshes.legends)

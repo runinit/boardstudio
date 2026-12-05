@@ -100,23 +100,9 @@ fn triangle_buffer(
 impl GpuMesh {
     pub(super) fn new(context: &three_d::core::Context, mesh: &CpuMesh) -> Self {
         let positions = mesh_positions(mesh);
-        let (normals, flat) = match mesh.normals.as_deref() {
-            Some(normals) => match flat_normal(normals) {
-                Some(flat) => (None, flat),
-                None => (
-                    Some(VertexBuffer::new_with_data(context, normals)),
-                    Vec3::new(0.0, 0.0, 1.0),
-                ),
-            },
-            None => (None, Vec3::new(0.0, 0.0, 1.0)),
-        };
-        let colors = mesh.colors.as_deref().map(|colors| {
-            let bytes = colors
-                .iter()
-                .map(|color| [color.r, color.g, color.b, color.a])
-                .collect::<Vec<_>>();
-            VertexBuffer::new_with_data(context, &bytes)
-        });
+        let colors = mesh.colors.as_deref();
+        let (normals, flat) = split_normals(context, mesh.normals.as_deref());
+        let colors = upload_colors(context, colors);
         Self {
             context: context.clone(),
             positions: VertexBuffer::new_with_data(context, positions),
@@ -127,6 +113,57 @@ impl GpuMesh {
             aabb: AxisAlignedBoundingBox::new_with_positions(positions),
             transformation: Mat4::identity(),
         }
+    }
+
+    pub(super) fn from_parts(
+        context: &three_d::core::Context,
+        positions: &[Vec3],
+        normals: Option<&[Vec3]>,
+        colors: Option<&[Srgba]>,
+        indices: &[u32],
+        aabb: AxisAlignedBoundingBox,
+    ) -> Self {
+        let (normals, flat) = split_normals(context, normals);
+        let colors = upload_colors(context, colors);
+        let triangle_buf = if positions.len() < usize::from(u16::MAX) {
+            let narrow = indices
+                .iter()
+                .map(|&index| index as u16)
+                .collect::<Vec<_>>();
+            TriangleBuffer::IndexedU16(ElementBuffer::new_with_data(context, &narrow))
+        } else {
+            TriangleBuffer::IndexedU32(ElementBuffer::new_with_data(context, indices))
+        };
+        Self {
+            context: context.clone(),
+            positions: VertexBuffer::new_with_data(context, positions),
+            normals,
+            flat_normal: flat,
+            colors,
+            indices: triangle_buf,
+            aabb,
+            transformation: Mat4::identity(),
+        }
+    }
+
+    pub(super) fn set_indices(&mut self, indices: &[u32]) {
+        match &mut self.indices {
+            TriangleBuffer::IndexedU16(buffer) => {
+                let narrow = indices
+                    .iter()
+                    .map(|&index| index as u16)
+                    .collect::<Vec<_>>();
+                buffer.fill(&narrow);
+            }
+            TriangleBuffer::IndexedU32(buffer) => {
+                buffer.fill(indices);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn set_aabb(&mut self, aabb: AxisAlignedBoundingBox) {
+        self.aabb = aabb;
     }
 
     pub(super) fn has_colors(&self) -> bool {
@@ -140,6 +177,35 @@ impl GpuMesh {
     pub(super) fn set_transformation(&mut self, transformation: Mat4) {
         self.transformation = transformation;
     }
+}
+
+fn split_normals(
+    context: &three_d::core::Context,
+    normals: Option<&[Vec3]>,
+) -> (Option<VertexBuffer<Vec3>>, Vec3) {
+    match normals {
+        Some(normals) => match flat_normal(normals) {
+            Some(flat) => (None, flat),
+            None => (
+                Some(VertexBuffer::new_with_data(context, normals)),
+                Vec3::new(0.0, 0.0, 1.0),
+            ),
+        },
+        None => (None, Vec3::new(0.0, 0.0, 1.0)),
+    }
+}
+
+fn upload_colors(
+    context: &three_d::core::Context,
+    colors: Option<&[Srgba]>,
+) -> Option<VertexBuffer<[u8; 4]>> {
+    colors.map(|colors| {
+        let bytes = colors
+            .iter()
+            .map(|color| [color.r, color.g, color.b, color.a])
+            .collect::<Vec<_>>();
+        VertexBuffer::new_with_data(context, &bytes)
+    })
 }
 
 impl<'a> IntoIterator for &'a GpuMesh {

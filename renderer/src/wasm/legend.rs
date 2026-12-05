@@ -217,12 +217,8 @@ impl LegendBatch {
 
     /// Reuse each owner's exact display transform, including its accepted
     /// placement, live pose and explode offset. Camera motion touches no buffers.
-    pub(super) fn sync(&mut self, objects: &[RenderObject]) {
-        let transforms: HashMap<_, _> = objects
-            .iter()
-            .filter(|object| object.visible && scene::is_keycap_body_id(&object.id))
-            .map(|object| (object.id.as_str(), object.object.geometry.transformation()))
-            .collect();
+    pub(super) fn sync<'a>(&mut self, transforms: impl IntoIterator<Item = (&'a str, Mat4)>) {
+        let transforms: HashMap<_, _> = transforms.into_iter().collect();
         let mut dirty = false;
         self.visible = false;
         for owner in &mut self.owners {

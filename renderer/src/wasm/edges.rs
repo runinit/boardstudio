@@ -120,6 +120,35 @@ impl EdgeInstances {
     pub(super) fn set_transformation(&mut self, transformation: Mat4) {
         self.transformation = transformation;
     }
+
+    pub(super) fn update_segments(&mut self, segments: &[[[f32; 3]; 2]]) {
+        let mut start = Vec::with_capacity(segments.len());
+        let mut end = Vec::with_capacity(segments.len());
+        let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut high = -low;
+        for &[a, b] in segments {
+            let (a, b) = (Vec3::from(a), Vec3::from(b));
+            for point in [a, b] {
+                low.x = low.x.min(point.x);
+                low.y = low.y.min(point.y);
+                low.z = low.z.min(point.z);
+                high.x = high.x.max(point.x);
+                high.y = high.y.max(point.y);
+                high.z = high.z.max(point.z);
+            }
+            start.push(a);
+            end.push(b);
+        }
+        let pad = Vec3::new(EDGE_AABB_PAD, EDGE_AABB_PAD, EDGE_AABB_PAD);
+        self.start.fill(&start);
+        self.end.fill(&end);
+        self.count = segments.len() as u32;
+        self.aabb = if segments.is_empty() {
+            AxisAlignedBoundingBox::EMPTY
+        } else {
+            AxisAlignedBoundingBox::new_with_positions(&[low - pad, high + pad])
+        };
+    }
 }
 
 impl<'a> IntoIterator for &'a EdgeInstances {

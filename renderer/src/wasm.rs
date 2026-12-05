@@ -14,7 +14,7 @@ use edges::{EdgeInstances, EdgeTemplate};
 use gpu_mesh::GpuMesh;
 use ground::GroundStage;
 use legend::{LegendAtlasInput, LegendBatch, LegendDecalsInput};
-use render::{build_live_proxies, shows_all_edges, validate_live_highlights};
+use render::{MeshBatch, build_live_proxies, shows_all_edges, validate_live_highlights};
 use scene::{
     BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, board_body_mesh, board_selection_color,
     board_selection_meshes, body_base_color, build_scene, push_data, push_mesh,
@@ -762,6 +762,7 @@ pub struct Renderer {
     state: DisplayState,
     ambient: AmbientLight,
     objects: Vec<RenderObject>,
+    batches: Vec<MeshBatch>,
     handles: Vec<RenderObject>,
     section_plane: Gm<Mesh, SectionMaterial>,
     ground: GroundStage,
@@ -909,6 +910,7 @@ impl Renderer {
             context,
             gl,
             objects: Vec::new(),
+            batches: Vec::new(),
             handles: Vec::new(),
             width: 1,
             height: 1,
@@ -1039,6 +1041,9 @@ impl Renderer {
     pub fn set_state(&mut self, value: JsValue) -> Result<(), JsValue> {
         let next: DisplayState =
             serde_wasm_bindgen::from_value(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        if self.state == next {
+            return Ok(());
+        }
         // Selection/tint-only updates cannot move shadow casters.
         let shadows_kept = self.state.shadow_set_unchanged(&next);
         self.state = next;
@@ -1196,21 +1201,28 @@ impl Renderer {
             self.apply_state();
             return Ok(true);
         }
-        let matches = |object: &&RenderObject| {
+        let matches = |id: &str, groups: &[String]| {
             ids.iter()
-                .any(|id| object.id == *id || object.groups.iter().any(|group| group == id))
+                .any(|target| id == target || groups.iter().any(|group| group == target))
         };
-        let focused_ids = self
+        let mut focused_ids = self
             .scene_objects()
-            .filter(matches)
+            .filter(|object| matches(&object.id, &object.groups))
             .map(|object| object.id.clone())
             .collect::<Vec<_>>();
+        for batch in &self.batches {
+            for member in &batch.members {
+                if member.active && matches(&member.id, &member.groups) {
+                    focused_ids.push(member.id.clone());
+                }
+            }
+        }
         if focused_ids.is_empty() {
             return Ok(false);
         }
         let previous_focus = std::mem::replace(&mut self.focused_ids, focused_ids);
         self.apply_state();
-        let (low, high) = self.projected_bounds(|object| self.focused_ids.contains(&object.id));
+        let (low, high) = self.focused_bounds();
         if !low.x.is_finite() {
             self.focused_ids = previous_focus;
             self.apply_state();
@@ -1380,6 +1392,7 @@ impl Renderer {
     #[wasm_bindgen(js_name = resetWarmScene)]
     pub fn reset_warm_scene(&mut self) {
         self.objects.clear();
+        self.batches.clear();
         self.legends = None;
         self.bounds_center = Vec3::new(0.0, 0.0, 0.0);
         self.bounds_radius = 1.0;
@@ -1643,6 +1656,9 @@ impl Renderer {
     pub fn set_handles(&mut self, value: JsValue) -> Result<u32, JsValue> {
         let handles: Vec<HandleInput> =
             serde_wasm_bindgen::from_value(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        if handles.is_empty() && self.handles.is_empty() {
+            return Ok(0);
+        }
         let mut uploaded_count = 0;
         let mut previous = std::mem::take(&mut self.handles);
         let mut next = Vec::with_capacity(handles.len());
@@ -1738,8 +1754,7 @@ impl Renderer {
             .handles
             .iter()
             .filter(|o| o.visible)
-            .chain(self.visible_objects())
-            .filter(|o| o.id != "pcb-selection")
+            .chain(self.pickable_objects())
         {
             if picked_handle && object.handle_length.is_none() {
                 break;
@@ -1819,12 +1834,72 @@ impl Renderer {
                 }
             }
         }
+        if !picked_handle {
+            for batch in &self.batches {
+                if !batch.render_object.visible {
+                    continue;
+                }
+                let offset = exploded_view_offset(
+                    &self.state.view,
+                    batch.explode,
+                    self.state.explode_amount,
+                );
+                let world_transform = batch.base_transform;
+                let identity_pose = world_transform == Mat4::identity();
+                let (local_origin, local_direction) = if identity_pose {
+                    (origin - Vec3::new(0., 0., offset), direction)
+                } else {
+                    let Some(inverse) = world_transform.invert() else {
+                        continue;
+                    };
+                    (
+                        (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate(),
+                        (inverse * direction.extend(0.)).truncate(),
+                    )
+                };
+                if let Some((min, max)) = batch.render_object.local_aabb
+                    && !ray_intersects_aabb(local_origin, local_direction, min, max, nearest)
+                {
+                    continue;
+                }
+                for member in &batch.members {
+                    if !member.visible || member.excluded {
+                        continue;
+                    }
+                    if let Some((min, max)) = member.local_aabb
+                        && !ray_intersects_aabb(local_origin, local_direction, min, max, nearest)
+                    {
+                        continue;
+                    }
+                    for triangle in &batch.all_triangles[member.tri_range.clone()] {
+                        if let Some(distance) =
+                            pick_triangle_distance(local_origin, local_direction, triangle, nearest)
+                        {
+                            let p = local_origin + local_direction * distance;
+                            if section.is_some_and(|plane| {
+                                let world = if identity_pose {
+                                    p
+                                } else {
+                                    (world_transform * p.extend(1.)).truncate()
+                                } + Vec3::new(0., 0., offset);
+                                world.dot(plane.truncate()) > plane.w
+                            }) {
+                                continue;
+                            }
+                            nearest = distance;
+                            picked = Some(&member.id);
+                        }
+                    }
+                }
+            }
+        }
         picked.map(str::to_owned)
     }
 
     #[wasm_bindgen(js_name = dispose)]
     pub fn dispose(&mut self) {
         self.objects.clear();
+        self.batches.clear();
         self.handles.clear();
         self.proxies.clear();
         self.live_highlights.clear();
@@ -1874,7 +1949,7 @@ fn encode_mesh(mesh: ModelMesh) -> Result<JsValue, JsValue> {
     Ok(output.into())
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct DisplayState {
     explode_amount: Option<f32>,

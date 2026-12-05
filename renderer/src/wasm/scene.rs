@@ -268,8 +268,8 @@ fn cached_board_meshes_from_geometry(
         })
         .collect::<Vec<_>>();
 
-    // Derive geometry hashes from the already-computed `board_key` so
-    // `mesh_fingerprint` skips SipHashing tens of thousands of vertex floats.
+    // Derive geometry and attribute hashes from the already-computed `board_key`
+    // so `mesh_fingerprint` skips SipHashing tens of thousands of normals/colors.
     {
         let _finalize_span = PerfSpan::new("bs:board_finalize");
         for (slot, object) in std::iter::once(&mut board_body)
@@ -277,12 +277,21 @@ fn cached_board_meshes_from_geometry(
             .chain(&mut print_layers)
             .enumerate()
         {
-            object.geometry_hash = Some(
-                board_key
-                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                    .wrapping_add(slot as u64),
-            );
-            object.cached_fingerprint = Some(mesh_fingerprint(object));
+            let geom_hash = board_key
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(slot as u64);
+            let attr_hash = geom_hash ^ 0x517c_c1b7_2722_0a95;
+            let c = object.color;
+            object.geometry_hash = Some(geom_hash);
+            object.cached_fingerprint = Some(MeshFingerprint {
+                geometry: geom_hash,
+                attributes: attr_hash,
+                material: [
+                    u32::from_le_bytes([c.r, c.g, c.b, c.a]),
+                    object.roughness.to_bits(),
+                    object.metallic.to_bits(),
+                ],
+            });
         }
     }
 
@@ -502,11 +511,16 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         // Models and module bodies keep board-local vertices under the shared
         // `pcb_transform`, so a `pcbZShift` body patch moves their meshes,
         // edges, lines and pick rays in lockstep with the board.
+        let board_models: std::collections::HashMap<&str, &PcbModelInput> = board
+            .models
+            .iter()
+            .map(|model| (model.id.as_str(), model))
+            .collect();
         for loaded in input.models {
             if hidden("Models") || hidden(&loaded.id) {
                 continue;
             }
-            if let Some(model) = board.models.iter().find(|model| model.id == loaded.id) {
+            if let Some(&model) = board_models.get(loaded.id.as_str()) {
                 let keycap = model.path.to_ascii_lowercase().contains("keycap");
                 if keycap && hidden("Keycaps") {
                     continue;
@@ -953,8 +967,12 @@ fn mesh_object(
         .copied()
         .map(Vec3::from);
     let identity = transform == Mat4::identity();
+    let pure_translation = !identity && is_pure_translation(transform);
     let positions: Vec<_> = if identity {
         positions.collect()
+    } else if pure_translation {
+        let offset = transform.w.truncate();
+        positions.map(|p| p + offset).collect()
     } else {
         positions
             .map(|p| (transform * p.extend(1.0)).truncate())
@@ -967,7 +985,7 @@ fn mesh_object(
             .iter()
             .flat_map(|[a, b, c]| [(*b - *a).cross(*c - *a).normalize(); 3])
             .collect()
-    } else if identity {
+    } else if identity || pure_translation {
         normals.collect()
     } else {
         let normal_matrix = transform
@@ -1003,6 +1021,10 @@ fn vertex_colors(colors: &[[f32; 3]]) -> Vec<Srgba> {
         .iter()
         .map(|&[r, g, b]| srgba([r, g, b, 1.0]))
         .collect()
+}
+
+pub(super) fn empty_object_for_batch_restore() -> SceneObject {
+    empty_object("", [1.0; 4], 0.5, 0.0)
 }
 
 fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> SceneObject {
