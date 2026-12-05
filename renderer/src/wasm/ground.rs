@@ -184,6 +184,16 @@ impl GroundStage {
         self.center.is_some() || self.shadow_key.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn shadow_grid(&self) -> &[f32] {
+        &self.shadow_grid
+    }
+
+    #[cfg(test)]
+    pub(super) fn shadow_rect(&self) -> [f32; 4] {
+        self.shadow_rect
+    }
+
     pub(super) fn set_shadow_visible(&mut self, visible: bool) {
         self.mesh.material.shadow_visible = visible;
     }
@@ -259,64 +269,84 @@ impl GroundStage {
         }
         let [x, y, width, height] = self.shadow_rect;
         let cap = pose_min.z + SHADOW_FALLOFF_CAP;
-        self.shadow_grid.fill(0.);
-        let raster = ShadowRaster::new(pose_min.z, self.shadow_rect, SHADOW_SIZE);
-        // Seed coverage with cheap casters and retained footprints. Queue only
-        // dense misses, so same-bounds rebuilds and small scenes avoid sorting.
-        let mut dense_misses = Vec::new();
-        for (object, bounds) in posed.filter(|(_, (low, high))| {
-            low.z <= cap && high.x >= x && low.x < x + width && high.y >= y && low.y < y + height
-        }) {
-            let pose = object.world_transform();
-            // Translation-only poses (board-placed models under `pcb_transform`)
-            // keep the retained-footprint and coverage-proof fast path.
-            if super::scene::is_pure_translation(pose) {
-                let triangles = object.shadow_triangles();
-                let offset = pose.w.truncate();
-                let mut footprint = object.shadow_footprint.borrow_mut();
-                if triangles.len() > MIN_COVERAGE_TRIANGLES
-                    && object.finite_shadow_vertices
-                    && !footprint
+        {
+            let _raster_span = PerfSpan::new("bs:shadow_raster");
+            self.shadow_grid.fill(0.);
+            let raster = ShadowRaster::new(pose_min.z, self.shadow_rect, SHADOW_SIZE);
+            // Seed coverage with cheap casters and retained footprints. Queue only
+            // dense misses, so same-bounds rebuilds and small scenes avoid sorting.
+            let mut dense_misses = Vec::new();
+            for (object, bounds) in posed.filter(|(_, (low, high))| {
+                low.z <= cap
+                    && high.x >= x
+                    && low.x < x + width
+                    && high.y >= y
+                    && low.y < y + height
+            }) {
+                let pose = object.world_transform();
+                // Translation-only poses (board-placed models under `pcb_transform`)
+                // keep the retained-footprint and coverage-proof fast path.
+                if super::scene::is_pure_translation(pose) {
+                    let offset = pose.w.truncate();
+                    let mut footprint = object.shadow_footprint.borrow_mut();
+                    if let Some(entry) = footprint
                         .as_ref()
-                        .is_some_and(|entry| entry.matches(raster, offset))
-                {
-                    dense_misses.push((object, offset, bounds));
-                    continue;
+                        .filter(|entry| entry.matches(raster, offset))
+                    {
+                        raster.merge_footprint(&mut self.shadow_grid, bounds, entry);
+                        continue;
+                    }
+                    if object.raw_triangle_count() > MIN_COVERAGE_TRIANGLES
+                        && object.finite_shadow_vertices
+                    {
+                        dense_misses.push((object, offset, bounds));
+                        continue;
+                    }
+                    let triangles = object.shadow_triangles_for_raster(cap, offset.z, bounds.1.z);
+                    if !triangles.is_empty() {
+                        raster.accumulate_mesh(
+                            &mut self.shadow_grid,
+                            &mut self.shadow_scratch,
+                            &triangles,
+                            offset,
+                            bounds,
+                            &mut footprint,
+                        );
+                    }
+                } else {
+                    raster.accumulate(
+                        &mut self.shadow_grid,
+                        object
+                            .triangles()
+                            .iter()
+                            .map(|triangle| triangle.map(|p| (pose * p.extend(1.0)).truncate())),
+                    );
                 }
-                raster.accumulate_mesh(
-                    &mut self.shadow_grid,
-                    &mut self.shadow_scratch,
-                    triangles,
-                    offset,
-                    bounds,
-                    &mut footprint,
-                );
-            } else {
-                raster.accumulate(
-                    &mut self.shadow_grid,
-                    object
-                        .triangles()
-                        .iter()
-                        .map(|triangle| triangle.map(|p| (pose * p.extend(1.0)).truncate())),
-                );
             }
-        }
-        dense_misses.sort_unstable_by(|a, b| a.2.0.z.total_cmp(&b.2.0.z));
-        for (object, offset, bounds) in dense_misses {
-            let triangles = object.shadow_triangles();
-            if !raster.covered(&self.shadow_grid, bounds, triangles.len()) {
-                raster.accumulate_mesh(
-                    &mut self.shadow_grid,
-                    &mut self.shadow_scratch,
-                    triangles,
-                    offset,
+            dense_misses.sort_unstable_by(|a, b| a.2.0.z.total_cmp(&b.2.0.z));
+            for (object, offset, bounds) in dense_misses {
+                if !raster.covered(
+                    &self.shadow_grid,
                     bounds,
-                    &mut object.shadow_footprint.borrow_mut(),
-                );
+                    object.shadow_triangle_count_hint(),
+                ) {
+                    let triangles = object.shadow_triangles_for_raster(cap, offset.z, bounds.1.z);
+                    if !triangles.is_empty() {
+                        raster.accumulate_mesh(
+                            &mut self.shadow_grid,
+                            &mut self.shadow_scratch,
+                            &triangles,
+                            offset,
+                            bounds,
+                            &mut object.shadow_footprint.borrow_mut(),
+                        );
+                    }
+                }
             }
+            let pixels =
+                finish_shadow(&mut self.shadow_grid, &mut self.shadow_scratch, SHADOW_SIZE);
+            self.mesh.material.shadow_map.fill(&pixels);
         }
-        let pixels = finish_shadow(&mut self.shadow_grid, &mut self.shadow_scratch, SHADOW_SIZE);
-        self.mesh.material.shadow_map.fill(&pixels);
         #[cfg(test)]
         {
             self.shadow_rebuilds += 1;

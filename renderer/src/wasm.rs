@@ -14,7 +14,9 @@ use edges::{EdgeInstances, EdgeTemplate};
 use gpu_mesh::GpuMesh;
 use ground::GroundStage;
 use legend::{LegendAtlasInput, LegendBatch, LegendDecalsInput};
-use render::{MeshBatch, build_live_proxies, shows_all_edges, validate_live_highlights};
+use render::{
+    BatchMember, MeshBatch, build_live_proxies, shows_all_edges, validate_live_highlights,
+};
 use scene::{
     BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, board_body_mesh, board_selection_color,
     board_selection_meshes, body_base_color, build_scene, push_data, push_mesh,
@@ -55,7 +57,7 @@ const SLIM_MESH_COLORED_GEOMETRY_ID: GeometryId = GeometryId(4);
 const GROUND_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4752);
 const SUPERSAMPLE_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4001);
 /// Steps of `warmProgramsStep`; each compiles at most a couple of programs.
-const WARM_PROGRAM_STEPS: u32 = 9;
+const WARM_PROGRAM_STEPS: u32 = 13;
 
 #[wasm_bindgen(inline_js = r#"
 export function bsRendererPerfNow() {
@@ -137,6 +139,7 @@ struct SceneInput {
     keep_camera: bool,
     hidden: Vec<String>,
     board: Option<BoardInput>,
+    mesh_templates: Vec<MeshTemplateInput>,
     models: Vec<LoadedModelInput>,
     bodies: Vec<BodyInput>,
     module_bodies: Vec<ModuleBodyInput>,
@@ -145,6 +148,22 @@ struct SceneInput {
     reference: Option<ReferenceInput>,
     legend_atlas: Option<LegendAtlasInput>,
     legend_decals: Option<LegendDecalsInput>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct MeshTemplateInput {
+    id: u32,
+    #[serde(deserialize_with = "float_buffer")]
+    positions: Vec<f32>,
+    #[serde(deserialize_with = "float_buffer")]
+    normals: Vec<f32>,
+    #[serde(deserialize_with = "optional_float_buffer")]
+    colors: Option<Vec<f32>>,
+    #[serde(deserialize_with = "optional_float_buffer")]
+    lines: Option<Vec<f32>>,
+    #[serde(default)]
+    geometry_hash: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -166,6 +185,8 @@ struct BodyPatchInput {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct MeshInput {
+    #[serde(default)]
+    template_id: Option<u32>,
     #[serde(deserialize_with = "float_buffer")]
     positions: Vec<f32>,
     #[serde(deserialize_with = "float_buffer")]
@@ -439,6 +460,41 @@ struct ModelPlacement {
 #[derive(Clone)]
 struct BoardEdges(Rc<Vec<[[f32; 3]; 2]>>);
 
+/// Deduplicated local-space mesh template shared across placed instances.
+pub(super) struct SceneMeshTemplate {
+    pub(super) geometry_hash: u64,
+    pub(super) attributes_hash: u64,
+    pub(super) positions: Vec<Vec3>,
+    pub(super) normals: Vec<Vec3>,
+    pub(super) colors: Option<Vec<Srgba>>,
+    pub(super) lines: Vec<Vec3>,
+    pub(super) has_explicit_normals: bool,
+    pub(super) finite_vertices: bool,
+    pub(super) local_edges: std::cell::OnceCell<Vec<[[f32; 3]; 2]>>,
+}
+
+impl SceneMeshTemplate {
+    pub(super) fn local_edges(&self) -> &[[[f32; 3]; 2]] {
+        self.local_edges.get_or_init(|| {
+            let iter = self
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.map(|p| [p.x, p.y, p.z]));
+            feature_edges_from_triangles(iter, self.positions.len() / 3)
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct TemplateInstance {
+    pub(super) template: Rc<SceneMeshTemplate>,
+    pub(super) transform: Mat4,
+    pub(super) transform_bits: [[u32; 4]; 4],
+    pub(super) has_instance_lines: bool,
+}
+
 #[derive(Clone)]
 struct SceneObject {
     id: String,
@@ -450,6 +506,7 @@ struct SceneObject {
     /// selection stroke, models, module bodies); `pcbZShift` moves these.
     pcb_placed: bool,
     mesh: Rc<CpuMesh>,
+    template: Option<TemplateInstance>,
     color: Srgba,
     roughness: f32,
     metallic: f32,
@@ -464,6 +521,29 @@ struct SceneObject {
     /// across canvases so `ensure_edges` only uploads the instances without
     /// triangle-hash extraction.
     precomputed_edges: Option<BoardEdges>,
+}
+
+impl SceneObject {
+    fn vertex_count(&self) -> usize {
+        match &self.template {
+            Some(tpl) => tpl.template.positions.len(),
+            None => mesh_positions(&self.mesh).len(),
+        }
+    }
+
+    fn line_count(&self) -> usize {
+        match &self.template {
+            Some(tpl) if !tpl.has_instance_lines => tpl.template.lines.len(),
+            _ => self.lines.len(),
+        }
+    }
+
+    fn has_vertex_colors(&self) -> bool {
+        match &self.template {
+            Some(tpl) => tpl.template.colors.is_some(),
+            None => self.mesh.colors.is_some(),
+        }
+    }
 }
 
 /// One chunk of a large object's triangle soup with its local-space bounds,
@@ -613,6 +693,11 @@ impl Geometry for WorldLines {
     }
 }
 
+struct ShadowTriangleCache {
+    z_cap: Option<(f32, f32)>,
+    triangles: Vec<[Vec3; 3]>,
+}
+
 struct RenderObject {
     id: String,
     groups: Vec<String>,
@@ -624,9 +709,9 @@ struct RenderObject {
     triangles: RenderTriangles,
     /// Lazily built 64-triangle AABB chunks for objects over 500 triangles.
     pick_chunks: std::cell::OnceCell<Vec<PickChunk>>,
-    /// Walls-free copy of lazily expanded dense meshes for the contact-shadow
-    /// raster (see `shadow_triangles`).
-    shadow_triangles: std::cell::OnceCell<Vec<[Vec3; 3]>>,
+    /// Walls-free (and optionally Z-capped) triangle cache for contact-shadow
+    /// rasterization under translation-only poses.
+    shadow_triangles: std::cell::RefCell<Option<ShadowTriangleCache>>,
     shadow_footprint: std::cell::RefCell<Option<crate::contact_shadow::ShadowFootprint>>,
     local_aabb: Option<(Vec3, Vec3)>,
     finite_shadow_vertices: bool,
@@ -656,6 +741,27 @@ impl RenderObject {
         self.pose * self.base_transform
     }
 
+    fn raw_triangle_count(&self) -> usize {
+        match &self.triangles {
+            RenderTriangles::Ready(triangles) => triangles.len(),
+            RenderTriangles::PickOnly(mesh, cell) => match cell.get() {
+                Some(triangles) => triangles.len(),
+                None => mesh_triangle_count(mesh),
+            },
+        }
+    }
+
+    fn has_triangles(&self) -> bool {
+        self.raw_triangle_count() > 0
+    }
+
+    fn shadow_triangle_count_hint(&self) -> usize {
+        if let Some(cache) = self.shadow_triangles.borrow().as_ref() {
+            return cache.triangles.len();
+        }
+        self.raw_triangle_count()
+    }
+
     fn triangles(&self) -> &[[Vec3; 3]] {
         match &self.triangles {
             RenderTriangles::Ready(triangles) => triangles,
@@ -665,31 +771,70 @@ impl RenderObject {
         }
     }
 
-    /// Triangles for the contact-shadow raster of a translation-only pose.
-    /// Lazily expanded dense meshes (the board body) skip triangles with two
-    /// vertices sharing an XY position: extruded walls project to zero area
-    /// and the raster culls them anyway, so the footprint is unchanged while
-    /// roughly half the body is never copied or walked.
-    fn shadow_triangles(&self) -> &[[Vec3; 3]] {
-        match &self.triangles {
-            RenderTriangles::Ready(triangles) => triangles,
-            RenderTriangles::PickOnly(mesh, triangles) => {
-                self.shadow_triangles.get_or_init(|| match triangles.get() {
-                    // A pick already expanded the body: filter that copy.
-                    Some(triangles) => triangles
-                        .iter()
-                        .copied()
-                        .filter(|triangle| !is_wall_triangle(triangle))
-                        .collect(),
-                    None => mesh_triangles_without_walls(mesh),
+    fn build_filtered_shadow_triangles(&self, required_cap: Option<(f32, f32)>) -> Vec<[Vec3; 3]> {
+        let keep = |triangle: &[Vec3; 3]| {
+            !is_wall_triangle(triangle)
+                && required_cap.is_none_or(|(cap, offset_z)| {
+                    (triangle[0].z + offset_z)
+                        .min(triangle[1].z + offset_z)
+                        .min(triangle[2].z + offset_z)
+                        <= cap
                 })
-            }
+        };
+        match &self.triangles {
+            RenderTriangles::Ready(triangles) => triangles.iter().copied().filter(keep).collect(),
+            RenderTriangles::PickOnly(mesh, triangles) => match triangles.get() {
+                Some(triangles) => triangles.iter().copied().filter(keep).collect(),
+                None => {
+                    let mut kept = Vec::new();
+                    for_each_triangle(mesh, |triangle| {
+                        if keep(&triangle) {
+                            kept.push(triangle);
+                        }
+                    });
+                    kept
+                }
+            },
         }
+    }
+
+    /// Triangles for the contact-shadow raster of a translation-only pose.
+    /// Filters out zero-XY-area wall triangles and (when `world_high_z > cap`)
+    /// triangles strictly above `cap`, caching the filtered vector so repeated
+    /// raster rebuilds avoid re-walking non-contributing geometry.
+    fn shadow_triangles_for_raster(
+        &self,
+        cap: f32,
+        offset_z: f32,
+        world_high_z: f32,
+    ) -> std::cell::Ref<'_, [[Vec3; 3]]> {
+        let required_cap = (world_high_z > cap).then_some((cap, offset_z));
+        let needs_rebuild = {
+            let borrow = self.shadow_triangles.borrow();
+            !matches!(
+                borrow.as_ref(),
+                Some(cache) if cache.z_cap == required_cap
+                    || (required_cap.is_some() && cache.z_cap.is_none())
+            )
+        };
+        if needs_rebuild {
+            let _span = PerfSpan::new("bs:shadow_expand");
+            let triangles = self.build_filtered_shadow_triangles(required_cap);
+            *self.shadow_triangles.borrow_mut() = Some(ShadowTriangleCache {
+                z_cap: required_cap,
+                triangles,
+            });
+        }
+        std::cell::Ref::map(self.shadow_triangles.borrow(), |opt| {
+            opt.as_ref()
+                .map(|cache| cache.triangles.as_slice())
+                .unwrap_or(&[])
+        })
     }
 }
 
 enum RenderTriangles {
-    Ready(Vec<[Vec3; 3]>),
+    Ready(Rc<[[Vec3; 3]]>),
     /// Print layers never cast shadows or draw feature edges. Expand their
     /// indexed triangles only if a pick ray enters their bounds.
     PickOnly(Rc<CpuMesh>, std::cell::OnceCell<Vec<[Vec3; 3]>>),
@@ -1268,40 +1413,50 @@ impl Renderer {
     }
 
     /// Run one step (`0..WARM_PROGRAM_STEPS`, in order) of the program warm-up
-    /// on a tiny 8×8 synthetic scene (vertex-coloured board, opaque and
-    /// transparent bodies, instanced edges, WorldLines, ground contact shadow,
-    /// directional shadow map and the supersample blit), then reset the
-    /// renderer to empty after the last step. Each step compiles at most a
-    /// couple of programs so a caller that yields between steps never holds the
-    /// main thread for the whole warm-up. Returns whether more steps remain.
+    /// on a tiny 8×8 synthetic scene (no-shadow and shadowed solid, edge and
+    /// line shaders, ground contact shadow, directional shadow map, legend
+    /// decals and supersample blit), then reset the renderer to empty after
+    /// the last step. Each step compiles at most a couple of programs so a
+    /// caller that yields between steps never holds the main thread for the
+    /// whole warm-up. Returns whether more steps remain.
     #[wasm_bindgen(js_name = warmProgramsStep)]
     pub fn warm_programs_step(&mut self, step: u32) -> Result<bool, JsValue> {
         let _span = PerfSpan::new("bs:warm_programs");
         match step {
             0 => self.warm_stage_scene()?,
-            1 => self.flush_directional_shadow(),
-            2 => {
+            // Steps 1..=4 run before `flush_directional_shadow`, so `self.light`
+            // has no shadow map and compiles the no-shadow variants used by
+            // live preview, section view and wireframe.
+            1 => self.warm_draw_solids(true),
+            2 => self.warm_draw_solids(false),
+            3 => self.warm_draw(self.objects.iter().filter_map(|o| o.edges.as_ref()).take(1)),
+            4 => self.warm_draw(self.objects.iter().filter_map(|o| o.lines.as_ref())),
+            5 => self.flush_directional_shadow(),
+            6 => {
                 let target = RenderTarget::screen(&self.context, self.width, self.height);
                 let scissor = self.camera.viewport().into();
                 target.clear_partially(scissor, ClearState::color_and_depth(0., 0., 0., 0., 1.));
                 self.ground
                     .render(&target, &self.camera, self.fov_y_degrees);
             }
-            // Vertex-coloured board, then the plain bodies: two solid programs.
-            3 | 4 => {
-                let solids = self
-                    .objects
-                    .iter()
-                    .filter(|o| o.object.geometry.has_colors() == (step == 3))
-                    .map(|o| &o.object);
-                self.warm_draw(solids);
-            }
-            5 => self.warm_draw(self.objects.iter().filter_map(|o| o.edges.as_ref()).take(1)),
-            6 => self.warm_draw(self.objects.iter().filter_map(|o| o.lines.as_ref())),
-            7 => self.prepare_legend_program()?,
+            // Steps 7..=10 warm the shadowed programs after the depth map exists.
+            7 => self.warm_draw_solids(true),
+            8 => self.warm_draw_solids(false),
+            9 => self.warm_draw(self.objects.iter().filter_map(|o| o.edges.as_ref()).take(1)),
+            10 => self.warm_draw(self.objects.iter().filter_map(|o| o.lines.as_ref())),
+            11 => self.prepare_legend_program()?,
             _ => self.warm_finish(),
         }
         Ok(step + 1 < WARM_PROGRAM_STEPS)
+    }
+
+    fn warm_draw_solids(&self, has_colors: bool) {
+        let solids = self
+            .objects
+            .iter()
+            .filter(|o| o.object.geometry.has_colors() == has_colors)
+            .map(|o| &o.object);
+        self.warm_draw(solids);
     }
 
     /// Draw `objects` once into the canvas with the scene lights.
@@ -1339,6 +1494,7 @@ impl Renderer {
                 base_transform: Mat4::identity(),
                 pcb_placed: false,
                 mesh: Rc::new(mesh),
+                template: None,
                 color,
                 roughness: 0.78,
                 metallic: 0.0,
@@ -1771,24 +1927,46 @@ impl Renderer {
         let mut best_order = usize::MAX;
         let mut picked: Option<&str> = None;
         let mut picked_handle = false;
-        for (handle_idx, object) in self
-            .handles
-            .iter()
-            .filter(|o| o.visible)
-            .enumerate()
-            .map(|(i, o)| (Some(i), o))
-            .chain(self.pickable_objects().map(|o| (None, o)))
-        {
-            if picked_handle && object.handle_length.is_none() {
-                break;
+        let test_triangle = |local_origin: Vec3,
+                             local_direction: Vec3,
+                             world_transform: Mat4,
+                             identity_pose: bool,
+                             offset: f32,
+                             order: usize,
+                             triangle: &[Vec3; 3],
+                             nearest: &mut f32,
+                             best_order: &mut usize|
+         -> bool {
+            let Some(distance) =
+                pick_triangle_distance(local_origin, local_direction, triangle, *nearest)
+            else {
+                return false;
+            };
+            if !is_better_pick(distance, order, *nearest, *best_order) {
+                return false;
             }
-            let order = handle_idx.unwrap_or(object.scene_order);
+            let p = local_origin + local_direction * distance;
+            if section.is_some_and(|plane| {
+                let world = if identity_pose {
+                    p
+                } else {
+                    (world_transform * p.extend(1.)).truncate()
+                } + Vec3::new(0., 0., offset);
+                world.dot(plane.truncate()) > plane.w
+            }) {
+                return false;
+            }
+            *nearest = distance;
+            *best_order = order;
+            true
+        };
+
+        for (handle_idx, object) in self.handles.iter().filter(|o| o.visible).enumerate() {
             let offset =
                 exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
-            // Fast path: identity transforms need no ray transform at all.
             let world_transform = object.world_transform();
             let identity_pose = world_transform == Mat4::identity();
-            let (origin, direction) = if identity_pose {
+            let (local_origin, local_direction) = if identity_pose {
                 (origin - Vec3::new(0., 0., offset), direction)
             } else {
                 let Some(inverse) = world_transform.invert() else {
@@ -1800,123 +1978,210 @@ impl Renderer {
                 )
             };
             if let Some((min, max)) = object.local_aabb
-                && !ray_intersects_aabb(origin, direction, min, max, nearest)
+                && !ray_intersects_aabb(local_origin, local_direction, min, max, nearest)
             {
                 continue;
             }
-            let triangles = object.triangles();
-            // Large objects walk lazily built 64-triangle AABB chunks so most
-            // of the soup is rejected without per-triangle tests.
-            if triangles.len() > 500 {
-                let chunks = object
-                    .pick_chunks
-                    .get_or_init(|| build_pick_chunks(triangles));
-                for chunk in chunks {
-                    if !ray_intersects_aabb(origin, direction, chunk.min, chunk.max, nearest) {
-                        continue;
-                    }
-                    for triangle in &triangles[chunk.start..chunk.end] {
-                        if let Some(distance) =
-                            pick_triangle_distance(origin, direction, triangle, nearest)
-                            && is_better_pick(distance, order, nearest, best_order)
-                        {
-                            let p = origin + direction * distance;
-                            if section.is_some_and(|plane| {
-                                let world = if identity_pose {
-                                    p
-                                } else {
-                                    (world_transform * p.extend(1.)).truncate()
-                                } + Vec3::new(0., 0., offset);
-                                world.dot(plane.truncate()) > plane.w
-                            }) {
-                                continue;
-                            }
-                            nearest = distance;
-                            best_order = order;
-                            picked = Some(&object.id);
-                            picked_handle = object.handle_length.is_some();
-                        }
-                    }
-                }
-                continue;
-            }
-            for triangle in triangles {
-                if let Some(distance) = pick_triangle_distance(origin, direction, triangle, nearest)
-                    && is_better_pick(distance, order, nearest, best_order)
-                {
-                    let p = origin + direction * distance;
-                    if section.is_some_and(|plane| {
-                        let world = if identity_pose {
-                            p
-                        } else {
-                            (world_transform * p.extend(1.)).truncate()
-                        } + Vec3::new(0., 0., offset);
-                        world.dot(plane.truncate()) > plane.w
-                    }) {
-                        continue;
-                    }
-                    nearest = distance;
-                    best_order = order;
+            for triangle in object.triangles() {
+                if test_triangle(
+                    local_origin,
+                    local_direction,
+                    world_transform,
+                    identity_pose,
+                    offset,
+                    handle_idx,
+                    triangle,
+                    &mut nearest,
+                    &mut best_order,
+                ) {
                     picked = Some(&object.id);
-                    picked_handle = object.handle_length.is_some();
+                    picked_handle = true;
                 }
             }
         }
-        if !picked_handle {
-            for batch in &self.batches {
-                if !batch.render_object.visible {
+        if picked_handle {
+            return picked.map(str::to_owned);
+        }
+
+        enum PickTarget<'a> {
+            Object(&'a RenderObject),
+            BatchMember(&'a MeshBatch, &'a BatchMember),
+        }
+        struct PickCandidate<'a> {
+            t_min: f32,
+            order: usize,
+            target: PickTarget<'a>,
+            local_origin: Vec3,
+            local_direction: Vec3,
+            world_transform: Mat4,
+            identity_pose: bool,
+            offset: f32,
+        }
+        let mut candidates: Vec<PickCandidate<'_>> = Vec::new();
+        for object in self.pickable_objects() {
+            let offset =
+                exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
+            let world_transform = object.world_transform();
+            let identity_pose = world_transform == Mat4::identity();
+            let (local_origin, local_direction) = if identity_pose {
+                (origin - Vec3::new(0., 0., offset), direction)
+            } else {
+                let Some(inverse) = world_transform.invert() else {
                     continue;
-                }
-                let offset = exploded_view_offset(
-                    &self.state.view,
-                    batch.explode,
-                    self.state.explode_amount,
-                );
-                let world_transform = batch.base_transform;
-                let identity_pose = world_transform == Mat4::identity();
-                let (local_origin, local_direction) = if identity_pose {
-                    (origin - Vec3::new(0., 0., offset), direction)
-                } else {
-                    let Some(inverse) = world_transform.invert() else {
+                };
+                (
+                    (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate(),
+                    (inverse * direction.extend(0.)).truncate(),
+                )
+            };
+            let t_min = match object.local_aabb {
+                Some((min, max)) => {
+                    let Some(t) = ray_aabb_t_min(local_origin, local_direction, min, max, nearest)
+                    else {
                         continue;
                     };
-                    (
-                        (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate(),
-                        (inverse * direction.extend(0.)).truncate(),
-                    )
+                    t
+                }
+                None => 0.0,
+            };
+            candidates.push(PickCandidate {
+                t_min,
+                order: object.scene_order,
+                target: PickTarget::Object(object),
+                local_origin,
+                local_direction,
+                world_transform,
+                identity_pose,
+                offset,
+            });
+        }
+        for batch in &self.batches {
+            if !batch.render_object.visible {
+                continue;
+            }
+            let offset =
+                exploded_view_offset(&self.state.view, batch.explode, self.state.explode_amount);
+            let world_transform = batch.base_transform;
+            let identity_pose = world_transform == Mat4::identity();
+            let (local_origin, local_direction) = if identity_pose {
+                (origin - Vec3::new(0., 0., offset), direction)
+            } else {
+                let Some(inverse) = world_transform.invert() else {
+                    continue;
                 };
-                if let Some((min, max)) = batch.render_object.local_aabb
-                    && !ray_intersects_aabb(local_origin, local_direction, min, max, nearest)
-                {
+                (
+                    (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate(),
+                    (inverse * direction.extend(0.)).truncate(),
+                )
+            };
+            if let Some((min, max)) = batch.render_object.local_aabb
+                && ray_aabb_t_min(local_origin, local_direction, min, max, nearest).is_none()
+            {
+                continue;
+            }
+            for member in &batch.members {
+                if !member.visible || member.excluded {
                     continue;
                 }
-                for member in &batch.members {
-                    if !member.visible || member.excluded {
-                        continue;
+                let t_min = match member.local_aabb {
+                    Some((min, max)) => {
+                        let Some(t) =
+                            ray_aabb_t_min(local_origin, local_direction, min, max, nearest)
+                        else {
+                            continue;
+                        };
+                        t
                     }
-                    if let Some((min, max)) = member.local_aabb
-                        && !ray_intersects_aabb(local_origin, local_direction, min, max, nearest)
-                    {
-                        continue;
-                    }
-                    for triangle in &batch.all_triangles[member.tri_range.clone()] {
-                        if let Some(distance) =
-                            pick_triangle_distance(local_origin, local_direction, triangle, nearest)
-                            && is_better_pick(distance, member.scene_order, nearest, best_order)
-                        {
-                            let p = local_origin + local_direction * distance;
-                            if section.is_some_and(|plane| {
-                                let world = if identity_pose {
-                                    p
-                                } else {
-                                    (world_transform * p.extend(1.)).truncate()
-                                } + Vec3::new(0., 0., offset);
-                                world.dot(plane.truncate()) > plane.w
-                            }) {
+                    None => 0.0,
+                };
+                candidates.push(PickCandidate {
+                    t_min,
+                    order: member.scene_order,
+                    target: PickTarget::BatchMember(batch, member),
+                    local_origin,
+                    local_direction,
+                    world_transform,
+                    identity_pose,
+                    offset,
+                });
+            }
+        }
+        candidates.sort_unstable_by(|a, b| {
+            a.t_min
+                .total_cmp(&b.t_min)
+                .then_with(|| a.order.cmp(&b.order))
+        });
+
+        for candidate in candidates {
+            if candidate.t_min > nearest {
+                break;
+            }
+            match candidate.target {
+                PickTarget::Object(object) => {
+                    let triangles = object.triangles();
+                    // Large objects walk lazily built 64-triangle AABB chunks so most
+                    // of the soup is rejected without per-triangle tests.
+                    if triangles.len() > 500 {
+                        let chunks = object
+                            .pick_chunks
+                            .get_or_init(|| build_pick_chunks(triangles));
+                        for chunk in chunks {
+                            if !ray_intersects_aabb(
+                                candidate.local_origin,
+                                candidate.local_direction,
+                                chunk.min,
+                                chunk.max,
+                                nearest,
+                            ) {
                                 continue;
                             }
-                            nearest = distance;
-                            best_order = member.scene_order;
+                            for triangle in &triangles[chunk.start..chunk.end] {
+                                if test_triangle(
+                                    candidate.local_origin,
+                                    candidate.local_direction,
+                                    candidate.world_transform,
+                                    candidate.identity_pose,
+                                    candidate.offset,
+                                    candidate.order,
+                                    triangle,
+                                    &mut nearest,
+                                    &mut best_order,
+                                ) {
+                                    picked = Some(&object.id);
+                                }
+                            }
+                        }
+                    } else {
+                        for triangle in triangles {
+                            if test_triangle(
+                                candidate.local_origin,
+                                candidate.local_direction,
+                                candidate.world_transform,
+                                candidate.identity_pose,
+                                candidate.offset,
+                                candidate.order,
+                                triangle,
+                                &mut nearest,
+                                &mut best_order,
+                            ) {
+                                picked = Some(&object.id);
+                            }
+                        }
+                    }
+                }
+                PickTarget::BatchMember(batch, member) => {
+                    for triangle in &batch.all_triangles[member.tri_range.clone()] {
+                        if test_triangle(
+                            candidate.local_origin,
+                            candidate.local_direction,
+                            candidate.world_transform,
+                            candidate.identity_pose,
+                            candidate.offset,
+                            candidate.order,
+                            triangle,
+                            &mut nearest,
+                            &mut best_order,
+                        ) {
                             picked = Some(&member.id);
                         }
                     }
@@ -2037,8 +2302,47 @@ fn mesh_positions(mesh: &CpuMesh) -> &[Vec3] {
     positions
 }
 
+fn ray_aabb_t_min(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3, max_t: f32) -> Option<f32> {
+    const EPS: f32 = 1e-4;
+    let mut t_min = 0.0_f32;
+    let mut t_max = max_t;
+    for (o, d, lo, hi) in [
+        (origin.x, direction.x, min.x - EPS, max.x + EPS),
+        (origin.y, direction.y, min.y - EPS, max.y + EPS),
+        (origin.z, direction.z, min.z - EPS, max.z + EPS),
+    ] {
+        if d.abs() < 1e-12 {
+            if o < lo || o > hi {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t0 = (lo - o) * inv;
+            let mut t1 = (hi - o) * inv;
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            t_min = t_min.max(t0);
+            t_max = t_max.min(t1);
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    Some(t_min)
+}
+
+fn mesh_triangle_count(mesh: &CpuMesh) -> usize {
+    match &mesh.indices {
+        Indices::None => mesh_positions(mesh).len() / 3,
+        Indices::U8(indices) => indices.len() / 3,
+        Indices::U16(indices) => indices.len() / 3,
+        Indices::U32(indices) => indices.len() / 3,
+    }
+}
+
 fn mesh_triangles(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
-    let mut triangles = Vec::new();
+    let mut triangles = Vec::with_capacity(mesh_triangle_count(mesh));
     for_each_triangle(mesh, |triangle| triangles.push(triangle));
     triangles
 }
@@ -2070,6 +2374,7 @@ fn is_wall_triangle([a, b, c]: &[Vec3; 3]) -> bool {
 }
 
 /// `mesh_triangles` minus wall triangles.
+#[cfg(test)]
 fn mesh_triangles_without_walls(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
     let mut kept = Vec::new();
     for_each_triangle(mesh, |triangle| {
@@ -2083,6 +2388,30 @@ fn mesh_triangles_without_walls(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
 fn mesh_fingerprint(object: &SceneObject) -> MeshFingerprint {
     if let Some(fingerprint) = object.cached_fingerprint {
         return fingerprint;
+    }
+    if let Some(tpl) = &object.template {
+        let mut geom_hash = std::collections::hash_map::DefaultHasher::new();
+        tpl.template.geometry_hash.hash(&mut geom_hash);
+        tpl.transform_bits.hash(&mut geom_hash);
+        let mut attr_hash = std::collections::hash_map::DefaultHasher::new();
+        tpl.template.attributes_hash.hash(&mut attr_hash);
+        tpl.transform_bits.hash(&mut attr_hash);
+        if tpl.has_instance_lines {
+            true.hash(&mut attr_hash);
+            hash_vectors(&mut attr_hash, &object.lines);
+        } else {
+            false.hash(&mut attr_hash);
+        }
+        let c = object.color;
+        return MeshFingerprint {
+            geometry: geom_hash.finish(),
+            attributes: attr_hash.finish(),
+            material: [
+                u32::from_le_bytes([c.r, c.g, c.b, c.a]),
+                object.roughness.to_bits(),
+                object.metallic.to_bits(),
+            ],
+        };
     }
     let geometry = object.geometry_hash.unwrap_or_else(|| {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
