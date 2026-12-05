@@ -512,17 +512,23 @@ fn case_preparation_accounts_for_the_same_below_module_extent_and_function_openi
         (bottom["body"]["z"].as_f64().unwrap() + 9.2).abs() < 1e-9,
         "Module bottom −6.2, authored service 1 and bottom thickness 2 must produce bottom −9.2"
     );
-    let opening = arr(&bottom["body"]["openings"])
+    let opening = arr(&bottom["body"]["ops"])
         .iter()
-        .find(|o| o["points"].as_array().is_some_and(|p| p.len() == 4))
+        .find(|op| {
+            op["op"] == "subtract-prism"
+                && op["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("opening:"))
+                && op["ring"]["segments"]
+                    .as_array()
+                    .is_some_and(|s| s.len() == 4)
+        })
         .unwrap();
-    let points = arr(&opening["points"]);
-    assert!(
-        points
-            .iter()
-            .all(|p| (p["x"].as_f64().unwrap().abs() - 3.0).abs() < 1e-9
-                && (p["y"].as_f64().unwrap().abs() - 3.0).abs() < 1e-9)
-    );
+    let segments = arr(&opening["ring"]["segments"]);
+    assert!(segments.iter().all(|s| {
+        (s["end"]["x"].as_f64().unwrap().abs() - 3.0).abs() < 1e-9
+            && (s["end"]["y"].as_f64().unwrap().abs() - 3.0).abs() < 1e-9
+    }));
     assert!(
         (resolved["assembly"]["modules"][0]["board"][0]["z"]
             .as_f64()

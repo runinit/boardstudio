@@ -35,18 +35,22 @@ fn explicit_module_support_becomes_a_preparable_case_boss() {
         .iter()
         .find(|body| body["body"]["id"] == "bottom")
         .unwrap();
-    let boss = bottom["body"]["mounts"]
-        .as_array()
-        .unwrap()
+    let ops = bottom["body"]["ops"].as_array().unwrap();
+    let boss = ops
         .iter()
-        .find(|mount| mount["id"] == "module:module-1:mh1")
+        .find(|op| op["id"] == "boss:module:module-1:mh1")
         .unwrap();
-    assert_eq!(boss["kind"], "boss");
+    assert_eq!(boss["op"], "union-cylinder");
     assert!(boss["at"]["x"].as_f64().unwrap().abs() < 1e-8);
     assert!(boss["at"]["y"].as_f64().unwrap().abs() < 1e-8);
-    assert!((boss["holeDiameter"].as_f64().unwrap() - 2.2).abs() < 1e-8);
-    assert!((boss["bossDiameter"].as_f64().unwrap() - 6.0).abs() < 1e-8);
-    assert!((boss["height"].as_f64().unwrap() - 1.0).abs() < 1e-8);
+    assert!((boss["radius"].as_f64().unwrap() - 3.0).abs() < 1e-8);
+    assert!(((boss["zMax"].as_f64().unwrap() - boss["zMin"].as_f64().unwrap()) - 1.0).abs() < 1e-8);
+    let hole = ops
+        .iter()
+        .find(|op| op["id"] == "hole:module:module-1:mh1")
+        .unwrap();
+    assert_eq!(hole["op"], "subtract-cylinder");
+    assert!((hole["radius"].as_f64().unwrap() - 1.1).abs() < 1e-8);
     assert!((bottom["body"]["z"].as_f64().unwrap() + 9.2).abs() < 1e-8);
     let prepared = request(
         &mut CoreEngine::new(),
@@ -58,14 +62,13 @@ fn explicit_module_support_becomes_a_preparable_case_boss() {
         .unwrap()
         .iter()
         .find(|body| body["body"]["id"] == "bottom")
-        .unwrap()["regions"]
+        .unwrap()["body"]["ops"]
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|region| region["mounts"].as_array().unwrap())
-        .find(|mount| mount["id"] == "module:module-1:mh1")
+        .find(|op| op["id"] == "boss:module:module-1:mh1")
         .unwrap();
-    assert_eq!(prepared_boss["kind"], "boss");
+    assert_eq!(prepared_boss["op"], "union-cylinder");
 }
 
 #[test]
@@ -193,15 +196,9 @@ fn internal_gasket_keeps_the_fixed_module_support_on_the_final_floor() {
         .iter()
         .find(|b| b["body"]["id"] == "bottom")
         .unwrap();
-    assert!(
-        bottom["regions"][0]["mounts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|mount| {
-                mount["id"] == "module:module-1:mh1"
-                    && mount["kind"] == "boss"
-                    && mount["height"] == 1.0
-            })
-    );
+    assert!(bottom["body"]["ops"].as_array().unwrap().iter().any(|op| {
+        op["id"] == "boss:module:module-1:mh1"
+            && op["op"] == "union-cylinder"
+            && ((op["zMax"].as_f64().unwrap() - op["zMin"].as_f64().unwrap()) - 1.0).abs() < 1e-8
+    }));
 }
