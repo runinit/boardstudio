@@ -52,12 +52,12 @@ def protocol(source=OFFLINE_RS):
     return names
 
 
-def stage(directory: Path, build) -> None:
+def stage(directory: Path, build, asset=ASSET) -> None:
     """Write the shell and (re)embed a worker with a fresh manifest version."""
     site = directory / "boardstudio"
     site.mkdir(parents=True, exist_ok=True)
     (site / "index.html").write_text(INDEX)
-    (site / "app.txt").write_text(ASSET)
+    (site / "app.txt").write_text(asset)
     build.embed_offline_worker(site)
 
 
@@ -82,7 +82,10 @@ def handler_for(directory: Path, network: Network):
             super().do_GET()
 
         def end_headers(self):
-            browser_tools.send_isolation_headers(self, resource=False, no_store=True)
+            cacheable = urlsplit(self.path).path == SCOPE + "app.txt"
+            browser_tools.send_isolation_headers(self, resource=False, no_store=not cacheable)
+            if cacheable:
+                self.send_header("Cache-Control", "public, max-age=3600")
             super().end_headers()
 
         def log_message(self, *_args):
@@ -149,7 +152,8 @@ def smoke(browser, url, directory, network, build, names):
         network.offline = False
     print("PASS offline navigation and fetch come from the cache", flush=True)
 
-    stage(directory, build)  # a newer worker version, byte-different from the active one
+    updated_asset = "updated shell asset"
+    stage(directory, build, updated_asset)
     browser.execute_async("const done = arguments[0]; navigator.serviceWorker.getRegistration('/boardstudio/')"
                           ".then(r => r.update()).then(() => done(true), e => done(String(e)));")
     wait_for(lambda: browser.execute_async("""const done = arguments[0];
@@ -157,6 +161,14 @@ def smoke(browser, url, directory, network, build, names):
              "the new worker to wait")
     old_names = cache_state(browser)["names"]
     require(len(old_names) == 2, f"the waiting build must keep the active cache: {old_names}")
+    new_names = [name for name in old_names if name != first["names"][0]]
+    cached_asset = browser.execute_async("""
+        const [cacheName, assetUrl, done] = arguments;
+        caches.open(cacheName).then(cache => cache.match(assetUrl))
+            .then(response => response?.text()).then(done, error => done(String(error)));
+        """, new_names[0], SCOPE + "app.txt")
+    require(cached_asset == updated_asset, f"update precached stale shell asset {cached_asset!r}")
+    print("PASS update precaches fresh bytes for the same HTTP-cacheable URL", flush=True)
 
     # A second window blocks adoption; the waiting worker keeps waiting.
     first_window = browser.command("GET", "/window")
@@ -180,7 +192,6 @@ def smoke(browser, url, directory, network, build, names):
         return False
 
     wait_for(accepted, "the sole window to be allowed to adopt")
-    new_names = [name for name in old_names if name != first["names"][0]]
     wait_for(lambda: cache_state(browser)["names"] == new_names, "old caches to be cleaned after adoption")
     print("PASS Update Now adopts the waiting worker and prunes the old cache", flush=True)
 

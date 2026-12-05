@@ -6,7 +6,8 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::{
     Cache, Client, ClientQueryOptions, ClientType, ExtendableEvent, ExtendableMessageEvent,
-    FetchEvent, MessagePort, Request, RequestDestination, Response, ServiceWorkerGlobalScope,
+    FetchEvent, MessagePort, Request, RequestCache, RequestDestination, RequestInit, Response,
+    ServiceWorkerGlobalScope,
 };
 
 thread_local! {
@@ -56,7 +57,18 @@ async fn open_cache(name: &str) -> Result<Cache, JsValue> {
 async fn install_policy(cache_name: String, files: Array) -> Result<JsValue, JsValue> {
     // The active worker retains its cache until its clients close.
     let cache = open_cache(&cache_name).await?;
-    JsFuture::from(cache.add_all_with_str_sequence(files.as_ref())).await
+    // Stable asset URLs can still have old responses in the browser's HTTP cache.
+    let options = RequestInit::new();
+    options.set_cache(RequestCache::Reload);
+    let requests = Array::new();
+    for file in files.iter() {
+        let url = file
+            .as_string()
+            .ok_or_else(|| JsValue::from_str("precache URL must be a string"))?;
+        let request = Request::new_with_str_and_init(&url, &options)?;
+        requests.push(request.as_ref());
+    }
+    JsFuture::from(cache.add_all_with_request_sequence(requests.as_ref())).await
 }
 
 async fn activate_policy(prefix: String, active_name: String) -> Result<JsValue, JsValue> {

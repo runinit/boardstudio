@@ -792,14 +792,6 @@ pub fn arm_before_unload(
 ) {
 }
 
-/// No service worker natively.
-pub fn spawn_offline_registration(
-    _scheduler: &TaskScheduler,
-    _scope: &'static str,
-    _on_error: impl FnOnce(String) + 'static,
-) {
-}
-
 /// No animation frames natively; tests drive `gesture_frame` explicitly.
 pub fn request_frame(_callback: impl FnMut(f64) + 'static) -> Result<Option<Frame>, String> {
     Ok(None)

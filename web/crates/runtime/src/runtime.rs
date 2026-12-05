@@ -291,6 +291,8 @@ pub struct Runtime {
     dirty_notifier: RefCell<Option<DirtyNotifier>>,
     status: RefCell<RuntimeReport>,
     notifications: RefCell<Vec<RuntimeNotification>>,
+    #[cfg(target_arch = "wasm32")]
+    offline_watch: RefCell<Option<boardstudio_web_host::host::OfflineWatch>>,
     embed_used_models: Cell<bool>,
     storage: state::StorageState,
     workers: state::CadWorkerPool,
@@ -595,6 +597,8 @@ impl Runtime {
                 "Open a saved keyboard or an editable demo copy.",
             )),
             notifications: RefCell::default(),
+            #[cfg(target_arch = "wasm32")]
+            offline_watch: RefCell::default(),
             embed_used_models: Cell::new(true),
             storage,
             workers: Default::default(),
@@ -640,14 +644,32 @@ impl Runtime {
         }
         // Test servers do not serve the release service worker, so registering it only races
         // a 404 report against whatever status the test is observing.
-        #[cfg(not(any(test, feature = "test-support")))]
+        #[cfg(all(target_arch = "wasm32", not(any(test, feature = "test-support"))))]
         if let Ok(prefix) = platform::deployment_prefix() {
             let weak = Rc::downgrade(&runtime);
-            platform::spawn_offline_registration(&runtime.scheduler, prefix, move |error| {
-                if let Some(runtime) = weak.upgrade() {
-                    runtime.report(format!("Offline setup failed; this keyboard still needs an online connection: {error}"));
-                }
-            });
+            let observer = weak.clone();
+            platform::spawn_offline_registration(
+                &runtime.scheduler,
+                prefix,
+                move || {
+                    if let Some(runtime) = observer.upgrade() {
+                        runtime.notify_dirty(DirtySlices::NOTIFICATIONS);
+                    }
+                },
+                move |result| {
+                    if let Some(runtime) = weak.upgrade() {
+                        match result {
+                            Ok(watch) => {
+                                *runtime.offline_watch.borrow_mut() = Some(watch);
+                                runtime.notify_dirty(DirtySlices::NOTIFICATIONS);
+                            }
+                            Err(error) => runtime.report(format!(
+                                "Offline setup failed; this keyboard still needs an online connection: {error}"
+                            )),
+                        }
+                    }
+                },
+            );
         }
         if restore_active_project {
             let runtime_ref = Rc::downgrade(&runtime);
@@ -773,6 +795,10 @@ impl Runtime {
     /// Only the shell consumes this queue; reading it does not trigger another render.
     pub fn take_notifications(&self) -> Vec<RuntimeNotification> {
         crate::runtime_report::take_notifications(&self.notifications)
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub fn waiting_offline_worker(&self) -> Option<web_sys::ServiceWorker> {
+        self.offline_watch.borrow().as_ref()?.waiting_worker()
     }
     pub fn embed_used_models(&self) -> bool {
         self.embed_used_models.get()

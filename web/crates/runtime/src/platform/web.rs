@@ -310,15 +310,21 @@ pub fn arm_before_unload(
 
 /// Register the release service worker; test servers do not stage it, so the
 /// caller only arms this outside tests.
+#[cfg(not(any(test, feature = "test-support")))]
 pub fn spawn_offline_registration(
     scheduler: &TaskScheduler,
     scope: &'static str,
-    on_error: impl FnOnce(String) + 'static,
+    on_change: impl Fn() + 'static,
+    on_complete: impl FnOnce(Result<boardstudio_web_host::host::OfflineWatch, String>) + 'static,
 ) {
     scheduler.spawn(async move {
-        if let Err(error) = boardstudio_web_host::host::register_offline(scope).await {
-            on_error(format!("{error:?}"));
-        }
+        let watch = boardstudio_web_host::host::register_offline(scope)
+            .await
+            .and_then(|registration| {
+                boardstudio_web_host::host::OfflineWatch::new(registration, on_change)
+            })
+            .map_err(|error| format!("{error:?}"));
+        on_complete(watch);
     });
 }
 
