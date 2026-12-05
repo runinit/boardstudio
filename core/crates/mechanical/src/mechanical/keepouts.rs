@@ -296,28 +296,34 @@ impl KeepoutMap {
         z_min: f64,
         z_max: f64,
     ) -> bool {
+        self.any_overlap(points, bounds, |entry| {
+            entry.intersects_z_range(z_min, z_max)
+        })
+    }
+
+    pub(super) fn overlaps_excluding_owner(&self, points: &[Vec2], owner: Option<&str>) -> bool {
+        self.any_overlap(points, points_bounds(points), |entry| {
+            owner != Some(entry.owner.as_str())
+        })
+    }
+
+    fn any_overlap(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        accepts: impl Fn(&Keepout) -> bool,
+    ) -> bool {
+        let overlaps = |entry: &Keepout| accepts(entry) && entry.overlaps(points, bounds);
         let (lo, hi) = bounds;
         if !finite_bounds(lo, hi) || lo.x > hi.x || lo.y > hi.y {
-            return Self::overlaps_linear(&self.entries, points, bounds, z_min, z_max);
+            return self.entries.iter().any(overlaps);
         }
         let mut hit = false;
         self.for_each_candidate(lo, hi, |entry| {
-            hit = entry.intersects_z_range(z_min, z_max) && entry.overlaps(points, bounds);
+            hit = overlaps(entry);
             !hit
         });
         hit
-    }
-
-    fn overlaps_linear(
-        entries: &[Keepout],
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        z_min: f64,
-        z_max: f64,
-    ) -> bool {
-        entries
-            .iter()
-            .any(|entry| entry.intersects_z_range(z_min, z_max) && entry.overlaps(points, bounds))
     }
 
     /// Highest Z at which a battery covering `points` can sit without hitting
@@ -799,7 +805,9 @@ mod tests {
         z_min: f64,
         z_max: f64,
     ) -> bool {
-        KeepoutMap::overlaps_linear(map.entries(), points, bounds, z_min, z_max)
+        map.entries()
+            .iter()
+            .any(|entry| entry.intersects_z_range(z_min, z_max) && entry.overlaps(points, bounds))
     }
 
     fn linear_ceiling(
@@ -868,6 +876,11 @@ mod tests {
         populate(&mut map, 0.0, 6, 6);
         // 36 housings + 36 sockets + 12 pins + 1 mount circle.
         assert_eq!(map.entries().len() - base, 36 + 36 + 12 + 1);
+        let own_tab = rectangle(-1.0, -1.0, 1.0, 1.0);
+        assert!(map.overlaps_excluding_owner(&own_tab.points, None));
+        assert!(!map.overlaps_excluding_owner(&own_tab.points, Some("sw-0-0-0")));
+        let across_tab = rectangle(-1.0, -1.0, 20.0, 1.0);
+        assert!(map.overlaps_excluding_owner(&across_tab.points, Some("sw-0-0-0")));
         let probe = Vec2 { x: 9.5, y: 9.5 };
         assert_eq!(
             map.clear_circle_in_z_range(probe, 2.0, -10.0, 10.0, &[]),

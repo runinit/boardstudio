@@ -54,15 +54,6 @@ pub(super) fn reflect(candidate: &Candidate, axis: f64) -> Candidate {
     }
 }
 
-pub(super) fn nearest(candidates: &[Candidate], ideal: f64) -> Option<Candidate> {
-    candidates
-        .iter()
-        .min_by(|a, b| {
-            anchor_distance(a.anchor, ideal).total_cmp(&anchor_distance(b.anchor, ideal))
-        })
-        .cloned()
-}
-
 pub(super) fn keycap_envelopes(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,

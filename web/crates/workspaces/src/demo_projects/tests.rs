@@ -1018,7 +1018,7 @@ fn worker_board_packets_round_trip_the_two_case_demos() {
         case_preview::capture_native_preview, model_delivery::BoardPreviewRequest,
     };
     use boardstudio_web_worker_host::accepted_mechanical::{
-        MechanicalWorkerFrame, resolve_test_frame,
+        MechanicalWorkerFrame, decode_preview_metadata, resolve_test_frame,
     };
     use std::{borrow::Cow, sync::Arc};
 
@@ -1053,15 +1053,20 @@ fn worker_board_packets_round_trip_the_two_case_demos() {
         };
         let mut first = None;
         let binary = resolve_test_frame(&serde_json::to_vec(&frame).unwrap(), |preview| {
-            first = Some(serde_json::from_slice::<serde_json::Value>(&preview).unwrap());
+            first = Some(decode_preview_metadata(&preview).unwrap());
             Ok(())
         })
         .unwrap();
         let preview: PcbPreview = boardstudio_core::artifact::preview_pcb(*request).unwrap();
         let metadata = first.unwrap();
-        let mut expected_meta = serde_json::to_value(&preview).unwrap();
-        expected_meta.as_object_mut().unwrap().remove("surfaces");
-        assert_eq!(metadata, expected_meta, "{name} metadata");
+        assert_eq!(
+            metadata,
+            PcbPreview {
+                surfaces: Vec::new(),
+                ..preview.clone()
+            },
+            "{name} metadata"
+        );
 
         let contour_points = captured
             .contours

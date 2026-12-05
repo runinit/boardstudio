@@ -18,7 +18,7 @@ use {
         try_resolved_mechanical_cached,
     },
     boardstudio_web_host::accepted_mechanical::{
-        MechanicalResolution, MechanicalWorkerFrame, PreviewWithoutSurfaces,
+        MechanicalResolution, MechanicalWorkerFrame, decode_preview_metadata,
     },
     boardstudio_web_host::renderer_host::PendingBoardMeshes,
     js_sys::Uint8Array,
@@ -499,9 +499,7 @@ impl Runtime {
             }
             let _span = crate::perf::PerfSpan::new("bs:preview_pcb_decode");
             let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
-            let mut json = serde_json::Deserializer::from_slice(&bytes);
-            if let Ok(preview) = PreviewWithoutSurfaces::deserialize(&mut json)
-                && json.end().is_ok()
+            if let Ok(preview) = decode_preview_metadata(&bytes)
                 && preview.revision == revision
             {
                 *first_preview.borrow_mut() = Some(preview.clone());

@@ -219,7 +219,12 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             if !a.hole && !b.hole {
                 continue;
             }
-            if rings_touch(&a.points, bounds[index], &b.points, bounds[other]) {
+            if rings_touch(
+                &a.points,
+                bounds[index].as_ref(),
+                &b.points,
+                bounds[other].as_ref(),
+            ) {
                 add(
                     format!("intersection:{index}:{other}"),
                     Severity::Error,
@@ -233,25 +238,37 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
     findings
 }
 
-fn contact_bounds(points: &[Vec2]) -> Option<(Vec2, Vec2)> {
+struct ContactBounds {
+    min: Vec2,
+    max: Vec2,
+    axis_aligned: bool,
+}
+
+fn contact_bounds(points: &[Vec2]) -> Option<ContactBounds> {
     // With coordinates bounded by 2^16, each subtraction in the endpoint
     // projection has error below 2^-34 mm. Larger and nonfinite inputs use
     // the original distance loop.
     const MAX_COORDINATE: f64 = 65_536.0;
     let mut bounded = !points.is_empty();
-    let bounds = iter_bounds(points.iter().copied().inspect(|point| {
+    let (min, max) = iter_bounds(points.iter().copied().inspect(|point| {
         bounded &= point.x.abs() <= MAX_COORDINATE && point.y.abs() <= MAX_COORDINATE;
     }));
-    bounded.then_some(bounds)
+    bounded.then(|| ContactBounds {
+        min,
+        max,
+        axis_aligned: ring_edges(points).all(|(a, b)| a.x == b.x || a.y == b.y),
+    })
 }
 
 fn rings_touch(
     a: &[Vec2],
-    a_bounds: Option<(Vec2, Vec2)>,
+    a_bounds: Option<&ContactBounds>,
     b: &[Vec2],
-    b_bounds: Option<(Vec2, Vec2)>,
+    b_bounds: Option<&ContactBounds>,
 ) -> bool {
-    if let (Some((a_min, a_max)), Some((b_min, b_max))) = (a_bounds, b_bounds) {
+    if let (Some(a_bounds), Some(b_bounds)) = (a_bounds, b_bounds) {
+        let (a_min, a_max) = (a_bounds.min, a_bounds.max);
+        let (b_min, b_max) = (b_bounds.min, b_bounds.max);
         // The extra EPSILON covers rounding of the gap and of p - a - t * (b - a).
         // With t clamped to [0, 1], rounding of t * (b - a) cannot extend the edge.
         let separation = 2.0 * EPSILON;
@@ -260,6 +277,11 @@ fn rings_touch(
             || a_min.y - b_max.y > separation
             || b_min.y - a_max.y > separation;
         if separated {
+            // Axis-aligned edges use a single product for each cross sign.
+            // Both straddle tests can pass only if the intervals overlap.
+            if a_bounds.axis_aligned && b_bounds.axis_aligned {
+                return false;
+            }
             let crossing = if a.len() <= b.len() {
                 possible_crossing(a, b, b_min, b_max)
             } else {
@@ -413,12 +435,22 @@ mod tests {
         ] {
             let point = [Vec2 { x: gap, y: 0.0 }];
             assert_eq!(
-                rings_touch(&edge, contact_bounds(&edge), &point, contact_bounds(&point)),
+                rings_touch(
+                    &edge,
+                    contact_bounds(&edge).as_ref(),
+                    &point,
+                    contact_bounds(&point).as_ref()
+                ),
                 expected,
                 "gap {gap}"
             );
         }
-        assert!(!rings_touch(&edge, contact_bounds(&edge), &[], None));
+        assert!(!rings_touch(
+            &edge,
+            contact_bounds(&edge).as_ref(),
+            &[],
+            None
+        ));
     }
 
     #[test]
@@ -450,7 +482,7 @@ mod tests {
         ] {
             assert_eq!(ring_distance(a, b) <= EPSILON, expected);
             assert_eq!(
-                rings_touch(a, contact_bounds(a), b, contact_bounds(b)),
+                rings_touch(a, contact_bounds(a).as_ref(), b, contact_bounds(b).as_ref()),
                 expected
             );
         }

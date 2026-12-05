@@ -437,17 +437,22 @@ impl<'a> MechanicalResolver<'a> {
             } else {
                 return;
             };
+        let mut intersecting_z = component_volumes
+            .iter()
+            .filter(|(_, volume)| volume.z < plate_top && volume.z + volume.height > plate_bottom)
+            .peekable();
+        if intersecting_z.peek().is_none() {
+            return;
+        }
         // Even-odd fill preserves the apertures in the compiled plate profile.
         let material = crate::geometry2d::paths(&self.result.plate_contours);
-        for (part_id, volume) in component_volumes {
-            if volume.z < plate_top
-                && volume.z + volume.height > plate_bottom
-                && !crate::geometry::overlay(
-                    &material,
-                    &crate::geometry2d::polygon_path(&volume.points),
-                    crate::geometry::BooleanOverlayRule::Intersect,
-                )
-                .is_empty()
+        for (part_id, volume) in intersecting_z {
+            if !crate::geometry::overlay(
+                &material,
+                &crate::geometry2d::polygon_path(&volume.points),
+                crate::geometry::BooleanOverlayRule::Intersect,
+            )
+            .is_empty()
             {
                 self.issue(
                     &format!("component-plate:{part_id}"),

@@ -36,12 +36,7 @@ struct ClosureSitePolicy<'a> {
 
 impl InternalGasket<'_> {
     pub(super) fn clears_keepouts(&self, polygon: &[Vec2], owner: Option<&str>) -> bool {
-        let bounds = points_bounds(polygon);
-        !self
-            .keepouts
-            .entries()
-            .iter()
-            .any(|entry| owner != Some(entry.owner.as_str()) && entry.overlaps(polygon, bounds))
+        !self.keepouts.overlaps_excluding_owner(polygon, owner)
     }
 
     pub(super) fn pocket(&self, c: &Candidate, length: f64, width: f64) -> Vec<Vec2> {
@@ -129,10 +124,7 @@ impl InternalGasket<'_> {
         // ~300-candidate loop; the `overlaps` overlay runs only when the
         // land AABB actually intersects a cap AABB.
         let outer_half = std::slice::from_ref(&self.outer[index]);
-        let cap_bounds: Vec<(Vec2, Vec2)> = caps
-            .iter()
-            .map(|cap| crate::geometry2d::points_bounds(cap))
-            .collect();
+        let cap_bounds: Vec<(Vec2, Vec2)> = caps.iter().map(|cap| points_bounds(cap)).collect();
         let available: Vec<_> = candidates(&closure_ring, land_half + 1.)
             .into_iter()
             .filter(|c| {
@@ -140,7 +132,7 @@ impl InternalGasket<'_> {
                 if !contained(&land, outer_half) || overlaps(&land, &ring.points) {
                     return false;
                 }
-                let (land_min, land_max) = crate::geometry2d::points_bounds(&land);
+                let (land_min, land_max) = points_bounds(&land);
                 let hits_cap =
                     caps.iter()
                         .zip(cap_bounds.iter())
@@ -191,11 +183,14 @@ impl InternalGasket<'_> {
             }
             return Ok(());
         }
-        let available: Vec<_> = available
+        let mut available: Vec<_> = available
             .into_iter()
-            .filter(|candidate| {
-                let land = (policy.land_poly)(candidate, 0., self.settings.tolerance);
-                self.clears_keepouts(&land, None)
+            .filter_map(|candidate| {
+                let land = (policy.land_poly)(&candidate, 0., self.settings.tolerance);
+                self.clears_keepouts(&land, None).then(|| {
+                    let expanded_land = (policy.land_poly)(&candidate, 1., 0.);
+                    (candidate, expanded_land)
+                })
             })
             .collect();
         let (_, perimeter) = ring_edges(ring);
@@ -216,24 +211,25 @@ impl InternalGasket<'_> {
             CLOSURE_END_PREFERENCE_MM
         };
         let minimum_anchor_gap = 0.5 / closure_count as f64;
+        // Prune against each selected land once, retaining the original
+        // candidate order and the exact contact test for every remaining site.
+        let clear_land =
+            |available: &mut Vec<(Candidate, Vec<Vec2>)>, other_id: &str, other: &Candidate| {
+                let same_region = other_id.starts_with(prefix);
+                let occupied = (policy.land_poly)(other, 1., 0.);
+                available.retain(|(candidate, land)| {
+                    !(same_region
+                        && anchor_distance(candidate.anchor, other.anchor) < minimum_anchor_gap
+                        || overlaps(land, &occupied))
+                });
+            };
+        for (id, candidate) in closures.iter() {
+            clear_land(&mut available, id, candidate);
+        }
+        let placement = placement::ClosurePlacement::new(&closure_ring);
         for slot in 0..closure_count {
-            let clear: Vec<_> = available
-                .iter()
-                .filter(|c| {
-                    !closures.iter().any(|(other_id, other)| {
-                        (other_id.starts_with(prefix)
-                            && anchor_distance(c.anchor, other.anchor) < minimum_anchor_gap)
-                            || overlaps(
-                                &(policy.land_poly)(c, 1., 0.),
-                                &(policy.land_poly)(other, 1., 0.),
-                            )
-                    })
-                })
-                .cloned()
-                .collect();
-            let candidate = placement::closure(
-                &closure_ring,
-                &clear,
+            let candidate = placement.select(
+                available.iter().map(|(candidate, _)| candidate),
                 land_half + 1.,
                 slot as f64 / closure_count as f64,
                 end_search_radius,
@@ -244,7 +240,11 @@ impl InternalGasket<'_> {
                     policy.no_layout_label
                 )
             })?;
-            closures.push((format!("{prefix}{slot}"), candidate));
+            let id = format!("{prefix}{slot}");
+            if slot + 1 < closure_count {
+                clear_land(&mut available, &id, &candidate);
+            }
+            closures.push((id, candidate));
         }
         Ok(())
     }

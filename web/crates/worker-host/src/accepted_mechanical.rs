@@ -19,28 +19,10 @@ pub enum MechanicalWorkerFrame<'a> {
     },
 }
 
-// The first reply carries the usual metadata, with the expensive surfaces
-// reserved for the fallback request. The model type keeps its public wire format.
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "PcbPreview", rename_all = "camelCase")]
-pub struct PreviewWithoutSurfaces {
-    revision: u64,
-    thickness: f64,
-    contours: Vec<Contour>,
-    #[serde(skip)]
-    surfaces: Vec<PcbSurface>,
-    holes: Vec<Vec<Vec2>>,
-    models: Vec<PcbModel>,
-    diagnostics: Vec<String>,
-}
-
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
-#[derive(Serialize)]
-#[serde(transparent)]
-struct PreviewMetadata<'a>(#[serde(with = "PreviewWithoutSurfaces")] &'a PcbPreview);
-
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 mod board_packet;
+mod preview_metadata;
+pub use preview_metadata::decode_preview_metadata;
 
 #[derive(Serialize, Deserialize)]
 pub struct MechanicalRequest<'a> {
@@ -318,9 +300,7 @@ fn resolve_frame_with_cache(
             // contours can differ after export rounding and edge emission.
             let contours = request.contours.clone();
             let preview = preview_pcb(request.into_owned())?;
-            let metadata = serde_json::to_vec(&PreviewMetadata(&preview))
-                .map_err(|error| error.to_string())?;
-            send_preview(metadata)?;
+            send_preview(preview_metadata::encode_preview_metadata(&preview)?)?;
             let packet = board_packet::build(&preview, &contours, key)?;
             Ok((packet, false))
         }

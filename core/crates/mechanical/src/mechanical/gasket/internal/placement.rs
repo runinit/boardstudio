@@ -1,7 +1,6 @@
 //! Plan support groups on usable straight runs, independently of compass-side quotas.
 use super::super::shared::*;
 use super::constants::*;
-use super::tabs::nearest;
 use crate::geometry2d::{distance, scale};
 use crate::model::*;
 
@@ -124,45 +123,61 @@ pub(super) fn closure_ring(ring: &Contour) -> Contour {
     }
 }
 
-pub(super) fn closure(
-    ring: &Contour,
-    available: &[Candidate],
-    margin: f64,
-    target: f64,
-    end_search_radius: f64,
-) -> Option<Candidate> {
-    let region = Region {
-        id: String::new(),
-        key: String::new(),
-        tracks: tracks(ring, ""),
-    };
-    let runs = runs(&region);
-    let perimeter: f64 = runs.iter().map(|run| run.span).sum();
-    available
-        .iter()
-        .filter_map(|c| {
-            runs.iter().find_map(|run| {
-                let anchor = if c.anchor < run.start {
-                    c.anchor + 1.
-                } else {
-                    c.anchor
-                };
-                let along = (anchor - run.start) / (run.end - run.start) * run.span;
-                // Prefer nearby run ends, but never pull a target across a long
-                // side merely to keep that run free for pads.
-                let delta = (c.anchor - target).abs();
-                let target_distance = delta.min(1. - delta) * perimeter;
-                (run.span + LENGTH_EPSILON >= 30.
-                    && target_distance <= end_search_radius
-                    && along >= -LENGTH_EPSILON
-                    && along <= run.span + LENGTH_EPSILON
-                    && along.min(run.span - along) <= margin + 1. + LENGTH_EPSILON)
-                    .then_some((c, target_distance + run.span / 2.))
+pub(super) struct ClosurePlacement {
+    runs: Vec<Run>,
+    perimeter: f64,
+}
+
+impl ClosurePlacement {
+    pub(super) fn new(ring: &Contour) -> Self {
+        let region = Region {
+            id: String::new(),
+            key: String::new(),
+            tracks: tracks(ring, ""),
+        };
+        let runs = runs(&region);
+        let perimeter = runs.iter().map(|run| run.span).sum();
+        Self { runs, perimeter }
+    }
+
+    pub(super) fn select<'a>(
+        &self,
+        available: impl Iterator<Item = &'a Candidate> + Clone,
+        margin: f64,
+        target: f64,
+        end_search_radius: f64,
+    ) -> Option<Candidate> {
+        available
+            .clone()
+            .filter_map(|c| {
+                self.runs.iter().find_map(|run| {
+                    let anchor = if c.anchor < run.start {
+                        c.anchor + 1.
+                    } else {
+                        c.anchor
+                    };
+                    let along = (anchor - run.start) / (run.end - run.start) * run.span;
+                    // Prefer nearby run ends, but never pull a target across a long
+                    // side merely to keep that run free for pads.
+                    let delta = (c.anchor - target).abs();
+                    let target_distance = delta.min(1. - delta) * self.perimeter;
+                    (run.span + LENGTH_EPSILON >= 30.
+                        && target_distance <= end_search_radius
+                        && along >= -LENGTH_EPSILON
+                        && along <= run.span + LENGTH_EPSILON
+                        && along.min(run.span - along) <= margin + 1. + LENGTH_EPSILON)
+                        .then_some((c, target_distance + run.span / 2.))
+                })
             })
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(c, _)| c.clone())
-        .or_else(|| nearest(available, target))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(candidate, _)| candidate)
+            .or_else(|| {
+                available.min_by(|a, b| {
+                    anchor_distance(a.anchor, target).total_cmp(&anchor_distance(b.anchor, target))
+                })
+            })
+            .cloned()
+    }
 }
 
 fn side(candidate: &Candidate) -> usize {

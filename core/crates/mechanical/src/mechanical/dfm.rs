@@ -86,6 +86,17 @@ struct BodyCheck<'a> {
     findings: &'a mut Vec<Finding>,
 }
 
+fn bounds_can_narrow_web(a: (Vec2, Vec2), b: (Vec2, Vec2), web: f64) -> bool {
+    let ((a_min, a_max), (b_min, b_max)) = (a, b);
+    // Either axis alone can rule out most pairs on a dense plate. Keep the
+    // existing Euclidean bound and exact distance for nearby diagonal pairs.
+    !(a_min.x - b_max.x > web
+        || b_min.x - a_max.x > web
+        || a_min.y - b_max.y > web
+        || b_min.y - a_max.y > web
+        || bounds_min_distance(a, b) >= web)
+}
+
 impl BodyCheck<'_> {
     fn emit(&mut self, code: &str, feature: Option<&str>, severity: Severity, message: String) {
         let part_id = &self.body.id;
@@ -213,13 +224,13 @@ impl BodyCheck<'_> {
                 self.contour_hole(&feature, hole);
                 let mut web = ring_distance(hole, &region.outer);
                 for (j, other) in region.holes.iter().enumerate().skip(i + 1) {
-                    if bounds_min_distance(hole_bounds[i], hole_bounds[j]) >= web {
+                    if !bounds_can_narrow_web(hole_bounds[i], hole_bounds[j], web) {
                         continue;
                     }
                     web = web.min(ring_distance(hole, other));
                 }
                 for (k, cavity) in region.cavities.iter().enumerate() {
-                    if bounds_min_distance(hole_bounds[i], cavity_bounds[k]) >= web {
+                    if !bounds_can_narrow_web(hole_bounds[i], cavity_bounds[k], web) {
                         continue;
                     }
                     let gap = ring_distance(hole, &cavity.points);

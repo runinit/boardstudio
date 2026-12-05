@@ -554,8 +554,11 @@ impl Runtime {
 }
 
 const BASE_BODY_IPC_MS: f64 = 1.0;
-const COST_PER_SEGMENT_MS: f64 = 0.015;
-const COST_PER_OPERATION_MS: f64 = 0.15;
+// Fast preview processes thousands of switch and foam cutout segments in
+// milliseconds. body_work counts each cutout as an operation too, so both
+// weights must reflect the preview path to avoid paying for a cold WASM boot.
+const COST_PER_SEGMENT_MS: f64 = 0.0015;
+const COST_PER_OPERATION_MS: f64 = 0.006;
 
 fn body_role_affinity(body: &PreparedCaseIR, capacity: usize) -> usize {
     // Keep the same role on the same worker even when other roles disappear on edit.
@@ -1091,63 +1094,62 @@ mod tests {
     }
 
     #[test]
-    fn plan_preview_batches_avoids_cold_slots_until_work_exceeds_startup_cost() {
-        let light_bodies = [
-            synthetic_body("bottom", BodyRole::BottomCase, 120),
-            synthetic_body("top-case", BodyRole::TopCase, 100),
-            synthetic_body("plate", BodyRole::Plate, 80),
-            synthetic_body("plate-foam", BodyRole::Foam, 60),
-            synthetic_body("bottom-foam", BodyRole::Foam, 60),
-        ];
-        let light_refs = light_bodies.iter().collect::<Vec<_>>();
-        for warm_state in [WorkerSlotState::Ready, WorkerSlotState::Warming] {
-            let slots = [warm_state, WorkerSlotState::Cold, WorkerSlotState::Cold];
-            let planned = plan_preview_batches(&light_refs, &slots, 50.0);
-            assert_eq!(
-                planned[0].len(),
-                light_bodies.len(),
-                "light workload should stay on warm slot 0 ({warm_state:?})"
+    fn stress_plate_and_foam_use_warm_slots_at_200_and_625_keys() {
+        for cutouts in [200, 625] {
+            let mut bodies = vec![
+                synthetic_body("bottom", BodyRole::BottomCase, 320),
+                synthetic_body("top-case", BodyRole::TopCase, 280),
+            ];
+            for (id, role) in [
+                ("plate", BodyRole::Plate),
+                ("plate-foam", BodyRole::Foam),
+                ("bottom-foam", BodyRole::Foam),
+            ] {
+                let mut body = synthetic_body(id, role, 40);
+                body.regions[0].holes = vec![vec![Vec2::default(); 4]; cutouts];
+                bodies.push(body);
+            }
+            bodies.extend(
+                (0..7).map(|i| synthetic_body(&format!("gasket-{i}"), BodyRole::GasketElement, 40)),
             );
-            assert!(planned[1].is_empty(), "cold slot 1 should not be spawned");
-            assert!(planned[2].is_empty(), "cold slot 2 should not be spawned");
-        }
+            let refs = bodies.iter().collect::<Vec<_>>();
+            let all_indices = (0..bodies.len()).collect::<Vec<_>>();
+            let startup_ms = super::super::state::DEFAULT_CAD_WORKER_STARTUP_MS;
+            for warm in [WorkerSlotState::Ready, WorkerSlotState::Warming] {
+                let slots = [warm, WorkerSlotState::Cold, WorkerSlotState::Cold];
+                let [mut occupied, cold1, cold2]: [Vec<usize>; 3] =
+                    plan_preview_batches(&refs, &slots, startup_ms)
+                        .try_into()
+                        .unwrap();
+                occupied.sort_unstable();
+                assert_eq!(occupied, all_indices, "{cutouts} keys, {warm:?}");
+                assert!(cold1.is_empty() && cold2.is_empty());
+            }
 
-        // Medium workload (~80 ms, e.g. Split 42) stays on warm slot 0 because
-        // cold-slot spill requires exceeding 2 * startup_ms (100 ms) when a warm slot exists.
-        let medium_bodies = (0..20)
-            .map(|i| synthetic_body(&format!("medium-{i}"), BodyRole::GasketElement, 200))
-            .collect::<Vec<_>>();
-        let medium_refs = medium_bodies.iter().collect::<Vec<_>>();
-        let medium_total: f64 = medium_refs.iter().map(|b| estimate_body_cost_ms(b)).sum();
-        assert!(
-            medium_total > 50.0 && medium_total < 100.0,
-            "expected ~80 ms medium workload, got {medium_total}"
-        );
+            let ready = plan_preview_batches(&refs, &[WorkerSlotState::Ready; 3], startup_ms);
+            assert!(ready.iter().all(|batch| !batch.is_empty()));
+            let mut assigned = ready.into_iter().flatten().collect::<Vec<_>>();
+            assigned.sort_unstable();
+            assert_eq!(assigned, all_indices);
+        }
+    }
+
+    #[test]
+    fn plan_preview_batches_spills_only_work_above_twice_measured_startup() {
+        let startup_ms = 350.0;
         let slots = [
             WorkerSlotState::Ready,
             WorkerSlotState::Cold,
             WorkerSlotState::Cold,
         ];
-        let planned = plan_preview_batches(&medium_refs, &slots, 50.0);
-        assert_eq!(
-            planned[0].len(),
-            medium_bodies.len(),
-            "medium workload (~80 ms) should stay on warm slot 0"
-        );
-        assert!(planned[1].is_empty(), "cold slot 1 should not be spawned");
-        assert!(planned[2].is_empty(), "cold slot 2 should not be spawned");
-
-        // Heavy workload exceeding 2 * startup_ms (100 ms) spills onto cold slots.
-        let heavy_bodies = (0..10)
-            .map(|i| synthetic_body(&format!("heavy-{i}"), BodyRole::BottomCase, 1000))
-            .collect::<Vec<_>>();
-        let heavy_refs = heavy_bodies.iter().collect::<Vec<_>>();
-        let planned = plan_preview_batches(&heavy_refs, &slots, 50.0);
-        assert!(!planned[0].is_empty());
-        assert!(
-            !planned[1].is_empty() || !planned[2].is_empty(),
-            "heavy workload exceeding 2 * startup_ms should spill onto cold slots"
-        );
+        let body = synthetic_body("complex", BodyRole::BottomCase, 60_000);
+        let medium = [&body; 7];
+        let heavy = [&body; 10];
+        let medium_plan = plan_preview_batches(&medium, &slots, startup_ms);
+        assert_eq!(medium_plan[0].len(), medium.len());
+        assert!(medium_plan[1].is_empty() && medium_plan[2].is_empty());
+        let heavy_plan = plan_preview_batches(&heavy, &slots, startup_ms);
+        assert!(heavy_plan.iter().all(|batch| !batch.is_empty()));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::mechanical::profiles::transform_part_points;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 use boardstudio_contracts::Vec3;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -769,7 +770,7 @@ fn bands(
     bands
         .iter()
         .filter_map(|&band| {
-            let material = folder.next_material(clipper, |_| true)?;
+            let material = folder.next_material(clipper, |_, _| true)?;
             (!material.is_empty()).then_some((band, material))
         })
         .collect()
@@ -805,38 +806,6 @@ fn flush_union_batch(
     *profile = next;
 }
 
-/// Subtract one consecutive run of AABB-overlapping single-ring `Difference`
-/// cutters sequentially through the shared clipper. (Difference-of-union is
-/// geometrically equal, but a pre-union pass re-quantizes vertices and flips
-/// grazing clearances; see the note in the body.)
-fn flush_cut_batch(
-    clipper: &mut crate::geometry::OutlineClipper,
-    profile: &mut Vec<FloatPath>,
-    batch: &mut Vec<FloatPath>,
-) {
-    if batch.is_empty() {
-        return;
-    }
-    if profile.is_empty() {
-        batch.clear();
-        return;
-    }
-    // Apply the cutters sequentially, NOT as one pre-unioned NonZero batch:
-    // the extra union pass re-quantizes cutter vertices onto its own adapter
-    // grid, which flips grazing/tangent clearances (designed foam-to-wall
-    // contact at exactly the tolerance pad) into sliver intersections and
-    // false `mechanical:gasket-motion` collisions. Sequential differences
-    // through the shared clipper keep bit-parity with the original fold.
-    for cutter in batch.drain(..) {
-        let next = clipper
-            .difference(&*profile, std::slice::from_ref(&cutter))
-            .into_iter()
-            .flatten()
-            .collect();
-        *profile = next;
-    }
-}
-
 /// Running state of the ordered section fold behind [`section_material`].
 /// It is a pure function of the ordered sections pushed so far, so a clone
 /// taken after a prefix resumes any other band sharing that prefix with a
@@ -846,57 +815,52 @@ fn flush_cut_batch(
 struct Fold {
     profile: Vec<FloatPath>,
     union_batch: Vec<FloatPath>,
-    cut_batch: Vec<FloatPath>,
+    /// The broad phase for consecutive single-ring cuts uses the material's
+    /// bounds at the start of the run. Shrinking them after a cut could skip
+    /// an overlay that previously rounded the already-cut profile.
+    uncut_bounds: Option<(Vec2, Vec2)>,
 }
 
 impl Fold {
-    // Consecutive single-ring unions merge with NonZero fill. Consecutive
-    // single-ring differences still run in order through the cut batch.
-    // Multi-ring profiles (stock-with-holes, nested walls) keep the existing
-    // sequential even-odd path, which is agnostic to ring orientation and
-    // hole roles. Batch state always flushes in section order, so the result
-    // matches the sequential fold.
     fn push(&mut self, section: &Section, clipper: &mut crate::geometry::OutlineClipper) {
         let Self {
             profile,
             union_batch,
-            cut_batch,
+            uncut_bounds,
         } = self;
         if section.rule == BooleanOverlayRule::Union && section.profile.len() == 1 {
-            if !cut_batch.is_empty() {
-                flush_cut_batch(clipper, profile, cut_batch);
-            }
+            *uncut_bounds = None;
             union_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
             return;
         }
-        if section.rule == BooleanOverlayRule::Difference {
-            if profile.is_empty() && union_batch.is_empty() {
+        flush_union_batch(clipper, profile, union_batch);
+        if section.rule == BooleanOverlayRule::Difference
+            && let [ring] = section.profile.as_slice()
+        {
+            if profile.is_empty() {
                 return;
             }
-            if !union_batch.is_empty() {
-                flush_union_batch(clipper, profile, union_batch);
+            if uncut_bounds.is_none() {
+                *uncut_bounds = profile_bounds(profile);
             }
-            if section.profile.len() == 1 {
-                if profile.is_empty() {
-                    return;
-                }
-                if let (Some((lo, hi)), Some((slo, shi))) =
-                    (profile_bounds(profile), profile_bounds(&section.profile))
-                    && (shi.x <= lo.x || slo.x >= hi.x || shi.y <= lo.y || slo.y >= hi.y)
-                {
-                    // Subtracting a disjoint cutter is a no-op; skipping it also
-                    // avoids reordering the accumulated profile through the overlay.
-                    return;
-                }
-                cut_batch.push(crate::geometry::ensure_ccw(&section.profile[0]));
+            if let (Some((lo, hi)), Some((slo, shi))) =
+                (*uncut_bounds, profile_bounds(&section.profile))
+                && (shi.x <= lo.x || slo.x >= hi.x || shi.y <= lo.y || slo.y >= hi.y)
+            {
                 return;
             }
-        } else if !union_batch.is_empty() {
-            flush_union_batch(clipper, profile, union_batch);
+            // Complete each cut before checkpointing the shared band prefix.
+            // A pre-union pass would re-quantize cutter vertices and can turn
+            // grazing foam-to-wall contact into a reported collision.
+            let cutter = crate::geometry::ensure_ccw(ring);
+            *profile = clipper
+                .difference(&*profile, std::slice::from_ref(&cutter))
+                .into_iter()
+                .flatten()
+                .collect();
+            return;
         }
-        if !cut_batch.is_empty() {
-            flush_cut_batch(clipper, profile, cut_batch);
-        }
+        *uncut_bounds = None;
         if profile.is_empty() && section.rule == BooleanOverlayRule::Difference {
             return;
         }
@@ -911,12 +875,7 @@ impl Fold {
     }
 
     fn finish(mut self, clipper: &mut crate::geometry::OutlineClipper) -> Vec<FloatPath> {
-        if !self.union_batch.is_empty() {
-            flush_union_batch(clipper, &mut self.profile, &mut self.union_batch);
-        }
-        if !self.cut_batch.is_empty() {
-            flush_cut_batch(clipper, &mut self.profile, &mut self.cut_batch);
-        }
+        flush_union_batch(clipper, &mut self.profile, &mut self.union_batch);
         self.profile
     }
 }
@@ -999,7 +958,7 @@ impl<'a> BandFolder<'a> {
     fn next_material(
         &mut self,
         clipper: &mut crate::geometry::OutlineClipper,
-        mut may_hit: impl FnMut(&[FloatPath]) -> bool,
+        mut may_hit: impl FnMut(&[FloatPath], &mut crate::geometry::OutlineClipper) -> bool,
     ) -> Option<Vec<FloatPath>> {
         let index = self.next;
         self.next += 1;
@@ -1036,13 +995,10 @@ impl<'a> BandFolder<'a> {
                 self.checkpoints.push((step, fold.clone()));
             }
             if step == trailing_cuts {
-                // A union is always followed by a flush before any cut
-                // (`Fold::push`), so flushing here changes nothing and
-                // leaves the cut batch empty.
-                if !fold.union_batch.is_empty() {
-                    flush_union_batch(clipper, &mut fold.profile, &mut fold.union_batch);
-                }
-                if !may_hit(&fold.profile) {
+                // Flushing here is the same step that Fold::push performs
+                // before the first cut. Screen the resulting stock first.
+                flush_union_batch(clipper, &mut fold.profile, &mut fold.union_batch);
+                if !may_hit(&fold.profile, clipper) {
                     return None;
                 }
             }
@@ -1126,10 +1082,14 @@ fn sculpted_profile(body: &CaseBody, z: ZRange, mut profile: Vec<FloatPath>) -> 
     profile
 }
 
-fn world_band(body: &CaseBody, z: ZRange, profile: &[FloatPath]) -> (ZRange, Vec<FloatPath>) {
+fn world_band<'a>(
+    body: &CaseBody,
+    z: ZRange,
+    profile: Cow<'a, [FloatPath]>,
+) -> (ZRange, Cow<'a, [FloatPath]>) {
     let pose = body.pose;
     if pose.is_identity() {
-        return (z, profile.to_vec());
+        return (z, profile);
     }
     let transform = |[x, y]: [f64; 2], z| pose.transform_point(Vec3 { x, y, z });
     let (bottom, top) = (
@@ -1148,7 +1108,10 @@ fn world_band(body: &CaseBody, z: ZRange, profile: &[FloatPath]) -> (ZRange, Vec
                     .collect()
             })
             .collect();
-        return (ZRange::new(bottom.min(top), bottom.max(top)), footprint);
+        return (
+            ZRange::new(bottom.min(top), bottom.max(top)),
+            Cow::Owned(footprint),
+        );
     }
     // For a tilted attachment, project every prism corner into the world frame.
     // A convex enclosing footprint and height interval keep the check conservative.
@@ -1163,7 +1126,10 @@ fn world_band(body: &CaseBody, z: ZRange, profile: &[FloatPath]) -> (ZRange, Vec
             Vec2 { x: p.x, y: p.y }
         })
         .collect();
-    (z_world, vec![polygon_path(&convex_hull(points))])
+    (
+        z_world,
+        Cow::Owned(vec![polygon_path(&convex_hull(points))]),
+    )
 }
 
 #[cfg(test)]
@@ -1244,8 +1210,8 @@ fn validate_final(
     let mut clipper = crate::geometry::OutlineClipper::default();
     for body in prepared.bodies.iter().filter(|body| is_moving(&body.body)) {
         for (band, profile) in bands(&sections(body), &mut clipper) {
-            let (z, profile) = world_band(&body.body, band, &profile);
-            moving.push(travel.body(body.body.id.clone(), profile, z, false));
+            let (z, profile) = world_band(&body.body, band, Cow::Owned(profile));
+            moving.push(travel.body(body.body.id.clone(), profile.into_owned(), z, false));
         }
     }
     // The PCB reference is a flat slab with no wall, mounts, or features, so
@@ -1262,8 +1228,8 @@ fn validate_final(
         }
     };
     for (band, profile) in bands(&pcb_sections, &mut clipper) {
-        let (z, profile) = world_band(&pcb.body, band, &profile);
-        moving.push(travel.body(pcb.body.id.clone(), profile, z, false));
+        let (z, profile) = world_band(&pcb.body, band, Cow::Owned(profile));
+        moving.push(travel.body(pcb.body.id.clone(), profile.into_owned(), z, false));
     }
     moving.extend(components.iter().map(|(id, volume)| {
         travel.body(
@@ -1365,8 +1331,9 @@ fn may_collide(
     band: ZRange,
     profile: &[FloatPath],
     moving: &[MovingBody],
+    clipper: &mut crate::geometry::OutlineClipper,
 ) -> bool {
-    let (world_z, world_profile) = world_band(body, band, profile);
+    let (world_z, world_profile) = world_band(body, band, Cow::Borrowed(profile));
     let Some((wmin, wmax)) = profile_bounds(&world_profile) else {
         return false;
     };
@@ -1386,7 +1353,9 @@ fn may_collide(
         })
         .collect();
     !footprints.is_empty()
-        && !crate::geometry::overlay_non_zero(&world_profile, &footprints, Intersect).is_empty()
+        && !clipper
+            .overlay_non_zero(world_profile.as_ref(), &footprints, Intersect)
+            .is_empty()
 }
 
 fn check_case(
@@ -1470,15 +1439,15 @@ fn check_case(
             // Nothing that misses the band's uncut material can hit the cut
             // material, its stop-filtered variant or its sculpted variant
             // (all subsets), so such bands skip their trailing cuts.
-            let Some(material) = folder.next_material(&mut clipper, |uncut| {
-                may_collide(&body.body, role, band, uncut, moving)
+            let Some(material) = folder.next_material(&mut clipper, |uncut, clipper| {
+                may_collide(&body.body, role, band, uncut, moving, clipper)
             }) else {
                 continue;
             };
             if material.is_empty() {
                 continue;
             }
-            let (world_z, world_profile) = world_band(&body.body, band, &material);
+            let (world_z, world_profile) = world_band(&body.body, band, Cow::Owned(material));
             let Some((wmin, wmax)) = profile_bounds(&world_profile) else {
                 continue;
             };
@@ -1516,12 +1485,10 @@ fn check_case(
                             .map(|ring| crate::geometry::ensure_ccw(ring)),
                     );
                 }
-                let batch_hit: Vec<FloatPath> =
-                    crate::geometry::overlay_non_zero(&world_profile, &batch, Intersect)
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                if batch_hit.is_empty() {
+                if clipper
+                    .overlay_non_zero(world_profile.as_ref(), &batch, Intersect)
+                    .is_empty()
+                {
                     continue;
                 }
             }
@@ -1931,7 +1898,7 @@ mod tests {
                 let mut folder = BandFolder::new(&sections, &bands);
                 for (index, &band) in bands.iter().enumerate() {
                     let mut uncut = None;
-                    let folded = folder.next_material(&mut clipper, |profile| {
+                    let folded = folder.next_material(&mut clipper, |profile, _| {
                         uncut = Some(profile.to_vec());
                         !screen || index % 2 == 0
                     });
