@@ -259,8 +259,8 @@ pub fn storage_set_checked(key: &str, value: &str) -> Result<(), super::StorageE
 }
 
 /// Native tests serve no deployment base.
-pub fn deployment_prefix() -> Result<String, String> {
-    Ok("/".to_owned())
+pub fn deployment_prefix() -> Result<&'static str, String> {
+    Ok("/")
 }
 
 /// Staged-asset URLs need a page origin.

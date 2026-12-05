@@ -244,9 +244,7 @@ pub const RESTORE_ACTIVE_PROJECT: bool = true;
 
 /// Deployment base path: `/boardstudio/` under the staged base, `/` elsewhere.
 pub fn deployment_prefix() -> Result<&'static str, String> {
-    // The public runtime API exposes a static prefix.
     boardstudio_web_host::dom::deployment_prefix()
-        .map(|prefix| if prefix == "/" { "/" } else { "/boardstudio/" })
 }
 
 /// Open the document store: the scoped production database when restoring,

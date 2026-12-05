@@ -92,5 +92,5 @@
 ---
 
 ## Wave Status Tracker
-- [ ] **Wave 1** — Lanes A, B, C + merge + `check.py repo tooling` + `build-web.py` WASM check + Opus/Sonnet review
-- [ ] **Wave 2** — Lanes E, F, G + merge + full `scripts/check.py` + Opus/Sonnet review
+- [x] **Wave 1** — Lanes A (`49afaaf90`), B (`a1a4f7c5f`), C (`c004e6883`) + polish (`71a87bbf6`) + `check.py repo tooling` + `build-web.py` WASM check + Sonnet 5.5 High review (zero Blocker/High; Medium `deployment_prefix` cleanup applied)
+- [ ] **Wave 2** — Lanes E, F, G + merge + full `scripts/check.py` + read-only review

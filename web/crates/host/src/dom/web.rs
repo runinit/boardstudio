@@ -559,8 +559,8 @@ fn location_deployment_prefix(location: &web_sys::Location) -> Result<&'static s
 }
 
 /// Deployment base path: `/boardstudio/` under the staged base, `/` elsewhere.
-pub fn deployment_prefix() -> Result<String, String> {
-    location_deployment_prefix(&page_location()?).map(str::to_owned)
+pub fn deployment_prefix() -> Result<&'static str, String> {
+    location_deployment_prefix(&page_location()?)
 }
 
 /// Page-absolute URL for a staged asset path, honouring the deployment base.

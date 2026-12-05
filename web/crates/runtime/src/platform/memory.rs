@@ -800,7 +800,7 @@ pub const RESTORE_ACTIVE_PROJECT: bool = false;
 
 /// Native tests serve no deployment base.
 pub fn deployment_prefix() -> Result<&'static str, String> {
-    boardstudio_web_host::dom::deployment_prefix().map(|_| "/")
+    boardstudio_web_host::dom::deployment_prefix()
 }
 
 /// The in-memory store is ready immediately; restoration is a no-op.
