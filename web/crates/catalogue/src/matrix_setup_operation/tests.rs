@@ -228,3 +228,68 @@ fn matrix_setup_rejects_invalid_requests_and_generated_identity_skips_occupied_i
         "matrix-2"
     );
 }
+
+#[test]
+fn matrix_setup_preset_metadata_parse_and_from_flags_cover_all_eight_presets() {
+    let expected = [
+        (
+            MatrixSetupPreset::MxSolder,
+            "mx-solder",
+            "MX Solder",
+            (false, false, false),
+        ),
+        (
+            MatrixSetupPreset::MxHotswap,
+            "mx-hotswap",
+            "MX Hotswap",
+            (false, true, false),
+        ),
+        (
+            MatrixSetupPreset::ChocSolder,
+            "choc-solder",
+            "Choc V1 Solder",
+            (true, false, false),
+        ),
+        (
+            MatrixSetupPreset::ChocHotswap,
+            "choc-hotswap",
+            "Choc V1 Hotswap",
+            (true, true, false),
+        ),
+        (
+            MatrixSetupPreset::MxRgb,
+            "mx-rgb",
+            "MX RGB",
+            (false, false, true),
+        ),
+        (
+            MatrixSetupPreset::ChocRgb,
+            "choc-rgb",
+            "Choc V1 RGB",
+            (true, false, true),
+        ),
+        (
+            MatrixSetupPreset::MxHotswapRgb,
+            "mx-hotswap-rgb",
+            "MX Hotswap RGB",
+            (false, true, true),
+        ),
+        (
+            MatrixSetupPreset::ChocHotswapRgb,
+            "choc-hotswap-rgb",
+            "Choc V1 Hotswap RGB",
+            (true, true, true),
+        ),
+    ];
+
+    assert_eq!(MatrixSetupPreset::ALL.len(), expected.len());
+    for (index, (preset, slug, label, (choc, hotswap, rgb))) in expected.into_iter().enumerate() {
+        assert_eq!(MatrixSetupPreset::ALL[index], preset);
+        assert_eq!(preset.as_str(), slug);
+        assert_eq!(preset.label(), label);
+        assert_eq!(MatrixSetupPreset::parse(slug), Some(preset));
+        assert_eq!(MatrixSetupPreset::from_str(slug), Some(preset));
+        assert_eq!(MatrixSetupPreset::from_flags(choc, hotswap, rgb), preset);
+    }
+    assert_eq!(MatrixSetupPreset::parse("unknown-preset"), None);
+}

@@ -25,7 +25,18 @@ pub struct MatrixSetupRequest {
 }
 
 impl MatrixSetupPreset {
-    pub fn as_str(self) -> &'static str {
+    pub const ALL: [Self; 8] = [
+        Self::MxSolder,
+        Self::MxHotswap,
+        Self::ChocSolder,
+        Self::ChocHotswap,
+        Self::MxRgb,
+        Self::ChocRgb,
+        Self::MxHotswapRgb,
+        Self::ChocHotswapRgb,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::MxSolder => "mx-solder",
             Self::MxHotswap => "mx-hotswap",
@@ -35,6 +46,36 @@ impl MatrixSetupPreset {
             Self::ChocRgb => "choc-rgb",
             Self::MxHotswapRgb => "mx-hotswap-rgb",
             Self::ChocHotswapRgb => "choc-hotswap-rgb",
+        }
+    }
+
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::MxSolder => "MX Solder",
+            Self::MxHotswap => "MX Hotswap",
+            Self::ChocSolder => "Choc V1 Solder",
+            Self::ChocHotswap => "Choc V1 Hotswap",
+            Self::MxRgb => "MX RGB",
+            Self::ChocRgb => "Choc V1 RGB",
+            Self::MxHotswapRgb => "MX Hotswap RGB",
+            Self::ChocHotswapRgb => "Choc V1 Hotswap RGB",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::from_str(value)
+    }
+
+    pub const fn from_flags(choc: bool, hotswap: bool, rgb: bool) -> Self {
+        match (choc, hotswap, rgb) {
+            (false, false, false) => Self::MxSolder,
+            (false, true, false) => Self::MxHotswap,
+            (true, false, false) => Self::ChocSolder,
+            (true, true, false) => Self::ChocHotswap,
+            (false, false, true) => Self::MxRgb,
+            (true, false, true) => Self::ChocRgb,
+            (false, true, true) => Self::MxHotswapRgb,
+            (true, true, true) => Self::ChocHotswapRgb,
         }
     }
 

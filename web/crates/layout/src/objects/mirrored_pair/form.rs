@@ -1,8 +1,7 @@
 //! Private form component and shared types for the mirrored-pair setup.
 use super::super::matrix_preparation::matrix_dimensions_valid;
 use super::super::matrix_setup_fields::{
-    MatrixAssemblyPicker, MatrixDimensionSliders, MatrixPreview, matrix_setup_preset,
-    parse_matrix_dimensions,
+    MatrixAssemblyPicker, MatrixDimensionSliders, MatrixPreview, parse_matrix_dimensions,
 };
 use super::super::workspace_state::MirroredPairOwner;
 use crate::matrix_setup_operation::MatrixSetupPreset;
@@ -45,7 +44,7 @@ impl MatrixFieldSignals {
     }
     pub(in crate::objects) fn preset(self) -> MatrixSetupPreset {
         let on = |s: Signal<Option<HashSet<usize>>>| s().is_some_and(|c| c.contains(&1));
-        matrix_setup_preset(on(self.family), on(self.mounting), on(self.lighting))
+        MatrixSetupPreset::from_flags(on(self.family), on(self.mounting), on(self.lighting))
     }
 }
 

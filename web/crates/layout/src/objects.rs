@@ -41,9 +41,7 @@ pub use layout_toolbar::{
     layout_canvas_grid_style, snap_label as layout_snap_label, use_layout_toolbar_parts,
 };
 pub use matrix_inspector::{MatrixInspector, MatrixInspectorHandle, use_matrix_inspector};
-pub use matrix_preset::{
-    MatrixPreset, SwitchOrientation as MatrixSwitchOrientation, matrix_with_preset,
-};
+pub use matrix_preset::{MatrixPreset, SwitchOrientation, matrix_with_preset};
 pub use matrix_setup::{
     MatrixPlacementInput, MatrixPlacementMove, MatrixPlacementSession, MatrixPlacementSource,
     MatrixSetup, MatrixSetupController, MatrixSetupCreateRequest, MatrixSetupOwner,

@@ -5,23 +5,22 @@
 use crate::state::ComponentPlacementAction;
 use boardstudio_model::model::{AssemblyDefinition, PartDefinition};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MatrixPresetId {
-    MxSolder,
-    MxHotswap,
-    ChocSolder,
-    ChocHotswap,
-    MxRgb,
-    ChocRgb,
-    MxHotswapRgb,
-    ChocHotswapRgb,
-}
+pub use boardstudio_web_catalogue::matrix_setup_operation::MatrixSetupPreset as MatrixPresetId;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SwitchOrientation {
     #[default]
     South,
     North,
+}
+
+impl SwitchOrientation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::South => "south",
+            Self::North => "north",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -2,7 +2,6 @@
 //!
 //! Both the single-matrix form and the mirrored-pair form render these sliders,
 //! assembly toggles and SVG preview so the two modes never drift apart again.
-use crate::matrix_setup_operation::MatrixSetupPreset;
 use boardstudio_web_ui_shared::ui::{
     slider::Slider,
     toggle_group::{ToggleGroup, ToggleItem},
@@ -23,20 +22,6 @@ pub fn parse_matrix_dimensions(rows: &str, columns: &str) -> Option<(u32, u32)> 
                     .checked_mul(*columns)
                     .is_some_and(|cells| cells <= 4096)
         })
-}
-
-/// Derive the catalogue preset from the assembly toggle choices.
-pub fn matrix_setup_preset(choc: bool, hotswap: bool, rgb: bool) -> MatrixSetupPreset {
-    match (choc, hotswap, rgb) {
-        (false, false, false) => MatrixSetupPreset::MxSolder,
-        (false, true, false) => MatrixSetupPreset::MxHotswap,
-        (true, false, false) => MatrixSetupPreset::ChocSolder,
-        (true, true, false) => MatrixSetupPreset::ChocHotswap,
-        (false, false, true) => MatrixSetupPreset::MxRgb,
-        (true, false, true) => MatrixSetupPreset::ChocRgb,
-        (false, true, true) => MatrixSetupPreset::MxHotswapRgb,
-        (true, true, true) => MatrixSetupPreset::ChocHotswapRgb,
-    }
 }
 
 #[derive(Props, Clone, PartialEq)]

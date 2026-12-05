@@ -1,83 +1,8 @@
 //! Pure matrix preset, switch-choice, and sparse-resize helpers plus native unit tests.
 use boardstudio_model::model::{Matrix, MatrixCell, PartDefinition, ProjectDoc, Side, Vec2};
 use boardstudio_web_catalogue::matrix_input::matrix_input_available;
-use boardstudio_web_catalogue::matrix_setup_operation::MatrixSetupPreset;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MatrixPreset {
-    MxSolder,
-    MxHotswap,
-    ChocSolder,
-    ChocHotswap,
-    MxRgb,
-    ChocRgb,
-    MxHotswapRgb,
-    ChocHotswapRgb,
-}
-
-impl MatrixPreset {
-    pub const ALL: [Self; 8] = [
-        Self::MxSolder,
-        Self::MxHotswap,
-        Self::ChocSolder,
-        Self::ChocHotswap,
-        Self::MxRgb,
-        Self::ChocRgb,
-        Self::MxHotswapRgb,
-        Self::ChocHotswapRgb,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        self.setup().as_str()
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::MxSolder => "MX Solder",
-            Self::MxHotswap => "MX Hotswap",
-            Self::ChocSolder => "Choc V1 Solder",
-            Self::ChocHotswap => "Choc V1 Hotswap",
-            Self::MxRgb => "MX RGB",
-            Self::ChocRgb => "Choc V1 RGB",
-            Self::MxHotswapRgb => "MX Hotswap RGB",
-            Self::ChocHotswapRgb => "Choc V1 Hotswap RGB",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|preset| preset.as_str() == value)
-    }
-
-    pub fn setup(self) -> MatrixSetupPreset {
-        match self {
-            Self::MxSolder => MatrixSetupPreset::MxSolder,
-            Self::MxHotswap => MatrixSetupPreset::MxHotswap,
-            Self::ChocSolder => MatrixSetupPreset::ChocSolder,
-            Self::ChocHotswap => MatrixSetupPreset::ChocHotswap,
-            Self::MxRgb => MatrixSetupPreset::MxRgb,
-            Self::ChocRgb => MatrixSetupPreset::ChocRgb,
-            Self::MxHotswapRgb => MatrixSetupPreset::MxHotswapRgb,
-            Self::ChocHotswapRgb => MatrixSetupPreset::ChocHotswapRgb,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SwitchOrientation {
-    South,
-    North,
-}
-
-impl SwitchOrientation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::South => "south",
-            Self::North => "north",
-        }
-    }
-}
+pub use boardstudio_web_catalogue::matrix_setup_operation::MatrixSetupPreset as MatrixPreset;
+pub use boardstudio_web_ui_model::handoffs::SwitchOrientation;
 
 /// The preset and orientation a matrix carries, read from its switch cells' variant tag.
 pub fn matrix_preset(matrix: &Matrix) -> (Option<MatrixPreset>, Option<SwitchOrientation>) {

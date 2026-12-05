@@ -72,23 +72,6 @@ pub use boardstudio_web_ui_model::handoffs::MatrixPlacementSource;
 pub use assembly_editor::SwitchOrientation;
 pub use assembly_editor::matrix_with_assembly;
 
-pub fn matrix_setup_preset(
-    preset: assembly_editor::MatrixPresetId,
-) -> crate::matrix_setup_operation::MatrixSetupPreset {
-    use crate::matrix_setup_operation::MatrixSetupPreset as SetupPreset;
-    use assembly_editor::MatrixPresetId as PartsPreset;
-    match preset {
-        PartsPreset::MxSolder => SetupPreset::MxSolder,
-        PartsPreset::MxHotswap => SetupPreset::MxHotswap,
-        PartsPreset::ChocSolder => SetupPreset::ChocSolder,
-        PartsPreset::ChocHotswap => SetupPreset::ChocHotswap,
-        PartsPreset::MxRgb => SetupPreset::MxRgb,
-        PartsPreset::ChocRgb => SetupPreset::ChocRgb,
-        PartsPreset::MxHotswapRgb => SetupPreset::MxHotswapRgb,
-        PartsPreset::ChocHotswapRgb => SetupPreset::ChocHotswapRgb,
-    }
-}
-
 pub use preview::PartsPreviewPanel;
 
 use crate::parts_mechanical_profile::ProfileDefinitionSource;

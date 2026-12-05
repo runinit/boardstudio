@@ -2,15 +2,13 @@
 use super::matrix_preparation::{
     matrix_source, owner_session_current, prepare_matrix_definitions, reversible_layout_param,
 };
-use super::matrix_preset::SwitchOrientation as MatrixSwitchOrientation;
 use super::matrix_setup_fields::{MatrixAssemblyPicker, MatrixDimensionSliders, MatrixPreview};
 use super::mirrored_pair::MatrixFieldSignals;
 use super::shared_types::{ScopedTreeContext, TreeContext, resolve_selection, stop_space_pan};
 use crate::matrix_setup_operation::MatrixSetupRequest;
 pub use crate::presentation::parts::MatrixPlacementSource;
 use crate::presentation::parts::{
-    SwitchOrientation, matrix_setup_preset as part_preset, matrix_with_assembly,
-    normalize_matrix_definition,
+    SwitchOrientation, matrix_with_assembly, normalize_matrix_definition,
 };
 use crate::{
     presentation::canvas_interaction::{CanvasMode, LayoutInteraction},
@@ -333,11 +331,7 @@ fn start_place(c: &PlaceCtx, source: MatrixPlacementSource) {
         (s.preparing, s.error) = (Some(owner.clone()), None);
     }
     let (c, snap) = (c.clone(), snap.clone());
-    let orient = if (c.input.assembly_orientation.0)() == SwitchOrientation::South {
-        MatrixSwitchOrientation::South
-    } else {
-        MatrixSwitchOrientation::North
-    };
+    let orient = (c.input.assembly_orientation.0)();
     spawn(async move {
         let res = prepare_placement(&c.rt, &snap, &owner, source, orient, &c.alive).await;
         if !c.alive.get() || c.ui.read().preparing.as_ref() != Some(&owner) {
@@ -440,12 +434,12 @@ async fn prepare_placement(
     acc: &AcceptedSnapshot,
     o: &MatrixPlacementOwner,
     src: MatrixPlacementSource,
-    orient: MatrixSwitchOrientation,
+    orient: SwitchOrientation,
     alive: &Cell<bool>,
 ) -> Result<Option<(Matrix, Vec<PartDefinition>, MatrixScene)>, String> {
     let rev = reversible_layout_param(&acc.document);
     let key = match &src {
-        MatrixPlacementSource::Preset(p) => part_preset(*p).as_str().to_owned(),
+        MatrixPlacementSource::Preset(p) => p.as_str().to_owned(),
         MatrixPlacementSource::Assembly { assembly, .. } => {
             format!("saved-assembly-{}", assembly.id)
         }
@@ -458,8 +452,7 @@ async fn prepare_placement(
         rev,
     );
     let (mut matrix, defs) = match src {
-        MatrixPlacementSource::Preset(pid) => {
-            let preset = part_preset(pid);
+        MatrixPlacementSource::Preset(preset) => {
             let Some(p) = prepare_matrix_definitions(
                 mid,
                 o.board_id.clone(),
@@ -475,16 +468,11 @@ async fn prepare_placement(
             else {
                 return Ok(None);
             };
-            let dir = if orient == MatrixSwitchOrientation::South {
-                "south"
-            } else {
-                "north"
-            };
             let var = format!(
                 "preset/{}/{}{}",
                 preset.as_str(),
                 if rev { "reversible/" } else { "" },
-                dir
+                orient.as_str()
             );
             (
                 crate::presentation::objects::matrix_with_preset(

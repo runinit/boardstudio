@@ -10,7 +10,6 @@
 // `super::objects::TreeContext`,
 // `crate::footprint_forms`, `crate::runtime`.
 pub(crate) use crate as presentation;
-pub(crate) use boardstudio_web_catalogue::matrix_setup_operation;
 pub(crate) use boardstudio_web_runtime::runtime;
 pub(crate) use boardstudio_web_runtime::{bundled_models, parts_preview};
 pub(crate) use boardstudio_web_ui_model::state::*;

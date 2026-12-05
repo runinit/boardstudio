@@ -35,7 +35,7 @@ async fn prepare(
         crate::matrix_setup_operation::MatrixSetupRequest {
             rows: matrix.rows,
             columns: matrix.columns,
-            preset: preset.setup(),
+            preset,
         },
         reversible,
         &templates,

@@ -94,17 +94,8 @@ impl Preset {
         }
     }
 
-    pub fn with_hotswap(self, hotswap: bool) -> MatrixPresetId {
-        match (self.family, hotswap, self.led) {
-            ("mx", false, false) => MatrixPresetId::MxSolder,
-            ("mx", true, false) => MatrixPresetId::MxHotswap,
-            ("mx", false, true) => MatrixPresetId::MxRgb,
-            ("mx", true, true) => MatrixPresetId::MxHotswapRgb,
-            (_, false, false) => MatrixPresetId::ChocSolder,
-            (_, true, false) => MatrixPresetId::ChocHotswap,
-            (_, false, true) => MatrixPresetId::ChocRgb,
-            (_, true, true) => MatrixPresetId::ChocHotswapRgb,
-        }
+    pub const fn with_hotswap(self, hotswap: bool) -> MatrixPresetId {
+        MatrixPresetId::from_flags(!matches!(self.family.as_bytes(), b"mx"), hotswap, self.led)
     }
 }
 

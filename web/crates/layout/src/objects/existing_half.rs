@@ -2,10 +2,10 @@
 use crate::mirror_existing_half::prepare_existing_half;
 use crate::runtime::Runtime;
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
+    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
 use boardstudio_model::model::{EditOperation, PartKind, ProjectDoc, Vec2};
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
@@ -22,9 +22,7 @@ pub struct ExistingHalfOption {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExistingHalfOwner {
-    scope: Scope,
-    snapshot_token: SnapshotToken,
-    revision: u64,
+    owner: ScopedOwner,
     options: Vec<ExistingHalfOption>,
     default_axis_x: f64,
 }
@@ -134,9 +132,7 @@ pub fn use_existing_half(
             open.set(Some((
                 generation,
                 ExistingHalfOwner {
-                    scope,
-                    snapshot_token: snapshot.token,
-                    revision: snapshot.document.revision,
+                    owner: ScopedOwner::capture(&snapshot, scope).with_workspace(Workspace::Layout),
                     options,
                     default_axis_x,
                 },
@@ -180,10 +176,11 @@ pub fn use_existing_half(
                 error.set(Some("The accepted board is no longer editable.".into()));
                 return;
             };
-            if scope != request.owner.scope
-                || snapshot.token != request.owner.snapshot_token
-                || snapshot.document.revision != request.owner.revision
-            {
+            if !request.owner.owner.is_current(
+                Some(&scope),
+                Some(&snapshot),
+                Some(current_workspace),
+            ) {
                 error.set(Some(
                     "The accepted board changed. Cancel this setup and reopen it before mirroring."
                         .into(),
@@ -249,9 +246,9 @@ pub fn use_existing_half(
                     error.set(None);
                     let model = runtime.model();
                     if current_workspace == Workspace::Layout
-                        && runtime.scope().as_ref() == Some(&owner.scope)
-                        && model.active_board_id == owner.scope.board_id
-                        && model.active_instance_id == owner.scope.instance_id
+                        && runtime.scope().as_ref() == Some(&owner.owner.scope)
+                        && model.active_board_id == owner.owner.scope.board_id
+                        && model.active_instance_id == owner.owner.scope.instance_id
                     {
                         let _ = runtime.set_camera(Vec2::default(), 1.0);
                     }
@@ -396,19 +393,13 @@ fn existing_half_source(
 }
 
 fn owner_is_current(runtime: &Runtime, owner: &ExistingHalfOwner, workspace: Workspace) -> bool {
-    if workspace != Workspace::Layout || runtime.scope().as_ref() != Some(&owner.scope) {
-        return false;
-    }
     let model = runtime.model();
     let Some(snapshot) = model.accepted.as_ref() else {
         return false;
     };
-    snapshot.session_epoch == owner.scope.session_epoch
-        && snapshot.document.id == owner.scope.document_id
-        && snapshot.document.revision == owner.revision
-        && snapshot.token == owner.snapshot_token
-        && model.active_board_id == owner.scope.board_id
-        && model.active_instance_id == owner.scope.instance_id
+    owner
+        .owner
+        .matches_model(&model, runtime.scope().as_ref(), Some(workspace))
         && model.lifecycle == Lifecycle::Ready
         && matches!(
             model.durability,
