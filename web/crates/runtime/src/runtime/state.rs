@@ -443,26 +443,18 @@ impl CadWorkerPool {
             slot.helpers.resize_with(helper_slots, || None);
         }
         for index in 0..helper_slots {
-            let helper = match slot.helpers[index]
+            if let Some(worker) = slot.helpers[index]
                 .as_ref()
                 .filter(|worker| !worker.is_closed())
             {
-                Some(worker) => worker.clone(),
-                None => {
-                    slot.helpers[index] = None;
-                    match create() {
-                        Ok(worker) => {
-                            slot.helpers[index] = Some(worker.clone());
-                            worker
-                        }
-                        Err(error) => {
-                            slot.close_idle_workers();
-                            return Err(error);
-                        }
-                    }
-                }
-            };
-            workers.push(helper);
+                workers.push(worker.clone());
+                continue;
+            }
+            slot.helpers[index] = None;
+            if let Ok(worker) = create() {
+                slot.helpers[index] = Some(worker.clone());
+                workers.push(worker);
+            }
         }
 
         if slot.visibility_guard.is_none() {
@@ -499,6 +491,7 @@ impl CadWorkerPool {
         if platform::is_document_hidden() {
             slot.close_idle_workers();
         } else if slot.has_any_worker() {
+            // Retained primary and idle helper workers remain warm until the 60 s idle timer.
             slot.idle_generation = slot.idle_generation.wrapping_add(1);
             let generation = slot.idle_generation;
             let weak = Rc::downgrade(&self.export_slot);
@@ -510,6 +503,24 @@ impl CadWorkerPool {
                 });
         }
         cancel_reason
+    }
+
+    pub(super) fn close_failed_export_helpers(&self, failed: &[Rc<CadWorker>]) {
+        if failed.is_empty() {
+            return;
+        }
+        let mut slot = self.export_slot.borrow_mut();
+        for helper in failed {
+            helper.close();
+            for entry in &mut slot.helpers {
+                if entry
+                    .as_ref()
+                    .is_some_and(|existing| Rc::ptr_eq(existing, helper))
+                {
+                    *entry = None;
+                }
+            }
+        }
     }
 
     pub(super) fn close_export_worker(&self) {

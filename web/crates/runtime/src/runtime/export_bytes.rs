@@ -1,7 +1,6 @@
 //! STEP, keycap STL and firmware artifact bytes.
 use super::*;
 use boardstudio_model::model::KeycapMount;
-use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
@@ -87,12 +86,13 @@ fn partition_keycaps_print_batches(specs: &[KeycapSpec], max_workers: usize) -> 
     batches
 }
 
-async fn wait_workers_ready(workers: &[Rc<CadWorker>]) -> Result<(), String> {
+async fn wait_workers_ready(workers: &[Rc<CadWorker>]) -> Result<Vec<Rc<CadWorker>>, String> {
     let mut pending = workers
         .iter()
         .map(|worker| Some(Box::pin(worker.ready())))
         .collect::<Vec<_>>();
-    let mut failure = None;
+    let mut primary_failure = None;
+    let mut failed_helpers = Vec::new();
     std::future::poll_fn(|context| {
         for i in 0..pending.len() {
             let Some(future) = pending[i].as_mut() else {
@@ -101,9 +101,12 @@ async fn wait_workers_ready(workers: &[Rc<CadWorker>]) -> Result<(), String> {
             if let std::task::Poll::Ready(result) = future.as_mut().poll(context) {
                 pending[i] = None;
                 if let Err(error) = result {
-                    failure = Some(error.to_string());
-                    pending.clear();
-                    return std::task::Poll::Ready(());
+                    if i == 0 {
+                        primary_failure = Some(error.to_string());
+                        pending.clear();
+                        return std::task::Poll::Ready(());
+                    }
+                    failed_helpers.push(workers[i].clone());
                 }
             }
         }
@@ -114,9 +117,9 @@ async fn wait_workers_ready(workers: &[Rc<CadWorker>]) -> Result<(), String> {
         }
     })
     .await;
-    match failure {
+    match primary_failure {
         Some(error) => Err(error),
-        None => Ok(()),
+        None => Ok(failed_helpers),
     }
 }
 
@@ -163,7 +166,7 @@ impl Runtime {
         build: impl AsyncFnOnce(&[Rc<CadWorker>]) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut guard = self.workers.acquire_export_slot(operation).await?;
-        let workers = match self.workers.get_or_create_export_workers(max_workers, || {
+        let mut workers = match self.workers.get_or_create_export_workers(max_workers, || {
             #[cfg(all(test, not(target_arch = "wasm32")))]
             {
                 if let Some(primary) = self.test.export_worker.borrow_mut().take() {
@@ -189,7 +192,18 @@ impl Runtime {
         guard.has_workers = true;
 
         let result = match wait_workers_ready(&workers).await {
-            Ok(()) => build(&workers).await,
+            Ok(failed_helpers) => {
+                if !failed_helpers.is_empty() {
+                    self.workers.close_failed_export_helpers(&failed_helpers);
+                    workers.retain(|worker| {
+                        !worker.is_closed()
+                            && !failed_helpers
+                                .iter()
+                                .any(|failed| Rc::ptr_eq(worker, failed))
+                    });
+                }
+                build(&workers).await
+            }
             Err(error) => {
                 guard.evict_worker = true;
                 Err(error)
@@ -246,34 +260,30 @@ impl Runtime {
         specs: Vec<KeycapSpec>,
         guard: &impl Fn() -> Result<(), String>,
     ) -> Result<Vec<(String, Vec<u8>)>, String> {
-        let batches = partition_keycaps_print_batches(&specs, self.export_worker_capacity());
-        if batches.len() <= 1 {
-            return self
-                .with_export_workers(operation_id, 1, true, async |workers| {
-                    let worker = workers
-                        .first()
-                        .ok_or_else(|| "Export worker unavailable.".to_owned())?;
-                    guard()?;
-                    let result = worker
-                        .request_keycaps_print(
-                            format!("keycaps-stl-{}", operation_id.0),
-                            format!("keycaps-print-{}", operation_id.0),
-                            identity,
-                            specs,
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    guard()?;
-                    crate::keycap_package::files(result)
-                })
-                .await;
-        }
-
-        self.with_export_workers(operation_id, batches.len(), true, async |workers| {
+        let desired_workers =
+            partition_keycaps_print_batches(&specs, self.export_worker_capacity())
+                .len()
+                .max(1);
+        self.with_export_workers(operation_id, desired_workers, true, async |workers| {
             guard()?;
-            if workers.len() != batches.len() {
-                return Err("Keycap export workers unavailable.".into());
+            let batches = partition_keycaps_print_batches(&specs, workers.len());
+            if batches.len() <= 1 {
+                let worker = workers
+                    .first()
+                    .ok_or_else(|| "Export worker unavailable.".to_owned())?;
+                let result = worker
+                    .request_keycaps_print(
+                        format!("keycaps-stl-{}", operation_id.0),
+                        format!("keycaps-print-{}", operation_id.0),
+                        identity,
+                        specs,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                guard()?;
+                return crate::keycap_package::files(result);
             }
+
             let job_id = format!("keycaps-print-{}", operation_id.0);
             let slots = batches
                 .into_iter()
@@ -287,18 +297,13 @@ impl Runtime {
                 })
                 .collect::<Vec<_>>();
 
-            let failed = Cell::new(false);
             let mut tasks = workers
                 .iter()
                 .zip(slots)
                 .map(|(worker, (slot, indices, batch_specs))| {
-                    let failed = &failed;
                     let job_id = &job_id;
                     let identity = &identity;
                     Some(Box::pin(async move {
-                        if failed.get() {
-                            return Err("Keycap CAD print was cancelled.".to_owned());
-                        }
                         guard()?;
                         let result = worker
                             .request_keycaps_print(
@@ -324,9 +329,7 @@ impl Runtime {
             let mut failure = None;
             std::future::poll_fn(|context| {
                 if let Err(error) = guard() {
-                    if !failed.replace(true) {
-                        failure = Some(error);
-                    }
+                    failure = Some(error);
                     for worker in workers {
                         let _ = worker.cancel(&job_id);
                     }
@@ -342,9 +345,7 @@ impl Runtime {
                         match result {
                             Ok(batch) => indexed_bodies.extend(batch),
                             Err(error) => {
-                                if !failed.replace(true) {
-                                    failure = Some(error);
-                                }
+                                failure = Some(error);
                                 for worker in workers {
                                     let _ = worker.cancel(&job_id);
                                 }
@@ -1029,22 +1030,22 @@ mod tests {
         assert!(runtime.workers.retained_export_worker().is_none());
         assert!(runtime.workers.retained_export_helpers().is_empty());
 
-        // 4. Helper ready() failure closes all active export workers cleanly.
+        // 4. Primary ready() failure closes all active export workers cleanly.
         let primary_ready_test = recording_keycaps_worker(Rc::default());
-        let helper_unready = recording_keycaps_worker(Rc::default());
-        helper_unready.fail_ready();
-        let helper_ready_ok = recording_keycaps_worker(Rc::default());
+        primary_ready_test.fail_ready();
+        let helper_ready_a = recording_keycaps_worker(Rc::default());
+        let helper_ready_b = recording_keycaps_worker(Rc::default());
         *runtime.test.export_worker.borrow_mut() = Some(primary_ready_test.clone());
         runtime
             .test
             .export_helper_workers
             .borrow_mut()
-            .extend([helper_unready.clone(), helper_ready_ok.clone()]);
+            .extend([helper_ready_a.clone(), helper_ready_b.clone()]);
         runtime.export_keycaps_stl();
         assert!(runtime.files.take_downloads().is_empty());
         assert!(primary_ready_test.is_closed());
-        assert!(helper_unready.is_closed());
-        assert!(helper_ready_ok.is_closed());
+        assert!(helper_ready_a.is_closed());
+        assert!(helper_ready_b.is_closed());
         assert!(runtime.workers.retained_export_worker().is_none());
         assert!(runtime.workers.retained_export_helpers().is_empty());
 
@@ -1136,5 +1137,119 @@ mod tests {
         assert!(helper5b.is_closed());
         assert!(runtime.workers.retained_export_worker().is_none());
         assert!(runtime.workers.retained_export_helpers().is_empty());
+    }
+
+    #[test]
+    fn helper_ready_failure_falls_back_to_live_workers_with_deterministic_bytes() {
+        let doc = keycap_doc("keycaps-fallback", 3, 6); // 18 caps, 3 geometries.
+
+        let single_runtime = Runtime::new().unwrap();
+        single_runtime.open_project(doc.clone()).unwrap();
+        single_runtime.test.export_pool_size.set(Some(1));
+        *single_runtime.test.export_worker.borrow_mut() =
+            Some(recording_keycaps_worker(Rc::default()));
+        single_runtime.export_keycaps_stl();
+        let [baseline_dl]: [_; 1] = single_runtime
+            .files
+            .take_downloads()
+            .try_into()
+            .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}"));
+
+        // 1. One helper fails ready(), leaving primary + 1 live helper.
+        let partial_runtime = Runtime::new().unwrap();
+        partial_runtime.open_project(doc.clone()).unwrap();
+        let primary_batches = Rc::new(RefCell::new(Vec::new()));
+        let healthy_helper_batches = Rc::new(RefCell::new(Vec::new()));
+        let primary = recording_keycaps_worker(primary_batches.clone());
+        let failed_helper = recording_keycaps_worker(Rc::default());
+        failed_helper.fail_ready();
+        let healthy_helper = recording_keycaps_worker(healthy_helper_batches.clone());
+        *partial_runtime.test.export_worker.borrow_mut() = Some(primary.clone());
+        partial_runtime
+            .test
+            .export_helper_workers
+            .borrow_mut()
+            .extend([failed_helper.clone(), healthy_helper.clone()]);
+        partial_runtime.export_keycaps_stl();
+
+        let [partial_dl]: [_; 1] = partial_runtime
+            .files
+            .take_downloads()
+            .try_into()
+            .unwrap_or_else(|d| {
+                panic!(
+                    "expected 1 download, got {d:?}: {}",
+                    partial_runtime.status()
+                )
+            });
+        assert_eq!(partial_dl.bytes, baseline_dl.bytes);
+        assert!(failed_helper.is_closed());
+        assert!(!primary.is_closed());
+        assert!(!healthy_helper.is_closed());
+        assert_eq!(primary_batches.borrow().len(), 1);
+        assert_eq!(healthy_helper_batches.borrow().len(), 1);
+        assert_eq!(partial_runtime.workers.retained_export_helper_count(), 1);
+
+        // 2. Both helpers fail ready(), falling back to the single-worker primary path.
+        let single_fallback_runtime = Runtime::new().unwrap();
+        single_fallback_runtime.open_project(doc).unwrap();
+        let solo_primary_batches = Rc::new(RefCell::new(Vec::new()));
+        let solo_primary = recording_keycaps_worker(solo_primary_batches.clone());
+        let failed_helper_a = recording_keycaps_worker(Rc::default());
+        failed_helper_a.fail_ready();
+        let failed_helper_b = recording_keycaps_worker(Rc::default());
+        failed_helper_b.fail_ready();
+        *single_fallback_runtime.test.export_worker.borrow_mut() = Some(solo_primary.clone());
+        single_fallback_runtime
+            .test
+            .export_helper_workers
+            .borrow_mut()
+            .extend([failed_helper_a.clone(), failed_helper_b.clone()]);
+        single_fallback_runtime.export_keycaps_stl();
+
+        let [solo_dl]: [_; 1] = single_fallback_runtime
+            .files
+            .take_downloads()
+            .try_into()
+            .unwrap_or_else(|d| {
+                panic!(
+                    "expected 1 download, got {d:?}: {}",
+                    single_fallback_runtime.status()
+                )
+            });
+        assert_eq!(solo_dl.bytes, baseline_dl.bytes);
+        assert!(failed_helper_a.is_closed());
+        assert!(failed_helper_b.is_closed());
+        assert!(!solo_primary.is_closed());
+        assert_eq!(solo_primary_batches.borrow().len(), 1);
+        assert_eq!(solo_primary_batches.borrow()[0].len(), 18);
+        assert_eq!(
+            single_fallback_runtime
+                .workers
+                .retained_export_helper_count(),
+            0
+        );
+    }
+
+    #[test]
+    fn get_or_create_export_workers_falls_back_when_helper_creation_fails() {
+        let runtime = Runtime::new().unwrap();
+        let primary = recording_keycaps_worker(Rc::default());
+        let mut attempts = 0usize;
+        let workers = runtime
+            .workers
+            .get_or_create_export_workers(3, || {
+                attempts += 1;
+                match attempts {
+                    1 => Ok(primary.clone()),
+                    2 => Err("low memory".into()),
+                    _ => Ok(recording_keycaps_worker(Rc::default())),
+                }
+            })
+            .expect("primary succeeds even when a helper fails to spawn");
+        assert_eq!(workers.len(), 2);
+        assert!(Rc::ptr_eq(&workers[0], &primary));
+        assert!(!primary.is_closed());
+        assert_eq!(runtime.workers.retained_export_helper_count(), 1);
     }
 }
