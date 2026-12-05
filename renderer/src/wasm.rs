@@ -520,10 +520,15 @@ fn pick_triangle_distance(
         return None;
     }
     let distance = b.dot(q) * inv_det;
-    if distance < 0.0 || distance >= nearest {
+    if distance < 0.0 || distance > nearest {
         return None;
     }
     Some(distance)
+}
+
+#[inline]
+fn is_better_pick(distance: f32, order: usize, nearest: f32, best_order: usize) -> bool {
+    distance < nearest || (distance == nearest && order < best_order)
 }
 
 struct WorldLines {
@@ -639,6 +644,9 @@ struct RenderObject {
     pose: Mat4,
     handle_length: Option<f32>,
     base_color: Srgba,
+    /// Accepted scene draw/pick order for deterministic equal-depth pick ties
+    /// across standalone objects, batch members, and live-preview overrides.
+    scene_order: usize,
 }
 
 impl RenderObject {
@@ -808,6 +816,12 @@ pub struct Renderer {
     camera_placed: bool,
     /// Tracks whether the first `render()` call has completed (for `bs:first_draw`).
     has_rendered: bool,
+    /// Set by `resetView` so a subsequent `setState({})` still forces a full
+    /// refresh instead of short-circuiting on default `DisplayState` equality.
+    state_dirty: bool,
+    /// Monotonic accepted-scene pick order assigned to standalone objects,
+    /// batch members, and incrementally upserted bodies.
+    next_scene_order: usize,
 }
 
 #[wasm_bindgen]
@@ -935,6 +949,8 @@ impl Renderer {
             edge_template,
             camera_placed: false,
             has_rendered: false,
+            state_dirty: false,
+            next_scene_order: 0,
         };
         renderer.update_camera();
         Ok(renderer)
@@ -1041,11 +1057,12 @@ impl Renderer {
     pub fn set_state(&mut self, value: JsValue) -> Result<(), JsValue> {
         let next: DisplayState =
             serde_wasm_bindgen::from_value(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        if self.state == next {
+        if !self.state_dirty && self.state == next {
             return Ok(());
         }
-        // Selection/tint-only updates cannot move shadow casters.
-        let shadows_kept = self.state.shadow_set_unchanged(&next);
+        // Selection/tint-only updates cannot move shadow casters unless a
+        // deferred `resetView` invalidated the applied display state.
+        let shadows_kept = !self.state_dirty && self.state.shadow_set_unchanged(&next);
         self.state = next;
         if shadows_kept {
             self.apply_state_no_shadows();
@@ -1147,6 +1164,7 @@ impl Renderer {
         // map clears on the next flush and regenerates exactly once.
         self.desired_directional_shadow_key = None;
         self.directional_shadow_dirty = true;
+        self.state_dirty = true;
     }
 
     /// Start a new lease with the same display configuration. Handles,
@@ -1479,7 +1497,9 @@ impl Renderer {
                 scissor,
                 camera,
                 self.visible_objects()
-                    .filter(|o| o.id == self.state.selected_layer)
+                    .filter(|o| {
+                        !self.state.selected_layer.is_empty() && o.id == self.state.selected_layer
+                    })
                     .filter_map(|o| o.edges.as_ref()),
                 &lights,
             );
@@ -1748,17 +1768,21 @@ impl Renderer {
         let section = self.section_clip;
         let (origin, direction) = self.ray(x, y);
         let mut nearest = f32::INFINITY;
+        let mut best_order = usize::MAX;
         let mut picked: Option<&str> = None;
         let mut picked_handle = false;
-        for object in self
+        for (handle_idx, object) in self
             .handles
             .iter()
             .filter(|o| o.visible)
-            .chain(self.pickable_objects())
+            .enumerate()
+            .map(|(i, o)| (Some(i), o))
+            .chain(self.pickable_objects().map(|o| (None, o)))
         {
             if picked_handle && object.handle_length.is_none() {
                 break;
             }
+            let order = handle_idx.unwrap_or(object.scene_order);
             let offset =
                 exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
             // Fast path: identity transforms need no ray transform at all.
@@ -1794,6 +1818,7 @@ impl Renderer {
                     for triangle in &triangles[chunk.start..chunk.end] {
                         if let Some(distance) =
                             pick_triangle_distance(origin, direction, triangle, nearest)
+                            && is_better_pick(distance, order, nearest, best_order)
                         {
                             let p = origin + direction * distance;
                             if section.is_some_and(|plane| {
@@ -1807,6 +1832,7 @@ impl Renderer {
                                 continue;
                             }
                             nearest = distance;
+                            best_order = order;
                             picked = Some(&object.id);
                             picked_handle = object.handle_length.is_some();
                         }
@@ -1816,6 +1842,7 @@ impl Renderer {
             }
             for triangle in triangles {
                 if let Some(distance) = pick_triangle_distance(origin, direction, triangle, nearest)
+                    && is_better_pick(distance, order, nearest, best_order)
                 {
                     let p = origin + direction * distance;
                     if section.is_some_and(|plane| {
@@ -1829,6 +1856,7 @@ impl Renderer {
                         continue;
                     }
                     nearest = distance;
+                    best_order = order;
                     picked = Some(&object.id);
                     picked_handle = object.handle_length.is_some();
                 }
@@ -1874,6 +1902,7 @@ impl Renderer {
                     for triangle in &batch.all_triangles[member.tri_range.clone()] {
                         if let Some(distance) =
                             pick_triangle_distance(local_origin, local_direction, triangle, nearest)
+                            && is_better_pick(distance, member.scene_order, nearest, best_order)
                         {
                             let p = local_origin + local_direction * distance;
                             if section.is_some_and(|plane| {
@@ -1887,6 +1916,7 @@ impl Renderer {
                                 continue;
                             }
                             nearest = distance;
+                            best_order = member.scene_order;
                             picked = Some(&member.id);
                         }
                     }

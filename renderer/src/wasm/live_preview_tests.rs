@@ -1973,3 +1973,118 @@ fn batched_loaded_models_support_retained_reuse_lines_and_pcb_z_shift() {
     assert!((renderer.batches[0].base_transform.w.z - (z_before - 1.6)).abs() < 1e-5);
     renderer.dispose();
 }
+
+#[wasm_bindgen_test]
+fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene() {
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+
+    let quad = |x0: f32, x1: f32, z: f32| -> [f32; 18] {
+        [
+            x0, -2., z, x1, -2., z, x1, 2., z, x0, -2., z, x1, 2., z, x0, 2., z,
+        ]
+    };
+    let quad_normals = [0., 0., 1.].repeat(6);
+    // 5 batched keycaps; cap0 and cap1 coincide at the exact same quad to test equal-depth pick ties.
+    let bodies = js_arr(
+        [
+            ("keycap-prism:cap0", 0., 4.),
+            ("keycap-prism:cap1", 0., 4.),
+            ("keycap-prism:cap2", 10., 14.),
+            ("keycap-prism:cap3", 20., 24.),
+            ("keycap-prism:cap4", 100., 104.),
+        ]
+        .into_iter()
+        .map(|(id, x0, x1)| {
+            let entry = js_mesh_entry(id, &quad(x0, x1, 4.0), Some(&quad_normals), None);
+            js_set(&entry, "color", &"#e2e8f0".into());
+            entry.into()
+        }),
+    );
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        ("board", js_rect_board(1.6, -2., -4., 26., 4.).into()),
+        ("bodies", bodies.into()),
+    ]);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    assert_eq!(renderer.batches.len(), 1);
+    renderer.view("top");
+
+    // H3: cap0 (order before cap1) wins an equal-depth pick both before and after
+    // cap1 is promoted to a live-highlight override.
+    let p = renderer.project_points(&[2.0, 0.0, 4.0]).to_vec();
+    assert_eq!(
+        renderer.pick(p[0], p[1]).as_deref(),
+        Some("keycap-prism:cap0")
+    );
+    let frame = js_frame(&[], &[]);
+    with_highlights(&frame, &[("keycap-prism:cap1", &[1., 0., 0., 1.])]);
+    renderer.set_live_preview(frame.into()).unwrap();
+    assert_eq!(
+        renderer.pick(p[0], p[1]).as_deref(),
+        Some("keycap-prism:cap0")
+    );
+    renderer.set_live_preview(JsValue::NULL).unwrap();
+
+    // H2: selecting one batched member via selectedLayer promotes only that member;
+    // empty selectedLayer + hiding one member leaves the remaining members batched.
+    renderer
+        .set_state(js_obj([("selectedLayer", "keycap-prism:cap2".into())]).into())
+        .unwrap();
+    assert_eq!(renderer.batches[0].overrides.len(), 1);
+    assert!(
+        renderer.batches[0]
+            .overrides
+            .values()
+            .any(|o| o.id == "keycap-prism:cap2")
+    );
+    renderer
+        .set_state(js_obj([("hidden", js_arr(["keycap-prism:cap4".into()]).into())]).into())
+        .unwrap();
+    assert!(renderer.batches[0].overrides.is_empty());
+
+    // H1: section plane computes bounds from currently visible batch members,
+    // not the previous batch AABB when hiding the outermost member (cap4 at x=100..104).
+    renderer
+        .set_state(
+            js_obj([
+                ("view", "section".into()),
+                ("sectionPlane", "YZ".into()),
+                ("sectionPosition", 0.5.into()),
+            ])
+            .into(),
+        )
+        .unwrap();
+    let clip_with_cap4 = renderer.section_clip.unwrap().w;
+    renderer
+        .set_state(
+            js_obj([
+                ("view", "section".into()),
+                ("sectionPlane", "YZ".into()),
+                ("sectionPosition", 0.5.into()),
+                ("hidden", js_arr(["keycap-prism:cap4".into()]).into()),
+            ])
+            .into(),
+        )
+        .unwrap();
+    let clip_without_cap4 = renderer.section_clip.unwrap().w;
+    assert!(
+        clip_without_cap4 < clip_with_cap4 - 20.0,
+        "section clip should move immediately when outermost batched member hides: with={clip_with_cap4}, without={clip_without_cap4}"
+    );
+
+    // M4: resetView followed by setState({}) refreshes deferred state instead of short-circuiting.
+    renderer.reset_view();
+    renderer.set_state(js_obj([]).into()).unwrap();
+    assert!(renderer.section_clip.is_none());
+    assert!(renderer.batches[0].members.iter().all(|m| m.visible));
+
+    // M2: transitioning from a populated scene to an empty scene clears ground shadow state.
+    assert!(renderer.ground.has_scene_shadow());
+    let empty_scene = js_obj([("revision", 2.into()), ("theme", "light".into())]);
+    assert!(renderer.set_scene(empty_scene.into()).unwrap());
+    assert!(!renderer.ground.has_scene_shadow());
+    renderer.dispose();
+}

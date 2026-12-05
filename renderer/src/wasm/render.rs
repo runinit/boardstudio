@@ -46,6 +46,7 @@ pub(super) struct BatchMember {
     pub(super) visible: bool,
     pub(super) excluded: bool,
     pub(super) needs_override: bool,
+    pub(super) scene_order: usize,
 }
 
 pub(super) struct MeshBatch {
@@ -75,7 +76,6 @@ pub(super) struct MeshBatch {
     pub(super) render_object: RenderObject,
     pub(super) overrides: HashMap<usize, RenderObject>,
     masked_members: Vec<usize>,
-    mask_generation: u64,
     triangles_dirty: bool,
     mask_dirty: bool,
     /// True when all active members are visible, unposed, and share the batch material.
@@ -198,6 +198,7 @@ impl Renderer {
         let mut bucket_order: Vec<BatchKey> = Vec::new();
         let mut buckets: HashMap<BatchKey, Vec<(usize, SceneObject)>> = HashMap::new();
         let mut unbatched_items: Vec<(usize, SceneObject)> = Vec::new();
+        let total_slots = items.objects.len();
         for (slot, item) in items.objects.into_iter().enumerate() {
             if retained.contains_key(&slot) {
                 // Keep a slot marker so `retained` renders in its exact slot.
@@ -241,7 +242,8 @@ impl Renderer {
                     unbatched_items.extend(chunk);
                     continue;
                 }
-                let chunk_objects: Vec<SceneObject> = chunk.into_iter().map(|(_, o)| o).collect();
+                let (chunk_slots, chunk_objects): (Vec<usize>, Vec<SceneObject>) =
+                    chunk.into_iter().unzip();
                 let fps: Vec<MeshFingerprint> =
                     chunk_objects.iter().map(mesh_fingerprint).collect();
                 let geom_fp = compute_batch_geometry_fingerprint(&key, &chunk_objects, &fps);
@@ -249,7 +251,7 @@ impl Renderer {
                     old.geometry_fingerprint == geom_fp && old.members.iter().all(|m| m.active)
                 }) {
                     let mut reused = previous_batches.swap_remove(pos);
-                    reused.reuse_with(&self.context, key.clone(), chunk_objects, fps);
+                    reused.reuse_with(&self.context, key.clone(), chunk_slots, chunk_objects, fps);
                     next_batches.push(reused);
                 } else {
                     next_batches.push(MeshBatch::upload(
@@ -258,6 +260,7 @@ impl Renderer {
                         &self.line_vertex_shader,
                         key.clone(),
                         geom_fp,
+                        chunk_slots,
                         chunk_objects,
                         fps,
                     ));
@@ -265,6 +268,7 @@ impl Renderer {
             }
         }
         unbatched_items.sort_unstable_by_key(|(slot, _)| *slot);
+        self.next_scene_order = total_slots;
 
         self.objects = {
             let _upload_span = PerfSpan::new("bs:accept_upload");
@@ -272,7 +276,9 @@ impl Renderer {
                 .into_iter()
                 .map(|(slot, item)| {
                     if let Some(old) = retained.remove(&slot) {
-                        return accepted_placement(old, item);
+                        let mut placed = accepted_placement(old, item);
+                        placed.scene_order = slot;
+                        return placed;
                     }
                     let fingerprint = mesh_fingerprint(&item);
                     let reuse = previous_by_id.get_mut(item.id.as_str()).and_then(|bucket| {
@@ -289,9 +295,12 @@ impl Renderer {
                     });
                     if let Some(mut old) = reuse {
                         update_reused_material(&self.context, &mut old, &item, fingerprint);
-                        accepted_placement(old, item)
+                        let mut placed = accepted_placement(old, item);
+                        placed.scene_order = slot;
+                        placed
                     } else {
                         let mut uploaded = self.upload(item, fingerprint);
+                        uploaded.scene_order = slot;
                         // A changed vertex buffer can still reuse feature edges
                         // when its positions and topology match.
                         if uploaded.edges_pending
@@ -446,18 +455,26 @@ impl Renderer {
                     let member = &mut self.batches[b_idx].members[m_idx];
                     member.body = item.body;
                 } else {
+                    let order = self.batches[b_idx].members[m_idx].scene_order;
                     self.batches[b_idx].members[m_idx].active = false;
                     self.batches[b_idx].mask_dirty = true;
                     touched_ids.insert(item.id.clone());
-                    self.objects.push(self.upload(item, fingerprint));
+                    let mut uploaded = self.upload(item, fingerprint);
+                    uploaded.scene_order = order;
+                    self.objects.push(uploaded);
                 }
             } else {
                 touched_ids.insert(item.id.clone());
-                self.objects.push(self.upload(item, fingerprint));
+                let mut uploaded = self.upload(item, fingerprint);
+                uploaded.scene_order = self.next_scene_order;
+                self.next_scene_order += 1;
+                self.objects.push(uploaded);
             }
         }
+        let before_batches = self.batches.len();
         self.batches
             .retain(|batch| batch.members.iter().any(|m| m.active));
+        let mut batches_dropped = self.batches.len() != before_batches;
         self.revision = input.revision;
         let stack_was_empty = self.mechanical_stack.is_empty();
         let stack_is_empty = input.mechanical_stack.is_empty();
@@ -509,6 +526,7 @@ impl Renderer {
                 explode_changed = true;
             }
         }
+        let mut promoted_from_batches: Vec<RenderObject> = Vec::new();
         for batch in &mut self.batches {
             if let Some(delta) = pcb_shift_matrix
                 && batch.pcb_placed
@@ -516,24 +534,97 @@ impl Renderer {
                 batch.base_transform = batch.base_transform * delta;
                 batch.render_object.base_transform = batch.base_transform;
             }
-            if let Some(first) = batch.members.iter().find(|m| m.active) {
+            let mut batch_target_explode: Option<f32> = None;
+            let mut split_indices: Vec<(usize, f32)> = Vec::new();
+            for (m_idx, member) in batch.members.iter_mut().enumerate() {
+                if !member.active {
+                    continue;
+                }
+                let mut groups_diverged = false;
+                if let Some(body) = &member.body {
+                    let prev_groups = member.groups.clone();
+                    refresh_body_groups(
+                        &member.id,
+                        body,
+                        &mut member.groups,
+                        &self.mechanical_stack,
+                    );
+                    groups_diverged = member.groups != prev_groups;
+                }
                 let next_explode = object_explode_with_ranks(
                     &stack_ranks,
-                    &first.id,
-                    &first.groups,
-                    first.body.as_ref(),
+                    &member.id,
+                    &member.groups,
+                    member.body.as_ref(),
                     (pcb_index >= 0).then_some(pcb_explode),
                 );
-                if batch.explode != next_explode {
-                    batch.explode = next_explode;
-                    batch.render_object.explode = next_explode;
-                    explode_changed = true;
+                if groups_diverged {
+                    split_indices.push((m_idx, next_explode));
+                    continue;
+                }
+                match batch_target_explode {
+                    None => batch_target_explode = Some(next_explode),
+                    Some(target) if target != next_explode => {
+                        split_indices.push((m_idx, next_explode));
+                    }
+                    Some(_) => {}
                 }
             }
+            if !split_indices.is_empty() {
+                let batch_lines = batch.render_object.lines.as_ref().map(|l| &l.geometry);
+                for (m_idx, member_explode) in split_indices {
+                    let member = &mut batch.members[m_idx];
+                    member.active = false;
+                    let mut promoted = build_member_override(
+                        &self.context,
+                        &batch_lines,
+                        member,
+                        &batch.positions,
+                        &batch.normals,
+                        batch.colors.as_deref(),
+                        &batch.all_indices,
+                        &batch.all_triangles,
+                        &batch.all_lines,
+                        batch.all_edge_segments.as_deref(),
+                        batch.edge_ranges.get(m_idx),
+                        batch.base_transform,
+                        batch.pcb_placed,
+                        member_explode,
+                        batch.base_color,
+                        batch.roughness,
+                        batch.metallic,
+                        batch.has_vertex_colors,
+                    );
+                    if member_explode != batch.explode {
+                        explode_changed = true;
+                    }
+                    touched_ids.insert(promoted.id.clone());
+                    promoted.visible = object_visible(&promoted, &self.state, &self.focused_ids);
+                    promoted_from_batches.push(promoted);
+                }
+                batch.mask_dirty = true;
+            }
+            if let Some(next_explode) = batch_target_explode
+                && batch.explode != next_explode
+            {
+                batch.explode = next_explode;
+                batch.render_object.explode = next_explode;
+                explode_changed = true;
+            }
+        }
+        if !promoted_from_batches.is_empty() {
+            self.objects.extend(promoted_from_batches);
+            let before_after_split = self.batches.len();
+            self.batches
+                .retain(|batch| batch.members.iter().any(|m| m.active));
+            batches_dropped |= self.batches.len() != before_after_split;
         }
         let any_batch_mask_dirty = self.batches.iter().any(|b| b.mask_dirty);
-        let geometry_changed =
-            removed_any || !touched_ids.is_empty() || any_batch_mask_dirty || pcb_z_delta != 0.0;
+        let geometry_changed = removed_any
+            || !touched_ids.is_empty()
+            || any_batch_mask_dirty
+            || batches_dropped
+            || pcb_z_delta != 0.0;
         if geometry_changed {
             self.update_scene_bounds();
         }
@@ -544,7 +635,8 @@ impl Renderer {
             || self.state.view == "section"
         {
             self.apply_state();
-        } else if removed_any || !touched_ids.is_empty() || any_batch_mask_dirty {
+        } else if removed_any || !touched_ids.is_empty() || any_batch_mask_dirty || batches_dropped
+        {
             {
                 let _edges_span = PerfSpan::new("bs:apply_state_edges");
                 let clip = self.section_clip;
@@ -571,9 +663,7 @@ impl Renderer {
                     }
                 }
             }
-            if legends_changed || any_batch_mask_dirty {
-                self.sync_legends();
-            }
+            self.sync_legends();
             {
                 let _shadows_span = PerfSpan::new("bs:apply_state_shadows");
                 self.update_shadows();
@@ -926,14 +1016,28 @@ impl Renderer {
     }
 
     pub(super) fn section_equation(&self) -> (Vec4, Vec3, f32) {
-        let (mut low, mut high) = bounds_of(self.visible_objects().flat_map(|object| {
-            let world = object.world_transform();
-            object.local_aabb.into_iter().flat_map(move |(min, max)| {
+        let standalone = self
+            .objects
+            .iter()
+            .filter(|o| {
+                o.visible && (self.transient_board.is_none() || !is_board_body(&o.id, &o.groups))
+            })
+            .chain(self.transient_board.iter().flatten().filter(|o| o.visible))
+            .filter_map(|object| Some((object.world_transform(), object.local_aabb?)));
+        let batched = self.batches.iter().flat_map(|batch| {
+            let base = batch.base_transform;
+            batch
+                .members
+                .iter()
+                .filter(|member| member.visible)
+                .filter_map(move |member| Some((member.pose * base, member.local_aabb?)))
+        });
+        let (mut low, mut high) =
+            bounds_of(standalone.chain(batched).flat_map(|(world, (min, max))| {
                 aabb_corners(min, max)
                     .into_iter()
                     .map(move |corner| (world * corner.extend(1.)).truncate())
-            })
-        }));
+            }));
         if !low.x.is_finite() {
             low = Vec3::new(-1., -1., -1.);
             high = -low;
@@ -982,7 +1086,19 @@ impl Renderer {
         );
         if !self.has_any_renderables() {
             self.section_clip = None;
+            if update_shadows {
+                self.state_dirty = false;
+                if self.directional_shadow_key.is_some()
+                    || self.desired_directional_shadow_key.is_some()
+                    || self.ground.has_scene_shadow()
+                {
+                    self.update_shadows();
+                }
+            }
             return;
+        }
+        if update_shadows {
+            self.state_dirty = false;
         }
         for item in self
             .objects
@@ -1269,6 +1385,7 @@ impl Renderer {
             pose: Mat4::identity(),
             handle_length: None,
             base_color,
+            scene_order: 0,
         }
     }
 }
@@ -1694,12 +1811,14 @@ fn make_world_lines(
 }
 
 impl MeshBatch {
+    #[allow(clippy::too_many_arguments)]
     fn upload(
         context: &three_d::core::Context,
         gl: &WebGl2RenderingContext,
         line_vertex_shader: &str,
         key: BatchKey,
         geometry_fingerprint: u64,
+        slots: Vec<usize>,
         objects: Vec<SceneObject>,
         fps: Vec<MeshFingerprint>,
     ) -> Self {
@@ -1726,7 +1845,7 @@ impl MeshBatch {
         let mut members = Vec::with_capacity(objects.len());
         let mut finite_shadow_vertices = true;
 
-        for (item, fp) in objects.into_iter().zip(fps) {
+        for ((scene_order, item), fp) in slots.into_iter().zip(objects).zip(fps) {
             let v_start = positions.len();
             let i_start = all_indices.len();
             let t_start = all_triangles.len();
@@ -1811,6 +1930,7 @@ impl MeshBatch {
                 visible: true,
                 excluded: false,
                 needs_override: false,
+                scene_order,
             });
         }
 
@@ -1887,6 +2007,7 @@ impl MeshBatch {
             pose: Mat4::identity(),
             handle_length: None,
             base_color,
+            scene_order: 0,
         };
         Self {
             key,
@@ -1915,7 +2036,6 @@ impl MeshBatch {
             render_object,
             overrides: HashMap::new(),
             masked_members: Vec::new(),
-            mask_generation: 0,
             triangles_dirty: false,
             mask_dirty: false,
             all_default_visible: true,
@@ -1926,6 +2046,7 @@ impl MeshBatch {
         &mut self,
         context: &three_d::core::Context,
         key: BatchKey,
+        slots: Vec<usize>,
         objects: Vec<SceneObject>,
         fps: Vec<MeshFingerprint>,
     ) {
@@ -1955,7 +2076,9 @@ impl MeshBatch {
         self.render_object.base_transform = self.base_transform;
         self.render_object.pcb_placed = self.pcb_placed;
         self.render_object.pose = Mat4::identity();
-        for ((member, item), fp) in self.members.iter_mut().zip(objects).zip(fps) {
+        for (((member, scene_order), item), fp) in
+            self.members.iter_mut().zip(slots).zip(objects).zip(fps)
+        {
             member.body = item.body;
             member.model = item.model;
             member.fingerprint = fp;
@@ -1964,6 +2087,7 @@ impl MeshBatch {
             member.visible = true;
             member.excluded = false;
             member.needs_override = false;
+            member.scene_order = scene_order;
         }
         self.overrides.clear();
         if !self.masked_members.is_empty() {
@@ -1988,6 +2112,7 @@ impl MeshBatch {
             {
                 edges.geometry.update_segments(segments);
             }
+            self.render_object.fingerprint.geometry = self.base_geometry_hash;
             self.render_object.shadow_footprint.borrow_mut().take();
             self.render_object.triangles = RenderTriangles::Ready(self.all_triangles.clone());
             self.triangles_dirty = false;
@@ -2131,7 +2256,6 @@ impl MeshBatch {
         let shared_groups: Vec<String> = group_slice.iter().map(|s| (*s).to_owned()).collect();
         let (batch_albedo, batch_selected) =
             resolve_albedo("", &shared_groups, self.base_color, state, None);
-        let batch_line_selected = batch_selected || state.selected_layer == self.render_object.id;
 
         let mut next_masked = Vec::new();
         let mut any_visible = false;
@@ -2149,17 +2273,12 @@ impl MeshBatch {
             let highlight = live_highlights.get(&m.id).copied();
             let (m_albedo, m_viewer_selected) =
                 resolve_albedo(&m.id, &m.groups, self.base_color, state, highlight);
-            let m_selected = m_viewer_selected
-                || m.id == state.selected_layer
-                || focused_ids.iter().any(|f| f == &m.id);
-            let m_force_edge = self.is_keycap
-                && !state.selected_layer.is_empty()
-                && m.id == state.selected_layer
-                && state.mode == "hybrid";
+            let m_layer_selected = !state.selected_layer.is_empty() && m.id == state.selected_layer;
+            let m_selected =
+                m_viewer_selected || m_layer_selected || focused_ids.iter().any(|f| f == &m.id);
             let needs_override = m.pose != Mat4::identity()
                 || m_albedo != batch_albedo
-                || (self.has_lines && m_selected != batch_line_selected)
-                || m_force_edge;
+                || m_selected != batch_selected;
             m.needs_override = needs_override;
             m.excluded = needs_override;
             if needs_override {
@@ -2187,7 +2306,7 @@ impl MeshBatch {
             apply_batch_render_object_state(
                 &mut self.render_object,
                 batch_albedo,
-                batch_line_selected,
+                batch_selected,
                 state,
                 clip,
             );
@@ -2311,8 +2430,14 @@ impl MeshBatch {
                 edges.geometry.update_segments(&segs);
             }
         }
-        self.mask_generation = self.mask_generation.wrapping_add(1);
-        self.render_object.fingerprint.geometry = self.base_geometry_hash ^ self.mask_generation;
+        if self.masked_members.is_empty() {
+            self.render_object.fingerprint.geometry = self.base_geometry_hash;
+        } else {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.base_geometry_hash.hash(&mut hasher);
+            self.masked_members.hash(&mut hasher);
+            self.render_object.fingerprint.geometry = hasher.finish();
+        }
         self.render_object.shadow_footprint.borrow_mut().take();
         self.triangles_dirty = true;
     }
@@ -2422,6 +2547,7 @@ fn build_member_override(
         pose: m.pose,
         handle_length: None,
         base_color,
+        scene_order: m.scene_order,
     }
 }
 

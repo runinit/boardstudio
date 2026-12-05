@@ -61,7 +61,10 @@ pub fn decode_preview_metadata(bytes: &[u8]) -> Result<PcbPreview, String> {
     if hole_count > bytes.len() / size_of::<u32>() {
         return Err("Invalid PCB preview hole count".into());
     }
-    let mut holes = Vec::with_capacity(hole_count);
+    let mut holes = Vec::new();
+    holes
+        .try_reserve_exact(hole_count)
+        .map_err(|_| "PCB preview hole count exceeds memory limit".to_owned())?;
     for _ in 0..hole_count {
         let count = read_count(&mut bytes)?;
         const POINT_BYTES: usize = 2 * size_of::<f64>();
@@ -70,20 +73,19 @@ pub fn decode_preview_metadata(bytes: &[u8]) -> Result<PcbPreview, String> {
         }
         let (points, rest) = bytes.split_at(count * POINT_BYTES);
         bytes = rest;
-        holes.push(
-            points
-                .as_chunks::<POINT_BYTES>()
-                .0
-                .iter()
-                .map(|point| {
-                    let (coordinates, _) = point.as_chunks::<{ size_of::<f64>() }>();
-                    Vec2 {
-                        x: f64::from_le_bytes(coordinates[0]),
-                        y: f64::from_le_bytes(coordinates[1]),
-                    }
-                })
-                .collect(),
-        );
+        let mut ring = Vec::new();
+        ring.try_reserve_exact(count)
+            .map_err(|_| "PCB preview hole point count exceeds memory limit".to_owned())?;
+        for point in points.as_chunks::<POINT_BYTES>().0 {
+            let (coordinates, _) = point.as_chunks::<{ size_of::<f64>() }>();
+            let x = f64::from_le_bytes(coordinates[0]);
+            let y = f64::from_le_bytes(coordinates[1]);
+            if !x.is_finite() || !y.is_finite() {
+                return Err("Non-finite PCB preview hole coordinate".into());
+            }
+            ring.push(Vec2 { x, y });
+        }
+        holes.push(ring);
     }
     let metadata: Metadata<'_> =
         serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -141,5 +143,15 @@ mod tests {
         let mut invalid_count = frame;
         invalid_count[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode_preview_metadata(&invalid_count).is_err());
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut non_finite = preview.clone();
+            non_finite.holes[1][0].x = bad;
+            let frame = encode_preview_metadata(&non_finite).unwrap();
+            assert!(
+                decode_preview_metadata(&frame).is_err(),
+                "non-finite hole coordinate {bad:?} must be rejected"
+            );
+        }
     }
 }

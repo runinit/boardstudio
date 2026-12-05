@@ -180,6 +180,10 @@ impl GroundStage {
         self.mesh.material.shadow_strength = base_strength * explode_scale;
     }
 
+    pub(super) fn has_scene_shadow(&self) -> bool {
+        self.center.is_some() || self.shadow_key.is_some()
+    }
+
     pub(super) fn set_shadow_visible(&mut self, visible: bool) {
         self.mesh.material.shadow_visible = visible;
     }
