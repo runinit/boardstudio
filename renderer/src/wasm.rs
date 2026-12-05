@@ -17,8 +17,8 @@ use legend::{LegendAtlasInput, LegendBatch, LegendDecalsInput};
 use render::{build_live_proxies, shows_all_edges, validate_live_highlights};
 use scene::{
     BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, board_body_mesh, board_selection_color,
-    board_selection_meshes, body_base_color, build_scene, is_keycap_legend_id, push_data,
-    push_mesh, push_transformed_lines,
+    board_selection_meshes, body_base_color, build_scene, push_data, push_mesh,
+    push_transformed_lines,
 };
 
 use crate::{

@@ -725,8 +725,7 @@ impl Renderer {
             )
         } else {
             let triangles = mesh_triangles(&item.mesh);
-            let edges_pending =
-                !triangles.is_empty() && item.lines.is_empty() && !is_keycap_legend_id(&item.id);
+            let edges_pending = !triangles.is_empty() && item.lines.is_empty();
             (RenderTriangles::Ready(triangles), edges_pending)
         };
         let lines = if item.lines.is_empty() {
@@ -947,10 +946,7 @@ fn shadow_casters<'a>(
 ) -> Vec<&'a RenderObject> {
     visible_scene_objects(objects, transient)
         .filter(|o| {
-            o.id != "pcb-selection"
-                && !is_print_layer(&o.groups)
-                && !is_keycap_legend_id(&o.id)
-                && !o.triangles().is_empty()
+            o.id != "pcb-selection" && !is_print_layer(&o.groups) && !o.triangles().is_empty()
         })
         .collect()
 }

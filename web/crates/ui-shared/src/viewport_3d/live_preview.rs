@@ -4,10 +4,7 @@
 //! canonical scene with per-object rigid overrides instead of re-projecting it,
 //! as long as [`is_pose_only_board_compatible`] still holds.
 
-use super::geometry::{
-    PROCEDURAL_KEYCAP_PREFIX, PROCEDURAL_LEGEND_PREFIX, enabled_board_reference,
-    legacy_key_bindings, procedural_legend,
-};
+use super::geometry::{PROCEDURAL_KEYCAP_PREFIX, enabled_board_reference, legacy_key_bindings};
 use boardstudio_model::model::{
     BoardReference, Contour, Part, PartKind, PcbModel, Pose2, ProjectDoc, ResolvedModule,
     SceneDelta, Transform, Vec2,
@@ -225,16 +222,10 @@ pub(super) fn build_live_preview_buffers(
         }
         let procedural_pose = || rigid_2d_delta_matrix(from, to, baseline.board_reference);
         if switch_definitions.contains(part.definition_id.as_str()) && !has_cad_keycap {
-            let pose = procedural_pose();
-            push(format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id), pose);
-            let doc = baseline.document;
-            let key = doc
-                .keycaps
-                .as_ref()
-                .and_then(|keys| keys.keys.get(&part.id));
-            if procedural_legend(doc, board_id, &part.id, key).is_some() {
-                push(format!("{PROCEDURAL_LEGEND_PREFIX}{}", part.id), pose);
-            }
+            push(
+                format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id),
+                procedural_pose(),
+            );
         }
         if !baseline.delivered_parts.contains(part.id.as_str()) {
             push(part.id.clone(), procedural_pose());
@@ -592,12 +583,10 @@ mod tests {
                 panic!("expected the procedural cap to follow the switch");
             };
             let cap_id = "keycap-prism:left/sw";
-            let legend_id = "keycap-prism-legend:left/sw";
             assert_eq!(buffers.ids[0], cap_id);
-            assert_eq!(buffers.ids[1], legend_id);
             assert_eq!(
                 buffers.ids.len(),
-                if board_reference.is_some() { 2 } else { 3 }
+                if board_reference.is_some() { 1 } else { 2 }
             );
             let placement = |pose: Pose2| PrismPlacement {
                 center: pose.at,
@@ -608,8 +597,7 @@ mod tests {
             let before = placement(transforms[0].pose).apply(2., -1., 8.);
             let after = placement(target.transforms[0].pose).apply(2., -1., 8.);
             let matrices = buffers.matrices.as_chunks::<16>().0;
-            assert_eq!(matrices[0], matrices[1]);
-            let cap_matrix = matrices[1].map(f64::from);
+            let cap_matrix = matrices[0].map(f64::from);
             for (actual, expected) in transformed_module_points(&before, &cap_matrix)
                 .iter()
                 .zip(after)
@@ -617,7 +605,7 @@ mod tests {
                 assert!((actual - expected).abs() < 1e-5);
             }
             assert_eq!(
-                procedural_part_for_pick(&document, "board", legend_id).as_deref(),
+                procedural_part_for_pick(&document, "board", cap_id).as_deref(),
                 Some("left/sw")
             );
         }
@@ -646,11 +634,7 @@ mod tests {
                 .iter()
                 .map(|body| body.id.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "left/sw",
-                "keycap-prism:left/sw",
-                "keycap-prism-legend:left/sw"
-            ]
+            ["left/sw", "keycap-prism:left/sw"]
         );
         let mut missing_part = document.clone();
         missing_part.boards[0].part_ids.pop();

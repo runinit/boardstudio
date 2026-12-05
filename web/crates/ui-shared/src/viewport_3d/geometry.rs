@@ -198,8 +198,6 @@ pub fn enabled_board_reference<'a>(
 }
 
 pub(super) const PROCEDURAL_KEYCAP_PREFIX: &str = "keycap-prism:";
-// Compatibility for the live-preview and selection callers until their cutover.
-pub(super) const PROCEDURAL_LEGEND_PREFIX: &str = "keycap-prism-legend:";
 
 /// A procedural or retained mesh resolves picks to its exact Layout part.
 #[must_use]
@@ -210,7 +208,6 @@ pub fn procedural_part_for_pick(
 ) -> Option<String> {
     let reference = reference
         .strip_prefix(PROCEDURAL_KEYCAP_PREFIX)
-        .or_else(|| reference.strip_prefix(PROCEDURAL_LEGEND_PREFIX))
         .unwrap_or(reference);
     let board = document.boards.iter().find(|board| board.id == board_id)?;
     document

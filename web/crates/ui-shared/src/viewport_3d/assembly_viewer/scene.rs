@@ -153,7 +153,6 @@ pub(super) fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
                 id.clone(),
                 format!("keycap:{id}"),
                 format!("{}{id}", super::super::geometry::PROCEDURAL_KEYCAP_PREFIX),
-                format!("{}{id}", super::super::geometry::PROCEDURAL_LEGEND_PREFIX),
             ]
         })
         .collect()

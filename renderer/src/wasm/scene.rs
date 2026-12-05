@@ -369,12 +369,8 @@ pub(super) fn is_keycap_body_id(id: &str) -> bool {
     id.starts_with("keycap:") || id.starts_with("keycap-prism:")
 }
 
-pub(super) fn is_keycap_legend_id(id: &str) -> bool {
-    id.starts_with("keycap-legend:")
-}
-
 fn is_keycap_id(id: &str) -> bool {
-    is_keycap_body_id(id) || is_keycap_legend_id(id)
+    is_keycap_body_id(id)
 }
 
 /// The board body tessellated from `contours` in world space, coloured by

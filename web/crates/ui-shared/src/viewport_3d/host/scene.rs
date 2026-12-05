@@ -1024,10 +1024,6 @@ fn append_keycap_bodies(
             .map(|spec| (spec.id.as_str(), spec))
             .collect();
         for body in &keycaps.bodies {
-            // Earlier workers may still emit relief bodies before the CAD cutover.
-            if body.id.starts_with("keycap-legend:") {
-                continue;
-            }
             let spec = body
                 .id
                 .strip_prefix("keycap:")
