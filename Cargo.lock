@@ -496,7 +496,6 @@ dependencies = [
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-host",
- "boardstudio-web-parts",
  "boardstudio-web-runtime",
  "boardstudio-web-ui-model",
  "boardstudio-web-ui-shared",

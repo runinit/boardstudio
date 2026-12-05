@@ -1,6 +1,4 @@
-use super::super::modules_catalogue_logic::{
-    ModuleEntry, load_horizontal_host_connector_definition,
-};
+use super::super::modules_catalogue_logic::ModuleEntry;
 use super::super::state::{PartsSelection, PartsSelectionGeneration};
 use crate::parts_custom_definition::replacement_commit;
 use crate::runtime::Runtime;
@@ -9,6 +7,7 @@ use boardstudio_model::model::{
     EditOperation, ModuleAttachment as AttachmentKind, ModuleConnection, ModuleDefinition,
     MountedModule, PartDefinition, Side, Vec2, VikRole,
 };
+use boardstudio_web_catalogue::module_index::load_horizontal_host_connector_definition;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS, ToggleField};
 use boardstudio_web_ui_shared::ui::{

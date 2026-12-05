@@ -141,13 +141,6 @@ thread_local! {
     static PROJECT_CATALOGUE_CACHE: RefCell<Vec<CachedProjectCatalogue>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Reuse the normalized bundled catalogue for project-owned closure projection.
-/// Project overrides never replace this generator template.
-pub async fn load_horizontal_host_connector_definition()
--> Result<boardstudio_model::model::PartDefinition, String> {
-    modules_catalogue::load_horizontal_host_connector_definition().await
-}
-
 pub use boardstudio_web_catalogue::mirror_pair::has_unique_mirror_board_pair;
 
 #[component]

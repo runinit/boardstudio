@@ -11,7 +11,7 @@ use crate::connector_admission::{
 };
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{EditOperation, ModuleAttachment, MountedModule, VikRole};
-use boardstudio_web_parts::parts::load_horizontal_host_connector_definition;
+use boardstudio_web_catalogue::module_index::load_horizontal_host_connector_definition;
 use boardstudio_web_ui_model::{state::ComponentPlacementAction, tree::ScopedTreeContext};
 use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, ToggleField};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};

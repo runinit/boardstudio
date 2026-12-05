@@ -1,16 +1,14 @@
 //! Lazy, read-only projection of the packaged VIK module catalogue.
 use super::module_profile_editor::ModuleProfileEditor;
 pub use super::modules_catalogue_logic::{
-    EntrySource, ModuleCatalogueView, ModuleEntry, load_horizontal_host_connector_definition,
-    selected_id,
+    EntrySource, ModuleCatalogueView, ModuleEntry, selected_id,
 };
-use super::modules_catalogue_logic::{
-    ModuleVariantChoice, cached_index, catalogue_view, fetch_json, load_index,
-};
+use super::modules_catalogue_logic::{ModuleVariantChoice, catalogue_view};
 use super::pan_zoom::PartsPanZoomSvg;
 use super::state::{PartsPreviewActivation, PartsSelection, PartsSelectionGeneration};
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::{HardwareOutput, ModuleDefinition, Side};
+use boardstudio_web_catalogue::module_index::{cached_index, fetch_json, load_index};
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
 use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
