@@ -258,6 +258,12 @@ pub fn storage_set_checked(key: &str, value: &str) -> Result<(), super::StorageE
     Ok(())
 }
 
+/// Native tests serve no deployment base.
+pub fn deployment_prefix() -> Result<String, String> {
+    Ok("/".to_owned())
+}
+
+/// Staged-asset URLs need a page origin.
 pub fn resource_url(_path: &str) -> Result<String, String> {
     Err("resource URLs are unavailable outside the browser".into())
 }

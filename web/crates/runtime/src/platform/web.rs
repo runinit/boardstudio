@@ -11,6 +11,7 @@ use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, Url};
 pub use boardstudio_web_host::browser::browser_uuid as new_unique_id;
 /// The production CAD worker client.
 pub use boardstudio_web_host::cad_worker::CadWorker;
+pub use boardstudio_web_host::dom::resource_url;
 /// The production document store: IndexedDB-backed `BrowserStore`.
 pub use boardstudio_web_host::host::{
     BrowserStore as DocumentStore, PersistError, SaveError, SavedProject, StorageSession,
@@ -243,28 +244,9 @@ pub const RESTORE_ACTIVE_PROJECT: bool = true;
 
 /// Deployment base path: `/boardstudio/` under the staged base, `/` elsewhere.
 pub fn deployment_prefix() -> Result<&'static str, String> {
-    let path = web_sys::window()
-        .ok_or("window unavailable")?
-        .location()
-        .pathname()
-        .map_err(|e| format!("{e:?}"))?;
-    Ok(
-        if path == "/boardstudio" || path.starts_with("/boardstudio/") {
-            "/boardstudio/"
-        } else {
-            "/"
-        },
-    )
-}
-
-/// Page-absolute URL for a staged asset path, honouring the deployment base.
-pub fn resource_url(path: &str) -> Result<String, String> {
-    let origin = web_sys::window()
-        .ok_or("window unavailable")?
-        .location()
-        .origin()
-        .map_err(|e| format!("{e:?}"))?;
-    Ok(format!("{origin}{}{path}", deployment_prefix()?))
+    // The public runtime API exposes a static prefix.
+    boardstudio_web_host::dom::deployment_prefix()
+        .map(|prefix| if prefix == "/" { "/" } else { "/boardstudio/" })
 }
 
 /// Open the document store: the scoped production database when restoring,

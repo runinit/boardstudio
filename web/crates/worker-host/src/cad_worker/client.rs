@@ -1,7 +1,7 @@
 use super::protocol::{collision_mesh_buffers, decode_result};
 use super::types::{
     CadWorkerError, KeycapsInput, MAX_KEYCAPS_PER_REQUEST, MAX_STEP_BYTES, READY_TIMEOUT_MS,
-    REQUEST_TIMEOUT_MS, WireReply, WireRequest, js_error, js_message_or, perf_now,
+    REQUEST_TIMEOUT_MS, WireReply, WireRequest, js_error, js_message_or,
 };
 use crate::cad_jobs::{
     CadCollisionMeshPair, CadOperation, CadReply, CadReplyError, CadReplyOutcome, CadRequest,
@@ -57,7 +57,7 @@ impl CadWorker {
             worker: worker.clone(),
             ready: false,
             closed: false,
-            created_at_ms: perf_now(),
+            created_at_ms: crate::perf::now(),
             ready_timing: None,
             ready_waiters: vec![],
             pending: BTreeMap::new(),
@@ -537,7 +537,7 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
                 return;
             }
             if !state.ready {
-                let now = perf_now();
+                let now = crate::perf::now();
                 if state.created_at_ms >= 0.0 && now >= state.created_at_ms {
                     state.ready_timing = Some((state.created_at_ms, now - state.created_at_ms));
                 }

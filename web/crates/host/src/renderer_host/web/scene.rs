@@ -8,52 +8,10 @@ use super::packets::{
 };
 use super::{RendererPageHost, apply_canvas_attrs};
 use crate::dom::js_error;
+use crate::perf::PerfSpan;
 use js_sys::{Array, Float32Array, Object, Reflect};
 use std::{cell::Cell, rc::Rc};
-use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
-
-#[wasm_bindgen(inline_js = r#"
-export function bsHostPerfNow() {
-    const p = globalThis.performance;
-    return p && typeof p.now === 'function' ? p.now() : -1;
-}
-export function bsHostPerfMeasure(name, start) {
-    if (!(start >= 0)) return;
-    const p = globalThis.performance;
-    if (!p || typeof p.measure !== 'function') return;
-    try {
-        p.measure(name, { start });
-    } catch (_) {}
-}
-"#)]
-extern "C" {
-    #[wasm_bindgen(js_name = bsHostPerfNow)]
-    fn perf_now() -> f64;
-    #[wasm_bindgen(js_name = bsHostPerfMeasure)]
-    fn perf_measure(name: &str, start: f64);
-}
-
-struct PerfSpan {
-    name: &'static str,
-    start: f64,
-}
-
-impl PerfSpan {
-    #[inline]
-    fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            start: perf_now(),
-        }
-    }
-}
-
-impl Drop for PerfSpan {
-    #[inline]
-    fn drop(&mut self) {
-        perf_measure(self.name, self.start);
-    }
-}
+use wasm_bindgen::{JsCast, JsValue};
 
 impl RendererPageHost {
     /// Keep the canvas's accessible name and Case marker in step with the view

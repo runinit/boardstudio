@@ -50,7 +50,7 @@ pub async fn renderer_module_js() -> Result<JsValue, String> {
         if let Some(promise) = slot.as_ref() {
             return Ok(promise.clone());
         }
-        let url = resource_url("assets/renderer/boardstudio_renderer_wasm.js")?;
+        let url = crate::dom::resource_url("assets/renderer/boardstudio_renderer_wasm.js")?;
         let load = Function::new_with_args(
             "url",
             "return import(url).then(async module => { await module.default(); return module; })",
@@ -105,18 +105,4 @@ pub async fn renderer_module_js() -> Result<JsValue, String> {
         }
     }
     result
-}
-
-fn resource_url(path: &str) -> Result<String, String> {
-    let location = web_sys::window()
-        .ok_or("Renderer window unavailable")?
-        .location();
-    let path_name = location.pathname().map_err(js_error)?;
-    let origin = location.origin().map_err(js_error)?;
-    let base = if path_name.starts_with("/boardstudio/") || path_name == "/boardstudio" {
-        "/boardstudio"
-    } else {
-        ""
-    };
-    Ok(format!("{origin}{base}/{path}"))
 }

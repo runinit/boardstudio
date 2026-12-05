@@ -6,6 +6,7 @@ use super::{CadTransport, Files, Scheduler, Store};
 use crate::gate_driver::{GateDriver, OneShotBehavior};
 use boardstudio_model::model::{KeycapSpec, ProjectDoc};
 use boardstudio_web_host::cad_jobs::{CadReply, CadRequest, CadResult, CadSnapshotIdentity};
+pub use boardstudio_web_host::dom::resource_url;
 use futures_executor::{LocalPool, LocalSpawner};
 use futures_task::{LocalFutureObj, LocalSpawn as _};
 use std::{
@@ -799,12 +800,7 @@ pub const RESTORE_ACTIVE_PROJECT: bool = false;
 
 /// Native tests serve no deployment base.
 pub fn deployment_prefix() -> Result<&'static str, String> {
-    Ok("/")
-}
-
-/// Staged-asset URLs need a page origin.
-pub fn resource_url(_path: &str) -> Result<String, String> {
-    Err("resource URLs are unavailable outside the browser".into())
+    boardstudio_web_host::dom::deployment_prefix().map(|_| "/")
 }
 
 /// The in-memory store is ready immediately; restoration is a no-op.

@@ -28,6 +28,9 @@ pub use boardstudio_web_worker_host::cad_worker;
 #[cfg(feature = "page")]
 pub use boardstudio_web_worker_host::offline;
 
+#[cfg(feature = "page")]
+pub use boardstudio_web_worker_host::perf;
+
 #[cfg(all(feature = "page", any(target_arch = "wasm32", test)))]
 mod persistence_contract;
 

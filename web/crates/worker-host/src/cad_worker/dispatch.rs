@@ -5,7 +5,7 @@ use super::protocol::{
 use super::queue::WorkerQueue;
 use super::types::{
     CadEnvelope, KEYCAPS_PREVIEW_BATCH_SIZE, MAX_STEP_BYTES, OwnedAnalysis, WireReply, WireRequest,
-    js_message, perf_now,
+    js_message,
 };
 use crate::cad_jobs::{
     CadBodyTiming, CadOperation, CadReplyOutcome, CadSnapshotIdentity, CadStepImportOptions,
@@ -273,7 +273,7 @@ async fn execute_operation(
                 )
                 .map_err(failed)?;
                 let mut body_timings = Vec::with_capacity(prepared.bodies.len());
-                let mut last_yield_ms = perf_now();
+                let mut last_yield_ms = crate::perf::now();
                 for (body, digest) in prepared.bodies.iter().zip(&request.body_digests) {
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, digest);
@@ -368,7 +368,7 @@ async fn execute_operation(
                 // Warm each body through the same per-body cache keys `Preview` uses,
                 // yielding between bodies (time-boxed) so queued cancels land before more CAD runs.
                 // `export_cached_assembly` then hits the warm cache and validates STEP.
-                let mut last_yield_ms = perf_now();
+                let mut last_yield_ms = crate::perf::now();
                 for (body, digest) in prepared.bodies.iter().zip(&request.body_digests) {
                     check_cancelled()?;
                     let key = prepared_body_cache_key(identity, digest);
@@ -428,7 +428,7 @@ async fn execute_operation(
             output
         }
         CadOperation::ReadStep => {
-            let op_start = perf_now();
+            let op_start = crate::perf::now();
             if bytes.is_empty() || bytes.len() > MAX_STEP_BYTES {
                 return Err(failed("STEP import failed: invalid file size"));
             }
@@ -485,7 +485,7 @@ async fn execute_operation(
             );
             exact_fields(&result, &["mesh", "bounds", "vendorStep"]).map_err(failed)?;
             if op_start >= 0.0 {
-                let elapsed = (perf_now() - op_start).max(0.0);
+                let elapsed = (crate::perf::now() - op_start).max(0.0);
                 *timings = Some(CadTimingReport {
                     operation_ms: elapsed,
                     ..CadTimingReport::default()
@@ -496,7 +496,7 @@ async fn execute_operation(
             result
         }
         CadOperation::CollisionQuery => {
-            let op_start = perf_now();
+            let op_start = crate::perf::now();
             let query = request
                 .collision_query
                 .as_ref()
@@ -580,7 +580,7 @@ async fn execute_operation(
             };
             exact_fields(&result, &["observation", "queryQualification"]).map_err(failed)?;
             if op_start >= 0.0 {
-                let elapsed = (perf_now() - op_start).max(0.0);
+                let elapsed = (crate::perf::now() - op_start).max(0.0);
                 *timings = Some(CadTimingReport {
                     operation_ms: elapsed,
                     ..CadTimingReport::default()
@@ -652,10 +652,10 @@ pub async fn yield_to_worker() {
 /// Cancel latency bound is **8 ms + one synchronous body**, because cancel messages
 /// from the main thread only land when the worker yields to its event loop.
 async fn yield_to_worker_if_due(last_yield_ms: &mut f64) {
-    let now = perf_now();
+    let now = crate::perf::now();
     if now < 0.0 || (now - *last_yield_ms) >= BODY_YIELD_BUDGET_MS {
         yield_to_worker().await;
-        *last_yield_ms = perf_now();
+        *last_yield_ms = crate::perf::now();
     }
 }
 

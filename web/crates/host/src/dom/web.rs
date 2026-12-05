@@ -541,20 +541,34 @@ pub fn storage_set(key: &str, value: &str) {
     }
 }
 
-/// Page-absolute URL for a staged asset path, honouring the `/boardstudio`
-/// deployment base.
-pub fn resource_url(path: &str) -> Result<String, String> {
-    let location = web_sys::window()
+fn page_location() -> Result<web_sys::Location, String> {
+    Ok(web_sys::window()
         .ok_or_else(|| "Browser window is unavailable.".to_owned())?
-        .location();
+        .location())
+}
+
+fn location_deployment_prefix(location: &web_sys::Location) -> Result<&'static str, String> {
     let pathname = location.pathname().map_err(js_error)?;
+    Ok(
+        if pathname == "/boardstudio" || pathname.starts_with("/boardstudio/") {
+            "/boardstudio/"
+        } else {
+            "/"
+        },
+    )
+}
+
+/// Deployment base path: `/boardstudio/` under the staged base, `/` elsewhere.
+pub fn deployment_prefix() -> Result<String, String> {
+    location_deployment_prefix(&page_location()?).map(str::to_owned)
+}
+
+/// Page-absolute URL for a staged asset path, honouring the deployment base.
+pub fn resource_url(path: &str) -> Result<String, String> {
+    let location = page_location()?;
+    let prefix = location_deployment_prefix(&location)?;
     let origin = location.origin().map_err(js_error)?;
-    let base = if pathname == "/boardstudio" || pathname.starts_with("/boardstudio/") {
-        "/boardstudio"
-    } else {
-        ""
-    };
-    Ok(format!("{origin}{base}/{path}"))
+    Ok(format!("{origin}{prefix}{path}"))
 }
 
 /// Fetch a same-origin asset's bytes; `Err` on transport, HTTP, or read failure.
