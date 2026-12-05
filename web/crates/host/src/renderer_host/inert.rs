@@ -25,6 +25,11 @@ pub fn has_parked_scratch_canvas() -> bool {
     false
 }
 
+/// No mounted Case canvas without a browser.
+pub fn has_mounted_case_canvas() -> bool {
+    false
+}
+
 /// Prewarming a scratch canvas is a no-op without a browser.
 pub async fn prewarm_scratch_canvas() {}
 
@@ -242,5 +247,8 @@ mod tests {
             scope: &scope,
             pcb_ready: true
         }));
+        assert!(!has_parked_scratch_canvas());
+        // Native tests exercise the exact-first (unmounted) branch.
+        assert!(!has_mounted_case_canvas());
     }
 }

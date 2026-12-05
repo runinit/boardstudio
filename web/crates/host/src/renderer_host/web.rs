@@ -39,6 +39,21 @@ pub fn has_parked_scratch_canvas() -> bool {
     WARM_POOL.with_borrow(|pool| pool.iter().any(is_parked_scratch))
 }
 
+/// Whether a Case 3D canvas is currently mounted and active in the DOM.
+/// The Case automatic-generation effect reads this synchronously at effect
+/// time to decide whether it may skip its post-paint settle delay: on fresh
+/// Case entry (no canvas mounted yet) exact CAD generation starts
+/// immediately so it can win the race to first upload, while a mounted
+/// canvas keeps the delay so exact delivery never collides with paint.
+pub fn has_mounted_case_canvas() -> bool {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return false;
+    };
+    document
+        .query_selector("canvas[data-case-viewer-canvas][data-renderer-state=active]")
+        .is_ok_and(|canvas| canvas.is_some())
+}
+
 fn is_parked_scratch(canvas: &Rc<Canvas>) -> bool {
     !canvas.disposed.get() && !canvas.lost.get() && canvas.scene_key.borrow().is_none()
 }
@@ -99,15 +114,7 @@ impl ScratchWarming {
 
 /// Warm a scratch canvas while Case waits for its viewport.
 pub async fn prewarm_scratch_canvas() {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return;
-    };
-    let still_needed = || {
-        document
-            .query_selector("canvas[data-case-viewer-canvas][data-renderer-state=active]")
-            .is_ok_and(|canvas| canvas.is_none())
-    };
-    prewarm_scratch_canvas_while(still_needed).await;
+    prewarm_scratch_canvas_while(|| !has_mounted_case_canvas()).await;
 }
 
 /// Warm an unkeyed WebGL2 canvas across tasks. The scratch slot owns it across
@@ -147,7 +154,16 @@ async fn warm_scratch_canvas(constructor: Function, still_live: impl Fn() -> boo
             slot.take_if(|scratch| Rc::as_ptr(&scratch.host.canvas) == canvas.as_ptr())
         });
         let Some(mut scratch) = scratch else { return };
-        if !scratch_pool_has_room() || !scratch.host.canvas.active() {
+        let live = scratch.host.canvas.active();
+        if !scratch_pool_has_room() || !live {
+            // The pool filled mid-warm (3 keyed scenes parked) or the canvas
+            // died: keep a live partial warmup in the slot so the next 3D
+            // mount still adopts it via `take_warm` instead of restarting
+            // shader compilation at step 0. The slot sits outside `WARM_POOL`,
+            // so this never clobbers keyed Case canvases or capacity rules.
+            if live {
+                SCRATCH_WARMING.with_borrow_mut(|slot| *slot = Some(scratch));
+            }
             return;
         }
         match scratch.advance() {
@@ -754,7 +770,8 @@ mod tests {
         let renderer = scratch.renderer.borrow().clone();
         let steps: Array = property(&renderer, "steps").unchecked_into();
         assert_eq!(steps.to_vec(), [JsValue::from(0)]);
-        assert!(has_parked_scratch_canvas());
+        // In-flight slot warmup is resumable/adoptable but not parked.
+        assert!(!has_parked_scratch_canvas());
 
         let layout = park_scene(&constructor, "layout");
         park_scene(&constructor, "keycaps");
@@ -797,10 +814,45 @@ mod tests {
             .with_borrow(|slot| slot.as_ref().unwrap().host.canvas.renderer.borrow().clone());
         let steps: Array = property(&renderer, "steps").unchecked_into();
         assert_eq!(steps.length(), 0);
-        assert!(has_parked_scratch_canvas());
+        assert!(!has_parked_scratch_canvas());
         clear_warm_pool();
         assert!(!has_parked_scratch_canvas());
         assert_eq!(property(&renderer, "disposals").as_f64(), Some(1.0));
+    }
+
+    #[wasm_bindgen_test]
+    async fn full_pool_preserves_partial_warmup_for_later_adoption() {
+        clear_warm_pool();
+        let _pool = EmptyPool;
+        let constructor = test_constructor();
+        let mut warming = std::pin::pin!(warm_scratch_canvas(constructor.clone(), || true));
+        assert!(poll!(&mut warming).is_pending());
+        TimeoutFuture::new(0).await;
+        assert!(poll!(&mut warming).is_pending());
+        let scratch =
+            SCRATCH_WARMING.with_borrow(|slot| Rc::clone(&slot.as_ref().unwrap().host.canvas));
+
+        // The pool fills with keyed scenes mid-warm (rapid 3D tab toggles).
+        for key in ["layout", "keycaps", "case"] {
+            park_scene(&constructor, key);
+        }
+        // The next warm step ends this task but keeps the partial warmup in
+        // the slot instead of disposing it...
+        TimeoutFuture::new(0).await;
+        assert!(poll!(&mut warming).is_ready());
+        let kept = SCRATCH_WARMING
+            .with_borrow(|slot| slot.as_ref().map(|kept| Rc::clone(&kept.host.canvas)));
+        assert!(kept.is_some_and(|kept| Rc::ptr_eq(&kept, &scratch)));
+        // ...without touching the parked keyed scenes.
+        for key in ["layout", "keycaps", "case"] {
+            assert!(has_parked_scene(key));
+        }
+        assert!(!has_parked_scratch_canvas());
+
+        // A later keyed mount (e.g. Layout 3D) still adopts the partial
+        // warmup despite the full pool.
+        let adopted = take_warm(&constructor, Some("procedural-layout"), None).unwrap();
+        assert!(Rc::ptr_eq(&adopted, &scratch));
     }
 
     #[wasm_bindgen_test]

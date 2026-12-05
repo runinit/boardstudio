@@ -731,11 +731,30 @@ pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
     }
 }
 
-/// Yield past first paint, then give the canvas upload its own frame budget.
-async fn after_first_paint() {
+/// Whether the automatic-generation task may skip its 120 ms post-paint
+/// settle delay: only on fresh Case entry — no debounce (no prior exact
+/// scene for this scope) and no Case canvas mounted yet — so exact CAD
+/// generation starts immediately and can win the race to first upload
+/// instead of landing as a post-paint draft-then-patch. A mounted canvas
+/// (edit while already on Case) keeps the delay so exact delivery never
+/// collides with initial paint (case-cold-generation Phase 6 precedent).
+fn should_skip_paint_settle(has_prior_scene: bool, case_canvas_mounted: bool) -> bool {
+    !has_prior_scene && !case_canvas_mounted
+}
+
+/// Yield past first paint, then give the canvas upload its own frame budget —
+/// unless this is a fresh Case entry with no canvas mounted yet, in which
+/// case exact CAD generation starts immediately so it can arrive before the
+/// first upload instead of patching a draft after paint. The paint yield is
+/// never skipped, so exact delivery never blocks initial shell paint.
+async fn after_first_paint_exact_first(skip_settle: bool) {
     platform::yield_for_paint().await;
     #[cfg(target_arch = "wasm32")]
-    platform::sleep(120).await;
+    if !skip_settle {
+        platform::sleep(120).await;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = skip_settle;
 }
 
 /// Waits for the published Case preview's worker-built board meshes, if any are
@@ -925,13 +944,23 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                     return;
                 }
                 let delay_ms = AutomaticCaseGeneration::debounce_delay_ms(has_prior_scene);
+                // Read synchronously at effect time, before the viewport's async
+                // mount path attaches its canvas: on fresh Case entry no canvas
+                // is mounted yet, so the spawned task below may skip the settle
+                // delay and start exact CAD immediately. A synchronously mounted
+                // (warm-reuse) or already-mounted canvas keeps the delay.
+                let skip_settle = should_skip_paint_settle(
+                    has_prior_scene,
+                    boardstudio_web_host::renderer_host::has_mounted_case_canvas(),
+                );
                 let runtime = runtime.clone();
                 // Yield past first paint (plus any debounce) in a component-scoped
                 // task cancelled on unmount so rapid tab switches past Case never
-                // saturate `cad-worker`.
+                // saturate `cad-worker`. Leaving Case unmounts this panel, which
+                // cancels the task even mid-delay.
                 spawn(async move {
                     if delay_ms == 0 {
-                        after_first_paint().await;
+                        after_first_paint_exact_first(skip_settle).await;
                     } else {
                         platform::sleep(delay_ms).await;
                     }
@@ -939,7 +968,7 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                     // finishes the board meshes. Start CAD after that upload so the
                     // exact scene cannot land mid-init as a second scene submission.
                     if wait_for_pending_board_meshes(&runtime).await {
-                        after_first_paint().await;
+                        after_first_paint_exact_first(skip_settle).await;
                     }
                     start_automatic_generation(&runtime, automatic_generation, owner, sequence);
                 });
@@ -1996,6 +2025,113 @@ mod tests {
         assert_eq!(runtime.model().generation, GenerationStatus::Idle);
 
         // A published or failed preview settles the gate and generation starts.
+        slices
+            .native_case_preview
+            .set(NativeCasePreviewSlice::default());
+        run_tasks(&mut dom);
+        assert_ne!(runtime.model().generation, GenerationStatus::Idle);
+    }
+
+    #[test]
+    fn exact_first_skips_settle_only_on_fresh_unmounted_entry() {
+        // Fresh Case entry with no canvas mounted yet: skip the settle delay
+        // so exact CAD can win the race to first upload.
+        assert!(should_skip_paint_settle(false, false));
+        // A mounted canvas keeps the delay so exact delivery never collides
+        // with initial paint (case-cold-generation Phase 6 precedent).
+        assert!(!should_skip_paint_settle(false, true));
+        // A prior exact scene always takes the debounce path, mounted or not.
+        assert!(!should_skip_paint_settle(true, false));
+        assert!(!should_skip_paint_settle(true, true));
+        // The debounce branch and the skip branch are disjoint: a zero
+        // debounce is exactly the no-prior-scene case the skip covers.
+        assert_eq!(
+            AutomaticCaseGeneration::debounce_delay_ms(false),
+            0,
+            "fresh entry must reach the exact-first branch"
+        );
+        assert_ne!(
+            AutomaticCaseGeneration::debounce_delay_ms(true),
+            0,
+            "prior scene must keep the debounce branch"
+        );
+    }
+
+    #[test]
+    fn automatic_generation_with_prior_scene_keeps_the_debounce_branch() {
+        use boardstudio_model::model::PreparedCaseAssemblyIR;
+
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-auto-debounce-branch")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+            .build();
+        runtime.open_project(document).unwrap();
+        let snapshot = runtime.model().accepted.unwrap();
+        let scope = runtime.scope().unwrap();
+        let revision = snapshot.document.revision;
+        let owner = CaseGenerationOwner {
+            scope: scope.clone(),
+            token: snapshot.token,
+            revision,
+        };
+        // A retained exact scene for this scope routes the effect through the
+        // debounce branch (`delay_ms != 0`), never the exact-first skip. Its
+        // prepared IR is stale (previous revision), so the scene counts as a
+        // prior scene without being reusable for the current owner.
+        runtime.set_cad_scene_test(Some(Rc::new(CadScene {
+            scope: scope.clone(),
+            token: snapshot.token,
+            snapshot,
+            result: boardstudio_web_host::cad_jobs::CadResult {
+                revision,
+                ..Default::default()
+            },
+            prepared: Rc::new(PreparedCaseAssemblyIR {
+                revision: revision + 1,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: None,
+            fidelity: CaseSceneFidelity::Exact,
+            contours: vec![].into(),
+        })));
+        let slices = PtrRc(Rc::new(Cell::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            AutomaticGenerationHost,
+            AutomaticGenerationHostProps {
+                slices: slices.clone(),
+                owner,
+            },
+        );
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+        runtime.unsubscribe();
+        let mut slices = slices.0.get().unwrap();
+        // The debounce branch sleeps (a native self-waking yield) before the
+        // mesh gate, so it needs more scheduler rounds than the skip branch.
+        let run_tasks = |dom: &mut VirtualDom| {
+            for _ in 0..10 {
+                dom.render_immediate_to_vec();
+                let mut work = std::pin::pin!(dom.wait_for_work());
+                let _ = std::future::Future::poll(
+                    work.as_mut(),
+                    &mut std::task::Context::from_waker(std::task::Waker::noop()),
+                );
+            }
+        };
+
+        // While the board preview is prepared, CAD must not start on either branch.
+        slices.native_case_preview.set(NativeCasePreviewSlice {
+            pending: true,
+            ..Default::default()
+        });
+        run_tasks(&mut dom);
+        assert_eq!(runtime.model().generation, GenerationStatus::Idle);
+
+        // Once the preview settles, the debounce branch still starts
+        // generation (native `sleep` yields immediately; on wasm the 40 ms
+        // debounce plus the kept settle delay protect initial paint).
         slices
             .native_case_preview
             .set(NativeCasePreviewSlice::default());

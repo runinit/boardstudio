@@ -857,6 +857,28 @@ def nudge_part(browser, part_id):
     return result
 
 
+def gasket_drag_events(x1, y1, x2, y2, *, steps=5, step_duration_ms=25):
+    """One WebDriver pointer sequence: move to the handle, down, drag through.
+
+    The down and all moves MUST stay in a single performActions call:
+    splitting them across separate calls drops pointer capture and the Case
+    canvas never starts the gesture (see `drag_legs` in run-drag-browser.py).
+    """
+    events = [
+        {"type": "pointerMove", "origin": "viewport", "x": x1, "y": y1, "duration": 0},
+        {"type": "pointerDown", "button": 0},
+    ]
+    for index in range(1, steps + 1):
+        events.append({
+            "type": "pointerMove",
+            "origin": "viewport",
+            "x": round(x1 + (x2 - x1) * index / steps),
+            "y": round(y1 + (y2 - y1) * index / steps),
+            "duration": step_duration_ms,
+        })
+    return events
+
+
 def gasket_drag(browser):
     error = browser.execute_async(GASKET_DRAG_PROBE)
     if error:
@@ -921,22 +943,14 @@ def gasket_drag(browser):
     """, timeout=15)
     if "error" in coords:
         raise RuntimeError(coords["error"])
+    # Single action sequence (down + interpolated moves): a separate down
+    # call followed by a move call drops pointer capture, so the Case canvas
+    # never starts the gasket gesture and the first-Move frame never arrives.
+    # The 25 ms step pacing gives the canvas time to arm the gesture after
+    # pointer-down, exactly like run-drag-browser.py's drag_legs.
     browser.actions({"actions": [{
         "type": "pointer", "id": "gasket", "parameters": {"pointerType": "mouse"},
-        "actions": [
-            {"type": "pointerMove", "origin": "viewport", "x": coords["x1"], "y": coords["y1"], "duration": 0},
-            {"type": "pointerDown", "button": 0},
-        ],
-    }]})
-    browser.execute_async("""
-        const done = arguments[0];
-        requestAnimationFrame(() => requestAnimationFrame(() => done(null)));
-    """)
-    browser.actions({"actions": [{
-        "type": "pointer", "id": "gasket", "parameters": {"pointerType": "mouse"},
-        "actions": [
-            {"type": "pointerMove", "origin": "viewport", "x": coords["x2"], "y": coords["y2"], "duration": 0},
-        ],
+        "actions": gasket_drag_events(coords["x1"], coords["y1"], coords["x2"], coords["y2"]),
     }]})
     result = browser.execute_async(LOAF_AND_PHASES_HELPERS + """
         const done = arguments[0];

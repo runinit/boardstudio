@@ -208,6 +208,29 @@ class BenchWorkspacesTests(unittest.TestCase):
         for token in ("setHandles", "setLivePreview", "pointerdown", "pointermove", "moveStart", "moveEnd"):
             self.assertIn(token, bench.GASKET_DRAG_PROBE)
 
+    def test_gasket_drag_keeps_down_and_moves_in_one_action_sequence(self):
+        events = bench.gasket_drag_events(100, 200, 124, 208)
+        # Position, press, then interpolated moves: one sequence keeps pointer
+        # capture so the Case canvas starts the gasket gesture.
+        self.assertEqual(
+            [event["type"] for event in events],
+            ["pointerMove", "pointerDown"] + ["pointerMove"] * 5,
+        )
+        self.assertEqual((events[0]["x"], events[0]["y"]), (100, 200))
+        self.assertEqual(events[0]["duration"], 0)
+        self.assertEqual(events[1], {"type": "pointerDown", "button": 0})
+        last = events[-1]
+        self.assertEqual((last["x"], last["y"]), (124, 208))
+        for event in events[2:]:
+            self.assertEqual(event["origin"], "viewport")
+            self.assertGreater(event["duration"], 0)
+        xs = [event["x"] for event in events[2:]]
+        ys = [event["y"] for event in events[2:]]
+        self.assertEqual(xs, sorted(xs))
+        self.assertEqual(ys, sorted(ys))
+        self.assertLess(xs[0] - 100, 124 - 100)
+        self.assertGreater(xs[0], 100)
+
     def test_median_rows_preserves_boot_wasm_and_spans(self):
         def ph(s, c=1, end=10.0, after=False):
             return {"sum": s, "count": c, "maxEndRelMs": end, "afterEnd": after}
