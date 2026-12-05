@@ -53,6 +53,14 @@ pub struct CommittedScene {
     pub document: ProjectDoc,
 }
 
+/// A document validated by [`CoreEngine::prepare_open`], ready to commit with
+/// [`CoreEngine::open_prepared`] without repeating validation. Only the engine
+/// can construct one, so `open_prepared` never sees an unprepared document.
+#[derive(Debug)]
+pub struct PreparedOpen {
+    pub(crate) document: ProjectDoc,
+}
+
 #[derive(Debug)]
 pub enum EditOutcome {
     Preview(SceneDelta),

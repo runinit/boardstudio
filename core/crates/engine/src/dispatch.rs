@@ -40,12 +40,12 @@ fn normalize_stale_generator_definitions(document: &mut ProjectDoc) {
 ///
 /// Normalization re-renders the generator footprint from scratch, which costs
 /// ~5 ms natively on Split 42's four generator-backed definitions and runs on
-/// every `validate_open`/`open` (twice per `Library → Demo`). Normalization is
-/// a pure function of the input definition within one binary, so results are
-/// cached by the definition's serialized bytes: a repeat open of an unchanged
-/// (already normalized) definition hits the cache and returns a bit-identical
-/// clone. The cache is bounded and shared across engine instances so the
-/// `validate_open` + `open` pair pays the render at most once.
+/// every `open`. Normalization is a pure function of the input definition
+/// within one binary, so results are cached by the definition's serialized
+/// bytes: a repeat open of an unchanged (already normalized) definition hits
+/// the cache and returns a bit-identical clone. The cache is bounded and
+/// shared across engine instances so reopening the same project pays the
+/// render at most once.
 const NORMALIZE_CACHE_MAX: usize = 64;
 
 fn normalize_cache() -> &'static Mutex<HashMap<Vec<u8>, PartDefinition>> {
@@ -79,7 +79,13 @@ impl CoreEngine {
         Self::prepare_open(document).map(|_| ())
     }
 
-    fn prepare_open(document: &ProjectDoc) -> Result<ProjectDoc, String> {
+    /// Validate and canonicalize an Open candidate without committing it.
+    /// Pair with [`CoreEngine::open_prepared`] to run validation once.
+    pub fn prepare_open(document: &ProjectDoc) -> Result<PreparedOpen, String> {
+        Self::prepare_open_document(document).map(|document| PreparedOpen { document })
+    }
+
+    fn prepare_open_document(document: &ProjectDoc) -> Result<ProjectDoc, String> {
         if document.format != "boardstudio/v2" {
             return Err("Unsupported document format".into());
         }
@@ -116,7 +122,15 @@ impl CoreEngine {
 
     pub fn open(&mut self, document: ProjectDoc) -> Result<CommittedScene, String> {
         self.move_preview = None;
-        let document = Self::prepare_open(&document)?;
+        let prepared = Self::prepare_open(&document)?;
+        self.open_prepared(prepared)
+    }
+
+    /// Commit a document already validated by [`CoreEngine::prepare_open`].
+    /// Runs no validation itself; scene projection can still fail.
+    pub fn open_prepared(&mut self, prepared: PreparedOpen) -> Result<CommittedScene, String> {
+        self.move_preview = None;
+        let document = prepared.document;
         self.clear_erosion_cache();
         self.identity_ledger = mechanical::edit::MechanicalIdentityLedger::seeded(&document);
         self.document = document;
@@ -984,8 +998,14 @@ impl CoreEngine {
         self.refresh_resolved();
         (self.outline_cache, self.contours, self.findings) =
             outlines(self.resolved.geometry(), None, &[]);
+        // `refresh_recovery` only writes per-board recovery snapshots. The
+        // mirrored projection above already reflects `self.document`, so
+        // re-project only when the snapshots actually changed.
+        let outlines_before = self.document.board_outlines.clone();
         outline_versions::refresh_recovery(&mut self.document, &self.outline_cache);
-        self.refresh_resolved();
+        if self.document.board_outlines != outlines_before {
+            self.refresh_resolved();
+        }
     }
 
     fn clear_erosion_cache(&mut self) {
@@ -1876,6 +1896,34 @@ mod open_regression_tests {
             assert_eq!(first.scene, second.scene, "{name} scene");
             assert_eq!(first.document, second.document, "{name} document");
         }
+    }
+
+    #[test]
+    fn open_prepared_matches_open_bit_for_bit() {
+        for (name, doc) in demo_like_documents() {
+            let direct = CoreEngine::new()
+                .open(doc.clone())
+                .unwrap_or_else(|message| panic!("{name} open: {message}"));
+            let prepared = CoreEngine::prepare_open(&doc)
+                .unwrap_or_else(|message| panic!("{name} prepare_open: {message}"));
+            let single_pass = CoreEngine::new()
+                .open_prepared(prepared)
+                .unwrap_or_else(|message| panic!("{name} open_prepared: {message}"));
+            assert_eq!(direct.scene, single_pass.scene, "{name} scene");
+            assert_eq!(direct.document, single_pass.document, "{name} document");
+        }
+        // Validation failures surface identical errors through both spellings.
+        let mut invalid = ProjectDoc::empty("bad", "Bad");
+        invalid.format = "boardstudio/v1".into();
+        assert_eq!(
+            CoreEngine::new().open(invalid.clone()).unwrap_err(),
+            CoreEngine::prepare_open(&invalid).unwrap_err(),
+        );
+        // A failed open leaves the engine untouched.
+        let mut engine = CoreEngine::new();
+        let before = engine.open(shell("Before", false)).unwrap().document;
+        assert!(engine.open(invalid).is_err());
+        assert_eq!(engine.document, before);
     }
 
     #[test]

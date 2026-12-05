@@ -45,7 +45,15 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
         let exported = export_forms(forms, &paths).map_err(generator_error)?;
         let mut sources = Vec::new();
         for form in exported.footprints.iter().chain(&exported.objects) {
-            sources.push(source::upgrade_legacy_arcs(form)?);
+            // Arc-free forms round-trip through the upgrade byte-identical;
+            // only forms that can hold an arc node pay for the parse.
+            // Malformed arc-free output still fails downstream in
+            // `validate_generated_forms` with the same `ParseError` code.
+            if needs_arc_upgrade(form) {
+                sources.push(source::upgrade_legacy_arcs(form)?);
+            } else {
+                sources.push(form.clone());
+            }
         }
         results.push(RenderedJob {
             snapshot_token: plan.snapshot_token.clone(),
@@ -62,12 +70,113 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
 pub fn preview(request: PrepareExportRequest) -> Result<PcbPreview, ArtifactError> {
     let plan = planning::prepare_preview(request)?;
     let results = render_jobs(&plan)?;
-    output::finish_preview(FinishExportRequest { plan, results })
+    output::finish_preview_trusted(FinishExportRequest { plan, results })
 }
 
 /// Prepare, render and assemble KiCad files in one step.
 pub fn export(request: PrepareExportRequest) -> Result<ExportArtifact, ArtifactError> {
     let plan = planning::prepare_export(request)?;
     let results = render_jobs(&plan)?;
-    output::finish_export(FinishExportRequest { plan, results })
+    output::finish_export_trusted(FinishExportRequest { plan, results })
+}
+
+/// Whether a generated form can contain a legacy arc that
+/// [`source::upgrade_legacy_arcs`] would rewrite.
+///
+/// The upgrade parses the whole form and returns it byte-identical when no
+/// `fp_arc`/`gr_arc` node exists, so arc-free forms (every bundled generator
+/// output measured) skip the parse. The scan models the S-expression grammar:
+/// quoted regions (with backslash escapes) never start a node, any run of
+/// whitespace may follow `(`, and the head must end at a delimiter, so
+/// `(fp_arcx` or `"(fp_arc"` never match while `( fp_arc)` always does.
+fn needs_arc_upgrade(form: &str) -> bool {
+    let bytes = form.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                // Skip the quoted atom, honouring backslash escapes.
+                index += 1;
+                while index < bytes.len() {
+                    match bytes[index] {
+                        b'\\' => index += 2,
+                        b'"' => break,
+                        _ => index += 1,
+                    }
+                }
+            }
+            b'(' => {
+                let mut head = index + 1;
+                while head < bytes.len() && matches!(bytes[head], b' ' | b'\t' | b'\n' | b'\r') {
+                    head += 1;
+                }
+                for name in [b"fp_arc".as_slice(), b"gr_arc".as_slice()] {
+                    if bytes.len() >= head + name.len()
+                        && &bytes[head..head + name.len()] == name
+                        && bytes.get(head + name.len()).is_some_and(|end| {
+                            matches!(end, b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')')
+                        })
+                    {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_scan_matches_upgrade_triggers() {
+        // Forms without arc nodes skip the upgrade parse.
+        for form in [
+            "",
+            "(footprint \"x\" (layer \"F.Cu\") (pad \"1\" thru_hole circle))",
+            "(footprint \"(fp_arc\" (layer \"F.Cu\"))",
+            "(footprint \"a\\\"b(fp_arc\" (layer \"F.Cu\"))",
+            "(fp_arcx (start 0 0))",
+            "(FP_ARC (start 0 0))",
+            "(gr_ar (start 0 0))",
+        ] {
+            assert!(!needs_arc_upgrade(form), "{form}");
+        }
+        // Any arc node head — however spaced — keeps the upgrade call.
+        for form in [
+            "(fp_arc (start 0 0) (end 1 0) (angle 90) (layer \"F.SilkS\"))",
+            "(gr_arc (start 0 0) (end 1 0) (angle 90))",
+            "( fp_arc (start 0 0))",
+            "(\tgr_arc (start 0 0))",
+            "(\n(fp_arc))",
+            "(footprint \"x\" \"a\\\"b\" (fp_arc))",
+        ] {
+            assert!(needs_arc_upgrade(form), "{form}");
+        }
+    }
+
+    #[test]
+    fn skipped_forms_round_trip_through_upgrade_byte_identical() {
+        // Soundness anchor for the skip: every arc-free form the scanner
+        // accepts must pass through the real upgrade unchanged.
+        for form in [
+            "(footprint \"x\" (layer \"F.Cu\") (pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers \"*.Cu\" \"*.Mask\")))",
+            "(footprint \"(fp_arc\" (layer \"F.Cu\"))",
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 1))",
+            "(gr_text \"(gr_arc\" (at 0 0) (layer \"F.SilkS\"))",
+        ] {
+            assert!(!needs_arc_upgrade(form), "{form}");
+            assert_eq!(source::upgrade_legacy_arcs(form).unwrap(), form);
+        }
+        // And arc-bearing forms still upgrade.
+        let legacy = "(fp_arc (start 1 0) (end 0 1) (angle 90) (layer \"F.SilkS\"))";
+        assert!(needs_arc_upgrade(legacy));
+        let upgraded = source::upgrade_legacy_arcs(legacy).unwrap();
+        assert!(upgraded.contains("(mid "), "{upgraded}");
+        assert!(!upgraded.contains("(angle "), "{upgraded}");
+    }
 }

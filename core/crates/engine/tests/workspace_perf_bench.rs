@@ -336,6 +336,10 @@ fn workspace_perf_bench() {
 
     println!("Native workspace benchmark (ms, N={ITERATIONS})");
     println!("{:<31} {:>10} {:>10}", "operation", "median", "p95");
+    bench::<_, ITERATIONS>("Split 42 open", || {
+        let prepared = CoreEngine::prepare_open(&split.document).unwrap();
+        CoreEngine::new().open_prepared(prepared).unwrap()
+    });
     bench::<_, ITERATIONS>("Split 42 preview_pcb", || {
         artifact::preview_pcb(request.clone()).unwrap()
     });
@@ -396,6 +400,10 @@ fn stress_workspace_perf_bench() {
                 mechanical::build_live_snapshot(&document, &inputs, &assembly)
             });
         }
+        bench::<_, N>("  open", || {
+            let prepared = CoreEngine::prepare_open(&fixture.document).unwrap();
+            CoreEngine::new().open_prepared(prepared).unwrap()
+        });
         let request = pcb_request(&fixture);
         bench::<_, N>("  preview_pcb", || {
             artifact::preview_pcb(request.clone()).unwrap()

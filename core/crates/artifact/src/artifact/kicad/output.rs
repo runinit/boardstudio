@@ -4,17 +4,42 @@ use crate::hash::sha256_hex;
 mod edges;
 
 pub fn finish_export(request: FinishExportRequest) -> Result<ExportArtifact, ArtifactError> {
-    finish(request, false)
+    finish(request, false, false)
+}
+
+/// In-process finish for a plan that [`planning::prepare_export`] just built
+/// and validated: the plan moves by value through a shared render borrow, so
+/// re-validating it would only re-hash the same bytes. Results are still
+/// fully validated.
+pub(super) fn finish_export_trusted(
+    request: FinishExportRequest,
+) -> Result<ExportArtifact, ArtifactError> {
+    finish(request, false, true)
 }
 
 pub fn finish_preview(request: FinishExportRequest) -> Result<PcbPreview, ArtifactError> {
+    finish_preview_inner(request, false)
+}
+
+/// In-process preview; see [`finish_export_trusted`] for why the plan check
+/// is skipped. The rendered board is still fully validated and parsed.
+pub(super) fn finish_preview_trusted(
+    request: FinishExportRequest,
+) -> Result<PcbPreview, ArtifactError> {
+    finish_preview_inner(request, true)
+}
+
+fn finish_preview_inner(
+    request: FinishExportRequest,
+    plan_trusted: bool,
+) -> Result<PcbPreview, ArtifactError> {
     let ExportTarget::Board { board_id } = &request.plan.target else {
         return Err(validation("Preview requires a board"));
     };
     let revision = request.plan.revision;
     let support_diagnostics =
         missing_module_support_diagnostics(&request.plan.captured_document, board_id);
-    let artifact = finish(request, true)?;
+    let artifact = finish(request, true, plan_trusted)?;
     let board = artifact
         .files
         .first()
@@ -76,9 +101,12 @@ fn courtyard_warning(definition: &PartDefinition, part: Option<&Part>) -> Option
 fn finish(
     request: FinishExportRequest,
     allow_incomplete_module_supports: bool,
+    plan_trusted: bool,
 ) -> Result<ExportArtifact, ArtifactError> {
     let plan = request.plan;
-    validate_plan(&plan)?;
+    if !plan_trusted {
+        validate_plan(&plan)?;
+    }
     if !allow_incomplete_module_supports {
         planning::require_plan_qualification(&plan)?;
     }
@@ -189,11 +217,22 @@ fn validate_generated_forms(
         .iter()
         .map(|net| (net.index, net.name.as_str()))
         .collect::<HashMap<_, _>>();
+    // Quoted-atom restoration only changes atoms containing backslash
+    // escapes (kiutils strips the backslash; KiCad interprets the escape).
+    // Without any backslash in the source it rebuilds the identical tree,
+    // so the parsed node moves straight into canonicalization.
+    let needs_restore = source_text.contains('\\');
     let mut forms = Vec::new();
     for node in &parsed.nodes {
-        let safe_node = restore_kicad_quoted_atoms(node, source_text)?;
+        let safe_node = if needs_restore {
+            restore_kicad_quoted_atoms(node, source_text)?
+        } else {
+            node.clone()
+        };
         let canonical = CstDocument {
-            raw: source_text.to_owned(),
+            // Canonical printing walks nodes only; `raw` is just a capacity
+            // hint, so per-form source clones are pure waste.
+            raw: String::new(),
             nodes: vec![safe_node],
         }
         .to_canonical_string();

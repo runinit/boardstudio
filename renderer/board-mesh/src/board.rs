@@ -500,4 +500,235 @@ mod tests {
         assert!(!geom.feature_edges.is_empty());
         assert_eq!(geom.holes.len(), 1);
     }
+
+    /// Manual Stress-625-scale benchmark. Run with
+    /// `cargo test --release -p boardstudio-board-mesh stress_board_geometry_bench -- --ignored --nocapture`.
+    /// The synthetic input mirrors the measured Stress 625 worker packet
+    /// (one rect outline, 3149 drill holes, 2500 duplicate-padded SMD quads,
+    /// 96 annular controller rings, 625 silk outlines, 625 refdes texts) for
+    /// phase-level regression tracking; it is a workload model, not a byte
+    /// replica.
+    #[test]
+    #[ignore = "manual board-mesh stress benchmark"]
+    fn stress_board_geometry_bench() {
+        use std::cell::RefCell;
+        use std::collections::BTreeMap;
+
+        struct RecHooks {
+            origin: std::time::Instant,
+            measures: RefCell<BTreeMap<&'static str, f64>>,
+        }
+        impl BoardPerfHooks for RecHooks {
+            fn now(&self) -> f64 {
+                self.origin.elapsed().as_secs_f64() * 1000.0
+            }
+            fn measure(&self, name: &'static str, start: f64) {
+                *self.measures.borrow_mut().entry(name).or_default() += self.now() - start;
+            }
+            fn measure_range(&self, name: &'static str, start: f64, end: f64) {
+                *self.measures.borrow_mut().entry(name).or_default() += end - start;
+            }
+        }
+
+        fn circle(center: [f32; 2], radius: f32, points: usize) -> Vec<[f32; 2]> {
+            ellipse(center, radius, radius, points)
+        }
+
+        fn ellipse(center: [f32; 2], rx: f32, ry: f32, points: usize) -> Vec<[f32; 2]> {
+            (0..points)
+                .map(|i| {
+                    let angle = 2.0 * std::f32::consts::PI * i as f32 / points as f32;
+                    [center[0] + rx * angle.cos(), center[1] + ry * angle.sin()]
+                })
+                .collect()
+        }
+
+        const ROWS: usize = 25;
+        const COLS: usize = 25;
+        const PITCH: f32 = 19.05;
+        let outline = [
+            [-12.0, -12.0],
+            [497.2, -12.0],
+            [497.2, 469.2],
+            [-12.0, 469.2],
+        ];
+        let mut hole_rings: Vec<Vec<[f32; 2]>> = Vec::new();
+        let mut surface_points: Vec<Vec<[f32; 2]>> = Vec::new();
+        // (surface index, layer, filled, text, rotation, text_size, width)
+        let mut surface_meta: Vec<(usize, &'static str, bool, String, f32, f32, f32)> = Vec::new();
+        // Rect pads arrive as 68-point rings with 4 distinct corners and
+        // runs of duplicate points; replicate the shape lyon actually sees.
+        let padded_quad = |center: [f32; 2], half: f32| {
+            let corners = [
+                [center[0] - half, center[1] - half],
+                [center[0] + half, center[1] - half],
+                [center[0] + half, center[1] + half],
+                [center[0] - half, center[1] + half],
+            ];
+            corners
+                .iter()
+                .flat_map(|corner| std::iter::repeat_n(*corner, 17))
+                .collect::<Vec<_>>()
+        };
+        for row in 0..ROWS {
+            for col in 0..COLS {
+                let cx = col as f32 * PITCH;
+                let cy = row as f32 * PITCH;
+                // Five drill holes per key: two switch pins, two diode pads,
+                // one mount hole.
+                for (dx, dy, radius) in [
+                    (-5.08, 0.0, 0.6),
+                    (5.08, 0.0, 0.6),
+                    (-2.5, -4.0, 0.4),
+                    (2.5, -4.0, 0.4),
+                    (0.0, 5.0, 0.75),
+                ] {
+                    hole_rings.push(circle([cx + dx, cy + dy], radius, 68));
+                }
+                // Hole-free SMD diode quads (copper + mask).
+                for (dx, dy, layer) in [
+                    (-2.5, 2.5, "F.Cu"),
+                    (2.5, 2.5, "F.Cu"),
+                    (-2.5, 2.5, "F.Mask"),
+                    (2.5, 2.5, "F.Mask"),
+                ] {
+                    surface_points.push(padded_quad([cx + dx, cy + dy], 0.85));
+                    surface_meta.push((
+                        surface_points.len() - 1,
+                        layer,
+                        true,
+                        String::new(),
+                        0.0,
+                        0.0,
+                        0.0,
+                    ));
+                }
+                // One hole-free silk outline per key.
+                surface_points.push(ellipse([cx, cy - 1.0], 3.5, 2.0, 40));
+                surface_meta.push((
+                    surface_points.len() - 1,
+                    "F.SilkS",
+                    true,
+                    String::new(),
+                    0.0,
+                    0.0,
+                    0.0,
+                ));
+                // One silkscreen refdes per key.
+                surface_points.push(vec![[cx, cy + 8.0]]);
+                surface_meta.push((
+                    surface_points.len() - 1,
+                    "F.SilkS",
+                    true,
+                    format!("D{}", row * COLS + col),
+                    0.0,
+                    1.0,
+                    0.0,
+                ));
+            }
+        }
+        // Controller thru-hole pins: annular front/back rings with drills.
+        for i in 0..24 {
+            let x = 480.0 + (i % 6) as f32 * 2.0;
+            let y = 440.0 + (i / 6) as f32 * 2.0;
+            hole_rings.push(circle([x, y], 0.5, 68));
+            for layer in ["F.Cu", "B.Cu", "F.Mask", "B.Mask"] {
+                surface_points.push(circle([x, y], 0.85, 68));
+                surface_meta.push((
+                    surface_points.len() - 1,
+                    layer,
+                    true,
+                    String::new(),
+                    0.0,
+                    0.0,
+                    0.0,
+                ));
+            }
+        }
+        let contours = [BoardContourInput {
+            points: &outline,
+            hole: false,
+        }];
+        let surfaces: Vec<BoardSurfaceInput<'_>> = surface_meta
+            .iter()
+            .map(
+                |(index, layer, filled, text, rotation, text_size, width)| BoardSurfaceInput {
+                    layer,
+                    points: &surface_points[*index],
+                    width: *width,
+                    filled: *filled,
+                    text,
+                    rotation: *rotation,
+                    text_size: *text_size,
+                },
+            )
+            .collect();
+        let input = BoardGeometryInput {
+            thickness: 1.6,
+            contours: &contours,
+            surfaces: &surfaces,
+            holes: &hole_rings,
+        };
+        println!(
+            "synthetic stress input: holes={} surfaces={}",
+            hole_rings.len(),
+            surfaces.len()
+        );
+        for iteration in 0..3 {
+            let hooks = RecHooks {
+                origin: std::time::Instant::now(),
+                measures: RefCell::new(BTreeMap::new()),
+            };
+            let start = std::time::Instant::now();
+            let geometry =
+                build_board_local_geometry_with_hooks(&input, "pcb", "", &hooks).unwrap();
+            let total_ms = start.elapsed().as_secs_f64() * 1000.0;
+            assert!(!geometry.body.positions.is_empty());
+            assert!(!geometry.print_layers.is_empty());
+            assert!(!geometry.feature_edges.is_empty());
+            let body_tris = geometry
+                .body
+                .indices
+                .as_ref()
+                .map_or(geometry.body.positions.len() / 3, |indices| {
+                    indices.len() / 3
+                });
+            let print_tris: usize = geometry
+                .print_layers
+                .iter()
+                .map(|layer| {
+                    layer
+                        .indices
+                        .as_ref()
+                        .map_or(layer.positions.len() / 3, |indices| indices.len() / 3)
+                })
+                .sum();
+            println!(
+                "iter={iteration} total={total_ms:.2}ms body_tris={body_tris} print_tris={print_tris} layers={} edges={}",
+                geometry.print_layers.len(),
+                geometry.feature_edges.len(),
+            );
+            for (name, ms) in hooks.measures.borrow().iter() {
+                println!("    {name}: {ms:.2}ms");
+            }
+            // Packet encode + input fingerprint ride on every worker reply.
+            let start = std::time::Instant::now();
+            let fingerprint = board_input_fingerprint(&input, "pcb", "");
+            let fingerprint_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let start = std::time::Instant::now();
+            let packet = crate::encode_board_local_geometry(
+                crate::BoardMeshKey {
+                    key: "bench".into(),
+                    fingerprint,
+                },
+                &geometry,
+            )
+            .unwrap();
+            println!(
+                "    bs:board_fingerprint: {fingerprint_ms:.2}ms bs:board_encode: {:.2}ms packet_bytes={}",
+                start.elapsed().as_secs_f64() * 1000.0,
+                packet.len(),
+            );
+        }
+    }
 }

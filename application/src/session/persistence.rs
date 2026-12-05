@@ -82,12 +82,18 @@ impl Session {
             );
             return;
         }
-        if let Err(reason) = CoreEngine::validate_open(&document) {
-            self.settle(operation_id, TerminalOutcome::Rejected(reason), effects);
-            return;
-        }
+        // Validate once and commit the prepared document: `open` would
+        // otherwise repeat the full `prepare_open` (clone, layout and
+        // constraint resolution, generator and keymap checks, projection).
+        let prepared = match CoreEngine::prepare_open(&document) {
+            Ok(prepared) => prepared,
+            Err(reason) => {
+                self.settle(operation_id, TerminalOutcome::Rejected(reason), effects);
+                return;
+            }
+        };
         let mut next_core = CoreEngine::new();
-        let CommittedScene { scene, document } = match next_core.open(document) {
+        let CommittedScene { scene, document } = match next_core.open_prepared(prepared) {
             Ok(committed) => committed,
             Err(message) => {
                 self.model.last_error = Some(message.clone());
