@@ -20,6 +20,13 @@ pub struct Vec3 {
     pub z: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Front,
+    Back,
+}
+
 /// Largest coordinate magnitude, in mm, that Core produces and the CAD kernel accepts.
 pub const MAX_COORDINATE_MM: f64 = 1_000_000.0;
 

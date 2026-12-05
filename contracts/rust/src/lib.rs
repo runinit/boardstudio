@@ -19,7 +19,9 @@ pub use self::part_types::{
     ReservedNet,
 };
 pub use self::polygon::{path_contains, path_signed_area, polygon_contains, polygon_signed_area};
-pub use self::primitives::{MAX_COORDINATE_MM, MechanicalDrillShape, MechanicalShape, Vec2, Vec3};
+pub use self::primitives::{
+    MAX_COORDINATE_MM, MechanicalDrillShape, MechanicalShape, Side, Vec2, Vec3,
+};
 
 pub use self::collision::{
     AffineTransformError, CadStepImportOptions, ClosestPointsWitness, ContactWitness,
@@ -41,12 +43,6 @@ pub use self::case::{
 pub struct Pose2 {
     pub at: Vec2,
     pub rotation: f64,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    Front,
-    Back,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

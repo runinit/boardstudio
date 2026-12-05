@@ -12,7 +12,7 @@
 //! the union of derives (`Copy`, `Eq`) from both previous homes.
 use serde::{Deserialize, Serialize};
 
-use crate::{Side, Vec2, Vec3};
+use crate::primitives::{Side, Vec2, Vec3};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
