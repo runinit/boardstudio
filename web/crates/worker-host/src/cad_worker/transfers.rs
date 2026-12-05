@@ -102,6 +102,15 @@ fn add_mesh_transfers(transfers: &Array, mesh: &JsValue) -> Result<(), JsValue> 
         let value = Reflect::get(mesh, &field.into())?;
         add_buffer_transfer(transfers, &value)?;
     }
+    // Precomputed edges travel with exact bodies; keycaps and vendor STEP
+    // omit them, which skips silently.
+    for field in ["edgeStarts", "edgeEnds"] {
+        let value = Reflect::get(mesh, &field.into())?;
+        if value.is_undefined() || value.is_null() {
+            continue;
+        }
+        add_buffer_transfer(transfers, &value)?;
+    }
     Ok(())
 }
 

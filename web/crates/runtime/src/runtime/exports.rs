@@ -763,6 +763,8 @@ mod tests {
                     name: body.name.clone(),
                     positions: vec![0., 0., 0., 1., 0., 0., 0., 1., body.thickness as f32].into(),
                     normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.].into(),
+                    edge_starts: None,
+                    edge_ends: None,
                 });
             }
             Ok(CadReply {
@@ -1325,6 +1327,8 @@ mod tests {
                             name: body.body.name.clone(),
                             positions: Rc::from([0.0_f32; 9]),
                             normals: Rc::from([0.0_f32, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
+                            edge_starts: None,
+                            edge_ends: None,
                         })
                         .collect(),
                     ..CadResult::default()

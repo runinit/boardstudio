@@ -370,6 +370,11 @@ pub struct SceneMeshEntry {
     pub normals: std::rc::Rc<[f32]>,
     pub colors: Option<std::rc::Rc<[f32]>>,
     pub lines: Option<std::rc::Rc<[f32]>>,
+    /// Precomputed split feature edges (`3 * N` floats each), matching
+    /// `BodyInput.edgeStarts`/`edgeEnds`. Both present together or both
+    /// omitted; an empty pair means "precomputed: 0 feature edges".
+    pub edge_starts: Option<std::rc::Rc<[f32]>>,
+    pub edge_ends: Option<std::rc::Rc<[f32]>>,
 }
 
 pub(crate) type Status = std::rc::Rc<dyn Fn(RendererStatus)>;
@@ -833,6 +838,8 @@ mod tests {
                 normals: [0.0, 0.0, 1.0].as_slice().into(),
                 colors: None,
                 lines: None,
+                edge_starts: None,
+                edge_ends: None,
             },
         };
         let frame = proxy(&[0.0, 0.0, 0.0]);

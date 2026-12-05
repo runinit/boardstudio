@@ -279,6 +279,8 @@ mod tests {
                 0.57735026, 0.57735026, 0.57735026, 0.57735026, 0.57735026,
             ]
             .into(),
+            edge_starts: None,
+            edge_ends: None,
         }
     }
 

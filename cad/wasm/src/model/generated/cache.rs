@@ -179,6 +179,8 @@ impl CachedBody {
             mesh.positions
                 .capacity()
                 .saturating_add(mesh.normals.capacity())
+                .saturating_add(mesh.edge_starts.as_ref().map_or(0, Vec::capacity))
+                .saturating_add(mesh.edge_ends.as_ref().map_or(0, Vec::capacity))
                 .saturating_mul(4)
         });
         [
@@ -495,9 +497,14 @@ fn make_entry(
         .as_ref()
         .map_or((0, 0), |model| model.cache_complexity());
     let mesh = mesh.map(|mesh| {
+        // Extract once per cached mesh so neither the worker reply path nor
+        // the renderer ever runs triangle grouping for this body again.
+        let (edge_starts, edge_ends) = super::super::feature_edges::extract_split(&mesh.positions);
         Rc::new(MeshData {
             positions: mesh.positions,
             normals: mesh.normals,
+            edge_starts: Some(edge_starts),
+            edge_ends: Some(edge_ends),
         })
     });
     Rc::new(CachedBody {
@@ -524,4 +531,86 @@ fn store(
 fn store_export(geometry: PreparedCaseIR, model: Rc<ExactModel>) {
     let entry = make_entry(geometry, "", Some(model), None);
     EXPORT_CACHE.with(|cache| cache.borrow_mut().remember(entry));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ir() -> PreparedCaseIR {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../test/fixtures/holed-plate.json"))
+                .unwrap();
+        let body = &fixture["bodies"][0];
+        let contours = body["contours"].as_array().unwrap();
+        let outer = contours.iter().find(|c| c["hole"] == false).unwrap()["points"].clone();
+        let holes: Vec<_> = contours
+            .iter()
+            .filter(|c| c["hole"] == true)
+            .map(|c| c["points"].clone())
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "revision": body["revision"],
+            "body": body["body"],
+            "regions": [{
+                "outer": outer, "holes": holes,
+                "cavities": [], "gaskets": [], "mounts": [],
+            }],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn cached_body_computes_edges_once_and_charges_them() {
+        let ir = test_ir();
+        let entry = body(&ir, "feature-edges-test", true, &mut |_| Ok(())).unwrap();
+        let mesh = entry.mesh.as_ref().unwrap();
+        let starts = mesh.edge_starts.as_ref().unwrap();
+        let ends = mesh.edge_ends.as_ref().unwrap();
+        assert_eq!(starts.len(), ends.len());
+        assert!(!starts.is_empty() && starts.len().is_multiple_of(3));
+        assert!(starts.iter().chain(ends.iter()).all(|v| v.is_finite()));
+        // Every emitted endpoint quantizes to a triangle vertex of the mesh.
+        let vertices: std::collections::BTreeSet<[i32; 3]> = mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| {
+                [
+                    (p[0] as f64 * 10000.0).round() as i32,
+                    (p[1] as f64 * 10000.0).round() as i32,
+                    (p[2] as f64 * 10000.0).round() as i32,
+                ]
+            })
+            .collect();
+        for point in starts
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .chain(ends.as_chunks::<3>().0)
+        {
+            let key = [
+                (point[0] as f64 * 10000.0).round() as i32,
+                (point[1] as f64 * 10000.0).round() as i32,
+                (point[2] as f64 * 10000.0).round() as i32,
+            ];
+            assert!(vertices.contains(&key), "edge endpoint {point:?}");
+        }
+        // The LRU cost charges the edge buffers alongside positions/normals.
+        let mesh_bytes = mesh
+            .positions
+            .capacity()
+            .saturating_add(mesh.normals.capacity())
+            .saturating_add(starts.capacity())
+            .saturating_add(ends.capacity())
+            .saturating_mul(4);
+        assert_eq!(entry.cost()[2], entry.key_bytes.saturating_add(mesh_bytes));
+        // A cache hit returns the same mesh allocation: no recompute.
+        let again = body(&ir, "feature-edges-test", true, &mut |_| Ok(())).unwrap();
+        assert!(Rc::ptr_eq(
+            entry.mesh.as_ref().unwrap(),
+            again.mesh.as_ref().unwrap()
+        ));
+    }
 }

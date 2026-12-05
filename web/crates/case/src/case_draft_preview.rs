@@ -2,7 +2,7 @@
 
 use crate::case_generation_lifecycle::CaseSceneFidelity;
 use crate::draft_mesh::{
-    extruded_polygon_mesh, hollow_rim_mesh, is_strict_inset, sloped_prism_mesh,
+    extruded_polygon_mesh, hollow_rim_mesh, is_strict_inset, merge_draft_meshes, sloped_prism_mesh,
 };
 use crate::runtime::CadScene;
 use boardstudio_application::{AcceptedSnapshot, Scope};
@@ -80,17 +80,7 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
         } => Some((*origin, *normal)),
         _ => None,
     });
-    let mut all_positions: Vec<f32> = Vec::new();
-    let mut all_normals: Vec<f32> = Vec::new();
-    let mut append = |(positions, normals): (Vec<f32>, Vec<f32>)| {
-        if all_positions.is_empty() {
-            all_positions = positions;
-            all_normals = normals;
-        } else {
-            all_positions.extend(positions);
-            all_normals.extend(normals);
-        }
-    };
+    let mut prisms = Vec::new();
 
     for outer in contours.iter().filter(|contour| !contour.hole) {
         let ring = &outer.points;
@@ -111,7 +101,7 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
         } else {
             None
         };
-        append(slab.or_else(|| extruded_polygon_mesh(ring, slab_base, slab_top, pose))?);
+        prisms.push(slab.or_else(|| extruded_polygon_mesh(ring, slab_base, slab_top, pose))?);
 
         if has_rim {
             let inset = body
@@ -123,17 +113,23 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
             } else {
                 (base, slab_base)
             };
-            append(
+            prisms.push(
                 hollow_rim_mesh(ring, cavity, low, high, pose)
                     .or_else(|| extruded_polygon_mesh(ring, low, high, pose))?,
             );
         }
     }
-    (!all_positions.is_empty()).then_some(CadBodyMesh {
+    let (all_positions, all_normals, edge_starts, edge_ends) = merge_draft_meshes(prisms);
+    if all_positions.is_empty() {
+        return None;
+    }
+    Some(CadBodyMesh {
         id: body.id.clone(),
         name: body.name.clone(),
         positions: all_positions.into(),
         normals: all_normals.into(),
+        edge_starts: Some(edge_starts.into()),
+        edge_ends: Some(edge_ends.into()),
     })
 }
 
@@ -192,10 +188,201 @@ fn inset_ring(ring: &[Vec2], width: f64) -> Option<Vec<Vec2>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draft_mesh::{analytic_edge_set, triangle_feature_edge_set};
     use boardstudio_application::{CoreEngine, SessionEpoch, SnapshotToken};
     use boardstudio_model::model::{EnclosureArchitecture, ProjectDoc, TwoPieceSpec};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, empty_scene};
     use std::sync::Arc;
+
+    /// Merged analytic edges must equal triangle extraction over the
+    /// concatenated body soup (quantized undirected set).
+    fn assert_body_edges_match(mesh: &CadBodyMesh) {
+        let starts = mesh.edge_starts.as_ref().unwrap();
+        let ends = mesh.edge_ends.as_ref().unwrap();
+        assert_eq!(starts.len(), ends.len());
+        assert!(starts.len().is_multiple_of(3));
+        assert!(starts.iter().chain(ends.iter()).all(|v| v.is_finite()));
+        assert_eq!(
+            analytic_edge_set(starts, ends),
+            triangle_feature_edge_set(&mesh.positions),
+            "body {}",
+            mesh.id,
+        );
+    }
+
+    fn rect_contour(x0: f64, y0: f64, x1: f64, y1: f64, hole: bool) -> Contour {
+        Contour {
+            points: vec![
+                Vec2 { x: x0, y: y0 },
+                Vec2 { x: x1, y: y0 },
+                Vec2 { x: x1, y: y1 },
+                Vec2 { x: x0, y: y1 },
+            ],
+            hole,
+        }
+    }
+
+    fn draft_case_ir(
+        id: &str,
+        kind: CaseKind,
+        thickness: f64,
+        z: f64,
+        wall_height: f64,
+        wall_thickness: Option<f64>,
+        contours: Vec<Contour>,
+    ) -> CaseIR {
+        use boardstudio_model::model::CaseBody;
+        CaseIR {
+            revision: 3,
+            body: CaseBody {
+                id: id.into(),
+                name: id.into(),
+                board_id: "board".into(),
+                kind,
+                thickness,
+                clearance: 0.0,
+                z: Some(z),
+                wall_height: Some(wall_height),
+                wall_thickness,
+                ..Default::default()
+            },
+            contours,
+        }
+    }
+
+    #[test]
+    fn draft_bodies_carry_edges_matching_triangle_extraction() {
+        use boardstudio_model::model::{BodyOp, FeatureSemantic, Pose3, Vec3};
+        let outer = rect_contour(0., 0., 10., 10., false);
+        let opening = rect_contour(2., 2., 8., 8., true);
+        // Plate: single solid slab, no rim.
+        let plate = draft_case_ir(
+            "plate",
+            CaseKind::Plate,
+            2.,
+            0.,
+            0.,
+            None,
+            vec![outer.clone()],
+        );
+        let mesh = draft_body(&plate, &[]).unwrap();
+        assert_eq!(mesh.edge_starts.as_ref().unwrap().len(), 12 * 3);
+        assert_body_edges_match(&mesh);
+        // Solid tray: slab + solid rim share one triangulation, so the
+        // coincident interface diagonals crease and must be emitted.
+        let tray = draft_case_ir(
+            "tray",
+            CaseKind::Tray,
+            2.,
+            0.,
+            4.,
+            None,
+            vec![outer.clone()],
+        );
+        let mesh = draft_body(&tray, &[]).unwrap();
+        assert_eq!(mesh.edge_starts.as_ref().unwrap().len(), 21 * 3);
+        assert_body_edges_match(&mesh);
+        // Tray with a real rim wall: slab + hollow rim, deduped interface.
+        let rimmed = draft_case_ir(
+            "rimmed",
+            CaseKind::Tray,
+            2.,
+            0.,
+            4.,
+            Some(1.0),
+            vec![outer.clone()],
+        );
+        assert_body_edges_match(&draft_body(&rimmed, &[]).unwrap());
+        // Lid: slab on top of its rim.
+        let lid = draft_case_ir(
+            "lid",
+            CaseKind::Lid,
+            2.,
+            0.,
+            4.,
+            Some(1.0),
+            vec![outer.clone()],
+        );
+        assert_body_edges_match(&draft_body(&lid, &[]).unwrap());
+        // Open bezel over an authored opening (collapsed inset falls back to
+        // the opening, so slab and rim coincide and crease their diagonals).
+        let mut bezel = draft_case_ir(
+            "bezel",
+            CaseKind::Tray,
+            2.,
+            0.,
+            4.,
+            Some(6.0),
+            vec![outer.clone(), opening.clone()],
+        );
+        bezel.body.role = Some(BodyRole::TopCase);
+        assert_body_edges_match(&draft_body(&bezel, &[]).unwrap());
+        // Sloped typing-wedge tray.
+        let mut wedge = draft_case_ir(
+            "wedge",
+            CaseKind::Tray,
+            2.,
+            0.,
+            4.,
+            Some(1.0),
+            vec![outer.clone()],
+        );
+        wedge.body.ops = vec![BodyOp::ClipPlane {
+            id: "typing-wedge".into(),
+            origin: Vec3 {
+                x: 0.,
+                y: 0.,
+                z: 1.,
+            },
+            normal: Vec3 {
+                x: 0.,
+                y: -0.05,
+                z: -1.,
+            },
+            semantic: Some(FeatureSemantic::TypingWedge),
+        }];
+        assert_body_edges_match(&draft_body(&wedge, &[]).unwrap());
+        // Posed tray: rotated frame plus translation.
+        let mut posed = draft_case_ir("posed", CaseKind::Tray, 2., 0., 4., Some(1.0), vec![outer]);
+        let (sin, cos) = 30f64.to_radians().sin_cos();
+        posed.body.pose = Pose3 {
+            origin: Vec3 {
+                x: 10.,
+                y: -5.,
+                z: 3.,
+            },
+            x_axis: Vec3 {
+                x: cos,
+                y: sin,
+                z: 0.,
+            },
+            y_axis: Vec3 {
+                x: -sin,
+                y: cos,
+                z: 0.,
+            },
+            z_axis: Vec3 {
+                x: 0.,
+                y: 0.,
+                z: 1.,
+            },
+        };
+        assert_body_edges_match(&draft_body(&posed, &[]).unwrap());
+        // Two disjoint outer contours append two slab+rim stacks.
+        let split = draft_case_ir(
+            "split",
+            CaseKind::Tray,
+            2.,
+            0.,
+            4.,
+            Some(1.0),
+            vec![
+                rect_contour(0., 0., 6., 6., false),
+                rect_contour(8., 0., 14., 6., false),
+            ],
+        );
+        assert_body_edges_match(&draft_body(&split, &[]).unwrap());
+    }
 
     #[test]
     fn inset_rejects_a_collapsed_neck_while_preserving_a_valid_concave_wall() {

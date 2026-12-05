@@ -214,6 +214,8 @@ fn model_buffers_share_only_within_each_complete_packet() {
         normals: Rc::from([0.0, 0.0, 1.0]),
         colors: None,
         lines: Some(Rc::from([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
+        edge_starts: None,
+        edge_ends: None,
     };
     let mut back = first.clone();
     back.id = "back".into();

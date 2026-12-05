@@ -308,6 +308,14 @@ async fn execute_operation(
                     for field in ["positions", "normals"] {
                         js_set(&object, field, &get(&output, field)?)?;
                     }
+                    // Forward precomputed edges when the provider emitted
+                    // them; keycap batches omit them.
+                    for field in ["edgeStarts", "edgeEnds"] {
+                        let value = get(&output, field)?;
+                        if !value.is_undefined() && !value.is_null() {
+                            js_set(&object, field, &value)?;
+                        }
+                    }
                     bodies.push(&object);
                     yield_to_worker_if_due(&mut last_yield_ms).await;
                     queue.borrow().notify_progress(&request.request_id);

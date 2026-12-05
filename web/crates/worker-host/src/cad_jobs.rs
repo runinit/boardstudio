@@ -176,6 +176,29 @@ fn deserialize_rc_f32s<'de, D: serde::Deserializer<'de>>(
     Vec::<f32>::deserialize(deserializer).map(std::rc::Rc::from)
 }
 
+fn serialize_opt_rc_f32s<S: serde::Serializer>(
+    values: &Option<std::rc::Rc<[f32]>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    match values {
+        Some(values) => {
+            let mut seq = serializer.serialize_seq(Some(values.len()))?;
+            for value in values.iter() {
+                seq.serialize_element(value)?;
+            }
+            seq.end()
+        }
+        None => serializer.serialize_none(),
+    }
+}
+
+fn deserialize_opt_rc_f32s<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<std::rc::Rc<[f32]>>, D::Error> {
+    Option::<Vec<f32>>::deserialize(deserializer).map(|values| values.map(std::rc::Rc::from))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CadBodyMesh {
@@ -193,6 +216,23 @@ pub struct CadBodyMesh {
         deserialize_with = "deserialize_rc_f32s"
     )]
     pub normals: std::rc::Rc<[f32]>,
+    /// Precomputed split feature edges (`3 * N` floats each), matching
+    /// `BodyInput.edgeStarts`/`edgeEnds`. Both present together or both
+    /// omitted; an empty pair means "precomputed: 0 feature edges".
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_opt_rc_f32s",
+        deserialize_with = "deserialize_opt_rc_f32s"
+    )]
+    pub edge_starts: Option<std::rc::Rc<[f32]>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_opt_rc_f32s",
+        deserialize_with = "deserialize_opt_rc_f32s"
+    )]
+    pub edge_ends: Option<std::rc::Rc<[f32]>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -448,6 +488,14 @@ pub fn validate_completed_reply(
 
 fn invalid_result(reason: &str) -> CadJobError {
     CadJobError::Failed(format!("invalid CAD result: {reason}"))
+}
+
+/// Split feature-edge halves must match in length, align to whole
+/// vertices, and stay finite. An empty pair is valid (zero edges).
+pub fn valid_edge_buffers(starts: &[f32], ends: &[f32]) -> bool {
+    starts.len() == ends.len()
+        && starts.len().is_multiple_of(3)
+        && starts.iter().chain(ends).all(|value| value.is_finite())
 }
 
 pub(crate) fn valid_mesh_parts(positions: &[f32], normals: &[f32], stride: usize) -> bool {
@@ -1163,6 +1211,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn body_mesh_edges_survive_a_serde_round_trip_and_stay_optional() {
+        let with_edges = CadBodyMesh {
+            id: "tray".into(),
+            name: "Tray".into(),
+            positions: vec![0., 0., 0.].into(),
+            normals: vec![0., 0., 1.].into(),
+            edge_starts: Some(vec![0., 0., 0.].into()),
+            edge_ends: Some(vec![1., 0., 0.].into()),
+        };
+        let encoded = serde_json::to_string(&with_edges).unwrap();
+        assert!(encoded.contains("\"edgeStarts\":[0.0,0.0,0.0]"));
+        assert!(encoded.contains("\"edgeEnds\":[1.0,0.0,0.0]"));
+        assert_eq!(
+            serde_json::from_str::<CadBodyMesh>(&encoded).unwrap(),
+            with_edges
+        );
+        // Serialized payloads from before edges existed still deserialize.
+        let legacy = serde_json::from_str::<CadBodyMesh>(
+            r#"{"id":"tray","name":"Tray","positions":[0.0,0.0,0.0],"normals":[0.0,0.0,1.0]}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.edge_starts, None);
+        assert_eq!(legacy.edge_ends, None);
+        assert!(
+            !serde_json::to_string(&legacy)
+                .unwrap()
+                .contains("edgeStarts")
+        );
+    }
+
+    #[test]
+    fn edge_buffers_must_match_align_and_stay_finite() {
+        assert!(valid_edge_buffers(&[], &[]));
+        assert!(valid_edge_buffers(&[0., 0., 0.], &[1., 0., 0.]));
+        assert!(!valid_edge_buffers(&[0., 0., 0.], &[1., 0.]));
+        assert!(!valid_edge_buffers(&[0., 0.], &[1., 0.]));
+        assert!(!valid_edge_buffers(&[0., 0., f32::NAN], &[1., 0., 0.]));
+        assert!(!valid_edge_buffers(&[0., 0., 0.], &[1., 0., f32::INFINITY]));
+    }
+
+    #[test]
     fn cad_revision_boundary_rejects_values_that_would_lose_integer_identity() {
         assert!(revision_supported_by_cad_boundary(MAX_CAD_REVISION));
         assert!(!revision_supported_by_cad_boundary(MAX_CAD_REVISION + 1));
@@ -1534,6 +1623,8 @@ mod tests {
                     name: "Case body".into(),
                     positions: vec![0.0, 0.0, 0.0].into(),
                     normals: vec![0.0, 0.0, 1.0].into(),
+                    edge_starts: None,
+                    edge_ends: None,
                 }],
                 bounds: None,
                 ..CadResult::default()

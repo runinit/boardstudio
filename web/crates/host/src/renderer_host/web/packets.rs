@@ -149,6 +149,8 @@ struct MeshJsKeys {
     normals: JsValue,
     colors: JsValue,
     lines: JsValue,
+    edge_starts: JsValue,
+    edge_ends: JsValue,
     name: JsValue,
     color: JsValue,
     explosion_group: JsValue,
@@ -166,6 +168,8 @@ thread_local! {
         normals: JsValue::from_str("normals"),
         colors: JsValue::from_str("colors"),
         lines: JsValue::from_str("lines"),
+        edge_starts: JsValue::from_str("edgeStarts"),
+        edge_ends: JsValue::from_str("edgeEnds"),
         name: JsValue::from_str("name"),
         color: JsValue::from_str("color"),
         explosion_group: JsValue::from_str("explosionGroup"),
@@ -253,6 +257,13 @@ fn set_entry_metadata(
     }
     if include_lines && let Some(lines) = &entry.lines {
         Reflect::set(obj, &keys.lines, &typed_array(lines))?;
+    }
+    // Precomputed edges ride beside `mesh` like `lines`, on both full and
+    // template-instance bodies: template dedup never drops them, since each
+    // instance carries its own halves (case bodies never share templates).
+    if let (Some(starts), Some(ends)) = (&entry.edge_starts, &entry.edge_ends) {
+        Reflect::set(obj, &keys.edge_starts, &typed_array(starts))?;
+        Reflect::set(obj, &keys.edge_ends, &typed_array(ends))?;
     }
     Ok(())
 }
@@ -734,6 +745,8 @@ mod tests {
                 normals: Rc::clone(norm),
                 colors: None,
                 lines: lines.map(Rc::from),
+                edge_starts: None,
+                edge_ends: None,
             };
         let buffers = SceneMeshBuffers {
             models: vec![
@@ -800,5 +813,99 @@ mod tests {
                 .unwrap()
                 .is_instance_of::<Float32Array>()
         );
+    }
+
+    #[wasm_bindgen_test]
+    fn mesh_packets_carry_precomputed_edges_only_when_both_halves_are_present() {
+        let entry = |edges: Option<([f32; 3], [f32; 3])>| SceneMeshEntry {
+            id: "tray".into(),
+            name: None,
+            color: None,
+            explosion_group: None,
+            positions: Rc::from([0., 0., 0.]),
+            normals: Rc::from([0., 0., 1.]),
+            colors: None,
+            lines: None,
+            edge_starts: edges.map(|(a, _)| Rc::from(a)),
+            edge_ends: edges.map(|(_, b)| Rc::from(b)),
+        };
+        let halves = |body: &JsValue| {
+            (
+                Reflect::get(body, &"edgeStarts".into()).unwrap(),
+                Reflect::get(body, &"edgeEnds".into()).unwrap(),
+            )
+        };
+        let body =
+            mesh_entry_to_js(&entry(Some(([0., 0., 0.], [1., 0., 0.]))), None, None).unwrap();
+        let (starts, ends) = halves(&body);
+        assert!(starts.is_instance_of::<Float32Array>());
+        assert!(ends.is_instance_of::<Float32Array>());
+        assert_eq!(
+            starts.unchecked_into::<Float32Array>().to_vec(),
+            [0., 0., 0.]
+        );
+        assert_eq!(ends.unchecked_into::<Float32Array>().to_vec(), [1., 0., 0.]);
+
+        let bare = mesh_entry_to_js(&entry(None), None, None).unwrap();
+        let (starts, ends) = halves(&bare);
+        assert!(starts.is_undefined());
+        assert!(ends.is_undefined());
+
+        // A lone half never ships: both halves travel together or not at all.
+        let mut lopsided = entry(Some(([0., 0., 0.], [1., 0., 0.])));
+        lopsided.edge_ends = None;
+        let body = mesh_entry_to_js(&lopsided, None, None).unwrap();
+        let (starts, ends) = halves(&body);
+        assert!(starts.is_undefined());
+        assert!(ends.is_undefined());
+    }
+
+    #[wasm_bindgen_test]
+    fn template_instances_keep_their_own_precomputed_edges() {
+        let shared_pos: Rc<[f32]> = Rc::from([0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+        let shared_norm: Rc<[f32]> = Rc::from([0., 0., 1., 0., 0., 1., 0., 0., 1.]);
+        let entry = |id: &str, edges: Option<([f32; 3], [f32; 3])>| SceneMeshEntry {
+            id: id.into(),
+            name: None,
+            color: None,
+            explosion_group: None,
+            positions: Rc::clone(&shared_pos),
+            normals: Rc::clone(&shared_norm),
+            colors: None,
+            lines: None,
+            edge_starts: edges.map(|(a, _)| Rc::from(a)),
+            edge_ends: edges.map(|(_, b)| Rc::from(b)),
+        };
+        let buffers = SceneMeshBuffers {
+            bodies: vec![
+                entry("a", Some(([0., 0., 0.], [1., 0., 0.]))),
+                entry("b", Some(([0., 0., 0.], [0., 1., 0.]))),
+            ],
+            ..SceneMeshBuffers::default()
+        };
+        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let bodies = Reflect::get(&packet, &"bodies".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(bodies.length(), 2);
+        for (index, expected) in [([1., 0., 0.]), ([0., 1., 0.])].into_iter().enumerate() {
+            let body = bodies.get(index as u32);
+            // Templated instances still carry per-instance edge halves.
+            assert_eq!(
+                Reflect::get(
+                    &Reflect::get(&body, &"mesh".into()).unwrap(),
+                    &"templateId".into()
+                )
+                .unwrap()
+                .as_f64(),
+                Some(0.0)
+            );
+            let ends = Reflect::get(&body, &"edgeEnds".into())
+                .unwrap()
+                .dyn_into::<Float32Array>()
+                .unwrap();
+            assert_eq!(ends.to_vec(), expected);
+        }
     }
 }

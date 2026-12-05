@@ -1,5 +1,6 @@
 mod collision;
 mod common;
+mod feature_edges;
 mod generated;
 mod keycaps;
 mod qualified;

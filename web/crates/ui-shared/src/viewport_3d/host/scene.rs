@@ -1004,6 +1004,8 @@ fn body_entry(
         normals: Rc::clone(&body.normals),
         colors: None,
         lines: None,
+        edge_starts: body.edge_starts.clone(),
+        edge_ends: body.edge_ends.clone(),
     }
 }
 
@@ -1084,6 +1086,8 @@ fn model_entries(
                 normals: Rc::from(normals),
                 colors: mesh.colors.clone(),
                 lines: lines.map(|lines| Rc::from(transformed_module_points(lines, &matrix))),
+                edge_starts: None,
+                edge_ends: None,
             });
         } else {
             models.push(SceneMeshEntry {
@@ -1095,6 +1099,8 @@ fn model_entries(
                 normals: mesh.normals.clone(),
                 colors: mesh.colors.clone(),
                 lines: lines.map(Rc::from),
+                edge_starts: None,
+                edge_ends: None,
             });
         }
     }
@@ -1145,6 +1151,8 @@ mod tests {
                     name: body.name.clone(),
                     positions: vec![0., 0., 1., 1., 0., 1., 0., 1., 1.].into(),
                     normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.].into(),
+                    edge_starts: None,
+                    edge_ends: None,
                 }],
                 ..CadResult::default()
             },
