@@ -7,8 +7,7 @@ pub use boardstudio_contracts::{
     EnvelopeOrigin, EnvelopeSource, MatrixTerminals, Pad, PadShape, PartKind, PartModel,
 };
 use boardstudio_contracts::{
-    MountingTabInterface, PartStackSpec, PortInterface, Pose2, Side, SocketKind, TopInterface,
-    Vec2,
+    MountingTabInterface, PartStackSpec, PortInterface, Pose2, Side, SocketKind, TopInterface, Vec2,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
