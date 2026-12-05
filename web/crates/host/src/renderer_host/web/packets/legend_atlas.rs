@@ -52,7 +52,9 @@ export function bsRasterizeLegendAtlas(labels) {
     const canvas = typeof OffscreenCanvas === "function"
         ? new OffscreenCanvas(width, height)
         : Object.assign(document.createElement("canvas"), { width, height });
-    const ctx = canvas.getContext("2d");
+    // Force software 2D rasterization so `getImageData` stays a fast CPU copy
+    // instead of stalling the GPU pipeline (~20-30 ms) on every cold 3D mount.
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("Keycap legend atlas requires a 2D canvas context");
     ctx.font = legendFont;
     ctx.fillStyle = "#fff";

@@ -570,8 +570,12 @@ import(new URL('assets/renderer/boardstudio_renderer_wasm.js', document.baseURI)
             }, true);
             document.addEventListener('pointermove', event => {
                 const state = window.workspaceBenchGasketDrag;
+                // Pointer capture retargets `pointermove` to the capturing
+                // viewport wrapper `<div>`, whose `.closest('canvas...')` is
+                // null; once `state.down` fired on the Case canvas, the next
+                // trusted primary-button `pointermove` starts the drag frame.
                 if (state?.armed && state.down && state.moveStart === undefined && event.isTrusted
-                    && event.target.closest('canvas[data-case-viewer-canvas]')) {
+                    && (event.buttons & 1) !== 0) {
                     state.moveStart = performance.now();
                 }
             }, true);
@@ -948,11 +952,12 @@ def gasket_drag(browser):
     # never starts the gasket gesture and the first-Move frame never arrives.
     # The 25 ms step pacing gives the canvas time to arm the gesture after
     # pointer-down, exactly like run-drag-browser.py's drag_legs.
-    browser.actions({"actions": [{
-        "type": "pointer", "id": "gasket", "parameters": {"pointerType": "mouse"},
-        "actions": gasket_drag_events(coords["x1"], coords["y1"], coords["x2"], coords["y2"]),
-    }]})
-    result = browser.execute_async(LOAF_AND_PHASES_HELPERS + """
+    try:
+        browser.actions({"actions": [{
+            "type": "pointer", "id": "gasket", "parameters": {"pointerType": "mouse"},
+            "actions": gasket_drag_events(coords["x1"], coords["y1"], coords["x2"], coords["y2"]),
+        }]})
+        result = browser.execute_async(LOAF_AND_PHASES_HELPERS + """
         const done = arguments[0];
         const start = performance.now();
         (function waitMove() {
@@ -982,18 +987,29 @@ def gasket_drag(browser):
                 return;
             }
             if (performance.now() - start > 10000) {
-                done({error: 'Timed out waiting for gasket drag first-Move frame'});
+                done({
+                    error: 'Timed out waiting for gasket drag first-Move frame: '
+                        + JSON.stringify({
+                            armed: state?.armed,
+                            down: state?.down,
+                            moveStart: state?.moveStart !== undefined,
+                            sawHandles: state?.sawHandles,
+                            sawLivePreview: state?.sawLivePreview,
+                            moveScheduled: state?.moveScheduled,
+                        }),
+                });
             } else {
                 requestAnimationFrame(waitMove);
             }
         })();
     """, timeout=15)
-    browser.actions({"actions": [{
-        "type": "pointer", "id": "gasket", "parameters": {"pointerType": "mouse"},
-        "actions": [
-            {"type": "pointerUp", "button": 0},
-        ],
-    }]})
+    finally:
+        browser.actions({"actions": [{
+            "type": "pointer", "id": "gasket", "parameters": {"pointerType": "mouse"},
+            "actions": [
+                {"type": "pointerUp", "button": 0},
+            ],
+        }]})
     if "error" in result:
         raise RuntimeError(result["error"])
     if not (result.get("sawHandles") or result.get("sawLivePreview")):
