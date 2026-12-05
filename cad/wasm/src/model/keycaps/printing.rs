@@ -1,25 +1,20 @@
-//! One connected material mesh per printed keycap; display socket fans are excluded.
+//! One connected blank shell+stem mesh per printed keycap; display sockets and legends are excluded.
 #[cfg(test)]
 use super::mesh_template::KeycapMeshTemplate;
 use super::{
-    BoundedCache, MeshData, lettering,
+    BoundedCache, MeshData,
     mesh_template::{add_triangle, build_shell_and_stem_meshes},
 };
 use boardstudio_contracts::KeycapSpec;
 use manifold_rust::{
-    linalg::{Vec2, Vec3},
     manifold::Manifold,
-    types::{BooleanEngine, Error, MeshGL64, Polygons},
+    types::{BooleanEngine, Error, MeshGL64},
 };
 use std::{cell::RefCell, rc::Rc};
 
-/// A 10 nm simplification tolerance removes the measured near-collinear union slivers where
-/// legends graze the dish; retained material and relief are checked for the regression fixtures.
+/// A 10 nm simplification tolerance removes near-collinear slivers from the shell-stem union.
 const SIMPLIFY_TOLERANCE_MM: f64 = 1e-5;
 
-const LEGEND_EDGE_MM: f64 = 0.4;
-const LEGEND_EXTRUDE_HEIGHT_MM: f64 = 0.01;
-const LEGEND_EXTRUDE_MID_Z: f64 = LEGEND_EXTRUDE_HEIGHT_MM * 0.5;
 const MAX_CACHED_SHELL_STEM_SOLIDS: usize = 64;
 const ESTIMATED_BYTES_PER_MANIFOLD_TRI: usize = 200;
 const MAX_CACHED_SHELL_STEM_BYTES: usize = 16 * 1024 * 1024;
@@ -41,21 +36,20 @@ fn shell_stem_bytes(solid: &Manifold) -> usize {
 }
 
 #[cfg(test)]
-pub(super) fn mesh(template: &KeycapMeshTemplate, spec: &KeycapSpec) -> Result<MeshData, String> {
-    let shell_stem = Rc::new(build_shell_stem(&template.shell, &template.stem)?);
-    mesh_from_shell_stem(&shell_stem, spec)
+pub(super) fn mesh(template: &KeycapMeshTemplate) -> Result<MeshData, String> {
+    let shell_stem = build_shell_stem(&template.shell, &template.stem)?;
+    extract_and_validate_mesh(&shell_stem)
 }
 
 #[cfg(test)]
 pub(super) fn mesh_cached(
     template: &KeycapMeshTemplate,
-    spec: &KeycapSpec,
     geometry_key: &str,
 ) -> Result<MeshData, String> {
     let shell_stem = cached_shell_stem(geometry_key, || {
         build_shell_stem(&template.shell, &template.stem)
     })?;
-    mesh_from_shell_stem(&shell_stem, spec)
+    extract_and_validate_mesh(&shell_stem)
 }
 
 pub(super) fn mesh_for_spec(spec: &KeycapSpec, geometry_key: &str) -> Result<MeshData, String> {
@@ -63,7 +57,7 @@ pub(super) fn mesh_for_spec(spec: &KeycapSpec, geometry_key: &str) -> Result<Mes
         let (shell, stem) = build_shell_and_stem_meshes(spec)?;
         build_shell_stem(&shell, &stem)
     })?;
-    mesh_from_shell_stem(&shell_stem, spec)
+    extract_and_validate_mesh(&shell_stem)
 }
 
 fn cached_shell_stem(
@@ -82,61 +76,6 @@ fn cached_shell_stem(
             .insert(geometry_key.to_owned(), Rc::clone(&built), cost);
     });
     Ok(built)
-}
-
-fn mesh_from_shell_stem(shell_stem: &Manifold, spec: &KeycapSpec) -> Result<MeshData, String> {
-    let result = if let Some(legend) = legend_solid(spec)? {
-        // Use Auto so Manifold checks self-intersections (cached on shell_stem) before
-        // picking Exact; fall back to Robust if Auto/Exact fails or emits fragile f32 triangles.
-        let auto = shell_stem.union_with_engine(&legend, BooleanEngine::Auto);
-        if auto.status() == Error::NoError && auto.num_tri() > 0 {
-            let simplified = auto.simplify(SIMPLIFY_TOLERANCE_MM);
-            if let Ok(mesh) = extract_and_validate_mesh(&simplified)
-                && !has_fragile_f32_triangle(&mesh)
-            {
-                return Ok(mesh);
-            }
-        }
-        let robust = shell_stem.union_with_engine(&legend, BooleanEngine::Robust);
-        if robust.status() != Error::NoError || robust.num_tri() == 0 {
-            return Err(format!("Mesh union failed: {:?}", robust.status()));
-        }
-        robust.simplify(SIMPLIFY_TOLERANCE_MM)
-    } else {
-        shell_stem.simplify(SIMPLIFY_TOLERANCE_MM)
-    };
-    extract_and_validate_mesh(&result)
-}
-
-fn has_fragile_f32_triangle(mesh: &MeshData) -> bool {
-    // At keyboard extents up to ~512 mm, f32 ULP is ~6e-5 mm (half-ULP ~3e-5 mm);
-    // triangles with altitude <= 3.5e-5 mm can flip orientation when placed at f32 precision.
-    const MIN_SAFE_ALTITUDE_SQ: f64 = 3.5e-5 * 3.5e-5;
-    for tri in mesh.positions.as_chunks::<9>().0 {
-        let p = [0, 1, 2].map(|i| {
-            [
-                f64::from(tri[3 * i]),
-                f64::from(tri[3 * i + 1]),
-                f64::from(tri[3 * i + 2]),
-            ]
-        });
-        let ab = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
-        let ac = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
-        let bc = [p[2][0] - p[1][0], p[2][1] - p[1][1], p[2][2] - p[1][2]];
-        let normal = [
-            ab[1] * ac[2] - ab[2] * ac[1],
-            ab[2] * ac[0] - ab[0] * ac[2],
-            ab[0] * ac[1] - ab[1] * ac[0],
-        ];
-        let area2_sq = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
-        let max_edge_sq = (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2])
-            .max(ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2])
-            .max(bc[0] * bc[0] + bc[1] * bc[1] + bc[2] * bc[2]);
-        if area2_sq <= MIN_SAFE_ALTITUDE_SQ * max_edge_sq {
-            return true;
-        }
-    }
-    false
 }
 
 fn extract_and_validate_mesh(result: &Manifold) -> Result<MeshData, String> {
@@ -169,7 +108,9 @@ fn extract_and_validate_mesh(result: &Manifold) -> Result<MeshData, String> {
 fn build_shell_stem(shell_mesh: &MeshData, stem_mesh: &MeshData) -> Result<Manifold, String> {
     let shell = import(shell_mesh)?;
     let stem = import(stem_mesh)?;
-    let result = shell.union_with_engine(&stem, BooleanEngine::Auto);
+    let result = shell
+        .union_with_engine(&stem, BooleanEngine::Auto)
+        .simplify(SIMPLIFY_TOLERANCE_MM);
     if result.status() != Error::NoError || result.num_tri() == 0 {
         return Err(format!("Mesh union failed: {:?}", result.status()));
     }
@@ -219,59 +160,6 @@ fn is_single_connected_component(indexed: &MeshGL64) -> bool {
         .tri_verts
         .iter()
         .all(|&v| find(&mut parent, v as usize) == root)
-}
-
-/// The legend as an extruded outline whose top and bottom follow the roof. The display legend's
-/// triangulated caps leave T-junctions at collinear outline points, so it is not a closed operand.
-fn legend_solid(spec: &KeycapSpec) -> Result<Option<Manifold>, String> {
-    let Some(contours) = lettering::print_contours(spec)? else {
-        return Ok(None);
-    };
-    let polygons: Polygons = contours
-        .iter()
-        .map(|contour| contour.iter().map(|p| Vec2::new(p[0], p[1])).collect())
-        .collect();
-    let prism = Manifold::extrude(
-        &polygons,
-        LEGEND_EXTRUDE_HEIGHT_MM,
-        0,
-        0.0,
-        Vec2::new(1.0, 1.0),
-    );
-    if prism.status() != Error::NoError || prism.num_tri() == 0 {
-        return Err(format!("Invalid legend outline: {:?}", prism.status()));
-    }
-    // Chords of the outline's coarse caps would stand up to a few tenths of a millimetre above a
-    // dished roof; edges of at most 0.4 mm keep the 0.03 mm relief within the roof's own chord error.
-    // Flat/tilted planar roofs (`dish_depth == 0.0`) need no cap refinement, and extruding at
-    // 0.01 mm height keeps vertical side-wall edges below `LEGEND_EDGE_MM` so they stay unsplit.
-    // Cylindrical dishes (`!spec.spherical`) only curve in Y, so scaling X by 1/8 before
-    // `refine_to_length` avoids splitting flat X spans while preserving <= 0.4 mm Y chords.
-    let (refined, inv_x_scale) = if spec.dish_depth == 0.0 {
-        (prism, 1.0)
-    } else if !spec.spherical {
-        (
-            prism
-                .scale(Vec3::new(0.125, 1.0, 1.0))
-                .refine_to_length(LEGEND_EDGE_MM),
-            8.0,
-        )
-    } else {
-        (prism.refine_to_length(LEGEND_EDGE_MM), 1.0)
-    };
-    let solid = refined.warp(|vertex| {
-        vertex.x *= inv_x_scale;
-        let roof = lettering::roof_z(spec, vertex.x, vertex.y);
-        vertex.z = if vertex.z > LEGEND_EXTRUDE_MID_Z {
-            roof + lettering::RAISE_MM
-        } else {
-            roof - lettering::EMBED_MM
-        };
-    });
-    if solid.status() != Error::NoError || solid.num_tri() == 0 {
-        return Err(format!("Invalid legend solid: {:?}", solid.status()));
-    }
-    Ok(Some(solid))
 }
 
 fn import(mesh: &MeshData) -> Result<Manifold, String> {
@@ -353,10 +241,10 @@ mod tests {
         let template_a = build_keycap_mesh_template(&spec_a).expect("valid cap A");
         let template_b = build_keycap_mesh_template(&spec_b).expect("valid cap B");
 
-        let uncached_b = mesh(&template_b, &spec_b).expect("uncached cap B");
-        let _cached_a = mesh_cached(&template_a, &spec_a, geom_key).expect("cached cap A");
+        let uncached_b = mesh(&template_b).expect("uncached cap B");
+        let _cached_a = mesh_cached(&template_a, geom_key).expect("cached cap A");
         assert!(SHELL_STEM_CACHE.with(|cache| cache.borrow().contains(geom_key)));
-        let cached_b = mesh_cached(&template_b, &spec_b, geom_key).expect("cached cap B");
+        let cached_b = mesh_cached(&template_b, geom_key).expect("cached cap B");
 
         assert_eq!(
             cached_b
@@ -378,6 +266,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             uncached_b
                 .normals
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+        );
+        let spec_blank = test_spec("");
+        let for_a = mesh_for_spec(&spec_a, geom_key).expect("mesh_for_spec A");
+        let for_blank = mesh_for_spec(&spec_blank, geom_key).expect("mesh_for_spec blank");
+        assert_eq!(
+            for_a
+                .positions
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            for_blank
+                .positions
                 .iter()
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>(),
@@ -422,7 +325,7 @@ mod tests {
         assert!(cached_bytes <= MAX_CACHED_SHELL_STEM_BYTES);
 
         let template = build_keycap_mesh_template(&spec).expect("valid template");
-        let from_template = mesh(&template, &spec).expect("mesh from template");
+        let from_template = mesh(&template).expect("mesh from template");
         assert_eq!(from_spec.positions.len(), from_template.positions.len());
     }
 }

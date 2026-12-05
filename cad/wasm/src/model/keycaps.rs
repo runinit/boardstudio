@@ -4,6 +4,8 @@ use super::common::{CaseResultData, case_result_to_js, deserialize, js_error};
 use wasm_bindgen::prelude::*;
 
 mod adapter;
+// Wave 2B removes print-only helpers in lettering.rs; kept untouched in Wave 1B.
+#[allow(dead_code)]
 mod lettering;
 mod mesh_template;
 #[cfg(all(test, not(target_arch = "wasm32")))]

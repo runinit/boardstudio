@@ -1,5 +1,6 @@
-//! Print regressions for legends: the union must stay one closed body that keeps the roof, its
-//! thickness and the legend relief, and must still refuse genuinely separate material.
+//! Print regressions for blank shell+stem caps: printable keycaps ignore legends, remain one
+//! closed outward-oriented body that keeps the roof and cavity, and refuse disconnected or open
+//! operands.
 use super::{
     MeshData,
     mesh_template::build_keycap_mesh_template,
@@ -9,6 +10,7 @@ use super::{
 use boardstudio_contracts::KeycapSpec;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// DCS row 3: untilted, 0.6 mm cylindrical dish.
 const DCS_ROW_3: (&str, f64, f64, f64, bool) = ("dcs", 8.5, 0.0, 0.6, false);
@@ -121,36 +123,51 @@ fn assert_roof_thickness_and_cavity(spec: &Value, mesh: &MeshData, label: &str) 
     }
 }
 
-/// DCS row 3 with a legend left a collinear sliver in the union that collapsed at f32 precision.
-/// The simplified union must still be the same cap: roof, thickness, cavity and legend relief.
+fn mesh_bits(mesh: &MeshData) -> (Vec<u32>, Vec<u32>) {
+    (
+        mesh.positions.iter().map(|v| v.to_bits()).collect(),
+        mesh.normals.iter().map(|v| v.to_bits()).collect(),
+    )
+}
+
+/// Printable DCS row 3 produces the blank shell+stem mesh regardless of legend text: closed,
+/// outward-oriented, watertight, bit-identical to the bare cap, with intact roof and cavity.
 #[test]
-fn dcs_row_three_legend_print_keeps_roof_cavity_and_relief() {
+fn dcs_row_three_print_ignores_legend_and_keeps_roof_and_cavity() {
     for mount in ["mx", "alps"] {
         let label = format!("dcs row 3 {mount} 'A'");
         let bare_spec = cap(DCS_ROW_3, mount, "");
-        let bare = assert_closed_positive_body(&print_body(&bare_spec).unwrap(), "bare");
+        let bare_mesh = print_body(&bare_spec).unwrap();
+        let bare = assert_closed_positive_body(&bare_mesh, "bare");
         let spec = cap(DCS_ROW_3, mount, "A");
         let mesh = print_body(&spec).unwrap_or_else(|error| panic!("{label}: {error}"));
         let volume = assert_closed_positive_body(&mesh, &label);
-        // An "A" has roughly 8 mm² of top face at 0.03 mm relief: a fraction of a cubic millimetre.
-        assert!(
-            volume > bare + 0.05 && volume < bare + 0.6,
-            "{label}: legend adds {}",
-            volume - bare
+        assert_eq!(volume.to_bits(), bare.to_bits(), "{label}: volume mismatch");
+        assert_eq!(
+            mesh_bits(&mesh),
+            mesh_bits(&bare_mesh),
+            "{label}: printable mesh must ignore legend"
         );
         assert_roof_thickness_and_cavity(&spec, &mesh, &label);
     }
 }
 
-/// Text the product produces from bindings that the display legend's triangulated caps could not
-/// close (`T`, `1`, `4`, labels with straight strokes), or that printed disconnected (backtick and
-/// arrows). Each must now print as one closed body that gains legend material on both roofs.
-fn check_ordinary_legend(roof: (&str, f64, f64, f64, bool), bare: f64, legend: &str) {
+/// Legends across both cylindrical and spherical dished roofs print as closed, outward-oriented,
+/// legend-independent blank caps bit-identical to the bare geometry.
+fn check_ordinary_legend(
+    roof: (&str, f64, f64, f64, bool),
+    bare: &(Vec<u32>, Vec<u32>),
+    legend: &str,
+) {
     let label = format!("{} '{legend}'", roof.0);
-    let volume = print_body(&cap(roof, "mx", legend))
-        .and_then(|mesh| closed_positive_volume(&mesh))
-        .unwrap_or_else(|error| panic!("{label}: {error}"));
-    assert!(volume > bare + 0.005, "{label}: legend material missing");
+    let mesh =
+        print_body(&cap(roof, "mx", legend)).unwrap_or_else(|error| panic!("{label}: {error}"));
+    assert_closed_positive_body(&mesh, &label);
+    assert_eq!(
+        &mesh_bits(&mesh),
+        bare,
+        "{label}: printable mesh must match bare geometry"
+    );
 }
 
 macro_rules! ordinary_legends {
@@ -158,8 +175,10 @@ macro_rules! ordinary_legends {
         $(
             #[test]
             fn $test() {
-                let bare = *$bare.get_or_init(|| {
-                    assert_closed_positive_body(&print_body(&cap($roof, "mx", "")).unwrap(), "bare")
+                let bare = $bare.get_or_init(|| {
+                    let mesh = print_body(&cap($roof, "mx", "")).unwrap();
+                    assert_closed_positive_body(&mesh, "bare");
+                    mesh_bits(&mesh)
                 });
                 check_ordinary_legend($roof, bare, $legend);
             }
@@ -167,8 +186,8 @@ macro_rules! ordinary_legends {
     };
 }
 
-static DCS_BARE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-static SA_BARE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+static DCS_BARE: OnceLock<(Vec<u32>, Vec<u32>)> = OnceLock::new();
+static SA_BARE: OnceLock<(Vec<u32>, Vec<u32>)> = OnceLock::new();
 
 ordinary_legends! {
     dcs_legend_a: DCS_ROW_3, DCS_BARE, "A",
@@ -199,24 +218,23 @@ ordinary_legends! {
     sa_legend_backtick: SA_ROW_5, SA_BARE, "`",
 }
 
-/// A long stroke spans most of the dish. Its relief must follow the roof (about 0.03 mm above the
-/// analytic surface, never below the 0.02 mm the roof mesh's own chords leave) instead of
-/// standing on the chord of a coarse triangulation, which rises tenths of a millimetre mid-span.
+/// Blank printable caps omit the 0.03 mm raised legend relief across the dish roof.
 #[test]
-fn long_stroke_relief_follows_the_dish() {
+fn long_stroke_legend_prints_blank_dish_without_relief() {
+    let bare = print_body(&cap(SA_ROW_5, "mx", "")).unwrap();
     let spec = cap(SA_ROW_5, "mx", "-");
     let mesh = print_body(&spec).unwrap();
     assert_closed_positive_body(&mesh, "-");
-    // The dash is centred on the cap, so its centre line runs along y = 0.
+    assert_eq!(mesh_bits(&mesh), mesh_bits(&bare));
     for x in [-5.0, -3.0, -1.0, 0.0, 1.0, 3.0, 5.0] {
         let z = surface(&spec, x, 0.0);
         assert!(
-            contains(&mesh, [x, 0.0, z + 0.02]),
-            "'-' lost relief at x={x}"
+            !contains(&mesh, [x, 0.0, z + 0.02]),
+            "blank printable cap must not include raised legend relief at x={x}"
         );
         assert!(
-            !contains(&mesh, [x, 0.0, z + 0.06]),
-            "'-' stands proud at x={x}"
+            contains(&mesh, [x, 0.0, z - 0.1]),
+            "roof material missing below dish at x={x}"
         );
     }
 }
@@ -231,7 +249,7 @@ fn genuinely_separate_or_open_print_operands_still_refuse() {
     for x in floating.stem.positions.iter_mut().step_by(3) {
         *x += 40.0;
     }
-    let error = printing::mesh(&floating, &typed)
+    let error = printing::mesh(&floating)
         .err()
         .expect("floating stem must refuse");
     assert!(error.contains("disconnected material"), "{error}");
@@ -240,7 +258,7 @@ fn genuinely_separate_or_open_print_operands_still_refuse() {
     open.stem.positions.truncate(open.stem.positions.len() - 9);
     open.stem.normals.truncate(open.stem.positions.len());
     assert!(
-        printing::mesh(&open, &typed).is_err(),
+        printing::mesh(&open).is_err(),
         "open stem operand must not print"
     );
 

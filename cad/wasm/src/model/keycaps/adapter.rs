@@ -48,26 +48,25 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
     for spec in specs {
         validate(spec)?;
         let geom_key = geometry_key(spec);
-        let key = template_key_for(&geom_key, spec);
 
         if printable {
-            let printed = match PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().get_cloned(&key))
-            {
-                Some(cached) => cached,
-                None => {
-                    let built =
-                        Rc::new(super::printing::mesh_for_spec(spec, &geom_key).map_err(
-                            |error| format!("Keycap '{}' print failed: {error}", spec.id),
-                        )?);
-                    let bytes = mesh_bytes(&built);
-                    PRINTED_MESH_CACHE.with(|cache| {
-                        cache
-                            .borrow_mut()
-                            .insert(key.clone(), Rc::clone(&built), bytes)
-                    });
-                    built
-                }
-            };
+            let printed =
+                match PRINTED_MESH_CACHE.with(|cache| cache.borrow_mut().get_cloned(&geom_key)) {
+                    Some(cached) => cached,
+                    None => {
+                        let built =
+                            Rc::new(super::printing::mesh_for_spec(spec, &geom_key).map_err(
+                                |error| format!("Keycap '{}' print failed: {error}", spec.id),
+                            )?);
+                        let bytes = mesh_bytes(&built);
+                        PRINTED_MESH_CACHE.with(|cache| {
+                            cache
+                                .borrow_mut()
+                                .insert(geom_key.clone(), Rc::clone(&built), bytes)
+                        });
+                        built
+                    }
+                };
             let cap_mesh = placed_mesh(&printed, spec)?;
             bodies.push(BodyMeshData {
                 id: format!("keycap:{}", spec.id),
@@ -76,6 +75,8 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
             });
             continue;
         }
+
+        let key = template_key_for(&geom_key, spec);
 
         let template = match CACHE.with(|cache| cache.borrow_mut().take(&key)) {
             Some(template) => template,
@@ -454,12 +455,15 @@ mod tests {
     }
 
     #[test]
-    fn printable_cache_reuses_identical_cap_across_poses_and_clears() {
+    fn printable_cache_reuses_identical_cap_across_poses_and_legends_and_clears() {
         clear_caches();
         let first = flat_g20();
         let mut second = first.clone();
         second.id = "adapter-2".into();
         second.reference = "A2".into();
+        second.legend = "Esc".into();
+        second.color = "#111111".into();
+        second.legend_color = "#ffffff".into();
         second.pose.at.x = 19.05;
         second.pose.at.y = -19.05;
         second.pose.rotation = 90.0;
@@ -467,7 +471,7 @@ mod tests {
 
         let batch = build_printable(&[first.clone(), second.clone()]).expect("printable batch");
         assert_eq!(batch.len(), 2);
-        let key = template_key(&first);
+        let key = geometry_key(&first);
         assert!(PRINTED_MESH_CACHE.with(|cache| cache.borrow().contains(&key)));
         assert_eq!(PRINTED_MESH_CACHE.with(|cache| cache.borrow().len()), 1);
 

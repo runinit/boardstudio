@@ -1,6 +1,7 @@
 //! STEP, keycap STL and firmware artifact bytes.
 use super::*;
-use boardstudio_model::model::KeycapMount;
+use crate::keycap_package::{KeycapPackageGroup, KeycapPackageMember};
+use boardstudio_model::model::{KeycapMount, KeycapProfile, Pose2, Side, Vec2};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
@@ -9,7 +10,9 @@ const EXPORT_HELPER_READY_GRACE_MS: u32 = 3_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct KeycapGeometryKey {
+    profile: u8,
     mount: u8,
+    row: u8,
     size: [u64; 2],
     top_size: [u64; 2],
     height: u64,
@@ -22,6 +25,16 @@ struct KeycapGeometryKey {
 impl KeycapGeometryKey {
     fn from_spec(spec: &KeycapSpec) -> Self {
         let f64_key = |value: f64| if value == 0.0 { 0 } else { value.to_bits() };
+        let profile = match spec.profile {
+            KeycapProfile::Cherry => 0,
+            KeycapProfile::Oem => 1,
+            KeycapProfile::Dcs => 2,
+            KeycapProfile::Dsa => 3,
+            KeycapProfile::Sa => 4,
+            KeycapProfile::HiPro => 5,
+            KeycapProfile::G20 => 6,
+            KeycapProfile::Choc => 7,
+        };
         let mount = match spec.mount {
             KeycapMount::Mx => 0,
             KeycapMount::ChocV1 => 1,
@@ -29,7 +42,9 @@ impl KeycapGeometryKey {
             KeycapMount::Alps => 3,
         };
         Self {
+            profile,
             mount,
+            row: spec.row,
             size: [f64_key(spec.size.x), f64_key(spec.size.y)],
             top_size: [f64_key(spec.top_size.x), f64_key(spec.top_size.y)],
             height: f64_key(spec.height),
@@ -41,8 +56,43 @@ impl KeycapGeometryKey {
     }
 }
 
-/// Groups keycaps by shell-stem geometry key (excluding legend) so no two workers
-/// rebuild the same `shell ∪ stem` solid, and assigns groups longest-first.
+/// Groups keycaps deterministically (first-appearance order) by printable geometry key
+/// so each unique blank keycap shape is built once and emitted as a single STL with its
+/// member keys and quantity recorded in `keycaps.json`.
+fn deduplicate_keycaps_for_print(specs: Vec<KeycapSpec>) -> Vec<KeycapPackageGroup> {
+    let mut group_index_by_key = BTreeMap::<KeycapGeometryKey, usize>::new();
+    let mut groups = Vec::<KeycapPackageGroup>::new();
+    for spec in specs {
+        let key = KeycapGeometryKey::from_spec(&spec);
+        let member = KeycapPackageMember {
+            id: spec.id.clone(),
+            reference: spec.reference.clone(),
+        };
+        if let Some(&group_idx) = group_index_by_key.get(&key) {
+            groups[group_idx].keys.push(member);
+        } else {
+            let group_idx = groups.len();
+            let mut representative = spec;
+            // Printable STLs are cap-local and blank so every unique type sits flat on the bed.
+            representative.pose = Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            };
+            representative.side = Side::Front;
+            representative.z = 0.0;
+            representative.legend.clear();
+            group_index_by_key.insert(key, group_idx);
+            groups.push(KeycapPackageGroup {
+                representative,
+                keys: vec![member],
+            });
+        }
+    }
+    groups
+}
+
+/// Groups keycaps by geometry key so no two workers rebuild the same `shell ∪ stem` solid,
+/// and assigns groups longest-first.
 fn partition_keycaps_print_batches(specs: &[KeycapSpec], max_workers: usize) -> Vec<Vec<usize>> {
     if specs.is_empty() {
         return Vec::new();
@@ -57,8 +107,7 @@ fn partition_keycaps_print_batches(specs: &[KeycapSpec], max_workers: usize) -> 
             .entry(KeycapGeometryKey::from_spec(spec))
             .or_default();
         indices.push(index);
-        // Weight each cap plus its legend characters so complex legends balance cleanly.
-        *weight += 1 + spec.legend.chars().count();
+        *weight += 1 + usize::from(spec.dish_depth > 0.0) + usize::from(spec.spherical);
     }
 
     let worker_count = max_workers.min(groups.len()).max(1);
@@ -297,13 +346,18 @@ impl Runtime {
         specs: Vec<KeycapSpec>,
         guard: &impl Fn() -> Result<(), String>,
     ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let groups = deduplicate_keycaps_for_print(specs);
+        let unique_specs = groups
+            .iter()
+            .map(|group| group.representative.clone())
+            .collect::<Vec<_>>();
         let desired_workers =
-            partition_keycaps_print_batches(&specs, self.export_worker_capacity())
+            partition_keycaps_print_batches(&unique_specs, self.export_worker_capacity())
                 .len()
                 .max(1);
         self.with_export_workers(operation_id, desired_workers, true, async |workers| {
             guard()?;
-            let batches = partition_keycaps_print_batches(&specs, workers.len());
+            let batches = partition_keycaps_print_batches(&unique_specs, workers.len());
             if batches.len() <= 1 {
                 let worker = workers
                     .first()
@@ -313,12 +367,12 @@ impl Runtime {
                         format!("keycaps-stl-{}", operation_id.0),
                         format!("keycaps-print-{}", operation_id.0),
                         identity,
-                        specs,
+                        unique_specs,
                     )
                     .await
                     .map_err(|error| error.to_string())?;
                 guard()?;
-                return crate::keycap_package::files(result);
+                return crate::keycap_package::files(result, &groups);
             }
 
             let job_id = format!("keycaps-print-{}", operation_id.0);
@@ -328,7 +382,7 @@ impl Runtime {
                 .map(|(slot, indices)| {
                     let batch_specs = indices
                         .iter()
-                        .map(|&index| specs[index].clone())
+                        .map(|&index| unique_specs[index].clone())
                         .collect::<Vec<_>>();
                     (slot, indices, batch_specs)
                 })
@@ -362,7 +416,7 @@ impl Runtime {
                 })
                 .collect::<Vec<_>>();
 
-            let mut indexed_bodies = Vec::with_capacity(specs.len());
+            let mut indexed_bodies = Vec::with_capacity(unique_specs.len());
             let mut failure = None;
             std::future::poll_fn(|context| {
                 if let Err(error) = guard() {
@@ -410,7 +464,7 @@ impl Runtime {
                 bodies: indexed_bodies.into_iter().map(|(_, body)| body).collect(),
                 ..CadResult::default()
             };
-            crate::keycap_package::files(merged)
+            crate::keycap_package::files(merged, &groups)
         })
         .await
     }
@@ -559,9 +613,7 @@ pub(super) fn snapshot_identity(snapshot: &AcceptedSnapshot, scope: &Scope) -> C
 mod tests {
     use super::*;
     use crate::test_support::TestDoc;
-    use boardstudio_model::model::{
-        KeycapConfiguration, KeycapKeySettings, KeycapProfile, Pose2, Side, Vec2,
-    };
+    use boardstudio_model::model::{KeycapConfiguration, KeycapKeySettings};
     use boardstudio_web_host::cad_jobs::CadBodyMesh;
     use futures_channel::oneshot;
     use std::cell::RefCell;
@@ -636,18 +688,23 @@ mod tests {
         }
     }
 
-    fn keycap_doc(id: &str, rows: usize, cols: usize) -> ProjectDoc {
+    fn keycap_doc(id: &str, rows: usize, cols: usize, distinct_widths: bool) -> ProjectDoc {
         let mut part_ids = Vec::with_capacity(rows * cols);
         let mut keys = BTreeMap::new();
         for r in 0..rows {
             for c in 0..cols {
                 let part_id = format!("matrix/r{r}c{c}");
+                let units = distinct_widths.then_some(Vec2 {
+                    x: 1.0 + 0.25 * (c as f64),
+                    y: 1.0,
+                });
                 keys.insert(
                     part_id.clone(),
                     KeycapKeySettings {
                         profile: Some(KeycapProfile::Cherry),
                         mount: Some(KeycapMount::Mx),
                         row: Some((r as u8 % 5) + 1),
+                        units,
                         legend: Some(format!("K{r}_{c}")),
                         ..KeycapKeySettings::default()
                     },
@@ -656,15 +713,17 @@ mod tests {
             }
         }
         let refs: Vec<&str> = part_ids.iter().map(String::as_str).collect();
+        let x_step = if distinct_widths { 45.0 } else { 19.05 };
+        let y_step = if distinct_widths { 25.0 } else { 19.05 };
         let mut doc = TestDoc::new(id).board("board", &refs).rect_outline(
             "board",
-            Vec2 { x: 60.0, y: 30.0 },
-            Vec2 { x: 160.0, y: 90.0 },
+            Vec2 { x: 120.0, y: 40.0 },
+            Vec2 { x: 340.0, y: 140.0 },
         );
         for r in 0..rows {
             for c in 0..cols {
                 let part_id = format!("matrix/r{r}c{c}");
-                doc = doc.part(&part_id, (c as f64) * 19.05, (r as f64) * 19.05);
+                doc = doc.part(&part_id, (c as f64) * x_step, (r as f64) * y_step);
             }
         }
         doc.with(|doc| {
@@ -674,6 +733,30 @@ mod tests {
             });
         })
         .build()
+    }
+
+    fn zip_entry_names(bytes: &[u8]) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut offset = 0usize;
+        while offset + 46 <= bytes.len() {
+            if &bytes[offset..offset + 4] == b"PK\x01\x02" {
+                let name_len =
+                    u16::from_le_bytes([bytes[offset + 28], bytes[offset + 29]]) as usize;
+                let extra_len =
+                    u16::from_le_bytes([bytes[offset + 30], bytes[offset + 31]]) as usize;
+                let comment_len =
+                    u16::from_le_bytes([bytes[offset + 32], bytes[offset + 33]]) as usize;
+                let start = offset + 46;
+                let end = start + name_len;
+                if end <= bytes.len() {
+                    names.push(String::from_utf8_lossy(&bytes[start..end]).into_owned());
+                }
+                offset = end + extra_len + comment_len;
+            } else {
+                offset += 1;
+            }
+        }
+        names
     }
 
     fn recording_keycaps_worker(dispatched: Rc<RefCell<Vec<Vec<String>>>>) -> Rc<CadWorker> {
@@ -828,7 +911,7 @@ mod tests {
 
     #[test]
     fn parallel_keycaps_print_merges_out_of_order_worker_replies_into_deterministic_zip() {
-        let doc = keycap_doc("keycaps-parallel", 3, 6); // 18 caps, 3 distinct row geometries.
+        let doc = keycap_doc("keycaps-parallel", 3, 6, true); // 18 distinct geometries (>= 16).
 
         // Baseline: single worker.
         let single_runtime = Runtime::new().unwrap();
@@ -924,7 +1007,7 @@ mod tests {
 
     #[test]
     fn below_threshold_keycaps_export_uses_only_primary_worker() {
-        let doc = keycap_doc("keycaps-small", 3, 4); // 12 caps (< 16) across 3 rows.
+        let doc = keycap_doc("keycaps-small", 3, 4, false); // 12 caps across 3 unique geometries (< 16).
         let runtime = Runtime::new().unwrap();
         runtime.open_project(doc).unwrap();
         runtime.test.export_pool_size.set(Some(3));
@@ -946,15 +1029,192 @@ mod tests {
         let downloads = runtime.files.take_downloads();
         assert_eq!(downloads.len(), 1, "{}", runtime.status());
         assert_eq!(primary_batches.borrow().len(), 1);
-        assert_eq!(primary_batches.borrow()[0].len(), 12);
+        assert_eq!(primary_batches.borrow()[0].len(), 3);
         assert!(helper_batches.borrow().is_empty());
         assert_eq!(runtime.test.export_helper_workers.borrow().len(), 2);
         assert!(runtime.workers.retained_export_helpers().is_empty());
     }
 
     #[test]
+    fn identical_keycaps_with_different_legends_export_single_deduplicated_stl_and_manifest() {
+        let mut part_ids = Vec::with_capacity(40);
+        let mut keys = BTreeMap::new();
+        for i in 0..40 {
+            let part_id = format!("matrix/k{i:02}");
+            keys.insert(
+                part_id.clone(),
+                KeycapKeySettings {
+                    profile: Some(KeycapProfile::Cherry),
+                    mount: Some(KeycapMount::Mx),
+                    row: Some(1),
+                    legend: Some(format!("L{i}")),
+                    ..KeycapKeySettings::default()
+                },
+            );
+            part_ids.push(part_id);
+        }
+        let refs: Vec<&str> = part_ids.iter().map(String::as_str).collect();
+        let mut builder = TestDoc::new("keycaps-dedupe-40")
+            .board("board", &refs)
+            .rect_outline(
+                "board",
+                Vec2 { x: 100.0, y: 40.0 },
+                Vec2 { x: 240.0, y: 120.0 },
+            );
+        for (i, part_id) in part_ids.iter().enumerate() {
+            builder = builder.part(part_id, (i % 10) as f64 * 19.05, (i / 10) as f64 * 19.05);
+        }
+        let doc = builder
+            .with(|doc| {
+                doc.keycaps = Some(KeycapConfiguration {
+                    keys,
+                    ..KeycapConfiguration::default()
+                });
+            })
+            .build();
+
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(doc).unwrap();
+        runtime.test.export_pool_size.set(Some(3));
+
+        let dispatched_specs = Rc::new(RefCell::new(Vec::<Vec<KeycapSpec>>::new()));
+        let helper_batches = Rc::new(RefCell::new(Vec::new()));
+        let primary = Rc::new(CadWorker::mock_keycaps_print({
+            let dispatched_specs = dispatched_specs.clone();
+            move |_req_id, _job_id, identity, specs| {
+                dispatched_specs.borrow_mut().push(specs.to_vec());
+                Ok(CadResult {
+                    revision: identity.revision,
+                    bodies: specs.iter().map(keycap_mesh).collect(),
+                    ..CadResult::default()
+                })
+            }
+        }));
+        *runtime.test.export_worker.borrow_mut() = Some(primary);
+        runtime
+            .test
+            .export_helper_workers
+            .borrow_mut()
+            .push_back(recording_keycaps_worker(helper_batches.clone()));
+
+        runtime.export_keycaps_stl();
+        let [download]: [_; 1] = runtime
+            .files
+            .take_downloads()
+            .try_into()
+            .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}: {}", runtime.status()));
+        assert!(helper_batches.borrow().is_empty());
+        assert_eq!(dispatched_specs.borrow().len(), 1);
+        assert_eq!(dispatched_specs.borrow()[0].len(), 1);
+        let rep = &dispatched_specs.borrow()[0][0];
+        assert_eq!(rep.pose.at.x, 0.0);
+        assert_eq!(rep.pose.at.y, 0.0);
+        assert_eq!(rep.pose.rotation, 0.0);
+        assert_eq!(rep.side, Side::Front);
+        assert_eq!(rep.z, 0.0);
+        assert!(rep.legend.is_empty());
+
+        let entries = zip_entry_names(&download.bytes);
+        assert_eq!(
+            entries,
+            vec![
+                "keycaps/0001-cherry-mx-r1-18-2x18-2mm-x40.stl".to_owned(),
+                "keycaps.json".to_owned(),
+            ]
+        );
+
+        let snapshot = runtime.accepted_snapshot().unwrap();
+        let scope = runtime.scope().unwrap();
+        let resolution = runtime
+            .resolve_case_keycaps_preview(scope.clone(), snapshot.token, snapshot.document.revision)
+            .unwrap();
+        let groups = deduplicate_keycaps_for_print(resolution.specs);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].keys.len(), 40);
+        let cad_result = CadResult {
+            revision: snapshot.document.revision,
+            bodies: vec![keycap_mesh(&groups[0].representative)],
+            ..CadResult::default()
+        };
+        let files = crate::keycap_package::files(cad_result, &groups).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&files[1].1).unwrap();
+        assert_eq!(manifest["totalKeys"], 40);
+        assert_eq!(manifest["keycaps"].as_array().unwrap().len(), 1);
+        assert_eq!(manifest["keycaps"][0]["count"], 40);
+        assert_eq!(manifest["keycaps"][0]["keys"].as_array().unwrap().len(), 40);
+        assert_eq!(manifest["keycaps"][0]["keys"][0]["id"], "matrix/k00");
+        assert_eq!(manifest["keycaps"][0]["keys"][39]["id"], "matrix/k39");
+    }
+
+    #[test]
+    fn mixed_keycap_geometries_export_one_stl_per_unique_type_with_exact_counts() {
+        let mut specs = Vec::new();
+        for i in 0..10 {
+            specs.push(synthetic_spec(
+                &format!("r1-{i}"),
+                1,
+                Vec2 { x: 18.2, y: 18.2 },
+                KeycapMount::Mx,
+                &format!("A{i}"),
+            ));
+        }
+        for i in 0..8 {
+            specs.push(synthetic_spec(
+                &format!("r2-{i}"),
+                2,
+                Vec2 { x: 18.2, y: 18.2 },
+                KeycapMount::Mx,
+                &format!("B{i}"),
+            ));
+        }
+        for i in 0..2 {
+            specs.push(synthetic_spec(
+                &format!("r4-{i}"),
+                4,
+                Vec2 { x: 37.25, y: 18.2 },
+                KeycapMount::Mx,
+                &format!("C{i}"),
+            ));
+        }
+
+        let groups = deduplicate_keycaps_for_print(specs);
+        assert_eq!(groups.len(), 3);
+        let cad_result = CadResult {
+            revision: 42,
+            bodies: groups
+                .iter()
+                .map(|group| keycap_mesh(&group.representative))
+                .collect(),
+            ..CadResult::default()
+        };
+        let files = crate::keycap_package::files(cad_result, &groups).unwrap();
+        assert_eq!(files.len(), 4);
+        assert_eq!(files[0].0, "keycaps/0001-cherry-mx-r1-18-2x18-2mm-x10.stl");
+        assert_eq!(files[1].0, "keycaps/0002-cherry-mx-r2-18-2x18-2mm-x8.stl");
+        assert_eq!(files[2].0, "keycaps/0003-cherry-mx-r4-37-25x18-2mm-x2.stl");
+        assert_eq!(files[3].0, "keycaps.json");
+
+        let manifest: serde_json::Value = serde_json::from_slice(&files[3].1).unwrap();
+        assert_eq!(manifest["revision"], 42);
+        assert_eq!(manifest["totalKeys"], 20);
+        let entries = manifest["keycaps"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["count"], 10);
+        assert_eq!(entries[0]["row"], 1);
+        assert_eq!(entries[0]["keys"].as_array().unwrap().len(), 10);
+        assert_eq!(entries[1]["count"], 8);
+        assert_eq!(entries[1]["row"], 2);
+        assert_eq!(entries[1]["keys"].as_array().unwrap().len(), 8);
+        assert_eq!(entries[2]["count"], 2);
+        assert_eq!(entries[2]["row"], 4);
+        assert_eq!(entries[2]["keys"].as_array().unwrap().len(), 2);
+        let sum: u64 = entries.iter().map(|e| e["count"].as_u64().unwrap()).sum();
+        assert_eq!(sum, 20);
+    }
+
+    #[test]
     fn keycaps_export_cancellation_error_and_lifecycle_tears_down_helper_workers() {
-        let doc = keycap_doc("keycaps-lifecycle", 3, 6); // 18 caps, 3 geometries.
+        let doc = keycap_doc("keycaps-lifecycle", 3, 6, true); // 18 distinct geometries.
 
         // 1. Cancellation closes primary and all helper workers cleanly.
         let runtime = Runtime::new().unwrap();
@@ -1178,7 +1438,7 @@ mod tests {
 
     #[test]
     fn helper_ready_failure_falls_back_to_live_workers_with_deterministic_bytes() {
-        let doc = keycap_doc("keycaps-fallback", 3, 6); // 18 caps, 3 geometries.
+        let doc = keycap_doc("keycaps-fallback", 3, 6, true); // 18 distinct geometries.
 
         let single_runtime = Runtime::new().unwrap();
         single_runtime.open_project(doc.clone()).unwrap();
@@ -1273,7 +1533,7 @@ mod tests {
 
     #[test]
     fn hanging_helper_is_closed_after_grace_period_and_backed_off_on_next_export() {
-        let doc = keycap_doc("keycaps-hang", 3, 6);
+        let doc = keycap_doc("keycaps-hang", 3, 6, true);
 
         let single_runtime = Runtime::new().unwrap();
         single_runtime.open_project(doc.clone()).unwrap();
@@ -1338,7 +1598,7 @@ mod tests {
 
     #[test]
     fn failed_helper_backs_off_until_close_export_worker_resets_session() {
-        let doc = keycap_doc("keycaps-backoff-reset", 3, 6);
+        let doc = keycap_doc("keycaps-backoff-reset", 3, 6, true);
         let _ = platform::take_warnings();
         let runtime = Runtime::new().unwrap();
         runtime.open_project(doc).unwrap();

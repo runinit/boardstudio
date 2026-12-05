@@ -278,8 +278,8 @@ fn partition_workers(specs: &[KeycapSpec], worker_count: usize) -> Vec<Vec<usize
     for (index, spec) in specs.iter().enumerate() {
         let (indices, weight) = groups.entry(keycap_geometry_key_native(spec)).or_default();
         indices.push(index);
-        // Count one unit per cap plus one per legend character as a cost estimate.
-        *weight += 1 + spec.legend.chars().count();
+        // Blank printable caps share one cached mesh per geometry key; weight by group size.
+        *weight += 1;
     }
     let mut groups: Vec<_> = groups.into_values().collect();
     groups.sort_by_key(|(_, weight)| Reverse(*weight));
