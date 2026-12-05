@@ -1,5 +1,6 @@
 //! Wire/RPC protocol structs for worker requests, replies, and job payloads.
 use super::*;
+pub use boardstudio_contracts::ReservedNet;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BoardContours {
@@ -507,13 +508,6 @@ pub struct RenderJob {
     pub job_id: String,
     pub definition: PartDefinition,
     pub part: Part,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReservedNet {
-    pub name: String,
-    pub index: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

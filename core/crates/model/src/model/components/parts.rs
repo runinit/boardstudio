@@ -3,9 +3,12 @@ use super::outline::PartOutline;
 use crate::hardware::HardwareProfile;
 use crate::inputs::InputProfile;
 use crate::model::MechanicalPartProfile;
+pub use boardstudio_contracts::{
+    EnvelopeOrigin, EnvelopeSource, MatrixTerminals, Pad, PadShape, PartKind, PartModel,
+};
 use boardstudio_contracts::{
     MountingTabInterface, PartStackSpec, PortInterface, Pose2, Side, SocketKind, TopInterface,
-    Vec2, Vec3,
+    Vec2,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,43 +18,6 @@ pub struct Material {
     pub id: String,
     pub name: String,
     pub thickness: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Pad {
-    pub id: String,
-    pub number: String,
-    pub at: Vec2,
-    pub size: Vec2,
-    pub shape: PadShape,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub drill: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plated: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub side: Option<Side>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rotation: Option<f64>,
-    #[serde(rename = "netId", skip_serializing_if = "Option::is_none")]
-    pub net_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PadShape {
-    Circle,
-    Oval,
-    Rect,
-    Roundrect,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PartModel {
-    #[serde(rename = "assetId")]
-    pub asset_id: String,
-    pub offset: Vec3,
-    pub rotation: Vec3,
-    pub scale: Vec3,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,43 +145,11 @@ impl PartDefinition {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct EnvelopeSource {
-    pub courtyard: Option<EnvelopeOrigin>,
-    pub keycap: Option<EnvelopeOrigin>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EnvelopeOrigin {
-    Generated,
-    Authored,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MatrixTerminals {
-    pub row: String,
-    pub column: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PartGenerator {
     pub source: String,
     pub version: String,
     pub parameters: BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PartKind {
-    Switch,
-    Controller,
-    Connector,
-    Encoder,
-    Passive,
-    Custom,
-    Utility,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

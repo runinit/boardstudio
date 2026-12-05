@@ -5,7 +5,7 @@ use boardstudio_footprints::bundled;
 use boardstudio_footprints::export::export_forms;
 use boardstudio_footprints::models::{model_bindings, preview_model_paths};
 use boardstudio_footprints::nets::{NetAllocator, NetIndexer};
-use boardstudio_footprints::types::{GeneratorRef, PartRef, ReservedNet as GeneratedNet};
+use boardstudio_footprints::types::{GeneratorRef, PartRef};
 
 use super::*;
 use crate::generators::convert;
@@ -21,8 +21,7 @@ fn conversion(error: String) -> ArtifactError {
 /// One result per job, in plan order. Each result carries the net table as it
 /// stood after that job, which `finish` checks against the previous one.
 pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, ArtifactError> {
-    let reserved: Vec<GeneratedNet> = convert(&plan.reserved_nets).map_err(conversion)?;
-    let mut nets = NetAllocator::new(&reserved, plan.next_net_index);
+    let mut nets = NetAllocator::new(&plan.reserved_nets, plan.next_net_index);
     let mut results = Vec::with_capacity(plan.jobs.len());
     for job in &plan.jobs {
         let generator: GeneratorRef = convert(
@@ -53,7 +52,7 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
             revision: plan.revision,
             job_id: job.job_id.clone(),
             source: sources.join("\n"),
-            nets: convert(&nets.snapshot()).map_err(conversion)?,
+            nets: nets.snapshot(),
         });
     }
     Ok(results)

@@ -101,10 +101,10 @@ pub fn normalize_definition(mut definition: PartDefinition) -> Result<PartDefini
     let Some(normalized) = bundled().normalize(&input).map_err(message)? else {
         return Ok(definition);
     };
-    definition.pads = convert(&normalized.pads)?;
-    definition.courtyard = convert(&normalized.courtyard)?;
-    definition.keycap = convert(&normalized.keycap)?;
-    definition.envelope_source = Some(convert(&normalized.envelope_source)?);
+    definition.pads = normalized.pads;
+    definition.courtyard = normalized.courtyard;
+    definition.keycap = normalized.keycap;
+    definition.envelope_source = Some(normalized.envelope_source);
     definition.terminals = normalized.terminals;
     definition.envelope_notice = normalized.envelope_notice;
     if let Some(generator) = definition
@@ -447,11 +447,7 @@ pub fn model_bindings(
     definition: &PartDefinition,
     part: Option<&Part>,
 ) -> Result<Vec<PartModel>, String> {
-    models::model_bindings(&render_forms(definition, part)?)
-        .map_err(message)?
-        .iter()
-        .map(convert)
-        .collect()
+    models::model_bindings(&render_forms(definition, part)?).map_err(message)
 }
 
 /// The asset an attached or bundled model path refers to, for each path.

@@ -7,12 +7,17 @@ use std::collections::BTreeMap;
 mod case;
 mod collision;
 mod export;
+mod part_types;
 mod polygon;
 mod primitives;
 pub mod qualification;
 mod support_owner;
 
 pub use self::export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
+pub use self::part_types::{
+    EnvelopeOrigin, EnvelopeSource, MatrixTerminals, Pad, PadShape, PartKind, PartModel,
+    ReservedNet,
+};
 pub use self::polygon::{path_contains, path_signed_area, polygon_contains, polygon_signed_area};
 pub use self::primitives::{MAX_COORDINATE_MM, MechanicalDrillShape, MechanicalShape, Vec2, Vec3};
 
