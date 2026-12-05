@@ -32,13 +32,11 @@ pub async fn prewarm_renderer_module() {
     let _ = renderer_module().await;
 }
 
-/// Whether a scratch canvas is available, including one still warming.
+/// Whether a fully warmed scratch canvas is already parked in `WARM_POOL`.
+/// Deliberately excludes an unfinished `SCRATCH_WARMING` canvas so Case can
+/// resume remaining shader-warmup steps if the router task was cancelled early.
 pub fn has_parked_scratch_canvas() -> bool {
     WARM_POOL.with_borrow(|pool| pool.iter().any(is_parked_scratch))
-        || SCRATCH_WARMING.with_borrow(|slot| {
-            slot.as_ref()
-                .is_some_and(|scratch| scratch.host.canvas.active())
-        })
 }
 
 fn is_parked_scratch(canvas: &Rc<Canvas>) -> bool {

@@ -24,8 +24,31 @@ struct KeycapGeometryKey {
 
 impl KeycapGeometryKey {
     fn from_spec(spec: &KeycapSpec) -> Self {
+        // Exhaustive destructure so adding any geometry-affecting field to
+        // `KeycapSpec` fails to compile instead of silently merging caps.
+        let KeycapSpec {
+            id: _,
+            reference: _,
+            profile,
+            mount,
+            row,
+            size,
+            top_size,
+            height,
+            tilt,
+            dish_depth,
+            spherical,
+            wall_thickness,
+            pose: _,
+            side: _,
+            z: _,
+            travel: _,
+            legend: _,
+            color: _,
+            legend_color: _,
+        } = *spec;
         let f64_key = |value: f64| if value == 0.0 { 0 } else { value.to_bits() };
-        let profile = match spec.profile {
+        let profile = match profile {
             KeycapProfile::Cherry => 0,
             KeycapProfile::Oem => 1,
             KeycapProfile::Dcs => 2,
@@ -35,7 +58,7 @@ impl KeycapGeometryKey {
             KeycapProfile::G20 => 6,
             KeycapProfile::Choc => 7,
         };
-        let mount = match spec.mount {
+        let mount = match mount {
             KeycapMount::Mx => 0,
             KeycapMount::ChocV1 => 1,
             KeycapMount::ChocV2 => 2,
@@ -44,14 +67,14 @@ impl KeycapGeometryKey {
         Self {
             profile,
             mount,
-            row: spec.row,
-            size: [f64_key(spec.size.x), f64_key(spec.size.y)],
-            top_size: [f64_key(spec.top_size.x), f64_key(spec.top_size.y)],
-            height: f64_key(spec.height),
-            tilt: f64_key(spec.tilt),
-            dish_depth: f64_key(spec.dish_depth),
-            spherical: spec.spherical,
-            wall_thickness: f64_key(spec.wall_thickness),
+            row,
+            size: [f64_key(size.x), f64_key(size.y)],
+            top_size: [f64_key(top_size.x), f64_key(top_size.y)],
+            height: f64_key(height),
+            tilt: f64_key(tilt),
+            dish_depth: f64_key(dish_depth),
+            spherical,
+            wall_thickness: f64_key(wall_thickness),
         }
     }
 }

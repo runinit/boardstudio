@@ -885,4 +885,96 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn closure_proposal_cache_retains_four_interleaved_lru_entries() {
+        let base = crate::test_support::rigid_configuration("board");
+        let pcb = [rectangle(0., 0., 60., 40.)];
+        let material = [rectangle(-4., -4., 64., 44.)];
+        let map = KeepoutMap::from_configuration(&base);
+        let mut cache = ClosureProposalCache::default();
+
+        // Insert 4 distinct heights (A, B, C, D) and verify interleaving hits A without eviction.
+        for height in [4.0, 5.0, 6.0, 7.0] {
+            let expected = closures(&base, &pcb, &material, &map, height);
+            let actual =
+                closures_with_cache(&base, &pcb, &material, &map, height, Some(&mut cache));
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(cache.0.len(), 4);
+        let key_a = cache.0[0].0.clone();
+        let key_b = cache.0[1].0.clone();
+
+        // Touching A promotes it to MRU; inserting E evicts LRU (B), keeping A.
+        let _ = closures_with_cache(&base, &pcb, &material, &map, 4.0, Some(&mut cache));
+        assert_eq!(cache.0.last().unwrap().0, key_a);
+        let _ = closures_with_cache(&base, &pcb, &material, &map, 8.0, Some(&mut cache));
+        assert_eq!(cache.0.len(), 4);
+        assert!(cache.0.iter().any(|(k, _)| *k == key_a));
+        assert!(!cache.0.iter().any(|(k, _)| *k == key_b));
+    }
+
+    #[test]
+    fn interstice_seeds_match_bruteforce_nested_loop_order() {
+        let base = crate::test_support::rigid_configuration("board");
+        let mut map = KeepoutMap::from_configuration(&base);
+        let coords = [
+            (-24.0, -24.0),
+            (-4.95, -24.0),
+            (14.1, -24.0),
+            (-24.0, -4.95),
+            (-4.95, -4.95),
+            (14.1, -4.95),
+            (38.1, 19.05),
+            (100.0, 100.0),
+        ];
+        let mut centers = Vec::new();
+        for (idx, (cx, cy)) in coords.into_iter().enumerate() {
+            let pts = rectangle(cx - 7.0, cy - 7.0, cx + 7.0, cy + 7.0).points;
+            let (min, max) = crate::geometry2d::points_bounds(&pts);
+            centers.push(Vec2 {
+                x: (min.x + max.x) * 0.5,
+                y: (min.y + max.y) * 0.5,
+            });
+            map.add_with_z(
+                &format!("sw-{idx}"),
+                KeepoutKind::SwitchHousing,
+                pts,
+                (0.0, 5.0),
+            );
+        }
+        let search = MountSearch {
+            material: &[],
+            pcb: None,
+            keepouts: &map,
+            clearance: 1.0,
+            rim_margin: 1.0,
+            upper_clearance: Some(1.5),
+        };
+        let actual = search.interstice_seeds();
+
+        let mut expected = Vec::new();
+        for (i, a) in centers.iter().enumerate() {
+            for b in centers.iter().skip(i + 1) {
+                let dx = (b.x - a.x).abs();
+                let dy = (b.y - a.y).abs();
+                if (15.0..=24.0).contains(&dx) && (15.0..=24.0).contains(&dy) {
+                    let mid = Vec2 {
+                        x: (a.x + b.x) * 0.5,
+                        y: (a.y + b.y) * 0.5,
+                    };
+                    for sy in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                        for sx in [-0.5, 0.0, 0.5] {
+                            expected.push(Vec2 {
+                                x: mid.x + sx,
+                                y: mid.y + sy,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!expected.is_empty());
+        assert_eq!(actual, expected);
+    }
 }

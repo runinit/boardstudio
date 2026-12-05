@@ -88,7 +88,7 @@
 ---
 
 ## Wave Status Tracker
-- [ ] **Wave 0** — Lanes 0A, 0B + Coordinator 0C baselines & `twiggy` table
-- [ ] **Wave 1** — Lanes 1A, 1B, 1C, 1D + merge + benchmark + read-only review
+- [x] **Wave 0** — Lanes 0A (`705edb42c`), 0B (`21f4c8d78`) + GPU boot (`452 ms`), Stress 200 (`170 ms` open / `334 ms` cold Case), Stress 625 (`402 ms` open / `627 ms` cold Case) & native stress baselines
+- [x] **Wave 1** — Lanes 1A (`79fcda336`, `546c6371e`), 1B (`7c09424f6` — Stress 625 print `31,469 → 90.6 ms` / 347×), 1C+1D (`086b5b2d4` — Stress 625 rigid closure `78.5/77.3 → 21.5/4.7 ms` / 16.6× warm, bit-identical digests) + Split 42 `settle=1000` `Layout 2D→3D` & `Layout 3D→Case` LoAFs eliminated (`0.0 ms`) + Sonnet 5.5 High review & Medium fixes
 - [ ] **Wave 2** — Lanes 2A, 2B, 2C + merge + benchmark + read-only review
 - [ ] **Wave 3** — Data-gated follow-ups
