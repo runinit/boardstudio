@@ -6,6 +6,7 @@ use boardstudio_board_mesh::{
 };
 use std::cell::RefCell;
 
+#[derive(Clone)]
 pub(super) struct RawBoardMesh {
     pub(super) positions: Vec<[f32; 3]>,
     pub(super) normals: Vec<[f32; 3]>,
@@ -630,6 +631,7 @@ fn interleave_packed_items<T>(
     sparse: Vec<T>,
     packed: Option<PackedTemplateItemsInput>,
     label: &str,
+    templates: Option<&std::collections::HashMap<u32, Rc<SceneMeshTemplate>>>,
     make: impl Fn(String, String, Option<String>, Option<String>, u32) -> T,
 ) -> Result<Vec<T>, JsValue> {
     let Some(packed) = packed else {
@@ -666,6 +668,12 @@ fn interleave_packed_items<T>(
     }
     let mut unpacked = Vec::with_capacity(count);
     for i in 0..count {
+        let template_id = packed.template_ids[i];
+        if !templates.is_some_and(|map| map.contains_key(&template_id)) {
+            return Err(JsValue::from_str(&format!(
+                "{label} references unknown meshTemplate id {template_id}"
+            )));
+        }
         let color = match packed.color_indices[i] {
             u32::MAX => None,
             idx => Some(
@@ -693,7 +701,7 @@ fn interleave_packed_items<T>(
             names[i].to_owned(),
             color,
             explosion_group,
-            packed.template_ids[i],
+            template_id,
         ));
     }
     let mut combined = Vec::with_capacity(total_len);
@@ -717,10 +725,16 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
     let mut output = BuiltScene::empty();
     output.revision = input.revision;
     output.keep_camera = input.keep_camera;
+    let templates = if input.mesh_templates.is_empty() {
+        None
+    } else {
+        Some(build_scene_templates(input.mesh_templates)?)
+    };
     let models = interleave_packed_items(
         input.models,
         input.packed_template_models,
         "packedTemplateModels",
+        templates.as_ref(),
         |id, _name, _color, _explosion_group, template_id| LoadedModelInput {
             id,
             mesh: MeshInput {
@@ -738,6 +752,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         input.bodies,
         input.packed_template_bodies,
         "packedTemplateBodies",
+        templates.as_ref(),
         |id, name, color, explosion_group, template_id| BodyInput {
             color,
             id,
@@ -755,11 +770,6 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             edge_ends: None,
         },
     )?;
-    let templates = if input.mesh_templates.is_empty() {
-        None
-    } else {
-        Some(build_scene_templates(input.mesh_templates)?)
-    };
     // Stack height ranks are computed once; per-object explode lookups below
     // reuse them instead of re-sorting heights per body.
     let stack_ranks = precompute_stack_ranks(&input.mechanical_stack);
@@ -1613,6 +1623,50 @@ fn append_print_mesh(
     target_indices.extend(indices.into_iter().map(|index| offset + index));
 }
 
+fn append_raw_print_mesh(target: &mut RawBoardMesh, incoming: &RawBoardMesh) {
+    let offset = target.positions.len() as u32;
+    let incoming_len = incoming.positions.len();
+    if target.indices.is_some() || incoming.indices.is_some() {
+        let target_indices = target.indices.get_or_insert_with(|| (0..offset).collect());
+        match &incoming.indices {
+            Some(indices) => target_indices.extend(indices.iter().map(|&index| offset + index)),
+            None => target_indices.extend((0..incoming_len as u32).map(|index| offset + index)),
+        }
+    }
+    let same_flat = target
+        .flat_normal
+        .zip(incoming.flat_normal)
+        .is_some_and(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits));
+    if !same_flat {
+        if let Some(flat) = target.flat_normal.take() {
+            target.normals = vec![flat; target.positions.len()];
+        }
+        if let Some(flat) = incoming.flat_normal {
+            target
+                .normals
+                .extend(std::iter::repeat_n(flat, incoming_len));
+        } else {
+            target.normals.extend_from_slice(&incoming.normals);
+        }
+    }
+    target.positions.extend_from_slice(&incoming.positions);
+    target.aabb = match (target.aabb, incoming.aabb) {
+        (Some([tmin, tmax]), Some([imin, imax])) => Some([
+            [
+                tmin[0].min(imin[0]),
+                tmin[1].min(imin[1]),
+                tmin[2].min(imin[2]),
+            ],
+            [
+                tmax[0].max(imax[0]),
+                tmax[1].max(imax[1]),
+                tmax[2].max(imax[2]),
+            ],
+        ]),
+        _ => None,
+    };
+}
+
 fn batch_surfaces(objects: &mut Vec<SceneObject>) {
     let mut result: Vec<SceneObject> = Vec::with_capacity(objects.len());
     for mut item in objects.drain(..) {
@@ -1623,23 +1677,28 @@ fn batch_surfaces(objects: &mut Vec<SceneObject>) {
                     && o.base_transform == item.base_transform
                     && o.pcb_placed == item.pcb_placed
                     && o.color == item.color
-                    && o.mesh.colors.is_none()
-                    && item.mesh.colors.is_none()
+                    && o.raw_mesh.is_some() == item.raw_mesh.is_some()
+                    && !o.has_vertex_colors()
+                    && !item.has_vertex_colors()
             }) {
-                let positions = mesh_positions(&item.mesh);
-                let normals = item.mesh.normals.as_deref().unwrap_or_default();
-                let mesh = Rc::make_mut(&mut target.mesh);
-                let (indices, implicit): (&[u32], u32) = match &item.mesh.indices {
-                    Indices::None => (&[], positions.len() as u32),
-                    Indices::U32(indices) => (indices, 0),
-                    _ => unreachable!("scene mesh indices are U32"),
-                };
-                append_print_mesh(
-                    mesh,
-                    positions.iter().copied(),
-                    normals.iter().copied(),
-                    indices.iter().copied().chain(0..implicit),
-                );
+                if let (Some(target_raw), Some(item_raw)) = (&mut target.raw_mesh, &item.raw_mesh) {
+                    append_raw_print_mesh(Rc::make_mut(target_raw), item_raw);
+                } else {
+                    let positions = mesh_positions(&item.mesh);
+                    let normals = item.mesh.normals.as_deref().unwrap_or_default();
+                    let mesh = Rc::make_mut(&mut target.mesh);
+                    let (indices, implicit): (&[u32], u32) = match &item.mesh.indices {
+                        Indices::None => (&[], positions.len() as u32),
+                        Indices::U32(indices) => (indices, 0),
+                        _ => unreachable!("scene mesh indices are U32"),
+                    };
+                    append_print_mesh(
+                        mesh,
+                        positions.iter().copied(),
+                        normals.iter().copied(),
+                        indices.iter().copied().chain(0..implicit),
+                    );
+                }
                 target.cached_fingerprint = None;
                 target.geometry_hash = None;
                 continue;

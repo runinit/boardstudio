@@ -214,7 +214,17 @@ fn check_buffer_not_detached(buffer: &JsValue, kind: &str) -> Result<(), String>
     {
         return Err(format!("{kind} backing buffer is detached"));
     }
-    Ok(())
+    // ECMAScript `new Uint8Array(buffer, 0, 0)` always throws TypeError on any
+    // detached ArrayBuffer (including engines without `ArrayBuffer.prototype.detached`
+    // or shadowed/throwing getters) while accepting valid zero-length buffers.
+    let ctor = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("Uint8Array"))
+        .ok()
+        .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
+        .ok_or_else(|| format!("{kind} backing buffer detachment check unavailable"))?;
+    let args = js_sys::Array::of3(buffer, &JsValue::from(0_u32), &JsValue::from(0_u32));
+    js_sys::Reflect::construct(&ctor, &args)
+        .map(|_| ())
+        .map_err(|_| format!("{kind} backing buffer is detached"))
 }
 
 fn read_float_buffer(value: JsValue) -> Result<Vec<f32>, String> {

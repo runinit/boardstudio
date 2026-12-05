@@ -314,7 +314,15 @@ impl Mesh {
                 || !min.iter().chain(&max).all(|v| v.is_finite())
                 || min[0] > max[0]
                 || min[1] > max[1]
-                || min[2] > max[2])
+                || min[2] > max[2]
+                || positions.iter().any(|p| {
+                    !(p[0] >= min[0]
+                        && p[0] <= max[0]
+                        && p[1] >= min[1]
+                        && p[1] <= max[1]
+                        && p[2] >= min[2]
+                        && p[2] <= max[2])
+                }))
         {
             return Err("Invalid board mesh bounds".into());
         }
@@ -885,5 +893,11 @@ mod tests {
             h.body.aabb = Some([[10.0, 0.0, 0.0], [0.0, 1.0, 1.0]]);
         });
         assert!(decode_board_local_geometry(&bad_aabb).is_err());
+
+        // Finite ordered AABB that excludes decoded vertices must also be rejected.
+        let undersized_aabb = repack_packet_header(&packet, |h| {
+            h.body.aabb = Some([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]);
+        });
+        assert!(decode_board_local_geometry(&undersized_aabb).is_err());
     }
 }

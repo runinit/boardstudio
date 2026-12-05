@@ -1712,6 +1712,71 @@ mod tests {
 
             let mut masked_cpu_grid = base_grid.clone();
             let mask = raster.board_cap_uncovered_mask(&masked_cpu_grid, bounds, caps, offset);
+            let finite_offset =
+                offset.x.is_finite() && offset.y.is_finite() && offset.z.is_finite();
+            if !finite_offset {
+                assert!(
+                    mask.is_none(),
+                    "{label}: non-finite offset must decline masked rasterization"
+                );
+            } else if let Some((w_top, w_bot)) = raster.cap_weights(caps, offset)
+                && w_top.max(w_bot) > 0.0
+            {
+                let active_mask = mask
+                    .as_ref()
+                    .expect("partial-coverage fixture must produce an active uncovered mask");
+                let (cols, rows) = raster.pixel_ranges(bounds);
+                let mut covered_pixels = 0usize;
+                let mut uncovered_pixels = 0usize;
+                for row in rows {
+                    for col in cols.clone() {
+                        if (active_mask[row] & (1_u128 << col)) != 0 {
+                            uncovered_pixels += 1;
+                        } else {
+                            covered_pixels += 1;
+                        }
+                    }
+                }
+                assert!(
+                    covered_pixels > 0 && uncovered_pixels > 0,
+                    "{label}: mask must exercise both covered ({covered_pixels}) and uncovered ({uncovered_pixels}) pixels"
+                );
+                // Confirm at least one cap triangle falls entirely inside the covered region
+                // so the mask-skip branch is exercised, not merely computed.
+                let mut skipped_tri = false;
+                let [ox, oy, w, h] = raster.bounds;
+                let sx = (raster.size as f32) / w.max(1e-3);
+                let sy = (raster.size as f32) / h.max(1e-3);
+                let limit = (raster.size - 1) as isize;
+                for tri in data.indices[..caps.cap_indices].as_chunks::<3>().0 {
+                    let p = tri.map(|idx| Vec3::from(data.positions[idx as usize]) + offset);
+                    let min_x = p[0].x.min(p[1].x).min(p[2].x);
+                    let max_x = p[0].x.max(p[1].x).max(p[2].x);
+                    let min_y = p[0].y.min(p[1].y).min(p[2].y);
+                    let max_y = p[0].y.max(p[1].y).max(p[2].y);
+                    let x0 = ((min_x - ox) * sx - 0.5).ceil().max(0.0) as isize;
+                    let x1 = ((max_x - ox) * sx - 0.5).floor().min(limit as f32) as isize;
+                    let y0 = ((min_y - oy) * sy - 0.5).ceil().max(0.0) as isize;
+                    let y1 = ((max_y - oy) * sy - 0.5).floor().min(limit as f32) as isize;
+                    if x0 <= x1 && y0 <= y1 {
+                        let width = (x1 - x0 + 1) as u32;
+                        let col_mask = if width >= 128 {
+                            u128::MAX
+                        } else {
+                            ((1_u128 << width) - 1) << (x0 as u32)
+                        };
+                        if (y0 as usize..=y1 as usize).all(|row| (active_mask[row] & col_mask) == 0)
+                        {
+                            skipped_tri = true;
+                            break;
+                        }
+                    }
+                }
+                assert!(
+                    skipped_tri,
+                    "{label}: partial-coverage fixture must exercise at least one fully covered triangle"
+                );
+            }
             raster.accumulate_board_caps_masked(
                 &mut masked_cpu_grid,
                 &cpu_mesh,

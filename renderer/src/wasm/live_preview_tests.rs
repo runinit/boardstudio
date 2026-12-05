@@ -1145,8 +1145,11 @@ fn pcb_board_cache_ignores_theme_while_updating_selection_color() {
         .find(|o| o.id == "pcb")
         .expect("dark pcb");
     assert!(
-        Rc::ptr_eq(&light_pcb.mesh, &dark_pcb.mesh),
-        "cached board_body mesh Rc must be reused across theme toggle"
+        Rc::ptr_eq(
+            light_pcb.raw_mesh.as_ref().expect("light pcb raw_mesh"),
+            dark_pcb.raw_mesh.as_ref().expect("dark pcb raw_mesh"),
+        ),
+        "cached board_body raw_mesh Rc must be reused across theme toggle"
     );
 
     let light_sel = light_scene
@@ -3738,7 +3741,392 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
             renderer.set_scene(detached_side_scene.into()).is_err(),
             "detached Uint8Array must be rejected"
         );
+
+        // count == 0 must still reject a detached ArrayBuffer (not just via length mismatch),
+        // while accepting a live empty ArrayBuffer(0).
+        let detached_empty = js_sys::Uint32Array::new_with_byte_offset_and_length(
+            &js_sys::ArrayBuffer::new(0),
+            0,
+            0,
+        );
+        let _ = js_sys::Function::new_with_args("buf", "buf.transfer()")
+            .call1(&JsValue::NULL, &detached_empty.buffer());
+        let detached_zero_scene = js_obj([
+            ("revision", 5.into()),
+            ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+            (
+                "packedTemplateBodies",
+                js_obj([
+                    ("count", 0.into()),
+                    ("slots", detached_empty.into()),
+                    (
+                        "templateIds",
+                        js_sys::Uint32Array::new_with_length(0).into(),
+                    ),
+                    ("ids", "".into()),
+                    ("names", "".into()),
+                    ("colorTable", js_arr([]).into()),
+                    (
+                        "colorIndices",
+                        js_sys::Uint32Array::new_with_length(0).into(),
+                    ),
+                    ("explosionGroupTable", js_arr([]).into()),
+                    (
+                        "explosionGroupIndices",
+                        js_sys::Uint32Array::new_with_length(0).into(),
+                    ),
+                ])
+                .into(),
+            ),
+        ]);
+        assert!(
+            renderer.set_scene(detached_zero_scene.into()).is_err(),
+            "detached zero-length Uint32Array must be rejected even when count == 0"
+        );
+
+        let live_zero_scene = js_obj([
+            ("revision", 6.into()),
+            ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+            (
+                "packedTemplateBodies",
+                js_obj([
+                    ("count", 0.into()),
+                    ("slots", js_sys::Uint32Array::new_with_length(0).into()),
+                    (
+                        "templateIds",
+                        js_sys::Uint32Array::new_with_length(0).into(),
+                    ),
+                    ("ids", "".into()),
+                    ("names", "".into()),
+                    ("colorTable", js_arr([]).into()),
+                    (
+                        "colorIndices",
+                        js_sys::Uint32Array::new_with_length(0).into(),
+                    ),
+                    ("explosionGroupTable", js_arr([]).into()),
+                    (
+                        "explosionGroupIndices",
+                        js_sys::Uint32Array::new_with_length(0).into(),
+                    ),
+                ])
+                .into(),
+            ),
+        ]);
+        renderer
+            .set_scene(live_zero_scene.into())
+            .expect("live empty packedTemplateBodies with count == 0 must succeed");
     }
+
+    // Unknown templateIds must be rejected even when the body is hidden or the
+    // model has no matching board.models row.
+    let hidden_bad_body = js_obj([
+        ("revision", 7.into()),
+        ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+        ("hidden", js_arr(["hidden-bad".into()]).into()),
+        (
+            "packedTemplateBodies",
+            js_obj([
+                ("count", 1.into()),
+                ("slots", js_sys::Uint32Array::from(&[0_u32][..]).into()),
+                (
+                    "templateIds",
+                    js_sys::Uint32Array::from(&[999_u32][..]).into(),
+                ),
+                ("ids", "hidden-bad".into()),
+                ("names", "".into()),
+                ("colorTable", js_arr([]).into()),
+                (
+                    "colorIndices",
+                    js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
+                ),
+                ("explosionGroupTable", js_arr([]).into()),
+                (
+                    "explosionGroupIndices",
+                    js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
+                ),
+            ])
+            .into(),
+        ),
+    ]);
+    assert!(
+        renderer.set_scene(hidden_bad_body.into()).is_err(),
+        "hidden packedTemplateBodies entry with unknown templateId must be rejected"
+    );
+
+    let unmatched_bad_model = js_obj([
+        ("revision", 8.into()),
+        ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+        (
+            "packedTemplateModels",
+            js_obj([
+                ("count", 1.into()),
+                ("slots", js_sys::Uint32Array::from(&[0_u32][..]).into()),
+                (
+                    "templateIds",
+                    js_sys::Uint32Array::from(&[999_u32][..]).into(),
+                ),
+                ("ids", "no-board-row".into()),
+                ("names", "".into()),
+                ("colorTable", js_arr([]).into()),
+                (
+                    "colorIndices",
+                    js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
+                ),
+                ("explosionGroupTable", js_arr([]).into()),
+                (
+                    "explosionGroupIndices",
+                    js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
+                ),
+            ])
+            .into(),
+        ),
+    ]);
+    assert!(
+        renderer.set_scene(unmatched_bad_model.into()).is_err(),
+        "unmatched packedTemplateModels entry with unknown templateId must be rejected"
+    );
+
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn prebuilt_board_duplicate_print_layers_merge_raw_geometry_and_stay_pickable() {
+    use boardstudio_board_mesh::{
+        BoardBodyGeometry, BoardLocalGeometry, BoardMeshKey, BoardPrintLayerGeometry,
+        encode_board_local_geometry,
+    };
+
+    let mut renderer = new_renderer();
+    let layer_a = BoardPrintLayerGeometry {
+        kind: "Copper".into(),
+        layer: "F.Cu".into(),
+        color: [200, 160, 60, 255],
+        roughness: 0.35,
+        metallic: 0.85,
+        positions: vec![
+            [-20.0, -5.0, 2.0],
+            [-10.0, -5.0, 2.0],
+            [-10.0, 5.0, 2.0],
+            [-20.0, 5.0, 2.0],
+        ],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        flat_normal: Some([0.0, 0.0, 1.0]),
+        indices: Some(vec![0, 1, 2, 0, 2, 3]),
+        aabb: Some([[-20.0, -5.0, 2.0], [-10.0, 5.0, 2.0]]),
+    };
+    let layer_b = BoardPrintLayerGeometry {
+        kind: "Copper".into(),
+        layer: "F.Cu".into(),
+        color: [200, 160, 60, 255],
+        roughness: 0.35,
+        metallic: 0.85,
+        positions: vec![
+            [10.0, -5.0, 2.0],
+            [20.0, -5.0, 2.0],
+            [20.0, 5.0, 2.0],
+            [10.0, 5.0, 2.0],
+        ],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        flat_normal: Some([0.0, 0.0, 1.0]),
+        indices: Some(vec![0, 1, 2, 0, 2, 3]),
+        aabb: Some([[10.0, -5.0, 2.0], [20.0, 5.0, 2.0]]),
+    };
+    // Keep the board body small in the center [-2, 2] so picks at x = -15 and x = +15
+    // can ONLY hit the two disjoint merged copper print layers.
+    let geometry = BoardLocalGeometry {
+        body: BoardBodyGeometry {
+            positions: vec![
+                [-2.0, -2.0, 1.6],
+                [2.0, -2.0, 1.6],
+                [2.0, 2.0, 1.6],
+                [-2.0, 2.0, 1.6],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            colors: vec![[30, 90, 50, 255]; 4],
+            indices: Some(vec![0, 1, 2, 0, 2, 3]),
+            cap_index_count: 0,
+            aabb: Some([[-2.0, -2.0, 1.6], [2.0, 2.0, 1.6]]),
+        },
+        print_layers: vec![layer_a, layer_b],
+        selection_strokes: Vec::new(),
+        feature_edge_starts: Vec::new(),
+        feature_edge_ends: Vec::new(),
+        holes: Vec::new(),
+    };
+    let key = "wave6-dup-print-layers";
+    let packet = encode_board_local_geometry(
+        BoardMeshKey {
+            key: key.into(),
+            fingerprint: 0x55AA_1234,
+        },
+        &geometry,
+    )
+    .expect("encode prebuilt board");
+    let array = js_sys::Uint8Array::from(packet.as_slice());
+
+    let board = js_rect_board(1.6, -25., -10., 25., 10.);
+    js_set(
+        &board,
+        "prebuilt",
+        &js_obj([("key", key.into()), ("buffer", array.buffer().into())]).into(),
+    );
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("boardStyle", "pcb".into()),
+        ("view", "assembled".into()),
+        ("board", board.into()),
+    ]);
+    renderer.set_scene(scene.into()).expect("set_scene");
+    renderer
+        .set_state(
+            js_obj([
+                ("mode", "hybrid".into()),
+                ("view", "assembled".into()),
+                ("theme", "light".into()),
+            ])
+            .into(),
+        )
+        .expect("set_state");
+
+    // Both disjoint print layers must merge into one Copper F.Cu object holding all 4 triangles.
+    let copper: Vec<_> = renderer
+        .objects
+        .iter()
+        .filter(|o| o.groups.iter().any(|g| g == "F.Cu"))
+        .collect();
+    assert_eq!(copper.len(), 1, "matching print layers must merge into one");
+    let RenderTriangles::PickOnly(pick_mesh, _) = &copper[0].triangles else {
+        panic!("expected PickOnly mesh on prebuilt print layer");
+    };
+    assert_eq!(
+        pick_mesh.triangle_count(),
+        4,
+        "merged raw print layer must retain all 4 triangles from both disjoint layers"
+    );
+
+    renderer.resize(400, 240);
+    renderer.fit();
+    renderer.view("top");
+    let pick_at_world = |x: f32, y: f32| {
+        let pt = renderer.project_points(&[x, y, 2.0]).to_vec();
+        assert_eq!(pt[2], 1.0);
+        renderer.pick(pt[0], pt[1])
+    };
+    assert_eq!(
+        pick_at_world(-15.0, 0.0).as_deref(),
+        Some("pcb"),
+        "first prebuilt print layer region must remain pickable"
+    );
+    assert_eq!(
+        pick_at_world(15.0, 0.0).as_deref(),
+        Some("pcb"),
+        "second merged prebuilt print layer region must remain pickable"
+    );
+    assert!(
+        pick_at_world(0.0, 8.0).is_none(),
+        "empty space outside both print layers and small center body must not pick"
+    );
+
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn partially_covered_prebuilt_board_uses_masked_shadow_and_leaves_footprint_empty() {
+    use boardstudio_board_mesh::{
+        BoardContourInput, BoardGeometryInput, BoardMeshKey, build_board_local_geometry,
+        encode_board_local_geometry,
+    };
+
+    let mut renderer = new_renderer();
+    // Build a dense board (> 5000 cap triangles so it enters dense_misses) with 12-sided holes.
+    let outer = [[-40.0, -40.0], [40.0, -40.0], [40.0, 40.0], [-40.0, 40.0]];
+    let mut holes_pts: Vec<Vec<[f32; 2]>> = Vec::new();
+    for gx in 0..14 {
+        for gy in 0..14 {
+            let cx = -32.0 + gx as f32 * 5.0;
+            let cy = -32.0 + gy as f32 * 5.0;
+            let ring: Vec<[f32; 2]> = (0..12)
+                .map(|k| {
+                    let a = (k as f32) * std::f32::consts::TAU / 12.0;
+                    [cx + 1.0 * a.cos(), cy + 1.0 * a.sin()]
+                })
+                .collect();
+            holes_pts.push(ring);
+        }
+    }
+    let mut contours = vec![BoardContourInput {
+        hole: false,
+        points: &outer,
+    }];
+    for hole in &holes_pts {
+        contours.push(BoardContourInput {
+            hole: true,
+            points: hole,
+        });
+    }
+    let input = BoardGeometryInput {
+        contours: &contours,
+        holes: &[],
+        surfaces: &[],
+        thickness: 1.6,
+    };
+    let geometry = build_board_local_geometry(&input, "pcb", "light").expect("build dense board");
+    let key = "wave6-masked-shadow-board";
+    let packet = encode_board_local_geometry(
+        BoardMeshKey {
+            key: key.into(),
+            fingerprint: 0xBEEF_9999,
+        },
+        &geometry,
+    )
+    .expect("encode dense board");
+    let array = js_sys::Uint8Array::from(packet.as_slice());
+
+    let board = js_rect_board(1.6, -40., -40., 40., 40.);
+    js_set(
+        &board,
+        "prebuilt",
+        &js_obj([("key", key.into()), ("buffer", array.buffer().into())]).into(),
+    );
+    // Partial lower-Z quad covering x in [-40, 0] at z = -1.0 beneath the PCB.
+    let slab_pos: [f32; 18] = [
+        -40.0, -40.0, -1.0, 0.0, -40.0, -1.0, 0.0, 40.0, -1.0, -40.0, -40.0, -1.0, 0.0, 40.0, -1.0,
+        -40.0, 40.0, -1.0,
+    ];
+    let slab_norm: [f32; 18] = [
+        0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+    ];
+    let slab = js_mesh_entry("bottom-partial", &slab_pos, Some(&slab_norm), None);
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("boardStyle", "pcb".into()),
+        ("view", "assembled".into()),
+        ("board", board.into()),
+        ("bodies", js_arr([slab.into()]).into()),
+    ]);
+    renderer.set_scene(scene.into()).expect("set_scene");
+    renderer
+        .set_state(
+            js_obj([
+                ("mode", "hybrid".into()),
+                ("view", "assembled".into()),
+                ("theme", "light".into()),
+            ])
+            .into(),
+        )
+        .expect("set_state");
+
+    let pcb = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "pcb" && o.shadow_caps.is_some())
+        .expect("prebuilt pcb with shadow_caps");
+    assert!(
+        pcb.shadow_footprint.borrow().is_none(),
+        "masked GroundStage pass must leave board shadow_footprint cache empty"
+    );
 
     renderer.dispose();
 }
