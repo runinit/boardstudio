@@ -1,15 +1,14 @@
 use boardstudio_model::model::{
-    BoardReference, Contour, KeycapSpec, Matrix, PartKind, PcbModel, PcbPreview, ProjectDoc, Side,
-    Transform, Vec2,
+    BoardReference, Contour, Matrix, PartKind, PcbModel, PcbPreview, ProjectDoc, Side, Transform,
+    Vec2,
 };
-use boardstudio_web_host::renderer_host::SceneMeshEntry;
+use boardstudio_web_host::renderer_host::{LegendDecal, SceneMeshEntry};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
-mod glyph;
 mod keycap;
 mod legend;
 
@@ -18,8 +17,8 @@ pub(super) use keycap::PrismPlacement;
 use keycap::{
     procedural_keycap_color, procedural_keycap_shape, push_keycap_mesh, push_tapered_prism,
 };
-use legend::{key_role, keycap_legend_mesh, legend_color};
-pub(super) use legend::{legacy_key_bindings, procedural_legend};
+pub(super) use legend::{cad_decal, legacy_key_bindings, procedural_legend};
+use legend::{key_role, legend_color, procedural_decal};
 
 pub(super) fn board_packet(
     revision: u64,
@@ -44,16 +43,6 @@ pub(super) fn board_packet(
 
 pub(super) fn reference_packet(reference: &BoardReference) -> Value {
     json!({ "pose": reference.pose, "elevation": reference.elevation })
-}
-
-pub(super) fn keycap_style<'a>(body: &str, specs: &'a [KeycapSpec]) -> Option<(&'a str, String)> {
-    let (kind, id) = body.split_once(':')?;
-    let spec = specs.iter().find(|spec| spec.id == id)?;
-    match kind {
-        "keycap" => Some((&spec.color, spec.reference.clone())),
-        "keycap-legend" => Some((&spec.legend_color, format!("{} legend", spec.reference))),
-        _ => None,
-    }
 }
 
 /// Apply Core's column-major affine transform exactly once before generic mesh
@@ -209,6 +198,7 @@ pub fn enabled_board_reference<'a>(
 }
 
 pub(super) const PROCEDURAL_KEYCAP_PREFIX: &str = "keycap-prism:";
+// Compatibility for the live-preview and selection callers until their cutover.
 pub(super) const PROCEDURAL_LEGEND_PREFIX: &str = "keycap-prism-legend:";
 
 /// A procedural or retained mesh resolves picks to its exact Layout part.
@@ -254,11 +244,11 @@ pub(super) struct ProceduralLayoutFilter<'a> {
 /// component housings whose `part.id` already has a delivered 3D model (keyed by
 /// Part, never by the `reference` mirrored halves share) and switch keycaps whose
 /// `part.id` already has a generated CAD keycap.
-pub(super) fn procedural_layout_bodies_filtered(
+pub(super) fn procedural_layout_geometry(
     document: &ProjectDoc,
     scene_transforms: Option<&[Transform]>,
     filter: &ProceduralLayoutFilter<'_>,
-) -> Vec<SceneMeshEntry> {
+) -> (Vec<SceneMeshEntry>, Vec<LegendDecal>) {
     let ProceduralLayoutFilter {
         board_id,
         thickness,
@@ -336,6 +326,7 @@ pub(super) fn procedural_layout_bodies_filtered(
         mesh
     };
     let mut entries = Vec::with_capacity(visible.len() * 2);
+    let mut decals = Vec::new();
     for part in visible {
         if transient && !transforms.contains_key(part.id.as_str()) {
             continue;
@@ -429,18 +420,21 @@ pub(super) fn procedural_layout_bodies_filtered(
                 );
                 let mut cap = entry(part, cap_color, mesh);
                 cap.id = format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id);
-                entries.push(cap);
                 if let Some(legend) = procedural_legend(document, board_id, &part.id, key_settings)
                 {
                     let ink = legend_color(
                         role_colors.as_ref().map(|colors| colors.legend.as_str()),
                         cap_color,
                     );
-                    let mut marking =
-                        entry(part, ink, keycap_legend_mesh(&legend, &top, placement));
-                    marking.id = format!("{PROCEDURAL_LEGEND_PREFIX}{}", part.id);
-                    entries.push(marking);
+                    decals.push(procedural_decal(
+                        cap.id.clone(),
+                        legend.into_owned(),
+                        ink.to_owned(),
+                        &top,
+                        placement,
+                    ));
                 }
+                entries.push(cap);
             }
         } else if !skip_component_part_ids.contains(part.id.as_str())
             && definition.kind != PartKind::Utility
@@ -502,7 +496,16 @@ pub(super) fn procedural_layout_bodies_filtered(
             ));
         }
     }
-    entries
+    (entries, decals)
+}
+
+#[cfg(test)]
+pub(super) fn procedural_layout_bodies_filtered(
+    document: &ProjectDoc,
+    scene_transforms: Option<&[Transform]>,
+    filter: &ProceduralLayoutFilter<'_>,
+) -> Vec<SceneMeshEntry> {
+    procedural_layout_geometry(document, scene_transforms, filter).0
 }
 
 #[cfg(test)]
@@ -545,44 +548,62 @@ mod tests {
     }
 
     #[test]
-    fn keycap_and_legend_use_their_qualified_specification() {
-        use boardstudio_model::model::{KeycapMount, KeycapProfile, Pose2, Side, Vec2};
-        let point = Vec2 { x: 1., y: 1. };
-        let spec = KeycapSpec {
+    fn cad_decal_uses_trimmed_primary_legend_and_placed_back_roof() {
+        use boardstudio_model::model::{KeycapMount, KeycapProfile, KeycapSpec, Pose2};
+
+        let mut spec = KeycapSpec {
             id: "left:part".into(),
             reference: "SW1".into(),
             profile: KeycapProfile::Sa,
             mount: KeycapMount::Mx,
             row: 1,
-            size: point,
-            top_size: point,
-            height: 3.,
-            tilt: 0.,
-            dish_depth: 0.,
+            size: Vec2 { x: 18., y: 18. },
+            top_size: Vec2 { x: 14., y: 13. },
+            height: 10.,
+            tilt: 8.,
+            dish_depth: 0.8,
             spherical: true,
             wall_thickness: 1.,
             pose: Pose2 {
-                at: point,
-                rotation: 0.,
+                at: Vec2 { x: 11., y: 19. },
+                rotation: 90.,
             },
-            side: Side::Front,
+            side: Side::Back,
             z: 2.,
             travel: 4.,
-            legend: "A".into(),
+            legend: "  ⏎  ".into(),
             color: "#000000".into(),
             legend_color: "#ffffff".into(),
         };
-        let specs = [spec];
-        assert_eq!(
-            keycap_style("keycap:left:part", &specs),
-            Some(("#000000", "SW1".into()))
-        );
-        assert_eq!(
-            keycap_style("keycap-legend:left:part", &specs),
-            Some(("#ffffff", "SW1 legend".into()))
-        );
-        assert!(keycap_style("keycap:right:part", &specs).is_none());
-        assert!(keycap_style("other:left:part", &specs).is_none());
+        let center = 2.0_f32 - (10.0 - 0.8);
+        // A delivered back roof triangle in world space, plus an inner shell
+        // triangle with identical XY coordinates and opposite winding.
+        let corner = -8.598_81_f32;
+        let left = -7.333_942_f32;
+        let roof = [
+            [11., 19., center],
+            [6.5, 23.5, left],
+            [15.5, 23.5, corner],
+            [11., 19., center + 1.],
+            [15.5, 23.5, corner + 1.],
+            [6.5, 23.5, left + 1.],
+        ];
+        let decal = cad_decal("keycap:left:part", &spec, roof.as_flattened()).unwrap();
+        assert_eq!(decal.owner_id, "keycap:left:part");
+        assert_eq!(decal.text, "⏎");
+        assert_eq!(decal.color, "#ffffff");
+        let center = decal.uvs.iter().position(|&uv| uv == [0.5, 0.5]).unwrap();
+        let [x, y, z] = decal.positions[center];
+        assert_eq!([x, y], [11., 19.]);
+        assert!((z - (2. - (10. - 0.8 + LEGEND_LIFT_MM))).abs() < 1e-5);
+        let top_right = decal.uvs.iter().position(|&uv| uv == [1., 0.]).unwrap();
+        let [x, y, z] = decal.positions[top_right];
+        // On the back, the local top right has negative Y before the Z rotation.
+        assert_eq!([x, y], [15.5, 23.5]);
+        assert_eq!(z, corner - LEGEND_LIFT_MM);
+        assert_eq!(decal.indices.len(), 3);
+        spec.legend = "   ".into();
+        assert!(cad_decal("keycap:left:part", &spec, roof.as_flattened()).is_none());
     }
 
     #[test]
@@ -1380,7 +1401,7 @@ mod tests {
         use boardstudio_model::model::{KeycapBoardSettings, KeycapConfiguration, Pose2};
         use boardstudio_web_runtime::test_support::TestDoc;
 
-        // Recover the rendered height beneath each ink triangle using the
+        // Recover the rendered height beneath each decal triangle using the
         // actual cap triangles, independent of the legend's surface sampler.
         let height_at = |tri: &[[f32; 3]; 3], p: [f32; 3]| {
             let [a, b, c] = *tri;
@@ -1439,8 +1460,8 @@ mod tests {
                         });
                     })
                     .build();
-                let bodies = |doc: &ProjectDoc, skip: &BTreeSet<&str>| {
-                    procedural_layout_bodies_filtered(
+                let geometry = |doc: &ProjectDoc, skip: &BTreeSet<&str>| {
+                    procedural_layout_geometry(
                         doc,
                         None,
                         &ProceduralLayoutFilter {
@@ -1453,31 +1474,21 @@ mod tests {
                         },
                     )
                 };
-                let entries = bodies(&doc, &BTreeSet::new());
-                let [_, cap, legend] = entries.as_slice() else {
-                    panic!("expected switch, keycap, and marking");
+                let (entries, legends) = geometry(&doc, &BTreeSet::new());
+                let ([_, cap], [legend]) = (entries.as_slice(), legends.as_slice()) else {
+                    panic!("expected switch, keycap, and one decal");
                 };
-                assert_eq!(legend.id, "keycap-prism-legend:sw");
-                assert_eq!(legend.color.as_deref(), Some(ink));
-                assert!(!legend.positions.is_empty());
-                assert_eq!(legend.positions.len(), legend.normals.len());
+                assert_eq!(legend.owner_id, cap.id);
+                assert_eq!(legend.text, "BSPC");
+                assert_eq!(legend.color, ink);
+                assert!(!legend.indices.is_empty());
+                assert_eq!(legend.positions.len(), legend.uvs.len());
                 let cap_triangles = cap.positions.as_chunks::<3>().0.as_chunks::<3>().0;
-                for (triangle, normals) in legend
-                    .positions
-                    .as_chunks::<3>()
-                    .0
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .zip(legend.normals.as_chunks::<3>().0.as_chunks::<3>().0)
-                {
-                    let [a, b, c] = *triangle;
+                for &indices in legend.indices.as_chunks::<3>().0 {
+                    let triangle = indices.map(|index| legend.positions[index as usize]);
+                    let [a, b, c] = triangle;
                     let signed_area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
                     assert!(signed_area * dir > 0.0);
-                    for normal in normals {
-                        assert!(normal[2] * dir > 0.0);
-                        assert!((normal.iter().map(|n| n * n).sum::<f32>() - 1.0).abs() < 1e-5);
-                    }
                     let centroid = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
                     for point in [a, b, c, centroid] {
                         let surface = cap_triangles
@@ -1488,13 +1499,12 @@ mod tests {
                         assert!(((point[2] - surface) * dir - LEGEND_LIFT_MM).abs() < 1e-4);
                     }
                 }
-                assert_eq!(bodies(&doc, &BTreeSet::from(["sw"])).len(), 1);
+                let (entries, decals) = geometry(&doc, &BTreeSet::from(["sw"]));
+                assert_eq!(entries.len(), 1);
+                assert!(decals.is_empty());
                 // The same legend stays visible with the studio default colorway.
                 doc.keycaps.as_mut().unwrap().boards.clear();
-                assert_eq!(
-                    bodies(&doc, &BTreeSet::new())[2].color.as_deref(),
-                    Some("#2a3444")
-                );
+                assert_eq!(geometry(&doc, &BTreeSet::new()).1[0].color, "#2a3444");
             }
         }
     }
@@ -1604,7 +1614,7 @@ mod tests {
             })
             .build();
         let none = BTreeSet::new();
-        let bodies = procedural_layout_bodies_filtered(
+        let (bodies, decals) = procedural_layout_geometry(
             &doc,
             None,
             &ProceduralLayoutFilter {
@@ -1640,11 +1650,9 @@ mod tests {
                 role
             );
             assert_eq!(color(PROCEDURAL_KEYCAP_PREFIX, part), cap, "{part} cap");
-            assert_eq!(
-                color(PROCEDURAL_LEGEND_PREFIX, part),
-                legend,
-                "{part} legend"
-            );
+            let owner = format!("{PROCEDURAL_KEYCAP_PREFIX}{part}");
+            let decal = decals.iter().find(|decal| decal.owner_id == owner).unwrap();
+            assert_eq!(decal.color, legend, "{part} legend");
         }
     }
 }

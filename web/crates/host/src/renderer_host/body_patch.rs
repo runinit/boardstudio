@@ -1,4 +1,4 @@
-use super::{SceneMeshBuffers, SceneMeshEntry};
+use super::{LegendDecal, SceneMeshBuffers, SceneMeshEntry};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -9,6 +9,8 @@ pub(super) struct BodyPatch<'a> {
     pub upserts: Vec<(&'a SceneMeshEntry, Option<u64>)>,
     pub removals: Vec<&'a str>,
     pub pcb_z_shift: Option<f32>,
+    /// A changed slice replaces the atlas and batch, even when bodies were reused.
+    pub legends: Option<&'a [LegendDecal]>,
 }
 
 impl<'a> BodyPatch<'a> {
@@ -90,6 +92,8 @@ impl<'a> BodyPatch<'a> {
             upserts,
             removals,
             pcb_z_shift,
+            legends: (!Rc::ptr_eq(&old.legends, &next.legends) && old.legends != next.legends)
+                .then_some(&next.legends),
         })
     }
 }
@@ -217,6 +221,7 @@ mod tests {
             bodies: vec![mesh("remove"), mesh("top"), mesh("stable"), mesh("lines")],
             body_hashes: vec![Some(1); 4],
             models: vec![mesh("switch:0")],
+            ..SceneMeshBuffers::default()
         };
         (input, meshes)
     }
@@ -242,6 +247,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["top", "lines", "add"]
         );
+    }
+
+    #[test]
+    fn legend_only_body_patches_replace_or_clear_the_atlas() {
+        let (input, blank) = scene();
+        let mut marked = blank.clone();
+        let decal = LegendDecal {
+            owner_id: "keycap:sw".into(),
+            text: "↑".into(),
+            color: "#abcdef".into(),
+            positions: vec![[0., 0., 1.], [1., 0., 1.], [0., 1., 1.]],
+            uvs: vec![[0., 1.], [1., 1.], [0., 0.]],
+            indices: vec![0, 1, 2],
+        };
+        marked.legends = Rc::from([decal.clone()]);
+        let add = BodyPatch::plan(&input, &blank, &input, &marked).unwrap();
+        assert!(add.upserts.is_empty() && add.removals.is_empty());
+        assert_eq!(add.legends, Some([decal].as_slice()));
+        let retained = marked.clone();
+        let keep = BodyPatch::plan(&input, &marked, &input, &retained).unwrap();
+        assert!(keep.legends.is_none());
+        let clear = BodyPatch::plan(&input, &marked, &input, &blank).unwrap();
+        assert_eq!(clear.legends, Some([].as_slice()));
     }
 
     #[test]

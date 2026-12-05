@@ -2,6 +2,7 @@ mod aa;
 mod edges;
 mod gpu_mesh;
 mod ground;
+mod legend;
 mod render;
 mod scene;
 
@@ -12,11 +13,12 @@ use aa::SupersamplePass;
 use edges::{EdgeInstances, EdgeTemplate};
 use gpu_mesh::GpuMesh;
 use ground::GroundStage;
+use legend::{LegendAtlasInput, LegendBatch, LegendDecalsInput};
 use render::{build_live_proxies, shows_all_edges, validate_live_highlights};
 use scene::{
     BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, board_body_mesh, board_selection_color,
-    board_selection_meshes, body_base_color, build_scene, is_keycap_legend_id,
-    is_procedural_legend_id, push_data, push_mesh, push_transformed_lines,
+    board_selection_meshes, body_base_color, build_scene, is_keycap_legend_id, push_data,
+    push_mesh, push_transformed_lines,
 };
 
 use crate::{
@@ -53,7 +55,7 @@ const SLIM_MESH_COLORED_GEOMETRY_ID: GeometryId = GeometryId(4);
 const GROUND_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4752);
 const SUPERSAMPLE_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4001);
 /// Steps of `warmProgramsStep`; each compiles at most a couple of programs.
-const WARM_PROGRAM_STEPS: u32 = 8;
+const WARM_PROGRAM_STEPS: u32 = 9;
 
 #[wasm_bindgen(inline_js = r#"
 export function bsRendererPerfNow() {
@@ -141,6 +143,8 @@ struct SceneInput {
     mechanical_stack: Vec<StackLayerInput>,
     battery: Option<BatteryInput>,
     reference: Option<ReferenceInput>,
+    legend_atlas: Option<LegendAtlasInput>,
+    legend_decals: Option<LegendDecalsInput>,
 }
 
 #[derive(Default, Deserialize)]
@@ -155,6 +159,8 @@ struct BodyPatchInput {
     upsert_bodies: Vec<BodyInput>,
     mechanical_stack: Vec<StackLayerInput>,
     pcb_z_shift: Option<f32>,
+    legend_atlas: Option<LegendAtlasInput>,
+    legend_decals: Option<LegendDecalsInput>,
 }
 
 #[derive(Default, Deserialize)]
@@ -759,6 +765,8 @@ pub struct Renderer {
     handles: Vec<RenderObject>,
     section_plane: Gm<Mesh, SectionMaterial>,
     ground: GroundStage,
+    legends: Option<LegendBatch>,
+    legend_program: Option<Program>,
     supersample: Option<SupersamplePass>,
     max_texture_size: Option<u32>,
     width: u32,
@@ -894,6 +902,8 @@ impl Renderer {
                 )
             },
             ground,
+            legends: None,
+            legend_program: None,
             supersample: None,
             max_texture_size,
             context,
@@ -1258,6 +1268,7 @@ impl Renderer {
             }
             5 => self.warm_draw(self.objects.iter().filter_map(|o| o.edges.as_ref()).take(1)),
             6 => self.warm_draw(self.objects.iter().filter_map(|o| o.lines.as_ref())),
+            7 => self.prepare_legend_program()?,
             _ => self.warm_finish(),
         }
         Ok(step + 1 < WARM_PROGRAM_STEPS)
@@ -1369,6 +1380,7 @@ impl Renderer {
     #[wasm_bindgen(js_name = resetWarmScene)]
     pub fn reset_warm_scene(&mut self) {
         self.objects.clear();
+        self.legends = None;
         self.bounds_center = Vec3::new(0.0, 0.0, 0.0);
         self.bounds_radius = 1.0;
         self.board_base = None;
@@ -1467,6 +1479,9 @@ impl Renderer {
                 .filter_map(|o| o.lines.as_ref()),
             &lights,
         );
+        if let (Some(legends), Some(program)) = (&self.legends, &self.legend_program) {
+            legends.render(target, camera, program, self.section_clip);
+        }
         if self.state.view == "section" && self.state.show_section_plane {
             target.render_partially(scissor, camera, [&self.section_plane], &lights);
         }

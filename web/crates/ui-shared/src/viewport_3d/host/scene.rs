@@ -1,17 +1,19 @@
 use super::*;
 use crate::viewport_3d::geometry::{
-    ProceduralLayoutFilter, board_packet, enabled_board_reference, keycap_style,
-    layout_module_bodies, legacy_key_bindings, procedural_layout_bodies_filtered, reference_packet,
-    transformed_module_mesh, transformed_module_points,
+    ProceduralLayoutFilter, board_packet, cad_decal, enabled_board_reference, layout_module_bodies,
+    legacy_key_bindings, procedural_layout_geometry, reference_packet, transformed_module_mesh,
+    transformed_module_points,
 };
 use boardstudio_model::model::{Board, Contour, PcbModel, ProjectDoc, Transform};
-use boardstudio_web_host::renderer_host::{CaseSceneBase, SceneMeshBuffers, SceneMeshEntry};
+use boardstudio_web_host::renderer_host::{
+    CaseSceneBase, LegendDecal, SceneMeshBuffers, SceneMeshEntry,
+};
 use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
 use boardstudio_web_runtime::case_preview::{CapturedCaseInputs, preview_model_part_ids};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
 };
 
@@ -30,10 +32,11 @@ struct LayoutBodiesInput<'a> {
 fn append_layout_bodies(
     bodies: &mut Vec<SceneMeshEntry>,
     layers: &mut Vec<(String, String)>,
+    legends: &mut Vec<LegendDecal>,
     input: &LayoutBodiesInput<'_>,
 ) -> Vec<Value> {
     let keycap_parts = cad_keycap_parts(input.keycaps_preview);
-    bodies.extend(procedural_layout_bodies_filtered(
+    let (procedural_bodies, procedural_legends) = procedural_layout_geometry(
         input.document,
         Some(input.transforms),
         &ProceduralLayoutFilter {
@@ -44,7 +47,9 @@ fn append_layout_bodies(
             skip_component_part_ids: input.delivered_parts,
             skip_keycap_part_ids: &keycap_parts,
         },
-    ));
+    );
+    bodies.extend(procedural_bodies);
+    legends.extend(procedural_legends);
     let module_bodies = layout_module_bodies(
         input.module_scenes,
         input.document,
@@ -86,6 +91,7 @@ pub(super) fn project_source(
         ref warm_scene_key,
     } = input;
     let mut bodies: Vec<SceneMeshEntry> = Vec::new();
+    let mut legends = Vec::new();
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
     let mut module_bodies = Vec::new();
     let mut layout_document = None;
@@ -106,6 +112,7 @@ pub(super) fn project_source(
             module_bodies = append_layout_bodies(
                 &mut bodies,
                 &mut layers,
+                &mut legends,
                 &LayoutBodiesInput {
                     document: &preview.resolved_document,
                     transforms: &preview.transforms,
@@ -146,6 +153,7 @@ pub(super) fn project_source(
             module_bodies = append_layout_bodies(
                 &mut bodies,
                 &mut layers,
+                &mut legends,
                 &LayoutBodiesInput {
                     document: &procedural.document,
                     transforms: &procedural.scene.transforms,
@@ -172,7 +180,13 @@ pub(super) fn project_source(
     };
     let models = model_entries(&mut bodies, &mut layers, model_rows, layout_document);
     if !matches!(source, ViewportSource::Parts(..)) {
-        append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, identity)?;
+        append_keycap_bodies(
+            &mut bodies,
+            &mut layers,
+            &mut legends,
+            keycaps_preview,
+            identity,
+        )?;
     }
     let mut input = scene_header(theme, board_style);
     input.insert(
@@ -200,6 +214,7 @@ pub(super) fn project_source(
         meshes: SceneMeshBuffers {
             bodies,
             models,
+            legends: legends.into(),
             ..SceneMeshBuffers::default()
         },
         layers,
@@ -216,6 +231,7 @@ struct WarmBaseScene {
     /// bodies, so warm `patchBodies` diffs skip re-hashing them on remount.
     /// Procedural/board entries keep `None` and match by buffer identity.
     body_hashes: Vec<Option<u64>>,
+    legends: Rc<[LegendDecal]>,
 }
 
 type BaseSceneSlot = RefCell<Option<Rc<WarmBaseScene>>>;
@@ -348,7 +364,7 @@ fn project_case(
     let base = if let Some(base) = cached {
         base
     } else {
-        let mut bodies = procedural_layout_bodies_filtered(
+        let (mut bodies, mut legends) = procedural_layout_geometry(
             document,
             Some(transforms),
             &ProceduralLayoutFilter {
@@ -363,7 +379,13 @@ fn project_case(
         let mut layers = Vec::new();
         let models = model_entries(&mut bodies, &mut layers, model_rows, None);
         let keycap_base = bodies.len();
-        append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, identity)?;
+        append_keycap_bodies(
+            &mut bodies,
+            &mut layers,
+            &mut legends,
+            keycaps_preview,
+            identity,
+        )?;
         let mut body_hashes = vec![None; bodies.len()];
         for (entry, slot) in bodies
             .iter()
@@ -378,6 +400,7 @@ fn project_case(
             models,
             layers,
             body_hashes,
+            legends: legends.into(),
         });
         if let Some(slot) = slot {
             *slot.borrow_mut() = Some(base.clone());
@@ -476,6 +499,7 @@ fn project_case(
                 |preview| preview.pcb.clone(),
             )),
             body_hashes,
+            legends: base.legends.clone(),
         },
         layers,
         transient: false,
@@ -986,6 +1010,7 @@ fn body_entry(
 fn append_keycap_bodies(
     bodies: &mut Vec<SceneMeshEntry>,
     layers: &mut Vec<(String, String)>,
+    legends: &mut Vec<LegendDecal>,
     keycaps_preview: Option<&KeycapsCadPreview>,
     identity: &ViewerIdentity,
 ) -> Result<(), String> {
@@ -993,11 +1018,24 @@ fn append_keycap_bodies(
         if !keycaps.scope.same_location(&identity.scope) {
             return Err("Keycap preview does not match the current viewer source".into());
         }
+        let specs: HashMap<_, _> = keycaps
+            .specs
+            .iter()
+            .map(|spec| (spec.id.as_str(), spec))
+            .collect();
         for body in &keycaps.bodies {
-            let (color, label) = keycap_style(&body.id, &keycaps.specs)
+            // Earlier workers may still emit relief bodies before the CAD cutover.
+            if body.id.starts_with("keycap-legend:") {
+                continue;
+            }
+            let spec = body
+                .id
+                .strip_prefix("keycap:")
+                .and_then(|id| specs.get(id))
                 .ok_or("Keycap preview body does not match its accepted specification")?;
-            bodies.push(body_entry(body, Some(color), None));
-            layers.push((body.id.clone(), label));
+            bodies.push(body_entry(body, Some(&spec.color), None));
+            layers.push((body.id.clone(), spec.reference.clone()));
+            legends.extend(cad_decal(&body.id, spec, &body.positions));
         }
     }
     Ok(())

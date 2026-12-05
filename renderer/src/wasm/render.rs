@@ -3,10 +3,37 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 impl Renderer {
+    pub(super) fn prepare_legend_program(&mut self) -> Result<(), JsValue> {
+        if self.legend_program.is_none() {
+            self.legend_program = Some(LegendBatch::program(&self.context)?);
+        }
+        Ok(())
+    }
+
+    fn upload_legends(
+        &mut self,
+        atlas: Option<LegendAtlasInput>,
+        decals: LegendDecalsInput,
+    ) -> Result<Option<LegendBatch>, JsValue> {
+        let batch = LegendBatch::upload(&self.context, atlas, decals)?;
+        if batch.is_some() {
+            self.prepare_legend_program()?;
+        }
+        Ok(batch)
+    }
+
+    fn sync_legends(&mut self) {
+        if let Some(legends) = &mut self.legends {
+            legends.sync(&self.objects);
+        }
+    }
+
     pub(super) fn accept_scene(&mut self, items: BuiltScene) -> Result<bool, JsValue> {
         let Some(reservations) = retained_model_indices(&items.objects, &self.objects) else {
             return Ok(false);
         };
+        self.legends =
+            self.upload_legends(items.legend_atlas, items.legend_decals.unwrap_or_default())?;
         self.focused_ids.clear();
         let taken_objects = std::mem::take(&mut self.objects);
         let was_empty = taken_objects.is_empty();
@@ -125,6 +152,9 @@ impl Renderer {
             }
         }
 
+        if let Some(decals) = input.legend_decals {
+            self.legends = self.upload_legends(input.legend_atlas, decals)?;
+        }
         self.objects
             .retain(|item| item.body.is_none() || !removals.contains(&item.id));
         // Index body objects by id once so per-upsert matching is O(1).
@@ -246,12 +276,17 @@ impl Renderer {
     /// Set each scene and proxy object's live pose (`None` returns it to the
     /// accepted/authored placement) and sync only changed transforms.
     pub(super) fn set_object_poses(&mut self, pose_for: impl Fn(&str) -> Option<Mat4>) {
+        let mut changed = false;
         for item in self.objects.iter_mut().chain(&mut self.proxies) {
             let next = pose_for(&item.id).unwrap_or_else(Mat4::identity);
             if item.pose != next {
                 item.pose = next;
                 sync_transform(item, &self.state);
+                changed |= scene::is_keycap_body_id(&item.id);
             }
+        }
+        if changed {
+            self.sync_legends();
         }
     }
 
@@ -521,6 +556,7 @@ impl Renderer {
                 apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
             }
         }
+        self.sync_legends();
         if update_shadows {
             let _shadows_span = PerfSpan::new("bs:apply_state_shadows");
             self.update_shadows();
@@ -1022,8 +1058,7 @@ fn apply_object_state(
     };
     sync_transform(item, state);
     item.object.material.section = clip;
-    item.object.material.depth_only =
-        state.mode == "wireframe" && !is_procedural_legend_id(&item.id);
+    item.object.material.depth_only = state.mode == "wireframe";
     let selected =
         viewer_selected || item.id == state.selected_layer || focused_ids.contains(&item.id);
     let line_emissive = if selected {

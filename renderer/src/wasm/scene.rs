@@ -333,6 +333,8 @@ pub(super) struct BuiltScene {
     pub(super) keep_camera: bool,
     pub(super) board_base: Option<BoardBaseContext>,
     pub(super) mechanical_stack: Vec<StackLayerInput>,
+    pub(super) legend_atlas: Option<LegendAtlasInput>,
+    pub(super) legend_decals: Option<LegendDecalsInput>,
 }
 
 impl BuiltScene {
@@ -345,6 +347,8 @@ impl BuiltScene {
             keep_camera: true,
             board_base: None,
             mechanical_stack: Vec::new(),
+            legend_atlas: None,
+            legend_decals: None,
         }
     }
 }
@@ -365,12 +369,8 @@ pub(super) fn is_keycap_body_id(id: &str) -> bool {
     id.starts_with("keycap:") || id.starts_with("keycap-prism:")
 }
 
-pub(super) fn is_procedural_legend_id(id: &str) -> bool {
-    id.starts_with("keycap-prism-legend:")
-}
-
 pub(super) fn is_keycap_legend_id(id: &str) -> bool {
-    id.starts_with("keycap-legend:") || is_procedural_legend_id(id)
+    id.starts_with("keycap-legend:")
 }
 
 fn is_keycap_id(id: &str) -> bool {
@@ -737,6 +737,8 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
     }
     batch_surfaces(&mut output.objects);
     output.mechanical_stack = input.mechanical_stack;
+    output.legend_atlas = input.legend_atlas;
+    output.legend_decals = input.legend_decals;
     Ok(output)
 }
 

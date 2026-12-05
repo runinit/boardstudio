@@ -1,142 +1,158 @@
-use super::glyph;
 use super::keycap::{KEYCAP_TOP_GRID, KeycapTop, PrismPlacement};
-use boardstudio_model::model::{KeyBinding, KeycapKeySettings, ProjectDoc};
-use std::{borrow::Cow, collections::BTreeMap};
+use boardstudio_model::model::{
+    KeyBinding, KeycapKeySettings, KeycapSpec, ProjectDoc, Side, keycap_roof,
+};
+use boardstudio_web_host::renderer_host::LegendDecal;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+};
 
-pub(super) const LEGEND_LIFT_MM: f32 = 0.04;
+pub(super) const LEGEND_LIFT_MM: f32 = 0.03;
 
-/// Split an ink rectangle along the cap's grid and diagonals. Each resulting
-/// triangle stays on a single rendered dish plane, including along its edges.
-fn push_legend_rect(
-    mesh: &mut (Vec<f32>, Vec<f32>),
+pub(super) fn procedural_decal(
+    owner_id: String,
+    text: String,
+    color: String,
     top: &KeycapTop,
     placement: PrismPlacement,
-    [left, bottom, right, upper]: [f32; 4],
-) {
-    for iy in 0..KEYCAP_TOP_GRID {
-        let (v0, v1) = (
-            KeycapTop::grid_coordinate(iy),
-            KeycapTop::grid_coordinate(iy + 1),
-        );
-        let (bottom, upper) = (bottom.max(v0), upper.min(v1));
-        if bottom >= upper {
-            continue;
-        }
-        for ix in 0..KEYCAP_TOP_GRID {
-            let (u0, u1) = (
+) -> LegendDecal {
+    let half_cell = legend_half_size(top.half_width.into(), top.half_depth.into()) as f32;
+    // Keep the cap's exact diagonals. Sampling a finer analytical grid would
+    // sink below this coarse rendered dish even with the lift.
+    decal_grid(
+        owner_id,
+        text,
+        color,
+        KEYCAP_TOP_GRID,
+        top.dir < 0.0,
+        |ix, iy| {
+            let (u, v) = (
                 KeycapTop::grid_coordinate(ix),
-                KeycapTop::grid_coordinate(ix + 1),
+                KeycapTop::grid_coordinate(iy),
             );
-            let (left, right) = (left.max(u0), right.min(u1));
-            if left >= right {
-                continue;
-            }
-            let corners = [
-                [left, bottom],
-                [right, bottom],
-                [right, upper],
-                [left, upper],
-            ]
-            .map(|[u, v]| [(u - u0) / (u1 - u0), (v - v0) / (v1 - v0)]);
-            let z00 = top.height(u0, v0);
-            let z11 = top.height(u1, v1);
-            for side in [1.0, -1.0] {
-                let diagonal = |[x, y]: [f32; 2]| side * (x - y);
-                if corners.iter().all(|&point| diagonal(point) <= 0.0) {
-                    continue;
-                }
-                let mut polygon = Vec::with_capacity(5);
-                for (index, &a) in corners.iter().enumerate() {
-                    let b = corners[(index + 1) % corners.len()];
-                    let (da, db) = (diagonal(a), diagonal(b));
-                    if da >= 0.0 {
-                        polygon.push(a);
-                    }
-                    if da * db < 0.0 {
-                        let t = da / (da - db);
-                        polygon.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-                    }
-                }
-                for edge in polygon[1..].windows(2) {
-                    let [a, b, c] = [polygon[0], edge[0], edge[1]];
-                    let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-                    // A stroke corner on the diagonal can leave a roundoff sliver.
-                    if area <= f32::EPSILON {
-                        continue;
-                    }
-                    let mut triangle = [a, b, c];
-                    if top.dir < 0.0 {
-                        triangle.swap(1, 2);
-                    }
-                    for [x, y] in triangle {
-                        let z = if side > 0.0 {
-                            (1.0 - x) * z00 + (x - y) * top.height(u1, v0) + y * z11
-                        } else {
-                            (1.0 - y) * z00 + (y - x) * top.height(u0, v1) + x * z11
-                        };
-                        let (position, normal) = top.vertex(
-                            placement,
-                            u0 + x * (u1 - u0),
-                            v0 + y * (v1 - v0),
-                            z + top.dir * LEGEND_LIFT_MM,
-                        );
-                        mesh.0.extend(position);
-                        mesh.1.extend(normal);
-                    }
-                }
-            }
-        }
-    }
+            let (x, y) = (u * top.half_width, v * top.half_depth);
+            (
+                placement.apply(x, y, top.height(u, v) + top.dir * LEGEND_LIFT_MM),
+                [
+                    0.5 + x / (2.0 * half_cell),
+                    0.5 - top.dir * y / (2.0 * half_cell),
+                ],
+            )
+        },
+    )
 }
 
-pub(super) fn keycap_legend_mesh(
-    legend: &str,
-    top: &KeycapTop,
-    placement: PrismPlacement,
-) -> (Vec<f32>, Vec<f32>) {
-    const MAX_CHARS: usize = 12;
-    const CELL_ASPECT: f32 = 0.72;
-    let count = legend.chars().take(MAX_CHARS).count();
-    let columns = count as f32 * 6.0 - 1.0;
-    let cell = (5.2_f32 / 7.0)
-        .min(top.half_depth * 1.4 / 7.0)
-        .min(top.half_width * 1.6 / (columns * CELL_ASPECT));
-    let w = cell * CELL_ASPECT / top.half_width;
-    let h = cell / top.half_depth;
-    let mut mesh = (Vec::new(), Vec::new());
-    for (index, character) in legend.chars().take(MAX_CHARS).enumerate() {
-        for (row, bits) in glyph::glyph(character).into_iter().enumerate() {
-            let upper = (3.5 - row as f32) * h;
-            let ink = |column| column < 5 && bits & (16_u8 >> column) != 0;
-            let mut column = 0;
-            while column < 5 {
-                if !ink(column) {
-                    column += 1;
-                    continue;
-                }
-                let start = column;
-                while ink(column) {
-                    column += 1;
-                }
-                let x = |column: i32| {
-                    // Viewed from the back, the part's local X runs right to left.
-                    (index as f32 * 6.0 + column as f32 - columns * 0.5) * w * top.dir
-                };
-                let (a, b) = (x(start), x(column));
-                push_legend_rect(
-                    &mut mesh,
-                    top,
-                    placement,
-                    [a.min(b), upper - h, a.max(b), upper],
-                );
-            }
+pub(in crate::viewport_3d) fn cad_decal(
+    owner_id: &str,
+    spec: &KeycapSpec,
+    cap_positions: &[f32],
+) -> Option<LegendDecal> {
+    let text = spec.legend.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let half_depth = spec.top_size.y * 0.5;
+    let cell_size = 2.0 * legend_half_size(spec.top_size.x * 0.5, half_depth);
+    let (sin, cos) = spec.pose.rotation.to_radians().sin_cos();
+    let side = if spec.side == Side::Back { -1.0 } else { 1.0 };
+    let slope = spec.tilt.to_radians().tan();
+    let local_uv = |[x, y, _]: [f32; 3]| {
+        let (x, y) = (f64::from(x) - spec.pose.at.x, f64::from(y) - spec.pose.at.y);
+        // Invert CAD's placed_mesh: rotate about Z, then undo the back-side
+        // reflection of local Y. Positive local Y is the top of the lettering.
+        let (x, y) = (x * cos + y * sin, (-x * sin + y * cos) * side);
+        [0.5 + x / cell_size, 0.5 - y / cell_size]
+    };
+    let roof_vertex = |[_, _, z]: [f32; 3], [u, v]: [f64; 2]| {
+        let (x, y) = ((u - 0.5) * cell_size, (0.5 - v) * cell_size);
+        let sag = keycap_roof::dish_sag(half_depth, spec.dish_depth, spec.spherical, x, y);
+        let roof = keycap_roof::surface_z(spec.height, slope, y, sag);
+        ((f64::from(z) - spec.z) * side - roof).abs() < 0.001
+    };
+    let mut decal = LegendDecal {
+        owner_id: owner_id.to_owned(),
+        text: text.to_owned(),
+        color: spec.legend_color.clone(),
+        positions: Vec::new(),
+        uvs: Vec::new(),
+        indices: Vec::new(),
+    };
+    let mut vertices = HashMap::new();
+    // The worker already delivered the tessellated cap. Reuse its roof facets
+    // under the cell: especially on wide spherical caps, the analytical dish
+    // between vertices can sit more than the decal lift below the display mesh.
+    for &[a, b, c] in cap_positions.as_chunks::<3>().0.as_chunks::<3>().0 {
+        let points = [a, b, c];
+        let uvs = points.map(local_uv);
+        if (0..2)
+            .any(|axis| uvs.iter().all(|uv| uv[axis] < 0.0) || uvs.iter().all(|uv| uv[axis] > 1.0))
+            || !points
+                .into_iter()
+                .zip(uvs)
+                .all(|(point, uv)| roof_vertex(point, uv))
+        {
+            continue;
+        }
+        for (point, uv) in points.into_iter().zip(uvs) {
+            let index = vertices.entry(point.map(f32::to_bits)).or_insert_with(|| {
+                let index = decal.positions.len() as u32;
+                let [x, y, z] = point;
+                decal
+                    .positions
+                    .push([x, y, z + side as f32 * LEGEND_LIFT_MM]);
+                decal.uvs.push(uv.map(|coordinate| coordinate as f32));
+                index
+            });
+            decal.indices.push(*index);
         }
     }
-    mesh
+    (!decal.indices.is_empty()).then_some(decal)
+}
+
+fn legend_half_size(half_width: f64, half_depth: f64) -> f64 {
+    // Square cells keep glyphs proportional on both 1u and wide caps.
+    (half_width.min(half_depth) * 0.72).min(4.5)
+}
+
+fn decal_grid(
+    owner_id: String,
+    text: String,
+    color: String,
+    grid: usize,
+    reverse_winding: bool,
+    vertex: impl Fn(usize, usize) -> ([f32; 3], [f32; 2]),
+) -> LegendDecal {
+    let stride = grid + 1;
+    let (positions, uvs) = (0..stride)
+        .flat_map(|iy| (0..stride).map(move |ix| (ix, iy)))
+        .map(|(ix, iy)| vertex(ix, iy))
+        .unzip();
+    let mut indices = Vec::with_capacity(grid * grid * 6);
+    let stride = stride as u32;
+    for iy in 0..grid as u32 {
+        for ix in 0..grid as u32 {
+            let a = iy * stride + ix;
+            let (b, c, d) = (a + 1, a + stride + 1, a + stride);
+            indices.extend(if reverse_winding {
+                [a, c, b, a, d, c]
+            } else {
+                [a, b, c, a, c, d]
+            });
+        }
+    }
+    LegendDecal {
+        owner_id,
+        text,
+        color,
+        positions,
+        uvs,
+        indices,
+    }
 }
 
 fn keycode_legend(code: &str) -> &str {
-    match code {
+    match code.trim() {
         "SPACE" | "SPACEBAR" => "SPC",
         "ENTER" | "RETURN" => "ENT",
         "ESCAPE" => "ESC",

@@ -1,3 +1,6 @@
+#[path = "packets/legend_atlas.rs"]
+mod legend_atlas;
+
 use super::super::{
     CaseBoardSource, CaseSceneBase, LivePreviewBuffers, SceneMeshBuffers, SceneMeshEntry, Status,
     body_patch::BodyPatch, parse_css_color,
@@ -251,6 +254,9 @@ pub(super) fn body_patch_packet(
             Reflect::set(&packet, &key.into(), &value.into()).map_err(js_error)?;
         }
     }
+    if let Some(legends) = delta.legends {
+        legend_atlas::attach(&packet, legends).map_err(js_error)?;
+    }
     Ok(packet.into())
 }
 
@@ -308,6 +314,9 @@ fn attach_mesh_buffers(
         models.set(idx as u32, value);
     }
     Reflect::set(packet, &"models".into(), &models)?;
+    if !meshes.legends.is_empty() {
+        legend_atlas::attach(packet, &meshes.legends)?;
+    }
     Ok(())
 }
 

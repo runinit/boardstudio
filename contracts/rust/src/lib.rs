@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 mod case;
 mod collision;
 mod export;
+pub mod keycap_roof;
 mod part_types;
 mod polygon;
 mod primitives;

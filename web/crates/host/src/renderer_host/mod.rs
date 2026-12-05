@@ -345,6 +345,19 @@ pub struct SceneMeshBuffers {
     pub base_scene: Option<Rc<CaseSceneBase>>,
     /// Optional geometry hashes parallel to `bodies`. Missing hashes use Rc identity.
     pub body_hashes: Vec<Option<u64>>,
+    pub legends: Rc<[LegendDecal]>,
+}
+
+/// An indexed roof patch in the same coordinate frame as its owner mesh.
+/// UVs are relative to the legend's atlas cell, with V increasing down.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LegendDecal {
+    pub owner_id: String,
+    pub text: String,
+    pub color: String,
+    pub positions: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
 }
 
 #[derive(Clone)]

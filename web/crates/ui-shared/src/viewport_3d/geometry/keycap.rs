@@ -1,3 +1,4 @@
+use boardstudio_model::model::keycap_roof;
 use boardstudio_model::model::{KeycapProfile, Vec2};
 
 #[derive(Clone, Copy)]
@@ -188,21 +189,26 @@ impl KeycapTop {
 
     /// CAD's sagitta, measured radially for spherical profiles and across Y
     /// for cylinders. Beyond the dish rim the roof stays on the tilted plane.
-    fn dish(&self, x: f32, y: f32) -> (f32, f32, f32) {
+    fn dish_gradient(&self, x: f32, y: f32) -> (f32, f32) {
         let dish_x = if self.spherical { x } else { 0.0 };
         let distance_squared = dish_x * dish_x + y * y;
         if self.dish_depth == 0.0 || distance_squared > self.half_depth * self.half_depth {
-            return (0.0, 0.0, 0.0);
+            return (0.0, 0.0);
         }
         let root = (self.dish_radius * self.dish_radius - distance_squared).sqrt();
-        let sag = self.dish_depth - distance_squared / (self.dish_radius + root);
-        (sag.max(0.0), dish_x / root, y / root)
+        (dish_x / root, y / root)
     }
 
     pub(super) fn height(&self, u: f32, v: f32) -> f32 {
         let (x, y) = (u * self.half_width, v * self.half_depth);
-        let (sag, _, _) = self.dish(x, y);
-        self.z + self.dir * (y * self.slope - sag)
+        let sag = keycap_roof::dish_sag(
+            self.half_depth.into(),
+            self.dish_depth.into(),
+            self.spherical,
+            x.into(),
+            y.into(),
+        );
+        self.z + self.dir * keycap_roof::surface_z(0.0, self.slope.into(), y.into(), sag) as f32
     }
 
     pub(super) fn vertex(
@@ -213,7 +219,7 @@ impl KeycapTop {
         z: f32,
     ) -> ([f32; 3], [f32; 3]) {
         let (x, y) = (u * self.half_width, v * self.half_depth);
-        let (_, dx, dish_dy) = self.dish(x, y);
+        let (dx, dish_dy) = self.dish_gradient(x, y);
         let dy = dish_dy + self.slope;
         let scale = 1.0 / (dx * dx + dy * dy + 1.0).sqrt();
         (
@@ -292,7 +298,7 @@ pub(super) fn push_keycap_mesh(
         slope,
         dish_depth,
         dish_radius: if dish_depth > 0.0 {
-            (half_depth * half_depth + dish_depth * dish_depth) / (2.0 * dish_depth)
+            keycap_roof::dish_radius(half_depth.into(), dish_depth.into()) as f32
         } else {
             0.0
         },

@@ -12,6 +12,7 @@ pub use crate::modules::{
     ModuleSupportGeometry, ModuleVolume, MountedModule, ResolvedModule, ResolvedModuleFootprint,
     ResolvedModulePad, VikSignal,
 };
+pub use boardstudio_contracts::keycap_roof;
 pub use boardstudio_contracts::{
     AffineTransformError, CadStepImportOptions, MAX_COORDINATE_MM, is_sha256_hex,
     validate_affine_row_transform,
