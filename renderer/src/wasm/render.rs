@@ -24,6 +24,7 @@ struct BatchKey {
     metallic_bits: u32,
     has_vertex_colors: bool,
     has_lines: bool,
+    has_models_group: bool,
     is_keycap: bool,
     explode_bits: u32,
     pcb_placed: bool,
@@ -206,7 +207,7 @@ impl Renderer {
                 unbatched_items.push((slot, item));
                 continue;
             }
-            if let Some(key) = batch_key(&item) {
+            if let Some(key) = batch_key(&item, &items.mechanical_stack) {
                 if !buckets.contains_key(&key) {
                     bucket_order.push(key.clone());
                 }
@@ -477,7 +478,7 @@ impl Renderer {
                 let can_keep_in_batch = {
                     let batch = &self.batches[b_idx];
                     let member = &batch.members[m_idx];
-                    batch_key(&item).as_ref() == Some(&batch.key)
+                    batch_key(&item, &input.mechanical_stack).as_ref() == Some(&batch.key)
                         && member.groups == item.groups
                         && member.fingerprint.same_upload(fingerprint)
                 };
@@ -583,7 +584,12 @@ impl Renderer {
                         &mut member.groups,
                         &self.mechanical_stack,
                     );
-                    groups_diverged = member.groups != prev_groups;
+                    groups_diverged = member.groups != prev_groups
+                        || (batch.key.kind == BatchKind::ComponentBody
+                            && self
+                                .mechanical_stack
+                                .iter()
+                                .any(|layer| layer.id == member.id));
                 }
                 let next_explode = object_explode_with_ranks(
                     &stack_ranks,
@@ -1335,41 +1341,77 @@ impl Renderer {
         fingerprint: MeshFingerprint,
     ) -> RenderObject {
         item.materialize_template_mesh();
-        let geometry = GpuMesh::new(&self.context, &item.mesh);
+        let geometry = if let Some(raw) = &item.raw_mesh {
+            GpuMesh::from_raw(&self.context, raw)
+        } else {
+            GpuMesh::new(&self.context, &item.mesh)
+        };
         let print_layer = is_print_layer(&item.groups);
         let has_precomputed_edges = item.precomputed_edges.is_some();
         let mut finite_shadow_vertices = true;
-        let (low, high) =
-            if (print_layer || has_precomputed_edges) && item.cached_fingerprint.is_some() {
-                // Cached PCB print layers and board bodies have finite generated
-                // vertices and no CAD lines; reuse the bounds three-d just computed.
-                let bounds = geometry.aabb();
-                (bounds.min(), bounds.max())
-            } else {
-                // AABB min/max can ignore NaN, so certify finiteness during the same walk.
-                bounds_of(
-                    mesh_positions(&item.mesh)
-                        .iter()
-                        .chain(&item.lines)
-                        .copied()
-                        .inspect(|point| {
-                            finite_shadow_vertices &=
-                                point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                        }),
-                )
-            };
+        let (low, high) = if item.raw_mesh.is_some() && item.cached_fingerprint.is_some() {
+            // Cached board bodies, selection strokes, and print layers have finite
+            // generated vertices and no CAD lines; reuse the precomputed AABB.
+            let bounds = geometry.aabb();
+            (bounds.min(), bounds.max())
+        } else if let Some(raw) = &item.raw_mesh {
+            bounds_of(
+                raw.positions
+                    .iter()
+                    .copied()
+                    .map(Vec3::from)
+                    .chain(item.lines.iter().copied())
+                    .inspect(|point| {
+                        finite_shadow_vertices &=
+                            point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+                    }),
+            )
+        } else if (print_layer || has_precomputed_edges) && item.cached_fingerprint.is_some() {
+            // Cached PCB print layers and board bodies have finite generated
+            // vertices and no CAD lines; reuse the bounds three-d just computed.
+            let bounds = geometry.aabb();
+            (bounds.min(), bounds.max())
+        } else {
+            // AABB min/max can ignore NaN, so certify finiteness during the same walk.
+            bounds_of(
+                mesh_positions(&item.mesh)
+                    .iter()
+                    .chain(&item.lines)
+                    .copied()
+                    .inspect(|point| {
+                        finite_shadow_vertices &=
+                            point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+                    }),
+            )
+        };
         let local_aabb = low.x.is_finite().then_some((low, high));
         // CAD lines already outline the object in every mode. Print layers
         // and keycap ink have no feature outlines. Objects with analytic
         // precomputed edges only need CPU triangles on ray-pick, not on upload.
-        let (triangles, edges_pending) = if print_layer {
+        let (triangles, edges_pending) = if let Some(raw) = &item.raw_mesh {
+            if print_layer {
+                (
+                    RenderTriangles::PickOnly(PickMesh::Raw(Rc::clone(raw)), Default::default()),
+                    false,
+                )
+            } else if has_precomputed_edges {
+                (
+                    RenderTriangles::PickOnly(PickMesh::Raw(Rc::clone(raw)), Default::default()),
+                    item.lines.is_empty(),
+                )
+            } else {
+                let triangles = raw_mesh_triangles(raw);
+                let edges_pending = !triangles.is_empty() && item.lines.is_empty();
+                (RenderTriangles::Ready(Rc::from(triangles)), edges_pending)
+            }
+        } else if print_layer {
             (
-                RenderTriangles::PickOnly(item.mesh.clone(), Default::default()),
+                RenderTriangles::PickOnly(PickMesh::Cpu(item.mesh.clone()), Default::default()),
                 false,
             )
         } else if has_precomputed_edges {
             (
-                RenderTriangles::PickOnly(item.mesh.clone(), Default::default()),
+                RenderTriangles::PickOnly(PickMesh::Cpu(item.mesh.clone()), Default::default()),
                 item.lines.is_empty(),
             )
         } else {
@@ -1750,7 +1792,7 @@ fn resolve_albedo(
     (final_albedo, viewer_selected)
 }
 
-fn batch_key(item: &SceneObject) -> Option<BatchKey> {
+fn batch_key(item: &SceneObject, mechanical_stack: &[StackLayerInput]) -> Option<BatchKey> {
     if item.precomputed_edges.is_some()
         || is_print_layer(&item.groups)
         || is_board_body(&item.id, &item.groups)
@@ -1764,7 +1806,10 @@ fn batch_key(item: &SceneObject) -> Option<BatchKey> {
     }
     let kind = if item.body.is_some() && scene::is_keycap_body_id(&item.id) {
         BatchKind::KeycapBody
-    } else if item.body.is_some() && item.groups.get(1).is_some_and(|group| group == "Models") {
+    } else if item.body.is_some()
+        && !item.id.starts_with("gasket:")
+        && !mechanical_stack.iter().any(|layer| layer.id == item.id)
+    {
         BatchKind::ComponentBody
     } else if item.model.is_some() {
         BatchKind::LoadedModel
@@ -1780,6 +1825,7 @@ fn batch_key(item: &SceneObject) -> Option<BatchKey> {
         metallic_bits: item.metallic.to_bits(),
         has_vertex_colors: item.has_vertex_colors(),
         has_lines: item.line_count() > 0,
+        has_models_group: item.groups.iter().any(|g| g == "Models"),
         is_keycap: scene::is_keycap_body_id(&item.id) || item.groups.iter().any(|g| g == "Keycaps"),
         explode_bits: item.explode.to_bits(),
         pcb_placed: item.pcb_placed,
@@ -1797,6 +1843,7 @@ fn compute_batch_geometry_fingerprint(
         key.kind,
         key.has_vertex_colors,
         key.has_lines,
+        key.has_models_group,
         key.is_keycap,
         objects.len(),
     )
@@ -2119,7 +2166,10 @@ impl MeshBatch {
         let physical =
             material_from_parts(context, raw_color, roughness, metallic, has_vertex_colors);
         let base_color = physical.albedo;
-        let mut groups = vec!["Models".to_owned()];
+        let mut groups = Vec::new();
+        if key.has_models_group {
+            groups.push("Models".to_owned());
+        }
         if is_keycap {
             groups.push("Keycaps".to_owned());
         }
@@ -2430,12 +2480,13 @@ impl MeshBatch {
 
         // General path: evaluate per-member visibility, color/selection, and pose.
         self.all_default_visible = false;
-        let group_slice = if self.is_keycap {
-            &["Keycaps", "Models"][..]
-        } else {
-            &["Models"][..]
-        };
-        let shared_groups: Vec<String> = group_slice.iter().map(|s| (*s).to_owned()).collect();
+        let mut shared_groups: Vec<String> = Vec::new();
+        if self.key.has_models_group {
+            shared_groups.push("Models".to_owned());
+        }
+        if self.is_keycap {
+            shared_groups.push("Keycaps".to_owned());
+        }
         let (batch_albedo, batch_selected) =
             resolve_albedo("", &shared_groups, self.base_color, state, None);
 

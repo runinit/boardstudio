@@ -18,14 +18,14 @@ use render::{
     BatchMember, MeshBatch, build_live_proxies, shows_all_edges, validate_live_highlights,
 };
 use scene::{
-    BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, board_body_mesh, board_selection_color,
-    board_selection_meshes, body_base_color, build_scene, push_data, push_mesh,
-    push_transformed_lines,
+    BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, RawBoardMesh, board_body_mesh,
+    board_selection_color, board_selection_meshes, body_base_color, build_scene, push_data,
+    push_mesh, push_transformed_lines,
 };
 
 use crate::{
     ModelMesh,
-    contact_shadow::{BoardShadowCaps, for_each_cpu_mesh_triangle},
+    contact_shadow::{BoardShadowCaps, for_each_cpu_mesh_triangle, for_each_raw_triangle},
     decode_stl, decode_wrl, is_stale_scene_revision,
     math::{
         aabb_corners, camera_pan_delta, is_board_body, is_print_layer, live_pose_matrices,
@@ -144,7 +144,9 @@ struct SceneInput {
     board: Option<BoardInput>,
     mesh_templates: Vec<MeshTemplateInput>,
     models: Vec<LoadedModelInput>,
+    packed_template_models: Option<PackedTemplateItemsInput>,
     bodies: Vec<BodyInput>,
+    packed_template_bodies: Option<PackedTemplateItemsInput>,
     module_bodies: Vec<ModuleBodyInput>,
     mechanical_stack: Vec<StackLayerInput>,
     battery: Option<BatteryInput>,
@@ -204,17 +206,41 @@ struct MeshInput {
 
 // Typed buffers cross the JS/WASM boundary in one copy. Serde's generic sequence
 // visitor otherwise calls into JavaScript separately for every mesh coordinate.
+fn check_buffer_not_detached(buffer: &JsValue, kind: &str) -> Result<(), String> {
+    if js_sys::Reflect::get(buffer, &JsValue::from_str("detached"))
+        .ok()
+        .and_then(|flag| flag.as_bool())
+        == Some(true)
+    {
+        return Err(format!("{kind} backing buffer is detached"));
+    }
+    Ok(())
+}
+
 fn read_float_buffer(value: JsValue) -> Result<Vec<f32>, String> {
     if value.is_instance_of::<Float32Array>() {
         let array = value.unchecked_into::<Float32Array>();
-        let buffer = array.buffer();
-        if js_sys::Reflect::get(&buffer, &JsValue::from_str("detached"))
-            .ok()
-            .and_then(|flag| flag.as_bool())
-            == Some(true)
-        {
-            return Err("Float32Array backing buffer is detached".into());
-        }
+        check_buffer_not_detached(&array.buffer(), "Float32Array")?;
+        Ok(array.to_vec())
+    } else {
+        serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
+    }
+}
+
+fn read_u32_buffer(value: JsValue) -> Result<Vec<u32>, String> {
+    if value.is_instance_of::<js_sys::Uint32Array>() {
+        let array = value.unchecked_into::<js_sys::Uint32Array>();
+        check_buffer_not_detached(&array.buffer(), "Uint32Array")?;
+        Ok(array.to_vec())
+    } else {
+        serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
+    }
+}
+
+fn read_u8_buffer(value: JsValue) -> Result<Vec<u8>, String> {
+    if value.is_instance_of::<js_sys::Uint8Array>() {
+        let array = value.unchecked_into::<js_sys::Uint8Array>();
+        check_buffer_not_detached(&array.buffer(), "Uint8Array")?;
         Ok(array.to_vec())
     } else {
         serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
@@ -224,6 +250,16 @@ fn read_float_buffer(value: JsValue) -> Result<Vec<f32>, String> {
 fn float_buffer<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<f32>, D::Error> {
     let value: JsValue = serde_wasm_bindgen::preserve::deserialize(de)?;
     read_float_buffer(value).map_err(serde::de::Error::custom)
+}
+
+fn u32_buffer<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<u32>, D::Error> {
+    let value: JsValue = serde_wasm_bindgen::preserve::deserialize(de)?;
+    read_u32_buffer(value).map_err(serde::de::Error::custom)
+}
+
+fn u8_buffer<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<u8>, D::Error> {
+    let value: JsValue = serde_wasm_bindgen::preserve::deserialize(de)?;
+    read_u8_buffer(value).map_err(serde::de::Error::custom)
 }
 
 fn optional_float_buffer<'de, D: serde::Deserializer<'de>>(
@@ -386,6 +422,39 @@ struct PcbModelInput {
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+struct PackedBoardModelsInput {
+    count: u32,
+    ids: String,
+    references: String,
+    path_table: Vec<String>,
+    #[serde(deserialize_with = "u32_buffer")]
+    path_indices: Vec<u32>,
+    #[serde(deserialize_with = "u8_buffer")]
+    sides: Vec<u8>,
+    #[serde(deserialize_with = "float_buffer")]
+    transforms: Vec<f32>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PackedTemplateItemsInput {
+    count: u32,
+    #[serde(deserialize_with = "u32_buffer")]
+    slots: Vec<u32>,
+    #[serde(deserialize_with = "u32_buffer")]
+    template_ids: Vec<u32>,
+    ids: String,
+    names: String,
+    color_table: Vec<String>,
+    #[serde(deserialize_with = "u32_buffer")]
+    color_indices: Vec<u32>,
+    explosion_group_table: Vec<String>,
+    #[serde(deserialize_with = "u32_buffer")]
+    explosion_group_indices: Vec<u32>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct BoardInput {
     revision: u64,
     thickness: f32,
@@ -394,6 +463,7 @@ struct BoardInput {
     #[serde(deserialize_with = "point_rings")]
     holes: Vec<Vec<[f32; 2]>>,
     models: Vec<PcbModelInput>,
+    packed_models: Option<PackedBoardModelsInput>,
     prebuilt: Option<PrebuiltBoardInput>,
 }
 
@@ -575,6 +645,7 @@ struct SceneObject {
     /// selection stroke, models, module bodies); `pcbZShift` moves these.
     pcb_placed: bool,
     mesh: Rc<CpuMesh>,
+    raw_mesh: Option<Rc<RawBoardMesh>>,
     template: Option<TemplateInstance>,
     color: Srgba,
     roughness: f32,
@@ -596,6 +667,9 @@ struct SceneObject {
 
 impl SceneObject {
     fn vertex_count(&self) -> usize {
+        if let Some(raw) = &self.raw_mesh {
+            return raw.positions.len();
+        }
         match &self.template {
             Some(tpl) => tpl.template.positions.len(),
             None => mesh_positions(&self.mesh).len(),
@@ -610,6 +684,9 @@ impl SceneObject {
     }
 
     fn has_vertex_colors(&self) -> bool {
+        if let Some(raw) = &self.raw_mesh {
+            return raw.colors.is_some();
+        }
         match &self.template {
             Some(tpl) => tpl.template.colors.is_some(),
             None => self.mesh.colors.is_some(),
@@ -810,7 +887,7 @@ impl RenderObject {
             RenderTriangles::Ready(triangles) => triangles.len(),
             RenderTriangles::PickOnly(mesh, cell) => match cell.get() {
                 Some(triangles) => triangles.len(),
-                None => mesh_triangle_count(mesh),
+                None => mesh.triangle_count(),
             },
         }
     }
@@ -830,8 +907,40 @@ impl RenderObject {
         match &self.triangles {
             RenderTriangles::Ready(triangles) => triangles,
             RenderTriangles::PickOnly(mesh, triangles) => {
-                triangles.get_or_init(|| mesh_triangles(mesh))
+                triangles.get_or_init(|| mesh.triangles())
             }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum PickMesh {
+    Cpu(Rc<CpuMesh>),
+    Raw(Rc<RawBoardMesh>),
+}
+
+impl PickMesh {
+    fn triangle_count(&self) -> usize {
+        match self {
+            Self::Cpu(mesh) => mesh_triangle_count(mesh),
+            Self::Raw(raw) => raw
+                .indices
+                .as_ref()
+                .map_or(raw.positions.len() / 3, |indices| indices.len() / 3),
+        }
+    }
+
+    fn triangles(&self) -> Vec<[Vec3; 3]> {
+        match self {
+            Self::Cpu(mesh) => mesh_triangles(mesh),
+            Self::Raw(raw) => raw_mesh_triangles(raw),
+        }
+    }
+
+    fn for_each_triangle(&self, visit: impl FnMut([Vec3; 3])) {
+        match self {
+            Self::Cpu(mesh) => for_each_cpu_mesh_triangle(mesh, visit),
+            Self::Raw(raw) => for_each_raw_triangle(&raw.positions, raw.indices.as_deref(), visit),
         }
     }
 }
@@ -840,7 +949,7 @@ enum RenderTriangles {
     Ready(Rc<[[Vec3; 3]]>),
     /// Print layers never cast shadows or draw feature edges. Expand their
     /// indexed triangles only if a pick ray enters their bounds.
-    PickOnly(Rc<CpuMesh>, std::cell::OnceCell<Vec<[Vec3; 3]>>),
+    PickOnly(PickMesh, std::cell::OnceCell<Vec<[Vec3; 3]>>),
 }
 
 struct SectionMaterial {
@@ -1497,6 +1606,7 @@ impl Renderer {
                 base_transform: Mat4::identity(),
                 pcb_placed: false,
                 mesh: Rc::new(mesh),
+                raw_mesh: None,
                 template: None,
                 color,
                 roughness: 0.78,
@@ -2350,6 +2460,18 @@ fn mesh_triangle_count(mesh: &CpuMesh) -> usize {
 fn mesh_triangles(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
     let mut triangles = Vec::with_capacity(mesh_triangle_count(mesh));
     for_each_cpu_mesh_triangle(mesh, |triangle| triangles.push(triangle));
+    triangles
+}
+
+fn raw_mesh_triangles(raw: &RawBoardMesh) -> Vec<[Vec3; 3]> {
+    let count = raw
+        .indices
+        .as_ref()
+        .map_or(raw.positions.len() / 3, |indices| indices.len() / 3);
+    let mut triangles = Vec::with_capacity(count);
+    for_each_raw_triangle(&raw.positions, raw.indices.as_deref(), |triangle| {
+        triangles.push(triangle)
+    });
     triangles
 }
 

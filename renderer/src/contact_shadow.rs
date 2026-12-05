@@ -14,11 +14,29 @@ pub(crate) struct BoardShadowCaps {
 }
 
 impl BoardShadowCaps {
-    pub(crate) fn from_cpu_mesh(mesh: &CpuMesh, cap_index_count: u32) -> Option<Self> {
-        let cap_indices = cap_index_count as usize;
-        if cap_indices == 0 || !cap_indices.is_multiple_of(3) {
+    fn from_parts(
+        cap_indices: usize,
+        total_indices: usize,
+        top_z: Option<f32>,
+        bottom_z: Option<f32>,
+    ) -> Option<Self> {
+        if cap_indices == 0
+            || !cap_indices.is_multiple_of(3)
+            || cap_indices.checked_mul(2).is_none_or(|n| n > total_indices)
+        {
             return None;
         }
+        let top_z = top_z?;
+        let bottom_z = bottom_z?;
+        (top_z.is_finite() && bottom_z.is_finite()).then_some(Self {
+            cap_indices,
+            top_z,
+            bottom_z,
+        })
+    }
+
+    pub(crate) fn from_cpu_mesh(mesh: &CpuMesh, cap_index_count: u32) -> Option<Self> {
+        let cap_indices = cap_index_count as usize;
         let Positions::F32(positions) = &mesh.positions else {
             return None;
         };
@@ -40,16 +58,53 @@ impl BoardShadowCaps {
                 indices.len(),
             ),
         };
-        if cap_indices.checked_mul(2).is_none_or(|n| n > total_indices) {
-            return None;
-        }
-        let top_z = positions.get(top_idx)?.z;
-        let bottom_z = positions.get(bot_idx)?.z;
-        (top_z.is_finite() && bottom_z.is_finite()).then_some(Self {
+        Self::from_parts(
             cap_indices,
-            top_z,
-            bottom_z,
-        })
+            total_indices,
+            positions.get(top_idx).map(|p| p.z),
+            positions.get(bot_idx).map(|p| p.z),
+        )
+    }
+
+    pub(crate) fn from_raw_parts(
+        positions: &[[f32; 3]],
+        indices: Option<&[u32]>,
+        cap_index_count: u32,
+    ) -> Option<Self> {
+        let cap_indices = cap_index_count as usize;
+        let (top_idx, bot_idx, total_indices) = match indices {
+            None => (0, cap_indices, positions.len()),
+            Some(indices) => (
+                *indices.first()? as usize,
+                *indices.get(cap_indices)? as usize,
+                indices.len(),
+            ),
+        };
+        Self::from_parts(
+            cap_indices,
+            total_indices,
+            positions.get(top_idx).map(|p| p[2]),
+            positions.get(bot_idx).map(|p| p[2]),
+        )
+    }
+}
+
+pub(crate) fn for_each_raw_triangle(
+    positions: &[[f32; 3]],
+    indices: Option<&[u32]>,
+    mut visit: impl FnMut([Vec3; 3]),
+) {
+    match indices {
+        None => positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .for_each(|tri| visit(tri.map(Vec3::from))),
+        Some(indices) => {
+            for triangle in indices.as_chunks::<3>().0 {
+                visit(triangle.map(|index| Vec3::from(positions[index as usize])));
+            }
+        }
     }
 }
 
@@ -277,6 +332,91 @@ impl ShadowRaster {
         for_each_cpu_mesh_triangle(mesh, |tri| writer.push(tri.map(|p| p + offset)));
     }
 
+    pub(crate) fn accumulate_raw_mesh(
+        &self,
+        grid: &mut [f32],
+        positions: &[[f32; 3]],
+        indices: Option<&[u32]>,
+        offset: Vec3,
+    ) {
+        let mut writer = self.writer(grid);
+        for_each_raw_triangle(positions, indices, |tri| {
+            writer.push(tri.map(|p| p + offset))
+        });
+    }
+
+    fn cap_weights(&self, caps: BoardShadowCaps, offset: Vec3) -> Option<(f32, f32)> {
+        let z_cap = self.min_z + SHADOW_FALLOFF_CAP;
+        let top_world = caps.top_z + offset.z;
+        let bot_world = caps.bottom_z + offset.z;
+        if !top_world.is_finite() || !bot_world.is_finite() {
+            return None;
+        }
+        let cap_weight = |z_world: f32| -> f32 {
+            if z_world > z_cap {
+                return 0.0;
+            }
+            let avg_z = average_height(z_world, z_world, z_world);
+            let weight = coverage(avg_z, self.min_z);
+            if weight <= 0.0 { 0.0 } else { weight }
+        };
+        Some((cap_weight(top_world), cap_weight(bot_world)))
+    }
+
+    /// Build a `[u128; 128]` mask of pixels in `grid` strictly below the board
+    /// caps' dominant weight (`weight_low`) so `accumulate_board_caps_*` can
+    /// skip triangles whose bounding box is already fully covered in `grid`.
+    /// Returns `None` when `grid` covers zero pixels inside `bounds`, when
+    /// offsets are non-finite, or when `size > 128`.
+    pub(crate) fn board_cap_uncovered_mask(
+        &self,
+        grid: &[f32],
+        bounds: (Vec3, Vec3),
+        caps: BoardShadowCaps,
+        offset: Vec3,
+    ) -> Option<[u128; 128]> {
+        if self.size == 0
+            || self.size > 128
+            || grid.len() < self.size * self.size
+            || caps.cap_indices == 0
+            || !caps.cap_indices.is_multiple_of(3)
+            || !caps.top_z.is_finite()
+            || !caps.bottom_z.is_finite()
+            || !offset.x.is_finite()
+            || !offset.y.is_finite()
+            || !offset.z.is_finite()
+            || !self.min_z.is_finite()
+            || !self.bounds.iter().all(|value| value.is_finite())
+        {
+            return None;
+        }
+        let (weight_top, weight_bot) = self.cap_weights(caps, offset)?;
+        let weight_low = weight_top.max(weight_bot);
+        if weight_low <= 0.0 {
+            return None;
+        }
+        let (cols, rows) = self.pixel_ranges(bounds);
+        if cols.is_empty() || rows.is_empty() {
+            return None;
+        }
+        let mut mask = [0u128; 128];
+        let mut any_covered = false;
+        for (py, row_mask) in mask.iter_mut().enumerate().take(self.size) {
+            let row = &grid[py * self.size..(py + 1) * self.size];
+            let mut bits = 0u128;
+            let in_y = rows.contains(&py);
+            for (px, &pixel) in row.iter().enumerate() {
+                if pixel < weight_low {
+                    bits |= 1u128 << px;
+                } else if in_y && cols.contains(&px) {
+                    any_covered = true;
+                }
+            }
+            *row_mask = bits;
+        }
+        any_covered.then_some(mask)
+    }
+
     /// Single-pass flat-cap rasterizer for `board_mesh`-built bodies.
     ///
     /// Walks only `0 .. cap_indices / 3` triangles instead of both caps + walls,
@@ -284,12 +424,24 @@ impl ShadowRaster {
     /// cap when `weight_high > 0.0` and at least one pixel in its bounding box
     /// still sits below `weight_high`. Output is bit-identical to rasterizing
     /// all `board_mesh` triangles.
+    #[cfg(test)]
     pub(crate) fn accumulate_board_caps(
         &self,
         grid: &mut [f32],
         mesh: &CpuMesh,
         caps: BoardShadowCaps,
         offset: Vec3,
+    ) {
+        self.accumulate_board_caps_masked(grid, mesh, caps, offset, None);
+    }
+
+    pub(crate) fn accumulate_board_caps_masked(
+        &self,
+        grid: &mut [f32],
+        mesh: &CpuMesh,
+        caps: BoardShadowCaps,
+        offset: Vec3,
+        uncovered: Option<&[u128; 128]>,
     ) {
         if self.size == 0
             || caps.cap_indices == 0
@@ -316,24 +468,10 @@ impl ShadowRaster {
             self.accumulate_cpu_mesh(grid, mesh, offset);
             return;
         }
-
-        let z_cap = self.min_z + SHADOW_FALLOFF_CAP;
-        let top_world = caps.top_z + offset.z;
-        let bot_world = caps.bottom_z + offset.z;
-        if !top_world.is_finite() || !bot_world.is_finite() {
+        let Some((weight_top, weight_bot)) = self.cap_weights(caps, offset) else {
             self.accumulate_cpu_mesh(grid, mesh, offset);
             return;
-        }
-        let cap_weight = |z_world: f32| -> f32 {
-            if z_world > z_cap {
-                return 0.0;
-            }
-            let avg_z = average_height(z_world, z_world, z_world);
-            let weight = coverage(avg_z, self.min_z);
-            if weight <= 0.0 { 0.0 } else { weight }
         };
-        let weight_top = cap_weight(top_world);
-        let weight_bot = cap_weight(bot_world);
         if weight_top <= 0.0 && weight_bot <= 0.0 {
             return;
         }
@@ -345,123 +483,7 @@ impl ShadowRaster {
         let cap_tris = caps.cap_indices / 3;
         let low_base = low_start / 3;
         let high_base = high_start / 3;
-
-        #[allow(clippy::too_many_arguments)]
-        #[inline(always)]
-        fn run_board_caps<F: Fn(usize) -> Option<[Vec3; 3]>>(
-            bounds: [f32; 4],
-            size: usize,
-            offset: Vec3,
-            cap_tris: usize,
-            low_base: usize,
-            high_base: usize,
-            weight_low: f32,
-            weight_high: f32,
-            caps: BoardShadowCaps,
-            weight_bot: f32,
-            weight_top: f32,
-            get_tri: F,
-            grid: &mut [f32],
-        ) {
-            let [min_x, min_y, span_x, span_y] = bounds;
-            let inv_x = (size as f32) / span_x.max(1e-3);
-            let inv_y = (size as f32) / span_y.max(1e-3);
-
-            for t in 0..cap_tris {
-                let Some([la, lb, lc]) = get_tri(low_base + t) else {
-                    return;
-                };
-                let ax = (la.x + offset.x - min_x) * inv_x;
-                let ay = (la.y + offset.y - min_y) * inv_y;
-                let bx = (lb.x + offset.x - min_x) * inv_x;
-                let by = (lb.y + offset.y - min_y) * inv_y;
-                let cx = (lc.x + offset.x - min_x) * inv_x;
-                let cy = (lc.y + offset.y - min_y) * inv_y;
-
-                let tri_min_x = ax.min(bx).min(cx);
-                let tri_max_x = ax.max(bx).max(cx);
-                let tri_min_y = ay.min(by).min(cy);
-                let tri_max_y = ay.max(by).max(cy);
-                if !(tri_max_x >= 0.0
-                    && tri_min_x < size as f32
-                    && tri_max_y >= 0.0
-                    && tri_min_y < size as f32)
-                {
-                    continue;
-                }
-                let x0 = (tri_min_x - 0.5).ceil().max(0.0) as isize;
-                let x1 = (tri_max_x - 0.5).floor().min((size - 1) as f32) as isize;
-                let y0 = (tri_min_y - 0.5).ceil().max(0.0) as isize;
-                let y1 = (tri_max_y - 0.5).floor().min((size - 1) as f32) as isize;
-                if x0 > x1 || y0 > y1 {
-                    continue;
-                }
-                let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-                if area.abs() < 1e-4 {
-                    continue;
-                }
-                let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
-                rasterize_projected_triangle(
-                    grid, size, ax, ay, bx, by, cx, cy, area, weight_low, x0, x1, y0, y1,
-                );
-
-                if weight_high > 0.0
-                    && (y0..=y1).any(|py| {
-                        let row = py * size;
-                        grid[row + x0..=row + x1]
-                            .iter()
-                            .any(|&cell| cell < weight_high)
-                    })
-                    && let Some([ha, hb, hc]) = get_tri(high_base + t)
-                {
-                    #[cfg(debug_assertions)]
-                    {
-                        let low_z = if weight_bot >= weight_top {
-                            caps.bottom_z
-                        } else {
-                            caps.top_z
-                        };
-                        let high_z = if weight_bot >= weight_top {
-                            caps.top_z
-                        } else {
-                            caps.bottom_z
-                        };
-                        debug_assert_eq!(la.z, low_z);
-                        debug_assert_eq!(lb.z, low_z);
-                        debug_assert_eq!(lc.z, low_z);
-                        debug_assert_eq!(ha.z, high_z);
-                        debug_assert_eq!(hb.z, high_z);
-                        debug_assert_eq!(hc.z, high_z);
-                    }
-                    let _ = (caps, weight_bot, weight_top);
-                    let hax = (ha.x + offset.x - min_x) * inv_x;
-                    let hay = (ha.y + offset.y - min_y) * inv_y;
-                    let hbx = (hb.x + offset.x - min_x) * inv_x;
-                    let hby = (hb.y + offset.y - min_y) * inv_y;
-                    let hcx = (hc.x + offset.x - min_x) * inv_x;
-                    let hcy = (hc.y + offset.y - min_y) * inv_y;
-                    let h_area = (hbx - hax) * (hcy - hay) - (hby - hay) * (hcx - hax);
-                    if h_area.abs() >= 1e-4 {
-                        rasterize_projected_triangle(
-                            grid,
-                            size,
-                            hax,
-                            hay,
-                            hbx,
-                            hby,
-                            hcx,
-                            hcy,
-                            h_area,
-                            weight_high,
-                            x0,
-                            x1,
-                            y0,
-                            y1,
-                        );
-                    }
-                }
-            }
-        }
+        let mask = uncovered.filter(|_| self.size <= 128);
 
         match &mesh.indices {
             Indices::None => {
@@ -477,6 +499,7 @@ impl ShadowRaster {
                     caps,
                     weight_bot,
                     weight_top,
+                    mask,
                     |tri_idx| {
                         let base = tri_idx * 3;
                         Some([
@@ -501,6 +524,7 @@ impl ShadowRaster {
                     caps,
                     weight_bot,
                     weight_top,
+                    mask,
                     |tri_idx| {
                         let base = tri_idx * 3;
                         Some([
@@ -525,6 +549,7 @@ impl ShadowRaster {
                     caps,
                     weight_bot,
                     weight_top,
+                    mask,
                     |tri_idx| {
                         let base = tri_idx * 3;
                         Some([
@@ -549,6 +574,7 @@ impl ShadowRaster {
                     caps,
                     weight_bot,
                     weight_top,
+                    mask,
                     |tri_idx| {
                         let base = tri_idx * 3;
                         Some([
@@ -560,6 +586,99 @@ impl ShadowRaster {
                     grid,
                 );
             }
+        }
+    }
+
+    pub(crate) fn accumulate_board_caps_raw(
+        &self,
+        grid: &mut [f32],
+        positions: &[[f32; 3]],
+        indices: Option<&[u32]>,
+        caps: BoardShadowCaps,
+        offset: Vec3,
+        uncovered: Option<&[u128; 128]>,
+    ) {
+        if self.size == 0
+            || caps.cap_indices == 0
+            || !caps.cap_indices.is_multiple_of(3)
+            || !caps.top_z.is_finite()
+            || !caps.bottom_z.is_finite()
+        {
+            return;
+        }
+        let total_indices = indices.map_or(positions.len(), <[u32]>::len);
+        if caps
+            .cap_indices
+            .checked_mul(2)
+            .is_none_or(|n| n > total_indices)
+        {
+            self.accumulate_raw_mesh(grid, positions, indices, offset);
+            return;
+        }
+        let Some((weight_top, weight_bot)) = self.cap_weights(caps, offset) else {
+            self.accumulate_raw_mesh(grid, positions, indices, offset);
+            return;
+        };
+        if weight_top <= 0.0 && weight_bot <= 0.0 {
+            return;
+        }
+        let (low_start, weight_low, high_start, weight_high) = if weight_bot >= weight_top {
+            (caps.cap_indices, weight_bot, 0usize, weight_top)
+        } else {
+            (0usize, weight_top, caps.cap_indices, weight_bot)
+        };
+        let cap_tris = caps.cap_indices / 3;
+        let low_base = low_start / 3;
+        let high_base = high_start / 3;
+        let mask = uncovered.filter(|_| self.size <= 128);
+
+        match indices {
+            None => run_board_caps(
+                self.bounds,
+                self.size,
+                offset,
+                cap_tris,
+                low_base,
+                high_base,
+                weight_low,
+                weight_high,
+                caps,
+                weight_bot,
+                weight_top,
+                mask,
+                |tri_idx| {
+                    let base = tri_idx * 3;
+                    Some([
+                        Vec3::from(*positions.get(base)?),
+                        Vec3::from(*positions.get(base + 1)?),
+                        Vec3::from(*positions.get(base + 2)?),
+                    ])
+                },
+                grid,
+            ),
+            Some(indices) => run_board_caps(
+                self.bounds,
+                self.size,
+                offset,
+                cap_tris,
+                low_base,
+                high_base,
+                weight_low,
+                weight_high,
+                caps,
+                weight_bot,
+                weight_top,
+                mask,
+                |tri_idx| {
+                    let base = tri_idx * 3;
+                    Some([
+                        Vec3::from(*positions.get(*indices.get(base)? as usize)?),
+                        Vec3::from(*positions.get(*indices.get(base + 1)? as usize)?),
+                        Vec3::from(*positions.get(*indices.get(base + 2)? as usize)?),
+                    ])
+                },
+                grid,
+            ),
         }
     }
 
@@ -584,6 +703,130 @@ impl ShadowRaster {
         let mut writer = self.writer(grid);
         for tri in triangles {
             writer.push(tri);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn run_board_caps<F: Fn(usize) -> Option<[Vec3; 3]>>(
+    bounds: [f32; 4],
+    size: usize,
+    offset: Vec3,
+    cap_tris: usize,
+    low_base: usize,
+    high_base: usize,
+    weight_low: f32,
+    weight_high: f32,
+    caps: BoardShadowCaps,
+    weight_bot: f32,
+    weight_top: f32,
+    uncovered: Option<&[u128; 128]>,
+    get_tri: F,
+    grid: &mut [f32],
+) {
+    let [min_x, min_y, span_x, span_y] = bounds;
+    let inv_x = (size as f32) / span_x.max(1e-3);
+    let inv_y = (size as f32) / span_y.max(1e-3);
+
+    for t in 0..cap_tris {
+        let Some([la, lb, lc]) = get_tri(low_base + t) else {
+            return;
+        };
+        let ax = (la.x + offset.x - min_x) * inv_x;
+        let ay = (la.y + offset.y - min_y) * inv_y;
+        let bx = (lb.x + offset.x - min_x) * inv_x;
+        let by = (lb.y + offset.y - min_y) * inv_y;
+        let cx = (lc.x + offset.x - min_x) * inv_x;
+        let cy = (lc.y + offset.y - min_y) * inv_y;
+
+        let tri_min_x = ax.min(bx).min(cx);
+        let tri_max_x = ax.max(bx).max(cx);
+        let tri_min_y = ay.min(by).min(cy);
+        let tri_max_y = ay.max(by).max(cy);
+        if !(tri_max_x >= 0.0
+            && tri_min_x < size as f32
+            && tri_max_y >= 0.0
+            && tri_min_y < size as f32)
+        {
+            continue;
+        }
+        let x0 = (tri_min_x - 0.5).ceil().max(0.0) as isize;
+        let x1 = (tri_max_x - 0.5).floor().min((size - 1) as f32) as isize;
+        let y0 = (tri_min_y - 0.5).ceil().max(0.0) as isize;
+        let y1 = (tri_max_y - 0.5).floor().min((size - 1) as f32) as isize;
+        if x0 > x1 || y0 > y1 {
+            continue;
+        }
+        let (x0, x1, y0, y1) = (x0 as usize, x1 as usize, y0 as usize, y1 as usize);
+        if let Some(mask) = uncovered {
+            let row_mask = (u128::MAX >> (127 - (x1 - x0))) << x0;
+            if !(y0..=y1).any(|py| (mask[py] & row_mask) != 0) {
+                continue;
+            }
+        }
+        let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        if area.abs() < 1e-4 {
+            continue;
+        }
+        rasterize_projected_triangle(
+            grid, size, ax, ay, bx, by, cx, cy, area, weight_low, x0, x1, y0, y1,
+        );
+
+        if weight_high > 0.0
+            && (y0..=y1).any(|py| {
+                let row = py * size;
+                grid[row + x0..=row + x1]
+                    .iter()
+                    .any(|&cell| cell < weight_high)
+            })
+            && let Some([ha, hb, hc]) = get_tri(high_base + t)
+        {
+            #[cfg(debug_assertions)]
+            {
+                let low_z = if weight_bot >= weight_top {
+                    caps.bottom_z
+                } else {
+                    caps.top_z
+                };
+                let high_z = if weight_bot >= weight_top {
+                    caps.top_z
+                } else {
+                    caps.bottom_z
+                };
+                debug_assert_eq!(la.z, low_z);
+                debug_assert_eq!(lb.z, low_z);
+                debug_assert_eq!(lc.z, low_z);
+                debug_assert_eq!(ha.z, high_z);
+                debug_assert_eq!(hb.z, high_z);
+                debug_assert_eq!(hc.z, high_z);
+            }
+            let _ = (caps, weight_bot, weight_top);
+            let hax = (ha.x + offset.x - min_x) * inv_x;
+            let hay = (ha.y + offset.y - min_y) * inv_y;
+            let hbx = (hb.x + offset.x - min_x) * inv_x;
+            let hby = (hb.y + offset.y - min_y) * inv_y;
+            let hcx = (hc.x + offset.x - min_x) * inv_x;
+            let hcy = (hc.y + offset.y - min_y) * inv_y;
+            let h_area = (hbx - hax) * (hcy - hay) - (hby - hay) * (hcx - hax);
+            if h_area.abs() >= 1e-4 {
+                rasterize_projected_triangle(
+                    grid,
+                    size,
+                    hax,
+                    hay,
+                    hbx,
+                    hby,
+                    hcx,
+                    hcy,
+                    h_area,
+                    weight_high,
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                );
+            }
         }
     }
 }
@@ -1345,6 +1588,170 @@ mod tests {
                 64,
                 false,
                 label,
+            );
+        }
+    }
+
+    #[test]
+    fn masked_board_caps_match_unmasked_raster_bit_identically_with_partial_lower_casters() {
+        use boardstudio_board_mesh::{BoardContour, board_mesh_with_cap_indices};
+
+        let circle = |cx: f32, cy: f32, r: f32, n: usize| -> Vec<[f32; 2]> {
+            (0..n)
+                .map(|i| {
+                    let a = std::f32::consts::TAU * i as f32 / n as f32;
+                    [cx + r * a.cos(), cy + r * a.sin()]
+                })
+                .collect()
+        };
+
+        let outer = [[-10.0, -10.0], [90.0, -10.0], [90.0, 70.0], [-10.0, 70.0]];
+        let mut holes = Vec::new();
+        for i in 0..80 {
+            let cx = 2.0 + (i % 10) as f32 * 8.0;
+            let cy = 2.0 + (i / 10) as f32 * 7.5;
+            holes.push(circle(cx, cy, 0.6, 16));
+        }
+        let mut contours = vec![BoardContour {
+            points: &outer,
+            hole: false,
+        }];
+        for hole in &holes {
+            contours.push(BoardContour {
+                points: hole,
+                hole: true,
+            });
+        }
+
+        // Lower-Z partial caster covering most of the board except rounded/cutout corners
+        // and right edge, so `raster.covered` is false.
+        let partial_lower = [
+            [[0.0, 0.0, -2.0], [76.0, 0.0, -2.0], [76.0, 58.0, -2.0]].map(Vec3::from),
+            [[0.0, 0.0, -2.0], [76.0, 58.0, -2.0], [0.0, 58.0, -2.0]].map(Vec3::from),
+        ];
+
+        for (label, thickness, min_z, offset) in [
+            ("positive thickness", 1.6, -2.0, Vec3::new(0.0, 0.0, -1.6)),
+            ("zero thickness", 0.0, -2.0, Vec3::new(0.5, -0.25, -1.0)),
+            ("negative thickness", -1.8, -2.0, Vec3::new(-0.3, 0.4, 0.2)),
+            ("partial z_cap", 28.0, -2.0, Vec3::new(0.0, 0.0, 2.0)),
+            (
+                "full z_cap",
+                1.6,
+                -2.0,
+                Vec3::new(0.0, 0.0, SHADOW_FALLOFF_CAP + 3.0),
+            ),
+            (
+                "non-finite offset x",
+                1.6,
+                -2.0,
+                Vec3::new(f32::NAN, 0.0, -1.6),
+            ),
+            (
+                "non-finite offset z",
+                1.6,
+                -2.0,
+                Vec3::new(0.0, 0.0, f32::INFINITY),
+            ),
+        ] {
+            let (data, cap_index_count) =
+                board_mesh_with_cap_indices(&contours, thickness).unwrap();
+            let cpu_mesh = CpuMesh {
+                positions: Positions::F32(data.positions.iter().copied().map(Vec3::from).collect()),
+                indices: Indices::U32(data.indices.clone()),
+                ..CpuMesh::default()
+            };
+            let caps = BoardShadowCaps::from_raw_parts(
+                &data.positions,
+                Some(&data.indices),
+                cap_index_count,
+            )
+            .unwrap();
+            assert_eq!(
+                Some(caps),
+                BoardShadowCaps::from_cpu_mesh(&cpu_mesh, cap_index_count)
+            );
+
+            let rect = [-25.0, -25.0, 130.0, 110.0];
+            let size = 128;
+            let raster = ShadowRaster::new(min_z, rect, size);
+            let bounds = (
+                Vec3::new(
+                    outer[0][0] + offset.x,
+                    outer[0][1] + offset.y,
+                    thickness.min(0.0) + offset.z,
+                ),
+                Vec3::new(
+                    outer[2][0] + offset.x,
+                    outer[2][1] + offset.y,
+                    thickness.max(0.0) + offset.z,
+                ),
+            );
+
+            let mut base_grid = vec![0.0_f32; size * size];
+            raster.accumulate(&mut base_grid, partial_lower.iter().copied());
+
+            // Inject a 1-ULP-below-weight_low cell and an exact-weight_low cell on the grid
+            // to verify 1-ULP boundary sensitivity.
+            if let Some((w_top, w_bot)) = raster.cap_weights(caps, offset) {
+                let w_low = w_top.max(w_bot);
+                if w_low > 0.0 {
+                    let ulp_below = f32::from_bits(w_low.to_bits() - 1);
+                    base_grid[40 * size + 40] = ulp_below;
+                    base_grid[40 * size + 41] = w_low;
+                }
+            }
+
+            let mut expected_grid = base_grid.clone();
+            raster.accumulate_raw_mesh(
+                &mut expected_grid,
+                &data.positions,
+                Some(&data.indices),
+                offset,
+            );
+
+            let mut masked_cpu_grid = base_grid.clone();
+            let mask = raster.board_cap_uncovered_mask(&masked_cpu_grid, bounds, caps, offset);
+            raster.accumulate_board_caps_masked(
+                &mut masked_cpu_grid,
+                &cpu_mesh,
+                caps,
+                offset,
+                mask.as_ref(),
+            );
+
+            let mut masked_raw_grid = base_grid;
+            raster.accumulate_board_caps_raw(
+                &mut masked_raw_grid,
+                &data.positions,
+                Some(&data.indices),
+                caps,
+                offset,
+                mask.as_ref(),
+            );
+
+            assert!(
+                masked_cpu_grid
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .eq(expected_grid.iter().map(|v| v.to_bits())),
+                "{label}: masked CpuMesh shadow_grid must be bit-identical"
+            );
+            assert!(
+                masked_raw_grid
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .eq(expected_grid.iter().map(|v| v.to_bits())),
+                "{label}: masked RawBoardMesh shadow_grid must be bit-identical"
+            );
+
+            let expected_pixels =
+                finish_shadow(&mut expected_grid, &mut vec![0.0; size * size], size);
+            let masked_pixels =
+                finish_shadow(&mut masked_raw_grid, &mut vec![0.0; size * size], size);
+            assert_eq!(
+                masked_pixels, expected_pixels,
+                "{label}: finish_shadow pixels must be bit-identical"
             );
         }
     }
