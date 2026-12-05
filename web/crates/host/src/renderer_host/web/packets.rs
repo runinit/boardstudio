@@ -555,8 +555,7 @@ fn attach_mesh_buffers(
                         Some(&mut shared_buffers),
                     )?
                 } else {
-                    let hash = Some(hash_f32_slice(&entry.positions));
-                    mesh_entry_to_js(entry, hash, Some(&mut shared_buffers))?
+                    mesh_entry_to_js(entry, None, Some(&mut shared_buffers))?
                 }
             };
             models.set(idx as u32, value);

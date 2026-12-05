@@ -734,6 +734,22 @@ struct RenderObject {
     scene_order: usize,
 }
 
+enum ShadowTrianglesRef<'a> {
+    Borrowed(&'a [[Vec3; 3]]),
+    Cached(std::cell::Ref<'a, [[Vec3; 3]]>),
+}
+
+impl std::ops::Deref for ShadowTrianglesRef<'_> {
+    type Target = [[Vec3; 3]];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(slice) => slice,
+            Self::Cached(reference) => reference,
+        }
+    }
+}
+
 impl RenderObject {
     /// Combined unexploded world transform: live pose over accepted base transform.
     #[inline]
@@ -810,15 +826,19 @@ impl RenderObject {
     }
 
     /// Triangles for the contact-shadow raster of a translation-only pose.
-    /// Filters out zero-XY-area wall triangles and (when `world_high_z > cap`)
-    /// triangles strictly above `cap`, caching the filtered vector so repeated
-    /// raster rebuilds avoid re-walking non-contributing geometry.
+    /// Already-expanded `Ready` meshes borrow their contiguous slice directly
+    /// (zero scan/copy — `ShadowRaster::accumulate_mesh` skips vertical walls
+    /// and `z > cap` inline), while lazy `PickOnly` meshes expand once into a
+    /// wall- and cap-filtered cache only if coverage does not skip them.
     fn shadow_triangles_for_raster(
         &self,
         cap: f32,
         offset_z: f32,
         world_high_z: f32,
-    ) -> std::cell::Ref<'_, [[Vec3; 3]]> {
+    ) -> ShadowTrianglesRef<'_> {
+        if let RenderTriangles::Ready(triangles) = &self.triangles {
+            return ShadowTrianglesRef::Borrowed(triangles);
+        }
         let required_cap = (world_high_z > cap).then_some((cap, offset_z));
         let needs_rebuild = {
             let borrow = self.shadow_triangles.borrow();
@@ -836,11 +856,11 @@ impl RenderObject {
                 triangles,
             });
         }
-        std::cell::Ref::map(self.shadow_triangles.borrow(), |opt| {
+        ShadowTrianglesRef::Cached(std::cell::Ref::map(self.shadow_triangles.borrow(), |opt| {
             opt.as_ref()
                 .map(|cache| cache.triangles.as_ref())
                 .unwrap_or(&[])
-        })
+        }))
     }
 }
 

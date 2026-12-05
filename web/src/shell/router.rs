@@ -238,12 +238,16 @@ fn use_project_prewarm(store: AppStore) {
             runtime.prewarm_mechanical_worker();
             // Shader warm-up belongs to the project, so the workspace effect
             // below can cancel its idle work without interrupting these steps.
+            // Sleep briefly after first paint so an immediate Layout → PCB
+            // navigation is never hit by step 0 (`renderer_new` / shader compile),
+            // while warm-up still finishes across subsequent tabs before Case.
             scratch_task.set(Some(spawn(async move {
                 futures_util::future::join(
                     boardstudio_web_host::renderer_host::prewarm_renderer_module(),
                     boardstudio_web_runtime::platform::yield_for_paint(),
                 )
                 .await;
+                boardstudio_web_runtime::platform::sleep(80).await;
                 boardstudio_web_host::renderer_host::prewarm_scratch_canvas_while(still_live).await;
             })));
         }
@@ -316,7 +320,13 @@ fn WorkspaceRouter() -> Element {
             // Only do the O(1) key comparison synchronously before paint; avoid
             // calling `has_cached_case_prefetch` (which can compute
             // `pcb_preview_fingerprint` on a cache miss) until after paint.
-            if should_skip_idle_prefetch(prefetched_key.borrow().as_ref(), &initial_key, false) {
+            #[cfg(target_arch = "wasm32")]
+            let needs_scratch = !boardstudio_web_host::renderer_host::has_parked_scratch_canvas();
+            #[cfg(not(target_arch = "wasm32"))]
+            let needs_scratch = false;
+            if should_skip_idle_prefetch(prefetched_key.borrow().as_ref(), &initial_key, false)
+                && !needs_scratch
+            {
                 return;
             }
             let runtime = runtime.clone();
@@ -391,6 +401,16 @@ fn WorkspaceRouter() -> Element {
                     .is_some()
                 {
                     *prefetched_key.borrow_mut() = Some(key);
+                }
+                // After Case or another 3D view consumes the project's initial
+                // scratch canvas, returning to a 2D tab (e.g. Parts → Layout)
+                // warms a replacement so the next 3D toggle (Layout 2D → 3D)
+                // avoids a cold renderer + supersample allocation.
+                #[cfg(target_arch = "wasm32")]
+                if still_live() && !boardstudio_web_host::renderer_host::has_parked_scratch_canvas()
+                {
+                    boardstudio_web_host::renderer_host::prewarm_scratch_canvas_while(still_live)
+                        .await;
                 }
             })));
         }
