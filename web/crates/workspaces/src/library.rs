@@ -1,4 +1,4 @@
-use super::demo_projects::DEMO_PROJECTS;
+use super::demo_projects::{DEMO_PROJECTS, DemoProject, STRESS_DEMO_PROJECTS};
 use crate::project_name::{ProjectNameRejection, project_name_resolver};
 use crate::runtime::Runtime;
 use boardstudio_model::model::{PartKind, ProjectDoc};
@@ -27,6 +27,33 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 mod header_actions;
 pub use header_actions::{ProjectHeaderMenu, use_project_tools};
+
+/// Context flag enabling opt-in stress demo fixtures (`?fixtures=stress`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StressFixturesEnabled(pub bool);
+
+/// Returns `true` when the URL query string opts into stress demo fixtures
+/// (`?fixtures=stress`, or `stress` inside a comma-separated `fixtures` value).
+pub fn stress_fixtures_enabled(search: &str) -> bool {
+    let query = search.strip_prefix('?').unwrap_or(search);
+    query.split('&').any(|pair| {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        key == "fixtures"
+            && value
+                .split(',')
+                .any(|item| item.eq_ignore_ascii_case("stress"))
+    })
+}
+
+fn visible_demo_projects(include_stress: bool) -> Vec<DemoProject> {
+    let mut demos = DEMO_PROJECTS.to_vec();
+    if include_stress {
+        demos.extend(STRESS_DEMO_PROJECTS);
+    }
+    demos
+}
 
 #[derive(Clone, PartialEq)]
 enum ProjectTool {
@@ -316,9 +343,37 @@ fn KeyboardCard(
 }
 
 #[component]
-fn DemoTray(mut open: Signal<bool>) -> Element {
+fn DemoCard(demo: DemoProject) -> Element {
     let runtime = boardstudio_web_ui_model::use_app_store().runtime();
     let browser = try_use_context::<ProjectBrowserState>();
+    let doc = use_hook(|| demo.document().map(Arc::new));
+    let card_preview = use_hook(|| doc.as_ref().ok().and_then(|d| preview(d)));
+    rsx! {
+        article { class: "library-demo-card",
+            LibraryPreview { preview: card_preview.clone(), fallback: demo.name.to_owned() }
+            div { class: "min-w-0",
+                h3 { class: "project-card-title !mt-0", "{demo.name}" }
+                p { class: "project-card-meta !mt-0.5", "{demo.summary}" }
+            }
+            Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, class: "w-full mt-auto", onclick: move |_| {
+                match doc
+                    .as_ref()
+                    .map(|d| (**d).clone())
+                    .map_err(Clone::clone)
+                    .and_then(|doc| runtime.open_demo_copy(doc))
+                {
+                    Ok(()) => { close_project_menu(); dismiss_browser(browser); }
+                    Err(err) => runtime.report(err),
+                }
+            }, "Open demo copy" }
+        }
+    }
+}
+
+#[component]
+fn DemoTray(mut open: Signal<bool>) -> Element {
+    let include_stress = try_use_context::<StressFixturesEnabled>().is_some_and(|flag| flag.0);
+    let demos = visible_demo_projects(include_stress);
     rsx! {
         div { id: "library-demo-tray", role: "region", class: "library-demo-tray", aria_label: "Demo keyboards",
             div { class: "library-demo-tray-head",
@@ -326,26 +381,8 @@ fn DemoTray(mut open: Signal<bool>) -> Element {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, button_type: "button", onclick: move |_| open.set(false), "Hide" }
             }
             div { class: "library-demo-grid",
-                for demo in DEMO_PROJECTS {
-                    {
-                        let doc = demo.document();
-                        let rt = runtime.clone();
-                        rsx! {
-                            article { class: "library-demo-card",
-                                LibraryPreview { preview: doc.as_ref().ok().and_then(preview), fallback: demo.name.to_owned() }
-                                div { class: "min-w-0",
-                                    h3 { class: "project-card-title !mt-0", "{demo.name}" }
-                                    p { class: "project-card-meta !mt-0.5", "{demo.summary}" }
-                                }
-                                Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, class: "w-full mt-auto", onclick: move |_| {
-                                    match doc.clone().and_then(|doc| rt.open_demo_copy(doc)) {
-                                        Ok(()) => { close_project_menu(); dismiss_browser(browser); }
-                                        Err(err) => rt.report(err),
-                                    }
-                                }, "Open demo copy" }
-                            }
-                        }
-                    }
+                for demo in demos {
+                    DemoCard { key: "{demo.name}", demo }
                 }
             }
             div { class: "mt-2.5",
@@ -835,5 +872,47 @@ pub fn LibrarySidePanel() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{stress_fixtures_enabled, visible_demo_projects};
+
+    #[test]
+    fn stress_fixtures_enabled_parses_query_string() {
+        assert!(!stress_fixtures_enabled(""));
+        assert!(!stress_fixtures_enabled("?"));
+        assert!(!stress_fixtures_enabled("?fixtures=none"));
+        assert!(!stress_fixtures_enabled("?other=stress"));
+        assert!(!stress_fixtures_enabled("?fixtures=stress2"));
+        assert!(stress_fixtures_enabled("?fixtures=stress"));
+        assert!(stress_fixtures_enabled("fixtures=stress"));
+        assert!(stress_fixtures_enabled("?foo=1&fixtures=stress&bar=2"));
+        assert!(stress_fixtures_enabled("?fixtures=alpha,stress"));
+    }
+
+    #[test]
+    fn visible_demo_projects_only_appends_stress_when_opted_in() {
+        let default_names: Vec<&str> = visible_demo_projects(false)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(default_names, vec!["Split 42", "Studio 60", "Macro 12"]);
+
+        let stress_names: Vec<&str> = visible_demo_projects(true)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(
+            stress_names,
+            vec![
+                "Split 42",
+                "Studio 60",
+                "Macro 12",
+                "Stress 200",
+                "Stress 625"
+            ]
+        );
     }
 }

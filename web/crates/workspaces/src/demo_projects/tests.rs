@@ -1162,3 +1162,148 @@ fn export_case_demo_mechanical_bench_inputs() {
         .expect("write bench input");
     }
 }
+
+#[test]
+fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
+    use boardstudio_model::model::Severity;
+    assert_eq!(
+        DEMO_PROJECTS.len(),
+        3,
+        "default demo catalog stays unchanged"
+    );
+    for (name, expected_keys) in [("Stress 200", 200), ("Stress 625", 625)] {
+        let doc = STRESS_DEMO_PROJECTS
+            .iter()
+            .find(|d| d.name == name)
+            .expect("stress demo")
+            .document()
+            .unwrap_or_else(|err| panic!("build {name}: {err}"));
+        assert_eq!(doc.format_version, CURRENT_VERSION);
+        assert_eq!((doc.boards.len(), doc.materials.len()), (1, 1));
+        assert!(
+            doc.keycaps.is_some(),
+            "{name} should include keycaps config"
+        );
+        let mechanical = doc
+            .mechanical
+            .as_ref()
+            .expect("stress demo mechanical config");
+        assert!(
+            matches!(
+                mechanical.architecture,
+                Some(EnclosureArchitecture::Gasket {
+                    carrier: boardstudio_model::model::GasketCarrier::Pcb,
+                    ..
+                })
+            ),
+            "{name} should configure Floating-PCB gasket: {:?}",
+            mechanical.architecture
+        );
+
+        let mut engine = CoreEngine::new();
+        let opened = engine
+            .open(doc.clone())
+            .unwrap_or_else(|err| panic!("open {name}: {err}"));
+        let outline_errors: Vec<_> = opened
+            .scene
+            .findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .collect();
+        assert!(
+            outline_errors.is_empty(),
+            "{name} should open with zero outline errors: {outline_errors:?}"
+        );
+        let contours = &opened.scene.board_contours[0].contours;
+        assert_eq!(
+            contours.iter().filter(|c| !c.hole).count(),
+            1,
+            "{name} should form 1 clean outer contour"
+        );
+
+        let resolved = boardstudio_core::project_document(&doc);
+        let switch_defs = resolved
+            .geometry()
+            .definitions
+            .iter()
+            .filter(|def| def.kind == PartKind::Switch)
+            .map(|def| def.id.as_str())
+            .collect::<BTreeSet<_>>();
+        let switch_ids = resolved
+            .geometry()
+            .parts
+            .iter()
+            .filter(|part| switch_defs.contains(part.definition_id.as_str()))
+            .map(|part| part.id.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(switch_ids.len(), expected_keys);
+
+        let keymap = doc.keymap.as_ref().expect("stress demo keymap");
+        assert!(
+            boardstudio_model::keymap::validate(keymap).is_ok(),
+            "{name} keymap should validate"
+        );
+        assert_eq!(
+            keymap.layers[0]
+                .bindings
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            switch_ids,
+            "{name} base layer should bind all switches"
+        );
+
+        let mut keycap_doc = doc.clone();
+        keycap_doc
+            .keycaps
+            .as_mut()
+            .expect("stress keycaps")
+            .matrices
+            .insert(
+                "main".into(),
+                boardstudio_model::model::KeycapMatrixSettings {
+                    profile: Some(boardstudio_model::model::KeycapProfile::Cherry),
+                    ..Default::default()
+                },
+            );
+        let keycap_fit = CoreEngine::resolve_keycaps(&keycap_doc, "demo-board", None);
+        assert_eq!(
+            keycap_fit.specs.len(),
+            expected_keys,
+            "{name} keycap specs should cover every switch: {:?}",
+            keycap_fit.findings
+        );
+
+        let (eff_doc, eff_contours) =
+            boardstudio_core_mechanical::mechanical::inputs::effective_document(
+                &doc,
+                &MechanicalTarget::Board {
+                    board_id: "demo-board".into(),
+                },
+            )
+            .unwrap_or_else(|err| panic!("{name} effective_document: {err}"));
+        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{name} case generation must not be blocked: {:?}",
+            assembly.diagnostics
+        );
+        let case_errors: Vec<_> = assembly
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            case_errors.is_empty(),
+            "{name} gasket case should resolve with zero errors: {case_errors:?}"
+        );
+        assert!(
+            !assembly.gasket_supports.is_empty(),
+            "{name} should resolve editable gasket supports"
+        );
+        assert!(
+            boardstudio_core_kernel::case::prepare(&assembly.case).is_ok(),
+            "{name} CaseAssemblyIR must prepare cleanly"
+        );
+    }
+}

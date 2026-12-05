@@ -343,3 +343,35 @@ pub(super) fn default_macro12_keymap(
         macros: vec![],
     }
 }
+
+const STRESS_KEYCODES: &[&str] = &[
+    "ESC", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N0", "MINUS", "EQUAL", "BSPC",
+    "TAB", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "LBKT", "RBKT", "BSLH", "LCTRL", "A",
+    "S", "D", "F", "G", "H", "J", "K", "L", "SEMI", "SQT", "ENTER", "LSHFT", "Z", "X", "C", "V",
+    "B", "N", "M", "COMMA", "DOT", "FSLH", "RSHFT", "LGUI", "LALT", "SPACE", "RALT", "LEFT",
+    "DOWN", "UP", "RIGHT", "DEL",
+];
+
+pub(super) fn default_stress_keymap(
+    document: &ProjectDoc,
+    transforms: &[Transform],
+) -> KeymapConfiguration {
+    let rows = visual_key_rows(document, transforms);
+    let mut base = BTreeMap::new();
+    let mut code_index = 0usize;
+    for row in rows {
+        for id in row {
+            base.insert(id, kp(STRESS_KEYCODES[code_index % STRESS_KEYCODES.len()]));
+            code_index += 1;
+        }
+    }
+    KeymapConfiguration {
+        layers: vec![KeymapLayer {
+            id: "base".into(),
+            name: "Base".into(),
+            bindings: base,
+            sensors: BTreeMap::new(),
+        }],
+        macros: vec![],
+    }
+}

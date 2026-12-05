@@ -12,20 +12,24 @@ mod keymaps;
 #[cfg(test)]
 mod tests;
 
-use keymaps::{default_macro12_keymap, default_split42_keymap, default_studio60_keymap};
+use keymaps::{
+    default_macro12_keymap, default_split42_keymap, default_stress_keymap, default_studio60_keymap,
+};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DemoProject {
     pub(crate) name: &'static str,
     pub(crate) summary: &'static str,
     layout: DemoLayout,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum DemoLayout {
     Split42,
     Studio60,
     Macro12,
+    Stress200,
+    Stress625,
 }
 
 pub(crate) const DEMO_PROJECTS: [DemoProject; 3] = [
@@ -43,6 +47,19 @@ pub(crate) const DEMO_PROJECTS: [DemoProject; 3] = [
         name: "Macro 12",
         summary: "A small 3 × 4 pad for shortcuts and macros.",
         layout: DemoLayout::Macro12,
+    },
+];
+
+pub(crate) const STRESS_DEMO_PROJECTS: [DemoProject; 2] = [
+    DemoProject {
+        name: "Stress 200",
+        summary: "Opt-in 10 × 20 MX gasket-mount stress fixture (200 keys).",
+        layout: DemoLayout::Stress200,
+    },
+    DemoProject {
+        name: "Stress 625",
+        summary: "Opt-in 25 × 25 MX gasket-mount stress fixture (625 keys).",
+        layout: DemoLayout::Stress625,
     },
 ];
 
@@ -459,6 +476,85 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
     Ok(doc)
 }
 
+fn try_stress_grid(name: &str, rows: u32, cols: u32) -> Result<ProjectDoc, String> {
+    let mut shell = demo_shell(name);
+    let switch_def = (*load_generator_definition("ceoloide/switch_mx", false)?).clone();
+    let switch_def_id = switch_def.id.clone();
+    let mcu_def = (*load_generator_definition("ceoloide/mcu_nice_nano", false)?).clone();
+    let mcu_def_id = mcu_def.id.clone();
+    shell.definitions = vec![switch_def, mcu_def];
+
+    let mut b = DemoBuilder::open(shell)?;
+    let origin = Vec2 {
+        x: -((cols.saturating_sub(1)) as f64) * DEMO_PITCH.x * 0.5,
+        y: -((rows.saturating_sub(1)) as f64) * DEMO_PITCH.y * 0.5,
+    };
+    let mut matrix = demo_matrix("main", Some("Main"), rows, cols, origin);
+    matrix.definition_id = switch_def_id;
+    let (mut doc, _) = b.commit(EditOperation::SetMatrix {
+        matrix,
+        definitions: None,
+    })?;
+
+    // Place the controller outboard of the rightmost column, flush with the top edge
+    // so USB-C exits cleanly along +Y without overlapping any switch courtyard.
+    let right_x = ((cols.saturating_sub(1)) as f64) * DEMO_PITCH.x * 0.5;
+    let top_y = ((rows.saturating_sub(1)) as f64) * DEMO_PITCH.y * 0.5;
+    doc.parts.push(Part {
+        id: "mcu-main".into(),
+        reference: "U1".into(),
+        definition_id: mcu_def_id,
+        pose: Pose2 {
+            at: Vec2 {
+                x: right_x + 20.0,
+                y: top_y - 8.0,
+            },
+            rotation: 0.0,
+        },
+        side: Side::Front,
+        keycap: None,
+        outline: None,
+        anchor: None,
+        locked: None,
+        generator_parameters: Default::default(),
+        properties: Default::default(),
+    });
+    if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
+        board.part_ids.push("mcu-main".into());
+    }
+    doc.layouts.push(Layout {
+        id: "layout".into(),
+        name: "Main".into(),
+        board_id: "demo-board".into(),
+        matrix_ids: vec!["main".into()],
+        part_ids: vec!["mcu-main".into()],
+        mirror_link: None,
+    });
+    for feature in &mut doc.outline {
+        if let OutlineFeature::PartEnvelope { part_ids, .. } = feature
+            && !part_ids.iter().any(|existing| existing == "mcu-main")
+        {
+            part_ids.push("mcu-main".into());
+        }
+    }
+    let (_, transforms) = b.commit(EditOperation::ReplaceDocument {
+        document: Box::new(doc),
+    })?;
+    let (mut doc, _) = b.commit(EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: MechanicalTarget::Board {
+                board_id: "demo-board".into(),
+            },
+            change: MechanicalChange::SetArchitecture(Some(floating_pcb_gasket())),
+            mounting_hole: None,
+        }),
+    })?;
+    doc.keymap = Some(default_stress_keymap(&doc, &transforms));
+    doc.keycaps = Some(boardstudio_model::model::KeycapConfiguration::default());
+    doc.revision = 0;
+    Ok(doc)
+}
+
 impl DemoProject {
     /// Build the demo document; a bundled-definition or engine failure is
     /// reported to the caller instead of opening an empty shell.
@@ -486,6 +582,8 @@ impl DemoProject {
                 default_macro12_keymap,
             ),
             DemoLayout::Split42 => try_split42(name),
+            DemoLayout::Stress200 => try_stress_grid(name, 10, 20),
+            DemoLayout::Stress625 => try_stress_grid(name, 25, 25),
         };
         result.map_err(|error| format!("Cannot build the {name} demo: {error}"))
     }

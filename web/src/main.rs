@@ -9,8 +9,14 @@ mod page_suite_tests;
 fn main() {
     #[cfg(all(target_arch = "wasm32", feature = "page"))]
     {
+        boardstudio_web_runtime::perf::record_duration(
+            "bs:boot_main_start",
+            0.0,
+            boardstudio_web_runtime::perf::now(),
+        );
         #[cfg(not(debug_assertions))]
         init_release_tracing();
+        let _boot_launch = boardstudio_web_runtime::perf::PerfSpan::new("bs:boot_launch");
         dioxus::launch(app);
     }
 }
@@ -48,6 +54,14 @@ fn app() -> dioxus::prelude::Element {
         {
             let _ = root.set_attribute("lang", "en");
         }
+    });
+    dioxus::prelude::use_context_provider(|| {
+        let search = web_sys::window()
+            .and_then(|window| window.location().search().ok())
+            .unwrap_or_default();
+        boardstudio_web_workspaces::library::StressFixturesEnabled(
+            boardstudio_web_workspaces::library::stress_fixtures_enabled(&search),
+        )
     });
     shell::App()
 }

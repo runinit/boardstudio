@@ -162,6 +162,100 @@ class BenchWorkspacesTests(unittest.TestCase):
         self.assertIn("ArrowRight", bench.NUDGE_PART_SCRIPT)
         self.assertIn("after !== before", bench.NUDGE_PART_SCRIPT)
 
+    def test_stress_url_and_demo_resolution(self):
+        self.assertEqual(bench.target_url("http://127.0.0.1:4173", stress=False), "http://127.0.0.1:4173/boardstudio/")
+        self.assertEqual(bench.target_url("http://127.0.0.1:4173/", stress=False), "http://127.0.0.1:4173/boardstudio/")
+        self.assertEqual(
+            bench.target_url("http://127.0.0.1:4173", stress=True),
+            "http://127.0.0.1:4173/boardstudio/?fixtures=stress",
+        )
+        self.assertEqual(bench.resolve_demos(), ["Split 42"])
+        self.assertEqual(bench.resolve_demos(stress=True), ["Stress 200", "Stress 625"])
+        self.assertEqual(bench.resolve_demos(demo=["Stress 200"], stress=True), ["Stress 200"])
+        self.assertEqual(
+            bench.resolve_demos(all_demos=True, stress=False),
+            ["Split 42", "Studio 60", "Macro 12"],
+        )
+        self.assertEqual(
+            bench.resolve_demos(all_demos=True, stress=True),
+            ["Split 42", "Studio 60", "Macro 12", "Stress 200", "Stress 625"],
+        )
+        self.assertFalse(bench.stress_enabled_for(stress=False, demos=["Split 42"]))
+        self.assertTrue(bench.stress_enabled_for(stress=True, demos=["Split 42"]))
+        self.assertTrue(bench.stress_enabled_for(stress=False, demos=["Stress 200"]))
+        self.assertTrue(bench.stress_enabled_for(stress=False, demos=["Stress 625"]))
+
+    def test_boot_and_gasket_drag_scenarios_and_probes(self):
+        for scenario in ("default", "boot", "edit-to-case", "gasket-drag", "all"):
+            self.assertIn(scenario, bench.SCENARIOS)
+
+        for token in (
+            "_bg.wasm",
+            "transferSize",
+            "encodedBodySize",
+            "decodedBodySize",
+            "durationMs",
+            "fetchMs",
+            "responseMs",
+            "bs:boot_",
+            "bootSpans",
+            "maxLoafMs",
+            "#library-demo-tray .library-demo-card button",
+        ):
+            self.assertIn(token, bench.MEASURE_BOOT)
+        self.assertNotIn("clearMeasures()", bench.MEASURE_BOOT)
+
+        for token in ("setHandles", "setLivePreview", "pointerdown", "pointermove", "moveStart", "moveEnd"):
+            self.assertIn(token, bench.GASKET_DRAG_PROBE)
+
+    def test_median_rows_preserves_boot_wasm_and_spans(self):
+        def ph(s, c=1, end=10.0, after=False):
+            return {"sum": s, "count": c, "maxEndRelMs": end, "afterEnd": after}
+
+        runs = [
+            [{
+                "phase": "boot", "action": "Cold boot → Library",
+                "raf1Ms": 400.0, "ms": 420.0, "maxLoafMs": 120.0,
+                "bootSpans": {"bs:boot_main_start": ph(150.0, 1, 150.0), "bs:boot_launch": ph(30.0, 1, 180.0)},
+                "wasm": {
+                    "name": "boardstudio-web_bg.wasm",
+                    "transferSize": 2_000_000, "encodedBodySize": 1_999_000, "decodedBodySize": 6_000_000,
+                    "durationMs": 50.0, "fetchMs": 10.0, "responseMs": 40.0,
+                },
+            }],
+            [{
+                "phase": "boot", "action": "Cold boot → Library",
+                "raf1Ms": 440.0, "ms": 460.0, "maxLoafMs": 140.0,
+                "bootSpans": {"bs:boot_main_start": ph(170.0, 1, 170.0), "bs:boot_launch": ph(34.0, 1, 204.0)},
+                "wasm": {
+                    "name": "boardstudio-web_bg.wasm",
+                    "transferSize": 2_000_000, "encodedBodySize": 1_999_000, "decodedBodySize": 6_000_000,
+                    "durationMs": 70.0, "fetchMs": 14.0, "responseMs": 56.0,
+                },
+            }],
+            [{
+                "phase": "boot", "action": "Cold boot → Library",
+                "raf1Ms": 420.0, "ms": 440.0, "maxLoafMs": 130.0,
+                "bootSpans": {"bs:boot_main_start": ph(160.0, 1, 160.0), "bs:boot_launch": ph(32.0, 1, 192.0)},
+                "wasm": {
+                    "name": "boardstudio-web_bg.wasm",
+                    "transferSize": 2_000_000, "encodedBodySize": 1_999_000, "decodedBodySize": 6_000_000,
+                    "durationMs": 60.0, "fetchMs": 12.0, "responseMs": 48.0,
+                },
+            }],
+        ]
+        medians = bench.median_rows(runs)
+        self.assertEqual(len(medians), 1)
+        row = medians[0]
+        self.assertEqual(row["ms"], 440.0)
+        self.assertEqual(row["maxLoafMs"], 130.0)
+        self.assertEqual(row["bootSpans"]["bs:boot_main_start"]["sum"], 160.0)
+        self.assertEqual(row["wasm"]["transferSize"], 2_000_000)
+        self.assertEqual(row["wasm"]["decodedBodySize"], 6_000_000)
+        self.assertEqual(row["wasm"]["durationMs"], 60.0)
+        self.assertEqual(row["wasm"]["fetchMs"], 12.0)
+        self.assertEqual(row["wasm"]["responseMs"], 48.0)
+
 
 if __name__ == "__main__":
     unittest.main()
