@@ -1,5 +1,6 @@
 //! Board-local mesh packet shared by the worker and renderer.
 
+use crate::board::flat_normal_bits;
 use crate::{
     BoardBodyGeometry, BoardLocalGeometry, BoardPrintLayerGeometry, BoardSelectionStrokeGeometry,
 };
@@ -12,7 +13,7 @@ pub struct BoardMeshKey {
     pub fingerprint: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Section {
     offset: u32,
     count: u32,
@@ -21,8 +22,11 @@ struct Section {
 #[derive(Serialize, Deserialize)]
 struct Mesh {
     positions: Section,
-    normals: Section,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    normals: Option<Section>,
     indices: Option<Section>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aabb: Option<[[f32; 3]; 2]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -32,6 +36,8 @@ struct PrintLayer {
     color: [u8; 4],
     roughness: f32,
     metallic: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flat_normal: Option<[f32; 3]>,
     mesh: Mesh,
 }
 
@@ -123,13 +129,15 @@ impl Payload {
     fn mesh(
         &mut self,
         positions: &[[f32; 3]],
-        normals: &[[f32; 3]],
+        normals: Option<&[[f32; 3]]>,
         indices: Option<&[u32]>,
+        aabb: Option<[[f32; 3]; 2]>,
     ) -> Mesh {
         Mesh {
             positions: self.section(positions),
-            normals: self.section(normals),
+            normals: normals.map(|normals| self.section(normals)),
             indices: indices.map(|indices| self.section(indices)),
+            aabb,
         }
     }
 }
@@ -148,9 +156,17 @@ pub fn encode_board_local_geometry(
     )
     .saturating_add(wire_bytes(&geometry.body.colors));
     for layer in &geometry.print_layers {
+        let flat_normal = layer
+            .flat_normal
+            .or_else(|| flat_normal_bits(&layer.normals));
+        let layer_normals: &[[f32; 3]] = if flat_normal.is_some() {
+            &[]
+        } else {
+            &layer.normals
+        };
         bytes = bytes.saturating_add(mesh_bytes(
             &layer.positions,
-            &layer.normals,
+            layer_normals,
             layer.indices.as_deref(),
         ));
     }
@@ -172,27 +188,47 @@ pub fn encode_board_local_geometry(
         key,
         body: payload.mesh(
             &geometry.body.positions,
-            &geometry.body.normals,
+            Some(&geometry.body.normals),
             geometry.body.indices.as_deref(),
+            geometry.body.aabb,
         ),
         colors: payload.section(&geometry.body.colors),
         cap_index_count: geometry.body.cap_index_count,
         print_layers: geometry
             .print_layers
             .iter()
-            .map(|layer| PrintLayer {
-                kind: layer.kind.clone(),
-                layer: layer.layer.clone(),
-                color: layer.color,
-                roughness: layer.roughness,
-                metallic: layer.metallic,
-                mesh: payload.mesh(&layer.positions, &layer.normals, layer.indices.as_deref()),
+            .map(|layer| {
+                let flat_normal = layer
+                    .flat_normal
+                    .or_else(|| flat_normal_bits(&layer.normals));
+                let normals = flat_normal.is_none().then_some(layer.normals.as_slice());
+                PrintLayer {
+                    kind: layer.kind.clone(),
+                    layer: layer.layer.clone(),
+                    color: layer.color,
+                    roughness: layer.roughness,
+                    metallic: layer.metallic,
+                    flat_normal,
+                    mesh: payload.mesh(
+                        &layer.positions,
+                        normals,
+                        layer.indices.as_deref(),
+                        layer.aabb,
+                    ),
+                }
             })
             .collect(),
         selection_strokes: geometry
             .selection_strokes
             .iter()
-            .map(|mesh| payload.mesh(&mesh.positions, &mesh.normals, mesh.indices.as_deref()))
+            .map(|mesh| {
+                payload.mesh(
+                    &mesh.positions,
+                    Some(&mesh.normals),
+                    mesh.indices.as_deref(),
+                    mesh.aabb,
+                )
+            })
             .collect(),
         feature_edge_starts: payload.section(&geometry.feature_edge_starts),
         feature_edge_ends: payload.section(&geometry.feature_edge_ends),
@@ -270,16 +306,45 @@ impl Mesh {
     fn decode(
         self,
         source: &impl BoardMeshSections,
+        flat_normal: Option<[f32; 3]>,
     ) -> Result<BoardSelectionStrokeGeometry, String> {
         let positions = self.positions.floats(source)?;
-        let normals = self.normals.floats(source)?;
+        if let Some([min, max]) = self.aabb
+            && (positions.is_empty()
+                || !min.iter().chain(&max).all(|v| v.is_finite())
+                || min[0] > max[0]
+                || min[1] > max[1]
+                || min[2] > max[2])
+        {
+            return Err("Invalid board mesh bounds".into());
+        }
+        let normals = if let Some(flat) = flat_normal {
+            if !flat.iter().all(|v| v.is_finite()) {
+                return Err("Invalid board mesh flat normal".into());
+            }
+            if let Some(section) = self.normals {
+                let decoded = section.floats::<3>(source)?;
+                if !decoded.is_empty() {
+                    return Err("Invalid board mesh normals".into());
+                }
+            }
+            Vec::new()
+        } else {
+            let normals = self
+                .normals
+                .map(|section| section.floats(source))
+                .transpose()?
+                .unwrap_or_default();
+            if positions.len() != normals.len() {
+                return Err("Invalid board mesh vertices or indices".into());
+            }
+            normals
+        };
         let indices = self.indices.map(|s| s.indices(source)).transpose()?;
-        if positions.len() != normals.len()
-            || indices.as_ref().is_some_and(|indices| {
-                !indices.len().is_multiple_of(3)
-                    || indices.iter().any(|&i| i as usize >= positions.len())
-            })
-            || (indices.is_none() && !positions.len().is_multiple_of(3))
+        if indices.as_ref().is_some_and(|indices| {
+            !indices.len().is_multiple_of(3)
+                || indices.iter().any(|&i| i as usize >= positions.len())
+        }) || (indices.is_none() && !positions.len().is_multiple_of(3))
         {
             return Err("Invalid board mesh vertices or indices".into());
         }
@@ -287,6 +352,7 @@ impl Mesh {
             positions,
             normals,
             indices,
+            aabb: self.aabb,
         })
     }
 }
@@ -482,7 +548,7 @@ impl BoardMeshHeader {
         self,
         source: &impl BoardMeshSections,
     ) -> Result<(BoardMeshKey, BoardLocalGeometry), String> {
-        let body = self.body.decode(source)?;
+        let body = self.body.decode(source, None)?;
         let colors = self.colors.read(source.payload_len(), 4, |offset, count| {
             source.colors(offset, count)
         })?;
@@ -511,7 +577,7 @@ impl BoardMeshHeader {
             .print_layers
             .into_iter()
             .map(|layer| {
-                let mesh = layer.mesh.decode(source)?;
+                let mesh = layer.mesh.decode(source, layer.flat_normal)?;
                 Ok::<_, String>(BoardPrintLayerGeometry {
                     kind: layer.kind,
                     layer: layer.layer,
@@ -520,7 +586,9 @@ impl BoardMeshHeader {
                     metallic: layer.metallic,
                     positions: mesh.positions,
                     normals: mesh.normals,
+                    flat_normal: layer.flat_normal,
                     indices: mesh.indices,
+                    aabb: mesh.aabb,
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -533,12 +601,13 @@ impl BoardMeshHeader {
                     colors,
                     indices: body.indices,
                     cap_index_count: self.cap_index_count,
+                    aabb: body.aabb,
                 },
                 print_layers,
                 selection_strokes: self
                     .selection_strokes
                     .into_iter()
-                    .map(|mesh| mesh.decode(source))
+                    .map(|mesh| mesh.decode(source, None))
                     .collect::<Result<_, _>>()?,
                 feature_edge_starts,
                 feature_edge_ends,
@@ -723,5 +792,98 @@ mod tests {
             h.feature_edge_ends.count = h.feature_edge_ends.count.saturating_sub(1);
         });
         assert!(decode_board_local_geometry(&mismatched_edges).is_err());
+
+        // Legacy header omitting `aabb` and `flat_normal` (with explicit print-layer normals) decodes cleanly.
+        let mut legacy_geom = geometry.clone();
+        legacy_geom.body.aabb = None;
+        for layer in &mut legacy_geom.print_layers {
+            let n = layer.flat_normal.take().unwrap();
+            layer.normals = vec![n; layer.positions.len()];
+            layer.aabb = None;
+        }
+        for stroke in &mut legacy_geom.selection_strokes {
+            stroke.aabb = None;
+        }
+        // Encode via manual legacy-like header (with explicit normals, no flat_normal, no aabb).
+        let mut legacy_payload = Payload::default();
+        let legacy_header = BoardMeshHeader {
+            key: BoardMeshKey {
+                key: "legacy".into(),
+                fingerprint: 1,
+            },
+            body: legacy_payload.mesh(
+                &legacy_geom.body.positions,
+                Some(&legacy_geom.body.normals),
+                legacy_geom.body.indices.as_deref(),
+                None,
+            ),
+            colors: legacy_payload.section(&legacy_geom.body.colors),
+            cap_index_count: legacy_geom.body.cap_index_count,
+            print_layers: legacy_geom
+                .print_layers
+                .iter()
+                .map(|layer| PrintLayer {
+                    kind: layer.kind.clone(),
+                    layer: layer.layer.clone(),
+                    color: layer.color,
+                    roughness: layer.roughness,
+                    metallic: layer.metallic,
+                    flat_normal: None,
+                    mesh: legacy_payload.mesh(
+                        &layer.positions,
+                        Some(&layer.normals),
+                        layer.indices.as_deref(),
+                        None,
+                    ),
+                })
+                .collect(),
+            selection_strokes: legacy_geom
+                .selection_strokes
+                .iter()
+                .map(|s| {
+                    legacy_payload.mesh(&s.positions, Some(&s.normals), s.indices.as_deref(), None)
+                })
+                .collect(),
+            feature_edge_starts: legacy_payload.section(&legacy_geom.feature_edge_starts),
+            feature_edge_ends: legacy_payload.section(&legacy_geom.feature_edge_ends),
+            holes: legacy_geom
+                .holes
+                .iter()
+                .map(|h| legacy_payload.section(h))
+                .collect(),
+        };
+        let lh_bytes = serde_json::to_vec(&legacy_header).unwrap();
+        let lp_start = (4 + lh_bytes.len()).next_multiple_of(4);
+        let mut legacy_pkt = Vec::with_capacity(lp_start + legacy_payload.0.len());
+        legacy_pkt.extend_from_slice(&(lh_bytes.len() as u32).to_le_bytes());
+        legacy_pkt.extend_from_slice(&lh_bytes);
+        legacy_pkt.resize(lp_start, 0);
+        legacy_pkt.extend(legacy_payload.0);
+        let (_, decoded_legacy_2) = decode_board_local_geometry(&legacy_pkt).unwrap();
+        assert_eq!(decoded_legacy_2, legacy_geom);
+        // Flat print-layer optimization omits normal bytes from payload.
+        assert!(packet.len() - payload < legacy_pkt.len() - lp_start);
+        let parsed_header: BoardMeshHeader = serde_json::from_slice(&packet[4..end]).unwrap();
+        assert!(parsed_header.print_layers[0].mesh.normals.is_none());
+        assert_eq!(
+            parsed_header.print_layers[0].flat_normal,
+            Some([0.0, 0.0, 1.0])
+        );
+
+        // Validation rejects non-finite flat_normal, non-empty normals alongside flat_normal, and invalid aabb.
+        let bad_flat = repack_packet_header(&packet, |h| {
+            h.print_layers[0].flat_normal = Some([0.0, 0.0, f32::NAN]);
+        });
+        assert!(decode_board_local_geometry(&bad_flat).is_err());
+
+        let non_empty_normals_with_flat = repack_packet_header(&packet, |h| {
+            h.print_layers[0].mesh.normals = Some(h.print_layers[0].mesh.positions.clone());
+        });
+        assert!(decode_board_local_geometry(&non_empty_normals_with_flat).is_err());
+
+        let bad_aabb = repack_packet_header(&packet, |h| {
+            h.body.aabb = Some([[10.0, 0.0, 0.0], [0.0, 1.0, 1.0]]);
+        });
+        assert!(decode_board_local_geometry(&bad_aabb).is_err());
     }
 }

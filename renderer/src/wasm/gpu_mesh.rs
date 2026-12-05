@@ -9,7 +9,9 @@
 //! - vertex colours as four normalized-on-the-GPU `u8` channels (4 bytes per
 //!   vertex), linearized in the vertex shader exactly as `Srgba::to_linear_srgb`.
 
+use super::scene::RawBoardMesh;
 use super::*;
+use boardstudio_board_mesh::flat_normal_bits;
 use three_d::{ElementBuffer, TriangleBuffer};
 
 const VERTEX_SOURCE: &str = "
@@ -46,11 +48,25 @@ void main() {
 }
 ";
 
+enum Vec3Buffer {
+    Vec3(VertexBuffer<Vec3>),
+    Array(VertexBuffer<[f32; 3]>),
+}
+
+impl Vec3Buffer {
+    fn use_attribute(&self, program: &Program, name: &str) {
+        match self {
+            Self::Vec3(buffer) => program.use_vertex_attribute(name, buffer),
+            Self::Array(buffer) => program.use_vertex_attribute(name, buffer),
+        }
+    }
+}
+
 pub(super) struct GpuMesh {
     context: three_d::core::Context,
-    positions: VertexBuffer<Vec3>,
+    positions: Vec3Buffer,
     /// `None` when every normal equals `flat_normal`.
-    normals: Option<VertexBuffer<Vec3>>,
+    normals: Option<Vec3Buffer>,
     flat_normal: Vec3,
     colors: Option<VertexBuffer<[u8; 4]>>,
     indices: TriangleBuffer,
@@ -69,22 +85,29 @@ pub(super) fn flat_normal(normals: &[Vec3]) -> Option<Vec3> {
         .then_some(first)
 }
 
+fn triangle_buffer_from_u32(
+    context: &three_d::core::Context,
+    indices: &[u32],
+    vertices: usize,
+) -> TriangleBuffer {
+    if vertices < usize::from(u16::MAX) {
+        let narrow = indices
+            .iter()
+            .map(|&index| index as u16)
+            .collect::<Vec<_>>();
+        TriangleBuffer::IndexedU16(ElementBuffer::new_with_data(context, &narrow))
+    } else {
+        TriangleBuffer::IndexedU32(ElementBuffer::new_with_data(context, indices))
+    }
+}
+
 fn triangle_buffer(
     context: &three_d::core::Context,
     mesh: &CpuMesh,
     vertices: usize,
 ) -> TriangleBuffer {
     match &mesh.indices {
-        Indices::U32(indices) if vertices < usize::from(u16::MAX) => {
-            let narrow = indices
-                .iter()
-                .map(|&index| index as u16)
-                .collect::<Vec<_>>();
-            TriangleBuffer::IndexedU16(ElementBuffer::new_with_data(context, &narrow))
-        }
-        Indices::U32(indices) => {
-            TriangleBuffer::IndexedU32(ElementBuffer::new_with_data(context, indices))
-        }
+        Indices::U32(indices) => triangle_buffer_from_u32(context, indices, vertices),
         Indices::U16(indices) => {
             TriangleBuffer::IndexedU16(ElementBuffer::new_with_data(context, indices))
         }
@@ -97,6 +120,23 @@ fn triangle_buffer(
     }
 }
 
+fn aabb_from_raw_positions(positions: &[[f32; 3]]) -> AxisAlignedBoundingBox {
+    if positions.is_empty() {
+        return AxisAlignedBoundingBox::EMPTY;
+    }
+    let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut high = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &[x, y, z] in positions {
+        low.x = low.x.min(x);
+        low.y = low.y.min(y);
+        low.z = low.z.min(z);
+        high.x = high.x.max(x);
+        high.y = high.y.max(y);
+        high.z = high.z.max(z);
+    }
+    AxisAlignedBoundingBox::new_with_positions(&[low, high])
+}
+
 impl GpuMesh {
     pub(super) fn new(context: &three_d::core::Context, mesh: &CpuMesh) -> Self {
         let positions = mesh_positions(mesh);
@@ -105,12 +145,56 @@ impl GpuMesh {
         let colors = upload_colors(context, colors);
         Self {
             context: context.clone(),
-            positions: VertexBuffer::new_with_data(context, positions),
+            positions: Vec3Buffer::Vec3(VertexBuffer::new_with_data(context, positions)),
             normals,
             flat_normal: flat,
             colors,
             indices: triangle_buffer(context, mesh, positions.len()),
             aabb: AxisAlignedBoundingBox::new_with_positions(positions),
+            transformation: Mat4::identity(),
+        }
+    }
+
+    pub(super) fn from_raw(context: &three_d::core::Context, raw: &RawBoardMesh) -> Self {
+        let (normals, flat_normal) = if let Some(flat) = raw.flat_normal {
+            (None, Vec3::from(flat))
+        } else if let Some(flat) = flat_normal_bits(&raw.normals) {
+            (None, Vec3::from(flat))
+        } else if raw.normals.is_empty() {
+            (None, Vec3::new(0.0, 0.0, 1.0))
+        } else {
+            (
+                Some(Vec3Buffer::Array(VertexBuffer::new_with_data(
+                    context,
+                    &raw.normals,
+                ))),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+        };
+        let colors = raw
+            .colors
+            .as_deref()
+            .map(|bytes| VertexBuffer::new_with_data(context, bytes));
+        let indices = match &raw.indices {
+            Some(indices) => triangle_buffer_from_u32(context, indices, raw.positions.len()),
+            None => TriangleBuffer::Unindexed {
+                number_of_vertices: raw.positions.len() as u32,
+            },
+        };
+        let aabb = match raw.aabb {
+            Some([min, max]) => {
+                AxisAlignedBoundingBox::new_with_positions(&[Vec3::from(min), Vec3::from(max)])
+            }
+            None => aabb_from_raw_positions(&raw.positions),
+        };
+        Self {
+            context: context.clone(),
+            positions: Vec3Buffer::Array(VertexBuffer::new_with_data(context, &raw.positions)),
+            normals,
+            flat_normal,
+            colors,
+            indices,
+            aabb,
             transformation: Mat4::identity(),
         }
     }
@@ -125,22 +209,13 @@ impl GpuMesh {
     ) -> Self {
         let (normals, flat) = split_normals(context, normals);
         let colors = upload_colors(context, colors);
-        let triangle_buf = if positions.len() < usize::from(u16::MAX) {
-            let narrow = indices
-                .iter()
-                .map(|&index| index as u16)
-                .collect::<Vec<_>>();
-            TriangleBuffer::IndexedU16(ElementBuffer::new_with_data(context, &narrow))
-        } else {
-            TriangleBuffer::IndexedU32(ElementBuffer::new_with_data(context, indices))
-        };
         Self {
             context: context.clone(),
-            positions: VertexBuffer::new_with_data(context, positions),
+            positions: Vec3Buffer::Vec3(VertexBuffer::new_with_data(context, positions)),
             normals,
             flat_normal: flat,
             colors,
-            indices: triangle_buf,
+            indices: triangle_buffer_from_u32(context, indices, positions.len()),
             aabb,
             transformation: Mat4::identity(),
         }
@@ -182,12 +257,14 @@ impl GpuMesh {
 fn split_normals(
     context: &three_d::core::Context,
     normals: Option<&[Vec3]>,
-) -> (Option<VertexBuffer<Vec3>>, Vec3) {
+) -> (Option<Vec3Buffer>, Vec3) {
     match normals {
         Some(normals) => match flat_normal(normals) {
             Some(flat) => (None, flat),
             None => (
-                Some(VertexBuffer::new_with_data(context, normals)),
+                Some(Vec3Buffer::Vec3(VertexBuffer::new_with_data(
+                    context, normals,
+                ))),
                 Vec3::new(0.0, 0.0, 1.0),
             ),
         },
@@ -233,11 +310,11 @@ impl Geometry for GpuMesh {
         program.use_uniform("modelMatrix", self.transformation);
         program.use_uniform_if_required("flatNormal", self.flat_normal);
         program.use_uniform_if_required("useFlatNormal", i32::from(self.normals.is_none()));
-        program.use_vertex_attribute("position", &self.positions);
+        self.positions.use_attribute(program, "position");
         if let Some(normals) = &self.normals
             && program.requires_attribute("normal")
         {
-            program.use_vertex_attribute("normal", normals);
+            normals.use_attribute(program, "normal");
         }
         if let Some(colors) = &self.colors
             && program.requires_attribute("color")

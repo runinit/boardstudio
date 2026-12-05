@@ -46,6 +46,7 @@ pub struct BoardBodyGeometry {
     pub colors: Vec<[u8; 4]>,
     pub indices: Option<Vec<u32>>,
     pub cap_index_count: u32,
+    pub aabb: Option<[[f32; 3]; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,7 +58,9 @@ pub struct BoardPrintLayerGeometry {
     pub metallic: f32,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    pub flat_normal: Option<[f32; 3]>,
     pub indices: Option<Vec<u32>>,
+    pub aabb: Option<[[f32; 3]; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +68,7 @@ pub struct BoardSelectionStrokeGeometry {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Option<Vec<u32>>,
+    pub aabb: Option<[[f32; 3]; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +84,34 @@ pub struct BoardLocalGeometry {
 #[inline]
 pub fn srgba_bytes(color: [f32; 4]) -> [u8; 4] {
     color.map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+pub(crate) fn positions_aabb(positions: &[[f32; 3]]) -> Option<[[f32; 3]; 2]> {
+    if positions.is_empty() {
+        return None;
+    }
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for p in positions {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(p[axis]);
+            max[axis] = max[axis].max(p[axis]);
+        }
+    }
+    (min.iter().all(|v| v.is_finite()) && max.iter().all(|v| v.is_finite())).then_some([min, max])
+}
+
+pub fn flat_normal_bits(normals: &[[f32; 3]]) -> Option<[f32; 3]> {
+    let &first = normals.first()?;
+    if !first.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let bits = |v: [f32; 3]| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
+    let first_bits = bits(first);
+    normals
+        .iter()
+        .all(|&n| bits(n) == first_bits)
+        .then_some(first)
 }
 
 /// The board body's (face, edge) colours. Layout 3D mode uses OpenDesign's
@@ -166,6 +198,7 @@ pub fn build_board_local_geometry_with_hooks(
         let (mesh, cap_index_count) = board_mesh_with_cap_indices(&contour_refs, input.thickness)?;
         let colors = board_body_colors(&mesh.normals, board_style, theme);
         let indices = omit_sequential_indices(mesh.positions.len(), mesh.indices);
+        let aabb = positions_aabb(&mesh.positions);
         hooks.measure("bs:board_body_mesh", t0);
         BoardBodyGeometry {
             positions: mesh.positions,
@@ -173,6 +206,7 @@ pub fn build_board_local_geometry_with_hooks(
             colors,
             indices,
             cap_index_count,
+            aabb,
         }
     };
 
@@ -365,7 +399,9 @@ pub fn build_board_local_geometry_with_hooks(
                         metallic,
                         positions,
                         normals,
+                        flat_normal: None,
                         indices: None,
+                        aabb: None,
                     },
                     indices,
                 ));
@@ -396,6 +432,12 @@ pub fn build_board_local_geometry_with_hooks(
         .into_iter()
         .map(|(mut layer, indices)| {
             layer.indices = omit_sequential_indices(layer.positions.len(), indices);
+            layer.aabb = positions_aabb(&layer.positions);
+            layer.flat_normal = flat_normal_bits(&layer.normals);
+            if layer.flat_normal.is_some() {
+                layer.normals.clear();
+                layer.normals.shrink_to_fit();
+            }
             layer
         })
         .collect();
@@ -415,10 +457,12 @@ pub fn build_board_local_geometry_with_hooks(
                 continue;
             };
             let indices = omit_sequential_indices(outline.positions.len(), outline.indices);
+            let aabb = positions_aabb(&outline.positions);
             strokes.push(BoardSelectionStrokeGeometry {
                 positions: outline.positions,
                 normals: outline.normals,
                 indices,
+                aabb,
             });
         }
         hooks.measure("bs:board_selection", t0);
@@ -619,6 +663,10 @@ mod tests {
         assert_eq!(cu.indices, mask.indices);
         assert_eq!(cu.positions.len(), mask.positions.len());
         assert_eq!(cu.normals, mask.normals);
+        assert_eq!(cu.flat_normal, Some([0.0, 0.0, 1.0]));
+        assert_eq!(cu.flat_normal, mask.flat_normal);
+        assert!(cu.aabb.is_some());
+        assert!(mask.aabb.is_some());
         for (a, b) in cu.positions.iter().zip(&mask.positions) {
             assert_eq!([a[0], a[1]], [b[0], b[1]]);
             assert_ne!(a[2], b[2]);

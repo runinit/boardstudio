@@ -3113,3 +3113,632 @@ fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpand
     );
     renderer.dispose();
 }
+
+#[wasm_bindgen_test]
+fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and_selection() {
+    let (width, height) = (320_u32, 240_u32);
+    let canvas = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .create_element("canvas")
+        .unwrap()
+        .dyn_into::<HtmlCanvasElement>()
+        .unwrap();
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let mut renderer = Renderer::new(canvas).unwrap();
+    renderer.resize(width, height);
+
+    let quad = |cx: f32, cy: f32, z: f32, half: f32| -> [f32; 18] {
+        [
+            cx - half,
+            cy - half,
+            z,
+            cx + half,
+            cy - half,
+            z,
+            cx + half,
+            cy + half,
+            z,
+            cx - half,
+            cy - half,
+            z,
+            cx + half,
+            cy + half,
+            z,
+            cx - half,
+            cy + half,
+            z,
+        ]
+    };
+    let quad_normals = [0., 0., 1.].repeat(6);
+    let center = |idx: usize| -> (f32, f32) {
+        (
+            (idx % 3) as f32 * 12.0 - 12.0,
+            (idx / 3) as f32 * 12.0 - 12.0,
+        )
+    };
+    let mut bodies = Vec::new();
+    for idx in 0..9 {
+        let (cx, cy) = center(idx);
+        let sw = js_mesh_entry(
+            &format!("sw{idx}"),
+            &quad(cx, cy, 2.5, 3.5),
+            Some(&quad_normals),
+            None,
+        );
+        js_set(&sw, "color", &"#8c98a8".into());
+        bodies.push(sw.into());
+    }
+    // Singleton unique-color body remains unbatched alongside the 9-switch batch.
+    let unique = js_mesh_entry(
+        "unique-sw",
+        &quad(24., 0., 2.5, 3.0),
+        Some(&quad_normals),
+        None,
+    );
+    js_set(&unique, "color", &"#334155".into());
+    bodies.push(unique.into());
+
+    // Empty mechanicalStack (Layout 3D / Keycaps 3D).
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("boardStyle", "layout".into()),
+        ("view", "assembled".into()),
+        ("board", js_rect_board(1.6, -24., -24., 32., 24.).into()),
+        ("bodies", js_arr(bodies).into()),
+    ]);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    assert_eq!(
+        renderer.batches.len(),
+        1,
+        "repeated procedural switch housings should batch into 1 MeshBatch even with empty mechanicalStack"
+    );
+    assert_eq!(renderer.batches[0].members.len(), 9);
+    assert!(
+        !renderer.batches[0]
+            .render_object
+            .groups
+            .iter()
+            .any(|g| g == "Models"),
+        "empty-stack ComponentBody batch must not gain Models group"
+    );
+    assert!(
+        renderer.objects.iter().any(|o| o.id == "unique-sw"),
+        "singleton body must stay unbatched"
+    );
+
+    renderer.view("top");
+    let pick_world = |renderer: &Renderer, x: f32, y: f32, z: f32| {
+        let p = renderer.project_points(&[x, y, z]).to_vec();
+        assert_eq!(p[2], 1.0);
+        renderer.pick(p[0], p[1])
+    };
+    let (c0x, c0y) = center(0);
+    let (c4x, c4y) = center(4);
+    assert_eq!(pick_world(&renderer, c0x, c0y, 2.5).as_deref(), Some("sw0"));
+    assert_eq!(pick_world(&renderer, c4x, c4y, 2.5).as_deref(), Some("sw4"));
+
+    // hidden: ["Models"] must NOT hide Layout 3D switch housings when stack is empty.
+    renderer
+        .set_state(js_obj([("hidden", js_arr(["Models".into()]).into())]).into())
+        .unwrap();
+    assert!(renderer.batches[0].render_object.visible);
+    assert_eq!(pick_world(&renderer, c0x, c0y, 2.5).as_deref(), Some("sw0"));
+
+    // Selecting one batched switch tints only that override; selecting "Models" tints nothing.
+    renderer
+        .set_state(js_obj([("selectedIds", js_arr(["Models".into()]).into())]).into())
+        .unwrap();
+    assert!(renderer.batches[0].overrides.is_empty());
+
+    renderer
+        .set_state(js_obj([("selectedIds", js_arr(["sw2".into()]).into())]).into())
+        .unwrap();
+    assert_eq!(renderer.batches[0].overrides.len(), 1);
+    let ov = renderer.batches[0].overrides.values().next().unwrap();
+    assert_eq!(ov.id, "sw2");
+    assert_ne!(ov.object.material.physical.albedo, ov.base_color);
+    assert_eq!(
+        renderer.batches[0]
+            .render_object
+            .object
+            .material
+            .physical
+            .albedo,
+        renderer.batches[0].render_object.base_color
+    );
+
+    // Clear selection and verify live preview drag masking works on empty-stack ComponentBody batch.
+    renderer
+        .set_state(js_obj([("selectedIds", js_arr([]).into())]).into())
+        .unwrap();
+    let frame = js_frame(&["sw0"], &js_translation_matrices(1, 0., 25., 0.));
+    renderer.set_live_preview(frame.into()).unwrap();
+    assert_eq!(renderer.batches[0].overrides.len(), 1);
+    assert_ne!(pick_world(&renderer, c0x, c0y, 2.5).as_deref(), Some("sw0"));
+    assert_eq!(
+        pick_world(&renderer, c0x, c0y + 25.0, 2.5).as_deref(),
+        Some("sw0")
+    );
+    renderer.set_live_preview(JsValue::NULL).unwrap();
+
+    // patchBodies adding a non-empty mechanicalStack splits out a body that becomes a named stack layer
+    // and refreshes groups for the rest cleanly.
+    let patch = js_obj([
+        ("revision", 2.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        (
+            "mechanicalStack",
+            js_stack(&[("pcb", 0., 1.6), ("sw0", 2.0, 1.0)]),
+        ),
+    ]);
+    assert!(renderer.patch_bodies(patch.into()).unwrap());
+    assert!(
+        renderer.objects.iter().any(|o| o.id == "sw0"),
+        "member promoted to named stack layer must leave ComponentBody batch"
+    );
+    renderer.dispose();
+}
+
+#[wasm_bindgen_test]
+fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_validate() {
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+
+    // Simple unit quad mesh template at z=0.
+    let quad_pos: [f32; 18] = [
+        -2., -2., 0., 2., -2., 0., 2., 2., 0., -2., -2., 0., 2., 2., 0., -2., 2., 0.,
+    ];
+    let quad_norm = [0., 0., 1.].repeat(6);
+
+    // Combine 1 sparse board.model ("m_sparse") + 2 packedModels ("m_front", "m_back").
+    let sparse_board_model = js_obj([
+        ("id", "m_sparse".into()),
+        ("reference", "D1".into()),
+        ("path", "diode.wrl".into()),
+        (
+            "pose",
+            js_obj([("at", js_point(0., 0.)), ("rotation", 0.into())]).into(),
+        ),
+        ("side", "front".into()),
+        ("offset", js_vec3(0., 0., 1.)),
+        ("rotation", js_vec3(0., 0., 0.)),
+        ("scale", js_vec3(1., 1., 1.)),
+    ]);
+    #[rustfmt::skip]
+    let packed_transforms: [f32; 24] = [
+        // m_front at (0, 0) front z=1.6 + 1.0 = 2.6
+        0., 0., 0.,  0., 0., 1.,  0., 0., 0.,  1., 1., 1.,
+        // m_back at (10, 0) back z=0 - 1.0 = -1.0
+        10., 0., 0.,  0., 0., 1.,  0., 0., 0.,  1., 1., 1.,
+    ];
+    let packed_board_models = js_obj([
+        ("count", 2.into()),
+        ("ids", "m_front\0m_back".into()),
+        ("references", "SW1\0SW2".into()),
+        ("pathTable", js_arr(["sw.wrl".into()]).into()),
+        (
+            "pathIndices",
+            js_sys::Uint32Array::from(&[0_u32, 0_u32][..]).into(),
+        ),
+        ("sides", js_sys::Uint8Array::from(&[0_u8, 1_u8][..]).into()),
+        (
+            "transforms",
+            Float32Array::from(&packed_transforms[..]).into(),
+        ),
+    ]);
+    let board = js_rect_board(1.6, -20., -20., 20., 20.);
+    js_set(
+        &board,
+        "models",
+        &js_arr([sparse_board_model.into()]).into(),
+    );
+    js_set(&board, "packedModels", &packed_board_models.into());
+
+    // Interleave packedTemplateModels (slots [0, 2]) with sparse model ("m_sparse" -> slot 1).
+    // Both m_front (slot 0) and m_sparse (slot 1) sit at exact same world coords (0, 0, 2.6):
+    // m_front must win equal-depth pick tie because slot 0 < slot 1!
+    let sparse_loaded_model = js_obj([
+        ("id", "m_sparse".into()),
+        ("mesh", js_obj([("templateId", 7.into())]).into()),
+    ]);
+    let packed_template_models = js_obj([
+        ("count", 2.into()),
+        (
+            "slots",
+            js_sys::Uint32Array::from(&[0_u32, 2_u32][..]).into(),
+        ),
+        (
+            "templateIds",
+            js_sys::Uint32Array::from(&[7_u32, 7_u32][..]).into(),
+        ),
+        ("ids", "m_front\0m_back".into()),
+        ("names", "\0".into()),
+        ("colorTable", js_arr([]).into()),
+        (
+            "colorIndices",
+            js_sys::Uint32Array::from(&[u32::MAX, u32::MAX][..]).into(),
+        ),
+        ("explosionGroupTable", js_arr([]).into()),
+        (
+            "explosionGroupIndices",
+            js_sys::Uint32Array::from(&[u32::MAX, u32::MAX][..]).into(),
+        ),
+    ]);
+
+    // Interleave packedTemplateBodies (slots [0, 2] at z=4) with sparse body ("b_sparse" -> slot 1 at z=4).
+    // All 3 coincide at (x=-10, y=0, z=4) via template 7 shifted by... wait: use distinct sparse at slot 1
+    // and packed at slots 0, 2 at exact same local quad so slot 0 ("b_first") wins over slot 1 ("b_sparse")
+    // and slot 1 ("b_sparse") wins over slot 2 ("b_last") when slot 0 is hidden!
+    let mut b_sparse_pos = quad_pos;
+    for p in b_sparse_pos.as_chunks_mut::<3>().0 {
+        p[0] -= 10.0;
+        p[2] = 4.0;
+    }
+    let b_sparse = js_mesh_entry("b_sparse", &b_sparse_pos, Some(&quad_norm), None);
+    js_set(&b_sparse, "color", &"#e2e8f0".into());
+
+    let packed_body_pos = b_sparse_pos;
+    let mesh_templates = js_arr([
+        js_obj([
+            ("id", 7.into()),
+            ("positions", Float32Array::from(&quad_pos[..]).into()),
+            ("normals", Float32Array::from(&quad_norm[..]).into()),
+        ])
+        .into(),
+        js_obj([
+            ("id", 8.into()),
+            ("positions", Float32Array::from(&packed_body_pos[..]).into()),
+            ("normals", Float32Array::from(&quad_norm[..]).into()),
+        ])
+        .into(),
+    ]);
+    let packed_template_bodies = js_obj([
+        ("count", 2.into()),
+        (
+            "slots",
+            js_sys::Uint32Array::from(&[0_u32, 2_u32][..]).into(),
+        ),
+        (
+            "templateIds",
+            js_sys::Uint32Array::from(&[8_u32, 8_u32][..]).into(),
+        ),
+        ("ids", "b_first\0b_last".into()),
+        ("names", "First\0".into()),
+        ("colorTable", js_arr(["#e2e8f0".into()]).into()),
+        (
+            "colorIndices",
+            js_sys::Uint32Array::from(&[0_u32, u32::MAX][..]).into(),
+        ),
+        ("explosionGroupTable", js_arr(["g1".into()]).into()),
+        (
+            "explosionGroupIndices",
+            js_sys::Uint32Array::from(&[u32::MAX, 0_u32][..]).into(),
+        ),
+    ]);
+
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("theme", "light".into()),
+        ("view", "assembled".into()),
+        ("board", board.into()),
+        ("meshTemplates", mesh_templates.into()),
+        ("models", js_arr([sparse_loaded_model.into()]).into()),
+        ("packedTemplateModels", packed_template_models.into()),
+        ("bodies", js_arr([b_sparse.into()]).into()),
+        ("packedTemplateBodies", packed_template_bodies.into()),
+    ]);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    renderer.view("top");
+
+    let pick_world = |renderer: &Renderer, x: f32, y: f32, z: f32| {
+        let p = renderer.project_points(&[x, y, z]).to_vec();
+        assert_eq!(p[2], 1.0);
+        renderer.pick(p[0], p[1])
+    };
+    // Model equal-depth tie: slot 0 ("SW1", m_front) beats slot 1 ("D1", m_sparse).
+    assert_eq!(pick_world(&renderer, 0., 0., 2.6).as_deref(), Some("SW1"));
+    // Body equal-depth tie: slot 0 ("b_first") beats slot 1 ("b_sparse").
+    assert_eq!(
+        pick_world(&renderer, -10., 0., 4.0).as_deref(),
+        Some("b_first")
+    );
+    // Hiding b_first lets slot 1 ("b_sparse") beat slot 2 ("b_last").
+    renderer
+        .set_state(js_obj([("hidden", js_arr(["b_first".into()]).into())]).into())
+        .unwrap();
+    assert_eq!(
+        pick_world(&renderer, -10., 0., 4.0).as_deref(),
+        Some("b_sparse")
+    );
+    // Verify packed explosion_group ("g1") and empty color fallback were unpacked accurately.
+    let b_last = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "b_last")
+        .expect("b_last body");
+    assert_eq!(
+        b_last
+            .body
+            .as_ref()
+            .and_then(|b| b.explosion_group.as_deref()),
+        Some("g1")
+    );
+    let b_first = renderer
+        .objects
+        .iter()
+        .find(|o| o.id == "b_first")
+        .expect("b_first body");
+    assert_eq!(
+        b_first.body.as_ref().map(|b| b.name.as_str()),
+        Some("First")
+    );
+
+    // Empty packed (count == 0 with "") must succeed cleanly.
+    let empty_packed_scene = js_obj([
+        ("revision", 2.into()),
+        (
+            "board",
+            {
+                let b = js_rect_board(1.6, -10., -10., 10., 10.);
+                js_set(
+                    &b,
+                    "packedModels",
+                    &js_obj([
+                        ("count", 0.into()),
+                        ("ids", "".into()),
+                        ("references", "".into()),
+                        ("pathTable", js_arr([]).into()),
+                        (
+                            "pathIndices",
+                            js_sys::Uint32Array::new_with_length(0).into(),
+                        ),
+                        ("sides", js_sys::Uint8Array::new_with_length(0).into()),
+                        ("transforms", Float32Array::new_with_length(0).into()),
+                    ])
+                    .into(),
+                );
+                b
+            }
+            .into(),
+        ),
+        (
+            "packedTemplateBodies",
+            js_obj([
+                ("count", 0.into()),
+                ("slots", js_sys::Uint32Array::new_with_length(0).into()),
+                (
+                    "templateIds",
+                    js_sys::Uint32Array::new_with_length(0).into(),
+                ),
+                ("ids", "".into()),
+                ("names", "".into()),
+                ("colorTable", js_arr([]).into()),
+                (
+                    "colorIndices",
+                    js_sys::Uint32Array::new_with_length(0).into(),
+                ),
+                ("explosionGroupTable", js_arr([]).into()),
+                (
+                    "explosionGroupIndices",
+                    js_sys::Uint32Array::new_with_length(0).into(),
+                ),
+            ])
+            .into(),
+        ),
+    ]);
+    assert!(renderer.set_scene(empty_packed_scene.into()).unwrap());
+
+    // Strict validation rejections: bad pathIndex, bad side, bad colorIndex, non-increasing slots,
+    // out-of-range slot, count=0 with non-empty ids, and mismatched segment count.
+    let bad_path_scene = js_obj([
+        ("revision", 3.into()),
+        (
+            "board",
+            {
+                let b = js_rect_board(1.6, -10., -10., 10., 10.);
+                js_set(
+                    &b,
+                    "packedModels",
+                    &js_obj([
+                        ("count", 1.into()),
+                        ("ids", "m0".into()),
+                        ("references", "R0".into()),
+                        ("pathTable", js_arr([]).into()),
+                        (
+                            "pathIndices",
+                            js_sys::Uint32Array::from(&[0_u32][..]).into(),
+                        ),
+                        ("sides", js_sys::Uint8Array::from(&[0_u8][..]).into()),
+                        ("transforms", Float32Array::from(&[0.0_f32; 12][..]).into()),
+                    ])
+                    .into(),
+                );
+                b
+            }
+            .into(),
+        ),
+    ]);
+    assert!(renderer.set_scene(bad_path_scene.into()).is_err());
+
+    let bad_side_scene = js_obj([
+        ("revision", 3.into()),
+        (
+            "board",
+            {
+                let b = js_rect_board(1.6, -10., -10., 10., 10.);
+                js_set(
+                    &b,
+                    "packedModels",
+                    &js_obj([
+                        ("count", 1.into()),
+                        ("ids", "m0".into()),
+                        ("references", "R0".into()),
+                        ("pathTable", js_arr(["p.wrl".into()]).into()),
+                        (
+                            "pathIndices",
+                            js_sys::Uint32Array::from(&[0_u32][..]).into(),
+                        ),
+                        ("sides", js_sys::Uint8Array::from(&[2_u8][..]).into()),
+                        ("transforms", Float32Array::from(&[0.0_f32; 12][..]).into()),
+                    ])
+                    .into(),
+                );
+                b
+            }
+            .into(),
+        ),
+    ]);
+    assert!(renderer.set_scene(bad_side_scene.into()).is_err());
+
+    let make_bad_bodies_scene = |slots: &[u32], ids: &str, color_idx: u32| -> JsValue {
+        js_obj([
+            ("revision", 3.into()),
+            ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+            (
+                "packedTemplateBodies",
+                js_obj([
+                    ("count", (slots.len() as u32).into()),
+                    ("slots", js_sys::Uint32Array::from(slots).into()),
+                    (
+                        "templateIds",
+                        js_sys::Uint32Array::from(vec![7_u32; slots.len()].as_slice()).into(),
+                    ),
+                    ("ids", ids.into()),
+                    (
+                        "names",
+                        (if slots.is_empty() {
+                            "".to_owned()
+                        } else {
+                            "\0".repeat(slots.len() - 1)
+                        })
+                        .into(),
+                    ),
+                    ("colorTable", js_arr(["#ffffff".into()]).into()),
+                    (
+                        "colorIndices",
+                        js_sys::Uint32Array::from(vec![color_idx; slots.len()].as_slice()).into(),
+                    ),
+                    ("explosionGroupTable", js_arr([]).into()),
+                    (
+                        "explosionGroupIndices",
+                        js_sys::Uint32Array::from(vec![u32::MAX; slots.len()].as_slice()).into(),
+                    ),
+                ])
+                .into(),
+            ),
+        ])
+        .into()
+    };
+    assert!(
+        renderer
+            .set_scene(make_bad_bodies_scene(&[0, 0], "a\0b", u32::MAX))
+            .is_err(),
+        "non-increasing slots must fail"
+    );
+    assert!(
+        renderer
+            .set_scene(make_bad_bodies_scene(&[0, 5], "a\0b", u32::MAX))
+            .is_err(),
+        "out-of-range slot must fail"
+    );
+    assert!(
+        renderer
+            .set_scene(make_bad_bodies_scene(&[0], "a", 1))
+            .is_err(),
+        "out-of-range colorIndex must fail"
+    );
+    assert!(
+        renderer
+            .set_scene(make_bad_bodies_scene(&[], "nonempty", u32::MAX))
+            .is_err(),
+        "count=0 with non-empty ids must fail"
+    );
+
+    // Detached ArrayBuffer checks on Uint32Array and Uint8Array.
+    if let Ok(transfer) = js_sys::Function::new_with_args(
+        "buf",
+        "return typeof buf.transfer === 'function' ? (buf.transfer(), true) : false;",
+    )
+    .call1(&JsValue::NULL, &js_sys::ArrayBuffer::new(4))
+        && transfer.as_bool() == Some(true)
+    {
+        let detached_u32 = js_sys::Uint32Array::from(&[0_u32][..]);
+        let _ = js_sys::Function::new_with_args("buf", "buf.transfer()")
+            .call1(&JsValue::NULL, &detached_u32.buffer());
+        let detached_slot_scene = js_obj([
+            ("revision", 4.into()),
+            ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
+            (
+                "packedTemplateBodies",
+                js_obj([
+                    ("count", 1.into()),
+                    ("slots", detached_u32.into()),
+                    (
+                        "templateIds",
+                        js_sys::Uint32Array::from(&[7_u32][..]).into(),
+                    ),
+                    ("ids", "a".into()),
+                    ("names", "".into()),
+                    ("colorTable", js_arr([]).into()),
+                    (
+                        "colorIndices",
+                        js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
+                    ),
+                    ("explosionGroupTable", js_arr([]).into()),
+                    (
+                        "explosionGroupIndices",
+                        js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
+                    ),
+                ])
+                .into(),
+            ),
+        ]);
+        assert!(
+            renderer.set_scene(detached_slot_scene.into()).is_err(),
+            "detached Uint32Array must be rejected"
+        );
+
+        let detached_u8 = js_sys::Uint8Array::from(&[0_u8][..]);
+        let _ = js_sys::Function::new_with_args("buf", "buf.transfer()")
+            .call1(&JsValue::NULL, &detached_u8.buffer());
+        let detached_side_scene = js_obj([
+            ("revision", 4.into()),
+            (
+                "board",
+                {
+                    let b = js_rect_board(1.6, -10., -10., 10., 10.);
+                    js_set(
+                        &b,
+                        "packedModels",
+                        &js_obj([
+                            ("count", 1.into()),
+                            ("ids", "m0".into()),
+                            ("references", "R0".into()),
+                            ("pathTable", js_arr(["p.wrl".into()]).into()),
+                            (
+                                "pathIndices",
+                                js_sys::Uint32Array::from(&[0_u32][..]).into(),
+                            ),
+                            ("sides", detached_u8.into()),
+                            ("transforms", Float32Array::from(&[0.0_f32; 12][..]).into()),
+                        ])
+                        .into(),
+                    );
+                    b
+                }
+                .into(),
+            ),
+        ]);
+        assert!(
+            renderer.set_scene(detached_side_scene.into()).is_err(),
+            "detached Uint8Array must be rejected"
+        );
+    }
+
+    renderer.dispose();
+}

@@ -332,7 +332,7 @@ impl GroundStage {
                         }
                         RenderTriangles::PickOnly(mesh, _) => {
                             let mut writer = raster.writer(&mut self.shadow_grid);
-                            for_each_cpu_mesh_triangle(mesh, |triangle| {
+                            mesh.for_each_triangle(|triangle| {
                                 writer.push(triangle.map(|p| (pose * p.extend(1.0)).truncate()));
                             });
                         }
@@ -341,21 +341,37 @@ impl GroundStage {
             }
             dense_misses.sort_unstable_by(|a, b| a.2.0.z.total_cmp(&b.2.0.z));
             for (object, offset, bounds) in dense_misses {
-                if !raster.covered(
+                if raster.covered(
                     &self.shadow_grid,
                     bounds,
                     object.shadow_triangle_count_hint(),
                 ) {
-                    accumulate_translation_object(
+                    continue;
+                }
+                if let Some(caps) = object.shadow_caps.filter(|_| object.finite_shadow_vertices)
+                    && let RenderTriangles::PickOnly(mesh, _) = &object.triangles
+                    && let Some(mask) =
+                        raster.board_cap_uncovered_mask(&self.shadow_grid, bounds, caps, offset)
+                {
+                    accumulate_board_caps_pick(
                         &raster,
                         &mut self.shadow_grid,
-                        &mut self.shadow_scratch,
-                        object,
+                        mesh,
+                        caps,
                         offset,
-                        bounds,
-                        &mut object.shadow_footprint.borrow_mut(),
+                        Some(&mask),
                     );
+                    continue;
                 }
+                accumulate_translation_object(
+                    &raster,
+                    &mut self.shadow_grid,
+                    &mut self.shadow_scratch,
+                    object,
+                    offset,
+                    bounds,
+                    &mut object.shadow_footprint.borrow_mut(),
+                );
             }
             let pixels =
                 finish_shadow(&mut self.shadow_grid, &mut self.shadow_scratch, SHADOW_SIZE);
@@ -384,6 +400,27 @@ impl GroundStage {
     }
 }
 
+fn accumulate_board_caps_pick(
+    raster: &ShadowRaster,
+    target: &mut [f32],
+    mesh: &PickMesh,
+    caps: crate::contact_shadow::BoardShadowCaps,
+    offset: Vec3,
+    mask: Option<&[u128; 128]>,
+) {
+    match mesh {
+        PickMesh::Cpu(cpu) => raster.accumulate_board_caps_masked(target, cpu, caps, offset, mask),
+        PickMesh::Raw(raw) => raster.accumulate_board_caps_raw(
+            target,
+            &raw.positions,
+            raw.indices.as_deref(),
+            caps,
+            offset,
+            mask,
+        ),
+    }
+}
+
 fn accumulate_translation_object(
     raster: &ShadowRaster,
     grid: &mut [f32],
@@ -406,17 +443,25 @@ fn accumulate_translation_object(
                     bounds,
                     offset,
                     footprint,
-                    |r, target| r.accumulate_board_caps(target, mesh, caps, offset),
+                    |r, target| accumulate_board_caps_pick(r, target, mesh, caps, offset, None),
                 );
             } else {
                 raster.accumulate_mesh_iter(
                     grid,
                     scratch,
-                    mesh_triangle_count(mesh),
+                    mesh.triangle_count(),
                     bounds,
                     offset,
                     footprint,
-                    |r, target| r.accumulate_cpu_mesh(target, mesh, offset),
+                    |r, target| match mesh {
+                        PickMesh::Cpu(cpu) => r.accumulate_cpu_mesh(target, cpu, offset),
+                        PickMesh::Raw(raw) => r.accumulate_raw_mesh(
+                            target,
+                            &raw.positions,
+                            raw.indices.as_deref(),
+                            offset,
+                        ),
+                    },
                 );
             }
         }

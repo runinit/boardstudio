@@ -6,6 +6,15 @@ use boardstudio_board_mesh::{
 };
 use std::cell::RefCell;
 
+pub(super) struct RawBoardMesh {
+    pub(super) positions: Vec<[f32; 3]>,
+    pub(super) normals: Vec<[f32; 3]>,
+    pub(super) flat_normal: Option<[f32; 3]>,
+    pub(super) colors: Option<Vec<[u8; 4]>>,
+    pub(super) indices: Option<Vec<u32>>,
+    pub(super) aabb: Option<[[f32; 3]; 2]>,
+}
+
 const BOARD_MESH_CACHE_LIMIT: usize = 8;
 
 struct CachedBoardMeshes {
@@ -189,31 +198,16 @@ fn srgba_from_bytes([r, g, b, a]: [u8; 4]) -> Srgba {
     Srgba::new(r, g, b, a)
 }
 
-fn cpu_mesh_from_parts(
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    colors: Option<Vec<[u8; 4]>>,
-    indices: Option<Vec<u32>>,
-) -> CpuMesh {
-    CpuMesh {
-        positions: Positions::F32(positions.into_iter().map(Vec3::from).collect()),
-        normals: Some(normals.into_iter().map(Vec3::from).collect()),
-        colors: colors.map(|c| c.into_iter().map(srgba_from_bytes).collect()),
-        indices: indices.map(Indices::U32).unwrap_or(Indices::None),
-        ..CpuMesh::default()
-    }
-}
-
-fn scene_object_from_cpu_mesh(
+fn raw_scene_object(
     id: &str,
-    mesh: CpuMesh,
+    raw: RawBoardMesh,
     color: Srgba,
     roughness: f32,
     metallic: f32,
 ) -> SceneObject {
     let mut object = empty_object(id, [1.0; 4], roughness, metallic);
     object.color = color;
-    *Rc::make_mut(&mut object.mesh) = mesh;
+    object.raw_mesh = Some(Rc::new(raw));
     object
 }
 
@@ -221,17 +215,27 @@ fn cached_board_meshes_from_geometry(
     geometry: BoardLocalGeometry,
     board_key: u64,
 ) -> CachedBoardMeshes {
-    let body_mesh = cpu_mesh_from_parts(
-        geometry.body.positions,
-        geometry.body.normals,
-        Some(geometry.body.colors),
-        geometry.body.indices,
+    let shadow_caps = BoardShadowCaps::from_raw_parts(
+        &geometry.body.positions,
+        geometry.body.indices.as_deref(),
+        geometry.body.cap_index_count,
     );
-    let mut board_body =
-        scene_object_from_cpu_mesh("pcb", body_mesh, srgba(BOARD_BODY_COLOR), 0.78, 0.0);
+    let mut board_body = raw_scene_object(
+        "pcb",
+        RawBoardMesh {
+            positions: geometry.body.positions,
+            normals: geometry.body.normals,
+            flat_normal: None,
+            colors: Some(geometry.body.colors),
+            indices: geometry.body.indices,
+            aabb: geometry.body.aabb,
+        },
+        srgba(BOARD_BODY_COLOR),
+        0.78,
+        0.0,
+    );
     board_body.groups.push("PCB".into());
-    board_body.shadow_caps =
-        BoardShadowCaps::from_cpu_mesh(&board_body.mesh, geometry.body.cap_index_count);
+    board_body.shadow_caps = shadow_caps;
     board_body.precomputed_edges = Some(BoardEdges::from_split(
         geometry.feature_edge_starts,
         geometry.feature_edge_ends,
@@ -241,12 +245,18 @@ fn cached_board_meshes_from_geometry(
         .selection_strokes
         .into_iter()
         .map(|stroke| {
-            let mesh = cpu_mesh_from_parts(stroke.positions, stroke.normals, None, stroke.indices);
             // Theme selection colour is applied per-scene in `build_scene`
             // so `"pcb"` board meshes remain theme-independent in cache.
-            let mut object = scene_object_from_cpu_mesh(
+            let mut object = raw_scene_object(
                 "pcb-selection",
-                mesh,
+                RawBoardMesh {
+                    positions: stroke.positions,
+                    normals: stroke.normals,
+                    flat_normal: None,
+                    colors: None,
+                    indices: stroke.indices,
+                    aabb: stroke.aabb,
+                },
                 srgba(BOARD_BODY_COLOR),
                 0.45,
                 0.15,
@@ -260,10 +270,16 @@ fn cached_board_meshes_from_geometry(
         .print_layers
         .into_iter()
         .map(|layer| {
-            let mesh = cpu_mesh_from_parts(layer.positions, layer.normals, None, layer.indices);
-            let mut object = scene_object_from_cpu_mesh(
+            let mut object = raw_scene_object(
                 "pcb",
-                mesh,
+                RawBoardMesh {
+                    positions: layer.positions,
+                    normals: layer.normals,
+                    flat_normal: layer.flat_normal,
+                    colors: None,
+                    indices: layer.indices,
+                    aabb: layer.aabb,
+                },
                 srgba_from_bytes(layer.color),
                 layer.roughness,
                 layer.metallic,
@@ -533,10 +549,212 @@ fn build_scene_templates(
     Ok(map)
 }
 
+fn split_packed_strings<'a>(
+    raw: &'a str,
+    count: usize,
+    field: &str,
+) -> Result<Vec<&'a str>, JsValue> {
+    if count == 0 {
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(JsValue::from_str(&format!(
+            "Expected 0 segments in {field}, got non-empty string"
+        )));
+    }
+    let parts: Vec<&str> = raw.split('\0').collect();
+    if parts.len() != count {
+        return Err(JsValue::from_str(&format!(
+            "Expected {count} segments in {field}, got {}",
+            parts.len()
+        )));
+    }
+    Ok(parts)
+}
+
+fn unpack_board_models(packed: PackedBoardModelsInput) -> Result<Vec<PcbModelInput>, JsValue> {
+    let count = packed.count as usize;
+    let ids = split_packed_strings(&packed.ids, count, "packedModels.ids")?;
+    let references = split_packed_strings(&packed.references, count, "packedModels.references")?;
+    if packed.path_indices.len() != count
+        || packed.sides.len() != count
+        || Some(packed.transforms.len()) != count.checked_mul(12)
+    {
+        return Err(JsValue::from_str(
+            "packedModels typed array lengths do not match count",
+        ));
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let path = packed
+            .path_table
+            .get(packed.path_indices[i] as usize)
+            .ok_or_else(|| JsValue::from_str("packedModels pathIndex out of bounds"))?
+            .clone();
+        let side = match packed.sides[i] {
+            0 => "front",
+            1 => "back",
+            _ => return Err(JsValue::from_str("packedModels side must be 0 or 1")),
+        };
+        let t = &packed.transforms[i * 12..(i + 1) * 12];
+        out.push(PcbModelInput {
+            id: ids[i].to_owned(),
+            reference: references[i].to_owned(),
+            path,
+            pose: PoseInput {
+                at: Vec2Input { x: t[0], y: t[1] },
+                rotation: t[2],
+            },
+            side: side.to_owned(),
+            offset: Vec3Input {
+                x: t[3],
+                y: t[4],
+                z: t[5],
+            },
+            rotation: Vec3Input {
+                x: t[6],
+                y: t[7],
+                z: t[8],
+            },
+            scale: Vec3Input {
+                x: t[9],
+                y: t[10],
+                z: t[11],
+            },
+        });
+    }
+    Ok(out)
+}
+
+fn interleave_packed_items<T>(
+    sparse: Vec<T>,
+    packed: Option<PackedTemplateItemsInput>,
+    label: &str,
+    make: impl Fn(String, String, Option<String>, Option<String>, u32) -> T,
+) -> Result<Vec<T>, JsValue> {
+    let Some(packed) = packed else {
+        return Ok(sparse);
+    };
+    let count = packed.count as usize;
+    let total_len = sparse
+        .len()
+        .checked_add(count)
+        .ok_or_else(|| JsValue::from_str(&format!("{label} count overflow")))?;
+    if packed.slots.len() != count
+        || packed.template_ids.len() != count
+        || packed.color_indices.len() != count
+        || packed.explosion_group_indices.len() != count
+    {
+        return Err(JsValue::from_str(&format!(
+            "{label} typed array lengths do not match count"
+        )));
+    }
+    let ids = split_packed_strings(&packed.ids, count, &format!("{label}.ids"))?;
+    let names = split_packed_strings(&packed.names, count, &format!("{label}.names"))?;
+    let mut prev_slot: Option<usize> = None;
+    for &slot_u32 in &packed.slots {
+        let slot = slot_u32 as usize;
+        if slot >= total_len {
+            return Err(JsValue::from_str(&format!("{label} slot out of bounds")));
+        }
+        if prev_slot.is_some_and(|prev| slot <= prev) {
+            return Err(JsValue::from_str(&format!(
+                "{label} slots must be strictly increasing"
+            )));
+        }
+        prev_slot = Some(slot);
+    }
+    let mut unpacked = Vec::with_capacity(count);
+    for i in 0..count {
+        let color = match packed.color_indices[i] {
+            u32::MAX => None,
+            idx => Some(
+                packed
+                    .color_table
+                    .get(idx as usize)
+                    .ok_or_else(|| JsValue::from_str(&format!("{label} colorIndex out of bounds")))?
+                    .clone(),
+            ),
+        };
+        let explosion_group = match packed.explosion_group_indices[i] {
+            u32::MAX => None,
+            idx => Some(
+                packed
+                    .explosion_group_table
+                    .get(idx as usize)
+                    .ok_or_else(|| {
+                        JsValue::from_str(&format!("{label} explosionGroupIndex out of bounds"))
+                    })?
+                    .clone(),
+            ),
+        };
+        unpacked.push(make(
+            ids[i].to_owned(),
+            names[i].to_owned(),
+            color,
+            explosion_group,
+            packed.template_ids[i],
+        ));
+    }
+    let mut combined = Vec::with_capacity(total_len);
+    let mut sparse_iter = sparse.into_iter();
+    let mut unpacked_iter = unpacked.into_iter();
+    let mut packed_idx = 0usize;
+    for slot in 0..total_len {
+        if packed_idx < count && packed.slots[packed_idx] as usize == slot {
+            if let Some(item) = unpacked_iter.next() {
+                combined.push(item);
+            }
+            packed_idx += 1;
+        } else if let Some(item) = sparse_iter.next() {
+            combined.push(item);
+        }
+    }
+    Ok(combined)
+}
+
 pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
     let mut output = BuiltScene::empty();
     output.revision = input.revision;
     output.keep_camera = input.keep_camera;
+    let models = interleave_packed_items(
+        input.models,
+        input.packed_template_models,
+        "packedTemplateModels",
+        |id, _name, _color, _explosion_group, template_id| LoadedModelInput {
+            id,
+            mesh: MeshInput {
+                template_id: Some(template_id),
+                positions: Vec::new(),
+                normals: Vec::new(),
+                colors: None,
+                geometry_hash: None,
+            },
+            lines: None,
+            retain: false,
+        },
+    )?;
+    let bodies = interleave_packed_items(
+        input.bodies,
+        input.packed_template_bodies,
+        "packedTemplateBodies",
+        |id, name, color, explosion_group, template_id| BodyInput {
+            color,
+            id,
+            name,
+            explosion_group,
+            mesh: MeshInput {
+                template_id: Some(template_id),
+                positions: Vec::new(),
+                normals: Vec::new(),
+                colors: None,
+                geometry_hash: None,
+            },
+            lines: None,
+            edge_starts: None,
+            edge_ends: None,
+        },
+    )?;
     let templates = if input.mesh_templates.is_empty() {
         None
     } else {
@@ -545,7 +763,10 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
     // Stack height ranks are computed once; per-object explode lookups below
     // reuse them instead of re-sorting heights per body.
     let stack_ranks = precompute_stack_ranks(&input.mechanical_stack);
-    if let Some(board) = input.board {
+    if let Some(mut board) = input.board {
+        if let Some(packed_models) = board.packed_models.take() {
+            board.models.extend(unpack_board_models(packed_models)?);
+        }
         let hidden = |id: &str| input.hidden.iter().any(|entry| entry == id);
         let explode_z = if input.view == "exploded" {
             explode_offset(stack_index_with_ranks(&stack_ranks, "pcb"))
@@ -616,7 +837,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             .iter()
             .map(|model| (model.id.as_str(), model))
             .collect();
-        for loaded in input.models {
+        for loaded in models {
             if hidden("Models") || hidden(&loaded.id) {
                 continue;
             }
@@ -711,7 +932,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 obj.pcb_placed = true;
             }
         }
-        for body in input.bodies {
+        for body in bodies {
             if let Some(object) = build_body_object_with_ranks_and_templates(
                 body,
                 &input.theme,
@@ -1312,6 +1533,7 @@ fn empty_object(id: &str, color: [f32; 4], roughness: f32, metallic: f32) -> Sce
             normals: Some(Vec::new()),
             ..CpuMesh::default()
         }),
+        raw_mesh: None,
         template: None,
         color: srgba(color),
         roughness,
