@@ -40,7 +40,7 @@ Follow Waves 0–7 (`d403cf610`) and Build Performance Phases 1–3 (`b83f3cbe4`
 | **Wave 10** | `core/crates/mechanical-base` gasket motion & module placement, `kernel` matrix/outline, `engine` firmware/archive & `mechanical-compilers` | Done | `1ba69222e`, `dbc138487`, `993f8673c`, `35dea1ecf`, `c369c1ec8`, `30fd35a73`, `eb7a64ce7` |
 | **Wave 11** | `cad/core` B-rep clipping/topology & STEP qualification/export, `runtime` `CadWorkerPool` & name-preserving test extraction | Done | `21d9c35cc`, `c9a6d1499`, `666822a7a`, `2eb9ecce1`, `5ab1984b2` |
 | **Wave 12** | Workspace UI monoliths I: `web/crates/layout`, `web/crates/parts`, `web/crates/pcb` | Done | `f052cd892`, `4224f69d3`, `7e0b8bd03`, `757f44f89`, `249f9502c`, `36b5f9ac7`, `5aed59c3f` |
-| **Wave 13** | Workspace UI monoliths II: `web/crates/layout-core`, `web/crates/case`, `web/crates/workspaces` & campaign closeout | Planned | — |
+| **Wave 13** | Workspace UI monoliths II: `web/crates/layout-core`, `web/crates/case`, `web/crates/workspaces` & campaign closeout | Done | `a357eea9b`, `d8cbdd193`, `76fa74fa9`, `6c625b172` |
 
 ---
 
@@ -136,3 +136,35 @@ Follow Waves 0–7 (`d403cf610`) and Build Performance Phases 1–3 (`b83f3cbe4`
 1. Merge lanes, remove worktrees, and run full `python3 scripts/check.py` (native tests, workspace & wasm lint, release WASM size budget, drag smoke, CAD browser suite, packaged page suite) under FD 9.
 2. Run final Codex Sol read-only review and resolve findings.
 3. Re-run Gortex `health`, `bottlenecks`, `extraction`, and `cargo tree` checks, record the pre/post campaign delta here, mark Wave 13 Done, and commit on `dev`.
+
+---
+
+## Campaign Closeout — Pre/Post Waves 8–13 Delta (`b83f3cbe4` → `6c625b172`)
+
+All six waves (Waves 8–13, 18 parallel worktree lanes across 3 independent provider pools, 6 mandatory read-only Codex Sol reviews, 36 commits across 157 files: `+25,673 / -22,443` lines) landed on `dev` with zero behavior regressions, zero public API breaks outside the documented Wave 8A `host::dom` cutover, and full native + WASM + browser + release gates green.
+
+### Pre/Post Structural & Gortex Delta
+
+| Metric | Pre-Campaign (`b83f3cbe4`) | Post-Campaign (`6c625b172`) | Delta / Verification |
+| --- | --- | --- | --- |
+| First-party non-test `.rs` files > 1,500 prod physical lines | **3** (`render.rs` 3,088L, `motion.rs` 1,716L, `export_bytes.rs` 1,712L) | **0** *(only vendored `cgmath-next` `matrix.rs` at 1,755L)* | **-3 (-100%)** |
+| First-party non-test `.rs` files > 1,500 prod code lines | **2** (`render.rs` 2,898L, `export_bytes.rs` 1,585L) | **0** | **-2 (-100%)** |
+| First-party non-test `.rs` files > 1,000 prod physical lines | **21** | **15** | **-6 (-28.6%)** *(top file 3,088L → 1,206L)* |
+| `renderer/src/wasm.rs::Renderer` flat fields | **45** | **5** (`gpu`, `camera_rig`, `lighting`, `scene`, `live_preview`) | **-40 (-88.9%)** |
+| Wave 10–13 target functions remaining in Gortex top-50 `bottlenecks` | 14 targeted hotspots (`View::matrix`, `companion_placement_projection`, `RailGesture::sample`, `use_mechanical_settings`, `prism_mesh`, `KeycapsBoardSettingsEditor`, `use_setup_guide_chrome`, `KeycapsWorkspaceBody`, `clip_round_face`, `wall_patches`, `apply_side_panel_cross_bores`, `LayoutCanvasScene`, `PartsLibraryPanel`, `BoardWiring`) | **0** in top-50 `bottlenecks` (`8,793` functions scored; top remaining production bottleneck is `artifact/mod.rs::handle` score 272) | **All 14 cleared from top-50** |
+| Gortex `extraction` top candidates (post-campaign) | `#1 Wireframe::build` (70 callers), `#2 collision_qualification/source.rs::read` (254L), `#3 firmware.rs::generate` (202L) | `#1 kernel/src/case.rs::prepare_body` (140L, score 56.4), `#2 constraints.rs::resolve_prepared` (138L, score 54.3), `#3 footprints/src/definition.rs::Registry.normalize` (83L, score 50.7); `Wireframe::build` reduced to **39L** (#4, score 49.3); `source.rs::read` & `firmware.rs::generate` cleared from top-25 | **Top 3 pre-campaign targets decomposed/cleared** |
+| Gortex `health` (post-campaign index `health_score: 100`, 16,625 indexed files, 0 failed) | — | `15,127` symbols, mean score `51.6` (grade `D`: A=1,094, B=2,084, C=3,466, D=3,751, F=4,732) | Baseline recorded for future waves |
+| `dioxus` / `boardstudio-web-ui-primitives` in `dom`, `host --features page`, `catalogue`, `runtime` (`cargo tree --locked --offline --edges normal,build`, native & `wasm32`) | Present in `host`, `catalogue`, `runtime` | **0 occurrences** across all 4 crates on native & `wasm32-unknown-unknown` | **PASS** |
+| `boardstudio_core` / `wire-json` in `runtime` and `web --features page` (`cargo tree --locked --offline --edges normal,build`, native & `wasm32`) | Present in `runtime` & `web --features page` | **0 occurrences** on native & `wasm32-unknown-unknown` | **PASS** |
+| Unified `wasm32-unknown-unknown` crate versions across `web --features page`, `renderer`, `worker-host --features cad,mechanical` | Verified unified | Single versions: `web-sys v0.3.106`, `js-sys v0.3.106`, `wasm-bindgen v0.2.129`, `wasm-bindgen-futures v0.4.79` | **PASS (0 duplicates)** |
+
+### Wave 13 Breakdown & Final Verification (`6c625b172`)
+
+- **Lane 13A (`a357eea9b`, `web/crates/layout-core`):** `View::matrix` 290L → 14L orchestrator + 5 `View<'_>` helpers; `companion_placement_projection` 206L → 35L + typed helpers; `RailGesture::sample` 232L → per-variant helpers preserving exact floating-point evaluation order.
+- **Lane 13B (`d8cbdd193`, `web/crates/case`):** `use_mechanical_settings` 376L → 152L + `state/{source,request,scene}.rs` (preserving cache-only `try_resolved_mechanical_cached` pre-paint reads and `!saved` scene retention); `draft_mesh.rs` 1,298 prod L → parent + `draft_mesh/{triangulate,edges,prism,proxy}.rs` (`prism_mesh` 224L → 50L via `CapOutline`, deterministic edge order & `draft_mesh::tests` paths preserved).
+- **Lane 13C (`76fa74fa9`, `web/crates/workspaces`):** `keycaps_settings.rs` 1,188L → 128L + `{actions,board,editors,palette}.rs` (`KeycapsBoardSettingsEditor` 287L → 12L); `use_setup_guide_chrome` 395L → 114L + `wiring.rs`; `KeycapsWorkspaceBody` 345L → 114L + `{panels,toolbar}.rs`.
+- **Codex Sol Review & Fixes (`6c625b172`):** 0 Blocker / 0 High / 0 Medium / 2 Low findings resolved (`view_structure.rs` `mirrored_pair_partner` continues scanning on missing layout; `edges.rs` precomputes `top_z_key` once in `CapOutline::new`).
+- **Final Gates (all `exit_code: 0` on `6c625b172` under FD 9):**
+  - `cargo fmt --all --check` — clean.
+  - `python3 scripts/check.py` (full 6-step gate, 73.1s): `repo`, `tooling`, `build`, `lint` (workspace + 9 WASM crates), `test` (2,419 native tests across 35 binaries + 431 CAD tests), `browser` (CAD browser suite, offline browser, CAD provider, drag suite, collision suite, 51 packaged `wasm-bindgen` browser tests).
+  - `python3 scripts/check.py release` (236.9s): optimized release `.wasm` artifacts verified (`boardstudio-web_bg.wasm` 17,156,148 B / 16.36 MiB; `boardstudio_mechanical_worker_bg.wasm` 3,988,246 B / 3.80 MiB; `boardstudio_renderer_wasm_bg.wasm` 1,043,973 B / 1,019.5 KiB; `m1_cad_worker_bg.wasm` 671,742 B / 656.0 KiB).
