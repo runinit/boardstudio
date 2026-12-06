@@ -8,22 +8,21 @@ use crate::canvas_interaction::CanvasMode;
 use crate::inspector::{self};
 use crate::layout_key_selection_actions::SelectedKeysActions;
 use crate::layout_matrix_relations::{matrix_context_relations, relation_target_request};
-use crate::matrix_relations::{DepartureAction, MatrixRelations};
-use crate::objects::{self, TreeContext, TreeSelectRequest};
+use crate::matrix_relations::DepartureAction;
+use crate::objects::{self, ScopedTreeContext, TreeContext, TreeSelectRequest};
 use crate::outline::OutlineVersionInspector;
-use crate::workspace::runtime_providers::LayoutRuntimeHandle;
+use crate::runtime::Runtime;
+use crate::workspace::runtime_providers::{LayoutRuntimeBundle, LayoutRuntimeHandle};
 use crate::workspace::selection_handlers::tree_select_to_ui;
-use boardstudio_application::SelectionMode;
+use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_model::{
-    Workspace, finding_navigation::layout_finding_return_is_current, tree, use_app_store,
+    Workspace, finding_navigation::layout_finding_return_is_current,
+    tree::TreeSelectRequest as UiTreeSelectRequest, use_app_store,
 };
 use boardstudio_web_ui_shared::{
     findings_inspector::FindingNavigator,
-    inspector_primitives::{
-        PanelAccordion, PanelSection, RelationCard, RelationLine, ScopeBreadcrumb, ScopeCrumb,
-        StatusBadgeTone,
-    },
+    inspector_primitives::{ScopeBreadcrumb, ScopeCrumb},
     keyboard::stop_space_pan,
     ui::button::{Button, ButtonVariant},
     workbench_actions::WorkbenchActions,
@@ -34,6 +33,10 @@ use std::rc::Rc;
 use super::types::{
     LayoutView, MatrixRelationshipEscape, matrix_relationship_escape_target_is_current,
 };
+
+mod sections;
+
+use sections::{LayoutGroupSummary, LayoutGroupSummaryView, LayoutMatrixSection};
 
 #[derive(Clone)]
 pub struct LayoutInspectorData(pub Rc<LayoutView>);
@@ -212,46 +215,58 @@ fn build_layout_scope_crumbs(
         .collect()
 }
 
-#[component]
-pub fn LayoutInspector(
-    data: LayoutInspectorData,
-    #[props(default)] on_browse_parts: Option<EventHandler<()>>,
-    on_edit_outline: EventHandler<()>,
-) -> Element {
-    let store = use_app_store();
-    let bundle = use_context::<LayoutRuntimeHandle>().current();
-    let actions = try_use_context::<WorkbenchActions>();
-    let ctx = &data.0;
+/// A `Replace` tree selection of `context` in `scope`, in the shared UI request shape.
+fn replace_selection(scope: Scope, context: TreeContext) -> UiTreeSelectRequest {
+    tree_select_to_ui(TreeSelectRequest {
+        scope,
+        context,
+        mode: SelectionMode::Replace,
+        outline_action: None,
+    })
+}
+
+/// Scope crumbs for the Inspector header, paired with the tree context each crumb selects.
+fn inspector_crumbs(
+    model: &ReadModel,
+    selected: Option<&ScopedTreeContext>,
+) -> Vec<(ScopeCrumb, TreeContext)> {
+    model
+        .accepted
+        .as_ref()
+        .map(|snap| {
+            build_layout_scope_crumbs(
+                &snap.document,
+                &model.active_board_id,
+                selected.map(|s| &s.context),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// Relation navigation and canvas-pick callbacks the Inspector hands to its sections.
+#[derive(Clone, Copy, PartialEq)]
+struct InspectorRelationActions {
+    on_matrix_relationship_escape: EventHandler<TreeSelectRequest>,
+    /// Selects a relation target and remembers a component target as the escape return point.
+    on_navigate_relation: EventHandler<TreeContext>,
+    /// Selects a relation target that opens its own editor; no escape tracking.
+    on_open_relation_context: EventHandler<TreeContext>,
+    on_pick_splay_origin: EventHandler<()>,
+    on_pick_anchor: EventHandler<()>,
+    on_cancel_anchor_pick: EventHandler<()>,
+}
+
+fn use_inspector_relation_actions(
+    runtime: Rc<Runtime>,
+    relation_scope: Option<Scope>,
+    on_select_context: EventHandler<UiTreeSelectRequest>,
+    escape_target: Signal<Option<TreeSelectRequest>>,
+    bundle: &LayoutRuntimeBundle,
+) -> InspectorRelationActions {
     let layout_state = bundle.layout_state;
     let interaction = bundle.input.interaction();
-    let matrix_relationship_escape_target = use_signal(|| None::<TreeSelectRequest>);
-    let component_owner = ctx
-        .component_inspector
-        .as_ref()
-        .map(|view| view.owner.clone());
-    let board_inspector_visible = ctx.board_inspector_projection.is_some();
-    let observed_relationship_target = matrix_relationship_escape_target().filter(|target_value| {
-        !board_inspector_visible
-            && component_owner.as_ref().is_none_or(|owner| {
-                matrix_relationship_escape_target_is_current(target_value, owner)
-            })
-    });
-
-    let findings_nav = try_use_context::<FindingNavigator>();
-    let runtime = store.runtime();
-    let model = runtime.model();
-    let current_scope = runtime.scope();
-    let owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
-        &runtime,
-        Workspace::Layout,
-    );
-    let selected_tree_context = &ctx.selection.selected_tree_context;
-    let relation_scope = selected_tree_context
-        .as_ref()
-        .map(|selected| selected.scope.clone())
-        .or(current_scope);
-    let on_select_context = actions.map(|a| a.select_tree).unwrap_or_default();
-    let mut return_target = matrix_relationship_escape_target;
+    let controller = &bundle.matrix_transform_inspector;
+    let mut return_target = escape_target;
     let on_matrix_relationship_escape = use_callback(move |request: TreeSelectRequest| {
         return_target.set(None);
         on_select_context.call(tree_select_to_ui(request));
@@ -259,7 +274,7 @@ pub fn LayoutInspector(
     let relation_handler = |track_escape: bool| {
         let runtime = runtime.clone();
         let relation_scope = relation_scope.clone();
-        let mut relation_escape_target = matrix_relationship_escape_target;
+        let mut escape_target = escape_target;
         move |context: TreeContext| {
             let Some(scope) = relation_scope.clone() else {
                 return;
@@ -274,17 +289,16 @@ pub fn LayoutInspector(
                 return;
             };
             if track_escape && matches!(request.context, TreeContext::Component { .. }) {
-                relation_escape_target.set(Some(request.clone()));
+                escape_target.set(Some(request.clone()));
             }
             on_select_context.call(tree_select_to_ui(request));
         }
     };
     let on_navigate_relation = use_callback(relation_handler(true));
     let on_open_relation_context = use_callback(relation_handler(false));
-    let matrix_transform_inspector = &bundle.matrix_transform_inspector;
     let on_pick_splay_origin = {
         let mut pending = layout_state.pending_splay_origin_pick();
-        let controller = matrix_transform_inspector.clone();
+        let controller = controller.clone();
         use_callback(move |()| {
             let Some(projection) = controller.projection() else {
                 return;
@@ -303,7 +317,7 @@ pub fn LayoutInspector(
     };
     let on_pick_anchor = {
         let mut pending = layout_state.pending_anchor_pick();
-        let controller = matrix_transform_inspector.clone();
+        let controller = controller.clone();
         use_callback(move |()| {
             let Some(projection) = controller.projection() else {
                 return;
@@ -323,42 +337,86 @@ pub fn LayoutInspector(
             }
         })
     };
-    let anchor_pick_pending = layout_state.pending_anchor_pick()().is_some();
     let on_cancel_anchor_pick = {
         let mut pending = layout_state.pending_anchor_pick();
-        let controller = matrix_transform_inspector.clone();
+        let controller = controller.clone();
         use_callback(move |()| {
             interaction.end(CanvasMode::PickingMatrixAnchor);
             controller.clear_aggregate_pick();
             pending.set(None);
         })
     };
-    let matrix_relations: Option<MatrixRelations> =
-        matrix_context_relations(&model, selected_tree_context.as_ref());
+    InspectorRelationActions {
+        on_matrix_relationship_escape,
+        on_navigate_relation,
+        on_open_relation_context,
+        on_pick_splay_origin,
+        on_pick_anchor,
+        on_cancel_anchor_pick,
+    }
+}
+
+#[component]
+pub fn LayoutInspector(
+    data: LayoutInspectorData,
+    #[props(default)] on_browse_parts: Option<EventHandler<()>>,
+    on_edit_outline: EventHandler<()>,
+) -> Element {
+    let store = use_app_store();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
+    let actions = try_use_context::<WorkbenchActions>();
+    let ctx = &data.0;
+    let matrix_relationship_escape_target = use_signal(|| None::<TreeSelectRequest>);
+    let component_owner = ctx
+        .component_inspector
+        .as_ref()
+        .map(|view| view.owner.clone());
+    let board_inspector_visible = ctx.board_inspector_projection.is_some();
+    let observed_relationship_target = matrix_relationship_escape_target().filter(|target_value| {
+        !board_inspector_visible
+            && component_owner.as_ref().is_none_or(|owner| {
+                matrix_relationship_escape_target_is_current(target_value, owner)
+            })
+    });
+
+    let findings_nav = try_use_context::<FindingNavigator>();
+    let runtime = store.runtime();
+    let model = runtime.model();
+    let owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
+        &runtime,
+        Workspace::Layout,
+    );
+    let selected_tree_context = &ctx.selection.selected_tree_context;
+    let relation_scope = selected_tree_context
+        .as_ref()
+        .map(|selected| selected.scope.clone())
+        .or_else(|| runtime.scope());
+    let on_select_context = actions.map(|a| a.select_tree).unwrap_or_default();
+    let relation_actions = use_inspector_relation_actions(
+        runtime.clone(),
+        relation_scope.clone(),
+        on_select_context,
+        matrix_relationship_escape_target,
+        &bundle,
+    );
+    let matrix_transform_inspector = &bundle.matrix_transform_inspector;
+    let anchor_pick_pending = bundle.layout_state.pending_anchor_pick()().is_some();
     let findings_return_available = findings_nav.as_ref().is_some_and(|nav| {
         (nav.return_target)().as_ref().is_some_and(|target| {
             layout_finding_return_is_current(&model, &owner, selected_tree_context.as_ref(), target)
         })
     });
 
-    let crumb_entries: Vec<(ScopeCrumb, TreeContext)> = model
-        .accepted
-        .as_ref()
-        .map(|snap| {
-            build_layout_scope_crumbs(
-                &snap.document,
-                &model.active_board_id,
-                selected_tree_context.as_ref().map(|s| &s.context),
-            )
-        })
-        .unwrap_or_default();
-    let crumbs: Vec<ScopeCrumb> = crumb_entries.iter().map(|(c, _)| c.clone()).collect();
+    let (crumbs, crumb_targets): (Vec<ScopeCrumb>, Vec<(String, TreeContext)>) =
+        inspector_crumbs(&model, selected_tree_context.as_ref())
+            .into_iter()
+            .map(|(crumb, target)| {
+                let id = crumb.id.clone();
+                (crumb, (id, target))
+            })
+            .unzip();
     let on_select_crumb = {
         let relation_scope = relation_scope.clone();
-        let crumb_targets: Vec<(String, TreeContext)> = crumb_entries
-            .into_iter()
-            .map(|(crumb, ctx)| (crumb.id, ctx))
-            .collect();
         use_callback(move |crumb_id: String| {
             let Some(scope) = relation_scope.clone() else {
                 return;
@@ -366,113 +424,28 @@ pub fn LayoutInspector(
             let Some((_, target)) = crumb_targets.iter().find(|(id, _)| *id == crumb_id) else {
                 return;
             };
-            on_select_context.call(tree_select_to_ui(TreeSelectRequest {
-                scope,
-                context: target.clone(),
-                mode: SelectionMode::Replace,
-                outline_action: None,
-            }));
+            on_select_context.call(replace_selection(scope, target.clone()));
         })
     };
-
-    let mut departure_error = use_signal(|| None::<(u64, String)>);
-    let relation_owner = crate::use_owner_generation(selected_tree_context);
-    let on_reset_departure = {
-        let controller = matrix_transform_inspector.clone();
-        use_callback(move |()| {
-            departure_error.set(
-                controller
-                    .run_departure(DepartureAction::Reset)
-                    .and_then(Result::err)
-                    .map(|msg| (relation_owner, msg)),
-            );
-        })
-    };
-    let matrix_inspector_active = bundle.matrix_inspector.is_active();
-    let inline_relations_slot = matrix_relations.as_ref().map(|relations| {
-        let mut rows: Vec<_> = relations
-            .structure
-            .iter()
-            .filter(|item| {
-                !item.value.is_empty() && !(matrix_inspector_active && item.label == "Linked half")
-            })
-            .enumerate()
-            .map(|(index, item)| {
-                let on_select = if item.opens_editor {
-                    on_open_relation_context
-                } else {
-                    on_navigate_relation
-                };
-                rsx! {
-                    LayoutStructureRelationLine {
-                        key: "rel-struct-{index}",
-                        label: item.label.clone(),
-                        value: item.value.clone(),
-                        target: item.target.clone(),
-                        on_select,
-                    }
-                }
-            })
-            .collect();
-        let can_reset = matrix_transform_inspector
-            .departure_control(DepartureAction::Reset)
-            .is_some_and(|control| !control.disabled);
-        rows.extend(relations.departures.iter().enumerate().map(|(index, dep)| {
-            let reset_available = can_reset && dep.actions.contains(&DepartureAction::Reset);
-            rsx! {
-                RelationLine {
-                    key: "rel-dep-{index}",
-                    label: dep.parameter.clone(),
-                    value: dep.value.clone(),
-                    action_label: reset_available.then(|| "Reset".to_owned()),
-                    on_action: reset_available.then_some(on_reset_departure),
-                }
-            }
-        }));
-        let total = rows.len();
-        let visible_error = departure_error()
-            .filter(|(owner, _)| *owner == relation_owner)
-            .map(|(_, msg)| msg);
-        rsx! {
-            if total > 0 || visible_error.is_some() {
-                PanelAccordion {
-                    title: "Placement & relations".to_owned(),
-                    badge: (total > 0).then(|| total.to_string()),
-                    default_open: false,
-                    if total > 0 {
-                        RelationCard { {rows.into_iter()} }
-                    }
-                    if let Some(message) = visible_error {
-                        p { role: "alert", class: "text-xs text-destructive", "{message}" }
-                    }
-                }
-            }
-        }
-    });
 
     let show_matrix_controls =
         bundle.outline_inspector.is_none() && ctx.component_inspector.is_none();
-    let show_matrix_inspector = show_matrix_controls && matrix_inspector_active;
+    let show_matrix_inspector = show_matrix_controls && bundle.matrix_inspector.is_active();
     let show_matrix_transform = show_matrix_controls && matrix_transform_inspector.is_active();
     let key_size_slot = ctx.key_size.projection.is_some().then(|| {
         rsx! { objects::KeySizeControls { state: ctx.key_size.clone() } }
     });
-    let matrix_transform_el = show_matrix_transform.then(|| {
-        rsx! {
-            objects::MatrixTransformInspector {
-                controller: matrix_transform_inspector.clone(),
-                on_pick_splay_origin,
-                on_pick_anchor,
-                anchor_pick_pending,
-                on_cancel_anchor_pick,
-                on_navigate_anchor_part: on_open_relation_context,
-                key_size_slot: if show_matrix_inspector { None } else { key_size_slot.clone() },
-                relations_slot: inline_relations_slot,
-            }
-        }
-    });
+    let matrix_relations = show_matrix_transform
+        .then(|| matrix_context_relations(&model, selected_tree_context.as_ref()))
+        .flatten();
+    // Read here, not in the memoized section: `departure_control` reads the
+    // runtime model non-reactively, so it must follow this panel's renders.
+    let can_reset_departure = matrix_relations.is_some()
+        && matrix_transform_inspector
+            .departure_control(DepartureAction::Reset)
+            .is_some_and(|control| !control.disabled);
 
-    let layout_group_summary: Option<Element> = selected_tree_context.as_ref().and_then(|sel| {
+    let layout_group_summary = selected_tree_context.as_ref().and_then(|sel| {
         let TreeContext::LayoutGroup {
             board_id,
             layout_ids,
@@ -482,131 +455,8 @@ pub fn LayoutInspector(
         };
         let snapshot = model.accepted.as_ref()?;
         let document = store.resolved_document_or(snapshot);
-        let layouts: Vec<_> = document
-            .layouts
-            .iter()
-            .filter(|l| l.board_id == *board_id && layout_ids.contains(&l.id))
-            .collect();
-        if layouts.is_empty() {
-            return None;
-        }
-        let heading = if layouts.len() == 1 {
-            layouts[0].name.clone()
-        } else {
-            "Split half".to_owned()
-        };
-        let partner_name = layouts.iter().find_map(|active| {
-            boardstudio_web_layout_core::mirror_links::partner_layout(&document.layouts, active)
-                .map(|p| p.name.clone())
-        });
-        let matrix_rows: Vec<(String, String, String)> = layouts
-            .iter()
-            .flat_map(|l| l.matrix_ids.iter())
-            .filter_map(|matrix_id| {
-                let m = document.matrices.iter().find(|m| m.id == *matrix_id)?;
-                let label = m
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| format!("Matrix {}×{}", m.rows, m.columns));
-                let meta = format!("{}×{} · {} keys", m.rows, m.columns, tree::matrix_key_count(m));
-                Some((m.id.clone(), label, meta))
-            })
-            .collect();
-        let part_rows: Vec<(String, String, String)> = layouts
-            .iter()
-            .flat_map(|l| l.part_ids.iter())
-            .filter_map(|part_id| {
-                let p = document.parts.iter().find(|p| p.id == *part_id)?;
-                let label = if p.reference.is_empty() {
-                    p.id.clone()
-                } else {
-                    p.reference.clone()
-                };
-                let def_name = document
-                    .definitions
-                    .iter()
-                    .find(|d| d.id == p.definition_id)
-                    .map(|d| d.name.clone())
-                    .unwrap_or_default();
-                Some((p.id.clone(), label, def_name))
-            })
-            .collect();
-        let scope_for_select = sel.scope.clone();
-        Some(rsx! {
-            PanelSection {
-                title: heading,
-                badge: if partner_name.is_some() { "Linked".to_owned() } else { format!("{} matrices", matrix_rows.len()) },
-                badge_tone: if partner_name.is_some() { StatusBadgeTone::Ready } else { StatusBadgeTone::Neutral },
-                if !matrix_rows.is_empty() {
-                    div { class: "grid gap-0.5",
-                        for (matrix_id, label, meta) in matrix_rows {
-                            {
-                                let scope_click = scope_for_select.clone();
-                                let id_click = matrix_id.clone();
-                                rsx! {
-                                    button {
-                                        key: "half-matrix-{matrix_id}",
-                                        r#type: "button",
-                                        class: "objects-tree-item",
-                                        onclick: move |_| {
-                                            on_select_context.call(tree_select_to_ui(TreeSelectRequest {
-                                                scope: scope_click.clone(),
-                                                context: TreeContext::Matrix { matrix_id: id_click.clone() },
-                                                mode: SelectionMode::Replace,
-                                                outline_action: None,
-                                            }));
-                                        },
-                                        span { class: "objects-tree-label", "{label}" }
-                                        span { class: "objects-tree-meta", "{meta}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if !part_rows.is_empty() {
-                    div { class: "grid gap-0.5",
-                        for (part_id, label, meta) in part_rows {
-                            {
-                                let scope_click = scope_for_select.clone();
-                                let id_click = part_id.clone();
-                                rsx! {
-                                    button {
-                                        key: "half-part-{part_id}",
-                                        r#type: "button",
-                                        class: "objects-tree-item",
-                                        onclick: move |_| {
-                                            on_select_context.call(tree_select_to_ui(TreeSelectRequest {
-                                                scope: scope_click.clone(),
-                                                context: TreeContext::Component {
-                                                    part_id: Some(id_click.clone()),
-                                                    matrix_id: None,
-                                                    row: None,
-                                                    column: None,
-                                                    assembly_id: None,
-                                                },
-                                                mode: SelectionMode::Replace,
-                                                outline_action: None,
-                                            }));
-                                        },
-                                        span { class: "objects-tree-label", "{label}" }
-                                        span { class: "objects-tree-meta", "{meta}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(partner) = partner_name {
-                    RelationCard {
-                        RelationLine {
-                            label: "Mirror link".to_owned(),
-                            value: format!("Linked to {partner}"),
-                        }
-                    }
-                }
-            }
-        })
+        LayoutGroupSummaryView::new(&document, board_id, layout_ids)
+            .map(|summary| (summary, sel.scope.clone()))
     });
 
     rsx! {
@@ -614,7 +464,7 @@ pub fn LayoutInspector(
         MatrixRelationshipEscape {
             target: observed_relationship_target,
             component_owner,
-            on_escape: on_matrix_relationship_escape,
+            on_escape: relation_actions.on_matrix_relationship_escape,
         }
         div { class: "od-panel-stack",
             if findings_return_available {
@@ -647,16 +497,21 @@ pub fn LayoutInspector(
                     on_action: ctx.on_component_inspector_action,
                     on_browse_parts,
                 }
-            } else if show_matrix_inspector {
-                objects::MatrixInspector {
+            } else if show_matrix_inspector || show_matrix_transform {
+                LayoutMatrixSection {
                     matrix: bundle.matrix_inspector.clone(),
-                    transform_slot: matrix_transform_el,
+                    controller: matrix_transform_inspector.clone(),
+                    show_inspector: show_matrix_inspector,
+                    show_transform: show_matrix_transform,
+                    relations: matrix_relations,
+                    relation_owner: selected_tree_context.clone(),
+                    can_reset_departure,
+                    anchor_pick_pending,
+                    actions: relation_actions,
                     key_size_slot: key_size_slot.clone(),
                 }
-            } else if let Some(transform_el) = matrix_transform_el {
-                {transform_el}
-            } else if let Some(half_el) = layout_group_summary {
-                {half_el}
+            } else if let Some((summary, scope)) = layout_group_summary {
+                LayoutGroupSummary { summary, scope, on_select: on_select_context }
             } else if ctx.board_inspector_projection.is_some() {
                 board_inspector::BoardInspector {
                     state: ctx.board_inspector.clone(),
@@ -674,29 +529,6 @@ pub fn LayoutInspector(
                     on_apply: ctx.on_companion_placement_action,
                 }
             }
-        }
-    }
-}
-
-#[component]
-fn LayoutStructureRelationLine(
-    label: String,
-    value: String,
-    target: Option<TreeContext>,
-    on_select: EventHandler<TreeContext>,
-) -> Element {
-    let has_target = target.is_some();
-    let select = use_callback(move |()| {
-        if let Some(target) = target.clone() {
-            on_select.call(target);
-        }
-    });
-    rsx! {
-        RelationLine {
-            label,
-            value,
-            action_label: has_target.then(|| "Select".to_owned()),
-            on_action: has_target.then_some(select),
         }
     }
 }
