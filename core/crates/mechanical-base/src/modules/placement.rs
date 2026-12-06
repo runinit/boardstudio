@@ -388,100 +388,51 @@ fn xy_vector(placement: Pose2, flipped: bool, vector: Vec2) -> Vec2 {
     crate::matrix::splay::rotate(reflected, placement.rotation, Vec2::default())
 }
 
-fn source_profile(placement: Pose2, flipped: bool, source: &CasePcbSource) -> CasePcbSource {
-    let mut source = source.clone();
-    for contour in &mut source.contours {
-        for primitive in &mut contour.primitives {
-            primitive.geometry = match primitive.geometry.clone() {
-                MechanicalShape::Line { start, end, width } => MechanicalShape::Line {
-                    start: placed_point(placement, flipped, start),
-                    end: placed_point(placement, flipped, end),
-                    width,
-                },
-                MechanicalShape::Arc {
-                    start,
-                    mid,
-                    end,
-                    angle_degrees,
-                    width,
-                } => MechanicalShape::Arc {
-                    start: placed_point(placement, flipped, start),
-                    mid: mid.map(|point| placed_point(placement, flipped, point)),
-                    end: placed_point(placement, flipped, end),
-                    angle_degrees: angle_degrees.map(
-                        |degrees| {
-                            if flipped { -degrees } else { degrees }
-                        },
-                    ),
-                    width,
-                },
-                MechanicalShape::Circle { center, end, width } => MechanicalShape::Circle {
-                    center: placed_point(placement, flipped, center),
-                    end: placed_point(placement, flipped, end),
-                    width,
-                },
-                MechanicalShape::Rectangle { start, end, width } => MechanicalShape::Rectangle {
-                    start: placed_point(placement, flipped, start),
-                    end: placed_point(placement, flipped, end),
-                    width,
-                },
-                MechanicalShape::Polygon { points, width } => MechanicalShape::Polygon {
-                    points: points
-                        .into_iter()
-                        .map(|point| placed_point(placement, flipped, point))
-                        .collect(),
-                    width,
-                },
-                MechanicalShape::Drill {
-                    at,
-                    size,
-                    offset,
-                    rotation_degrees,
-                    shape,
-                    plated,
-                } => MechanicalShape::Drill {
-                    at: placed_point(placement, flipped, at),
-                    size,
-                    offset: if flipped {
-                        Vec2 {
-                            x: -offset.x,
-                            y: offset.y,
-                        }
-                    } else {
-                        offset
-                    },
-                    rotation_degrees: placement.rotation
-                        + if flipped {
-                            -rotation_degrees
-                        } else {
-                            rotation_degrees
-                        },
-                    shape,
-                    plated,
-                },
-            };
-            if let Some(support) = &mut primitive.curve_support {
-                support.center = placed_point(placement, flipped, support.center);
-                support.start_direction = xy_vector(placement, flipped, support.start_direction);
-                if flipped {
-                    support.sweep_radians = -support.sweep_radians;
-                }
-            }
-        }
-    }
-    for slot in &mut source.slots {
-        let MechanicalShape::Drill {
+fn placed_shape(placement: Pose2, flipped: bool, geometry: MechanicalShape) -> MechanicalShape {
+    match geometry {
+        MechanicalShape::Line { start, end, width } => MechanicalShape::Line {
+            start: placed_point(placement, flipped, start),
+            end: placed_point(placement, flipped, end),
+            width,
+        },
+        MechanicalShape::Arc {
+            start,
+            mid,
+            end,
+            angle_degrees,
+            width,
+        } => MechanicalShape::Arc {
+            start: placed_point(placement, flipped, start),
+            mid: mid.map(|point| placed_point(placement, flipped, point)),
+            end: placed_point(placement, flipped, end),
+            angle_degrees: angle_degrees.map(|degrees| if flipped { -degrees } else { degrees }),
+            width,
+        },
+        MechanicalShape::Circle { center, end, width } => MechanicalShape::Circle {
+            center: placed_point(placement, flipped, center),
+            end: placed_point(placement, flipped, end),
+            width,
+        },
+        MechanicalShape::Rectangle { start, end, width } => MechanicalShape::Rectangle {
+            start: placed_point(placement, flipped, start),
+            end: placed_point(placement, flipped, end),
+            width,
+        },
+        MechanicalShape::Polygon { points, width } => MechanicalShape::Polygon {
+            points: points
+                .into_iter()
+                .map(|point| placed_point(placement, flipped, point))
+                .collect(),
+            width,
+        },
+        MechanicalShape::Drill {
             at,
             size,
             offset,
             rotation_degrees,
             shape,
             plated,
-        } = slot.geometry.clone()
-        else {
-            continue;
-        };
-        slot.geometry = MechanicalShape::Drill {
+        } => MechanicalShape::Drill {
             at: placed_point(placement, flipped, at),
             size,
             offset: if flipped {
@@ -500,7 +451,28 @@ fn source_profile(placement: Pose2, flipped: bool, source: &CasePcbSource) -> Ca
                 },
             shape,
             plated,
-        };
+        },
+    }
+}
+
+fn source_profile(placement: Pose2, flipped: bool, source: &CasePcbSource) -> CasePcbSource {
+    let mut source = source.clone();
+    for contour in &mut source.contours {
+        for primitive in &mut contour.primitives {
+            primitive.geometry = placed_shape(placement, flipped, primitive.geometry.clone());
+            if let Some(support) = &mut primitive.curve_support {
+                support.center = placed_point(placement, flipped, support.center);
+                support.start_direction = xy_vector(placement, flipped, support.start_direction);
+                if flipped {
+                    support.sweep_radians = -support.sweep_radians;
+                }
+            }
+        }
+    }
+    for slot in &mut source.slots {
+        if matches!(slot.geometry, MechanicalShape::Drill { .. }) {
+            slot.geometry = placed_shape(placement, flipped, slot.geometry.clone());
+        }
     }
     source
 }
@@ -662,6 +634,275 @@ fn issue(
     });
 }
 
+fn resolve_physical_instance(
+    doc: &ProjectDoc,
+    board_id: &str,
+    source_instance: &MountedModule,
+    result: &mut ModuleResolution,
+) -> Option<MountedModule> {
+    let mut physical = source_instance.clone();
+    if let Some(id) = doc.physical_instance_id.as_ref() {
+        let Some(host) = doc.hardware.as_ref().and_then(|h| {
+            h.instances
+                .iter()
+                .find(|i| &i.id == id && i.board_id == board_id)
+        }) else {
+            issue(
+                result,
+                source_instance,
+                "physical-host",
+                "The selected physical host instance is missing",
+                Severity::Error,
+                Scope::Case,
+            );
+            return None;
+        };
+        if host.flipped {
+            physical.at.x = -physical.at.x;
+            physical.rotation = -physical.rotation;
+            physical.host_face = opposite_side(physical.host_face);
+        }
+    }
+    Some(physical)
+}
+
+fn validate_instance_inputs<'a>(
+    doc: &'a ProjectDoc,
+    host: &Board,
+    instance: &MountedModule,
+    result: &mut ModuleResolution,
+) -> Option<(&'a ModuleDefinition, f64)> {
+    let Some(def) = doc
+        .module_definitions
+        .iter()
+        .find(|d| d.id == instance.definition_id)
+    else {
+        issue(
+            result,
+            instance,
+            "definition",
+            "The mounted module snapshot is missing",
+            Severity::Error,
+            Scope::Case,
+        );
+        return None;
+    };
+    if let Err(message) = validate_definition(def) {
+        issue(
+            result,
+            instance,
+            "geometry",
+            &message,
+            Severity::Error,
+            Scope::Case,
+        );
+        return None;
+    }
+    if let Err(message) = validate_mount_supports(instance, def) {
+        issue(
+            result,
+            instance,
+            "mount-support",
+            &message,
+            Severity::Error,
+            Scope::Case,
+        );
+        if instance.attachment == ModuleAttachment::Board {
+            issue(
+                result,
+                instance,
+                "host-drill",
+                "The configured board standoff does not resolve to a safe host PCB drill.",
+                Severity::Error,
+                Scope::Pcb,
+            );
+        }
+        return None;
+    }
+    let Some(thickness) = def.board.thickness else {
+        issue(
+            result,
+            instance,
+            "thickness",
+            "Module thickness is unknown; exact mechanical output requires a verified thickness",
+            Severity::Error,
+            Scope::Case,
+        );
+        return None;
+    };
+    if (!def.constituents.is_empty()
+        || def
+            .circuit
+            .as_ref()
+            .is_some_and(|circuit| !circuit.parts.is_empty()))
+        && !def
+            .volumes
+            .iter()
+            .any(|volume| volume.purpose == "occupied" && volume.qualified)
+    {
+        issue(
+            result,
+            instance,
+            "assembled-envelope",
+            "Module assembly occupancy remains unknown; measured component geometry is required before exact case output",
+            Severity::Error,
+            Scope::Case,
+        );
+    }
+    if def.board.contours.is_empty() || !host.thickness.is_finite() || host.thickness <= 0.0 {
+        issue(
+            result,
+            instance,
+            "board",
+            "Module outline or host thickness is unavailable",
+            Severity::Error,
+            Scope::Case,
+        );
+        return None;
+    }
+    Some((def, thickness))
+}
+
+fn build_resolved_module(
+    host: &Board,
+    instance: &MountedModule,
+    def: &ModuleDefinition,
+    thickness: f64,
+) -> ResolvedModule {
+    let host_sign = if instance.host_face == Side::Front {
+        1.0
+    } else {
+        -1.0
+    };
+    let face_sign = if instance.facing_face == Side::Front {
+        1.0
+    } else {
+        -1.0
+    };
+    let flipped = host_sign * face_sign > 0.0;
+    let midplane_z = host_sign * (host.thickness / 2.0 + instance.gap + thickness / 2.0);
+    let top_zero_center = midplane_z - host.thickness / 2.0;
+    let board = def
+        .board
+        .contours
+        .iter()
+        .filter(|c| !c.hole)
+        .map(|c| {
+            volume(
+                instance,
+                flipped,
+                top_zero_center,
+                &CaseOpening {
+                    points: c.points.clone(),
+                    z: -thickness / 2.0,
+                    height: thickness,
+                },
+            )
+        })
+        .collect();
+    let transform = |v: &ModuleVolume| ModuleVolume {
+        geometry: volume(instance, flipped, top_zero_center, &v.geometry),
+        ..v.clone()
+    };
+    let mut resolved = ResolvedModule {
+        id: instance.id.clone(),
+        definition_id: def.id.clone(),
+        at: instance.at,
+        rotation: instance.rotation,
+        midplane_z,
+        flipped,
+        board,
+        board_holes: board_holes(def, instance, flipped),
+        pcb_source: def.board.pcb_source.as_ref().map(|source| {
+            source_profile(
+                Pose2 {
+                    at: instance.at,
+                    rotation: instance.rotation,
+                },
+                flipped,
+                source,
+            )
+        }),
+        round_drills: def
+            .board
+            .round_drills
+            .iter()
+            .map(|mount| Mount {
+                at: xy(instance, flipped, mount.at),
+                ..mount.clone()
+            })
+            .collect(),
+        volumes: def.volumes.iter().map(transform).collect(),
+        openings: def.openings.iter().map(transform).collect(),
+        mounts: def
+            .mounts
+            .iter()
+            .map(|mount| MechanicalPcbHole {
+                at: xy(instance, flipped, mount.at),
+                ..mount.clone()
+            })
+            .collect(),
+        mount_supports: Vec::new(),
+        footprints: resolved_footprints(instance, def, flipped),
+        models: def.models.clone(),
+        gates: def.gates.clone(),
+    };
+    resolved.mount_supports = resolved_mount_supports(instance, &resolved);
+    resolved
+}
+
+fn append_module_findings(
+    instance: &MountedModule,
+    def: &ModuleDefinition,
+    resolved: &ResolvedModule,
+    result: &mut ModuleResolution,
+) {
+    if instance.attachment == ModuleAttachment::Board {
+        for mount in super::missing_mount_supports(resolved) {
+            issue(
+                result,
+                instance,
+                &format!("host-drill/{}", mount.source_id),
+                &format!(
+                    "Module mount {} needs designer-defined PCB standoff and host drill dimensions.",
+                    mount.source_id
+                ),
+                Severity::Error,
+                Scope::Pcb,
+            );
+        }
+    }
+    for gate in &def.gates {
+        let mechanical = gate.output == HardwareOutput::Mechanical;
+        issue(
+            result,
+            instance,
+            &format!("gate/{}", gate.code),
+            &gate.message,
+            if mechanical {
+                Severity::Error
+            } else {
+                Severity::Warning
+            },
+            if mechanical {
+                Scope::Case
+            } else {
+                Scope::Layout
+            },
+        );
+    }
+    if instance.connection.is_none() && def.electrical.protocol != ModuleProtocol::PassThrough {
+        issue(
+            result,
+            instance,
+            "connection",
+            "Assign a VIK host connector, power and controller resources for this module",
+            Severity::Warning,
+            Scope::Layout,
+        );
+    }
+}
+
 pub fn resolve_modules(doc: &ProjectDoc, board_id: &str) -> ModuleResolution {
     let mut result = ModuleResolution {
         revision: doc.revision,
@@ -678,245 +919,16 @@ pub fn resolve_modules(doc: &ProjectDoc, board_id: &str) -> ModuleResolution {
         return result;
     };
     for source_instance in super::active_instances(doc, board_id) {
-        let mut physical = source_instance.clone();
-        if let Some(id) = doc.physical_instance_id.as_ref() {
-            let Some(host) = doc.hardware.as_ref().and_then(|h| {
-                h.instances
-                    .iter()
-                    .find(|i| &i.id == id && i.board_id == board_id)
-            }) else {
-                issue(
-                    &mut result,
-                    source_instance,
-                    "physical-host",
-                    "The selected physical host instance is missing",
-                    Severity::Error,
-                    Scope::Case,
-                );
-                continue;
-            };
-            if host.flipped {
-                physical.at.x = -physical.at.x;
-                physical.rotation = -physical.rotation;
-                physical.host_face = if physical.host_face == Side::Front {
-                    Side::Back
-                } else {
-                    Side::Front
-                };
-            }
-        }
-        let instance = &physical;
-        let Some(def) = doc
-            .module_definitions
-            .iter()
-            .find(|d| d.id == instance.definition_id)
+        let Some(instance) = resolve_physical_instance(doc, board_id, source_instance, &mut result)
         else {
-            issue(
-                &mut result,
-                instance,
-                "definition",
-                "The mounted module snapshot is missing",
-                Severity::Error,
-                Scope::Case,
-            );
             continue;
         };
-        if let Err(message) = validate_definition(def) {
-            issue(
-                &mut result,
-                instance,
-                "geometry",
-                &message,
-                Severity::Error,
-                Scope::Case,
-            );
-            continue;
-        }
-        if let Err(message) = validate_mount_supports(instance, def) {
-            issue(
-                &mut result,
-                instance,
-                "mount-support",
-                &message,
-                Severity::Error,
-                Scope::Case,
-            );
-            if instance.attachment == ModuleAttachment::Board {
-                issue(
-                    &mut result,
-                    instance,
-                    "host-drill",
-                    "The configured board standoff does not resolve to a safe host PCB drill.",
-                    Severity::Error,
-                    Scope::Pcb,
-                );
-            }
-            continue;
-        }
-        let Some(thickness) = def.board.thickness else {
-            issue(
-                &mut result,
-                instance,
-                "thickness",
-                "Module thickness is unknown; exact mechanical output requires a verified thickness",
-                Severity::Error,
-                Scope::Case,
-            );
+        let Some((def, thickness)) = validate_instance_inputs(doc, host, &instance, &mut result)
+        else {
             continue;
         };
-        if (!def.constituents.is_empty()
-            || def
-                .circuit
-                .as_ref()
-                .is_some_and(|circuit| !circuit.parts.is_empty()))
-            && !def
-                .volumes
-                .iter()
-                .any(|volume| volume.purpose == "occupied" && volume.qualified)
-        {
-            issue(
-                &mut result,
-                instance,
-                "assembled-envelope",
-                "Module assembly occupancy remains unknown; measured component geometry is required before exact case output",
-                Severity::Error,
-                Scope::Case,
-            );
-        }
-        if def.board.contours.is_empty() || !host.thickness.is_finite() || host.thickness <= 0.0 {
-            issue(
-                &mut result,
-                instance,
-                "board",
-                "Module outline or host thickness is unavailable",
-                Severity::Error,
-                Scope::Case,
-            );
-            continue;
-        }
-        let host_sign = if instance.host_face == Side::Front {
-            1.0
-        } else {
-            -1.0
-        };
-        let face_sign = if instance.facing_face == Side::Front {
-            1.0
-        } else {
-            -1.0
-        };
-        let flipped = host_sign * face_sign > 0.0;
-        let midplane_z = host_sign * (host.thickness / 2.0 + instance.gap + thickness / 2.0);
-        let top_zero_center = midplane_z - host.thickness / 2.0;
-        let board = def
-            .board
-            .contours
-            .iter()
-            .filter(|c| !c.hole)
-            .map(|c| {
-                volume(
-                    instance,
-                    flipped,
-                    top_zero_center,
-                    &CaseOpening {
-                        points: c.points.clone(),
-                        z: -thickness / 2.0,
-                        height: thickness,
-                    },
-                )
-            })
-            .collect();
-        let transform = |v: &ModuleVolume| ModuleVolume {
-            geometry: volume(instance, flipped, top_zero_center, &v.geometry),
-            ..v.clone()
-        };
-        let mut resolved = ResolvedModule {
-            id: instance.id.clone(),
-            definition_id: def.id.clone(),
-            at: instance.at,
-            rotation: instance.rotation,
-            midplane_z,
-            flipped,
-            board,
-            board_holes: board_holes(def, instance, flipped),
-            pcb_source: def.board.pcb_source.as_ref().map(|source| {
-                source_profile(
-                    Pose2 {
-                        at: instance.at,
-                        rotation: instance.rotation,
-                    },
-                    flipped,
-                    source,
-                )
-            }),
-            round_drills: def
-                .board
-                .round_drills
-                .iter()
-                .map(|mount| Mount {
-                    at: xy(instance, flipped, mount.at),
-                    ..mount.clone()
-                })
-                .collect(),
-            volumes: def.volumes.iter().map(transform).collect(),
-            openings: def.openings.iter().map(transform).collect(),
-            mounts: def
-                .mounts
-                .iter()
-                .map(|mount| MechanicalPcbHole {
-                    at: xy(instance, flipped, mount.at),
-                    ..mount.clone()
-                })
-                .collect(),
-            mount_supports: Vec::new(),
-            footprints: resolved_footprints(instance, def, flipped),
-            models: def.models.clone(),
-            gates: def.gates.clone(),
-        };
-        resolved.mount_supports = resolved_mount_supports(instance, &resolved);
-        if instance.attachment == ModuleAttachment::Board {
-            for mount in super::missing_mount_supports(&resolved) {
-                issue(
-                    &mut result,
-                    instance,
-                    &format!("host-drill/{}", mount.source_id),
-                    &format!(
-                        "Module mount {} needs designer-defined PCB standoff and host drill dimensions.",
-                        mount.source_id
-                    ),
-                    Severity::Error,
-                    Scope::Pcb,
-                );
-            }
-        }
-        for gate in &def.gates {
-            let mechanical = gate.output == HardwareOutput::Mechanical;
-            issue(
-                &mut result,
-                instance,
-                &format!("gate/{}", gate.code),
-                &gate.message,
-                if mechanical {
-                    Severity::Error
-                } else {
-                    Severity::Warning
-                },
-                if mechanical {
-                    Scope::Case
-                } else {
-                    Scope::Layout
-                },
-            );
-        }
-        if instance.connection.is_none() && def.electrical.protocol != ModuleProtocol::PassThrough {
-            issue(
-                &mut result,
-                instance,
-                "connection",
-                "Assign a VIK host connector, power and controller resources for this module",
-                Severity::Warning,
-                Scope::Layout,
-            );
-        }
+        let resolved = build_resolved_module(host, &instance, def, thickness);
+        append_module_findings(&instance, def, &resolved, &mut result);
         result.modules.push(resolved);
     }
     result
@@ -970,6 +982,76 @@ fn board_holes(def: &ModuleDefinition, instance: &MountedModule, flipped: bool) 
     holes
 }
 
+fn append_module_marker_contours(
+    resolved: &ModuleResolution,
+    finding: &Finding,
+    contours: &mut Vec<Contour>,
+) {
+    for module in resolved
+        .modules
+        .iter()
+        .filter(|m| finding.target_ids.contains(&m.id))
+    {
+        let specific: Vec<_> = module
+            .volumes
+            .iter()
+            .chain(&module.openings)
+            .filter(|v| {
+                finding
+                    .target_ids
+                    .contains(&format!("{}/{}", module.id, v.id))
+            })
+            .collect();
+        if specific.is_empty() {
+            contours.extend(module.board.iter().map(|v| Contour {
+                points: v.points.clone(),
+                hole: false,
+            }));
+        } else {
+            contours.extend(specific.into_iter().map(|v| Contour {
+                points: v.geometry.points.clone(),
+                hole: false,
+            }));
+        }
+    }
+}
+
+fn append_circuit_marker_contours(
+    doc: &ProjectDoc,
+    board_id: &str,
+    finding: &Finding,
+    poses: &crate::matrix::layout::EvaluatedPartIndex<'_>,
+    contours: &mut Vec<Contour>,
+) {
+    for circuit in doc
+        .embedded_circuits
+        .iter()
+        .filter(|c| c.host_board_id == board_id && finding.target_ids.contains(&c.id))
+    {
+        let specific = finding
+            .target_ids
+            .iter()
+            .any(|id| circuit.part_ids.contains(id));
+        for part in doc.parts.iter().filter(|p| {
+            circuit.part_ids.contains(&p.id) && (!specific || finding.target_ids.contains(&p.id))
+        }) {
+            if let Some(def) = doc.definitions.iter().find(|d| d.id == part.definition_id) {
+                // Ticket 12: markers draw half-frame parts at their
+                // evaluated board pose.
+                let pose = poses.evaluated_part_pose(part);
+                contours.push(Contour {
+                    points: def
+                        .courtyard
+                        .iter()
+                        .map(|p| crate::geometry::part_to_world(*p, &pose, part.side.clone()))
+                        .collect(),
+                    hole: false,
+                });
+            }
+        }
+    }
+}
+
 pub fn finding_markers(doc: &ProjectDoc, findings: &[Finding]) -> Vec<FindingMarker> {
     if doc.modules.is_empty() && doc.embedded_circuits.is_empty() {
         return Vec::new();
@@ -984,63 +1066,8 @@ pub fn finding_markers(doc: &ProjectDoc, findings: &[Finding]) -> Vec<FindingMar
                 continue;
             }
             let mut contours = Vec::new();
-            for module in resolved
-                .modules
-                .iter()
-                .filter(|m| finding.target_ids.contains(&m.id))
-            {
-                let specific: Vec<_> = module
-                    .volumes
-                    .iter()
-                    .chain(&module.openings)
-                    .filter(|v| {
-                        finding
-                            .target_ids
-                            .contains(&format!("{}/{}", module.id, v.id))
-                    })
-                    .collect();
-                if specific.is_empty() {
-                    contours.extend(module.board.iter().map(|v| Contour {
-                        points: v.points.clone(),
-                        hole: false,
-                    }));
-                } else {
-                    contours.extend(specific.into_iter().map(|v| Contour {
-                        points: v.geometry.points.clone(),
-                        hole: false,
-                    }));
-                }
-            }
-            for circuit in doc
-                .embedded_circuits
-                .iter()
-                .filter(|c| c.host_board_id == board.id && finding.target_ids.contains(&c.id))
-            {
-                let specific = finding
-                    .target_ids
-                    .iter()
-                    .any(|id| circuit.part_ids.contains(id));
-                for part in doc.parts.iter().filter(|p| {
-                    circuit.part_ids.contains(&p.id)
-                        && (!specific || finding.target_ids.contains(&p.id))
-                }) {
-                    if let Some(def) = doc.definitions.iter().find(|d| d.id == part.definition_id) {
-                        // Ticket 12: markers draw half-frame parts at their
-                        // evaluated board pose.
-                        let pose = poses.evaluated_part_pose(part);
-                        contours.push(Contour {
-                            points: def
-                                .courtyard
-                                .iter()
-                                .map(|p| {
-                                    crate::geometry::part_to_world(*p, &pose, part.side.clone())
-                                })
-                                .collect(),
-                            hole: false,
-                        });
-                    }
-                }
-            }
+            append_module_marker_contours(&resolved, finding, &mut contours);
+            append_circuit_marker_contours(doc, &board.id, finding, &poses, &mut contours);
             if !contours.is_empty() {
                 markers.push(FindingMarker {
                     finding_id: finding.id.clone(),
