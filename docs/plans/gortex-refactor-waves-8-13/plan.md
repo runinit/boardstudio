@@ -35,7 +35,7 @@ Follow Waves 0–7 (`d403cf610`) and Build Performance Phases 1–3 (`b83f3cbe4`
 
 | Wave | Scope | Status | Commits on `dev` |
 | --- | --- | --- | --- |
-| **Wave 8** | `boardstudio-web-dom` extraction, `boardstudio_core` prod facade removal, dead `PanZoomSvg` cleanup & `docs/architecture.md` sync | Planned | — |
+| **Wave 8** | `boardstudio-web-dom` extraction, `boardstudio_core` prod facade removal, dead `PanZoomSvg` cleanup & `docs/architecture.md` sync | Done | `a40fb0a13`, `8f1429c27`, `7bff8cb80`, `eaa0a5697`, `15f938e57` |
 | **Wave 9** | `renderer` WASM split & `Renderer` state grouping, `ui-shared::viewport_3d` lifecycle, `worker-host/cad_jobs` & `host/packets` | Planned | — |
 | **Wave 10** | `core/crates/mechanical-base` gasket motion & module placement, `kernel` matrix/outline, `engine` firmware/archive & `mechanical-compilers` | Planned | — |
 | **Wave 11** | `cad/core` B-rep clipping/topology & STEP qualification/export, `runtime` `CadWorkerPool` & name-preserving test extraction | Planned | — |
@@ -61,6 +61,8 @@ Follow Waves 0–7 (`d403cf610`) and Build Performance Phases 1–3 (`b83f3cbe4`
    - `boardstudio-web-runtime` and `boardstudio-web --features page`: assert zero `boardstudio_core` and zero `wire-json`.
    - Confirm single unified versions of `web-sys`, `js-sys`, `wasm-bindgen`, and `wasm-bindgen-futures` on `wasm32-unknown-unknown`.
 3. Run `cargo fmt --all --check && python3 scripts/check.py repo tooling && python3 scripts/check.py` (full gate) under FD 9, run Codex Sol read-only review, resolve findings, update tracker, and commit on `dev`.
+
+*Wave 8A Public-Surface Note:* Severing `dioxus` / `boardstudio-web-ui-primitives` from `boardstudio-web-host` intentionally removes the 7 Dioxus event/mount adapters (`mounted_element`, `mounted_svg_element`, `raw_stop_propagation_event`, `raw_prevent_default_event`, `event_target`, `focus_related_target`, `mouse_click_from_pointer`, zero in-repo callers through `host::dom`) from `boardstudio_web_host::dom`; their canonical replacement path is `boardstudio_web_ui_primitives::dom`.
 
 ---
 
