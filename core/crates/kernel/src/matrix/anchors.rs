@@ -270,7 +270,7 @@ pub fn add(doc: &mut ProjectDoc, id: &str, anchor: &MatrixAnchor) -> Result<Vec<
     // edit. New local records copy unchanged; anchored relative Origin X and
     // Rotation negate while Y stays, via the stored relative values below.
     let Some((source_id, mirrors)) = linked_group(doc, &layout_id) else {
-        let matrix = new_matrix(&target, id.into(), None, anchor.clone());
+        let matrix = MatrixTemplate::from(&target).build(id.into(), None, anchor.clone());
         let layout = doc
             .layouts
             .iter_mut()
@@ -317,6 +317,8 @@ pub fn add(doc: &mut ProjectDoc, id: &str, anchor: &MatrixAnchor) -> Result<Vec<
             ));
         }
     }
+    let template = MatrixTemplate::from(&target);
+    register_counterparts(doc, &group_layouts, &ids_by_layout, &source_id)?;
     // Collect the structs first so each `set_matrix` sees all identities.
     let pending: Vec<Matrix> = group_layouts
         .iter()
@@ -326,44 +328,63 @@ pub fn add(doc: &mut ProjectDoc, id: &str, anchor: &MatrixAnchor) -> Result<Vec<
             } else {
                 Some(Mirror::X)
             };
-            new_matrix(
-                &target,
+            template.build(
                 ids_by_layout[member].clone(),
                 mirror,
                 anchors_by_layout[member].clone(),
             )
         })
         .collect();
-    register_counterparts(doc, &group_layouts, &ids_by_layout, &source_id)?;
     let mut changed = materialize(doc, &pending)?;
     changed.sort();
     changed.dedup();
     Ok(changed)
 }
 
-/// The matrix an Add creates from its anchor target's board and template.
-fn new_matrix(target: &Matrix, id: String, mirror: Option<Mirror>, anchor: MatrixAnchor) -> Matrix {
-    Matrix {
-        id,
-        name: None,
-        rows: 1,
-        columns: 3,
-        pitch: target.pitch,
-        origin: Vec2 {
-            x: 0.0,
-            y: -target.pitch.y,
-        },
-        definition_id: target.definition_id.clone(),
-        part_ids: vec![],
-        board_id: target.board_id.clone(),
-        mirror,
-        rotation: None,
-        edge_gap: target.edge_gap,
-        diode_direction: target.diode_direction,
-        row_layout: vec![],
-        column_layout: vec![],
-        anchor: Some(anchor),
-        cells: vec![],
+/// Template fields copied from an anchor target onto a newly added 1x3 matrix.
+struct MatrixTemplate {
+    pitch: Vec2,
+    definition_id: String,
+    board_id: Option<String>,
+    edge_gap: Option<Vec2>,
+    diode_direction: Option<DiodeDirection>,
+}
+
+impl MatrixTemplate {
+    fn from(target: &Matrix) -> Self {
+        Self {
+            pitch: target.pitch,
+            definition_id: target.definition_id.clone(),
+            board_id: target.board_id.clone(),
+            edge_gap: target.edge_gap,
+            diode_direction: target.diode_direction,
+        }
+    }
+
+    /// The matrix an Add creates from its anchor target's board and template.
+    fn build(&self, id: String, mirror: Option<Mirror>, anchor: MatrixAnchor) -> Matrix {
+        Matrix {
+            id,
+            name: None,
+            rows: 1,
+            columns: 3,
+            pitch: self.pitch,
+            origin: Vec2 {
+                x: 0.0,
+                y: -self.pitch.y,
+            },
+            definition_id: self.definition_id.clone(),
+            part_ids: vec![],
+            board_id: self.board_id.clone(),
+            mirror,
+            rotation: None,
+            edge_gap: self.edge_gap,
+            diode_direction: self.diode_direction,
+            row_layout: vec![],
+            column_layout: vec![],
+            anchor: Some(anchor),
+            cells: vec![],
+        }
     }
 }
 

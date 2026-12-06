@@ -24,12 +24,12 @@ fn placement_target(
     index: u32,
     count: u32,
     out_of_bounds: &'static str,
-    finite: bool,
+    is_finite: impl FnOnce() -> bool,
 ) -> Result<(), &'static str> {
     if index >= count {
         return Err(out_of_bounds);
     }
-    if !finite {
+    if !is_finite() {
         return Err("Matrix placement value is not finite");
     }
     Ok(())
@@ -60,7 +60,7 @@ fn set_stagger(
     column: u32,
     value: f64,
 ) -> Result<bool, &'static str> {
-    placement_target(column, columns, COLUMN_OUT_OF_BOUNDS, value.is_finite())?;
+    placement_target(column, columns, COLUMN_OUT_OF_BOUNDS, || value.is_finite())?;
     // Equal signed zeros are a no-op, retaining the stored value (or absent record).
     Ok(set_field(layout, column, value, |record| {
         &mut record.stagger
@@ -244,7 +244,7 @@ pub fn update(
                 matrix,
                 row,
                 column,
-                value.is_finite(),
+                || value.is_finite(),
                 "Key Shift must be finite",
             )?;
             set_key(&mut after, row, column, value, |cell| &mut cell.shift)
@@ -254,7 +254,7 @@ pub fn update(
                 matrix,
                 row,
                 column,
-                value.is_finite(),
+                || value.is_finite(),
                 "Key Bend must be finite",
             )?;
             set_key(&mut after, row, column, value, |cell| &mut cell.bend)
@@ -281,18 +281,15 @@ pub fn update(
             set_stagger(&mut after.column_layout, matrix.columns, column, value)?
         }
         MatrixPlacementChange::ColumnOffset { column, value } => {
-            placement_target(
-                column,
-                matrix.columns,
-                COLUMN_OUT_OF_BOUNDS,
-                value.is_finite(),
-            )?;
+            placement_target(column, matrix.columns, COLUMN_OUT_OF_BOUNDS, || {
+                value.is_finite()
+            })?;
             set_field(&mut after.column_layout, column, value, |record| {
                 &mut record.offset
             })
         }
         MatrixPlacementChange::RowOffset { row, value } => {
-            placement_target(row, matrix.rows, ROW_OUT_OF_BOUNDS, value.is_finite())?;
+            placement_target(row, matrix.rows, ROW_OUT_OF_BOUNDS, || value.is_finite())?;
             set_field(&mut after.row_layout, row, value, |record| {
                 &mut record.offset
             })
@@ -314,13 +311,13 @@ fn key_target(
     matrix: &Matrix,
     row: u32,
     column: u32,
-    finite: bool,
+    is_finite: impl FnOnce() -> bool,
     not_finite: &'static str,
 ) -> Result<(), &'static str> {
     if row >= matrix.rows || column >= matrix.columns {
         return Err("Matrix placement key is out of bounds");
     }
-    if !finite {
+    if !is_finite() {
         return Err(not_finite);
     }
     Ok(())
