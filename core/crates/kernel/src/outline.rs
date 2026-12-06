@@ -11,7 +11,8 @@ use crate::geometry2d::{
 };
 use crate::model::{
     Board, Contour, CornerStyle, CourtyardSource, ExactRing, FlexSlotSpec, MountingTabInterface,
-    OutlineSettings, PartKind, Pose2, ProjectDoc, ResolvedMountingTab, RingSegment, Side, Vec2,
+    OutlineSettings, Part, PartDefinition, PartKind, Pose2, ProjectDoc, ResolvedMountingTab,
+    RingSegment, Side, Vec2,
 };
 use boardstudio_contracts::{path_contains, path_signed_area};
 use i_overlay::{
@@ -292,7 +293,7 @@ pub(super) fn envelope(
     margin: f64,
     settings: &OutlineSettings,
     connections: &[crate::model::OutlineConnection],
-    mut reuse: Option<&mut EnvelopeReuse<'_>>,
+    reuse: Option<&mut EnvelopeReuse<'_>>,
 ) -> Result<FeatureShape, String> {
     let repair = settings.repair.clone().unwrap_or_default();
     cleanup::validate(&repair)?;
@@ -337,6 +338,65 @@ pub(super) fn envelope(
         }
     }
     let feature = feature_id.unwrap_or("case-fallback");
+    let mut clipper = OutlineClipper::default();
+    let (mut shapes, notices, envelopes) = union_part_envelopes(
+        doc,
+        &selected,
+        &defs,
+        feature_id,
+        margin,
+        reuse,
+        &mut clipper,
+    )?;
+    if shapes.is_empty() {
+        return Err("Outline has no included physical envelopes".into());
+    }
+    let mut bridging = Bridging {
+        doc,
+        feature,
+        envelopes: &envelopes,
+        clipper,
+        bridges: vec![],
+    };
+    bridging.connect(connections, &mut shapes)?;
+    let width = if repair.enabled {
+        settings.bridge_width.max(repair.minimum_connection_width)
+    } else {
+        settings.bridge_width
+    };
+    bridging.join_islands(&mut shapes, width, feature_id.is_some())?;
+    // Only automatic voids are filled; later authored differences remain holes.
+    for shape in &mut shapes {
+        shape.truncate(1);
+    }
+    // Repair an existing narrow neck before protections/cutouts are applied.
+    // A protected conflict remains visible and is reported by active-outline validation.
+    if repair.enabled && repair.minimum_connection_width > 0.0 {
+        bridging.widen_necks(&mut shapes, repair.minimum_connection_width, selected.len())?;
+    }
+    let bridges = bridging.bridges;
+    let gaps = cleanup::repair(doc, feature, &mut shapes, &repair, &envelopes)?;
+    Ok(FeatureShape {
+        shapes,
+        notices,
+        bridges,
+        gaps,
+    })
+}
+
+type PartEnvelopes<'a> = (Shapes, Vec<String>, Vec<(&'a str, Shapes)>);
+
+/// Expand every selected part's envelope and union them in selection order,
+/// returning the union, the missing-keycap notices and each part's envelope.
+fn union_part_envelopes<'a>(
+    doc: &ProjectDoc,
+    selected: &[&'a Part],
+    defs: &BTreeMap<&String, &PartDefinition>,
+    feature_id: Option<&str>,
+    margin: f64,
+    mut reuse: Option<&mut EnvelopeReuse<'_>>,
+    clipper: &mut OutlineClipper,
+) -> Result<PartEnvelopes<'a>, String> {
     // Every union chooses its coordinate transform from its own operands.
     // Resume with the exact accumulator before the first moved envelope.
     let prefix_len = reuse
@@ -354,7 +414,6 @@ pub(super) fn envelope(
         .and_then(|reuse| reuse.cache.prefixes.get(&reuse.feature_index))
         .filter(|(len, _)| *len <= prefix_len);
     let (reused_len, mut shapes) = prefix.cloned().unwrap_or_default();
-    let mut clipper = OutlineClipper::default();
     let mut notices = vec![];
     let mut fallback_definitions = BTreeSet::new();
     let mut envelopes = vec![];
@@ -396,40 +455,7 @@ pub(super) fn envelope(
         // Local validation depends only on the resolved dimensions or definition
         // courtyard and the side. World rounding and offset still use each part's pose.
         if last_local.as_ref() != Some(&source) {
-            local_path = if let Some(size) = keycap_size {
-                if !size.x.is_finite() || !size.y.is_finite() || size.x <= 0.0 || size.y <= 0.0 {
-                    return Err("Keycap dimensions must be positive".into());
-                }
-                rect(Vec2::default(), size, 0.0)
-            } else {
-                let courtyard = d.effective_courtyard(p.keycap);
-                if courtyard.source == CourtyardSource::Missing {
-                    return Err(format!(
-                        "{}: footprint has no courtyard, pads or keycap to size its outline envelope",
-                        p.reference
-                    ));
-                }
-                check_persisted_path_size(courtyard.points.len())
-                    .map_err(|error| format!("{}: {error}", p.reference))?;
-                courtyard.points.iter().map(|p| [p.x, p.y]).collect()
-            };
-            for point in &mut local_path {
-                point[0] = snap(point[0]);
-                point[1] = snap(point[1]);
-            }
-            if matches!(p.side, crate::model::Side::Back) {
-                for point in &mut local_path {
-                    point[0] = -point[0];
-                }
-            }
-            if !persisted_simple(&local_path)
-                .map_err(|error| format!("{}: {error}", p.reference))?
-            {
-                return Err(format!(
-                    "{}: outline envelope must be a simple polygon",
-                    p.reference
-                ));
-            }
+            local_path = local_envelope(p, d, keycap_size)?;
             last_local = Some(source);
         }
         path.clone_from(&local_path);
@@ -452,22 +478,13 @@ pub(super) fn envelope(
         if !m.is_finite() || m < 0.0 {
             return Err("Component margin must be nonnegative".into());
         }
-        let expanded = if m == 0.0 {
-            vec![vec![std::mem::take(&mut path)]]
-        } else if let Some(reuse) = reuse.as_deref_mut()
-            && !reuse.moved.contains(p.id.as_str())
-        {
-            reuse.expand(&path, m)?
-        } else if reuse.is_some()
-            && let Ok(quad) = path.as_slice().try_into()
-            && let Some(expanded) = quad_offsets
-                .get_or_insert_with(QuadOffsets::new)
-                .expand(quad, m)
-        {
-            expanded
-        } else {
-            expand_envelope(&path, m)?
-        };
+        let expanded = expand_part(
+            &mut path,
+            p.id.as_str(),
+            m,
+            reuse.as_deref_mut(),
+            &mut quad_offsets,
+        )?;
         if index >= reused_len {
             pending_batch.extend(expanded.iter().cloned());
             if index + 1 == prefix_len
@@ -498,129 +515,208 @@ pub(super) fn envelope(
         );
         snap_shapes(&mut shapes);
     }
-    if shapes.is_empty() {
-        return Err("Outline has no included physical envelopes".into());
-    }
-    // Authored paths join islands before the nearest automatic bridges are chosen.
-    let mut bridges = vec![];
-    for connection in connections {
-        if !connection.width.is_finite() || connection.width < 0.001 {
-            return Err("Bridge width must be at least 0.001 mm".into());
+    Ok((shapes, notices, envelopes))
+}
+
+/// The validated local envelope of one part: its keycap rectangle, or else its
+/// definition courtyard, snapped and mirrored for the back side.
+fn local_envelope(p: &Part, d: &PartDefinition, keycap_size: Option<Vec2>) -> Result<Path, String> {
+    let mut local_path = if let Some(size) = keycap_size {
+        if !size.x.is_finite() || !size.y.is_finite() || size.x <= 0.0 || size.y <= 0.0 {
+            return Err("Keycap dimensions must be positive".into());
         }
-        let points = connection
-            .points
-            .iter()
-            .map(|point| crate::outline_controls::point(doc, point))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut corridors: Shapes = vec![];
-        for pair in points.windows(2) {
-            let a = pair[0];
-            let b = pair[1];
-            let distance = (b.x - a.x).hypot(b.y - a.y);
-            if distance < 0.001 {
-                return Err("Bridge points must be distinct at board precision".into());
-            }
-            let ux = (b.x - a.x) / distance;
-            let uy = (b.y - a.y) / distance;
-            let h = connection.width / 2.0;
-            let path = vec![
-                [a.x - ux * h - uy * h, a.y - uy * h + ux * h],
-                [b.x + ux * h - uy * h, b.y + uy * h + ux * h],
-                [b.x + ux * h + uy * h, b.y + uy * h - ux * h],
-                [a.x - ux * h + uy * h, a.y - uy * h - ux * h],
-            ];
-            shapes = clipper.overlay(&shapes, &path, OverlayRule::Union, FillRule::NonZero);
-            corridors = clipper.overlay(&corridors, &path, OverlayRule::Union, FillRule::NonZero);
-        }
-        if let Some(path) = corridors.first().and_then(|shape| shape.first()) {
-            bridges.push(cleanup::bridge_metadata(
-                doc,
-                feature,
-                Some(&connection.id),
-                connection.width,
-                path,
-                &points,
-                &envelopes,
+        rect(Vec2::default(), size, 0.0)
+    } else {
+        let courtyard = d.effective_courtyard(p.keycap);
+        if courtyard.source == CourtyardSource::Missing {
+            return Err(format!(
+                "{}: footprint has no courtyard, pads or keycap to size its outline envelope",
+                p.reference
             ));
         }
+        check_persisted_path_size(courtyard.points.len())
+            .map_err(|error| format!("{}: {error}", p.reference))?;
+        courtyard.points.iter().map(|p| [p.x, p.y]).collect()
+    };
+    for point in &mut local_path {
+        point[0] = snap(point[0]);
+        point[1] = snap(point[1]);
     }
-    while shapes.len() > 1 {
-        let width = if repair.enabled {
-            settings.bridge_width.max(repair.minimum_connection_width)
-        } else {
-            settings.bridge_width
-        };
-        let (web, ends) = bridge(&shapes, width);
-        let bridged = clipper.overlay(&shapes, &web, OverlayRule::Union, FillRule::NonZero);
-        // Case preparation accepts separate regions when the default web
-        // fails to join the islands or would introduce an invalid ring.
-        if feature_id.is_none()
-            && (bridged.is_empty()
-                || bridged.len() >= shapes.len()
-                || validate_finished_shapes(&bridged).is_err())
-        {
-            break;
+    if matches!(p.side, crate::model::Side::Back) {
+        for point in &mut local_path {
+            point[0] = -point[0];
         }
-        if bridged.len() >= shapes.len() {
-            return Err(
-                "Unable to connect outline groups; adjust bridge width or placement".into(),
-            );
-        }
-        bridges.push(cleanup::bridge_metadata(
-            doc,
-            feature,
-            None,
-            width,
-            &web,
-            &ends.map(|p| Vec2 { x: p[0], y: p[1] }),
-            &envelopes,
+    }
+    if !persisted_simple(&local_path).map_err(|error| format!("{}: {error}", p.reference))? {
+        return Err(format!(
+            "{}: outline envelope must be a simple polygon",
+            p.reference
         ));
-        shapes = bridged;
     }
-    // Only automatic voids are filled; later authored differences remain holes.
-    for shape in &mut shapes {
-        shape.truncate(1);
+    Ok(local_path)
+}
+
+/// Offset one world envelope by its margin, reusing the cached offset of an
+/// unmoved part or the last matching quad solution of a moved one.
+fn expand_part(
+    path: &mut Path,
+    part_id: &str,
+    margin: f64,
+    reuse: Option<&mut EnvelopeReuse<'_>>,
+    quad_offsets: &mut Option<QuadOffsets>,
+) -> Result<Shapes, String> {
+    if margin == 0.0 {
+        return Ok(vec![vec![std::mem::take(path)]]);
     }
-    // Repair an existing narrow neck before protections/cutouts are applied.
-    // A protected conflict remains visible and is reported by active-outline validation.
-    if repair.enabled && repair.minimum_connection_width > 0.0 {
-        for _ in 0..selected.len() {
-            let style = OutlineStyle::new(-repair.minimum_connection_width / 2.0)
-                .line_join(LineJoin::Miter(0.1));
+    let Some(reuse) = reuse else {
+        return expand_envelope(path, margin);
+    };
+    if !reuse.moved.contains(part_id) {
+        return reuse.expand(path, margin);
+    }
+    if let Ok(quad) = path.as_slice().try_into()
+        && let Some(expanded) = quad_offsets
+            .get_or_insert_with(QuadOffsets::new)
+            .expand(quad, margin)
+    {
+        return Ok(expanded);
+    }
+    expand_envelope(path, margin)
+}
+
+/// Joins the unioned part islands and records each bridge's metadata against
+/// the per-part envelopes, sharing one clipper with the part union.
+struct Bridging<'a> {
+    doc: &'a ProjectDoc,
+    feature: &'a str,
+    envelopes: &'a [(&'a str, Shapes)],
+    clipper: OutlineClipper,
+    bridges: Vec<crate::model::OutlineBridge>,
+}
+
+impl Bridging<'_> {
+    fn record(&mut self, authored: Option<&str>, width: f64, path: &Path, ends: &[Vec2]) {
+        self.bridges.push(cleanup::bridge_metadata(
+            self.doc,
+            self.feature,
+            authored,
+            width,
+            path,
+            ends,
+            self.envelopes,
+        ));
+    }
+
+    /// Authored paths join islands before the nearest automatic bridges are chosen.
+    fn connect(
+        &mut self,
+        connections: &[crate::model::OutlineConnection],
+        shapes: &mut Shapes,
+    ) -> Result<(), String> {
+        for connection in connections {
+            if !connection.width.is_finite() || connection.width < 0.001 {
+                return Err("Bridge width must be at least 0.001 mm".into());
+            }
+            let points = connection
+                .points
+                .iter()
+                .map(|point| crate::outline_controls::point(self.doc, point))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut corridors: Shapes = vec![];
+            for pair in points.windows(2) {
+                let a = pair[0];
+                let b = pair[1];
+                let distance = (b.x - a.x).hypot(b.y - a.y);
+                if distance < 0.001 {
+                    return Err("Bridge points must be distinct at board precision".into());
+                }
+                let ux = (b.x - a.x) / distance;
+                let uy = (b.y - a.y) / distance;
+                let h = connection.width / 2.0;
+                let path = vec![
+                    [a.x - ux * h - uy * h, a.y - uy * h + ux * h],
+                    [b.x + ux * h - uy * h, b.y + uy * h + ux * h],
+                    [b.x + ux * h + uy * h, b.y + uy * h - ux * h],
+                    [a.x - ux * h + uy * h, a.y - uy * h - ux * h],
+                ];
+                *shapes =
+                    self.clipper
+                        .overlay(&*shapes, &path, OverlayRule::Union, FillRule::NonZero);
+                corridors =
+                    self.clipper
+                        .overlay(&corridors, &path, OverlayRule::Union, FillRule::NonZero);
+            }
+            if let Some(path) = corridors.first().and_then(|shape| shape.first()) {
+                self.record(Some(&connection.id), connection.width, path, &points);
+            }
+        }
+        Ok(())
+    }
+
+    /// Bridge the nearest islands until one region remains. `required` refuses
+    /// a web that fails to join them instead of leaving separate regions.
+    fn join_islands(
+        &mut self,
+        shapes: &mut Shapes,
+        width: f64,
+        required: bool,
+    ) -> Result<(), String> {
+        while shapes.len() > 1 {
+            let (web, ends) = bridge(shapes, width);
+            let bridged =
+                self.clipper
+                    .overlay(&*shapes, &web, OverlayRule::Union, FillRule::NonZero);
+            // Case preparation accepts separate regions when the default web
+            // fails to join the islands or would introduce an invalid ring.
+            if !required
+                && (bridged.is_empty()
+                    || bridged.len() >= shapes.len()
+                    || validate_finished_shapes(&bridged).is_err())
+            {
+                break;
+            }
+            if bridged.len() >= shapes.len() {
+                return Err(
+                    "Unable to connect outline groups; adjust bridge width or placement".into(),
+                );
+            }
+            self.record(None, width, &web, &ends.map(|p| Vec2 { x: p[0], y: p[1] }));
+            *shapes = bridged;
+        }
+        Ok(())
+    }
+
+    /// Widen narrow necks to `minimum_width`, at most once per selected part.
+    fn widen_necks(
+        &mut self,
+        shapes: &mut Shapes,
+        minimum_width: f64,
+        rounds: usize,
+    ) -> Result<(), String> {
+        for _ in 0..rounds {
+            let style = OutlineStyle::new(-minimum_width / 2.0).line_join(LineJoin::Miter(0.1));
             let cores = shapes
                 .outline_fixed_scale(&style, SCALE)
                 .map_err(|_| "Connection measurement is outside supported coordinates")?;
             if cores.len() <= shapes.len() {
                 break;
             }
-            let width = repair.minimum_connection_width + 0.01;
+            let width = minimum_width + 0.01;
             let (web, ends) = bridge(&cores, width);
-            let widened = clipper.overlay(&shapes, &web, OverlayRule::Union, FillRule::NonZero);
+            let widened =
+                self.clipper
+                    .overlay(&*shapes, &web, OverlayRule::Union, FillRule::NonZero);
             let after = widened
                 .outline_fixed_scale(&style, SCALE)
                 .map_err(|_| "Connection repair is outside supported coordinates")?;
             if after.len() >= cores.len() {
                 break;
             }
-            bridges.push(cleanup::bridge_metadata(
-                doc,
-                feature,
-                None,
-                width,
-                &web,
-                &ends.map(|p| Vec2 { x: p[0], y: p[1] }),
-                &envelopes,
-            ));
-            shapes = widened;
+            self.record(None, width, &web, &ends.map(|p| Vec2 { x: p[0], y: p[1] }));
+            *shapes = widened;
         }
+        Ok(())
     }
-    let gaps = cleanup::repair(doc, feature, &mut shapes, &repair, &envelopes)?;
-    Ok(FeatureShape {
-        shapes,
-        notices,
-        bridges,
-        gaps,
-    })
 }
 // Finishing must not make a cutout cross an exterior or another cutout.
 fn rings_intersect(a: &Path, b: &Path) -> bool {
