@@ -2,6 +2,7 @@ use crate::interactions::SnapGuide;
 use boardstudio_model::model::{
     Asset, EditCommand, EditOperation, EditPhase, Position, ProjectDoc, SceneDelta, Vec2,
 };
+pub use boardstudio_model::scope::{Scope, SessionEpoch};
 use std::{
     fmt,
     ops::{BitOr, BitOrAssign},
@@ -13,8 +14,6 @@ use std::{
 pub struct OperationId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SaveAttemptId(pub u64);
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SessionEpoch(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SnapshotToken(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -32,40 +31,6 @@ impl From<&Asset> for AssetRef {
             id: asset.id.clone(),
             sha256: asset.sha256.clone(),
             media_type: asset.media_type.clone(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scope {
-    pub session_epoch: SessionEpoch,
-    pub scope_epoch: u64,
-    pub document_id: String,
-    pub board_id: String,
-    pub instance_id: Option<String>,
-}
-
-impl Scope {
-    /// Location equality ignoring visit epoch (`scope_epoch`), for display/synthetic scopes.
-    pub fn same_location(&self, other: &Self) -> bool {
-        self.session_epoch == other.session_epoch
-            && self.document_id == other.document_id
-            && self.board_id == other.board_id
-            && self.instance_id == other.instance_id
-    }
-
-    /// Board-level location equality ignoring visit epoch (`scope_epoch`) and focused
-    /// instance, for Stage 2 `WiringPlanIdentity` keys.
-    pub fn board_location_eq(&self, other: &Self) -> bool {
-        self.session_epoch == other.session_epoch
-            && self.document_id == other.document_id
-            && self.board_id == other.board_id
-    }
-
-    pub fn with_board_only(&self) -> Self {
-        Self {
-            instance_id: None,
-            ..self.clone()
         }
     }
 }

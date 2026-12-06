@@ -11,13 +11,11 @@ use crate::workspace::input::{LayoutInput, focus_workbench_if_body};
 pub use crate::workspace::types::LayoutRuntimeBundle;
 use boardstudio_application::{Durability, Lifecycle, ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::ProjectDoc;
-use boardstudio_web_parts::parts::{
-    self, PartsAssemblyOrientation, PartsQuery, PartsSelection, SwitchOrientation,
-};
-use boardstudio_web_parts::workspace::PartsWorkspaceState;
+use boardstudio_web_catalogue::bundled as catalogue_bundled;
 use boardstudio_web_ui_model::{
     Workspace,
-    handoffs::LayoutPlacementBridge,
+    handoffs::{LayoutPlacementBridge, SwitchOrientation},
+    parts_state::{PartsAssemblyOrientation, PartsQuery, PartsSelection, PartsWorkspaceState},
     selection::SelectionAdapter,
     setup_guide::{SetupGuidePreferences, SetupGuidePreferencesSignal},
     state::{
@@ -276,9 +274,9 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
     let part_placement = part_placement::use_part_placement(PartPlacementHost {
         runtime: runtime.clone(),
         load_definition: Rc::new(|document, definition_id| {
-            Box::pin(
-                async move { parts::load_component_definition(&document, &definition_id).await },
-            )
+            Box::pin(async move {
+                catalogue_bundled::load_component_definition(&document, &definition_id).await
+            })
         }),
         workspace,
         adapter: adapter.clone(),
@@ -559,7 +557,7 @@ mod bundle_slot_tests {
         use_context_provider(|| store.layers);
         use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
         boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
-        boardstudio_web_parts::parts::use_assembly_action_provider();
+        boardstudio_web_ui_model::parts_state::use_assembly_action_provider();
         use_layout_input();
         let context = use_signal(|| {
             runtime.scope().map(|scope| objects::ScopedTreeContext {

@@ -1,5 +1,5 @@
 use super::*;
-use boardstudio_core_mechanical::mechanical::change::MechanicalFeatureCorrespondence;
+use boardstudio_core_mechanical_compilers::mechanical::change::MechanicalFeatureCorrespondence;
 use boardstudio_model::model::{
     Board, ElectricalBoardConfiguration, HardwareConfiguration, HardwareTopology,
     HardwareTransport, Layout, LayoutMirrorLink, MechanicalConfiguration, MechanicalMirrorPair,

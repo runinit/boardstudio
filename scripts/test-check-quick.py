@@ -190,9 +190,30 @@ class QuickPlanTests(unittest.TestCase):
 
     def test_a_shared_edit_runs_the_full_native_and_browser_commands(self):
         plan = self.plan(["Cargo.lock"])
+        self.assertEqual(plan["lint"], check.LINT)
         self.assertEqual(plan["test"], check.CARGO_TESTS)
         self.assertEqual(plan["browser"], [command for command in check.browser()
                                              if command != check.DRAG_SMOKE])
+
+    def test_quick_scopes_native_and_wasm_clippy_to_affected_packages(self):
+        # Editing a crate outside WEB_WASM_LINT_PACKAGES whose dependents do not
+        # reach any WASM lint package skips WASM Clippy entirely.
+        plan = self.plan(["catalogue/footprints/a.rs"])
+        self.assertEqual(len(plan["lint"]), 2)
+        self.assertEqual(plan["lint"][0], check.FMT_CHECK)
+        self.assertIn("--package", plan["lint"][1])
+        self.assertIn("boardstudio-footprints", plan["lint"][1])
+        self.assertNotIn("--workspace", plan["lint"][1])
+        self.assertFalse(any("wasm32-unknown-unknown" in cmd for cmd in plan["lint"]))
+
+        # Editing a crate that reaches a WEB_WASM_LINT_PACKAGES crate runs WASM Clippy
+        # scoped strictly to the affected WASM lint packages.
+        host_plan = self.plan(["web/crates/host/src/lib.rs"])
+        self.assertEqual(len(host_plan["lint"]), 3)
+        self.assertIn("boardstudio-web-host", host_plan["lint"][1])
+        self.assertIn("wasm32-unknown-unknown", host_plan["lint"][2])
+        self.assertIn("boardstudio-web-host", host_plan["lint"][2])
+        self.assertNotIn("boardstudio-web-worker-host", host_plan["lint"][2])
 
     def test_changed_files_come_from_git_and_include_untracked_files(self):
         def fake(args, **kwargs):
@@ -252,9 +273,11 @@ class QuickPlanTests(unittest.TestCase):
         self.assertIn("--jobserver-auth=fifo:", makeflags.pop())
         fmt_lane = next(lane for lane in batch if lane[0][0] == check.FMT_CHECK)
         self.assertEqual(len(fmt_lane), 1)
-        lint_lane = next(lane for lane in batch if lane[0][0] == check.LINT[1])
+        lint_lane = next(lane for lane in batch if lane[0][0][:2] == ["cargo", "clippy"])
         self.assertEqual(lint_lane[0][2]["CARGO_TARGET_DIR"], str(check.ROOT / "target/lint"))
         self.assertNotIn(check.FMT_CHECK, [cmd for cmd, _, _ in lint_lane])
+        self.assertIn("boardstudio-web-layout", lint_lane[0][0])
+        self.assertNotIn("--workspace", lint_lane[0][0])
         native_lane = next(lane for lane in batch if check.is_native_test_command(lane[0][0]))
         self.assertEqual(native_lane[-1][0], check.KICAD_PARTS_TEST)
         self.assertNotIn("APPDIR", native_lane[-1][2])

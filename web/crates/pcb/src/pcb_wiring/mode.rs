@@ -8,7 +8,7 @@ use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
-use boardstudio_core_mechanical::electrical::{self, ElectricalMode, ElectricalPlan};
+use boardstudio_core_mechanical_base::electrical::{self, ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::{EditOperation, ProjectDoc};
 use std::rc::Rc;
 
@@ -33,7 +33,7 @@ pub(crate) fn current_plan_for(
 
 /// One electrical preview-then-resolve shared by firmware-position and pin locks.
 pub(super) fn resolve_preview_plan(document: &ProjectDoc, board_id: &str) -> ElectricalPlan {
-    use boardstudio_core_mechanical::electrical::{ElectricalPlanRequest, resolve};
+    use boardstudio_core_mechanical_base::electrical::{ElectricalPlanRequest, resolve};
 
     let configuration = document.hardware.as_ref().and_then(|hardware| {
         hardware
@@ -220,7 +220,7 @@ pub(super) fn pcb_source(runtime: &Runtime) -> Option<(AcceptedSnapshot, PcbWiri
 #[cfg(test)]
 pub(super) mod test_support {
     use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
-    use boardstudio_core_mechanical::electrical::ElectricalPlan;
+    use boardstudio_core_mechanical_base::electrical::ElectricalPlan;
     use boardstudio_model::model::{Board, ProjectDoc, SceneDelta};
     use std::sync::Arc;
 

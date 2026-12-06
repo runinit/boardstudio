@@ -2,11 +2,11 @@
 
 #[cfg(test)]
 use boardstudio_core::CoreEngine;
-use boardstudio_core_mechanical::mechanical::MechanicalTarget;
-use boardstudio_core_mechanical::mechanical::change::MechanicalFeatureCorrespondence;
-use boardstudio_core_mechanical::mechanical::inputs::effective_inputs;
+use boardstudio_core_mechanical_compilers::mechanical::MechanicalTarget;
+use boardstudio_core_mechanical_compilers::mechanical::change::MechanicalFeatureCorrespondence;
+use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_inputs;
 #[cfg(test)]
-use boardstudio_core_mechanical::mechanical::pair;
+use boardstudio_core_mechanical_compilers::mechanical::pair;
 #[cfg(test)]
 use boardstudio_model::model::{EditCommand, EditPhase};
 use boardstudio_model::model::{

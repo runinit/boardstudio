@@ -6,10 +6,6 @@ use super::matrix_setup_fields::{MatrixAssemblyPicker, MatrixDimensionSliders, M
 use super::mirrored_pair::MatrixFieldSignals;
 use super::shared_types::{ScopedTreeContext, TreeContext, resolve_selection, stop_space_pan};
 use crate::matrix_setup_operation::MatrixSetupRequest;
-pub use crate::presentation::parts::MatrixPlacementSource;
-use crate::presentation::parts::{
-    SwitchOrientation, matrix_with_assembly, normalize_matrix_definition,
-};
 use crate::{
     presentation::canvas_interaction::{CanvasMode, LayoutInteraction},
     runtime::Runtime,
@@ -20,8 +16,12 @@ use boardstudio_application::{
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixCell, MatrixScene, PartDefinition, Vec2,
 };
+use boardstudio_web_catalogue::bundled::normalize_matrix_definition;
 use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::assembly_recipes::matrix_with_assembly;
+pub use boardstudio_web_ui_model::handoffs::MatrixPlacementSource;
+use boardstudio_web_ui_model::handoffs::SwitchOrientation;
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::ui::{alert::*, button::*, callout::*};
 use dioxus::prelude::*;
@@ -65,7 +65,7 @@ pub struct MatrixPlacementInput {
     pub selected_context: Signal<Option<ScopedTreeContext>>,
     pub anchor_scope: Signal<Option<Scope>>,
     pub workspace: Signal<Workspace>,
-    pub assembly_orientation: crate::presentation::parts::PartsAssemblyOrientation,
+    pub assembly_orientation: boardstudio_web_ui_model::parts_state::PartsAssemblyOrientation,
 }
 #[derive(Props, Clone, PartialEq)]
 pub struct MatrixSetupProps {
@@ -578,7 +578,8 @@ mod durability_tests {
                 selected_context,
                 anchor_scope,
                 workspace: store.workspace,
-                assembly_orientation: crate::parts::PartsAssemblyOrientation(orientation),
+                assembly_orientation:
+                    boardstudio_web_ui_model::parts_state::PartsAssemblyOrientation(orientation),
             },
         );
         let _ = super::super::matrix_setup_controller::use_matrix_setup(

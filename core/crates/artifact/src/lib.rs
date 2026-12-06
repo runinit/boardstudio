@@ -4,7 +4,7 @@
 pub use boardstudio_model::model;
 
 pub(crate) use boardstudio_core_kernel::{generators, geometry2d, hash, matrix};
-pub(crate) use boardstudio_core_mechanical::mechanical;
-pub(crate) use boardstudio_core_mechanical::modules;
+pub(crate) use boardstudio_core_mechanical_base::modules;
+pub(crate) use boardstudio_core_mechanical_compilers::mechanical;
 
 pub mod artifact;

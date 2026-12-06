@@ -5,20 +5,20 @@
 //!
 //! Every module compiles on all targets against the real `Runtime` and the
 //! `host::dom` facade; unit tests run under `cargo test`.
-pub use boardstudio_web_host::dom::DomEventListener;
+pub use boardstudio_web_ui_primitives::dom::DomEventListener;
 
 /// DOM facade re-export plus Dioxus raw-event helpers. The `raw_*` helpers
 /// forward keyboard events to the host backend (wasm downcasts to the raw
 /// event, native no-ops) so UI crates pass them without `cfg`.
 pub mod dom {
-    pub use boardstudio_web_host::dom::*;
+    pub use boardstudio_web_ui_primitives::dom::*;
 
     pub fn raw_stop_propagation(event: &dioxus::prelude::KeyboardEvent) {
-        boardstudio_web_host::dom::raw_stop_propagation_event(event);
+        boardstudio_web_ui_primitives::dom::raw_stop_propagation_event(event);
     }
 
     pub fn raw_prevent_default(event: &dioxus::prelude::KeyboardEvent) {
-        boardstudio_web_host::dom::raw_prevent_default_event(event);
+        boardstudio_web_ui_primitives::dom::raw_prevent_default_event(event);
     }
 }
 
@@ -49,9 +49,9 @@ pub mod findings_inspector;
 pub mod footprint_graphics;
 mod generator_preview_defaults;
 pub mod inspector_fields;
-pub mod inspector_primitives;
-pub mod keyboard;
-pub mod layer_dock;
+pub use boardstudio_web_ui_primitives::{
+    inspector_primitives, keyboard, layer_dock, stage_toolbar,
+};
 pub mod layout_camera;
 pub mod local_pan_zoom;
 pub mod model_asset_import;
@@ -62,7 +62,6 @@ pub mod pcb_wiring;
 pub mod position_inspector;
 pub mod project_menu;
 pub mod scoped_commit;
-pub mod stage_toolbar;
 pub mod svg_points;
 pub mod viewport_3d;
 pub mod workbench_actions;

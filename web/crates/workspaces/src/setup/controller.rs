@@ -10,7 +10,7 @@ use super::guide_ui::{
 };
 use super::project_name::{SetupProjectNameEdit, use_setup_project_name};
 use boardstudio_application::{EditResolver, Resolution, SelectionMode, SessionEpoch};
-use boardstudio_core_mechanical::electrical::materialize;
+use boardstudio_core_mechanical_base::electrical::materialize;
 use boardstudio_model::model::EditOperation;
 use boardstudio_web_ui_model::{
     selection::SelectionAdapter,

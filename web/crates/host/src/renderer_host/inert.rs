@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn inert_backend_reports_no_parked_scenes() {
-        use boardstudio_application::{Scope, SessionEpoch};
+        use boardstudio_model::scope::{Scope, SessionEpoch};
         assert!(!has_parked_scene("warm:1"));
         let scope = Scope {
             session_epoch: SessionEpoch(1),

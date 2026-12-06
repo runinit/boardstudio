@@ -43,10 +43,7 @@ pub use state::{
     PartsSelectionGeneration, placement_label,
 };
 
-pub fn use_assembly_action_provider() {
-    let action = use_signal(|| None);
-    use_context_provider(|| AssemblyCreateAction(action));
-}
+pub use boardstudio_web_ui_model::parts_state::use_assembly_action_provider;
 
 #[component]
 fn NewAssemblyActionButton() -> Element {

@@ -955,7 +955,7 @@ fn canvas_status_pills(
             div {
                 class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded-sm border border-border bg-card px-[9px] py-[7px] text-[10px] text-muted-foreground shadow-[0_4px_14px_#24373312]",
                 role: "status",
-                {format!("Place {}", boardstudio_web_parts::parts::placement_label(&placement.pending.definition))}
+                {format!("Place {}", boardstudio_web_ui_model::parts_state::placement_label(&placement.pending.definition))}
                 if let Some(layout_name) = placement
                     .owner
                     .layout_id
@@ -1079,7 +1079,7 @@ mod stage_chrome_tests {
         let appearance = use_memo(|| "light");
         use_context_provider(|| ResolvedAppearance(appearance));
         boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
-        boardstudio_web_parts::parts::use_assembly_action_provider();
+        boardstudio_web_ui_model::parts_state::use_assembly_action_provider();
         let test_selection = try_use_context::<InspectorSelection>().unwrap_or_else(|| {
             InspectorSelection(Some(TreeContext::Component {
                 part_id: Some("part".into()),

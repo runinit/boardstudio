@@ -7,10 +7,13 @@ use boardstudio_web_case::workspace::{
     CaseGuideBasicsPanel, CaseGuideFullSettingsPanel, CaseWorkspace, use_case_workspace_state,
 };
 use boardstudio_web_layout::workspace::{
-    EmptyBoardCanvas, GuideControllerPickerPanel, GuideMatrixSetupPanel, LayoutWorkspace,
+    EmptyBoardCanvas, GuideMatrixSetupPanel, LayoutRuntimeHandle, LayoutWorkspace,
     use_layout_runtime_providers, use_pcb_toolbar_parts,
 };
-use boardstudio_web_parts::workspace::{PartsWorkspace, use_parts_workspace_state};
+use boardstudio_web_parts::{
+    parts::ControllerSetupPicker,
+    workspace::{PartsWorkspace, PartsWorkspaceState, use_parts_workspace_state},
+};
 use boardstudio_web_pcb::{
     pcb_physical_setup::{ProjectSetupControls, use_physical_setup_provider},
     workspace::PcbWorkspace,
@@ -56,6 +59,38 @@ pub(crate) fn Editor() -> Element {
         return rsx! {};
     }
     rsx! { WorkspaceRouter {} }
+}
+
+/// Inline controller picker panel mounted inside the Setup Guide Wiring step.
+/// Composes Layout's runtime handle with Parts' controller picker at the page
+/// shell so `boardstudio-web-layout` stays independent of `boardstudio-web-parts`.
+#[component]
+fn GuideControllerPickerPanel(#[props(default)] error: Option<String>) -> Element {
+    let store = use_app_store();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
+    let parts_state = try_use_context::<PartsWorkspaceState>();
+    let fallback_selected = use_signal(|| None);
+    let selected = parts_state
+        .map(PartsWorkspaceState::selected)
+        .unwrap_or(fallback_selected);
+    let Some(snapshot) = store.accepted_snapshot() else {
+        return rsx! {};
+    };
+    let current_scope = store.scope.read().clone();
+    let wiring_error = try_use_context::<SetupWiringError>().and_then(|slot| (slot.0)());
+    rsx! {
+        div {
+            ControllerSetupPicker {
+                snapshot,
+                scope: current_scope,
+                selected,
+                on_place: bundle.part_placement.on_place_controller,
+                enabled: bundle.part_placement.controller_placement_enabled,
+                busy: (bundle.placement_bridge.busy)(),
+                error: error.or(wiring_error).or_else(|| bundle.placement_error()),
+            }
+        }
+    }
 }
 
 const INITIAL_IDLE_PREFETCH_DELAY_MS: u32 = 80;

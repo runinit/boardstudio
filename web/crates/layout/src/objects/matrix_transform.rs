@@ -13,12 +13,12 @@ use crate::matrix_transform_operation::{
     attachment_component_choices, build_operation, column_angle, key_half_exception,
     key_half_exception_at_resolver, key_half_exception_omitted, set_cells_enabled,
 };
-use crate::presentation::parts::{load_all_catalogue_definitions, reversible_layout};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{
     AggregateMethod, AnchorPart, EditOperation, Follow, Matrix, MatrixAnchor, MatrixSplayAffect,
     Mirror, PartDefinition, Vec2, convert_offset_available,
 };
+use boardstudio_web_catalogue::bundled::{load_all_catalogue_definitions, reversible_layout};
 use boardstudio_web_layout_core::layout_delete::selected_matrix_cells;
 use boardstudio_web_layout_core::mirror_links::{matrix_is_linked, partner_layout};
 use boardstudio_web_layout_core::{

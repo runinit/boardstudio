@@ -5,9 +5,9 @@ use boardstudio_application::{
     ExportCommitRequest, GenerationStatus, MatrixCellSelection, OperationId, Resolution,
     SaveResult, SelectionMode, Session, SnapshotToken, TerminalOutcome,
 };
-use boardstudio_core::model::{Position, ProjectDoc, Vec2};
 use boardstudio_model::electrical::{ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::EditOperation;
+use boardstudio_model::model::{Position, ProjectDoc, Vec2};
 use common::{
     COMMIT_DIRTY, OPEN_DIRTY, assert_no_settled, committed, document, drain_saves, open,
     persist_ids, rename, scheduled_save, switch_board_doc,

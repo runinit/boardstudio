@@ -1,7 +1,7 @@
 //! Center-workspace manual mechanical profile draft and accepted edit.
 
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
-use boardstudio_core_mechanical::mechanical::{
+use boardstudio_core_mechanical_base::mechanical::{
     default_plate_thickness, generator_switch_family, mounting_datum,
 };
 use boardstudio_model::model::{

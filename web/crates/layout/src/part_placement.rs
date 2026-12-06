@@ -339,7 +339,6 @@ mod browser {
     };
     use crate::canvas_interaction::{CanvasMode, LayoutInteraction};
     use crate::objects::{self, LayoutSnapSettings};
-    use crate::parts::{PartsQuery, PartsSelection};
     use crate::runtime::Runtime;
     use crate::selection::SelectionAdapter;
     use boardstudio_application::{
@@ -348,6 +347,7 @@ mod browser {
     use boardstudio_model::model::{PartDefinition, PartKind, ProjectDoc, Vec2};
     use boardstudio_web_runtime::platform;
     use boardstudio_web_ui_model::Workspace;
+    use boardstudio_web_ui_model::parts_state::{PartsQuery, PartsSelection};
     use boardstudio_web_ui_model::setup_guide::{SetupGuidePreferences, SetupGuideStage};
     use boardstudio_web_ui_model::state::CompactPanelState;
     use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext};

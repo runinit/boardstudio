@@ -3,7 +3,7 @@ use crate::common;
 use boardstudio_application::interactions::{
     DragSnapOptions, MagneticSnapState, normalize_drag, snap_part_in_board,
 };
-use boardstudio_core::model::{Part, Position, ProjectDoc, Vec2};
+use boardstudio_model::model::{Part, Position, ProjectDoc, Vec2};
 use common::{OPEN_DIRTY, assert_no_settled, open, switch_board_doc};
 
 fn fixture() -> ProjectDoc {
@@ -32,7 +32,7 @@ fn snap_ties_keep_document_order_and_exclude_other_boards() {
 fn gap_snap_preserves_edge_alignment_for_rotated_envelopes() {
     let mut document = fixture();
     let moving = Part {
-        pose: boardstudio_core::model::Pose2 {
+        pose: boardstudio_model::model::Pose2 {
             at: Vec2 { x: 10.9, y: 0.3 },
             rotation: 0.0,
         },
@@ -53,7 +53,7 @@ fn gap_edge_alignment_does_not_push_snap_outside_attraction_radius() {
     document.parts.retain(|part| part.id != "left");
     document.boards[0].part_ids.retain(|id| id != "left");
     let moving = Part {
-        pose: boardstudio_core::model::Pose2 {
+        pose: boardstudio_model::model::Pose2 {
             at: Vec2 { x: 9.1, y: 1.9 },
             rotation: 0.0,
         },

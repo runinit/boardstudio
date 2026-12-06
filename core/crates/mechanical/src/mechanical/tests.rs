@@ -1,9 +1,21 @@
 #[path = "tests/body_ir_inventory.rs"]
 mod body_ir_inventory;
+#[path = "tests/clearance_tests.rs"]
+mod clearance_tests;
 #[path = "tests/cross_section.rs"]
 mod cross_section;
 #[path = "tests/cutouts.rs"]
 mod cutouts;
+#[path = "tests/datums_tests.rs"]
+mod datums_tests;
+#[path = "tests/dfm_tests.rs"]
+mod dfm_tests;
+#[path = "tests/gasket_motion_tests.rs"]
+mod gasket_motion_tests;
+#[path = "tests/gasket_tests.rs"]
+mod gasket_tests;
+#[path = "tests/inputs_tests.rs"]
+mod inputs_tests;
 #[path = "tests/part_geometry.rs"]
 mod part_geometry;
 #[path = "tests/stack.rs"]

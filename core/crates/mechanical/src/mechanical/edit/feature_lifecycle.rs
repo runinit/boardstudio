@@ -4,7 +4,6 @@ use super::super::features;
 use super::super::inputs::effective_inputs;
 use super::projection::project_changed;
 use super::types::{instance_configuration_mut, pair_at, pair_owner_ids, physical_hardware};
-use super::validation::upsert_item;
 use crate::model::*;
 use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 
@@ -419,78 +418,4 @@ pub(super) fn find_feature_value(
     }
 }
 
-/// Installs visible geometry under the destination member's durable identity.
-/// The pair's authored value can carry a different member's id; vertex and anchor
-/// associations remain part of the value and are preserved.
-pub fn install_feature(
-    configuration: &mut MechanicalConfiguration,
-    kind: MechanicalFeatureKind,
-    feature_id: &str,
-    value: &MechanicalFeatureValue,
-) -> Result<(), String> {
-    match (kind, value) {
-        (
-            MechanicalFeatureKind::Mount | MechanicalFeatureKind::ClosureMount,
-            MechanicalFeatureValue::Mount { mount },
-        ) => {
-            let mounts = if kind == MechanicalFeatureKind::Mount {
-                &mut configuration.mounts
-            } else {
-                configuration.closure_mounts.get_or_insert_with(Vec::new)
-            };
-            let mut mount = mount.clone();
-            mount.id = feature_id.to_owned();
-            upsert_item(mounts, mount, |entry| &entry.id);
-        }
-        (MechanicalFeatureKind::Opening, MechanicalFeatureValue::Opening { opening }) => {
-            let mut opening = opening.clone();
-            opening.id = feature_id.to_owned();
-            let openings = configuration.openings.get_or_insert_with(Vec::new);
-            upsert_item(openings, opening, |entry| &entry.id);
-        }
-        (
-            MechanicalFeatureKind::GasketSupport,
-            MechanicalFeatureValue::GasketSupport { anchor },
-        ) => {
-            let mut anchor = anchor.clone();
-            anchor.id = feature_id.to_owned();
-            let layout = configuration
-                .gasket_layout
-                .get_or_insert_with(crate::mechanical::profiles::default_gasket_layout);
-            upsert_item(&mut layout.supports, anchor, |entry| &entry.id);
-        }
-        _ => {
-            return Err(format!(
-                "Mechanical feature {feature_id:?} has a value that does not match its kind."
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub fn remove_feature(
-    configuration: &mut MechanicalConfiguration,
-    kind: MechanicalFeatureKind,
-    feature_id: &str,
-) {
-    match kind {
-        MechanicalFeatureKind::Mount => {
-            configuration.mounts.retain(|mount| mount.id != feature_id);
-        }
-        MechanicalFeatureKind::ClosureMount => {
-            if let Some(mounts) = configuration.closure_mounts.as_mut() {
-                mounts.retain(|mount| mount.id != feature_id);
-            }
-        }
-        MechanicalFeatureKind::Opening => {
-            if let Some(openings) = configuration.openings.as_mut() {
-                openings.retain(|opening| opening.id != feature_id);
-            }
-        }
-        MechanicalFeatureKind::GasketSupport => {
-            if let Some(layout) = configuration.gasket_layout.as_mut() {
-                layout.supports.retain(|anchor| anchor.id != feature_id);
-            }
-        }
-    }
-}
+pub use crate::mechanical::features::{install_feature, remove_feature};

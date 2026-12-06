@@ -1,5 +1,5 @@
 //! Defaults for supported mechanical presets.
-use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
+use boardstudio_core_mechanical_compilers::mechanical::{MechanicalTarget, effective_inputs};
 use boardstudio_model::model::{MechanicalConfiguration, ProjectDoc};
 
 /// The board's mechanical configuration: its stored canonical settings, or Core's

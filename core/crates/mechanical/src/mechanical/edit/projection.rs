@@ -22,7 +22,7 @@ pub(super) fn auto_suspension_mounts(
             configuration.mount,
             MechanicalMount::Tray | MechanicalMount::Rigid
         )
-        || super::super::construction::uses_sheet_bottom(configuration)
+        || super::super::rules::uses_sheet_bottom(configuration)
         || configuration.integrated_plate_frame
     {
         return Ok(Vec::new());

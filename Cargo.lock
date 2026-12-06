@@ -190,8 +190,8 @@ dependencies = [
 name = "boardstudio-application"
 version = "0.1.0"
 dependencies = [
+ "boardstudio-core-engine",
  "boardstudio-model",
- "boardstudio_core",
  "serde_json",
 ]
 
@@ -247,7 +247,8 @@ dependencies = [
  "boardstudio-core-artifact",
  "boardstudio-core-kernel",
  "boardstudio-core-kicad-source",
- "boardstudio-core-mechanical",
+ "boardstudio-core-mechanical-base",
+ "boardstudio-core-mechanical-compilers",
  "boardstudio-footprints",
  "boardstudio-model",
  "kiutils_sexpr",
@@ -301,10 +302,34 @@ version = "0.1.0"
 dependencies = [
  "boardstudio-contracts",
  "boardstudio-core-kernel",
+ "boardstudio-core-mechanical-base",
+ "boardstudio-core-mechanical-compilers",
+ "boardstudio-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "boardstudio-core-mechanical-base"
+version = "0.1.0"
+dependencies = [
+ "boardstudio-contracts",
+ "boardstudio-core-kernel",
  "boardstudio-core-kicad-source",
  "boardstudio-footprints",
  "boardstudio-model",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "boardstudio-core-mechanical-compilers"
+version = "0.1.0"
+dependencies = [
+ "boardstudio-contracts",
+ "boardstudio-core-kernel",
+ "boardstudio-core-mechanical-base",
+ "boardstudio-model",
  "serde_json",
 ]
 
@@ -469,7 +494,7 @@ name = "boardstudio-web-catalogue"
 version = "0.1.0"
 dependencies = [
  "boardstudio-core-kernel",
- "boardstudio-core-mechanical",
+ "boardstudio-core-mechanical-compilers",
  "boardstudio-model",
  "boardstudio-web-host",
  "boardstudio_core",
@@ -481,9 +506,9 @@ dependencies = [
 name = "boardstudio-web-host"
 version = "0.1.0"
 dependencies = [
- "boardstudio-application",
  "boardstudio-core-kernel",
  "boardstudio-model",
+ "boardstudio-web-ui-primitives",
  "boardstudio-web-worker-host",
  "dioxus",
  "dioxus-web",
@@ -510,7 +535,6 @@ dependencies = [
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-layout-core",
- "boardstudio-web-parts",
  "boardstudio-web-runtime",
  "boardstudio-web-ui-model",
  "boardstudio-web-ui-shared",
@@ -540,7 +564,7 @@ version = "0.1.0"
 dependencies = [
  "boardstudio-application",
  "boardstudio-core-kernel",
- "boardstudio-core-mechanical",
+ "boardstudio-core-mechanical-base",
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-runtime",
@@ -559,7 +583,7 @@ version = "0.1.0"
 dependencies = [
  "boardstudio-application",
  "boardstudio-core-kernel",
- "boardstudio-core-mechanical",
+ "boardstudio-core-mechanical-base",
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-host",
@@ -609,6 +633,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardstudio-web-ui-primitives"
+version = "0.1.0"
+dependencies = [
+ "dioxus",
+ "dioxus-primitives",
+ "dioxus-web",
+ "js-sys",
+ "strum",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "boardstudio-web-ui-shared"
 version = "0.1.0"
 dependencies = [
@@ -618,6 +656,7 @@ dependencies = [
  "boardstudio-web-host",
  "boardstudio-web-runtime",
  "boardstudio-web-ui-model",
+ "boardstudio-web-ui-primitives",
  "dioxus",
  "dioxus-primitives",
  "serde_json",
@@ -633,6 +672,7 @@ dependencies = [
  "boardstudio-core-artifact",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
+ "boardstudio-core-mechanical-compilers",
  "boardstudio-core-mirrored-half",
  "boardstudio-model",
  "futures-channel",
@@ -651,7 +691,8 @@ dependencies = [
  "boardstudio-application",
  "boardstudio-board-mesh",
  "boardstudio-core-kernel",
- "boardstudio-core-mechanical",
+ "boardstudio-core-mechanical-base",
+ "boardstudio-core-mechanical-compilers",
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-host",

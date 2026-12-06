@@ -1,6 +1,6 @@
 //! The accepted mechanical resolver shared by the page's explicit APIs and the worker.
 
-use boardstudio_core_mechanical::mechanical::{
+use boardstudio_core_mechanical_compilers::mechanical::{
     ClosureProposalCache, MechanicalInputs, MechanicalTarget, effective_inputs,
     inputs::effective_document_with_contours, resolve_accepted_timed,
 };

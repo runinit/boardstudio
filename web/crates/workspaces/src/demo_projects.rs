@@ -1,5 +1,7 @@
 use boardstudio_application::CoreEngine;
-use boardstudio_core_mechanical::mechanical::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+use boardstudio_core_mechanical_compilers::mechanical::{
+    MechanicalChange, MechanicalEdit, MechanicalTarget,
+};
 use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
     Board, ColumnLayout, EditCommand, EditOperation, EditPhase, EnclosureArchitecture,

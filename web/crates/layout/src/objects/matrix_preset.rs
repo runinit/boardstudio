@@ -28,7 +28,7 @@ async fn prepare(
     orientation: SwitchOrientation,
 ) -> Result<Prepared, String> {
     let reversible = is_reversible(document);
-    let templates = crate::presentation::parts::load_matrix_templates(reversible).await?;
+    let templates = boardstudio_web_catalogue::bundled::load_matrix_templates(reversible).await?;
     let mut prepared = crate::matrix_setup_operation::prepare_matrix(
         matrix.id.clone(),
         board_id.to_owned(),
@@ -42,7 +42,8 @@ async fn prepare(
     )?;
     for definition in &mut prepared.definitions {
         *definition =
-            crate::presentation::parts::normalize_matrix_definition(definition.clone()).await?;
+            boardstudio_web_catalogue::bundled::normalize_matrix_definition(definition.clone())
+                .await?;
         if document
             .definitions
             .iter()

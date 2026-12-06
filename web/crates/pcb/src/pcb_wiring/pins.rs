@@ -1,7 +1,7 @@
 //! Accepted selected-board assignment pin rows and lock edits.
 use super::PcbWiringSource;
 use boardstudio_application::EditResolver;
-use boardstudio_core_mechanical::electrical::{ElectricalMode, ElectricalPlan};
+use boardstudio_core_mechanical_base::electrical::{ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
 use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;

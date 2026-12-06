@@ -6,8 +6,6 @@ use crate::workspace::selection_handlers::use_selection_kind_handler;
 use boardstudio_application::{EditResolver, Resolution};
 use boardstudio_core_mechanical::electrical::ElectricalMode;
 use boardstudio_model::model::{EditOperation, PartKind};
-use boardstudio_web_parts::parts::ControllerSetupPicker;
-use boardstudio_web_parts::workspace::PartsWorkspaceState;
 use boardstudio_web_ui_model::{
     Workspace,
     selection::{SelectionAdapter, workspace_owner_is_current},
@@ -257,37 +255,6 @@ pub fn GuideMatrixSetupPanel() -> Element {
             projection,
             on_cancel: matrix_setup.on_cancel,
             on_create: matrix_setup.on_create,
-        }
-    }
-}
-
-/// Inline controller picker panel mounted inside the Setup Guide Wiring step.
-#[component]
-pub fn GuideControllerPickerPanel(#[props(default)] error: Option<String>) -> Element {
-    let store = use_app_store();
-    let bundle = use_context::<LayoutRuntimeHandle>().current();
-    let parts_state = try_use_context::<PartsWorkspaceState>();
-    let fallback_selected = use_signal(|| None);
-    let selected = parts_state
-        .map(PartsWorkspaceState::selected)
-        .unwrap_or(fallback_selected);
-    let Some(snapshot) = store.accepted_snapshot() else {
-        return rsx! {};
-    };
-    let current_scope = store.scope.read().clone();
-    let wiring_error = try_use_context::<boardstudio_web_ui_model::setup_guide::SetupWiringError>()
-        .and_then(|slot| (slot.0)());
-    rsx! {
-        div {
-            ControllerSetupPicker {
-                snapshot,
-                scope: current_scope,
-                selected,
-                on_place: bundle.part_placement.on_place_controller,
-                enabled: bundle.part_placement.controller_placement_enabled,
-                busy: (bundle.placement_bridge.busy)(),
-                error: error.or(wiring_error).or_else(|| bundle.placement_error()),
-            }
         }
     }
 }

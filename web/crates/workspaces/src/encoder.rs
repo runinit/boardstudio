@@ -1,6 +1,6 @@
 //! Pure encoder input projection.
 use crate::binding::{BindingLayerChoice, BindingMacroChoice};
-use boardstudio_core_mechanical::electrical::ElectricalPlan;
+use boardstudio_core_mechanical_base::electrical::ElectricalPlan;
 use boardstudio_model::model::{KeyBinding, ProjectDoc};
 use std::rc::Rc;
 

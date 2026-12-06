@@ -1,68 +1,48 @@
-//! Stateless mechanical assembly resolution. Explicit profiles are the geometry authority.
-pub use boardstudio_model::mechanical::change;
-pub mod clearance;
+//! Stateless mechanical assembly resolution, typed editing, and live interference evaluation.
+pub use boardstudio_core_mechanical_base::mechanical::{
+    ClosureProposalCache, DEFAULT_BOTTOM_FOAM_THICKNESS, MechanicalChange, MechanicalEdit,
+    MechanicalInputs, MechanicalTarget, auto_port_candidates, battery_keepout, builtin_profile,
+    change, clearance, default_gasket_layout, default_internal_gasket, default_layer_process,
+    default_material, default_plate_foam_thickness, default_plate_thickness, expanded_outline,
+    features, halves, inside_outline, mounting_datum, pair, part_mounting_candidates,
+    resized_battery_exit, rules,
+};
+pub use boardstudio_core_mechanical_base::mechanical::{
+    datums, dfm, exact_lowering, foam, gasket, joints, keepouts, outline_prep, part_geometry,
+    placement, ports, profiles, stack, types,
+};
+pub use boardstudio_core_mechanical_compilers::{
+    MechanicalStageTimings, compilers, effective_inputs, inputs, resolve, resolve_accepted,
+    resolve_accepted_timed,
+};
+
 pub mod edit;
-pub mod features;
-mod gasket;
-pub mod halves;
-pub mod inputs;
 pub mod live_interference;
-pub mod rules;
-pub use boardstudio_model::mechanical::pair;
-pub use change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+
 pub use edit::{MechanicalEditDisposition, evaluate_edit};
-pub use inputs::{MechanicalInputs, effective_inputs};
 pub use live_interference::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
     MarkerPose, build_live_snapshot, evaluate_drag,
 };
-
-pub(crate) mod compilers;
-mod construction;
-mod datums;
-pub(crate) mod dfm;
-mod foam;
-mod joints;
-mod keepouts;
-mod outline_prep;
-mod part_geometry;
-pub use part_geometry::{battery_keepout, resized_battery_exit};
-pub(crate) mod placement;
-pub use placement::ClosureProposalCache;
-mod ports;
-pub use ports::{auto_port_candidates, part_mounting_candidates};
-pub(crate) mod profiles;
-pub(super) mod resolve;
-pub use resolve::{MechanicalStageTimings, resolve, resolve_accepted, resolve_accepted_timed};
-mod stack;
-mod stages;
-pub(crate) mod types;
-pub(crate) use types::is_monolithic_tray;
-pub use types::{builtin_profile, expanded_outline};
-
-pub use crate::geometry2d::inside_outline;
 
 #[cfg(test)]
 use crate::geometry2d::same_ring;
 #[cfg(test)]
 use crate::model::*;
 #[cfg(test)]
-use foam::fallback_foam_geometry;
-pub(crate) use profiles::plate_case_ir;
-pub use profiles::{
-    DEFAULT_BOTTOM_FOAM_THICKNESS, default_gasket_layout, default_internal_gasket,
-    default_layer_process, default_material, default_plate_foam_thickness, default_plate_thickness,
-    generator_switch_family, mounting_datum,
-};
+use boardstudio_core_mechanical_base::mechanical::foam::fallback_foam_geometry;
+pub use boardstudio_core_mechanical_base::mechanical::profiles::generator_switch_family;
 #[cfg(test)]
-use profiles::{empty_assembly, normalized_processes, switch_mounting_datum};
-pub(in crate::mechanical) use profiles::{
+use boardstudio_core_mechanical_base::mechanical::profiles::{
+    empty_assembly, normalized_processes, plate_case_ir, switch_mounting_datum,
+};
+pub(crate) use boardstudio_core_mechanical_base::mechanical::profiles::{
     inferred_switch_family, is_switch_position, material_is_valid, normalize_process_profile,
 };
 #[cfg(test)]
-use stack::resolve_profiles;
+use boardstudio_core_mechanical_base::mechanical::stack::resolve_profiles;
 #[cfg(test)]
-use types::MechanicalResolver;
+use boardstudio_core_mechanical_base::mechanical::types::MechanicalResolver;
 
 #[cfg(test)]
 mod tests;

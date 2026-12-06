@@ -10,36 +10,7 @@ use std::{
     rc::Rc,
 };
 
-/// Stage preview mode for the Parts workspace: single 2D footprint, single 3D
-/// model, or side-by-side Split view.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PartsViewMode {
-    #[default]
-    Footprint2D,
-    Model3D,
-    Split,
-}
-
-impl PartsViewMode {
-    #[must_use]
-    pub const fn shows_2d(self) -> bool {
-        matches!(self, Self::Footprint2D | Self::Split)
-    }
-
-    #[must_use]
-    pub const fn shows_3d(self) -> bool {
-        matches!(self, Self::Model3D | Self::Split)
-    }
-
-    #[must_use]
-    pub const fn data_mode(self) -> &'static str {
-        match self {
-            Self::Footprint2D => "2d",
-            Self::Model3D => "3d",
-            Self::Split => "split",
-        }
-    }
-}
+pub use boardstudio_web_ui_model::parts_state::PartsViewMode;
 
 /// Stage-scoped 2D/3D/Split mode ownership for the Parts main-stage preview.
 ///
@@ -99,7 +70,9 @@ pub(crate) fn footprint_dimensions(
         .or_else(|| preset_cutout.map(str::to_owned))
         .or_else(|| {
             let family = profile.and_then(|p| p.switch_family).or_else(|| {
-                boardstudio_core_mechanical::mechanical::generator_switch_family(definition, None)
+                boardstudio_core_mechanical_base::mechanical::generator_switch_family(
+                    definition, None,
+                )
             })?;
             Some(match family {
                 boardstudio_model::model::MechanicalSwitchFamily::Mx

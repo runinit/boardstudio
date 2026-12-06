@@ -33,7 +33,7 @@ pub(super) fn clear_test_templates() {
 async fn normalize_prepared_definition(
     definition: boardstudio_model::model::PartDefinition,
 ) -> Result<boardstudio_model::model::PartDefinition, String> {
-    crate::parts::normalize_matrix_definition(definition).await
+    boardstudio_web_catalogue::bundled::normalize_matrix_definition(definition).await
 }
 
 /// Native lifecycle tests exercise controller admission and settlement, not generator
@@ -54,7 +54,7 @@ pub(super) async fn prepare_matrix_definitions(
     owner_is_current: impl Fn() -> bool,
 ) -> Result<Option<PreparedMatrix>, String> {
     #[cfg(not(test))]
-    let templates = crate::parts::load_matrix_templates(reversible).await?;
+    let templates = boardstudio_web_catalogue::bundled::load_matrix_templates(reversible).await?;
     #[cfg(test)]
     let templates = {
         std::future::poll_fn(|_| {

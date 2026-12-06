@@ -603,9 +603,9 @@ fn an_eligible_setup_proposal_establishes_its_pair_on_the_proposed_document() {
     );
     assert_eq!(
         pair.construction,
-        boardstudio_core_mechanical::mechanical::features::shared_construction(&mechanical(
-            &doc, 4.2
-        )),
+        boardstudio_core_mechanical_compilers::mechanical::features::shared_construction(
+            &mechanical(&doc, 4.2)
+        ),
         "Core derives the pair's shared construction from the reviewed source"
     );
     assert!(
@@ -641,7 +641,7 @@ fn an_eligible_setup_proposal_establishes_its_pair_on_the_proposed_document() {
             mount: mount("mount-1", 12.0, 3.0),
         }
     );
-    let right = boardstudio_core_mechanical::mechanical::effective_inputs(
+    let right = boardstudio_core_mechanical_compilers::mechanical::effective_inputs(
         &document,
         &[],
         &MechanicalTarget::Instance {
@@ -707,9 +707,10 @@ fn stored_pair(doc: &ProjectDoc, id: &str, first: &str, second: &str) -> Mechani
             at: Vec2::default(),
             rotation: 0.0,
         },
-        construction: boardstudio_core_mechanical::mechanical::features::shared_construction(
-            &mechanical(doc, 4.2),
-        ),
+        construction:
+            boardstudio_core_mechanical_compilers::mechanical::features::shared_construction(
+                &mechanical(doc, 4.2),
+            ),
         construction_source: None,
         halves: None,
         features: vec![],

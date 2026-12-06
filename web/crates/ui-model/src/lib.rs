@@ -11,6 +11,7 @@
 pub(crate) use boardstudio_web_runtime::case_generation_lifecycle;
 pub(crate) use boardstudio_web_runtime::runtime;
 
+pub mod assembly_recipes;
 pub mod bounds;
 pub use bounds::Bounds2;
 pub mod finding_navigation;
@@ -19,6 +20,7 @@ pub mod instance_selection;
 pub mod mechanical_export;
 pub mod owner;
 pub use owner::ScopedOwner;
+pub mod parts_state;
 pub mod physical_setup;
 pub mod scope_transition;
 pub mod setup_guide;

@@ -15,8 +15,8 @@ mod body_patch;
 #[cfg(any(target_arch = "wasm32", test))]
 mod model_reuse;
 
-use boardstudio_application::Scope;
 use boardstudio_model::model::{BoardReference, Contour, PcbPreview};
+use boardstudio_model::scope::Scope;
 use std::rc::Rc;
 
 pub use backend::*;
@@ -671,7 +671,7 @@ mod tests {
 
     fn case_scope(board_id: &str, instance_id: Option<&str>, scope_epoch: u64) -> Scope {
         Scope {
-            session_epoch: boardstudio_application::SessionEpoch(1),
+            session_epoch: boardstudio_model::scope::SessionEpoch(1),
             scope_epoch,
             document_id: "project".into(),
             board_id: board_id.into(),

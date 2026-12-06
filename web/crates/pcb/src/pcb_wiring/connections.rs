@@ -1,5 +1,5 @@
 //! Review and release only manual net assignments that conflict with a current plan.
-use boardstudio_core_mechanical::electrical::ElectricalPlan;
+use boardstudio_core_mechanical_base::electrical::ElectricalPlan;
 use boardstudio_model::model::{Pin, ProjectDoc};
 use std::collections::BTreeSet;
 

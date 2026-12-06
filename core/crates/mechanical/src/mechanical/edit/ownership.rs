@@ -400,7 +400,7 @@ pub(super) fn initialize_closures(
         configuration.closure_mounts = Some(if paired_index(doc, target).is_some() {
             persist(doc, target, configuration.clone())?;
             initialize_target_closures(doc, board_contours, target, &mut changed)?
-        } else if super::super::construction::uses_sheet_bottom(&configuration) {
+        } else if super::super::rules::uses_sheet_bottom(&configuration) {
             Vec::new()
         } else {
             closure_proposals(assembly.suggested_mounts)

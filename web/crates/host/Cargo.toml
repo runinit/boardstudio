@@ -8,15 +8,15 @@ description = "Browser host services for the BoardStudio page: storage, CAD work
 
 [features]
 # The page's host services (storage, CAD worker client, renderer host).
-page = ["boardstudio-web-worker-host/cad", "boardstudio-web-worker-host/mechanical", "dep:boardstudio-application", "dep:boardstudio-core-kernel", "dep:boardstudio-model", "dep:serde_json"]
+page = ["boardstudio-web-worker-host/cad", "boardstudio-web-worker-host/mechanical", "dep:boardstudio-core-kernel", "dep:boardstudio-model", "dep:serde_json"]
 # Test-only hooks the page suite drives; forwards so run-wasm-tests.py's
 # `--features page,boardstudio-web-host/test-support` enables both crates.
 test-support = ["boardstudio-web-worker-host?/test-support"]
 
 [dependencies]
 dioxus = { version = "=0.7.10", default-features = false, features = ["minimal"] }
+boardstudio-web-ui-primitives = { path = "../ui-primitives" }
 boardstudio-web-worker-host = { path = "../worker-host", optional = true }
-boardstudio-application = { path = "../../../application", optional = true }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel", optional = true }
 boardstudio-model = { path = "../../../core/crates/model", optional = true }
 serde = { version = "1", features = ["derive"] }

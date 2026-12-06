@@ -175,7 +175,7 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
     );
     let assembly = CoreEngine::resolve_mechanical(&case_doc, contours);
     let (eff_doc, eff_contours) =
-        boardstudio_core_mechanical::mechanical::inputs::effective_document(
+        boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
             &doc,
             &MechanicalTarget::Board {
                 board_id: "demo-board".into(),
@@ -512,7 +512,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     );
 
     let (eff_doc, eff_contours) =
-        boardstudio_core_mechanical::mechanical::inputs::effective_document(
+        boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
             &doc,
             &MechanicalTarget::Board {
                 board_id: "demo-board".into(),
@@ -731,7 +731,7 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
             })
             .unwrap_or_else(|err| panic!("{label}: commit failed: {err}"));
         let (eff_doc, eff_contours) =
-            boardstudio_core_mechanical::mechanical::inputs::effective_document(
+            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
                 &updated.document,
                 &MechanicalTarget::Board {
                     board_id: "demo-board".into(),
@@ -775,7 +775,7 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
 /// regenerates enclosure bodies with a floor deep enough for the cell.
 #[test]
 fn demo_battery_toggle_regenerates_a_deeper_case() {
-    use boardstudio_core_mechanical::mechanical::inputs::{
+    use boardstudio_core_mechanical_compilers::mechanical::inputs::{
         effective_document_with_contours, effective_inputs,
     };
     use boardstudio_model::model::Severity;
@@ -848,8 +848,11 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
 /// Split 42 and Macro 12 fit all presets except `YDL546280` (62 × 80 mm),
 /// stacking wider cells beneath hotswap sockets / switch pins and deepening the
 /// case cavity accordingly.
-fn assert_demo_battery_presets_fit_or_explain(demo_name: &str) {
-    use boardstudio_core_mechanical::mechanical::inputs::effective_document_with_contours;
+fn assert_demo_battery_presets_fit_or_explain_filtered(
+    demo_name: &str,
+    mut include: impl FnMut(usize) -> bool,
+) {
+    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
     use boardstudio_model::model::{BATTERY_PRESETS, Severity};
     let demo = DEMO_PROJECTS
         .iter()
@@ -872,7 +875,10 @@ fn assert_demo_battery_presets_fit_or_explain(demo_name: &str) {
         .expect("reopen demo")
         .scene
         .board_contours;
-    for preset in BATTERY_PRESETS {
+    for (index, preset) in BATTERY_PRESETS.iter().enumerate() {
+        if !include(index) {
+            continue;
+        }
         let mut builder = DemoBuilder::open(doc_base.clone()).expect("open demo");
         builder
             .commit(change(MechanicalChange::SetBatteryEnabled(true)))
@@ -917,9 +923,31 @@ fn assert_demo_battery_presets_fit_or_explain(demo_name: &str) {
     }
 }
 
+fn assert_demo_battery_presets_fit_or_explain(demo_name: &str) {
+    assert_demo_battery_presets_fit_or_explain_filtered(demo_name, |_| true);
+}
+
+const SPLIT42_BATTERY_PRESET_SHARDS: usize = 3;
+
 #[test]
-fn demo_battery_presets_fit_or_explain_split42() {
-    assert_demo_battery_presets_fit_or_explain("Split 42");
+fn demo_battery_presets_fit_or_explain_split42_part1() {
+    assert_demo_battery_presets_fit_or_explain_filtered("Split 42", |index| {
+        index % SPLIT42_BATTERY_PRESET_SHARDS == 0
+    });
+}
+
+#[test]
+fn demo_battery_presets_fit_or_explain_split42_part2() {
+    assert_demo_battery_presets_fit_or_explain_filtered("Split 42", |index| {
+        index % SPLIT42_BATTERY_PRESET_SHARDS == 1
+    });
+}
+
+#[test]
+fn demo_battery_presets_fit_or_explain_split42_part3() {
+    assert_demo_battery_presets_fit_or_explain_filtered("Split 42", |index| {
+        index % SPLIT42_BATTERY_PRESET_SHARDS == 2
+    });
 }
 
 #[test]
@@ -940,11 +968,22 @@ fn demo_battery_presets_fit_or_explain_covers_all_demos() {
         ["Split 42", "Studio 60", "Macro 12"],
         "every DEMO_PROJECTS entry must have a dedicated battery preset test"
     );
+    let covered: Vec<usize> = (0..boardstudio_model::model::BATTERY_PRESETS.len())
+        .filter(|index| {
+            (0..SPLIT42_BATTERY_PRESET_SHARDS)
+                .any(|shard| index % SPLIT42_BATTERY_PRESET_SHARDS == shard)
+        })
+        .collect();
+    assert_eq!(
+        covered,
+        (0..boardstudio_model::model::BATTERY_PRESETS.len()).collect::<Vec<_>>(),
+        "Split 42 battery preset shards must cover every BATTERY_PRESETS entry exactly once"
+    );
 }
 
 #[test]
 fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_error() {
-    use boardstudio_core_mechanical::mechanical::inputs::effective_document_with_contours;
+    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
     use boardstudio_model::model::{ManufacturingProcessProfile, Severity};
     let target = MechanicalTarget::Board {
         board_id: "demo-board".into(),
@@ -1174,7 +1213,7 @@ fn export_case_demo_mechanical_bench_inputs() {
     ] {
         let doc = build_demo(name);
         let (effective, contours) =
-            boardstudio_core_mechanical::mechanical::inputs::effective_document(
+            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
                 &doc,
                 &MechanicalTarget::Board {
                     board_id: doc.boards[0].id.clone(),
@@ -1306,7 +1345,7 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
         );
 
         let (eff_doc, eff_contours) =
-            boardstudio_core_mechanical::mechanical::inputs::effective_document(
+            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
                 &doc,
                 &MechanicalTarget::Board {
                     board_id: "demo-board".into(),

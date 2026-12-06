@@ -1,10 +1,8 @@
 //! Parts workspace root, persistent Parts state, and Parts→PCB handoff handlers.
 use crate::parts::pan_zoom::PartsStagePanZoom;
 use crate::parts::{
-    AttachedModuleNavigation, GeneratorDraftStore, GeneratorPreviewDraft, GeneratorPreviewStatus,
-    MatrixPresetId, PartsAssemblyOrientation, PartsAssemblySelection, PartsInspectorPanel,
-    PartsLibraryPanel, PartsPreviewActivation, PartsPreviewWorkspace, PartsQuery, PartsSelection,
-    PartsSelectionGeneration, SwitchOrientation, generator_settings,
+    AttachedModuleNavigation, GeneratorPreviewDraft, GeneratorPreviewStatus, PartsInspectorPanel,
+    PartsLibraryPanel, PartsPreviewWorkspace, PartsSelection, generator_settings,
 };
 use crate::preview_logic::{
     PartsDockViewMode, PartsStageViewLayers, PartsViewMode, StageLayersSnapshot, Visibility,
@@ -12,7 +10,8 @@ use crate::preview_logic::{
 };
 pub use crate::workspace_logic::can_admit_mounted_module_to_pcb;
 use crate::workspace_logic::open_pcb_inspector;
-use boardstudio_application::{Scope, SelectionMode};
+use boardstudio_application::SelectionMode;
+pub use boardstudio_web_ui_model::parts_state::{PartsWorkspaceState, use_parts_workspace_state};
 use boardstudio_web_ui_model::{
     Workspace,
     finding_navigation::presented_findings,
@@ -32,88 +31,6 @@ use boardstudio_web_ui_shared::{
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
-
-#[derive(Clone, Copy)]
-pub struct PartsWorkspaceState {
-    query: PartsQuery,
-    selected: PartsSelection,
-    assembly_selection: Signal<Option<MatrixPresetId>>,
-    assembly_orientation: Signal<SwitchOrientation>,
-    selection_generation: Signal<u64>,
-    preview_activation: Signal<u64>,
-    view_generation: Signal<u64>,
-    generator_draft: Signal<Option<GeneratorPreviewDraft>>,
-    view_mode: Signal<PartsViewMode>,
-    last_single_view: Signal<PartsViewMode>,
-}
-
-pub fn use_parts_workspace_state() -> PartsWorkspaceState {
-    let state = PartsWorkspaceState {
-        query: use_signal(String::new),
-        selected: use_signal(|| None),
-        assembly_selection: use_signal(|| None),
-        assembly_orientation: use_signal(|| SwitchOrientation::South),
-        selection_generation: use_signal(|| 0),
-        preview_activation: use_signal(|| 0),
-        view_generation: use_signal(|| 0),
-        generator_draft: use_signal(|| None),
-        view_mode: use_signal(|| PartsViewMode::Footprint2D),
-        last_single_view: use_signal(|| PartsViewMode::Footprint2D),
-    };
-    use_context_provider(|| PartsAssemblySelection(state.assembly_selection));
-    use_context_provider(|| PartsAssemblyOrientation(state.assembly_orientation));
-    use_context_provider(|| PartsSelectionGeneration(state.selection_generation));
-    use_context_provider(|| PartsPreviewActivation(state.preview_activation));
-    use_context_provider(|| GeneratorDraftStore(state.generator_draft));
-    use_context_provider(|| state);
-    state
-}
-
-impl PartsWorkspaceState {
-    pub fn query(self) -> PartsQuery {
-        self.query
-    }
-
-    pub fn selected(self) -> PartsSelection {
-        self.selected
-    }
-
-    pub fn assembly_selection(self) -> Signal<Option<MatrixPresetId>> {
-        self.assembly_selection
-    }
-
-    pub fn assembly_orientation(self) -> Signal<SwitchOrientation> {
-        self.assembly_orientation
-    }
-
-    pub fn selection_generation(self) -> Signal<u64> {
-        self.selection_generation
-    }
-
-    pub fn view_generation(self) -> Signal<u64> {
-        self.view_generation
-    }
-
-    pub fn view_mode(self) -> Signal<PartsViewMode> {
-        self.view_mode
-    }
-
-    pub fn last_single_view(self) -> Signal<PartsViewMode> {
-        self.last_single_view
-    }
-
-    pub fn generator_draft(self) -> Signal<Option<GeneratorPreviewDraft>> {
-        self.generator_draft
-    }
-
-    pub fn select_mounted_module(mut self, scope: Scope, definition_id: &str) {
-        self.selected
-            .set(Some((Some(scope), format!("module:{definition_id}"))));
-        self.selection_generation
-            .with_mut(|g| *g = g.wrapping_add(1));
-        self.preview_activation.with_mut(|a| *a = a.wrapping_add(1));
-    }
-}
 
 /// Stage-scoped dock view-mode, layer-visibility, and pan/zoom ownership:
 /// provided ONLY around the main-stage preview so `PartsWorkspace` owns the

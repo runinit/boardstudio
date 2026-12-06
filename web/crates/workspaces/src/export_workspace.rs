@@ -515,7 +515,7 @@ fn export_rows(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use boardstudio_core_mechanical::mechanical::default_layer_process;
+    use boardstudio_core_mechanical_compilers::mechanical::default_layer_process;
     use boardstudio_model::model::{PlateMethod, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 

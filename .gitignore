@@ -75,6 +75,7 @@ web/assets/ergogen-models/
 web/assets/fixtures/
 web/assets/core-worker/
 web/assets/cad-worker/
+web/assets/mechanical-worker/
 web/assets/cad/
 web/assets/renderer/
 web/assets/modules-index.json

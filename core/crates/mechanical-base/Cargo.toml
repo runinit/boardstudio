@@ -1,0 +1,19 @@
+[package]
+name = "boardstudio-core-mechanical-base"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "BoardStudio Core mechanical foundation: profiles, rules, inputs, DFM, gaskets, keepouts, clearance, joints, exact lowering, mounted modules, and electrical planning."
+
+[dependencies]
+boardstudio-model = { path = "../model" }
+boardstudio-core-kernel = { path = "../kernel" }
+boardstudio-core-kicad-source = { path = "../kicad-source" }
+boardstudio-contracts = { path = "../../../contracts/rust" }
+boardstudio-footprints = { path = "../../../footprints" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

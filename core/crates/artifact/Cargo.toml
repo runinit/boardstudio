@@ -15,7 +15,8 @@ wire-json = ["boardstudio-model/wire-json"]
 boardstudio-model = { path = "../model" }
 boardstudio-core-kernel = { path = "../kernel" }
 boardstudio-core-kicad-source = { path = "../kicad-source" }
-boardstudio-core-mechanical = { path = "../mechanical" }
+boardstudio-core-mechanical-base = { path = "../mechanical-base" }
+boardstudio-core-mechanical-compilers = { path = "../mechanical-compilers" }
 boardstudio-contracts = { path = "../../../contracts/rust" }
 boardstudio-footprints = { path = "../../../footprints" }
 kiutils_sexpr = "=0.1.1"

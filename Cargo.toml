@@ -17,6 +17,7 @@ members = [
   "web/crates/runtime",
   "web/crates/ui-model",
   "web/crates/catalogue",
+  "web/crates/ui-primitives",
   "web/crates/ui-shared",
   "web/crates/layout",
   "web/crates/layout-core",
@@ -136,12 +137,15 @@ boardstudio-renderer = { opt-level = 2 }
 boardstudio-board-mesh = { opt-level = 2 }
 boardstudio-contracts = { opt-level = 2 }
 boardstudio-core-kernel = { opt-level = 2 }
+boardstudio-core-mechanical-base = { opt-level = 2 }
+boardstudio-core-mechanical-compilers = { opt-level = 2 }
 boardstudio-core-mechanical = { opt-level = 2 }
 # Static builds avoid Dioxus hot-reload scaffolding; wasm-dev restores it for dx serve.
 # Do NOT add dioxus-cli-config (or "*") here: dioxus-cli-config reads
 # <meta name="DIOXUS_ASSET_ROOT"> at runtime only under cfg(debug_assertions), which
 # plain-Cargo subpath builds rely on.
 boardstudio-web = { debug-assertions = false }
+boardstudio-web-ui-primitives = { debug-assertions = false }
 boardstudio-web-ui-shared = { debug-assertions = false }
 boardstudio-web-workspaces = { debug-assertions = false }
 boardstudio-web-case = { debug-assertions = false }
@@ -152,6 +156,8 @@ boardstudio-web-pcb = { debug-assertions = false }
 dioxus-web = { debug-assertions = false }
 
 [profile.wasm-dev.package.boardstudio-web]
+debug-assertions = true
+[profile.wasm-dev.package.boardstudio-web-ui-primitives]
 debug-assertions = true
 [profile.wasm-dev.package.boardstudio-web-ui-shared]
 debug-assertions = true

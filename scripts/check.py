@@ -98,7 +98,7 @@ def release_commands() -> list[Command]:
 WEB_WASM_LINT_PACKAGES = (
     "boardstudio-web", "boardstudio-web-host", "boardstudio-web-worker-host",
     "boardstudio-cad-worker", "boardstudio-mechanical-worker", "boardstudio-offline-worker",
-    "boardstudio-web-runtime",
+    "boardstudio-web-runtime", "boardstudio-web-ui-primitives",
 )
 
 BROWSER_PREBUILDS = [PAGE_TEST_BUILD]
@@ -729,15 +729,39 @@ def run(names, update_native_baseline=False, *, keep_going=False):
             css_ready = True
         plan.append((name, commands))
     return run_plan(plan, update_native_baseline, keep_going=keep_going)
+def quick_lint(selection: "check_quick.Selection") -> list[Command]:
+    """Scope Clippy in `check.py quick` to the affected reverse-dependent closure."""
+    if selection.full_rust:
+        return list(LINT)
+    commands: list[Command] = [FMT_CHECK]
+    names = sorted(selection.packages)
+    if names:
+        commands.append([
+            "cargo", "clippy", "--profile", "lint",
+            *[arg for pkg in names for arg in ("--package", pkg)],
+            "--locked", "--all-targets", "--no-deps", "--", "-D", "warnings",
+        ])
+    wasm_names = [pkg for pkg in WEB_WASM_LINT_PACKAGES if pkg in selection.packages]
+    if wasm_names:
+        commands.append([
+            "cargo", "clippy", "--profile", "lint",
+            *[arg for pkg in wasm_names for arg in ("--package", pkg)],
+            "--target", "wasm32-unknown-unknown", "--all-targets", "--locked", "--no-deps",
+            "--", "-D", "warnings",
+        ])
+    return commands
+
+
 def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_quick.Package]") -> list[tuple[str, list[Command]]]:
     """Run affected checks and required test assets, without the packaged frontend build."""
     plan: list[tuple[str, list[Command]]] = [("repo", STEPS["repo"][1])]
     if selection.tooling:
         plan.append(("tooling", STEPS["tooling"][1]))
     if selection.rust:
-        # WASM Clippy in `LINT` checks `boardstudio-web --target wasm32-unknown-unknown --all-targets`
-        # with default feature `page`, which is a strict superset of `typecheck()`.
-        plan += [("test-css", [test_css_command()]), ("lint", LINT)]
+        # Scoped WASM Clippy checks affected `WEB_WASM_LINT_PACKAGES` crates under
+        # `--target wasm32-unknown-unknown --all-targets`, subsuming `typecheck()` whenever
+        # `boardstudio-web` is affected.
+        plan += [("test-css", [test_css_command()]), ("lint", quick_lint(selection))]
         if selection.full_rust:
             native = list(CARGO_TESTS)
         else:

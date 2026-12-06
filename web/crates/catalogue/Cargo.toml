@@ -11,7 +11,7 @@ test-support = []
 
 [dependencies]
 boardstudio-core-kernel = { path = "../../../core/crates/kernel" }
-boardstudio-core-mechanical = { path = "../../../core/crates/mechanical" }
+boardstudio-core-mechanical-compilers = { path = "../../../core/crates/mechanical-compilers" }
 boardstudio-model = { path = "../../../core/crates/model" }
 boardstudio-web-host = { path = "../host" }
 serde = { version = "1", features = ["derive"] }

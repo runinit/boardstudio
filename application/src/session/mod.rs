@@ -10,7 +10,7 @@ mod selection;
 mod types;
 
 use crate::interactions::SnapGuide;
-use boardstudio_core::{CommittedScene, CoreEngine, EditOutcome};
+use boardstudio_core_engine::{CommittedScene, CoreEngine, EditOutcome};
 use boardstudio_model::model::{
     EditCommand, EditOperation, EditPhase, Matrix, MatrixScene, Position, ProjectDoc, Vec2,
 };

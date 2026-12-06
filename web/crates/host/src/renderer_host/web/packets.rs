@@ -8,8 +8,8 @@ use super::super::{
     body_patch::BodyPatch, parse_css_color,
 };
 use crate::dom::js_error;
-use boardstudio_application::Scope;
 use boardstudio_model::model::{PcbModel, Pose2, Side, Vec2};
+use boardstudio_model::scope::Scope;
 use js_sys::{Array, Float32Array, Function, JSON, Object, Reflect, Uint8Array, Uint32Array};
 use serde_json::Value;
 use std::{

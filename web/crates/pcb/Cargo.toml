@@ -9,7 +9,7 @@ description = "BoardStudio PCB workspace features: wiring, board references, mod
 [dependencies]
 boardstudio-application = { path = "../../../application" }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel" }
-boardstudio-core-mechanical = { path = "../../../core/crates/mechanical" }
+boardstudio-core-mechanical-base = { path = "../../../core/crates/mechanical-base" }
 boardstudio-model = { path = "../../../core/crates/model" }
 boardstudio-web-host = { path = "../host", features = ["page"] }
 boardstudio-web-runtime = { path = "../runtime" }

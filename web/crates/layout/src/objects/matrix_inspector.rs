@@ -182,7 +182,8 @@ pub fn MatrixInspector(
     let mut orientation_draft = use_signal(|| orientation.unwrap_or(SwitchOrientation::South));
     use_hook(move || {
         spawn(async move {
-            if let Ok(definitions) = crate::presentation::parts::load_matrix_templates(false).await
+            if let Ok(definitions) =
+                boardstudio_web_catalogue::bundled::load_matrix_templates(false).await
             {
                 let _ = templates.try_write().map(|mut slot| *slot = definitions);
             }

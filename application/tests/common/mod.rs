@@ -4,7 +4,7 @@ use boardstudio_application::{
     CommandOutcome, CommitOutcome, Completion, DirtySlices, Effect, OperationId, SaveAttemptId,
     SaveResult, Session, SessionStep, TerminalOutcome,
 };
-use boardstudio_core::model::ProjectDoc;
+use boardstudio_model::model::ProjectDoc;
 use serde_json::json;
 use std::collections::VecDeque;
 

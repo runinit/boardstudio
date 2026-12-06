@@ -8,7 +8,8 @@ description = "BoardStudio Library, Keymap and Keycaps workspace features."
 
 [dependencies]
 boardstudio-application = { path = "../../../application" }
-boardstudio-core-mechanical = { path = "../../../core/crates/mechanical" }
+boardstudio-core-mechanical-base = { path = "../../../core/crates/mechanical-base" }
+boardstudio-core-mechanical-compilers = { path = "../../../core/crates/mechanical-compilers" }
 boardstudio-model = { path = "../../../core/crates/model" }
 boardstudio-web-catalogue = { path = "../catalogue" }
 boardstudio-web-host = { path = "../host", features = ["page"] }

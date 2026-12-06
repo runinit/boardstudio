@@ -11,7 +11,6 @@ pub(crate) use crate as presentation;
 pub mod canvas_interaction;
 pub(crate) use boardstudio_web_catalogue::matrix_setup_operation;
 pub(crate) use boardstudio_web_layout_core::outline as outline_lifecycle;
-pub(crate) use boardstudio_web_parts::parts;
 pub(crate) use boardstudio_web_runtime::operation_outcomes;
 pub(crate) use boardstudio_web_runtime::runtime;
 pub(crate) use boardstudio_web_ui_model::selection;
