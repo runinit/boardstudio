@@ -39,7 +39,7 @@ Follow Waves 0–7 (`d403cf610`) and Build Performance Phases 1–3 (`b83f3cbe4`
 | **Wave 9** | `renderer` WASM split & `Renderer` state grouping, `ui-shared::viewport_3d` lifecycle, `worker-host/cad_jobs` & `host/packets` | Done | `ad3e26d91`, `a6a0e786d`, `34420860a`, `526e3f134`, `7644c6c28`, `5870bc469`, `dd2f4c429` |
 | **Wave 10** | `core/crates/mechanical-base` gasket motion & module placement, `kernel` matrix/outline, `engine` firmware/archive & `mechanical-compilers` | Done | `1ba69222e`, `dbc138487`, `993f8673c`, `35dea1ecf`, `c369c1ec8`, `30fd35a73`, `eb7a64ce7` |
 | **Wave 11** | `cad/core` B-rep clipping/topology & STEP qualification/export, `runtime` `CadWorkerPool` & name-preserving test extraction | Done | `21d9c35cc`, `c9a6d1499`, `666822a7a`, `2eb9ecce1`, `5ab1984b2` |
-| **Wave 12** | Workspace UI monoliths I: `web/crates/layout`, `web/crates/parts`, `web/crates/pcb` | Planned | — |
+| **Wave 12** | Workspace UI monoliths I: `web/crates/layout`, `web/crates/parts`, `web/crates/pcb` | Done | `f052cd892`, `4224f69d3`, `7e0b8bd03`, `757f44f89`, `249f9502c`, `36b5f9ac7`, `5aed59c3f` |
 | **Wave 13** | Workspace UI monoliths II: `web/crates/layout-core`, `web/crates/case`, `web/crates/workspaces` & campaign closeout | Planned | — |
 
 ---
