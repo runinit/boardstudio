@@ -27,6 +27,7 @@ pub struct ChromeGuideSlots {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ToolbarShelfAttrs {
     class: &'static str,
+    hidden: bool,
     inert: Option<&'static str>,
     aria_hidden: Option<&'static str>,
 }
@@ -35,10 +36,8 @@ fn stage_toolbar_visible(workspace: Workspace, guide_active: bool) -> bool {
     workspace != Workspace::Export && !guide_active
 }
 
-/// Closed shelves stay mounted (never `hidden`) so the `150ms` ease-in
-/// `grid-template-rows: 1fr -> 0fr` collapse in `docks.css` can animate;
-/// `inert` + `aria-hidden` keep the collapsed content strictly out of the
-/// keyboard path and the assistive tree while it is closed.
+/// Keep the shelf mounted so the trigger's `aria-controls` stays valid.
+/// A closed shelf is immediately hidden and inert, including after Escape.
 fn toolbar_shelf_attrs(open: bool) -> ToolbarShelfAttrs {
     ToolbarShelfAttrs {
         class: if open {
@@ -46,6 +45,7 @@ fn toolbar_shelf_attrs(open: bool) -> ToolbarShelfAttrs {
         } else {
             "toolbar-shelf"
         },
+        hidden: !open,
         inert: (!open).then_some(""),
         aria_hidden: (!open).then_some("true"),
     }
@@ -216,6 +216,13 @@ pub fn WorkspaceChrome(
     let show_stage_toolbar = stage_toolbar_visible(workspace, guide.active);
     let has_shelf = toolbar_shelf.is_some();
     let shelf_attrs = toolbar_shelf_attrs(toolbar_shelf_open);
+    let mut shelf_from_pointer = use_signal(|| false);
+    use_effect(use_reactive((&toolbar_shelf_open,), move |(open,)| {
+        if !open && *shelf_from_pointer.peek() {
+            shelf_from_pointer.set(false);
+        }
+    }));
+    let pointer_reveal = toolbar_shelf_open && shelf_from_pointer();
     let undo_rt = runtime.clone();
     let redo_rt = runtime;
     let stage = rsx! {
@@ -234,6 +241,17 @@ pub fn WorkspaceChrome(
                     "data-has-shelf": has_shelf,
                     "data-shelf-open": has_shelf.then_some(toolbar_shelf_open),
                     div { class: "toolbar-lanes",
+                        onclick: move |event: MouseEvent| {
+                            // Use the trigger's click so Enter, Space, and assistive clicks reveal immediately.
+                            if has_shelf && crate::dom::event_target(&event).is_some_and(|target| {
+                                crate::dom::closest(&target, ".layout-toolbar-trigger").is_some()
+                            }) {
+                                let from_pointer = crate::dom::mouse_click_from_pointer(&event);
+                                if *shelf_from_pointer.peek() != from_pointer {
+                                    shelf_from_pointer.set(from_pointer);
+                                }
+                            }
+                        },
                         {toolbar}
                     }
                     div {
@@ -262,8 +280,10 @@ pub fn WorkspaceChrome(
                     if let Some(shelf) = toolbar_shelf {
                         div {
                             class: shelf_attrs.class,
+                            hidden: shelf_attrs.hidden,
                             inert: shelf_attrs.inert,
                             "aria-hidden": shelf_attrs.aria_hidden,
+                            "data-shelf-pointer": pointer_reveal.then_some("true"),
                             {shelf}
                         }
                     }
@@ -334,11 +354,13 @@ mod tests {
     fn closed_toolbar_shelf_stays_mounted_but_inert_and_hidden_from_at() {
         let closed = toolbar_shelf_attrs(false);
         assert_eq!(closed.class, "toolbar-shelf");
+        assert!(closed.hidden);
         assert_eq!(closed.inert, Some(""));
         assert_eq!(closed.aria_hidden, Some("true"));
 
         let open = toolbar_shelf_attrs(true);
         assert_eq!(open.class, "toolbar-shelf is-open");
+        assert!(!open.hidden);
         assert_eq!(open.inert, None);
         assert_eq!(open.aria_hidden, None);
     }

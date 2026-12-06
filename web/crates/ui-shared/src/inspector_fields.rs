@@ -728,19 +728,37 @@ pub struct ColorSwatchPickerProps {
 
 /// Reusable palette-swatch + custom-color picker row.
 ///
-/// Renders each palette swatch as a clickable color chip (highlighting the active
-/// hex match) followed by a blank `+` chip that triggers a hidden `<input type="color">`.
+/// Palette buttons stay mounted as selection changes so keyboard focus stays
+/// on the activated chip. The `+` chip opens a hidden native color input.
 #[component]
 pub fn ColorSwatchPicker(props: ColorSwatchPickerProps) -> Element {
     let base_id = props
         .id
         .unwrap_or_else(|| format!("inspector-swatch-{}", dioxus::core::current_scope_id().0));
     let input_id = format!("{base_id}-custom");
+    let custom_button_id = format!("{base_id}-custom-button");
     let group_label = props.aria_label.unwrap_or_else(|| props.label.clone());
     let custom_label = props
         .custom_aria_label
         .unwrap_or_else(|| format!("Custom {}", props.label));
     let mut color_input = use_signal(|| None::<crate::dom::Element>);
+    let mut return_focus = use_signal(|| None::<String>);
+    use_effect({
+        let custom_button_id = custom_button_id.clone();
+        move || {
+            let Some(id) = return_focus() else { return };
+            return_focus.set(None);
+            // A palette change can move the focused button or remove its color.
+            // Restore only when the browser has lost focus during that update.
+            if crate::dom::document_active_element()
+                .is_some_and(|active| crate::dom::tag_name(&active) == "BODY")
+                && let Some(button) = crate::dom::get_element_by_id(&id)
+                    .or_else(|| crate::dom::get_element_by_id(&custom_button_id))
+            {
+                crate::dom::focus(&button);
+            }
+        }
+    });
     let current_value = props.value;
     let last_custom = use_hook(|| {
         std::rc::Rc::new(std::cell::RefCell::new((
@@ -759,6 +777,14 @@ pub fn ColorSwatchPicker(props: ColorSwatchPickerProps) -> Element {
         .swatches
         .iter()
         .any(|(hex, _)| hex.eq_ignore_ascii_case(&current_value));
+    let mut swatch_occurrences = std::collections::HashMap::new();
+    let swatches = props.swatches.into_iter().map(|(hex, label)| {
+        let identity = hex.to_ascii_lowercase();
+        let occurrence = swatch_occurrences.entry(identity.clone()).or_insert(0);
+        let id = format!("{base_id}-{identity}-{occurrence}");
+        *occurrence += 1;
+        (id, hex, label)
+    });
     let custom_active = !any_swatch_active && is_valid_hex_color(&current_value);
     let picker_value = normalized_hex_color(&current_value);
     let commit_custom = {
@@ -785,15 +811,21 @@ pub fn ColorSwatchPicker(props: ColorSwatchPickerProps) -> Element {
     rsx! {
         Field { class: "gap-1.5 min-w-0", disabled: props.disabled,
             FieldLabel { html_for: input_id.clone(), "{props.label}" }
-            div { class: "od-swatch-row", role: "group", aria_label: "{group_label}",
-                for (idx, (hex, swatch_label)) in props.swatches.into_iter().enumerate() {
+            div {
+                class: "od-swatch-row [&_.od-swatch]:relative [&_.od-swatch:focus-visible]:z-10 [&_.od-swatch:focus-visible]:outline-offset-[3px]! [&_.od-swatch:focus-visible]:outline-ring!",
+                role: "group",
+                aria_label: "{group_label}",
+                onkeydown: crate::keyboard::stop_space_pan,
+                for (id, hex, swatch_label) in swatches {
                     {
                         let is_active = hex.eq_ignore_ascii_case(&current_value);
                         let on_select = props.on_select;
                         let hex_for_click = hex.clone();
+                        let focus_id = id.clone();
                         rsx! {
                             button {
-                                key: "{idx}-{hex}",
+                                key: "{id}",
+                                id,
                                 r#type: "button",
                                 class: if is_active { "od-swatch is-active" } else { "od-swatch" },
                                 style: "background: {hex}",
@@ -801,13 +833,24 @@ pub fn ColorSwatchPicker(props: ColorSwatchPickerProps) -> Element {
                                 aria_label: "{swatch_label}",
                                 aria_pressed: is_active,
                                 title: "{swatch_label}",
-                                onclick: move |_| on_select.call(hex_for_click.clone()),
+                                onclick: move |event: MouseEvent| {
+                                    if !crate::dom::mouse_click_from_pointer(&event)
+                                        && crate::dom::document_active_element().is_some_and(|active| {
+                                            crate::dom::get_attribute(&active, "id").as_deref() == Some(focus_id.as_str())
+                                        })
+                                    {
+                                        return_focus.set(Some(focus_id.clone()));
+                                    }
+                                    on_select.call(hex_for_click.clone());
+                                },
+                                if is_active { {swatch_checkmark()} }
                             }
                         }
                     }
                 }
                 span { class: "relative inline-flex",
                     button {
+                        id: custom_button_id,
                         r#type: "button",
                         class: if custom_active { "od-swatch od-swatch-custom is-active" } else { "od-swatch od-swatch-custom" },
                         disabled: props.disabled,
@@ -820,6 +863,7 @@ pub fn ColorSwatchPicker(props: ColorSwatchPickerProps) -> Element {
                             }
                         },
                         "+"
+                        if custom_active { {swatch_checkmark()} }
                     }
                     input {
                         id: "{input_id}",
@@ -835,6 +879,16 @@ pub fn ColorSwatchPicker(props: ColorSwatchPickerProps) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+fn swatch_checkmark() -> Element {
+    rsx! {
+        span {
+            class: "pointer-events-none absolute -right-[3px] -bottom-[3px] grid size-3.5 place-items-center rounded-full border border-[#182331] bg-white text-[#182331]",
+            aria_hidden: "true",
+            crate::ui::icons::Check { class: "size-2.5 stroke-[3]" }
         }
     }
 }
@@ -1449,6 +1503,16 @@ mod color_swatch_picker_tests {
     fn renders_swatches_highlights_active_and_includes_custom_plus_chip() {
         #[component]
         fn Probe(value: String, selected: Rc<RefCell<Vec<String>>>) -> Element {
+            let value = use_signal(|| value);
+            use_context::<Rc<std::cell::Cell<Option<Signal<String>>>>>().set(Some(value));
+            let value = value();
+            let mut swatches = vec![
+                ("#252a32".to_owned(), "Select #252a32".to_owned()),
+                ("#8e5aa5".to_owned(), "Select #8e5aa5".to_owned()),
+            ];
+            if value == "#252a32" {
+                swatches.reverse();
+            }
             rsx! {
                 ColorSwatchPicker {
                     id: "probe-color".to_owned(),
@@ -1456,23 +1520,22 @@ mod color_swatch_picker_tests {
                     aria_label: "Cap color swatches".to_owned(),
                     custom_aria_label: "Custom cap color".to_owned(),
                     value,
-                    swatches: vec![
-                        ("#252a32".to_owned(), "Select #252a32".to_owned()),
-                        ("#8e5aa5".to_owned(), "Select #8e5aa5".to_owned()),
-                    ],
+                    swatches,
                     on_select: move |next| selected.borrow_mut().push(next),
                 }
             }
         }
 
         let selected = Rc::new(RefCell::new(Vec::<String>::new()));
+        let value_slot = Rc::new(std::cell::Cell::new(None::<Signal<String>>));
         let mut dom = VirtualDom::new_with_props(
             Probe,
             ProbeProps {
                 value: "#8E5AA5".to_owned(),
-                selected: selected.clone(),
+                selected,
             },
         );
+        dom.provide_root_context(value_slot.clone());
         let edits = dom.rebuild_to_vec().edits;
         let classes = collect_attrs(&edits, "class");
         let aria_labels = collect_attrs(&edits, "aria-label");
@@ -1486,14 +1549,31 @@ mod color_swatch_picker_tests {
         assert!(has_color_input(&dom));
         assert!(values.contains(&"#8e5aa5".to_owned()));
 
-        let mut custom_dom = VirtualDom::new_with_props(
-            Probe,
-            ProbeProps {
-                value: "#112233".to_owned(),
-                selected,
-            },
+        let swatch_button = edits
+            .iter()
+            .find_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name: "aria-label",
+                    value: AttributeValue::Text(label),
+                    id,
+                    ..
+                } if label == "Select #252a32" => Some(*id),
+                _ => None,
+            })
+            .expect("original swatch button");
+        let mut value = value_slot.get().expect("picker value signal");
+        value.set("#252a32".to_owned());
+        let reordered = dom.render_immediate_to_vec().edits;
+        assert!(
+            reordered.iter().any(|edit| matches!(edit,
+                Mutation::SetAttribute { name: "class", value: AttributeValue::Text(class), id, .. }
+                    if *id == swatch_button && class == "od-swatch is-active"
+            )),
+            "activating and reordering a swatch should update its original button"
         );
-        let custom_edits = custom_dom.rebuild_to_vec().edits;
+
+        value.set("#112233".to_owned());
+        let custom_edits = dom.render_immediate_to_vec().edits;
         let custom_classes = collect_attrs(&custom_edits, "class");
         assert!(custom_classes.contains(&"od-swatch od-swatch-custom is-active".to_owned()));
     }
