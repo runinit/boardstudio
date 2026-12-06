@@ -1,0 +1,16 @@
+[package]
+name = "boardstudio-web-dom"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Target-agnostic DOM facade with zero Dioxus or workspace dependencies."
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "=0.3.106"
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+web-sys = { workspace = true }
+
+[lints]
+workspace = true

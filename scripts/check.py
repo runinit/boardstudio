@@ -98,7 +98,7 @@ def release_commands() -> list[Command]:
 WEB_WASM_LINT_PACKAGES = (
     "boardstudio-web", "boardstudio-web-host", "boardstudio-web-worker-host",
     "boardstudio-cad-worker", "boardstudio-mechanical-worker", "boardstudio-offline-worker",
-    "boardstudio-web-runtime", "boardstudio-web-ui-primitives",
+    "boardstudio-web-runtime", "boardstudio-web-dom", "boardstudio-web-ui-primitives",
 )
 
 # Presentation and renderer crates whose lib/test targets compile cleanly on wasm32

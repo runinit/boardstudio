@@ -17,6 +17,7 @@ members = [
   "web/crates/runtime",
   "web/crates/ui-model",
   "web/crates/catalogue",
+  "web/crates/dom",
   "web/crates/ui-primitives",
   "web/crates/ui-shared",
   "web/crates/layout",

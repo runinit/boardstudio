@@ -14,8 +14,7 @@ page = ["boardstudio-web-worker-host/cad", "boardstudio-web-worker-host/mechanic
 test-support = ["boardstudio-web-worker-host?/test-support"]
 
 [dependencies]
-dioxus = { version = "=0.7.10", default-features = false, features = ["minimal"] }
-boardstudio-web-ui-primitives = { path = "../ui-primitives" }
+boardstudio-web-dom = { path = "../dom" }
 boardstudio-web-worker-host = { path = "../worker-host", optional = true }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel", optional = true }
 boardstudio-model = { path = "../../../core/crates/model", optional = true }
@@ -24,7 +23,6 @@ serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
 wasm-bindgen = "=0.2.129"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-dioxus-web = { version = "=0.7.10", default-features = false, features = ["mounted"] }
 gloo-timers = { version = "=0.3.0", features = ["futures"] }
 wasm-bindgen-futures = "=0.4.79"
 js-sys = "=0.3.106"

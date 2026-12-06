@@ -2,7 +2,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 //! Browser host services for the BoardStudio page.
 
-pub use boardstudio_web_ui_primitives::dom;
+pub use boardstudio_web_dom as dom;
 
 #[cfg(all(target_arch = "wasm32", feature = "page"))]
 pub mod host;
