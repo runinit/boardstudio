@@ -583,6 +583,18 @@ fn finish_standalone(
     Ok((files, skipped_utilities))
 }
 
+struct BoardNetLookup<'a> {
+    pin_map: HashMap<String, String>,
+    board_index: HashMap<&'a str, u32>,
+}
+
+struct BoardPartOutputs {
+    footprints: Vec<String>,
+    generated_objects: Vec<String>,
+    traces: Vec<CopperTrace>,
+    vias: Vec<CopperVia>,
+}
+
 fn finish_board(
     plan: &ExportPlan,
     board_id: &str,
@@ -594,18 +606,81 @@ fn finish_board(
     let doc = &plan.captured_document;
     let (board, parts, definitions) = board_and_maps(doc, board_id)?;
     validate_contours(&plan.contours)?;
+    let nets = build_board_net_lookup(doc, board)?;
+    let mut emitted = emit_board_parts(
+        plan,
+        board,
+        &parts,
+        &definitions,
+        results,
+        &nets,
+        diagnostics,
+    )?;
+    validate_board_copper_ids(board, &emitted.traces, &emitted.vias)?;
+    append_module_mount_holes(
+        doc,
+        board_id,
+        allow_incomplete_module_supports,
+        &mut emitted.footprints,
+    )?;
+    let copper = render_board_copper(
+        doc,
+        board,
+        &nets.board_index,
+        &emitted.traces,
+        &emitted.vias,
+    )?;
+    let edges = edges::edge_forms(&plan.contours, doc, board)?;
+    let net_forms = render_board_nets(doc, board, &nets.board_index, generated_nets)?;
+    let content = format!(
+        "(kicad_pcb (version {FILE_VERSION}) (generator \"BoardStudio\")\n  (general (thickness {}))\n  (paper \"A4\")\n  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user) (46 \"B.CrtYd\" user) (47 \"F.CrtYd\" user) (48 \"B.Fab\" user) (49 \"F.Fab\" user))\n  (net 0 \"\")\n  {}\n  {}\n  {}\n  {}\n  {}\n)\n",
+        num(board.thickness)?,
+        net_forms.join("\n  "),
+        emitted.footprints.join("\n  "),
+        emitted.generated_objects.join("\n  "),
+        copper.join("\n  "),
+        edges.join("\n  ")
+    );
+    Ok(vec![ArtifactFile {
+        filename: format!("{}.kicad_pcb", safe_name(&board.name)),
+        content,
+    }])
+}
+
+fn build_board_net_lookup<'a>(
+    doc: &ProjectDoc,
+    board: &'a Board,
+) -> Result<BoardNetLookup<'a>, ArtifactError> {
     let (_, pin_map) = net_lookup(doc, board)?;
-    let board_net_index = board
+    let board_index = board
         .net_ids
         .iter()
         .enumerate()
         .map(|(index, id)| (id.as_str(), index as u32 + 1))
         .collect::<HashMap<_, _>>();
+    Ok(BoardNetLookup {
+        pin_map,
+        board_index,
+    })
+}
+
+fn emit_board_parts(
+    plan: &ExportPlan,
+    board: &Board,
+    parts: &HashMap<&str, &Part>,
+    definitions: &HashMap<&str, &PartDefinition>,
+    results: &[Vec<String>],
+    nets: &BoardNetLookup<'_>,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<BoardPartOutputs, ArtifactError> {
+    let doc = &plan.captured_document;
     let mut generated_result_index = 0;
-    let mut footprints = Vec::new();
-    let mut generated_objects = Vec::new();
-    let mut generated_traces = Vec::new();
-    let mut generated_vias = Vec::new();
+    let mut out = BoardPartOutputs {
+        footprints: Vec::new(),
+        generated_objects: Vec::new(),
+        traces: Vec::new(),
+        vias: Vec::new(),
+    };
     for part_id in &board.part_ids {
         let stored = parts
             .get(part_id.as_str())
@@ -617,222 +692,296 @@ fn finish_board(
         let definition = definitions
             .get(part.definition_id.as_str())
             .ok_or_else(|| validation(format!("Missing part or definition: {part_id}")))?;
-        let scope = format!("{board_id}:part:{part_id}");
+        let scope = format!("{}:part:{part_id}", board.id);
         if is_generated(definition) {
             let forms = &results[generated_result_index];
             generated_result_index += 1;
-            let mut board_objects_here = Vec::new();
-            for form in forms {
-                if form.starts_with("(footprint ") || form.starts_with("(module ") {
-                    footprints.push(override_models(
-                        normalize_generated_footprint(form),
-                        definition,
-                        &plan.model_paths,
-                    )?);
-                } else {
-                    board_objects_here.push(form.clone());
-                }
-            }
-            if !board_objects_here.is_empty() && part.pose.at != Vec2::default() {
-                // Ergogen owns its world-space transform through the trusted adapter.
-            }
-            generated_objects.extend(board_objects_here);
+            emit_generated_part(forms, part, definition, &plan.model_paths, &mut out)?;
             continue;
         }
         if is_imported(definition) {
-            let imported = source::import_footprint(
-                &definition
-                    .kicad_source
-                    .as_ref()
-                    .ok_or_else(|| validation("Footprint is missing its checked KiCad source"))?
-                    .source,
-                &definition.id,
-            )?;
-            let mut pad_nets = BTreeMap::new();
-            for pad in &imported.definition.pads {
-                let net_id = pin_map.get(&format!("{}\0{}", part_id, pad.id));
-                if let Some(net_id) = net_id {
-                    let index = board_net_index
-                        .get(net_id.as_str())
-                        .copied()
-                        .ok_or_else(|| {
-                            validation(format!(
-                                "Pad {part_id}/{} references a net outside board",
-                                pad.id
-                            ))
-                        })?;
-                    let net = net_by_id(&doc.nets, net_id).ok_or_else(|| {
-                        validation(format!(
-                            "Pad {part_id}/{} references an unknown net",
-                            pad.id
-                        ))
-                    })?;
-                    pad_nets.insert(pad.id.clone(), (index, net.name.clone()));
-                }
-            }
-            for key in pin_map
-                .keys()
-                .filter(|key| key.starts_with(&format!("{}\0", part_id)))
-            {
-                let pad_id = key.split('\0').nth(1).unwrap_or_default();
-                if !imported.definition.pads.iter().any(|pad| pad.id == pad_id) {
-                    return Err(validation(format!(
-                        "Net references missing pad on part {part_id}"
-                    )));
-                }
-            }
-            footprints.push(override_models(
-                source::patch_footprint(
-                    &definition
-                        .kicad_source
-                        .as_ref()
-                        .ok_or_else(|| validation("Footprint is missing its checked KiCad source"))?
-                        .source,
-                    &FootprintPatch {
-                        footprint_name: Some(safe_name(&definition.name)),
-                        reference: Some(part.reference.clone()),
-                        value: Some(definition.name.clone()),
-                        placement: Some(part.pose),
-                        side: part.side.clone(),
-                        pad_nets,
-                        uuid_scope: scope,
-                        model_forms: managed_model_forms(definition, &plan.model_paths)?,
-                    },
-                )?,
-                definition,
-                &plan.model_paths,
-            )?);
+            out.footprints
+                .push(emit_imported_part(plan, part, definition, &scope, nets)?);
             continue;
         }
-        let geometry = compile::authored_geometry(definition, part.side.clone(), part.keycap)
-            .map_err(validation)?;
-        diagnostics.extend(courtyard_warning(definition, Some(part)));
-        let mut pad_net_map = BTreeMap::new();
-        for pad in &geometry.pads {
-            let pin_net = pin_map.get(&format!("{}\0{}", part_id, pad.id));
-            let authored = definition
-                .pads
-                .iter()
-                .find(|item| item.id == pad.id)
-                .and_then(|pad| pad.net_id.as_deref());
-            if authored.is_some_and(|authored| pin_net.is_some_and(|net| authored != net.as_str()))
-            {
-                return Err(validation(format!(
-                    "Conflicting net for {part_id}/{}",
-                    pad.id
-                )));
-            }
-            let selected = pin_net.map(String::as_str).or(authored);
-            if let Some(net_id) = selected {
-                let index = board_net_index.get(net_id).copied().ok_or_else(|| {
-                    validation(format!(
-                        "Pad {part_id}/{} references a net outside board",
-                        pad.id
-                    ))
-                })?;
-                let name = net_by_id(&doc.nets, net_id)
-                    .ok_or_else(|| {
-                        validation(format!("Pad {part_id}/{} references a missing net", pad.id))
-                    })?
-                    .name
-                    .clone();
-                let net = ReservedNet { name, index };
-                pad_net_map.insert(pad.id.clone(), net.clone());
-            }
-        }
-        for key in pin_map
-            .keys()
-            .filter(|key| key.starts_with(&format!("{}\0", part_id)))
-        {
-            let pad_id = key.split('\0').nth(1).unwrap_or_default();
-            if !geometry.pads.iter().any(|pad| pad.id == pad_id) {
-                return Err(validation(format!(
-                    "Net references missing pad on part {part_id}"
-                )));
-            }
-        }
-        footprints.push(native_footprint(
-            definition,
-            &geometry,
-            &scope,
-            Some(part),
-            &pad_net_map,
-            &plan.model_paths,
-        )?);
-        let angle = part.pose.rotation.to_radians();
-        let transform = |point: Vec2| -> Vec2 {
-            let x = if matches!(part.side, Side::Back) {
-                -point.x
-            } else {
-                point.x
-            };
-            Vec2 {
-                x: part.pose.at.x + x * angle.cos() - point.y * angle.sin(),
-                y: part.pose.at.y + x * angle.sin() + point.y * angle.cos(),
-            }
-        };
-        for trace in &geometry.traces {
-            let layer = if matches!(part.side, Side::Back) {
-                Side::Back
-            } else {
-                trace.layer.clone()
-            };
-            let net_id = trace
-                .pad_id
-                .as_ref()
-                .and_then(|pad| pin_map.get(&format!("{}\0{}", part_id, pad)).cloned())
-                .or_else(|| {
-                    trace.pad_id.as_ref().and_then(|pad| {
-                        definition
-                            .pads
-                            .iter()
-                            .find(|item| &item.id == pad)
-                            .and_then(|item| item.net_id.clone())
-                    })
-                });
-            generated_traces.push(CopperTrace {
-                id: format!("{part_id}:{}", trace.id),
-                start: transform(trace.start),
-                end: transform(trace.end),
-                width: trace.width,
-                layer,
-                net_id,
-            });
-        }
-        for via in &geometry.vias {
-            let net_id = via
-                .pad_id
-                .as_ref()
-                .and_then(|pad| pin_map.get(&format!("{}\0{}", part_id, pad)).cloned())
-                .or_else(|| {
-                    via.pad_id.as_ref().and_then(|pad| {
-                        definition
-                            .pads
-                            .iter()
-                            .find(|item| &item.id == pad)
-                            .and_then(|item| item.net_id.clone())
-                    })
-                });
-            generated_vias.push(CopperVia {
-                id: format!("{part_id}:{}", via.id),
-                at: transform(via.at),
-                size: via.size,
-                drill: via.drill,
-                net_id,
-            });
+        emit_authored_part(plan, part, definition, &scope, nets, diagnostics, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn emit_generated_part(
+    forms: &[String],
+    part: &Part,
+    definition: &PartDefinition,
+    model_paths: &BTreeMap<String, String>,
+    out: &mut BoardPartOutputs,
+) -> Result<(), ArtifactError> {
+    let mut board_objects_here = Vec::new();
+    for form in forms {
+        if form.starts_with("(footprint ") || form.starts_with("(module ") {
+            out.footprints.push(override_models(
+                normalize_generated_footprint(form),
+                definition,
+                model_paths,
+            )?);
+        } else {
+            board_objects_here.push(form.clone());
         }
     }
-    let mut tracks = board.traces.clone();
-    tracks.extend(generated_traces);
-    let mut vias = board.vias.clone();
-    vias.extend(generated_vias);
-    unique_ids(
-        tracks
+    if !board_objects_here.is_empty() && part.pose.at != Vec2::default() {
+        // Ergogen owns its world-space transform through the trusted adapter.
+    }
+    out.generated_objects.extend(board_objects_here);
+    Ok(())
+}
+
+fn emit_imported_part(
+    plan: &ExportPlan,
+    part: &Part,
+    definition: &PartDefinition,
+    scope: &str,
+    nets: &BoardNetLookup<'_>,
+) -> Result<String, ArtifactError> {
+    let doc = &plan.captured_document;
+    let kicad_source = &definition
+        .kicad_source
+        .as_ref()
+        .ok_or_else(|| validation("Footprint is missing its checked KiCad source"))?
+        .source;
+    let imported = source::import_footprint(kicad_source, &definition.id)?;
+    let mut pad_nets = BTreeMap::new();
+    for pad in &imported.definition.pads {
+        let net_id = nets.pin_map.get(&format!("{}\0{}", part.id, pad.id));
+        if let Some(net_id) = net_id {
+            let index = nets
+                .board_index
+                .get(net_id.as_str())
+                .copied()
+                .ok_or_else(|| {
+                    validation(format!(
+                        "Pad {}/{} references a net outside board",
+                        part.id, pad.id
+                    ))
+                })?;
+            let net = net_by_id(&doc.nets, net_id).ok_or_else(|| {
+                validation(format!(
+                    "Pad {}/{} references an unknown net",
+                    part.id, pad.id
+                ))
+            })?;
+            pad_nets.insert(pad.id.clone(), (index, net.name.clone()));
+        }
+    }
+    validate_part_pin_pads(&part.id, &nets.pin_map, &imported.definition.pads)?;
+    override_models(
+        source::patch_footprint(
+            kicad_source,
+            &FootprintPatch {
+                footprint_name: Some(safe_name(&definition.name)),
+                reference: Some(part.reference.clone()),
+                value: Some(definition.name.clone()),
+                placement: Some(part.pose),
+                side: part.side.clone(),
+                pad_nets,
+                uuid_scope: scope.to_owned(),
+                model_forms: managed_model_forms(definition, &plan.model_paths)?,
+            },
+        )?,
+        definition,
+        &plan.model_paths,
+    )
+}
+
+fn emit_authored_part(
+    plan: &ExportPlan,
+    part: &Part,
+    definition: &PartDefinition,
+    scope: &str,
+    nets: &BoardNetLookup<'_>,
+    diagnostics: &mut BTreeSet<String>,
+    out: &mut BoardPartOutputs,
+) -> Result<(), ArtifactError> {
+    let doc = &plan.captured_document;
+    let geometry = compile::authored_geometry(definition, part.side.clone(), part.keycap)
+        .map_err(validation)?;
+    diagnostics.extend(courtyard_warning(definition, Some(part)));
+    let pad_net_map = authored_pad_nets(doc, part, definition, &geometry.pads, nets)?;
+    validate_part_pin_pads(&part.id, &nets.pin_map, &geometry.pads)?;
+    out.footprints.push(native_footprint(
+        definition,
+        &geometry,
+        scope,
+        Some(part),
+        &pad_net_map,
+        &plan.model_paths,
+    )?);
+    append_authored_copper(
+        part,
+        definition,
+        &geometry,
+        &nets.pin_map,
+        &mut out.traces,
+        &mut out.vias,
+    );
+    Ok(())
+}
+
+fn authored_pad_nets(
+    doc: &ProjectDoc,
+    part: &Part,
+    definition: &PartDefinition,
+    pads: &[Pad],
+    nets: &BoardNetLookup<'_>,
+) -> Result<BTreeMap<String, ReservedNet>, ArtifactError> {
+    let mut pad_net_map = BTreeMap::new();
+    for pad in pads {
+        let pin_net = nets.pin_map.get(&format!("{}\0{}", part.id, pad.id));
+        let authored = definition
+            .pads
             .iter()
+            .find(|item| item.id == pad.id)
+            .and_then(|pad| pad.net_id.as_deref());
+        if authored.is_some_and(|authored| pin_net.is_some_and(|net| authored != net.as_str())) {
+            return Err(validation(format!(
+                "Conflicting net for {}/{}",
+                part.id, pad.id
+            )));
+        }
+        let selected = pin_net.map(String::as_str).or(authored);
+        if let Some(net_id) = selected {
+            let index = nets.board_index.get(net_id).copied().ok_or_else(|| {
+                validation(format!(
+                    "Pad {}/{} references a net outside board",
+                    part.id, pad.id
+                ))
+            })?;
+            let name = net_by_id(&doc.nets, net_id)
+                .ok_or_else(|| {
+                    validation(format!(
+                        "Pad {}/{} references a missing net",
+                        part.id, pad.id
+                    ))
+                })?
+                .name
+                .clone();
+            pad_net_map.insert(pad.id.clone(), ReservedNet { name, index });
+        }
+    }
+    Ok(pad_net_map)
+}
+
+fn validate_part_pin_pads(
+    part_id: &str,
+    pin_map: &HashMap<String, String>,
+    pads: &[Pad],
+) -> Result<(), ArtifactError> {
+    let prefix = format!("{part_id}\0");
+    for key in pin_map.keys().filter(|key| key.starts_with(&prefix)) {
+        let pad_id = key.split('\0').nth(1).unwrap_or_default();
+        if !pads.iter().any(|pad| pad.id == pad_id) {
+            return Err(validation(format!(
+                "Net references missing pad on part {part_id}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn append_authored_copper(
+    part: &Part,
+    definition: &PartDefinition,
+    geometry: &FootprintGeometry,
+    pin_map: &HashMap<String, String>,
+    generated_traces: &mut Vec<CopperTrace>,
+    generated_vias: &mut Vec<CopperVia>,
+) {
+    let angle = part.pose.rotation.to_radians();
+    let transform = |point: Vec2| -> Vec2 {
+        let x = if matches!(part.side, Side::Back) {
+            -point.x
+        } else {
+            point.x
+        };
+        Vec2 {
+            x: part.pose.at.x + x * angle.cos() - point.y * angle.sin(),
+            y: part.pose.at.y + x * angle.sin() + point.y * angle.cos(),
+        }
+    };
+    for trace in &geometry.traces {
+        let layer = if matches!(part.side, Side::Back) {
+            Side::Back
+        } else {
+            trace.layer.clone()
+        };
+        let net_id = resolve_copper_pad_net(&part.id, trace.pad_id.as_deref(), definition, pin_map);
+        generated_traces.push(CopperTrace {
+            id: format!("{}:{}", part.id, trace.id),
+            start: transform(trace.start),
+            end: transform(trace.end),
+            width: trace.width,
+            layer,
+            net_id,
+        });
+    }
+    for via in &geometry.vias {
+        let net_id = resolve_copper_pad_net(&part.id, via.pad_id.as_deref(), definition, pin_map);
+        generated_vias.push(CopperVia {
+            id: format!("{}:{}", part.id, via.id),
+            at: transform(via.at),
+            size: via.size,
+            drill: via.drill,
+            net_id,
+        });
+    }
+}
+
+fn resolve_copper_pad_net(
+    part_id: &str,
+    pad_id: Option<&str>,
+    definition: &PartDefinition,
+    pin_map: &HashMap<String, String>,
+) -> Option<String> {
+    let pad = pad_id?;
+    pin_map
+        .get(&format!("{part_id}\0{pad}"))
+        .cloned()
+        .or_else(|| {
+            definition
+                .pads
+                .iter()
+                .find(|item| item.id == pad)
+                .and_then(|item| item.net_id.clone())
+        })
+}
+
+fn validate_board_copper_ids(
+    board: &Board,
+    generated_traces: &[CopperTrace],
+    generated_vias: &[CopperVia],
+) -> Result<(), ArtifactError> {
+    unique_ids(
+        board
+            .traces
+            .iter()
+            .chain(generated_traces)
             .map(|item| item.id.as_str())
-            .chain(vias.iter().map(|item| item.id.as_str())),
+            .chain(
+                board
+                    .vias
+                    .iter()
+                    .chain(generated_vias)
+                    .map(|item| item.id.as_str()),
+            ),
         "copper",
-    )?;
+    )
+}
+
+fn append_module_mount_holes(
+    doc: &ProjectDoc,
+    board_id: &str,
+    allow_incomplete_module_supports: bool,
+    footprints: &mut Vec<String>,
+) -> Result<(), ArtifactError> {
     let module_resolution = crate::modules::resolve_modules(doc, board_id);
     for instance in doc.modules.iter().filter(|instance| {
         instance.host_board_id == board_id
@@ -854,22 +1003,26 @@ fn finish_board(
                     instance.id
                 ))
             })?;
-        if module.mount_supports.len() != module.mounts.len() {
-            if !allow_incomplete_module_supports {
-                return Err(validation(format!(
-                    "Every source mount on board-attached module {} needs a configured standoff and host drill",
-                    instance.id
-                )));
-            }
-            for support in &module.mount_supports {
-                footprints.push(module_mount_hole_footprint(board_id, module, support)?);
-            }
-            continue;
+        if module.mount_supports.len() != module.mounts.len() && !allow_incomplete_module_supports {
+            return Err(validation(format!(
+                "Every source mount on board-attached module {} needs a configured standoff and host drill",
+                instance.id
+            )));
         }
         for support in &module.mount_supports {
             footprints.push(module_mount_hole_footprint(board_id, module, support)?);
         }
     }
+    Ok(())
+}
+
+fn render_board_copper(
+    doc: &ProjectDoc,
+    board: &Board,
+    board_net_index: &HashMap<&str, u32>,
+    generated_traces: &[CopperTrace],
+    generated_vias: &[CopperVia],
+) -> Result<Vec<String>, ArtifactError> {
     let net_number = |net_id: Option<&str>| -> Result<u32, ArtifactError> {
         let Some(net_id) = net_id else {
             return Ok(0);
@@ -886,7 +1039,7 @@ fn finish_board(
             .ok_or_else(|| validation(format!("Copper references a net outside board: {net_id}")))
     };
     let mut copper = Vec::new();
-    for trace in tracks {
+    for trace in board.traces.iter().chain(generated_traces) {
         if trace.width <= 0.0 || !trace.width.is_finite() || trace.start == trace.end {
             return Err(validation(format!("Invalid trace geometry: {}", trace.id)));
         }
@@ -905,7 +1058,7 @@ fn finish_board(
             uuid_text(&board.id, "trace", &trace.id)?
         ))?);
     }
-    for via in vias {
+    for via in board.vias.iter().chain(generated_vias) {
         if via.size <= 0.0 || via.drill <= 0.0 || via.drill >= via.size {
             return Err(validation(format!("Invalid via geometry: {}", via.id)));
         }
@@ -918,7 +1071,15 @@ fn finish_board(
             uuid_text(&board.id, "via", &via.id)?
         ))?);
     }
-    let edges = edges::edge_forms(&plan.contours, doc, board)?;
+    Ok(copper)
+}
+
+fn render_board_nets(
+    doc: &ProjectDoc,
+    board: &Board,
+    board_net_index: &HashMap<&str, u32>,
+    generated_nets: &[ReservedNet],
+) -> Result<Vec<String>, ArtifactError> {
     let mut all_nets = BTreeMap::<u32, String>::new();
     for id in &board.net_ids {
         let net = net_by_id(&doc.nets, id)
@@ -928,23 +1089,10 @@ fn finish_board(
     for net in generated_nets {
         all_nets.insert(net.index, net.name.clone());
     }
-    let net_forms = all_nets
+    all_nets
         .iter()
         .map(|(index, name)| render(&format!("(net {index} {})", q(name)?)))
-        .collect::<Result<Vec<_>, ArtifactError>>()?;
-    let content = format!(
-        "(kicad_pcb (version {FILE_VERSION}) (generator \"BoardStudio\")\n  (general (thickness {}))\n  (paper \"A4\")\n  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user) (46 \"B.CrtYd\" user) (47 \"F.CrtYd\" user) (48 \"B.Fab\" user) (49 \"F.Fab\" user))\n  (net 0 \"\")\n  {}\n  {}\n  {}\n  {}\n  {}\n)\n",
-        num(board.thickness)?,
-        net_forms.join("\n  "),
-        footprints.join("\n  "),
-        generated_objects.join("\n  "),
-        copper.join("\n  "),
-        edges.join("\n  ")
-    );
-    Ok(vec![ArtifactFile {
-        filename: format!("{}.kicad_pcb", safe_name(&board.name)),
-        content,
-    }])
+        .collect()
 }
 
 fn module_mount_hole_footprint(
