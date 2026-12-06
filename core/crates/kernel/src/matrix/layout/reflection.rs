@@ -238,13 +238,11 @@ pub fn sync(doc: &mut ProjectDoc, matrix_id: &str) -> Result<Vec<String>, String
     ) {
         return Ok(vec![]);
     }
-    if exception_state(doc, MirroredItemKind::Matrix, &target_id)
-        == Some(MirroredExceptionState::Local)
-    {
+    let target_state = exception_state(doc, MirroredItemKind::Matrix, &target_id);
+    if target_state == Some(MirroredExceptionState::Local) {
         return Ok(vec![]);
     }
-    let target_omitted = exception_state(doc, MirroredItemKind::Matrix, &target_id)
-        == Some(MirroredExceptionState::Omitted);
+    let target_omitted = target_state == Some(MirroredExceptionState::Omitted);
     // Ticket 21: a record-absent Omitted member stays absent; its logical
     // matrix synthesizes from the source during evaluation.
     if target_omitted && !doc.matrices.iter().any(|matrix| matrix.id == target_id) {
@@ -260,7 +258,7 @@ pub fn sync(doc: &mut ProjectDoc, matrix_id: &str) -> Result<Vec<String>, String
         .iter()
         .find(|matrix| matrix.id == target_id)
         .ok_or("Linked matrix is missing")?;
-    let source_is_target = doc
+    let edited_is_mirror = doc
         .layouts
         .iter()
         .find(|layout| layout.matrix_ids.iter().any(|id| id == matrix_id))
@@ -278,6 +276,48 @@ pub fn sync(doc: &mut ProjectDoc, matrix_id: &str) -> Result<Vec<String>, String
     let mapping = axis_mapping(axis_x);
     let half_frame = pair_gap(doc, matrix_id).is_some();
     let mut reflected_matrix = reflected(source, target, mapping, false, half_frame)?;
+    sync_anchor(doc, source, target, &mut reflected_matrix, target_omitted)?;
+    preserve_target_cells(
+        doc,
+        &source.id,
+        target,
+        &mut reflected_matrix.cells,
+        edited_is_mirror,
+    );
+
+    let mut changed = matrix::set_matrix(doc, &reflected_matrix)?;
+    let target = doc
+        .matrices
+        .iter()
+        .find(|matrix| matrix.id == target_id)
+        .ok_or("Linked matrix is missing")?;
+    for (cell, id) in matrix::cell_members(target) {
+        if let Some(size) = sizes.get(&cell)
+            && let Some(part) = doc.parts.iter_mut().find(|part| part.id == id)
+        {
+            part.keycap = Some(*size);
+        }
+    }
+    if edited_is_mirror {
+        let mut local = doc
+            .matrices
+            .iter()
+            .find(|matrix| matrix.id == matrix_id)
+            .ok_or("Linked matrix is missing")?
+            .clone();
+        restore_mirror_companions(target, &mut local);
+        changed.extend(matrix::set_matrix(doc, &local)?);
+    }
+    Ok(changed)
+}
+
+fn sync_anchor(
+    doc: &ProjectDoc,
+    source: &Matrix,
+    target: &Matrix,
+    reflected_matrix: &mut Matrix,
+    target_omitted: bool,
+) -> Result<(), String> {
     // Ticket 20: map anchor targets by identity, not list position or the
     // counterpart's stale anchor. Row/column stay the physical key; Follow
     // keeps its subset with source-world transport in the kernel.
@@ -289,68 +329,52 @@ pub fn sync(doc: &mut ProjectDoc, matrix_id: &str) -> Result<Vec<String>, String
     // never blocks the source edit while absent; Rejoin restores the
     // current source anchor anyway. `reflected` already preserved the old
     // anchor identity; only a successful remap overwrites it here.
-    if let Some(anchor) = &source.anchor {
-        let edited_layout = doc
-            .layouts
+    let owning_layout = |matrix: &Matrix| {
+        doc.layouts
             .iter()
-            .find(|layout| layout.matrix_ids.iter().any(|id| id == &source.id))
-            .map(|layout| layout.id.clone());
-        let target_layout = doc
-            .layouts
-            .iter()
-            .find(|layout| layout.matrix_ids.iter().any(|id| id == &target.id))
-            .map(|layout| layout.id.clone());
-        if let (Some(edited_layout), Some(target_layout)) = (edited_layout, target_layout) {
-            let mut mapped: Option<MatrixAnchor> = None;
-            for layout in &doc.layouts {
-                let Some(link) = &layout.mirror_link else {
-                    continue;
-                };
-                let edited_is_source =
-                    link.source_id == edited_layout && layout.id == target_layout;
-                let edited_is_mirror =
-                    layout.id == edited_layout && link.source_id == target_layout;
-                if !edited_is_source && !edited_is_mirror {
-                    continue;
-                }
-                // Forward wins with a reverse fallback (a self-mirror cannot
-                // pass `validate`); the last matching layout still wins.
-                if edited_is_source {
-                    if let Ok(next) =
-                        remap_anchor(&link.correspondences, anchor, true, &target_layout)
-                    {
-                        mapped = Some(next);
-                        continue;
-                    }
-                    if !edited_is_mirror {
-                        continue;
-                    }
-                }
-                if edited_is_mirror
-                    && let Ok(next) =
-                        remap_anchor(&link.correspondences, anchor, false, &target_layout)
-                {
-                    mapped = Some(next);
-                }
+            .find(|layout| layout.matrix_ids.iter().any(|id| id == &matrix.id))
+            .map(|layout| layout.id.as_str())
+    };
+    if let Some(anchor) = &source.anchor
+        && let Some(edited_layout) = owning_layout(source)
+        && let Some(target_layout) = owning_layout(target)
+    {
+        let mut mapped = None;
+        for layout in &doc.layouts {
+            let Some(link) = &layout.mirror_link else {
+                continue;
+            };
+            let edited_is_source = link.source_id == edited_layout && layout.id == target_layout;
+            let edited_is_mirror = layout.id == edited_layout && link.source_id == target_layout;
+            // Forward wins with a reverse fallback (a self-mirror cannot
+            // pass `validate`); the last matching layout still wins.
+            if edited_is_source
+                && let Ok(next) = remap_anchor(&link.correspondences, anchor, true, target_layout)
+            {
+                mapped = Some(next);
+            } else if edited_is_mirror
+                && let Ok(next) = remap_anchor(&link.correspondences, anchor, false, target_layout)
+            {
+                mapped = Some(next);
             }
-            if let Some(mapped) = mapped {
-                if let Some(result_anchor) = reflected_matrix.anchor.as_mut() {
-                    result_anchor.matrix_id = mapped.matrix_id;
-                    result_anchor.row = mapped.row;
-                    result_anchor.column = mapped.column;
-                    result_anchor.aggregate = mapped.aggregate;
-                }
-            } else if target_omitted {
-                // No counterpart while absent: keep the last valid anchor
-                // (or none) instead of a cross-layout pointer. Rejoin
-                // restores the current source anchor and revalidates.
-                reflected_matrix.anchor = target.anchor.clone();
-            } else {
-                return Err(format!(
-                    "Linked counterpart of anchor target {:?} is missing in layout {:?}; name the missing counterpart instead of silently retargeting",
-                    anchor.matrix_id, target_layout
-                ));
+        }
+        if let Some(mapped) = mapped {
+            if let Some(result_anchor) = reflected_matrix.anchor.as_mut() {
+                result_anchor.matrix_id = mapped.matrix_id;
+                result_anchor.row = mapped.row;
+                result_anchor.column = mapped.column;
+                result_anchor.aggregate = mapped.aggregate;
             }
+        } else if target_omitted {
+            // No counterpart while absent: keep the last valid anchor
+            // (or none) instead of a cross-layout pointer. Rejoin
+            // restores the current source anchor and revalidates.
+            reflected_matrix.anchor = target.anchor.clone();
+        } else {
+            return Err(format!(
+                "Linked counterpart of anchor target {:?} is missing in layout {:?}; name the missing counterpart instead of silently retargeting",
+                anchor.matrix_id, target_layout
+            ));
         }
     }
     if target_omitted {
@@ -367,100 +391,71 @@ pub fn sync(doc: &mut ProjectDoc, matrix_id: &str) -> Result<Vec<String>, String
             reflected_matrix.anchor = target.anchor.clone().filter(|anchor| valid(anchor));
         }
     }
+    Ok(())
+}
+
+fn preserve_target_cells(
+    doc: &ProjectDoc,
+    source_id: &str,
+    target: &Matrix,
+    cells: &mut [MatrixCell],
+    target_is_canonical: bool,
+) {
+    let target_cells: BTreeMap<_, _> = target
+        .cells
+        .iter()
+        .map(|cell| ((cell.row, cell.column), cell))
+        .collect();
     // Ticket 20: Local final-pose edits remain local. Independent key
     // offset/Key rotation stay on their own half; carried Shift/Bend and
     // layout records still sync. Preserve either side's Local slot, defaulting
     // to no independent pose when the counterpart has no explicit record.
-    {
-        let target_cells: BTreeMap<_, _> = target
-            .cells
-            .iter()
-            .map(|cell| ((cell.row, cell.column), cell))
-            .collect();
-        for cell in &mut reflected_matrix.cells {
-            let source_part = crate::matrix::member_id(&source.id, cell.row, cell.column);
-            let target_part = crate::matrix::member_id(&target.id, cell.row, cell.column);
-            let local = exception_state(doc, MirroredItemKind::Part, &source_part)
-                == Some(MirroredExceptionState::Local)
-                || exception_state(doc, MirroredItemKind::Part, &target_part)
-                    == Some(MirroredExceptionState::Local);
-            if local {
-                if let Some(previous) = target_cells.get(&(cell.row, cell.column)) {
-                    cell.offset = previous.offset;
-                    cell.rotation = previous.rotation;
-                } else {
-                    cell.offset = None;
-                    cell.rotation = None;
-                }
-            }
+    for cell in cells {
+        let previous = target_cells.get(&(cell.row, cell.column));
+        let source_part = matrix::member_id(source_id, cell.row, cell.column);
+        let target_part = matrix::member_id(&target.id, cell.row, cell.column);
+        let local = exception_state(doc, MirroredItemKind::Part, &source_part)
+            == Some(MirroredExceptionState::Local)
+            || exception_state(doc, MirroredItemKind::Part, &target_part)
+                == Some(MirroredExceptionState::Local);
+        if local {
+            cell.offset = previous.and_then(|cell| cell.offset);
+            cell.rotation = previous.and_then(|cell| cell.rotation);
         }
-    }
-    if source_is_target {
-        let canonical_cells: BTreeMap<_, _> = target
-            .cells
-            .iter()
-            .map(|cell| ((cell.row, cell.column), cell))
-            .collect();
-        for cell in &mut reflected_matrix.cells {
-            if let Some(canonical) = canonical_cells.get(&(cell.row, cell.column))
-                && cell.assemblies_local != Some(true)
-            {
-                cell.definition_id = canonical.definition_id.clone();
-                cell.variant = canonical.variant.clone();
-                cell.assemblies = canonical.assemblies.clone();
-                cell.assemblies_local = canonical.assemblies_local;
-            }
-        }
-    }
-    let mut changed = matrix::set_matrix(doc, &reflected_matrix)?;
-    let target = doc
-        .matrices
-        .iter()
-        .find(|matrix| matrix.id == target_id)
-        .ok_or("Linked matrix is missing")?;
-    for (cell, id) in matrix::cell_members(target) {
-        if let Some(size) = sizes.get(&cell)
-            && let Some(part) = doc.parts.iter_mut().find(|part| part.id == id)
+        if target_is_canonical
+            && let Some(canonical) = previous
+            && cell.assemblies_local != Some(true)
         {
-            part.keycap = Some(*size);
+            cell.definition_id = canonical.definition_id.clone();
+            cell.variant = canonical.variant.clone();
+            cell.assemblies = canonical.assemblies.clone();
+            cell.assemblies_local = canonical.assemblies_local;
         }
     }
-    if source_is_target {
-        let canonical = doc
-            .matrices
-            .iter()
-            .find(|matrix| matrix.id == target_id)
-            .ok_or("Linked matrix is missing")?;
-        let mut local = doc
-            .matrices
-            .iter()
-            .find(|matrix| matrix.id == matrix_id)
-            .ok_or("Linked matrix is missing")?
-            .clone();
-        let canonical_cells: BTreeMap<_, _> = canonical
-            .cells
-            .iter()
-            .map(|cell| ((cell.row, cell.column), cell))
-            .collect();
-        for cell in &mut local.cells {
-            if cell.assemblies_local == Some(true) {
-                continue;
-            }
-            if let Some(canonical) = canonical_cells.get(&(cell.row, cell.column)) {
-                cell.assemblies = canonical
-                    .assemblies
-                    .iter()
-                    .cloned()
-                    .map(reflected_companion)
-                    .collect();
-            } else {
-                cell.assemblies.clear();
-            }
-            cell.assemblies_local = None;
+}
+
+fn restore_mirror_companions(canonical: &Matrix, local: &mut Matrix) {
+    let canonical_cells: BTreeMap<_, _> = canonical
+        .cells
+        .iter()
+        .map(|cell| ((cell.row, cell.column), cell))
+        .collect();
+    for cell in &mut local.cells {
+        if cell.assemblies_local == Some(true) {
+            continue;
         }
-        changed.extend(matrix::set_matrix(doc, &local)?);
+        if let Some(canonical) = canonical_cells.get(&(cell.row, cell.column)) {
+            cell.assemblies = canonical
+                .assemblies
+                .iter()
+                .cloned()
+                .map(reflected_companion)
+                .collect();
+        } else {
+            cell.assemblies.clear();
+        }
+        cell.assemblies_local = None;
     }
-    Ok(changed)
 }
 
 pub fn resolve(doc: &mut ProjectDoc) -> Result<(), String> {

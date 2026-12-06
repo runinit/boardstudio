@@ -618,69 +618,84 @@ fn remap_member_pins(
 }
 
 pub fn set_matrix(doc: &mut ProjectDoc, incoming: &Matrix) -> Result<Vec<String>, String> {
-    let previous = doc
-        .matrices
-        .iter()
-        .find(|item| item.id == incoming.id)
-        .cloned();
-    // Only a shrinking axis removes edits outside its former bounds.
-    let mut resized = incoming.clone();
-    if let Some(before) = &previous {
-        if resized.rows < before.rows {
-            if resized.row_layout.len() <= before.rows as usize {
-                resized.row_layout.truncate(resized.rows as usize);
-            }
-            resized
-                .cells
-                .retain(|cell| cell.row < resized.rows || cell.row >= before.rows);
-        }
-        if resized.columns < before.columns {
-            if resized.column_layout.len() <= before.columns as usize {
-                resized.column_layout.truncate(resized.columns as usize);
-            }
-            resized
-                .cells
-                .retain(|cell| cell.column < resized.columns || cell.column >= before.columns);
-        }
+    let previous = doc.matrices.iter().find(|item| item.id == incoming.id);
+    let mut next = incoming.clone();
+    if let Some(before) = previous {
+        trim_resized_cells(&mut next, before);
     }
-    let incoming = &resized;
-    let world = validate_matrix_projection(incoming, doc)?;
-    let old_ids: BTreeSet<_> = previous
-        .as_ref()
+    let world = validate_matrix_projection(&next, doc)?;
+    let old_ids = previous
         .map(|item| item.part_ids.iter().cloned().collect())
         .unwrap_or_default();
-    let target_id = incoming.board_id.as_ref().or_else(|| {
-        previous
-            .as_ref()
-            .and_then(|matrix| matrix.board_id.as_ref())
-    });
-    if let Some(id) = target_id
-        && !doc.boards.iter().any(|board| &board.id == id)
-    {
-        return Err(format!("Unknown board {id}"));
-    }
-    let board_index = target_id
-        .and_then(|id| doc.boards.iter().position(|board| &board.id == id))
-        .or_else(|| {
-            doc.boards
-                .iter()
-                .position(|board| board.part_ids.iter().any(|id| old_ids.contains(id)))
-        })
-        .unwrap_or(0);
-    let board_ids = doc
-        .boards
-        .get(board_index)
-        .map(|board| board.outline_ids.clone())
-        .unwrap_or_default();
-    let mut next = incoming.clone();
-    next.edge_gap = Some(incoming.edge_gap.unwrap_or(Vec2 {
+    let target_id = next
+        .board_id
+        .as_deref()
+        .or_else(|| previous.and_then(|matrix| matrix.board_id.as_deref()));
+    let board_index = matrix_board_index(&doc.boards, target_id, &old_ids)?;
+    let evaluated = with_document_frame(&next, doc, world)?;
+
+    next.edge_gap = Some(next.edge_gap.unwrap_or(Vec2 {
         x: DEFAULT_EDGE_GAP_MM,
         y: DEFAULT_EDGE_GAP_MM,
     }));
     next.board_id = doc.boards.get(board_index).map(|board| board.id.clone());
-    next.part_ids.clear();
-    let mut changed = vec![incoming.id.clone()];
-    let cells: BTreeMap<_, _> = incoming
+    let mut changed = materialize_members(doc, &mut next, &old_ids, &evaluated)?;
+    let removed = reconcile_membership(doc, &next, &old_ids, board_index);
+    if let Some(current) = doc.matrices.iter_mut().find(|item| item.id == incoming.id) {
+        *current = next;
+    } else {
+        doc.matrices.push(next);
+    }
+    changed.extend(removed);
+    Ok(changed)
+}
+
+fn trim_resized_cells(matrix: &mut Matrix, before: &Matrix) {
+    // Only a shrinking axis removes edits outside its former bounds.
+    if matrix.rows < before.rows {
+        if matrix.row_layout.len() <= before.rows as usize {
+            matrix.row_layout.truncate(matrix.rows as usize);
+        }
+        matrix
+            .cells
+            .retain(|cell| cell.row < matrix.rows || cell.row >= before.rows);
+    }
+    if matrix.columns < before.columns {
+        if matrix.column_layout.len() <= before.columns as usize {
+            matrix.column_layout.truncate(matrix.columns as usize);
+        }
+        matrix
+            .cells
+            .retain(|cell| cell.column < matrix.columns || cell.column >= before.columns);
+    }
+}
+
+fn matrix_board_index(
+    boards: &[crate::model::Board],
+    target_id: Option<&str>,
+    old_ids: &BTreeSet<String>,
+) -> Result<usize, String> {
+    if let Some(id) = target_id {
+        return boards
+            .iter()
+            .position(|board| board.id == id)
+            .ok_or_else(|| format!("Unknown board {id}"));
+    }
+    Ok(boards
+        .iter()
+        .position(|board| board.part_ids.iter().any(|id| old_ids.contains(id)))
+        .unwrap_or(0))
+}
+
+fn materialize_members(
+    doc: &mut ProjectDoc,
+    matrix: &mut Matrix,
+    old_ids: &BTreeSet<String>,
+    evaluated: &kernel::MatrixLayout,
+) -> Result<Vec<String>, String> {
+    matrix.part_ids.clear();
+    let mut changed = vec![matrix.id.clone()];
+    let cells: BTreeMap<_, _> = matrix
         .cells
         .iter()
         .map(|cell| ((cell.row, cell.column), cell))
@@ -696,32 +711,29 @@ pub fn set_matrix(doc: &mut ProjectDoc, incoming: &Matrix) -> Result<Vec<String>
         .iter()
         .map(|part| part.reference.clone())
         .collect();
-    let mut next_reference: BTreeMap<&str, usize> = BTreeMap::new();
-    let evaluated = with_document_frame(incoming, doc, world)?;
-    for row in 0..incoming.rows {
-        for column in 0..incoming.columns {
+    let mut next_reference = 1usize;
+    for row in 0..matrix.rows {
+        for column in 0..matrix.columns {
             let cell = cells.get(&(row, column)).copied();
             if cell.is_some_and(|cell| !cell.enabled || cell.deleted) {
                 continue;
             }
-            let id = member_id(&incoming.id, row, column);
-            if layout::omitted(doc, &incoming.id, &id) {
+            let id = member_id(&matrix.id, row, column);
+            if layout::omitted(doc, &matrix.id, &id) {
                 continue;
             }
-            let pose = evaluation::cell_pose(&evaluated, row, column)?;
+            let pose = evaluation::cell_pose(evaluated, row, column)?;
+            let definition_id = cell
+                .and_then(|cell| cell.definition_id.as_ref())
+                .unwrap_or(&matrix.definition_id);
             let mut members = vec![(
                 id,
-                incoming.definition_id.clone(),
+                definition_id.clone(),
                 pose,
                 Side::Front,
                 cell.and_then(|cell| cell.variant.as_ref()),
             )];
             if let Some(cell) = cell {
-                members[0].1 = cell
-                    .definition_id
-                    .as_ref()
-                    .unwrap_or(&incoming.definition_id)
-                    .clone();
                 for assembly in &cell.assemblies {
                     let id = companion_id(&members[0].0, &assembly.id);
                     members.push((
@@ -734,69 +746,27 @@ pub fn set_matrix(doc: &mut ProjectDoc, incoming: &Matrix) -> Result<Vec<String>
                 }
             }
             for (id, definition_id, pose, side, variant) in members {
-                if !old_ids.contains(&id) && part_index.contains_key(&id) {
-                    return Err(format!("Matrix member ID {id} is already owned"));
-                }
-                if let Some(&index) = part_index.get(&id) {
-                    changed.extend(remap_member_pins(doc, index, &definition_id)?);
-                    let previous = doc
-                        .definitions
-                        .iter()
-                        .find(|definition| definition.id == doc.parts[index].definition_id);
-                    let authored_keycap = previous
-                        .filter(|definition| {
-                            definition.envelope_source.as_ref().is_some_and(|source| {
-                                source.keycap == Some(crate::model::EnvelopeOrigin::Authored)
-                            })
-                        })
-                        .and_then(|definition| definition.keycap);
-                    let new_source = doc
-                        .definitions
-                        .iter()
-                        .find(|definition| definition.id == definition_id)
-                        .and_then(|definition| definition.generator.as_ref())
-                        .map(|generator| generator.source.clone());
-                    let part = &mut doc.parts[index];
-                    let new_definition = part.definition_id != definition_id;
-                    if new_definition && part.keycap.is_none() {
-                        part.keycap = authored_keycap;
+                let index = if let Some(&index) = part_index.get(&id) {
+                    if !old_ids.contains(&id) {
+                        return Err(format!("Matrix member ID {id} is already owned"));
                     }
+                    changed.extend(replace_member_definition(doc, index, definition_id)?);
+                    let part = &mut doc.parts[index];
                     if !overridden(part) {
                         part.pose = pose;
                     }
-                    part.definition_id = definition_id;
-                    if let (true, Some(source), Some(parameters)) = (
-                        new_definition,
-                        new_source.as_deref(),
-                        part.generator_parameters.as_mut(),
-                    ) {
-                        // Parameters of the previous generator (its terminal nets, for
-                        // example) mean nothing to the new one and must not be saved on it.
-                        crate::generators::drop_foreign_parameters(source, parameters);
-                    }
                     part.side = side;
-                    if let Some(variant) = variant {
-                        part.properties
-                            .get_or_insert_with(BTreeMap::new)
-                            .insert("variant".into(), json!(variant));
-                    } else if let Some(properties) = &mut part.properties {
-                        properties.remove("variant");
-                    }
+                    index
                 } else {
-                    let prefix = "SW";
-                    let number = next_reference.entry(prefix).or_insert(1);
                     let reference = loop {
-                        let candidate = format!("{prefix}{number}");
-                        *number += 1;
+                        let candidate = format!("SW{next_reference}");
+                        next_reference += 1;
                         if references.insert(candidate.clone()) {
                             break candidate;
                         }
                     };
-                    let mut properties = BTreeMap::new();
-                    if let Some(variant) = variant {
-                        properties.insert("variant".into(), json!(variant));
-                    }
-                    part_index.insert(id.clone(), doc.parts.len());
+                    let index = doc.parts.len();
+                    part_index.insert(id.clone(), index);
                     doc.parts.push(Part {
                         id: id.clone(),
                         definition_id,
@@ -807,56 +777,102 @@ pub fn set_matrix(doc: &mut ProjectDoc, incoming: &Matrix) -> Result<Vec<String>
                         locked: None,
                         keycap: None,
                         outline: None,
-                        properties: (!properties.is_empty()).then_some(properties),
+                        properties: None,
                         generator_parameters: None,
                     });
+                    index
+                };
+                let part = &mut doc.parts[index];
+                if let Some(variant) = variant {
+                    part.properties
+                        .get_or_insert_with(BTreeMap::new)
+                        .insert("variant".into(), json!(variant));
+                } else if let Some(properties) = &mut part.properties {
+                    properties.remove("variant");
                 }
-                next.part_ids.push(id.clone());
+                matrix.part_ids.push(id.clone());
                 changed.push(id);
             }
         }
     }
-    let new_ids: BTreeSet<_> = next.part_ids.iter().cloned().collect();
-    let removed: Vec<_> = old_ids.difference(&new_ids).cloned().collect();
-    let removed_set: BTreeSet<_> = removed.iter().cloned().collect();
-    doc.parts.retain(|part| !removed_set.contains(&part.id));
+    Ok(changed)
+}
+
+fn replace_member_definition(
+    doc: &mut ProjectDoc,
+    index: usize,
+    definition_id: String,
+) -> Result<Vec<String>, String> {
+    let changed = remap_member_pins(doc, index, &definition_id)?;
+    let part = &mut doc.parts[index];
+    if part.definition_id == definition_id {
+        return Ok(changed);
+    }
+    if part.keycap.is_none() {
+        part.keycap = doc
+            .definitions
+            .iter()
+            .find(|definition| definition.id == part.definition_id)
+            .filter(|definition| {
+                definition.envelope_source.as_ref().is_some_and(|source| {
+                    source.keycap == Some(crate::model::EnvelopeOrigin::Authored)
+                })
+            })
+            .and_then(|definition| definition.keycap);
+    }
+    if let Some(parameters) = part.generator_parameters.as_mut()
+        && let Some(generator) = doc
+            .definitions
+            .iter()
+            .find(|definition| definition.id == definition_id)
+            .and_then(|definition| definition.generator.as_ref())
+    {
+        // Parameters of the previous generator (its terminal nets, for
+        // example) mean nothing to the new one and must not be saved on it.
+        crate::generators::drop_foreign_parameters(&generator.source, parameters);
+    }
+    part.definition_id = definition_id;
+    Ok(changed)
+}
+
+fn reconcile_membership(
+    doc: &mut ProjectDoc,
+    next: &Matrix,
+    old_ids: &BTreeSet<String>,
+    board_index: usize,
+) -> BTreeSet<String> {
+    let new_ids: BTreeSet<_> = next.part_ids.iter().map(String::as_str).collect();
+    let removed: BTreeSet<_> = old_ids
+        .iter()
+        .filter(|id| !new_ids.contains(id.as_str()))
+        .cloned()
+        .collect();
+    doc.parts.retain(|part| !removed.contains(&part.id));
     for board in &mut doc.boards {
-        board.part_ids.retain(|id| !removed_set.contains(id));
-        if board.id != next.board_id.as_deref().unwrap_or("") {
-            board.part_ids.retain(|id| !old_ids.contains(id));
-        }
+        let is_target = board.id == next.board_id.as_deref().unwrap_or("");
+        board
+            .part_ids
+            .retain(|id| !removed.contains(id) && (is_target || !old_ids.contains(id)));
     }
     for net in &mut doc.nets {
-        net.pins.retain(|pin| !removed_set.contains(&pin.part_id));
+        net.pins.retain(|pin| !removed.contains(&pin.part_id));
     }
     doc.constraints.retain(|constraint| {
-        !removed_set.contains(constraint.source()) && !removed_set.contains(constraint.target())
+        !removed.contains(constraint.source()) && !removed.contains(constraint.target())
     });
-    for feature in &mut doc.outline {
-        if let OutlineFeature::PartEnvelope { part_ids, .. } = feature {
-            part_ids.retain(|id| !removed_set.contains(id));
-        }
-    }
-    if let Some(board) = doc.boards.get_mut(board_index) {
-        let mut present: BTreeSet<_> = board.part_ids.iter().cloned().collect();
-        for id in &next.part_ids {
-            if present.insert(id.clone()) {
-                board.part_ids.push(id.clone());
-            }
-        }
-    }
+    let board_outline_ids = if let Some(board) = doc.boards.get_mut(board_index) {
+        append_missing_members(&mut board.part_ids, &next.part_ids);
+        board.outline_ids.as_slice()
+    } else {
+        &[]
+    };
     for feature in &mut doc.outline {
         if let OutlineFeature::PartEnvelope { id, part_ids, .. } = feature {
-            if !board_ids.contains(id) {
+            if board_outline_ids.contains(id) {
+                part_ids.retain(|member| !removed.contains(member));
+                append_missing_members(part_ids, &next.part_ids);
+            } else {
                 part_ids.retain(|member| !old_ids.contains(member));
-            }
-            if board_ids.contains(id) || part_ids.iter().any(|id| old_ids.contains(id)) {
-                let mut present: BTreeSet<_> = part_ids.iter().cloned().collect();
-                for member in &next.part_ids {
-                    if present.insert(member.clone()) {
-                        part_ids.push(member.clone());
-                    }
-                }
             }
         }
     }
@@ -866,20 +882,18 @@ pub fn set_matrix(doc: &mut ProjectDoc, incoming: &Matrix) -> Result<Vec<String>
             .iter_mut()
             .find(|feature| matches!(feature, OutlineFeature::PartEnvelope { .. }))
     {
-        let mut present: BTreeSet<_> = part_ids.iter().cloned().collect();
-        for member in &next.part_ids {
-            if present.insert(member.clone()) {
-                part_ids.push(member.clone());
-            }
+        append_missing_members(part_ids, &next.part_ids);
+    }
+    removed
+}
+
+fn append_missing_members(part_ids: &mut Vec<String>, members: &[String]) {
+    let mut present: BTreeSet<_> = part_ids.iter().cloned().collect();
+    for member in members {
+        if present.insert(member.clone()) {
+            part_ids.push(member.clone());
         }
     }
-    if let Some(current) = doc.matrices.iter_mut().find(|item| item.id == incoming.id) {
-        *current = next;
-    } else {
-        doc.matrices.push(next);
-    }
-    changed.extend(removed);
-    Ok(changed)
 }
 
 #[cfg(test)]

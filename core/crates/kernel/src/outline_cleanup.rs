@@ -4,6 +4,7 @@
 //! and bridge V-notches up to `maximum_gap_span` without expanding the outer boundary.
 //! `Difference(closed, raw)` yields individual candidate gap polygons so users can
 //! selectively reopen/protect any gap via `keep_gaps`.
+use super::path_bounds;
 use crate::geometry2d::{
     FloatPath as Path, FloatShapes as Shapes, SCALE, check_persisted_path_size,
     path_cross as cross, path_sub as sub, persisted_simple, quantize_point as point, simple, snap,
@@ -33,20 +34,6 @@ const ON_RAW_BOUNDARY_TOL_MM: f64 = 0.03;
 fn distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let pt = |[x, y]: [f64; 2]| Vec2 { x, y };
     crate::geometry2d::point_segment_distance(pt(p), pt(a), pt(b))
-}
-
-fn path_bounds(path: &Path) -> [f64; 4] {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for &[x, y] in path {
-        min_x = min_x.min(x);
-        min_y = min_y.min(y);
-        max_x = max_x.max(x);
-        max_y = max_y.max(y);
-    }
-    [min_x, min_y, max_x, max_y]
 }
 
 fn point_to_bounds_distance(p: [f64; 2], b: [f64; 4]) -> f64 {
