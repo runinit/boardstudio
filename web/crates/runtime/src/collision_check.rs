@@ -4,6 +4,7 @@ use super::Runtime;
 use crate::model_delivery::{
     CadCollisionPairFinding, CadCollisionSubject, physical_pcb_model_row_transform_f64,
 };
+use crate::runtime::{CadScene, CollisionQueryContext};
 use crate::types::{CollisionCheckInput, CollisionCheckReport};
 use std::rc::Rc;
 
@@ -88,71 +89,8 @@ async fn run_checks(
     current: Rc<dyn Fn() -> bool>,
 ) -> Option<CollisionCheckReport> {
     let scene = &input.scene;
-    let mut subjects = Vec::new();
-    let mut errors = Vec::new();
-    if let (Some(preview), Some(rows)) = (&input.preview, &input.rows) {
-        for model in &rows.delivered {
-            let placement = preview
-                .pcb
-                .preview()
-                .models
-                .iter()
-                .find(|row| row.id == model.id);
-            let transform = model.matrix.map(Ok).unwrap_or_else(|| {
-                placement
-                    .ok_or_else(|| "model placement is missing".to_owned())
-                    .and_then(|row| {
-                        physical_pcb_model_row_transform_f64(
-                            row,
-                            preview.pcb.preview().thickness,
-                            preview.pcb.reference(),
-                            scene
-                                .mechanical
-                                .as_ref()
-                                .is_some_and(|assembly| !assembly.stack.is_empty()),
-                        )
-                    })
-            });
-            match transform {
-                Ok(row_transform_f64) => {
-                    let mut subject = CadCollisionSubject::VendorModel {
-                        id: model.id.clone(),
-                        reference: placement
-                            .map(|row| row.reference.clone())
-                            .unwrap_or_else(|| model.id.clone()),
-                        row_transform_f64,
-                        vendor_step: model.mesh.vendor_step.clone(),
-                    };
-                    if let Some(target) = requested_accuracy_mm {
-                        match runtime
-                            .refine_collision_vendor(scene, &subject, target, current.clone())
-                            .await
-                        {
-                            Ok(refined) => subject = refined,
-                            Err(error) => {
-                                errors.push(error);
-                                if let CadCollisionSubject::VendorModel { vendor_step, .. } =
-                                    &mut subject
-                                {
-                                    *vendor_step = None;
-                                }
-                            }
-                        }
-                    }
-                    subjects.push(subject);
-                }
-                Err(error) => errors.push(format!("{}: {error}", model.id)),
-            }
-            if !current() {
-                return None;
-            }
-        }
-        errors.extend(
-            rows.failures
-                .iter()
-                .map(|failure| format!("{}: {}", failure.reference, failure.reason)),
-        );
-    }
+    let (mut subjects, mut errors) =
+        collect_vendor_subjects(runtime, input, requested_accuracy_mm, &current).await?;
     let (generated, generated_errors) = runtime
         .generated_collision_subjects(scene, requested_accuracy_mm, current.clone())
         .await;
@@ -161,6 +99,111 @@ async fn run_checks(
     if !current() {
         return None;
     }
+    let findings = query_pairs(
+        runtime,
+        scene,
+        &subjects,
+        clearance_threshold_mm,
+        requested_accuracy_mm,
+        &current,
+        &mut errors,
+    )
+    .await?;
+    let message = (subjects.len() < 2).then(|| {
+        "Fewer than two collision operands are available; no pair was checked.".to_owned()
+    });
+    Some(CollisionCheckReport {
+        findings,
+        errors,
+        message,
+    })
+}
+
+async fn collect_vendor_subjects(
+    runtime: &Rc<Runtime>,
+    input: &CollisionCheckInput,
+    requested_accuracy_mm: Option<f64>,
+    current: &Rc<dyn Fn() -> bool>,
+) -> Option<(Vec<CadCollisionSubject>, Vec<String>)> {
+    let mut subjects = Vec::new();
+    let mut errors = Vec::new();
+    let (Some(preview), Some(rows)) = (&input.preview, &input.rows) else {
+        return Some((subjects, errors));
+    };
+    let scene = &input.scene;
+    for model in &rows.delivered {
+        let placement = preview
+            .pcb
+            .preview()
+            .models
+            .iter()
+            .find(|row| row.id == model.id);
+        let transform = model.matrix.map(Ok).unwrap_or_else(|| {
+            placement
+                .ok_or_else(|| "model placement is missing".to_owned())
+                .and_then(|row| {
+                    physical_pcb_model_row_transform_f64(
+                        row,
+                        preview.pcb.preview().thickness,
+                        preview.pcb.reference(),
+                        scene
+                            .mechanical
+                            .as_ref()
+                            .is_some_and(|assembly| !assembly.stack.is_empty()),
+                    )
+                })
+        });
+        match transform {
+            Ok(row_transform_f64) => {
+                let mut subject = CadCollisionSubject::VendorModel {
+                    id: model.id.clone(),
+                    reference: placement
+                        .map(|row| row.reference.clone())
+                        .unwrap_or_else(|| model.id.clone()),
+                    row_transform_f64,
+                    vendor_step: model.mesh.vendor_step.clone(),
+                };
+                if let Some(target) = requested_accuracy_mm {
+                    match runtime
+                        .refine_collision_vendor(scene, &subject, target, current.clone())
+                        .await
+                    {
+                        Ok(refined) => subject = refined,
+                        Err(error) => {
+                            errors.push(error);
+                            if let CadCollisionSubject::VendorModel { vendor_step, .. } =
+                                &mut subject
+                            {
+                                *vendor_step = None;
+                            }
+                        }
+                    }
+                }
+                subjects.push(subject);
+            }
+            Err(error) => errors.push(format!("{}: {error}", model.id)),
+        }
+        if !current() {
+            return None;
+        }
+    }
+    errors.extend(
+        rows.failures
+            .iter()
+            .map(|failure| format!("{}: {}", failure.reference, failure.reason)),
+    );
+    Some((subjects, errors))
+}
+
+async fn query_pairs(
+    runtime: &Runtime,
+    scene: &CadScene,
+    subjects: &[CadCollisionSubject],
+    clearance_threshold_mm: f64,
+    requested_accuracy_mm: Option<f64>,
+    current: &Rc<dyn Fn() -> bool>,
+    errors: &mut Vec<String>,
+) -> Option<Vec<CadCollisionPairFinding>> {
     let mut findings = Vec::new();
     for (index, left) in subjects.iter().enumerate() {
         for right in &subjects[index + 1..] {
@@ -170,7 +213,7 @@ async fn run_checks(
                     right,
                     clearance_threshold_mm,
                     requested_accuracy_mm,
-                    crate::runtime::CollisionQueryContext {
+                    CollisionQueryContext {
                         scope: scene.scope.clone(),
                         token: scene.token,
                         revision: scene.snapshot.document.revision,
@@ -193,12 +236,5 @@ async fn run_checks(
             }
         }
     }
-    let message = (subjects.len() < 2).then(|| {
-        "Fewer than two collision operands are available; no pair was checked.".to_owned()
-    });
-    Some(CollisionCheckReport {
-        findings,
-        errors,
-        message,
-    })
+    Some(findings)
 }

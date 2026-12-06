@@ -297,7 +297,7 @@ pub struct Runtime {
     offline_watch: RefCell<Option<boardstudio_web_host::host::OfflineWatch>>,
     embed_used_models: Cell<bool>,
     storage: state::StorageState,
-    workers: state::CadWorkerPool,
+    workers: worker_pool::CadWorkerPool,
     #[cfg(target_arch = "wasm32")]
     worker_lanes: crate::mechanical_worker::WorkerLanes<crate::mechanical_worker::MechanicalWorker>,
     previews: state::PreviewState,
@@ -373,6 +373,7 @@ mod effects;
 mod export_bytes;
 mod exports;
 mod state;
+mod worker_pool;
 fn packaged_model_asset(asset_id: &str) -> Option<crate::model_delivery::ResolvedModelAsset> {
     use crate::model_delivery::{ModelAssetSource, ResolvedModelAsset};
     let model = crate::bundled_models::bundled_model(asset_id)?;

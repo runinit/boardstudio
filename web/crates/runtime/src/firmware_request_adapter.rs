@@ -109,188 +109,30 @@ fn build_request(
         });
     }
     let configured_bindings = legacy_bindings(document, plan);
-    let all_peripherals = plan
-        .peripherals
-        .iter()
-        .chain(
-            peripheral_plan
-                .into_iter()
-                .flat_map(|p| p.peripherals.iter()),
-        )
-        .collect::<Vec<_>>();
-    let sensor_ids = all_peripherals
-        .iter()
-        .filter(|item| item.kind == "encoder")
-        .map(|item| item.part_id.clone())
-        .collect::<Vec<_>>();
-    let profiled = all_peripherals
-        .iter()
-        .filter(|item| item.kind == "encoder")
-        .all(|item| item.rotary.is_some());
+    let legacy_sensor_ids = legacy_encoder_ids(plan, peripheral_plan);
+    let profiled = legacy_sensor_ids.is_none();
     let peripherals = peripheral_firmware(
         &legacy_plan(plan, profiled),
-        if profiled { vec![] } else { sensor_ids.clone() },
+        legacy_sensor_ids.clone().unwrap_or_default(),
     )?;
-    let physical_instance_id = plan
-        .instance_id
-        .clone()
-        .or_else(|| document.physical_instance_id.clone());
-    let board_modules = document
-        .modules
-        .iter()
-        .filter(|module| {
-            Some(module.host_board_id.as_str()) == plan.board_id.as_deref() && !module.detached
-        })
-        .collect::<Vec<_>>();
-    if physical_instance_id.is_none()
-        && board_modules
-            .iter()
-            .any(|module| module.host_instance_id.is_some())
-    {
-        return Err("Select a physical host instance before exporting modules attached to a specific keyboard half".into());
-    }
-    let module_qualifications = board_modules
-        .iter()
-        .map(|module| {
-            let definition = document
-                .module_definitions
-                .iter()
-                .find(|definition| definition.id == module.definition_id)
-                .ok_or_else(|| format!("Module snapshot is missing for {}", module.id))?;
-            Ok(FirmwareModuleQualification {
-                id: module.id.clone(),
-                name: definition.name.clone(),
-                host_instance_id: module.host_instance_id.clone(),
-                protocol: definition.electrical.protocol,
-                catalogue_row: definition.catalogue_row.clone(),
-                source: Some(definition.source.clone()),
-                rotary_profile: definition.electrical.rotary_profile.clone(),
-                gates: definition.gates.clone(),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let module_encoders = module_encoders(
-        document,
-        plan,
-        &board_modules,
-        physical_instance_id.as_deref(),
-    );
+    let (hardware, module_encoders) = firmware_hardware(document, plan)?;
     let encoders = if profiled {
-        plan.peripherals
-            .iter()
-            .filter_map(|item| {
-                if item.kind != "encoder" {
-                    return None;
-                }
-                let profile = item.rotary.clone()?;
-                let gpio = |terminal: &str| {
-                    item.gpio_terminals
-                        .iter()
-                        .find(|(name, _)| name == terminal)
-                        .and_then(|(_, function)| peripheral_value(&plan.peripheral_pins, function))
-                        .cloned()
-                        .unwrap_or_default()
-                };
-                Some(FirmwareEncoder {
-                    id: item.part_id.clone(),
-                    a_gpio: gpio(&profile.a),
-                    b_gpio: gpio(&profile.b),
-                    profile,
-                })
-            })
-            .chain(module_encoders.clone())
-            .collect()
+        profiled_encoders(plan, &module_encoders)
     } else {
-        vec![]
+        Vec::new()
     };
-    let qualification = plan
-        .board_id
-        .as_ref()
-        .map(|board_id| FirmwareQualification {
-            board_id: board_id.clone(),
-            parts: document
-                .parts
-                .iter()
-                .filter(|part| {
-                    document
-                        .boards
-                        .iter()
-                        .find(|board| &board.id == board_id)
-                        .is_some_and(|board| board.part_ids.contains(&part.id))
-                })
-                .filter_map(|part| {
-                    let definition = document
-                        .definitions
-                        .iter()
-                        .find(|definition| definition.id == part.definition_id)?;
-                    let profile = definition.hardware_profile.as_ref()?;
-                    Some(FirmwarePartQualification {
-                        part_id: part.id.clone(),
-                        name: definition.name.clone(),
-                        source: profile.source.clone(),
-                        gates: profile.gates.clone(),
-                    })
-                })
-                .collect(),
-        });
-    let hardware = plan.board_id.as_ref().map(|board_id| FirmwareHardware {
-        board_id: board_id.clone(),
-        physical_instance_id: physical_instance_id.clone(),
-        modules: module_qualifications,
-        physical_instances: document
-            .hardware
-            .as_ref()
-            .map(|hardware| {
-                hardware
-                    .instances
-                    .iter()
-                    .map(|instance| FirmwarePhysicalInstance {
-                        id: instance.id.clone(),
-                        board_id: instance.board_id.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        module_findings: plan
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| {
-                diagnostic.severity == "error" && diagnostic.code.starts_with("module/")
-            })
-            .map(|diagnostic| FirmwareModuleFinding {
-                id: diagnostic.code.clone(),
-                message: diagnostic.message.clone(),
-            })
-            .collect(),
-        embedded_circuit_ids: document
-            .embedded_circuits
-            .iter()
-            .filter(|circuit| &circuit.host_board_id == board_id)
-            .map(|circuit| circuit.id.clone())
-            .collect(),
-    });
+    let qualification = firmware_qualification(document, plan);
     let transport_value = split_transport(transport);
     let [uart_tx, uart_rx] = wired_uart_pins(plan, transport, ["split-tx", "split-rx"]);
     let peripheral_request = peripheral_plan
         .map(|other| {
-            let mut unibody = document.clone();
-            let mut hardware = unibody.hardware.clone().unwrap_or_default();
-            hardware.topology = Default::default();
-            hardware.transport = HardwareTransport::None;
-            unibody.hardware = Some(hardware);
-            build_request(&unibody, other, None, HardwareTransport::None).and_then(
-                |(mut request, _)| {
-                    let legacy = peripheral_firmware(
-                        &legacy_plan(other, profiled),
-                        if profiled { vec![] } else { sensor_ids.clone() },
-                    )?;
-                    request.peripheral_overlays = legacy.overlays;
-                    request.transport = transport_value.clone();
-                    request.matrix_row_offset = plan.row_pins.len();
-                    [request.uart_tx, request.uart_rx] =
-                        wired_uart_pins(other, transport, ["split-rx", "split-tx"]);
-                    Ok(Box::new(request))
-                },
+            build_split_peripheral_request(
+                document,
+                other,
+                transport,
+                transport_value.clone(),
+                plan.row_pins.len(),
+                legacy_sensor_ids,
             )
         })
         .transpose()?;
@@ -338,6 +180,190 @@ fn build_request(
         .map(|diagnostic| diagnostic.message.clone())
         .collect();
     Ok((request, warnings))
+}
+
+fn legacy_encoder_ids(
+    plan: &ElectricalPlan,
+    peripheral_plan: Option<&ElectricalPlan>,
+) -> Option<Vec<String>> {
+    let encoders = plan
+        .peripherals
+        .iter()
+        .chain(peripheral_plan.into_iter().flat_map(|p| &p.peripherals))
+        .filter(|item| item.kind == "encoder");
+    encoders
+        .clone()
+        .any(|item| item.rotary.is_none())
+        .then(|| encoders.map(|item| item.part_id.clone()).collect())
+}
+
+fn profiled_encoders(
+    plan: &ElectricalPlan,
+    module_encoders: &[FirmwareEncoder],
+) -> Vec<FirmwareEncoder> {
+    plan.peripherals
+        .iter()
+        .filter(|item| item.kind == "encoder")
+        .filter_map(|item| {
+            let profile = item.rotary.clone()?;
+            let gpio = |terminal: &str| {
+                item.gpio_terminals
+                    .iter()
+                    .find(|(name, _)| name == terminal)
+                    .and_then(|(_, function)| peripheral_value(&plan.peripheral_pins, function))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            Some(FirmwareEncoder {
+                id: item.part_id.clone(),
+                a_gpio: gpio(&profile.a),
+                b_gpio: gpio(&profile.b),
+                profile,
+            })
+        })
+        .chain(module_encoders.iter().cloned())
+        .collect()
+}
+
+fn firmware_qualification(
+    document: &ProjectDoc,
+    plan: &ElectricalPlan,
+) -> Option<FirmwareQualification> {
+    let board_id = plan.board_id.as_ref()?;
+    let board = document.boards.iter().find(|board| &board.id == board_id);
+    Some(FirmwareQualification {
+        board_id: board_id.clone(),
+        parts: document
+            .parts
+            .iter()
+            .filter(|part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
+            .filter_map(|part| {
+                let definition = document
+                    .definitions
+                    .iter()
+                    .find(|definition| definition.id == part.definition_id)?;
+                let profile = definition.hardware_profile.as_ref()?;
+                Some(FirmwarePartQualification {
+                    part_id: part.id.clone(),
+                    name: definition.name.clone(),
+                    source: profile.source.clone(),
+                    gates: profile.gates.clone(),
+                })
+            })
+            .collect(),
+    })
+}
+
+fn firmware_hardware(
+    document: &ProjectDoc,
+    plan: &ElectricalPlan,
+) -> Result<(Option<FirmwareHardware>, Vec<FirmwareEncoder>), String> {
+    let physical_instance_id = plan
+        .instance_id
+        .clone()
+        .or_else(|| document.physical_instance_id.clone());
+    let board_modules = document
+        .modules
+        .iter()
+        .filter(|module| {
+            Some(module.host_board_id.as_str()) == plan.board_id.as_deref() && !module.detached
+        })
+        .collect::<Vec<_>>();
+    if physical_instance_id.is_none()
+        && board_modules
+            .iter()
+            .any(|module| module.host_instance_id.is_some())
+    {
+        return Err("Select a physical host instance before exporting modules attached to a specific keyboard half".into());
+    }
+    let module_qualifications = board_modules
+        .iter()
+        .map(|module| {
+            let definition = document
+                .module_definitions
+                .iter()
+                .find(|definition| definition.id == module.definition_id)
+                .ok_or_else(|| format!("Module snapshot is missing for {}", module.id))?;
+            Ok(FirmwareModuleQualification {
+                id: module.id.clone(),
+                name: definition.name.clone(),
+                host_instance_id: module.host_instance_id.clone(),
+                protocol: definition.electrical.protocol,
+                catalogue_row: definition.catalogue_row.clone(),
+                source: Some(definition.source.clone()),
+                rotary_profile: definition.electrical.rotary_profile.clone(),
+                gates: definition.gates.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let module_encoders = module_encoders(
+        document,
+        plan,
+        &board_modules,
+        physical_instance_id.as_deref(),
+    );
+    let hardware = plan.board_id.as_ref().map(|board_id| FirmwareHardware {
+        board_id: board_id.clone(),
+        physical_instance_id,
+        modules: module_qualifications,
+        physical_instances: document
+            .hardware
+            .as_ref()
+            .map(|hardware| {
+                hardware
+                    .instances
+                    .iter()
+                    .map(|instance| FirmwarePhysicalInstance {
+                        id: instance.id.clone(),
+                        board_id: instance.board_id.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        module_findings: plan
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == "error" && diagnostic.code.starts_with("module/")
+            })
+            .map(|diagnostic| FirmwareModuleFinding {
+                id: diagnostic.code.clone(),
+                message: diagnostic.message.clone(),
+            })
+            .collect(),
+        embedded_circuit_ids: document
+            .embedded_circuits
+            .iter()
+            .filter(|circuit| &circuit.host_board_id == board_id)
+            .map(|circuit| circuit.id.clone())
+            .collect(),
+    });
+    Ok((hardware, module_encoders))
+}
+
+fn build_split_peripheral_request(
+    document: &ProjectDoc,
+    plan: &ElectricalPlan,
+    transport: HardwareTransport,
+    transport_value: Option<SplitTransport>,
+    matrix_row_offset: usize,
+    legacy_sensor_ids: Option<Vec<String>>,
+) -> Result<Box<FirmwareRequest>, String> {
+    let mut unibody = document.clone();
+    let mut hardware = unibody.hardware.take().unwrap_or_default();
+    hardware.topology = Default::default();
+    hardware.transport = HardwareTransport::None;
+    unibody.hardware = Some(hardware);
+    let (mut request, _) = build_request(&unibody, plan, None, HardwareTransport::None)?;
+    let legacy = peripheral_firmware(
+        &legacy_plan(plan, legacy_sensor_ids.is_none()),
+        legacy_sensor_ids.unwrap_or_default(),
+    )?;
+    request.peripheral_overlays = legacy.overlays;
+    request.transport = transport_value;
+    request.matrix_row_offset = matrix_row_offset;
+    [request.uart_tx, request.uart_rx] = wired_uart_pins(plan, transport, ["split-rx", "split-tx"]);
+    Ok(Box::new(request))
 }
 
 fn validate_plan(plan: &ElectricalPlan) -> Result<(), String> {

@@ -65,32 +65,19 @@ impl Runtime {
             .prewarm_worker(MechanicalWorker::new);
     }
 
-    fn ensure_mechanical_worker_loop(self: &Rc<Self>) {
-        if self.worker_lanes.mechanical.running.replace(true) {
+    fn ensure_worker_loop<J: WorkerJob + 'static>(
+        self: &Rc<Self>,
+        lane: fn(&Self) -> &WorkerLane<MechanicalWorker, J>,
+        mut resolve: impl AsyncFnMut(&Self, &J, bool) -> J::Reply + 'static,
+    ) {
+        if lane(self).running.replace(true) {
             return;
         }
         let runtime = self.clone();
         crate::platform::spawn_detached(async move {
-            let lane = &runtime.worker_lanes.mechanical;
-            lane.drain(async |job, foreground| {
-                runtime.resolve_mechanical_in_worker(job, foreground).await
-            })
-            .await;
-            lane.running.set(false);
-        });
-    }
-
-    fn ensure_pcb_preview_worker_loop(self: &Rc<Self>) {
-        if self.worker_lanes.preview.running.replace(true) {
-            return;
-        }
-        let runtime = self.clone();
-        crate::platform::spawn_detached(async move {
-            let lane = &runtime.worker_lanes.preview;
-            lane.drain(async |job, foreground| {
-                runtime.run_pcb_preview_in_worker(job, foreground).await
-            })
-            .await;
+            let lane = lane(&runtime);
+            lane.drain(async |job, foreground| resolve(&runtime, job, foreground).await)
+                .await;
             lane.running.set(false);
         });
     }
@@ -115,7 +102,10 @@ impl Runtime {
                 reply,
             },
         );
-        self.ensure_mechanical_worker_loop();
+        self.ensure_worker_loop(
+            |runtime| &runtime.worker_lanes.mechanical,
+            Self::resolve_mechanical_in_worker,
+        );
         let assembly = receive
             .await
             .map_err(|_| "Mechanical request was superseded".to_owned())??;
@@ -150,7 +140,10 @@ impl Runtime {
         ) {
             return;
         }
-        self.ensure_mechanical_worker_loop();
+        self.ensure_worker_loop(
+            |runtime| &runtime.worker_lanes.mechanical,
+            Self::resolve_mechanical_in_worker,
+        );
         let _ = receive.await;
     }
 
@@ -198,7 +191,10 @@ impl Runtime {
                 early: waiters,
             },
         );
-        self.ensure_pcb_preview_worker_loop();
+        self.ensure_worker_loop(
+            |runtime| &runtime.worker_lanes.preview,
+            Self::run_pcb_preview_in_worker,
+        );
         use futures_util::future::{Either, select};
         let complete = match select(first, receive).await {
             Either::Left((Ok((mut preview, meshes)), _)) => {
@@ -246,7 +242,10 @@ impl Runtime {
         ) {
             return Err("Foreground PCB preview is active".into());
         }
-        self.ensure_pcb_preview_worker_loop();
+        self.ensure_worker_loop(
+            |runtime| &runtime.worker_lanes.preview,
+            Self::run_pcb_preview_in_worker,
+        );
         receive
             .await
             .map_err(|_| "PCB preview prefetch was superseded".to_owned())?
