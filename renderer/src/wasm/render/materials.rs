@@ -10,6 +10,25 @@ pub(super) struct BatchStateEnv<'a> {
     pub(super) live_highlights: &'a HashMap<String, Srgba>,
 }
 
+impl<'a> BatchStateEnv<'a> {
+    pub(super) fn from_parts(
+        gpu: &'a GpuResources,
+        state: &'a DisplayState,
+        focused_ids: &'a [String],
+        live_highlights: &'a HashMap<String, Srgba>,
+        clip: Option<Vec4>,
+    ) -> Self {
+        Self {
+            context: &gpu.context,
+            edge_template: &gpu.edge_template,
+            state,
+            focused_ids,
+            clip,
+            live_highlights,
+        }
+    }
+}
+
 impl Renderer {
     /// Dark line material shared by edge and wire overlays.
     pub(super) fn line_material(context: &three_d::core::Context) -> PhysicalMaterial {
@@ -28,15 +47,14 @@ impl Renderer {
     /// Apply current display state only to interactive editing handles without
     /// scanning scene objects, updating section planes, or rebuilding shadows.
     pub(in crate::wasm) fn apply_handle_state(&mut self) {
-        let env = BatchStateEnv {
-            context: &self.context,
-            edge_template: &self.edge_template,
-            state: &self.state,
-            focused_ids: &self.focused_ids,
-            clip: self.section_clip,
-            live_highlights: &self.live_highlights,
-        };
-        for item in &mut self.handles {
+        let env = BatchStateEnv::from_parts(
+            &self.gpu,
+            &self.scene.state,
+            &self.scene.focused_ids,
+            &self.live_preview.live_highlights,
+            self.scene.section_clip,
+        );
+        for item in &mut self.scene.handles {
             sync_item_visibility_edges_and_state(item, &env, false);
         }
     }
@@ -53,101 +71,131 @@ impl Renderer {
     }
 
     fn has_any_renderables(&self) -> bool {
-        !self.objects.is_empty()
-            || !self.batches.is_empty()
-            || !self.handles.is_empty()
-            || self.transient_board.is_some()
-            || !self.proxies.is_empty()
+        !self.scene.objects.is_empty()
+            || !self.scene.batches.is_empty()
+            || !self.scene.handles.is_empty()
+            || self.live_preview.transient_board.is_some()
+            || !self.live_preview.proxies.is_empty()
     }
 
     fn apply_lighting_and_ground_theme(&mut self) {
-        let dark = self.state.theme == "dark";
-        self.ambient.intensity = if dark { 0.28 } else { 0.36 };
-        self.light.intensity = if dark { 1.95 } else { 2.35 };
-        self.fill.intensity = if dark { 0.48 } else { 0.58 };
-        self.rim.intensity = if dark { 0.58 } else { 0.45 };
-        self.ground.apply_theme(
-            &self.state.theme,
-            &self.state.view,
-            self.state.explode_amount,
+        let dark = self.scene.state.theme == "dark";
+        self.lighting.ambient.intensity = if dark { 0.28 } else { 0.36 };
+        self.lighting.light.intensity = if dark { 1.95 } else { 2.35 };
+        self.lighting.fill.intensity = if dark { 0.48 } else { 0.58 };
+        self.lighting.rim.intensity = if dark { 0.58 } else { 0.45 };
+        self.lighting.ground.apply_theme(
+            &self.scene.state.theme,
+            &self.scene.state.view,
+            self.scene.state.explode_amount,
         );
     }
 
     fn update_all_visibility(&mut self) {
         for item in self
+            .scene
             .objects
             .iter_mut()
-            .chain(&mut self.handles)
-            .chain(self.transient_board.iter_mut().flatten())
-            .chain(&mut self.proxies)
+            .chain(&mut self.scene.handles)
+            .chain(self.live_preview.transient_board.iter_mut().flatten())
+            .chain(&mut self.live_preview.proxies)
         {
-            item.visible = object_visible(item, &self.state, &self.focused_ids);
+            item.visible = object_visible(item, &self.scene.state, &self.scene.focused_ids);
         }
-        for batch in &mut self.batches {
-            batch.update_member_visibility(&self.state, &self.focused_ids);
+        for batch in &mut self.scene.batches {
+            batch.update_member_visibility(&self.scene.state, &self.scene.focused_ids);
         }
     }
 
     fn update_section_clip(&mut self) -> Option<Vec4> {
-        let clip = if self.state.view == "section" {
+        let clip = if self.scene.state.view == "section" {
             let (equation, center, radius) = self.section_equation();
-            let rotation = match self.state.section_plane.as_str() {
+            let rotation = match self.scene.state.section_plane.as_str() {
                 "XY" => Mat4::identity(),
                 "XZ" => Mat4::from_angle_x(three_d::degrees(90.)),
                 _ => Mat4::from_angle_y(three_d::degrees(90.)),
             };
-            self.section_plane.geometry.set_transformation(
+            self.gpu.section_plane.geometry.set_transformation(
                 Mat4::from_translation(center) * rotation * Mat4::from_scale(radius),
             );
             Some(equation)
         } else {
             None
         };
-        self.section_clip = clip;
+        self.scene.section_clip = clip;
         clip
     }
 
     fn apply_scene_item_states(&mut self, clip: Option<Vec4>) {
         let _edges_span = PerfSpan::new("bs:apply_state_edges");
         for item in self
+            .scene
             .objects
             .iter_mut()
-            .chain(self.transient_board.iter_mut().flatten())
+            .chain(self.live_preview.transient_board.iter_mut().flatten())
         {
-            ensure_edges(&self.context, &self.edge_template, item, &self.state, true);
-            let highlight = self.live_highlights.get(&item.id).copied();
-            apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
+            ensure_edges(
+                &self.gpu.context,
+                &self.gpu.edge_template,
+                item,
+                &self.scene.state,
+                true,
+            );
+            let highlight = self.live_preview.live_highlights.get(&item.id).copied();
+            apply_object_state(
+                item,
+                &self.scene.state,
+                &self.scene.focused_ids,
+                clip,
+                highlight,
+            );
         }
         {
-            let env = BatchStateEnv {
-                context: &self.context,
-                edge_template: &self.edge_template,
-                state: &self.state,
-                focused_ids: &self.focused_ids,
+            let env = BatchStateEnv::from_parts(
+                &self.gpu,
+                &self.scene.state,
+                &self.scene.focused_ids,
+                &self.live_preview.live_highlights,
                 clip,
-                live_highlights: &self.live_highlights,
-            };
-            for batch in &mut self.batches {
+            );
+            for batch in &mut self.scene.batches {
                 batch.apply_state(&env, false);
             }
         }
-        for item in self.handles.iter_mut().chain(&mut self.proxies) {
-            ensure_edges(&self.context, &self.edge_template, item, &self.state, false);
-            let highlight = self.live_highlights.get(&item.id).copied();
-            apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
+        for item in self
+            .scene
+            .handles
+            .iter_mut()
+            .chain(&mut self.live_preview.proxies)
+        {
+            ensure_edges(
+                &self.gpu.context,
+                &self.gpu.edge_template,
+                item,
+                &self.scene.state,
+                false,
+            );
+            let highlight = self.live_preview.live_highlights.get(&item.id).copied();
+            apply_object_state(
+                item,
+                &self.scene.state,
+                &self.scene.focused_ids,
+                clip,
+                highlight,
+            );
         }
     }
 
     fn apply_state_inner(&mut self, update_shadows: bool) {
         self.apply_lighting_and_ground_theme();
         if !self.has_any_renderables() {
-            self.section_clip = None;
+            self.scene.section_clip = None;
             self.sync_legends();
             if update_shadows {
-                self.state_dirty = false;
-                if self.directional_shadow_key.is_some()
-                    || self.desired_directional_shadow_key.is_some()
-                    || self.ground.has_scene_shadow()
+                self.scene.state_dirty = false;
+                if self.lighting.directional_shadow_key.is_some()
+                    || self.lighting.desired_directional_shadow_key.is_some()
+                    || self.lighting.ground.has_scene_shadow()
                 {
                     self.update_shadows();
                 }
@@ -155,7 +203,7 @@ impl Renderer {
             return;
         }
         if update_shadows {
-            self.state_dirty = false;
+            self.scene.state_dirty = false;
         }
         self.update_all_visibility();
         let clip = self.update_section_clip();

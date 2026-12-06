@@ -27,8 +27,8 @@ impl PreviousScene {
         reservations: Vec<(usize, RetainedTarget)>,
         incoming: &mut [SceneObject],
     ) -> Self {
-        let taken_objects = std::mem::take(&mut renderer.objects);
-        let batches = std::mem::take(&mut renderer.batches);
+        let taken_objects = std::mem::take(&mut renderer.scene.objects);
+        let batches = std::mem::take(&mut renderer.scene.batches);
         let was_empty = taken_objects.is_empty() && batches.is_empty();
         let mut previous: Vec<Option<RenderObject>> = taken_objects.into_iter().map(Some).collect();
         // Resolve retained batch members back into full SceneObjects so they can
@@ -68,8 +68,8 @@ impl PreviousScene {
 
 impl Renderer {
     pub(in crate::wasm) fn prepare_legend_program(&mut self) -> Result<(), JsValue> {
-        if self.legend_program.is_none() {
-            self.legend_program = Some(LegendBatch::program(&self.context)?);
+        if self.gpu.legend_program.is_none() {
+            self.gpu.legend_program = Some(LegendBatch::program(&self.gpu.context)?);
         }
         Ok(())
     }
@@ -79,7 +79,7 @@ impl Renderer {
         atlas: Option<LegendAtlasInput>,
         decals: LegendDecalsInput,
     ) -> Result<Option<LegendBatch>, JsValue> {
-        let batch = LegendBatch::upload(&self.context, atlas, decals)?;
+        let batch = LegendBatch::upload(&self.gpu.context, atlas, decals)?;
         if batch.is_some() {
             self.prepare_legend_program()?;
         }
@@ -92,7 +92,7 @@ impl Renderer {
         decals: LegendDecalsInput,
         phase: &str,
     ) {
-        self.legends = match self.upload_legends(atlas, decals) {
+        self.scene.legends = match self.upload_legends(atlas, decals) {
             Ok(batch) => batch,
             Err(error) => {
                 web_sys::console::warn_2(
@@ -107,9 +107,10 @@ impl Renderer {
     }
 
     pub(super) fn sync_legends(&mut self) {
-        if let Some(legends) = &mut self.legends {
-            let state = &self.state;
+        if let Some(legends) = &mut self.scene.legends {
+            let state = &self.scene.state;
             let unbatched = self
+                .scene
                 .objects
                 .iter()
                 .filter(|object| {
@@ -117,6 +118,7 @@ impl Renderer {
                 })
                 .map(|object| (object.id.as_str(), object.object.geometry.transformation()));
             let batched = self
+                .scene
                 .batches
                 .iter()
                 .filter(|batch| batch.is_keycap)
@@ -148,7 +150,7 @@ impl Renderer {
 
     pub(in crate::wasm) fn accept_scene(&mut self, mut items: BuiltScene) -> Result<bool, JsValue> {
         let Some(reservations) =
-            retained_model_indices(&items.objects, &self.objects, &self.batches)
+            retained_model_indices(&items.objects, &self.scene.objects, &self.scene.batches)
         else {
             return Ok(false);
         };
@@ -157,7 +159,7 @@ impl Renderer {
             items.legend_decals.unwrap_or_default(),
             "scene",
         );
-        self.focused_ids.clear();
+        self.scene.focused_ids.clear();
         let mut prev = PreviousScene::take(self, reservations, &mut items.objects);
         let total_slots = items.objects.len();
         let (unbatched_items, next_batches) = self.partition_and_build_batches(
@@ -166,28 +168,27 @@ impl Renderer {
             &prev.retained,
             &mut prev.batches,
         );
-        self.next_scene_order = total_slots;
-        self.objects = self.upload_unbatched_objects(unbatched_items, &mut prev);
-        self.batches = next_batches;
-        self.revision = items.revision;
-        self.board_base = items.board_base;
-        self.mechanical_stack = items.mechanical_stack;
-        self.transient_board = None;
-        self.transient_board_fingerprint = None;
+        self.scene.next_scene_order = total_slots;
+        self.scene.objects = self.upload_unbatched_objects(unbatched_items, &mut prev);
+        self.scene.batches = next_batches;
+        self.scene.revision = items.revision;
+        self.scene.board_base = items.board_base;
+        self.scene.mechanical_stack = items.mechanical_stack;
+        self.live_preview.clear_transient_board();
         // Single clear contract: an accepted scene drops live proxies and
         // tints with the poses (`apply_state` below restores base colours).
-        self.proxies.clear();
-        self.live_highlights.clear();
-        self.live_preview_active = false;
+        self.live_preview.proxies.clear();
+        self.live_preview.live_highlights.clear();
+        self.live_preview.live_preview_active = false;
         self.update_scene_bounds();
         self.apply_state();
         // Fit a renderer's first scene even when subsequent updates ask to
         // keep the camera. An explicit pose still takes priority over that
         // default, including the morph from an empty scene.
-        if !items.keep_camera || (prev.was_empty && !self.camera_placed) {
+        if !items.keep_camera || (prev.was_empty && !self.camera_rig.camera_placed) {
             self.fit_camera();
         } else {
-            self.update_camera();
+            self.camera_rig.update();
         }
         Ok(true)
     }
@@ -221,9 +222,9 @@ impl Renderer {
         }
 
         let upload_env = BatchUploadEnv {
-            context: &self.context,
-            gl: &self.gl,
-            line_vertex_shader: &self.line_vertex_shader,
+            context: &self.gpu.context,
+            gl: &self.gpu.gl,
+            line_vertex_shader: &self.gpu.line_vertex_shader,
         };
         let mut next_batches: Vec<MeshBatch> = Vec::new();
         for key in bucket_order {
@@ -263,7 +264,13 @@ impl Renderer {
                     old.geometry_fingerprint == geom_fp && old.members.iter().all(|m| m.active)
                 }) {
                     let mut reused = previous_batches.swap_remove(pos);
-                    reused.reuse_with(&self.context, key.clone(), chunk_slots, chunk_objects, fps);
+                    reused.reuse_with(
+                        &self.gpu.context,
+                        key.clone(),
+                        chunk_slots,
+                        chunk_objects,
+                        fps,
+                    );
                     next_batches.push(reused);
                 } else {
                     next_batches.push(MeshBatch::upload(
@@ -327,7 +334,7 @@ impl Renderer {
                         .and_then(|index| prev.previous[index].take())
                 });
                 if let Some(mut old) = reuse {
-                    update_reused_material(&self.context, &mut old, &item, fingerprint);
+                    update_reused_material(&self.gpu.context, &mut old, &item, fingerprint);
                     let mut placed = accepted_placement(old, item);
                     placed.scene_order = slot;
                     placed
@@ -391,13 +398,13 @@ impl Renderer {
         let removed_any = self.remove_patched_bodies(&removals);
         let mut touched_ids = self.upsert_patched_bodies(upserts, &input.mechanical_stack);
         let mut batches_dropped = self.drop_inactive_batches();
-        self.revision = input.revision;
-        let stack_was_empty = self.mechanical_stack.is_empty();
+        self.scene.revision = input.revision;
+        let stack_was_empty = self.scene.mechanical_stack.is_empty();
         let stack_is_empty = input.mechanical_stack.is_empty();
-        self.mechanical_stack = input.mechanical_stack;
-        let was_focused = !self.focused_ids.is_empty();
-        let was_live = self.live_preview_active;
-        self.focused_ids.clear();
+        self.scene.mechanical_stack = input.mechanical_stack;
+        let was_focused = !self.scene.focused_ids.is_empty();
+        let was_live = self.live_preview.live_preview_active;
+        self.scene.focused_ids.clear();
         self.clear_live_preview();
 
         let pcb_index = stack_index_with_ranks(&stack_ranks, "pcb");
@@ -425,7 +432,7 @@ impl Renderer {
         explode_changed |= batch_explode_changed;
         batches_dropped |= split_batches_dropped;
 
-        let any_batch_mask_dirty = self.batches.iter().any(|b| b.mask_dirty);
+        let any_batch_mask_dirty = self.scene.batches.iter().any(|b| b.mask_dirty);
         let bodies_changed =
             removed_any || !touched_ids.is_empty() || any_batch_mask_dirty || batches_dropped;
         let geometry_changed = bodies_changed || pcb_z_delta != 0.0;
@@ -436,7 +443,7 @@ impl Renderer {
             || explode_changed
             || was_focused
             || was_live
-            || self.state.view == "section"
+            || self.scene.state.view == "section"
         {
             self.apply_state();
         } else if bodies_changed {
@@ -445,17 +452,18 @@ impl Renderer {
             self.sync_legends();
         }
         if geometry_changed || explode_changed {
-            self.update_camera();
+            self.camera_rig.update();
         }
         Ok(true)
     }
 
     fn remove_patched_bodies(&mut self, removals: &HashSet<String>) -> bool {
-        let prev_objects_len = self.objects.len();
-        self.objects
+        let prev_objects_len = self.scene.objects.len();
+        self.scene
+            .objects
             .retain(|item| item.body.is_none() || !removals.contains(&item.id));
-        let mut removed_any = self.objects.len() != prev_objects_len;
-        for batch in &mut self.batches {
+        let mut removed_any = self.scene.objects.len() != prev_objects_len;
+        for batch in &mut self.scene.batches {
             for member in &mut batch.members {
                 if member.active && member.body.is_some() && removals.contains(&member.id) {
                     member.active = false;
@@ -473,15 +481,16 @@ impl Renderer {
         mechanical_stack: &[StackLayerInput],
     ) -> HashSet<String> {
         // Index body objects by id once so per-upsert matching is O(1).
-        let mut body_index: HashMap<String, usize> = HashMap::with_capacity(self.objects.len());
-        for (index, old) in self.objects.iter().enumerate() {
+        let mut body_index: HashMap<String, usize> =
+            HashMap::with_capacity(self.scene.objects.len());
+        for (index, old) in self.scene.objects.iter().enumerate() {
             if old.body.is_some() {
                 body_index.entry(old.id.clone()).or_insert(index);
             }
         }
         // Index active batched body members by id for O(1) upsert lookup.
         let mut batch_body_index: HashMap<String, (usize, usize)> = HashMap::new();
-        for (b_idx, batch) in self.batches.iter().enumerate() {
+        for (b_idx, batch) in self.scene.batches.iter().enumerate() {
             for (m_idx, member) in batch.members.iter().enumerate() {
                 if member.active && member.body.is_some() {
                     batch_body_index
@@ -496,12 +505,12 @@ impl Renderer {
             if let Some(&index) = body_index.get(item.id.as_str()) {
                 touched_ids.insert(item.id.clone());
                 let same_upload = {
-                    let old = &self.objects[index];
+                    let old = &self.scene.objects[index];
                     old.groups == item.groups && old.fingerprint.same_upload(fingerprint)
                 };
                 if same_upload {
-                    let old = &mut self.objects[index];
-                    update_reused_material(&self.context, old, &item, fingerprint);
+                    let old = &mut self.scene.objects[index];
+                    update_reused_material(&self.gpu.context, old, &item, fingerprint);
                     old.body = item.body;
                     reconcile_precomputed_edges(old, item.precomputed_edges);
                     if item.shadow_caps.is_some() {
@@ -513,49 +522,50 @@ impl Renderer {
                 // still carries the right colours, but the extracted edges
                 // move over instead of rebuilding on the next hybrid frame.
                 let mut uploaded = self.upload(item, fingerprint);
-                let old = &mut self.objects[index];
+                let old = &mut self.scene.objects[index];
                 uploaded.scene_order = old.scene_order;
                 if uploaded.edges_pending && can_reuse_edges(old, &uploaded, fingerprint) {
                     uploaded.edges = old.edges.take();
                     uploaded.edges_pending = false;
                 }
-                self.objects[index] = uploaded;
+                self.scene.objects[index] = uploaded;
             } else if let Some(&(b_idx, m_idx)) = batch_body_index.get(item.id.as_str()) {
                 let can_keep_in_batch = {
-                    let batch = &self.batches[b_idx];
+                    let batch = &self.scene.batches[b_idx];
                     let member = &batch.members[m_idx];
                     batch_key(&item, mechanical_stack).as_ref() == Some(&batch.key)
                         && member.groups == item.groups
                         && member.fingerprint.same_upload(fingerprint)
                 };
                 if can_keep_in_batch {
-                    let member = &mut self.batches[b_idx].members[m_idx];
+                    let member = &mut self.scene.batches[b_idx].members[m_idx];
                     member.body = item.body;
                 } else {
-                    let order = self.batches[b_idx].members[m_idx].scene_order;
-                    self.batches[b_idx].members[m_idx].active = false;
-                    self.batches[b_idx].mask_dirty = true;
+                    let order = self.scene.batches[b_idx].members[m_idx].scene_order;
+                    self.scene.batches[b_idx].members[m_idx].active = false;
+                    self.scene.batches[b_idx].mask_dirty = true;
                     touched_ids.insert(item.id.clone());
                     let mut uploaded = self.upload(item, fingerprint);
                     uploaded.scene_order = order;
-                    self.objects.push(uploaded);
+                    self.scene.objects.push(uploaded);
                 }
             } else {
                 touched_ids.insert(item.id.clone());
                 let mut uploaded = self.upload(item, fingerprint);
-                uploaded.scene_order = self.next_scene_order;
-                self.next_scene_order += 1;
-                self.objects.push(uploaded);
+                uploaded.scene_order = self.scene.next_scene_order;
+                self.scene.next_scene_order += 1;
+                self.scene.objects.push(uploaded);
             }
         }
         touched_ids
     }
 
     fn drop_inactive_batches(&mut self) -> bool {
-        let before_batches = self.batches.len();
-        self.batches
+        let before_batches = self.scene.batches.len();
+        self.scene
+            .batches
             .retain(|batch| batch.members.iter().any(|m| m.active));
-        self.batches.len() != before_batches
+        self.scene.batches.len() != before_batches
     }
 
     fn shift_patch_board_base(
@@ -564,9 +574,9 @@ impl Renderer {
         pcb_z_shift: Option<f32>,
         stack_presence_changed: bool,
     ) -> f32 {
-        let stack_is_empty = self.mechanical_stack.is_empty();
+        let stack_is_empty = self.scene.mechanical_stack.is_empty();
         let mut pcb_z_delta = 0.0_f32;
-        if let Some(base) = &mut self.board_base {
+        if let Some(base) = &mut self.scene.board_base {
             base.explode = pcb_explode;
             let next_z_shift = if let Some(shift) = pcb_z_shift.filter(|v| v.is_finite()) {
                 shift
@@ -593,7 +603,7 @@ impl Renderer {
         touched_ids: &mut HashSet<String>,
     ) -> bool {
         let mut explode_changed = false;
-        for object in &mut self.objects {
+        for object in &mut self.scene.objects {
             if let Some(delta) = pcb_shift_matrix
                 && object.pcb_placed
             {
@@ -601,7 +611,12 @@ impl Renderer {
             }
             if let Some(body) = &object.body {
                 let prev_groups = object.groups.clone();
-                refresh_body_groups(&object.id, body, &mut object.groups, &self.mechanical_stack);
+                refresh_body_groups(
+                    &object.id,
+                    body,
+                    &mut object.groups,
+                    &self.scene.mechanical_stack,
+                );
                 if object.groups != prev_groups {
                     touched_ids.insert(object.id.clone());
                 }
@@ -630,7 +645,7 @@ impl Renderer {
     ) -> (bool, bool) {
         let mut explode_changed = false;
         let mut promoted_from_batches: Vec<RenderObject> = Vec::new();
-        for batch in &mut self.batches {
+        for batch in &mut self.scene.batches {
             if let Some(delta) = pcb_shift_matrix
                 && batch.pcb_placed
             {
@@ -639,12 +654,12 @@ impl Renderer {
             }
             let (batch_target_explode, split_indices) = batch
                 .refresh_member_groups_and_plan_splits(
-                    &self.mechanical_stack,
+                    &self.scene.mechanical_stack,
                     stack_ranks,
                     pcb_explode,
                 );
             if !split_indices.is_empty() {
-                let source = batch.override_source(&self.context);
+                let source = batch.override_source(&self.gpu.context);
                 for &(m_idx, member_explode) in &split_indices {
                     let member = &batch.members[m_idx];
                     let mut promoted =
@@ -653,7 +668,8 @@ impl Renderer {
                         explode_changed = true;
                     }
                     touched_ids.insert(promoted.id.clone());
-                    promoted.visible = object_visible(&promoted, &self.state, &self.focused_ids);
+                    promoted.visible =
+                        object_visible(&promoted, &self.scene.state, &self.scene.focused_ids);
                     promoted_from_batches.push(promoted);
                 }
                 for (m_idx, _) in split_indices {
@@ -672,7 +688,7 @@ impl Renderer {
         let batches_dropped = if promoted_from_batches.is_empty() {
             false
         } else {
-            self.objects.extend(promoted_from_batches);
+            self.scene.objects.extend(promoted_from_batches);
             self.drop_inactive_batches()
         };
         (explode_changed, batches_dropped)
@@ -681,20 +697,19 @@ impl Renderer {
     fn apply_incremental_body_patch(&mut self, touched_ids: &HashSet<String>) {
         {
             let _edges_span = PerfSpan::new("bs:apply_state_edges");
-            let env = BatchStateEnv {
-                context: &self.context,
-                edge_template: &self.edge_template,
-                state: &self.state,
-                focused_ids: &self.focused_ids,
-                clip: self.section_clip,
-                live_highlights: &self.live_highlights,
-            };
-            for item in &mut self.objects {
+            let env = BatchStateEnv::from_parts(
+                &self.gpu,
+                &self.scene.state,
+                &self.scene.focused_ids,
+                &self.live_preview.live_highlights,
+                self.scene.section_clip,
+            );
+            for item in &mut self.scene.objects {
                 if touched_ids.contains(&item.id) {
                     sync_item_visibility_edges_and_state(item, &env, true);
                 }
             }
-            for batch in &mut self.batches {
+            for batch in &mut self.scene.batches {
                 if batch.mask_dirty {
                     batch.mask_dirty = false;
                     batch.apply_state(&env, true);
@@ -709,7 +724,7 @@ impl Renderer {
     }
 
     fn update_scene_bounds(&mut self) {
-        let unbatched = self.objects.iter().flat_map(|o| {
+        let unbatched = self.scene.objects.iter().flat_map(|o| {
             let base = o.base_transform;
             o.local_aabb.into_iter().flat_map(move |(min, max)| {
                 aabb_corners(min, max)
@@ -717,7 +732,7 @@ impl Renderer {
                     .map(move |corner| (base * corner.extend(1.0)).truncate())
             })
         });
-        let batched = self.batches.iter().flat_map(|b| {
+        let batched = self.scene.batches.iter().flat_map(|b| {
             let base = b.base_transform;
             let all_active = b.members.iter().all(|m| m.active);
             let full = if all_active { b.full_aabb } else { None };
@@ -743,10 +758,7 @@ impl Renderer {
                 )
         });
         let (low, high) = bounds_of(unbatched.chain(batched));
-        if low.x.is_finite() {
-            self.bounds_center = (low + high) / 2.0;
-            self.bounds_radius = ((high - low).magnitude() / 2.0).max(0.1);
-        }
+        self.camera_rig.set_bounds(low, high);
     }
 
     /// The scene objects as currently displayed: while a transient live board is
@@ -756,37 +768,44 @@ impl Renderer {
     /// stay as-is; batched print layers have no per-part identity, so they refresh
     /// on the next accepted scene while models and keycaps follow a drag live.
     pub(in crate::wasm) fn scene_objects(&self) -> impl Iterator<Item = &RenderObject> {
-        displayed_objects(&self.objects, self.transient_board.as_deref())
+        displayed_objects(
+            &self.scene.objects,
+            self.live_preview.transient_board.as_deref(),
+        )
     }
 
     pub(in crate::wasm) fn visible_objects(&self) -> impl Iterator<Item = &RenderObject> + Clone {
         visible_scene_objects(
-            &self.objects,
-            &self.batches,
-            self.transient_board.as_deref(),
+            &self.scene.objects,
+            &self.scene.batches,
+            self.live_preview.transient_board.as_deref(),
         )
     }
 
     pub(in crate::wasm) fn pickable_objects(&self) -> impl Iterator<Item = &RenderObject> {
-        displayed_objects(&self.objects, self.transient_board.as_deref())
-            .filter(|o| o.visible && o.id != "pcb-selection")
-            .chain(
-                self.batches
-                    .iter()
-                    .flat_map(|b| b.overrides.values())
-                    .filter(|o| o.visible),
-            )
+        displayed_objects(
+            &self.scene.objects,
+            self.live_preview.transient_board.as_deref(),
+        )
+        .filter(|o| o.visible && o.id != "pcb-selection")
+        .chain(
+            self.scene
+                .batches
+                .iter()
+                .flat_map(|b| b.overrides.values())
+                .filter(|o| o.visible),
+        )
     }
 
     pub(in crate::wasm) fn focused_bounds(&self) -> (Vec3, Vec3) {
         let unbatched = self
             .visible_objects()
-            .filter(|object| self.focused_ids.contains(&object.id))
+            .filter(|object| self.scene.focused_ids.contains(&object.id))
             .flat_map(|object| {
                 let offset = exploded_view_offset(
-                    &self.state.view,
+                    &self.scene.state.view,
                     object.explode,
-                    self.state.explode_amount,
+                    self.scene.state.explode_amount,
                 );
                 let world = object.world_transform();
                 object.local_aabb.into_iter().flat_map(move |(min, max)| {
@@ -795,14 +814,19 @@ impl Renderer {
                     })
                 })
             });
-        let batched = self.batches.iter().flat_map(|batch| {
-            let offset =
-                exploded_view_offset(&self.state.view, batch.explode, self.state.explode_amount);
+        let batched = self.scene.batches.iter().flat_map(|batch| {
+            let offset = exploded_view_offset(
+                &self.scene.state.view,
+                batch.explode,
+                self.scene.state.explode_amount,
+            );
             let base = batch.base_transform;
             batch
                 .members
                 .iter()
-                .filter(|m| m.visible && !m.needs_override && self.focused_ids.contains(&m.id))
+                .filter(|m| {
+                    m.visible && !m.needs_override && self.scene.focused_ids.contains(&m.id)
+                })
                 .flat_map(move |m| {
                     let world = m.pose * base;
                     m.local_aabb.into_iter().flat_map(move |(min, max)| {
@@ -816,10 +840,13 @@ impl Renderer {
     }
 
     pub(super) fn section_equation(&self) -> (Vec4, Vec3, f32) {
-        let standalone = displayed_objects(&self.objects, self.transient_board.as_deref())
-            .filter(|o| o.visible)
-            .filter_map(|object| Some((object.world_transform(), object.local_aabb?)));
-        let batched = self.batches.iter().flat_map(|batch| {
+        let standalone = displayed_objects(
+            &self.scene.objects,
+            self.live_preview.transient_board.as_deref(),
+        )
+        .filter(|o| o.visible)
+        .filter_map(|object| Some((object.world_transform(), object.local_aabb?)));
+        let batched = self.scene.batches.iter().flat_map(|batch| {
             let base = batch.base_transform;
             batch
                 .members
@@ -840,56 +867,14 @@ impl Renderer {
         let (equation, center) = section_location(
             [low.x, low.y, low.z],
             [high.x, high.y, high.z],
-            &self.state.section_plane,
-            self.state.section_position,
+            &self.scene.state.section_plane,
+            self.scene.state.section_position,
         );
         (
             Vec4::new(equation[0], equation[1], equation[2], equation[3]),
             Vec3::new(center[0], center[1], center[2]),
             (high - low).magnitude() * 0.6,
         )
-    }
-
-    pub(in crate::wasm) fn ray(&self, x: f32, y: f32) -> (Vec3, Vec3) {
-        let inverse = (self.camera.projection() * self.camera.view())
-            .invert()
-            .unwrap_or_else(Mat4::identity);
-        let point = |z| {
-            let p = inverse
-                * Vec4::new(
-                    2. * x / self.width as f32 - 1.,
-                    1. - 2. * y / self.height as f32,
-                    z,
-                    1.,
-                );
-            p.truncate() / p.w
-        };
-        let start = point(-1.);
-        (start, (point(1.) - start).normalize())
-    }
-
-    pub(in crate::wasm) fn update_camera(&mut self) {
-        let horizontal = self.pitch.cos();
-        let direction = Vec3::new(
-            self.yaw.cos() * horizontal,
-            self.yaw.sin() * horizontal,
-            self.pitch.sin(),
-        );
-        let [ux, uy, uz] = crate::math::camera_up_for_angles(self.yaw, self.pitch);
-        let up = Vec3::new(ux, uy, uz);
-        let radius = self.bounds_radius.max(0.1);
-        let extent = radius * 1.5 + (self.target - self.bounds_center).magnitude();
-        let near = (self.distance - extent).max(radius * 0.001).max(0.01);
-        let far = (self.distance + extent).max(near + radius);
-        self.camera = Camera::new_perspective(
-            Viewport::new_at_origo(self.width, self.height),
-            self.target + direction * self.distance,
-            self.target,
-            up,
-            three_d::radians(self.fov_y_degrees.to_radians()),
-            near,
-            far,
-        );
     }
 
     pub(in crate::wasm) fn upload(
@@ -899,9 +884,9 @@ impl Renderer {
     ) -> RenderObject {
         item.materialize_template_mesh();
         let geometry = if let Some(raw) = &item.raw_mesh {
-            GpuMesh::from_raw(&self.context, raw)
+            GpuMesh::from_raw(&self.gpu.context, raw)
         } else {
-            GpuMesh::new(&self.context, &item.mesh)
+            GpuMesh::new(&self.gpu.context, &item.mesh)
         };
         let print_layer = is_print_layer(&item.groups);
         let has_precomputed_edges = item.precomputed_edges.is_some();
@@ -978,14 +963,14 @@ impl Renderer {
         };
         let lines = (!item.lines.is_empty()).then(|| {
             make_world_lines(
-                &self.context,
-                &self.gl,
-                &self.line_vertex_shader,
+                &self.gpu.context,
+                &self.gpu.gl,
+                &self.gpu.line_vertex_shader,
                 &item.lines,
                 AxisAlignedBoundingBox::new_with_positions(&item.lines),
             )
         });
-        let physical = solid_material(&self.context, &item);
+        let physical = solid_material(&self.gpu.context, &item);
         let base_color = physical.albedo;
         let material = SectionMaterial {
             physical,

@@ -202,12 +202,13 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
     );
     assert!(renderer.set_scene(packet(0, "")).unwrap());
     let stable_slot = renderer
+        .scene
         .objects
         .iter()
         .position(|object| object.groups.iter().any(|group| group == "stable"))
         .unwrap();
-    let triangles = renderer.objects[stable_slot].triangles().as_ptr();
-    renderer.objects[stable_slot].pose = Mat4::from_translation(Vec3::unit_z());
+    let triangles = renderer.scene.objects[stable_slot].triangles().as_ptr();
+    renderer.scene.objects[stable_slot].pose = Mat4::from_translation(Vec3::unit_z());
 
     for (base, retained) in [(0.0, "stable"), (1.0, "moving")] {
         assert!(
@@ -215,12 +216,12 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
                 .set_scene_with_retained_models(packet(1, retained), base)
                 .unwrap()
         );
-        assert_eq!(renderer.revision, 1);
+        assert_eq!(renderer.scene.revision, 1);
         assert_eq!(
-            renderer.objects[stable_slot].triangles().as_ptr(),
+            renderer.scene.objects[stable_slot].triangles().as_ptr(),
             triangles
         );
-        assert_eq!(renderer.objects[stable_slot].pose.w.z, 1.0);
+        assert_eq!(renderer.scene.objects[stable_slot].pose.w.z, 1.0);
     }
     assert!(!renderer.set_scene(packet(1, "stable")).unwrap());
     assert!(
@@ -229,6 +230,7 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
             .unwrap()
     );
     let models: Vec<_> = renderer
+        .scene
         .objects
         .iter()
         .filter(|object| object.groups.first().is_some_and(|group| group == "Models"))
@@ -243,6 +245,7 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
 
     let snapshot = |renderer: &Renderer| {
         renderer
+            .scene
             .objects
             .iter()
             .map(|object| {
@@ -307,8 +310,8 @@ fn live_proxies_follow_explosion_state_and_refresh_reused_meshes() {
         renderer.set_state(state.into()).unwrap();
     };
     let assert_lifts = |renderer: &Renderer, mount: f32, gasket: f32| {
-        assert_eq!(renderer.proxies.len(), 2);
-        for (proxy, lift) in renderer.proxies.iter().zip([mount, gasket]) {
+        assert_eq!(renderer.live_preview.proxies.len(), 2);
+        for (proxy, lift) in renderer.live_preview.proxies.iter().zip([mount, gasket]) {
             assert_eq!(proxy.object.geometry.transformation().w.z, 3.0 + lift);
             assert_eq!(
                 proxy.lines.as_ref().unwrap().geometry.transformation.w.z,
@@ -316,6 +319,7 @@ fn live_proxies_follow_explosion_state_and_refresh_reused_meshes() {
             );
         }
         let body = renderer
+            .scene
             .objects
             .iter()
             .find(|object| object.id == "bottom")
@@ -346,7 +350,7 @@ fn live_preview_updates_uploaded_meshes_and_resets_missing_and_reused_objects() 
         js_frame(ids, &js_translation_matrices(ids.len(), 0., 4., 0.)).into()
     };
     let assert_pose = |renderer: &Renderer, id, y| {
-        let item = renderer.objects.iter().find(|o| o.id == id).unwrap();
+        let item = renderer.scene.objects.iter().find(|o| o.id == id).unwrap();
         assert_eq!(item.pose.w.y, y);
         assert_eq!(item.object.geometry.transformation().w.y, y);
         if let Some(edges) = &item.edges {
@@ -409,6 +413,7 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
     };
     let albedo_of = |renderer: &Renderer, id: &str| {
         renderer
+            .scene
             .objects
             .iter()
             .find(|o| o.id == id)
@@ -418,8 +423,14 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
             .physical
             .albedo
     };
-    let proxy_pose_y = |renderer: &Renderer| renderer.proxies[0].pose.w.y;
-    let proxy_albedo = |renderer: &Renderer| renderer.proxies[0].object.material.physical.albedo;
+    let proxy_pose_y = |renderer: &Renderer| renderer.live_preview.proxies[0].pose.w.y;
+    let proxy_albedo = |renderer: &Renderer| {
+        renderer.live_preview.proxies[0]
+            .object
+            .material
+            .physical
+            .albedo
+    };
 
     const PROXY: &str = "live-proxy:mount:m1";
     let positions = [-1., -1., 3., 1., -1., 3., 0., 1., 3.];
@@ -438,7 +449,7 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
         &[(PROXY, &[1., 0., 0., 1.]), ("left/sw", &[1., 0.65, 0., 1.])],
     );
     renderer.set_live_preview(packet.into()).unwrap();
-    assert_eq!(renderer.proxies.len(), 1);
+    assert_eq!(renderer.live_preview.proxies.len(), 1);
     assert_eq!(proxy_pose_y(&renderer), 4.);
     assert_eq!(proxy_albedo(&renderer), red);
     assert_eq!(albedo_of(&renderer, "left/sw"), amber);
@@ -451,15 +462,15 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
         .set_live_preview(frame(&[PROXY], 6.).into())
         .unwrap();
     assert_eq!(
-        renderer.proxies.len(),
+        renderer.live_preview.proxies.len(),
         1,
         "absent proxies retain the upload"
     );
     assert_eq!(proxy_pose_y(&renderer), 6.);
     assert_ne!(proxy_albedo(&renderer), red);
     assert_eq!(albedo_of(&renderer, "left/sw"), base_left);
-    assert!(renderer.live_highlights.is_empty());
-    let uploaded_ptr = renderer.proxies[0].triangles().as_ptr();
+    assert!(renderer.live_preview.live_highlights.is_empty());
+    let uploaded_ptr = renderer.live_preview.proxies[0].triangles().as_ptr();
 
     // Resending the identical mesh reuses the GPU upload (poses/tints only).
     let packet = frame(&[PROXY], 6.);
@@ -467,7 +478,7 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
     with_highlights(&packet, &[(PROXY, &[1., 0., 0., 1.])]);
     renderer.set_live_preview(packet.into()).unwrap();
     assert_eq!(
-        renderer.proxies[0].triangles().as_ptr(),
+        renderer.live_preview.proxies[0].triangles().as_ptr(),
         uploaded_ptr,
         "unchanged proxy mesh uploads once"
     );
@@ -506,7 +517,7 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
     invalid_packets.push(nan_matrix.into());
     for invalid in invalid_packets {
         assert!(renderer.set_live_preview(invalid).is_err());
-        assert_eq!(renderer.proxies.len(), 1);
+        assert_eq!(renderer.live_preview.proxies.len(), 1);
         assert_eq!(proxy_pose_y(&renderer), 6.);
         assert_eq!(proxy_albedo(&renderer), red);
     }
@@ -515,7 +526,7 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
     let packet = frame(&["left/sw"], 4.);
     with_proxies(&packet, &[]);
     renderer.set_live_preview(packet.into()).unwrap();
-    assert!(renderer.proxies.is_empty());
+    assert!(renderer.live_preview.proxies.is_empty());
 
     // `null`, `setScene` and `resetView` each clear poses+tints+proxies.
     let upload = |renderer: &mut Renderer| {
@@ -523,21 +534,30 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
         with_proxies(&packet, &[valid_proxy()]);
         with_highlights(&packet, &[(PROXY, &[1., 0., 0., 1.])]);
         renderer.set_live_preview(packet.into()).unwrap();
-        assert_eq!(renderer.proxies.len(), 1);
+        assert_eq!(renderer.live_preview.proxies.len(), 1);
     };
     upload(&mut renderer);
     renderer.set_live_preview(JsValue::NULL).unwrap();
-    assert!(renderer.proxies.is_empty() && renderer.live_highlights.is_empty());
+    assert!(
+        renderer.live_preview.proxies.is_empty()
+            && renderer.live_preview.live_highlights.is_empty()
+    );
     assert_eq!(albedo_of(&renderer, "left/sw"), base_left);
 
     upload(&mut renderer);
     assert!(renderer.set_scene(two_switch_scene(2)).unwrap());
-    assert!(renderer.proxies.is_empty() && renderer.live_highlights.is_empty());
+    assert!(
+        renderer.live_preview.proxies.is_empty()
+            && renderer.live_preview.live_highlights.is_empty()
+    );
     assert_eq!(albedo_of(&renderer, "left/sw"), base_left);
 
     upload(&mut renderer);
     renderer.reset_view();
-    assert!(renderer.proxies.is_empty() && renderer.live_highlights.is_empty());
+    assert!(
+        renderer.live_preview.proxies.is_empty()
+            && renderer.live_preview.live_highlights.is_empty()
+    );
     assert_eq!(albedo_of(&renderer, "left/sw"), base_left);
     renderer.dispose();
 }
@@ -589,26 +609,38 @@ fn lazy_edges_shadow_skips_and_handle_updates_preserve_rendering_invariants() {
     assert!(renderer.set_scene(scene).unwrap());
 
     // Shaded mode skips feature_edges for meshes without explicit CAD lines.
-    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert!(plate.edges.is_none());
     assert!(plate.edges_pending);
     assert!(plate.local_aabb.is_some());
     let cad = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "cad-body")
         .unwrap();
     assert!(cad.edges.is_none());
     assert!(!cad.edges_pending);
-    assert_eq!(renderer.ground.shadow_rebuilds, 1);
-    assert!(renderer.section_clip.is_none());
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 1);
+    assert!(renderer.scene.section_clip.is_none());
 
     // Switching to hybrid builds edges lazily once and caches them across mode switches.
     set_state(&mut renderer, "hybrid", "assembled", 1.0, &[]);
-    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert!(plate.edges.is_some());
     assert!(!plate.edges_pending);
     let cad = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "cad-body")
@@ -616,7 +648,12 @@ fn lazy_edges_shadow_skips_and_handle_updates_preserve_rendering_invariants() {
     assert!(cad.edges.is_none());
     set_state(&mut renderer, "shaded", "assembled", 1.0, &[]);
     set_state(&mut renderer, "wireframe", "assembled", 1.0, &[]);
-    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert!(plate.edges.is_some());
     assert!(!plate.edges_pending);
 
@@ -624,17 +661,17 @@ fn lazy_edges_shadow_skips_and_handle_updates_preserve_rendering_invariants() {
     set_state(&mut renderer, "shaded", "exploded", 0.5, &[]);
     set_state(&mut renderer, "shaded", "exploded", 1.0, &[]);
     set_state(&mut renderer, "shaded", "exploded", 1.5, &[]);
-    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 1);
 
     // Section view computes section_clip and skips contact shadow rebuilds even when layers change.
     set_state(&mut renderer, "shaded", "section", 1.0, &["cad-body"]);
-    assert!(renderer.section_clip.is_some());
-    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+    assert!(renderer.scene.section_clip.is_some());
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 1);
 
     // Leaving section view clears section_clip and rebuilds contact shadow for the changed casters.
     set_state(&mut renderer, "shaded", "assembled", 1.0, &["cad-body"]);
-    assert!(renderer.section_clip.is_none());
-    assert_eq!(renderer.ground.shadow_rebuilds, 2);
+    assert!(renderer.scene.section_clip.is_none());
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 2);
 
     // setHandles updates handles in isolation without rebuilding shadows, and handles keep pick priority.
     renderer.view("top");
@@ -653,9 +690,9 @@ fn lazy_edges_shadow_skips_and_handle_updates_preserve_rendering_invariants() {
             .unwrap(),
         1
     );
-    assert_eq!(renderer.ground.shadow_rebuilds, 2);
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 2);
     assert_eq!(
-        renderer.handles[0].object.material.physical.albedo,
+        renderer.scene.handles[0].object.material.physical.albedo,
         Srgba::new(230, 31, 26, 255)
     );
     let center = renderer.project_points(&[0.0, 0.0, 4.0]).to_vec();
@@ -845,23 +882,25 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
 
     assert!(renderer.set_scene(scene).unwrap());
     renderer.view("top");
-    renderer.state.mode = "hybrid".into();
+    renderer.scene.state.mode = "hybrid".into();
     renderer.apply_state();
     assert!(
         renderer
+            .scene
             .objects
             .iter()
             .filter(|item| ["pcb", "U1", "plate"].contains(&item.id.as_str()))
             .all(|item| item.edges.is_some() && !item.edges_pending)
     );
-    renderer.state.mode = "shaded".into();
+    renderer.scene.state.mode = "shaded".into();
     let camera = (
-        renderer.yaw,
-        renderer.pitch,
-        renderer.target,
-        renderer.distance,
+        renderer.camera_rig.yaw,
+        renderer.camera_rig.pitch,
+        renderer.camera_rig.target,
+        renderer.camera_rig.distance,
     );
     let retained_min_x = renderer
+        .scene
         .objects
         .iter()
         .filter(|item| item.id != "old")
@@ -870,15 +909,18 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
 
     assert!(!renderer.patch_bodies(stale).unwrap());
     assert!(renderer.patch_bodies(invalid).is_err());
-    assert_eq!(renderer.revision, 10);
-    assert!(renderer.objects.iter().any(|item| item.id == "old"));
-    assert!(!renderer.objects.iter().any(|item| item.id == "new"));
+    assert_eq!(renderer.scene.revision, 10);
+    assert!(renderer.scene.objects.iter().any(|item| item.id == "old"));
+    assert!(!renderer.scene.objects.iter().any(|item| item.id == "new"));
 
     assert!(renderer.patch_bodies(patch).unwrap());
-    let object = |id| renderer.objects.iter().find(|item| item.id == id);
+    let object = |id| renderer.scene.objects.iter().find(|item| item.id == id);
     assert!(object("old").is_none());
     assert_eq!(object("new").unwrap().local_aabb.unwrap().1.x, 104.0);
-    assert_eq!(renderer.bounds_center.x, (retained_min_x + 104.0) / 2.0);
+    assert_eq!(
+        renderer.camera_rig.bounds_center.x,
+        (retained_min_x + 104.0) / 2.0
+    );
     for (id, explode) in [("pcb", -24.0), ("U1", -24.0), ("plate", -12.0)] {
         let item = object(id).unwrap();
         // Edges are generated only in hybrid mode and survive on reused uploads.
@@ -888,23 +930,38 @@ fn body_patch_is_atomic_and_retains_base_uploads_and_camera() {
     assert_eq!(
         camera,
         (
-            renderer.yaw,
-            renderer.pitch,
-            renderer.target,
-            renderer.distance
+            renderer.camera_rig.yaw,
+            renderer.camera_rig.pitch,
+            renderer.camera_rig.target,
+            renderer.camera_rig.distance
         )
     );
-    renderer.state.mode = "hybrid".into();
+    renderer.scene.state.mode = "hybrid".into();
     renderer.apply_state();
     assert!(renderer.patch_bodies(with_lines).unwrap());
-    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert!(plate.lines.is_some() && plate.edges.is_none());
     assert!(renderer.patch_bodies(without_lines).unwrap());
-    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert!(plate.lines.is_none() && plate.edges.is_some());
     let triangles = plate.triangles().as_ptr();
     assert!(renderer.patch_bodies(color_only).unwrap());
-    let plate = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert_eq!(plate.triangles().as_ptr(), triangles);
     assert_eq!(plate.base_color, Srgba::new(0x12, 0x34, 0x56, 255));
     renderer.dispose();
@@ -976,14 +1033,14 @@ fn pcb_z_shift_patch_moves_models_and_module_bodies_with_the_board() {
         placed
             .iter()
             .map(|id| {
-                let item = renderer.objects.iter().find(|o| o.id == *id).unwrap();
+                let item = renderer.scene.objects.iter().find(|o| o.id == *id).unwrap();
                 assert!(item.pcb_placed, "{id}");
                 (item.world_transform() * item.triangles()[0][0].extend(1.)).truncate()
             })
             .collect::<Vec<_>>()
     };
     assert!(renderer.set_scene(empty).unwrap());
-    renderer.state.mode = "hybrid".into();
+    renderer.scene.state.mode = "hybrid".into();
     renderer.apply_state();
     let before = world_vertices(&renderer);
 
@@ -996,7 +1053,7 @@ fn pcb_z_shift_patch_moves_models_and_module_bodies_with_the_board() {
             "{id}: {before:?} -> {after:?}"
         );
     }
-    for item in renderer.objects.iter().filter(|o| o.pcb_placed) {
+    for item in renderer.scene.objects.iter().filter(|o| o.pcb_placed) {
         // Edges, CAD lines and the mesh share the shifted placement.
         let transform = item.object.geometry.transformation();
         assert_eq!(transform.w.z, item.world_transform().w.z, "{}", item.id);
@@ -1009,6 +1066,7 @@ fn pcb_z_shift_patch_moves_models_and_module_bodies_with_the_board() {
     }
     assert!(
         renderer
+            .scene
             .objects
             .iter()
             .find(|o| o.id == "U1")
@@ -1016,6 +1074,7 @@ fn pcb_z_shift_patch_moves_models_and_module_bodies_with_the_board() {
     );
     assert!(
         renderer
+            .scene
             .objects
             .iter()
             .find(|o| o.id == "mcu")
@@ -1249,6 +1308,7 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
     assert!(worker.set_scene(saved.clone().into()).unwrap());
     let objects = |renderer: &Renderer| {
         renderer
+            .scene
             .objects
             .iter()
             .map(|object| {
@@ -1265,10 +1325,10 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
             .collect::<Vec<_>>()
     };
     assert_eq!(objects(&worker), objects(&legacy));
-    assert_eq!(&*worker.board_base.as_ref().unwrap().holes, &[hole]);
+    assert_eq!(&*worker.scene.board_base.as_ref().unwrap().holes, &[hole]);
     let body =
         |object: &&RenderObject| object.id == "pcb" && is_board_body(&object.id, &object.groups);
-    let board = worker.objects.iter().find(body).unwrap();
+    let board = worker.scene.objects.iter().find(body).unwrap();
     let Some(edges) = &board.precomputed_edges else {
         panic!("worker board should retain the uploaded edge segments");
     };
@@ -1279,14 +1339,23 @@ fn prebuilt_board_matches_surface_scene_and_replays_on_a_new_renderer() {
     worker
         .set_state(js_obj([("mode", "wireframe".into())]).into())
         .unwrap();
-    assert!(worker.objects.iter().find(body).unwrap().edges.is_some());
+    assert!(
+        worker
+            .scene
+            .objects
+            .iter()
+            .find(body)
+            .unwrap()
+            .edges
+            .is_some()
+    );
     let expected = objects(&worker);
     drop(worker);
 
     let mut restored = new_renderer();
     assert!(restored.set_scene(saved.into()).unwrap());
     assert_eq!(objects(&restored), expected);
-    let board = restored.objects.iter().find(body).unwrap();
+    let board = restored.scene.objects.iter().find(body).unwrap();
     let Some(restored_edges) = &board.precomputed_edges else {
         panic!("restored board should reuse the cached edge segments");
     };
@@ -1447,7 +1516,7 @@ fn legend_atlas_preserves_top_down_orientation_across_atlas_rows() {
     renderer.view("top");
     renderer.render().unwrap();
 
-    let pixels = RenderTarget::screen(&renderer.context, width, height).read_color::<[u8; 4]>();
+    let pixels = RenderTarget::screen(&renderer.gpu.context, width, height).read_color::<[u8; 4]>();
     let non_zero = pixels.iter().filter(|p| p[3] > 0).count();
     let sample = |world_x: f32, world_y: f32| -> ([u8; 4], (usize, usize)) {
         let projected = renderer.project_points(&[world_x, world_y, 2.05]);
@@ -1463,8 +1532,8 @@ fn legend_atlas_preserves_top_down_orientation_across_atlas_rows() {
     assert!(
         is_red_ink(p_top),
         "cell 0 top half should have red ink: {p_top:?} at {xy_top:?} (non_zero={non_zero}, objects={}, legends={})",
-        renderer.objects.len(),
-        renderer.legends.is_some(),
+        renderer.scene.objects.len(),
+        renderer.scene.legends.is_some(),
     );
     let (p_bot, xy_bot) = sample(-6.0, -2.0);
     assert!(
@@ -1501,7 +1570,7 @@ fn invalid_legend_input_does_not_reject_scene_or_body_patch() {
         ("legendDecals", js_obj([]).into()),
     ]);
     assert!(renderer.set_scene(scene.into()).unwrap());
-    assert!(renderer.legends.is_none());
+    assert!(renderer.scene.legends.is_none());
 
     let patch = js_obj([
         ("revision", 2.into()),
@@ -1511,7 +1580,7 @@ fn invalid_legend_input_does_not_reject_scene_or_body_patch() {
         ("legendDecals", js_obj([]).into()),
     ]);
     assert!(renderer.patch_bodies(patch.into()).unwrap());
-    assert!(renderer.legends.is_none());
+    assert!(renderer.scene.legends.is_none());
 }
 
 #[wasm_bindgen_test]
@@ -1527,12 +1596,12 @@ fn cold_mount_coalesces_empty_set_state_and_noop_updates_without_shadow_rebuilds
         ("explodeAmount", 1.0.into()),
     ]);
     renderer.set_state(state.clone().into()).unwrap();
-    assert_eq!(renderer.ground.shadow_rebuilds, 0);
-    assert_eq!(renderer.ambient.intensity, 0.28);
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 0);
+    assert_eq!(renderer.lighting.ambient.intensity, 0.28);
 
     // Empty setHandles short-circuits cleanly.
     assert_eq!(renderer.set_handles(js_arr([]).into()).unwrap(), 0);
-    assert_eq!(renderer.ground.shadow_rebuilds, 0);
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 0);
 
     // Mounting a scene with 12 keycaps + 12 switches batches them and runs 1 shadow rebuild.
     let mut bodies = Vec::new();
@@ -1566,12 +1635,12 @@ fn cold_mount_coalesces_empty_set_state_and_noop_updates_without_shadow_rebuilds
         ("bodies", js_arr(bodies).into()),
     ]);
     assert!(renderer.set_scene(scene.into()).unwrap());
-    assert_eq!(renderer.batches.len(), 2);
-    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+    assert_eq!(renderer.scene.batches.len(), 2);
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 1);
 
     // Identical setState is a complete no-op.
     renderer.set_state(state.into()).unwrap();
-    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 1);
 
     // A no-op body patch (same revision increment, no upserts/removals) skips shadow rebuild.
     let noop_patch = js_obj([
@@ -1584,7 +1653,7 @@ fn cold_mount_coalesces_empty_set_state_and_noop_updates_without_shadow_rebuilds
         ),
     ]);
     assert!(renderer.patch_bodies(noop_patch.into()).unwrap());
-    assert_eq!(renderer.ground.shadow_rebuilds, 1);
+    assert_eq!(renderer.lighting.ground.shadow_rebuilds, 1);
     renderer.dispose();
 }
 
@@ -1726,11 +1795,11 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
 
     assert!(renderer.set_scene(scene.into()).unwrap());
     // 2 keycap color batches + 1 switch batch = 3 batches (vs 32 individual objects).
-    assert_eq!(renderer.batches.len(), 3);
+    assert_eq!(renderer.scene.batches.len(), 3);
     assert!(
-        renderer.objects.len() <= 2,
+        renderer.scene.objects.len() <= 2,
         "only board/selection should remain unbatched: {}",
-        renderer.objects.len()
+        renderer.scene.objects.len()
     );
     renderer.view("top");
 
@@ -1756,7 +1825,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
     );
     with_highlights(&frame, &[("keycap-prism:k5", &[1., 0., 0., 1.])]);
     renderer.set_live_preview(frame.into()).unwrap();
-    let cap_batch_0 = &renderer.batches[0];
+    let cap_batch_0 = &renderer.scene.batches[0];
     assert_eq!(cap_batch_0.overrides.len(), 2);
     assert_eq!(
         pick_world(&renderer, k0x, k0y, 4.0).as_deref(),
@@ -1770,7 +1839,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
 
     // Legend follows the dragged keycap live.
     renderer.render().unwrap();
-    let pixels = RenderTarget::screen(&renderer.context, width, height).read_color::<[u8; 4]>();
+    let pixels = RenderTarget::screen(&renderer.gpu.context, width, height).read_color::<[u8; 4]>();
     let moved_px = renderer.project_points(&[k0x, k0y + 20.0, 4.05]).to_vec();
     assert_eq!(moved_px[2], 1.0);
     let px = (moved_px[0].round() as i32).clamp(0, width as i32 - 1) as usize;
@@ -1783,7 +1852,13 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
 
     // Clearing live preview drops overrides and restores batch pick.
     renderer.set_live_preview(JsValue::NULL).unwrap();
-    assert!(renderer.batches.iter().all(|b| b.overrides.is_empty()));
+    assert!(
+        renderer
+            .scene
+            .batches
+            .iter()
+            .all(|b| b.overrides.is_empty())
+    );
     assert_eq!(
         pick_world(&renderer, k0x, k0y, 4.0).as_deref(),
         Some("keycap-prism:k0")
@@ -1793,17 +1868,23 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
     renderer
         .set_state(js_obj([("selectedIds", js_arr(["keycap-prism:k3".into()]).into())]).into())
         .unwrap();
-    assert_eq!(renderer.batches[0].overrides.len(), 1);
+    assert_eq!(renderer.scene.batches[0].overrides.len(), 1);
     renderer
         .set_state(js_obj([("selectedIds", js_arr(["Keycaps".into()]).into())]).into())
         .unwrap();
-    assert!(renderer.batches.iter().all(|b| b.overrides.is_empty()));
+    assert!(
+        renderer
+            .scene
+            .batches
+            .iter()
+            .all(|b| b.overrides.is_empty())
+    );
 
     // Hiding a single keycap masks it out of the batch without creating an override.
     renderer
         .set_state(js_obj([("hidden", js_arr(["keycap-prism:k0".into()]).into())]).into())
         .unwrap();
-    assert!(renderer.batches[0].overrides.is_empty());
+    assert!(renderer.scene.batches[0].overrides.is_empty());
     assert_eq!(pick_world(&renderer, k0x, k0y, 4.0).as_deref(), Some("k0"));
 
     // Hiding the Keycaps group hides keycap batches cleanly and reveals switches.
@@ -1819,10 +1900,16 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
     renderer
         .set_state(js_obj([("mode", "hybrid".into())]).into())
         .unwrap();
-    let sw_batch = renderer.batches.iter().find(|b| !b.is_keycap).unwrap();
+    let sw_batch = renderer
+        .scene
+        .batches
+        .iter()
+        .find(|b| !b.is_keycap)
+        .unwrap();
     assert!(sw_batch.render_object.edges.is_some());
     assert!(
         renderer
+            .scene
             .batches
             .iter()
             .filter(|b| b.is_keycap)
@@ -1833,6 +1920,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
         .unwrap();
     assert!(
         renderer
+            .scene
             .batches
             .iter()
             .filter(|b| b.is_keycap)
@@ -1850,7 +1938,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
             .into(),
         )
         .unwrap();
-    let cap_batch = renderer.batches.iter().find(|b| b.is_keycap).unwrap();
+    let cap_batch = renderer.scene.batches.iter().find(|b| b.is_keycap).unwrap();
     assert_eq!(
         cap_batch.render_object.object.geometry.transformation().w.z,
         12.0
@@ -1871,7 +1959,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
             .into(),
         )
         .unwrap();
-    assert!(renderer.section_clip.is_some());
+    assert!(renderer.scene.section_clip.is_some());
     // k15 is at x = +15 (> 0), so YZ clip at x = 0 clips it.
     assert_ne!(
         pick_world(&renderer, k15x, k15y, 4.0).as_deref(),
@@ -1889,7 +1977,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
             .focus_objects(js_arr(["keycap-prism:k4".into()]).into())
             .unwrap()
     );
-    assert_eq!(renderer.focused_ids, ["keycap-prism:k4"]);
+    assert_eq!(renderer.scene.focused_ids, ["keycap-prism:k4"]);
     renderer.dispose();
 }
 
@@ -1938,20 +2026,20 @@ fn batched_loaded_models_support_retained_reuse_lines_and_pcb_z_shift() {
     };
 
     assert!(renderer.set_scene(make_scene(1, None, 0.)).unwrap());
-    assert_eq!(renderer.batches.len(), 1);
-    assert!(renderer.batches[0].render_object.lines.is_some());
+    assert_eq!(renderer.scene.batches.len(), 1);
+    assert!(renderer.scene.batches[0].render_object.lines.is_some());
     renderer.view("top");
 
     // Retain all 8 switches while moving none: entire batch GPU upload is reused.
-    let tris_ptr = renderer.batches[0].render_object.triangles().as_ptr();
+    let tris_ptr = renderer.scene.batches[0].render_object.triangles().as_ptr();
     assert!(
         renderer
             .set_scene_with_retained_models(make_scene(2, Some(usize::MAX), 0.), 1.0)
             .unwrap()
     );
-    assert_eq!(renderer.batches.len(), 1);
+    assert_eq!(renderer.scene.batches.len(), 1);
     assert_eq!(
-        renderer.batches[0].render_object.triangles().as_ptr(),
+        renderer.scene.batches[0].render_object.triangles().as_ptr(),
         tris_ptr
     );
 
@@ -1961,13 +2049,13 @@ fn batched_loaded_models_support_retained_reuse_lines_and_pcb_z_shift() {
             .set_scene_with_retained_models(make_scene(3, Some(0), 19.0), 2.0)
             .unwrap()
     );
-    assert_eq!(renderer.batches.len(), 1);
+    assert_eq!(renderer.scene.batches.len(), 1);
     let p = renderer.project_points(&[19.0, 0.0, 1.6]).to_vec();
     assert_eq!(p[2], 1.0);
     assert_eq!(renderer.pick(p[0], p[1]).as_deref(), Some("SW0"));
 
     // pcb_z_shift patch shifts pcb_placed batches by -1.6.
-    let z_before = renderer.batches[0].base_transform.w.z;
+    let z_before = renderer.scene.batches[0].base_transform.w.z;
     let patch = js_obj([
         ("revision", 4.into()),
         ("view", "assembled".into()),
@@ -1977,7 +2065,7 @@ fn batched_loaded_models_support_retained_reuse_lines_and_pcb_z_shift() {
         ),
     ]);
     assert!(renderer.patch_bodies(patch.into()).unwrap());
-    assert!((renderer.batches[0].base_transform.w.z - (z_before - 1.6)).abs() < 1e-5);
+    assert!((renderer.scene.batches[0].base_transform.w.z - (z_before - 1.6)).abs() < 1e-5);
     renderer.dispose();
 }
 
@@ -2016,7 +2104,7 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
         ("bodies", bodies.into()),
     ]);
     assert!(renderer.set_scene(scene.into()).unwrap());
-    assert_eq!(renderer.batches.len(), 1);
+    assert_eq!(renderer.scene.batches.len(), 1);
     renderer.view("top");
 
     // H3: cap0 (order before cap1) wins an equal-depth pick both before and after
@@ -2040,9 +2128,9 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
     renderer
         .set_state(js_obj([("selectedLayer", "keycap-prism:cap2".into())]).into())
         .unwrap();
-    assert_eq!(renderer.batches[0].overrides.len(), 1);
+    assert_eq!(renderer.scene.batches[0].overrides.len(), 1);
     assert!(
-        renderer.batches[0]
+        renderer.scene.batches[0]
             .overrides
             .values()
             .any(|o| o.id == "keycap-prism:cap2")
@@ -2050,7 +2138,7 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
     renderer
         .set_state(js_obj([("hidden", js_arr(["keycap-prism:cap4".into()]).into())]).into())
         .unwrap();
-    assert!(renderer.batches[0].overrides.is_empty());
+    assert!(renderer.scene.batches[0].overrides.is_empty());
 
     // H1: section plane computes bounds from currently visible batch members,
     // not the previous batch AABB when hiding the outermost member (cap4 at x=100..104).
@@ -2064,7 +2152,7 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
             .into(),
         )
         .unwrap();
-    let clip_with_cap4 = renderer.section_clip.unwrap().w;
+    let clip_with_cap4 = renderer.scene.section_clip.unwrap().w;
     renderer
         .set_state(
             js_obj([
@@ -2076,7 +2164,7 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
             .into(),
         )
         .unwrap();
-    let clip_without_cap4 = renderer.section_clip.unwrap().w;
+    let clip_without_cap4 = renderer.scene.section_clip.unwrap().w;
     assert!(
         clip_without_cap4 < clip_with_cap4 - 20.0,
         "section clip should move immediately when outermost batched member hides: with={clip_with_cap4}, without={clip_without_cap4}"
@@ -2085,14 +2173,14 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
     // M4: resetView followed by setState({}) refreshes deferred state instead of short-circuiting.
     renderer.reset_view();
     renderer.set_state(js_obj([]).into()).unwrap();
-    assert!(renderer.section_clip.is_none());
-    assert!(renderer.batches[0].members.iter().all(|m| m.visible));
+    assert!(renderer.scene.section_clip.is_none());
+    assert!(renderer.scene.batches[0].members.iter().all(|m| m.visible));
 
     // M2: transitioning from a populated scene to an empty scene clears ground shadow state.
-    assert!(renderer.ground.has_scene_shadow());
+    assert!(renderer.lighting.ground.has_scene_shadow());
     let empty_scene = js_obj([("revision", 2.into()), ("theme", "light".into())]);
     assert!(renderer.set_scene(empty_scene.into()).unwrap());
-    assert!(!renderer.ground.has_scene_shadow());
+    assert!(!renderer.lighting.ground.has_scene_shadow());
     renderer.dispose();
 }
 
@@ -2345,25 +2433,38 @@ fn template_batching_fingerprints_and_per_template_edges_match_inline_and_direct
         .set_state(js_obj([("mode", "hybrid".into())]).into())
         .unwrap();
 
-    assert_eq!(templated.batches.len(), 1);
-    assert_eq!(inline.batches.len(), 1);
+    assert_eq!(templated.scene.batches.len(), 1);
+    assert_eq!(inline.scene.batches.len(), 1);
     assert_eq!(
-        templated.batches[0].all_triangles.len(),
-        inline.batches[0].all_triangles.len()
+        templated.scene.batches[0].all_triangles.len(),
+        inline.scene.batches[0].all_triangles.len()
     );
     // O(1) Rc sharing: RenderTriangles::Ready points directly to MeshBatch::all_triangles.
     assert_eq!(
-        templated.batches[0].render_object.triangles().as_ptr(),
-        templated.batches[0].all_triangles.as_ptr()
+        templated.scene.batches[0]
+            .render_object
+            .triangles()
+            .as_ptr(),
+        templated.scene.batches[0].all_triangles.as_ptr()
     );
     assert_eq!(
-        templated.batches[0].render_object.local_aabb,
-        inline.batches[0].render_object.local_aabb
+        templated.scene.batches[0].render_object.local_aabb,
+        inline.scene.batches[0].render_object.local_aabb
     );
-    assert!(templated.batches[0].render_object.edges.is_some());
+    assert!(templated.scene.batches[0].render_object.edges.is_some());
     assert_eq!(
-        canonical_edge_set(templated.batches[0].all_edge_segments.as_deref().unwrap()),
-        canonical_edge_set(inline.batches[0].all_edge_segments.as_deref().unwrap())
+        canonical_edge_set(
+            templated.scene.batches[0]
+                .all_edge_segments
+                .as_deref()
+                .unwrap()
+        ),
+        canonical_edge_set(
+            inline.scene.batches[0]
+                .all_edge_segments
+                .as_deref()
+                .unwrap()
+        )
     );
     templated.dispose();
     inline.dispose();
@@ -2468,6 +2569,7 @@ fn covered_pick_only_board_stays_unexpanded_and_contact_shadow_matches_unfiltere
 
     // Board body is PickOnly; because bottom covered it, its PickOnly triangles were never expanded!
     let pcb = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "pcb" && is_board_body(&o.id, &o.groups))
@@ -2485,7 +2587,7 @@ fn covered_pick_only_board_stays_unexpanded_and_contact_shadow_matches_unfiltere
     );
 
     // Compare ground.shadow_grid() bit-for-bit against unfiltered rasterization of all casters.
-    let rect = renderer.ground.shadow_rect();
+    let rect = renderer.lighting.ground.shadow_rect();
     let expected_raster = crate::contact_shadow::ShadowRaster::new(-3.0, rect, 128);
     let mut expected_grid = vec![0.0_f32; 128 * 128];
     for obj in renderer
@@ -2507,6 +2609,7 @@ fn covered_pick_only_board_stays_unexpanded_and_contact_shadow_matches_unfiltere
     );
     assert!(
         renderer
+            .lighting
             .ground
             .shadow_grid()
             .iter()
@@ -2522,7 +2625,7 @@ fn warm_programs_covers_no_shadow_live_preview_section_and_wireframe_without_rec
     let mut renderer = new_renderer();
     renderer.resize(160, 120);
     renderer.warm_programs().unwrap();
-    let warmed_count = renderer.context.programs.read().unwrap().len();
+    let warmed_count = renderer.gpu.context.programs.read().unwrap().len();
     assert!(warmed_count > 0);
 
     let scene = js_obj([
@@ -2545,7 +2648,7 @@ fn warm_programs_covers_no_shadow_live_preview_section_and_wireframe_without_rec
     ]);
     assert!(renderer.set_scene(scene.into()).unwrap());
     renderer.render().unwrap();
-    let after_shadowed = renderer.context.programs.read().unwrap().len();
+    let after_shadowed = renderer.gpu.context.programs.read().unwrap().len();
     assert_eq!(
         after_shadowed, warmed_count,
         "shadowed render compiled extra program"
@@ -2556,7 +2659,7 @@ fn warm_programs_covers_no_shadow_live_preview_section_and_wireframe_without_rec
     renderer.set_live_preview(frame.into()).unwrap();
     renderer.render().unwrap();
     assert_eq!(
-        renderer.context.programs.read().unwrap().len(),
+        renderer.gpu.context.programs.read().unwrap().len(),
         after_shadowed,
         "live preview must reuse pre-warmed no-shadow programs"
     );
@@ -2568,7 +2671,7 @@ fn warm_programs_covers_no_shadow_live_preview_section_and_wireframe_without_rec
         .unwrap();
     renderer.render().unwrap();
     assert_eq!(
-        renderer.context.programs.read().unwrap().len(),
+        renderer.gpu.context.programs.read().unwrap().len(),
         after_shadowed,
         "section view must reuse pre-warmed no-shadow programs"
     );
@@ -2578,7 +2681,7 @@ fn warm_programs_covers_no_shadow_live_preview_section_and_wireframe_without_rec
         .unwrap();
     renderer.render().unwrap();
     assert_eq!(
-        renderer.context.programs.read().unwrap().len(),
+        renderer.gpu.context.programs.read().unwrap().len(),
         after_shadowed,
         "wireframe mode must reuse pre-warmed no-shadow programs"
     );
@@ -2618,7 +2721,7 @@ fn pick_leaves_aabb_missed_and_occluded_pick_only_objects_unexpanded() {
     renderer.view("top");
 
     let assert_pick_only_unexpanded = |renderer: &Renderer, msg: &str| {
-        for obj in renderer.objects.iter().filter(|o| o.id == "pcb") {
+        for obj in renderer.scene.objects.iter().filter(|o| o.id == "pcb") {
             if let RenderTriangles::PickOnly(_, cell) = &obj.triangles {
                 assert!(cell.get().is_none(), "{msg}");
             }
@@ -2693,7 +2796,12 @@ fn material_only_update_on_unbatched_vertex_colored_template_keeps_white_albedo(
             .set_scene(make_scene("#ff0000", "#00ff00").into())
             .unwrap()
     );
-    let part_a_initial = renderer.objects.iter().find(|o| o.id == "part-a").unwrap();
+    let part_a_initial = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "part-a")
+        .unwrap();
     assert_eq!(part_a_initial.base_color, Srgba::WHITE);
 
     // Material-only update reuses the uploaded GPU mesh without materializing
@@ -2703,7 +2811,12 @@ fn material_only_update_on_unbatched_vertex_colored_template_keeps_white_albedo(
             .set_scene(make_scene("#112233", "#00ff00").into())
             .unwrap()
     );
-    let part_a = renderer.objects.iter().find(|o| o.id == "part-a").unwrap();
+    let part_a = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "part-a")
+        .unwrap();
     assert_eq!(part_a.base_color, Srgba::WHITE);
     assert_eq!(part_a.object.material.physical.albedo, Srgba::WHITE);
     renderer.dispose();
@@ -2715,7 +2828,7 @@ fn reset_warm_scene_clears_synthetic_ground_state() {
     renderer.resize(320, 240);
     renderer.warm_programs().unwrap();
     assert!(
-        !renderer.ground.has_scene_shadow(),
+        !renderer.lighting.ground.has_scene_shadow(),
         "warm_programs reset must clear synthetic ground placement and shadow keys"
     );
     renderer.dispose();
@@ -2820,7 +2933,12 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         .unwrap();
     assert!(renderer.set_scene(scene.into()).unwrap());
 
-    let plate_obj = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate_obj = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     if let RenderTriangles::PickOnly(_, cell) = &plate_obj.triangles {
         assert!(
             cell.get().is_none(),
@@ -2859,6 +2977,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
     assert_eq!(edges.ends[1], [5.0, 5.0, 1.0 + expected_z_offset]);
 
     let extended_obj = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "extended")
@@ -2871,6 +2990,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
     );
 
     let lined_obj = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "top-case")
@@ -2879,7 +2999,12 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
     assert!(lined_obj.edges.is_none());
     assert!(!lined_obj.edges_pending);
 
-    let foam_obj = renderer.objects.iter().find(|o| o.id == "foam").unwrap();
+    let foam_obj = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "foam")
+        .unwrap();
     assert!(foam_obj.edges.is_none());
     assert!(!foam_obj.edges_pending);
     if let RenderTriangles::PickOnly(_, cell) = &foam_obj.triangles {
@@ -2910,7 +3035,12 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         ("upsertBodies", js_arr([updated_plate.into()]).into()),
     ]);
     assert!(renderer.patch_bodies(patch_changed.into()).unwrap());
-    let plate_after_patch = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate_after_patch = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert_eq!(
         plate_after_patch
             .precomputed_edges
@@ -2951,7 +3081,12 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         ("upsertBodies", js_arr([cleared_plate.into()]).into()),
     ]);
     assert!(renderer.patch_bodies(patch_empty.into()).unwrap());
-    let plate_empty = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate_empty = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert!(
         plate_empty.edges.is_none(),
         "transitioning precomputed edges to empty must clear stale GPU EdgeInstances"
@@ -2968,7 +3103,12 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         ("bodies", js_arr([omitted_plate.into()]).into()),
     ]);
     assert!(renderer.set_scene(full_scene_omitted.into()).unwrap());
-    let plate_omitted = renderer.objects.iter().find(|o| o.id == "plate").unwrap();
+    let plate_omitted = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "plate")
+        .unwrap();
     assert!(plate_omitted.precomputed_edges.is_none());
     assert!(
         plate_omitted.edges.is_some(),
@@ -3072,6 +3212,7 @@ fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpand
     assert!(renderer.set_scene(scene.into()).unwrap());
 
     let pcb = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "pcb" && is_board_body(&o.id, &o.groups))
@@ -3090,7 +3231,7 @@ fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpand
         "uncovered dense pcb should cache a 128x128 ShadowFootprint"
     );
 
-    let rect = renderer.ground.shadow_rect();
+    let rect = renderer.lighting.ground.shadow_rect();
     let expected_raster = crate::contact_shadow::ShadowRaster::new(-1.6, rect, 128);
     let mut expected_grid = vec![0.0_f32; 128 * 128];
     let pose = pcb.world_transform();
@@ -3107,6 +3248,7 @@ fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpand
     );
     assert!(
         renderer
+            .lighting
             .ground
             .shadow_grid()
             .iter()
@@ -3195,13 +3337,13 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
     ]);
     assert!(renderer.set_scene(scene.into()).unwrap());
     assert_eq!(
-        renderer.batches.len(),
+        renderer.scene.batches.len(),
         1,
         "repeated procedural switch housings should batch into 1 MeshBatch even with empty mechanicalStack"
     );
-    assert_eq!(renderer.batches[0].members.len(), 9);
+    assert_eq!(renderer.scene.batches[0].members.len(), 9);
     assert!(
-        !renderer.batches[0]
+        !renderer.scene.batches[0]
             .render_object
             .groups
             .iter()
@@ -3209,7 +3351,7 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
         "empty-stack ComponentBody batch must not gain Models group"
     );
     assert!(
-        renderer.objects.iter().any(|o| o.id == "unique-sw"),
+        renderer.scene.objects.iter().any(|o| o.id == "unique-sw"),
         "singleton body must stay unbatched"
     );
 
@@ -3228,30 +3370,30 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
     renderer
         .set_state(js_obj([("hidden", js_arr(["Models".into()]).into())]).into())
         .unwrap();
-    assert!(renderer.batches[0].render_object.visible);
+    assert!(renderer.scene.batches[0].render_object.visible);
     assert_eq!(pick_world(&renderer, c0x, c0y, 2.5).as_deref(), Some("sw0"));
 
     // Selecting one batched switch tints only that override; selecting "Models" tints nothing.
     renderer
         .set_state(js_obj([("selectedIds", js_arr(["Models".into()]).into())]).into())
         .unwrap();
-    assert!(renderer.batches[0].overrides.is_empty());
+    assert!(renderer.scene.batches[0].overrides.is_empty());
 
     renderer
         .set_state(js_obj([("selectedIds", js_arr(["sw2".into()]).into())]).into())
         .unwrap();
-    assert_eq!(renderer.batches[0].overrides.len(), 1);
-    let ov = renderer.batches[0].overrides.values().next().unwrap();
+    assert_eq!(renderer.scene.batches[0].overrides.len(), 1);
+    let ov = renderer.scene.batches[0].overrides.values().next().unwrap();
     assert_eq!(ov.id, "sw2");
     assert_ne!(ov.object.material.physical.albedo, ov.base_color);
     assert_eq!(
-        renderer.batches[0]
+        renderer.scene.batches[0]
             .render_object
             .object
             .material
             .physical
             .albedo,
-        renderer.batches[0].render_object.base_color
+        renderer.scene.batches[0].render_object.base_color
     );
 
     // Clear selection and verify live preview drag masking works on empty-stack ComponentBody batch.
@@ -3260,7 +3402,7 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
         .unwrap();
     let frame = js_frame(&["sw0"], &js_translation_matrices(1, 0., 25., 0.));
     renderer.set_live_preview(frame.into()).unwrap();
-    assert_eq!(renderer.batches[0].overrides.len(), 1);
+    assert_eq!(renderer.scene.batches[0].overrides.len(), 1);
     assert_ne!(pick_world(&renderer, c0x, c0y, 2.5).as_deref(), Some("sw0"));
     assert_eq!(
         pick_world(&renderer, c0x, c0y + 25.0, 2.5).as_deref(),
@@ -3281,7 +3423,7 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
     ]);
     assert!(renderer.patch_bodies(patch.into()).unwrap());
     assert!(
-        renderer.objects.iter().any(|o| o.id == "sw0"),
+        renderer.scene.objects.iter().any(|o| o.id == "sw0"),
         "member promoted to named stack layer must leave ComponentBody batch"
     );
     renderer.dispose();
@@ -3460,6 +3602,7 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
     );
     // Verify packed explosion_group ("g1") and empty color fallback were unpacked accurately.
     let b_last = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "b_last")
@@ -3472,6 +3615,7 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
         Some("g1")
     );
     let b_first = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "b_first")
@@ -3991,6 +4135,7 @@ fn prebuilt_board_duplicate_print_layers_merge_raw_geometry_and_stay_pickable() 
 
     // Both disjoint print layers must merge into one Copper F.Cu object holding all 4 triangles.
     let copper: Vec<_> = renderer
+        .scene
         .objects
         .iter()
         .filter(|o| o.groups.iter().any(|g| g == "F.Cu"))
@@ -4120,6 +4265,7 @@ fn partially_covered_prebuilt_board_caches_shadow_footprint_for_reuse() {
     renderer.render().expect("render");
 
     let pcb = renderer
+        .scene
         .objects
         .iter()
         .find(|o| o.id == "pcb" && o.shadow_caps.is_some())

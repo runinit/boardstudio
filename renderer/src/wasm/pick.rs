@@ -275,7 +275,7 @@ mod renderer {
             direction: Vec3,
             max_t: f32,
         ) -> Vec<PickCandidate<'_>> {
-            let (view, amount) = (&self.state.view, self.state.explode_amount);
+            let (view, amount) = (&self.scene.state.view, self.scene.state.explode_amount);
             let mut candidates = Vec::new();
             for object in self.pickable_objects() {
                 let offset = exploded_view_offset(view, object.explode, amount);
@@ -292,7 +292,12 @@ mod renderer {
                     });
                 }
             }
-            for batch in self.batches.iter().filter(|b| b.render_object.visible) {
+            for batch in self
+                .scene
+                .batches
+                .iter()
+                .filter(|b| b.render_object.visible)
+            {
                 let offset = exploded_view_offset(view, batch.explode, amount);
                 let Some(ray) = LocalRay::new(origin, direction, batch.base_transform, offset)
                 else {

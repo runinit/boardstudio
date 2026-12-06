@@ -955,82 +955,23 @@ impl Material for SectionMaterial {
     }
 }
 
-#[wasm_bindgen]
-pub struct Renderer {
+struct GpuResources {
     context: three_d::core::Context,
     gl: WebGl2RenderingContext,
-    camera: Camera,
-    light: DirectionalLight,
-    directional_shadow_key: Option<u64>,
-    /// Key the directional map should show once flushed; the 1024px depth
-    /// pass itself runs lazily at the top of `render()`.
-    desired_directional_shadow_key: Option<u64>,
-    /// True while the GPU map lags `desired_directional_shadow_key`.
-    directional_shadow_dirty: bool,
-    fill: DirectionalLight,
-    rim: DirectionalLight,
-    state: DisplayState,
-    ambient: AmbientLight,
-    objects: Vec<RenderObject>,
-    batches: Vec<MeshBatch>,
-    handles: Vec<RenderObject>,
     section_plane: Gm<Mesh, SectionMaterial>,
-    ground: GroundStage,
-    legends: Option<LegendBatch>,
     legend_program: Option<Program>,
     supersample: Option<SupersamplePass>,
     max_texture_size: Option<u32>,
-    width: u32,
-    height: u32,
-    target: Vec3,
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
-    fov_y_degrees: f32,
-    bounds_center: Vec3,
-    bounds_radius: f32,
-    focused_ids: Vec<String>,
-    revision: u64,
-    /// Accepted board context a live outline drag re-tessellates against.
-    board_base: Option<BoardBaseContext>,
-    mechanical_stack: Vec<StackLayerInput>,
-    /// Live outline-drag board body and selection stroke. While present they
-    /// replace the accepted board body and its print layers (`scene_objects`).
-    transient_board: Option<Vec<RenderObject>>,
-    transient_board_fingerprint: Option<u64>,
-    /// Transient live-drag proxy meshes, rendered with the scene but never
-    /// picked, focused, or counted in scene bounds.
-    proxies: Vec<RenderObject>,
-    /// Live interference tint overrides by render-object id, applied over
-    /// saved/selection colours at state-application time.
-    live_highlights: std::collections::HashMap<String, Srgba>,
-    live_preview_active: bool,
-    /// Section clip last applied by `apply_state`, reused for transient objects
-    /// so a drag frame never rescans every triangle for the section plane.
-    section_clip: Option<Vec4>,
     /// Cached vertex shader for `WorldLines`, built once so uploads never allocate a dummy mesh.
     line_vertex_shader: String,
     /// Corner/index buffers shared by every instanced edge object.
     edge_template: Rc<EdgeTemplate>,
-    /// Set once an explicit pose, preset, orbit, pan or zoom places the camera, so a
-    /// `keepCamera` scene that replaces an empty one keeps that pose instead of
-    /// re-fitting (the 2D<->3D morph places its pose before the first scene lands).
-    camera_placed: bool,
     /// Tracks whether the first `render()` call has completed (for `bs:first_draw`).
     has_rendered: bool,
-    /// Set by `resetView` so a subsequent `setState({})` still forces a full
-    /// refresh instead of short-circuiting on default `DisplayState` equality.
-    state_dirty: bool,
-    /// Monotonic accepted-scene pick order assigned to standalone objects,
-    /// batch members, and incrementally upserted bodies.
-    next_scene_order: usize,
 }
 
-#[wasm_bindgen]
-impl Renderer {
-    #[wasm_bindgen(constructor)]
-    pub fn new(canvas: HtmlCanvasElement) -> Result<Renderer, JsValue> {
-        let _span = PerfSpan::new("bs:renderer_new");
+impl GpuResources {
+    fn new(canvas: HtmlCanvasElement) -> Result<Self, JsValue> {
         let options = Object::new();
         Reflect::set(&options, &JsValue::from_str("alpha"), &JsValue::TRUE)?;
         Reflect::set(&options, &JsValue::from_str("antialias"), &JsValue::TRUE)?;
@@ -1052,8 +993,6 @@ impl Renderer {
         )]
         let context = three_d::core::Context::from_gl_context(Arc::new(low_level))
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        let viewport = Viewport::new_at_origo(1, 1);
-        let ground = GroundStage::new(&context);
         let line_vertex_shader = Mesh::new(
             &context,
             &CpuMesh {
@@ -1065,109 +1004,40 @@ impl Renderer {
         )
         .vertex_shader_source();
         let edge_template = Rc::new(EdgeTemplate::new(&context));
-        let mut renderer = Renderer {
-            light: DirectionalLight::new(
+        let section_plane = {
+            let mut material = PhysicalMaterial::new_transparent(
                 &context,
-                2.35,
-                Srgba::WHITE,
-                Vec3::new(-0.42, 0.48, -0.77).normalize(),
-            ),
-            directional_shadow_key: None,
-            desired_directional_shadow_key: None,
-            directional_shadow_dirty: false,
-            fill: DirectionalLight::new(
-                &context,
-                0.58,
-                Srgba::new(190, 206, 255, 255),
-                Vec3::new(0.62, -0.52, -0.58).normalize(),
-            ),
-            rim: DirectionalLight::new(
-                &context,
-                0.45,
-                Srgba::new(235, 242, 255, 255),
-                Vec3::new(0.15, -0.82, 0.55).normalize(),
-            ),
-            ambient: AmbientLight::new(&context, 0.36, Srgba::WHITE),
-            state: DisplayState::default(),
-            camera: Camera::new_perspective(
-                viewport,
-                Vec3::new(40.0, 40.0, 30.0),
-                Vec3::new(0.0, 0.0, 0.0),
-                Vec3::new(0.0, 0.0, 1.0),
-                three_d::radians(FOV_Y_DEGREES.to_radians()),
-                0.01,
-                100_000.0,
-            ),
-            section_plane: {
-                let mut material = PhysicalMaterial::new_transparent(
-                    &context,
-                    &CpuMaterial {
-                        albedo: Srgba::new(92, 165, 235, 55),
-                        roughness: 1.,
-                        ..CpuMaterial::default()
-                    },
-                );
-                material.render_states.cull = Cull::None;
-                material.render_states.write_mask = three_d::WriteMask::COLOR;
-                Gm::new(
-                    Mesh::new(&context, &CpuMesh::square()),
-                    SectionMaterial {
-                        physical: material,
-                        section: None,
-                        depth_only: false,
-                    },
-                )
-            },
-            ground,
-            legends: None,
+                &CpuMaterial {
+                    albedo: Srgba::new(92, 165, 235, 55),
+                    roughness: 1.,
+                    ..CpuMaterial::default()
+                },
+            );
+            material.render_states.cull = Cull::None;
+            material.render_states.write_mask = three_d::WriteMask::COLOR;
+            Gm::new(
+                Mesh::new(&context, &CpuMesh::square()),
+                SectionMaterial {
+                    physical: material,
+                    section: None,
+                    depth_only: false,
+                },
+            )
+        };
+        Ok(Self {
+            context,
+            gl,
+            section_plane,
             legend_program: None,
             supersample: None,
             max_texture_size,
-            context,
-            gl,
-            objects: Vec::new(),
-            batches: Vec::new(),
-            handles: Vec::new(),
-            width: 1,
-            height: 1,
-            target: Vec3::new(0.0, 0.0, 0.0),
-            yaw: 0.78,
-            pitch: 0.55,
-            distance: 100.0,
-            fov_y_degrees: FOV_Y_DEGREES,
-            bounds_center: Vec3::new(0.0, 0.0, 0.0),
-            bounds_radius: 1.0,
-            focused_ids: Vec::new(),
-            revision: 0,
-            board_base: None,
-            mechanical_stack: Vec::new(),
-            transient_board: None,
-            transient_board_fingerprint: None,
-            proxies: Vec::new(),
-            live_highlights: std::collections::HashMap::new(),
-            live_preview_active: false,
-            section_clip: None,
             line_vertex_shader,
             edge_template,
-            camera_placed: false,
             has_rendered: false,
-            state_dirty: false,
-            next_scene_order: 0,
-        };
-        renderer.update_camera();
-        Ok(renderer)
+        })
     }
 
-    #[wasm_bindgen(js_name = resize)]
-    pub fn resize(&mut self, width: u32, height: u32) {
-        let (width, height) = (width.max(1), height.max(1));
-        if (self.width, self.height) == (width, height) {
-            return;
-        }
-        self.width = width;
-        self.height = height;
-        self.camera
-            .set_viewport(Viewport::new_at_origo(self.width, self.height));
+    fn resize_supersample(&mut self, width: u32, height: u32) {
         if self
             .supersample
             .as_mut()
@@ -1193,6 +1063,362 @@ impl Renderer {
         }
     }
 
+    fn dispose(&mut self) {
+        self.supersample = None;
+        // Cached Programs hold cloned Contexts. Empty the cache to break that
+        // ownership cycle before the renderer's final Context is dropped.
+        if let Ok(mut programs) = self.context.programs.write() {
+            programs.clear();
+        }
+    }
+}
+
+struct CameraRig {
+    camera: Camera,
+    width: u32,
+    height: u32,
+    target: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    fov_y_degrees: f32,
+    bounds_center: Vec3,
+    bounds_radius: f32,
+    /// Set once an explicit pose, preset, orbit, pan or zoom places the camera, so a
+    /// `keepCamera` scene that replaces an empty one keeps that pose instead of
+    /// re-fitting (the 2D<->3D morph places its pose before the first scene lands).
+    camera_placed: bool,
+}
+
+impl CameraRig {
+    fn new(viewport: Viewport) -> Self {
+        let mut rig = Self {
+            camera: Camera::new_perspective(
+                viewport,
+                Vec3::new(40.0, 40.0, 30.0),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                three_d::radians(FOV_Y_DEGREES.to_radians()),
+                0.01,
+                100_000.0,
+            ),
+            width: 1,
+            height: 1,
+            target: Vec3::new(0.0, 0.0, 0.0),
+            yaw: 0.78,
+            pitch: 0.55,
+            distance: 100.0,
+            fov_y_degrees: FOV_Y_DEGREES,
+            bounds_center: Vec3::new(0.0, 0.0, 0.0),
+            bounds_radius: 1.0,
+            camera_placed: false,
+        };
+        rig.update();
+        rig
+    }
+
+    fn update(&mut self) {
+        let horizontal = self.pitch.cos();
+        let direction = Vec3::new(
+            self.yaw.cos() * horizontal,
+            self.yaw.sin() * horizontal,
+            self.pitch.sin(),
+        );
+        let [ux, uy, uz] = crate::math::camera_up_for_angles(self.yaw, self.pitch);
+        let up = Vec3::new(ux, uy, uz);
+        let radius = self.bounds_radius.max(0.1);
+        let extent = radius * 1.5 + (self.target - self.bounds_center).magnitude();
+        let near = (self.distance - extent).max(radius * 0.001).max(0.01);
+        let far = (self.distance + extent).max(near + radius);
+        self.camera = Camera::new_perspective(
+            Viewport::new_at_origo(self.width, self.height),
+            self.target + direction * self.distance,
+            self.target,
+            up,
+            three_d::radians(self.fov_y_degrees.to_radians()),
+            near,
+            far,
+        );
+    }
+
+    fn ray(&self, x: f32, y: f32) -> (Vec3, Vec3) {
+        let inverse = (self.camera.projection() * self.camera.view())
+            .invert()
+            .unwrap_or_else(Mat4::identity);
+        let point = |z| {
+            let p = inverse
+                * Vec4::new(
+                    2. * x / self.width as f32 - 1.,
+                    1. - 2. * y / self.height as f32,
+                    z,
+                    1.,
+                );
+            p.truncate() / p.w
+        };
+        let start = point(-1.);
+        (start, (point(1.) - start).normalize())
+    }
+
+    fn set_bounds(&mut self, low: Vec3, high: Vec3) {
+        if low.x.is_finite() {
+            self.bounds_center = (low + high) / 2.0;
+            self.bounds_radius = ((high - low).magnitude() / 2.0).max(0.1);
+        }
+    }
+
+    fn fit_bounds(&mut self, low: Vec3, high: Vec3) {
+        self.set_bounds(low, high);
+        self.target = self.bounds_center;
+        self.distance = frame_distance(self.width, self.height, self.bounds_radius, 1.16);
+        self.yaw = 0.78;
+        self.pitch = 0.55;
+        self.fov_y_degrees = FOV_Y_DEGREES;
+        self.update();
+    }
+
+    fn pose(&self) -> Vec<f32> {
+        vec![
+            self.target.x,
+            self.target.y,
+            self.target.z,
+            self.yaw,
+            self.pitch,
+            self.distance,
+            self.fov_y_degrees,
+        ]
+    }
+
+    fn apply_view(&mut self, preset: &str) -> bool {
+        if let Some((target, yaw, pitch, distance, fov)) =
+            crate::math::parse_camera_pose_command(preset)
+        {
+            self.camera_placed = true;
+            self.target = Vec3::new(target[0], target[1], target[2]);
+            self.yaw = yaw;
+            self.pitch = pitch;
+            self.distance = distance;
+            self.fov_y_degrees = fov;
+            self.update();
+            return true;
+        }
+        match preset {
+            "top" => {
+                self.yaw = -std::f32::consts::FRAC_PI_2;
+                self.pitch = 1.56;
+                self.target = self.bounds_center;
+                self.fov_y_degrees = FOV_Y_DEGREES;
+            }
+            "bottom" => {
+                self.yaw = std::f32::consts::FRAC_PI_2;
+                self.pitch = -1.56;
+                self.target = self.bounds_center;
+                self.fov_y_degrees = FOV_Y_DEGREES;
+            }
+            "isometric" => {
+                self.yaw = 0.78;
+                self.pitch = 0.55;
+                self.target = self.bounds_center;
+                self.fov_y_degrees = FOV_Y_DEGREES;
+            }
+            _ => return false,
+        }
+        self.camera_placed = true;
+        self.update();
+        true
+    }
+
+    fn orbit(&mut self, delta_x: f32, delta_y: f32) {
+        self.camera_placed = true;
+        self.yaw -= delta_x * 0.006;
+        self.pitch = (self.pitch + delta_y * 0.006).clamp(-1.55, 1.55);
+        self.update();
+    }
+
+    fn pan(&mut self, delta_x: f32, delta_y: f32) {
+        let delta = camera_pan_delta(
+            self.yaw,
+            self.pitch,
+            self.distance,
+            self.fov_y_degrees,
+            self.height as f32,
+            delta_x,
+            delta_y,
+        );
+        if delta == [0.0; 3] {
+            return;
+        }
+        let target = self.target + Vec3::from(delta);
+        let offset = target - self.bounds_center;
+        let magnitude = offset.magnitude();
+        if !magnitude.is_finite() {
+            return;
+        }
+        let limit = self.bounds_radius.max(1.0) * 50.0;
+        self.target = if magnitude > limit {
+            self.bounds_center + offset * (limit / magnitude)
+        } else {
+            target
+        };
+        self.camera_placed = true;
+        self.update();
+    }
+
+    fn zoom(&mut self, factor: f32) {
+        if factor.is_finite() && factor > 0.0 {
+            self.camera_placed = true;
+            self.distance = (self.distance * factor)
+                .clamp(self.bounds_radius * 0.08, self.bounds_radius * 100.0);
+            self.update();
+        }
+    }
+
+    fn reset_warm_bounds(&mut self) {
+        self.bounds_center = Vec3::new(0.0, 0.0, 0.0);
+        self.bounds_radius = 1.0;
+        self.camera_placed = false;
+    }
+}
+
+struct LightingAndShadows {
+    light: DirectionalLight,
+    fill: DirectionalLight,
+    rim: DirectionalLight,
+    ambient: AmbientLight,
+    ground: GroundStage,
+    directional_shadow_key: Option<u64>,
+    /// Key the directional map should show once flushed; the 1024px depth
+    /// pass itself runs lazily at the top of `render()`.
+    desired_directional_shadow_key: Option<u64>,
+    /// True while the GPU map lags `desired_directional_shadow_key`.
+    directional_shadow_dirty: bool,
+}
+
+impl LightingAndShadows {
+    fn new(context: &three_d::core::Context) -> Self {
+        Self {
+            light: DirectionalLight::new(
+                context,
+                2.35,
+                Srgba::WHITE,
+                Vec3::new(-0.42, 0.48, -0.77).normalize(),
+            ),
+            fill: DirectionalLight::new(
+                context,
+                0.58,
+                Srgba::new(190, 206, 255, 255),
+                Vec3::new(0.62, -0.52, -0.58).normalize(),
+            ),
+            rim: DirectionalLight::new(
+                context,
+                0.45,
+                Srgba::new(235, 242, 255, 255),
+                Vec3::new(0.15, -0.82, 0.55).normalize(),
+            ),
+            ambient: AmbientLight::new(context, 0.36, Srgba::WHITE),
+            ground: GroundStage::new(context),
+            directional_shadow_key: None,
+            desired_directional_shadow_key: None,
+            directional_shadow_dirty: false,
+        }
+    }
+
+    fn lights(&self) -> [&dyn three_d::Light; 4] {
+        [&self.light, &self.fill, &self.rim, &self.ambient]
+    }
+
+    fn clear_shadows(&mut self) {
+        self.light.clear_shadow_map();
+        self.directional_shadow_key = None;
+        self.desired_directional_shadow_key = None;
+        self.directional_shadow_dirty = false;
+    }
+}
+
+#[derive(Default)]
+struct SceneStore {
+    state: DisplayState,
+    /// Set by `resetView` so a subsequent `setState({})` still forces a full
+    /// refresh instead of short-circuiting on default `DisplayState` equality.
+    state_dirty: bool,
+    revision: u64,
+    objects: Vec<RenderObject>,
+    batches: Vec<MeshBatch>,
+    handles: Vec<RenderObject>,
+    legends: Option<LegendBatch>,
+    focused_ids: Vec<String>,
+    /// Accepted board context a live outline drag re-tessellates against.
+    board_base: Option<BoardBaseContext>,
+    mechanical_stack: Vec<StackLayerInput>,
+    /// Section clip last applied by `apply_state`, reused for transient objects
+    /// so a drag frame never rescans every triangle for the section plane.
+    section_clip: Option<Vec4>,
+    /// Monotonic accepted-scene pick order assigned to standalone objects,
+    /// batch members, and incrementally upserted bodies.
+    next_scene_order: usize,
+}
+
+#[derive(Default)]
+struct LivePreviewState {
+    /// Live outline-drag board body and selection stroke. While present they
+    /// replace the accepted board body and its print layers (`scene_objects`).
+    transient_board: Option<Vec<RenderObject>>,
+    transient_board_fingerprint: Option<u64>,
+    /// Transient live-drag proxy meshes, rendered with the scene but never
+    /// picked, focused, or counted in scene bounds.
+    proxies: Vec<RenderObject>,
+    /// Live interference tint overrides by render-object id, applied over
+    /// saved/selection colours at state-application time.
+    live_highlights: std::collections::HashMap<String, Srgba>,
+    live_preview_active: bool,
+}
+
+impl LivePreviewState {
+    fn clear_transient_board(&mut self) {
+        self.transient_board = None;
+        self.transient_board_fingerprint = None;
+    }
+}
+
+#[wasm_bindgen]
+pub struct Renderer {
+    gpu: GpuResources,
+    camera_rig: CameraRig,
+    lighting: LightingAndShadows,
+    scene: SceneStore,
+    live_preview: LivePreviewState,
+}
+
+#[wasm_bindgen]
+impl Renderer {
+    #[wasm_bindgen(constructor)]
+    pub fn new(canvas: HtmlCanvasElement) -> Result<Renderer, JsValue> {
+        let _span = PerfSpan::new("bs:renderer_new");
+        let gpu = GpuResources::new(canvas)?;
+        let lighting = LightingAndShadows::new(&gpu.context);
+        let camera_rig = CameraRig::new(Viewport::new_at_origo(1, 1));
+        Ok(Renderer {
+            gpu,
+            camera_rig,
+            lighting,
+            scene: SceneStore::default(),
+            live_preview: LivePreviewState::default(),
+        })
+    }
+
+    #[wasm_bindgen(js_name = resize)]
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let (width, height) = (width.max(1), height.max(1));
+        if (self.camera_rig.width, self.camera_rig.height) == (width, height) {
+            return;
+        }
+        self.camera_rig.width = width;
+        self.camera_rig.height = height;
+        self.camera_rig
+            .camera
+            .set_viewport(Viewport::new_at_origo(width, height));
+        self.gpu.resize_supersample(width, height);
+    }
+
     #[wasm_bindgen(js_name = setScene)]
     pub fn set_scene(&mut self, value: JsValue) -> Result<bool, JsValue> {
         self.submit_scene(value, false)
@@ -1206,7 +1432,7 @@ impl Renderer {
         value: JsValue,
         base_revision: f64,
     ) -> Result<bool, JsValue> {
-        if base_revision != self.revision as f64 {
+        if base_revision != self.scene.revision as f64 {
             return Ok(false);
         }
         self.submit_scene(value, true)
@@ -1219,7 +1445,7 @@ impl Renderer {
             serde_wasm_bindgen::from_value(value)
                 .map_err(|error| JsValue::from_str(&format!("Invalid 3D scene: {error}")))?
         };
-        if is_stale_scene_revision(self.revision, input.revision) {
+        if is_stale_scene_revision(self.scene.revision, input.revision) {
             return Ok(false);
         }
         let requested = input.models.iter().filter(|model| model.retain).count();
@@ -1249,7 +1475,7 @@ impl Renderer {
         let _span = PerfSpan::new("bs:patch_bodies");
         let input: BodyPatchInput = serde_wasm_bindgen::from_value(value)
             .map_err(|error| JsValue::from_str(&format!("Invalid 3D body patch: {error}")))?;
-        if is_stale_scene_revision(self.revision, input.revision) {
+        if is_stale_scene_revision(self.scene.revision, input.revision) {
             return Ok(false);
         }
         self.accept_body_patch(input)
@@ -1259,13 +1485,13 @@ impl Renderer {
     pub fn set_state(&mut self, value: JsValue) -> Result<(), JsValue> {
         let next: DisplayState =
             serde_wasm_bindgen::from_value(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        if !self.state_dirty && self.state == next {
+        if !self.scene.state_dirty && self.scene.state == next {
             return Ok(());
         }
         // Selection/tint-only updates cannot move shadow casters unless a
         // deferred `resetView` invalidated the applied display state.
-        let shadows_kept = !self.state_dirty && self.state.shadow_set_unchanged(&next);
-        self.state = next;
+        let shadows_kept = !self.scene.state_dirty && self.scene.state.shadow_set_unchanged(&next);
+        self.scene.state = next;
         if shadows_kept {
             self.apply_state_no_shadows();
         } else {
@@ -1316,20 +1542,17 @@ impl Renderer {
         let proxy_objects = match input.proxies {
             Some(proxies) => Some(build_live_proxies(
                 proxies,
-                &self.state.theme,
-                &self.mechanical_stack,
+                &self.scene.state.theme,
+                &self.scene.mechanical_stack,
             )?),
             None => None,
         };
         match input.board_outline {
             Some(outline) => self.set_transient_board(outline)?,
-            None => {
-                self.transient_board = None;
-                self.transient_board_fingerprint = None;
-            }
+            None => self.live_preview.clear_transient_board(),
         }
-        let tints_changed = !self.live_highlights.is_empty() || !highlights.is_empty();
-        self.live_highlights = highlights;
+        let tints_changed = !self.live_preview.live_highlights.is_empty() || !highlights.is_empty();
+        self.live_preview.live_highlights = highlights;
         if let Some(objects) = proxy_objects {
             self.replace_proxies(objects);
         }
@@ -1339,8 +1562,8 @@ impl Renderer {
         if tints_changed {
             self.refresh_live_tints();
         }
-        if !self.live_preview_active {
-            self.live_preview_active = true;
+        if !self.live_preview.live_preview_active {
+            self.live_preview.live_preview_active = true;
             self.update_shadows();
         }
         Ok(())
@@ -1353,34 +1576,34 @@ impl Renderer {
     /// them and the next accepted scene replaces them.
     #[wasm_bindgen(js_name = resetView)]
     pub fn reset_view(&mut self) {
-        self.state = DisplayState::default();
-        self.focused_ids.clear();
-        self.handles.clear();
+        self.scene.state = DisplayState::default();
+        self.scene.focused_ids.clear();
+        self.scene.handles.clear();
         self.clear_live_preview();
-        self.fov_y_degrees = FOV_Y_DEGREES;
-        self.camera_placed = false;
+        self.camera_rig.fov_y_degrees = FOV_Y_DEGREES;
+        self.camera_rig.camera_placed = false;
         // No `apply_state()`/`update_shadows()` here: the next accepted scene
         // or state packet refreshes visibility and shadows. Dropping the
         // synchronous 2048px depth pass keeps warm mounts off the ~537 ms
         // shadow hitch; the desired key is unknown until then, so a stale GPU
         // map clears on the next flush and regenerates exactly once.
-        self.desired_directional_shadow_key = None;
-        self.directional_shadow_dirty = true;
-        self.state_dirty = true;
+        self.lighting.desired_directional_shadow_key = None;
+        self.lighting.directional_shadow_dirty = true;
+        self.scene.state_dirty = true;
     }
 
     /// Start a new lease with the same display configuration. Handles,
     /// focus and drag overlays belong to the previous mount.
     #[wasm_bindgen(js_name = resetTransientView)]
     pub fn reset_transient_view(&mut self) {
-        let refresh = !self.focused_ids.is_empty() || self.live_preview_active;
-        self.focused_ids.clear();
-        self.handles.clear();
-        if self.live_preview_active {
+        let refresh = !self.scene.focused_ids.is_empty() || self.live_preview.live_preview_active;
+        self.scene.focused_ids.clear();
+        self.scene.handles.clear();
+        if self.live_preview.live_preview_active {
             self.clear_live_preview();
         }
-        self.fov_y_degrees = FOV_Y_DEGREES;
-        self.camera_placed = false;
+        self.camera_rig.fov_y_degrees = FOV_Y_DEGREES;
+        self.camera_rig.camera_placed = false;
         if refresh {
             self.apply_state();
         }
@@ -1392,9 +1615,9 @@ impl Renderer {
                 .filter(|object| predicate(object))
                 .flat_map(|object| {
                     let offset = exploded_view_offset(
-                        &self.state.view,
+                        &self.scene.state.view,
                         object.explode,
-                        self.state.explode_amount,
+                        self.scene.state.explode_amount,
                     );
                     let world = object.world_transform();
                     object.local_aabb.into_iter().flat_map(move |(min, max)| {
@@ -1417,7 +1640,7 @@ impl Renderer {
             .filter(|id| !id.is_empty())
             .collect::<Vec<_>>();
         if ids.is_empty() {
-            self.focused_ids.clear();
+            self.scene.focused_ids.clear();
             self.apply_state();
             return Ok(true);
         }
@@ -1430,7 +1653,7 @@ impl Renderer {
             .filter(|object| matches(&object.id, &object.groups))
             .map(|object| object.id.clone())
             .collect::<Vec<_>>();
-        for batch in &self.batches {
+        for batch in &self.scene.batches {
             for member in &batch.members {
                 if member.active && matches(&member.id, &member.groups) {
                     focused_ids.push(member.id.clone());
@@ -1440,20 +1663,25 @@ impl Renderer {
         if focused_ids.is_empty() {
             return Ok(false);
         }
-        let previous_focus = std::mem::replace(&mut self.focused_ids, focused_ids);
+        let previous_focus = std::mem::replace(&mut self.scene.focused_ids, focused_ids);
         self.apply_state();
         let (low, high) = self.focused_bounds();
         if !low.x.is_finite() {
-            self.focused_ids = previous_focus;
+            self.scene.focused_ids = previous_focus;
             self.apply_state();
             return Ok(false);
         }
         let focus_center = (low + high) / 2.;
         let focus_radius = ((high - low).magnitude() / 2.).max(0.1);
-        self.target = focus_center;
-        self.distance = frame_distance(self.width, self.height, focus_radius, 1.3);
-        self.fov_y_degrees = FOV_Y_DEGREES;
-        self.update_camera();
+        self.camera_rig.target = focus_center;
+        self.camera_rig.distance = frame_distance(
+            self.camera_rig.width,
+            self.camera_rig.height,
+            focus_radius,
+            1.3,
+        );
+        self.camera_rig.fov_y_degrees = FOV_Y_DEGREES;
+        self.camera_rig.update();
         Ok(true)
     }
 
@@ -1481,26 +1709,45 @@ impl Renderer {
         let _span = PerfSpan::new("bs:warm_programs");
         match step {
             0 => self.warm_stage_scene()?,
-            // Steps 1..=4 run before `flush_directional_shadow`, so `self.light`
+            // Steps 1..=4 run before `flush_directional_shadow`, so `self.lighting.light`
             // has no shadow map and compiles the no-shadow variants used by
             // live preview, section view and wireframe.
             1 => self.warm_draw_solids(true),
             2 => self.warm_draw_solids(false),
-            3 => self.warm_draw(self.objects.iter().filter_map(|o| o.edges.as_ref()).take(1)),
-            4 => self.warm_draw(self.objects.iter().filter_map(|o| o.lines.as_ref())),
+            3 => self.warm_draw(
+                self.scene
+                    .objects
+                    .iter()
+                    .filter_map(|o| o.edges.as_ref())
+                    .take(1),
+            ),
+            4 => self.warm_draw(self.scene.objects.iter().filter_map(|o| o.lines.as_ref())),
             5 => self.flush_directional_shadow(),
             6 => {
-                let target = RenderTarget::screen(&self.context, self.width, self.height);
-                let scissor = self.camera.viewport().into();
+                let target = RenderTarget::screen(
+                    &self.gpu.context,
+                    self.camera_rig.width,
+                    self.camera_rig.height,
+                );
+                let scissor = self.camera_rig.camera.viewport().into();
                 target.clear_partially(scissor, ClearState::color_and_depth(0., 0., 0., 0., 1.));
-                self.ground
-                    .render(&target, &self.camera, self.fov_y_degrees);
+                self.lighting.ground.render(
+                    &target,
+                    &self.camera_rig.camera,
+                    self.camera_rig.fov_y_degrees,
+                );
             }
             // Steps 7..=10 warm the shadowed programs after the depth map exists.
             7 => self.warm_draw_solids(true),
             8 => self.warm_draw_solids(false),
-            9 => self.warm_draw(self.objects.iter().filter_map(|o| o.edges.as_ref()).take(1)),
-            10 => self.warm_draw(self.objects.iter().filter_map(|o| o.lines.as_ref())),
+            9 => self.warm_draw(
+                self.scene
+                    .objects
+                    .iter()
+                    .filter_map(|o| o.edges.as_ref())
+                    .take(1),
+            ),
+            10 => self.warm_draw(self.scene.objects.iter().filter_map(|o| o.lines.as_ref())),
             11 => self.prepare_legend_program()?,
             _ => self.warm_finish(),
         }
@@ -1509,6 +1756,7 @@ impl Renderer {
 
     fn warm_draw_solids(&self, has_colors: bool) {
         let solids = self
+            .scene
             .objects
             .iter()
             .filter(|o| o.object.geometry.has_colors() == has_colors)
@@ -1518,10 +1766,14 @@ impl Renderer {
 
     /// Draw `objects` once into the canvas with the scene lights.
     fn warm_draw<'a>(&self, objects: impl IntoIterator<Item = impl three_d::Object + 'a>) {
-        let lights: [&dyn three_d::Light; 4] = [&self.light, &self.fill, &self.rim, &self.ambient];
-        let target = RenderTarget::screen(&self.context, self.width, self.height);
-        let scissor = self.camera.viewport().into();
-        target.render_partially(scissor, &self.camera, objects, &lights);
+        let lights = self.lighting.lights();
+        let target = RenderTarget::screen(
+            &self.gpu.context,
+            self.camera_rig.width,
+            self.camera_rig.height,
+        );
+        let scissor = self.camera_rig.camera.viewport().into();
+        target.render_partially(scissor, &self.camera_rig.camera, objects, &lights);
     }
 
     fn warm_stage_scene(&mut self) -> Result<(), JsValue> {
@@ -1594,7 +1846,7 @@ impl Renderer {
             false,
             true,
         ));
-        self.state = DisplayState {
+        self.scene.state = DisplayState {
             mode: "hybrid".into(),
             view: "assembled".into(),
             theme: "dark".into(),
@@ -1608,14 +1860,15 @@ impl Renderer {
     /// state so the first real scene behaves like a brand-new renderer.
     fn warm_finish(&mut self) {
         if let Some(ss) = self
+            .gpu
             .supersample
             .as_ref()
-            .filter(|ss| ss.is_active(self.width, self.height))
+            .filter(|ss| ss.is_active(self.camera_rig.width, self.camera_rig.height))
         {
-            let mut ss_camera = self.camera.clone();
+            let mut ss_camera = self.camera_rig.camera.clone();
             ss_camera.set_viewport(ss.viewport());
             self.render_into(ss.render_target(), &ss_camera);
-            ss.blit_to_screen(&self.context);
+            ss.blit_to_screen(&self.gpu.context);
         }
         self.reset_warm_scene();
     }
@@ -1624,31 +1877,25 @@ impl Renderer {
     /// renderer. The context keeps every program compiled by earlier steps.
     #[wasm_bindgen(js_name = resetWarmScene)]
     pub fn reset_warm_scene(&mut self) {
-        self.objects.clear();
-        self.batches.clear();
-        self.legends = None;
-        self.bounds_center = Vec3::new(0.0, 0.0, 0.0);
-        self.bounds_radius = 1.0;
-        self.board_base = None;
-        self.transient_board = None;
-        self.transient_board_fingerprint = None;
-        self.focused_ids.clear();
-        self.light.clear_shadow_map();
-        self.ground.clear_scene();
-        self.directional_shadow_key = None;
-        self.desired_directional_shadow_key = None;
-        self.directional_shadow_dirty = false;
-        self.state = DisplayState::default();
-        self.has_rendered = false;
-        self.camera_placed = false;
+        self.scene.objects.clear();
+        self.scene.batches.clear();
+        self.scene.legends = None;
+        self.camera_rig.reset_warm_bounds();
+        self.scene.board_base = None;
+        self.live_preview.clear_transient_board();
+        self.scene.focused_ids.clear();
+        self.lighting.clear_shadows();
+        self.lighting.ground.clear_scene();
+        self.scene.state = DisplayState::default();
+        self.gpu.has_rendered = false;
     }
 
     #[wasm_bindgen(js_name = render)]
     pub fn render(&mut self) -> Result<(), JsValue> {
-        let _span = PerfSpan::new(if self.has_rendered {
+        let _span = PerfSpan::new(if self.gpu.has_rendered {
             "bs:render"
         } else {
-            self.has_rendered = true;
+            self.gpu.has_rendered = true;
             "bs:first_draw"
         });
         // Coalesced directional shadow pass: `patchBodies`/`setState` storms
@@ -1661,17 +1908,22 @@ impl Renderer {
         {
             let _span = PerfSpan::new("bs:draw_pass");
             if let Some(ss) = self
+                .gpu
                 .supersample
                 .as_ref()
-                .filter(|ss| ss.is_active(self.width, self.height))
+                .filter(|ss| ss.is_active(self.camera_rig.width, self.camera_rig.height))
             {
-                let mut ss_camera = self.camera.clone();
+                let mut ss_camera = self.camera_rig.camera.clone();
                 ss_camera.set_viewport(ss.viewport());
                 self.render_into(ss.render_target(), &ss_camera);
-                ss.blit_to_screen(&self.context);
+                ss.blit_to_screen(&self.gpu.context);
             } else {
-                let target = RenderTarget::screen(&self.context, self.width, self.height);
-                self.render_into(&target, &self.camera);
+                let target = RenderTarget::screen(
+                    &self.gpu.context,
+                    self.camera_rig.width,
+                    self.camera_rig.height,
+                );
+                self.render_into(&target, &self.camera_rig.camera);
             }
         }
         Ok(())
@@ -1680,11 +1932,13 @@ impl Renderer {
     fn render_into(&self, target: &RenderTarget<'_>, camera: &Camera) {
         let scissor = camera.viewport().into();
         target.clear_partially(scissor, ClearState::color_and_depth(0., 0., 0., 0., 1.));
-        self.ground.render(target, camera, self.fov_y_degrees);
-        let lights: [&dyn three_d::Light; 4] = [&self.light, &self.fill, &self.rim, &self.ambient];
+        self.lighting
+            .ground
+            .render(target, camera, self.camera_rig.fov_y_degrees);
+        let lights = self.lighting.lights();
         // Live proxies draw with the scene (they are excluded from picks,
         // bounds and focus by living outside `visible_objects`).
-        let proxies = self.proxies.iter().filter(|o| o.visible);
+        let proxies = self.live_preview.proxies.iter().filter(|o| o.visible);
         target.render_partially(
             scissor,
             camera,
@@ -1693,17 +1947,17 @@ impl Renderer {
                 .map(|o| &o.object),
             &lights,
         );
-        if shows_all_edges(&self.state) {
+        if shows_all_edges(&self.scene.state) {
             target.render_partially(
                 scissor,
                 camera,
                 self.visible_objects()
                     .filter(|o| !is_print_layer(&o.groups))
-                    .filter(|o| render::displays_edges(o, &self.state, true))
+                    .filter(|o| render::displays_edges(o, &self.scene.state, true))
                     .chain(
                         proxies
                             .clone()
-                            .filter(|o| render::displays_edges(o, &self.state, false)),
+                            .filter(|o| render::displays_edges(o, &self.scene.state, false)),
                     )
                     .filter_map(|o| o.edges.as_ref()),
                 &lights,
@@ -1714,7 +1968,8 @@ impl Renderer {
                 camera,
                 self.visible_objects()
                     .filter(|o| {
-                        !self.state.selected_layer.is_empty() && o.id == self.state.selected_layer
+                        !self.scene.state.selected_layer.is_empty()
+                            && o.id == self.scene.state.selected_layer
                     })
                     .filter_map(|o| o.edges.as_ref()),
                 &lights,
@@ -1728,28 +1983,33 @@ impl Renderer {
                 .filter_map(|o| o.lines.as_ref()),
             &lights,
         );
-        if let (Some(legends), Some(program)) = (&self.legends, &self.legend_program) {
-            legends.render(target, camera, program, self.section_clip);
+        if let (Some(legends), Some(program)) = (&self.scene.legends, &self.gpu.legend_program) {
+            legends.render(target, camera, program, self.scene.section_clip);
         }
-        if self.state.view == "section" && self.state.show_section_plane {
-            target.render_partially(scissor, camera, [&self.section_plane], &lights);
+        if self.scene.state.view == "section" && self.scene.state.show_section_plane {
+            target.render_partially(scissor, camera, [&self.gpu.section_plane], &lights);
         }
         // Editing handles are an overlay: bottom-case mounts must remain
         // visible and reachable through the PCB and retained solids.
         // With no visible handles the depth clear and overlay passes are skipped.
-        if self.handles.iter().any(|o| o.visible) {
+        if self.scene.handles.iter().any(|o| o.visible) {
             target.clear_partially(scissor, ClearState::depth(1.));
             target.render_partially(
                 scissor,
                 camera,
-                self.handles.iter().filter(|o| o.visible).map(|o| &o.object),
+                self.scene
+                    .handles
+                    .iter()
+                    .filter(|o| o.visible)
+                    .map(|o| &o.object),
                 &lights,
             );
-            if shows_all_edges(&self.state) {
+            if shows_all_edges(&self.scene.state) {
                 target.render_partially(
                     scissor,
                     camera,
-                    self.handles
+                    self.scene
+                        .handles
                         .iter()
                         .filter(|o| o.visible)
                         .filter_map(|o| o.edges.as_ref()),
@@ -1763,23 +2023,14 @@ impl Renderer {
         // Hidden case bodies must not keep a small imported PCB off-centre.
         // Derive fit bounds on demand without rebuilding any geometry.
         let (low, high) = self.projected_bounds(|item| item.id != "pcb-selection");
-        if low.x.is_finite() {
-            self.bounds_center = (low + high) / 2.;
-            self.bounds_radius = ((high - low).magnitude() / 2.).max(0.1);
-        }
-        self.target = self.bounds_center;
-        self.distance = frame_distance(self.width, self.height, self.bounds_radius, 1.16);
-        self.yaw = 0.78;
-        self.pitch = 0.55;
-        self.fov_y_degrees = FOV_Y_DEGREES;
-        self.update_camera();
+        self.camera_rig.fit_bounds(low, high);
     }
 
     #[wasm_bindgen(js_name = fit)]
     pub fn fit(&mut self) {
         // Clearing focus restores the user's display projection before fitting.
-        if !self.focused_ids.is_empty() {
-            self.focused_ids.clear();
+        if !self.scene.focused_ids.is_empty() {
+            self.scene.focused_ids.clear();
             self.apply_state();
         }
         self.fit_camera();
@@ -1790,113 +2041,40 @@ impl Renderer {
     /// renderer's real camera instead of shadow-tracking orbit/zoom/fit/presets.
     #[wasm_bindgen(js_name = cameraPose)]
     pub fn camera_pose(&self) -> Vec<f32> {
-        vec![
-            self.target.x,
-            self.target.y,
-            self.target.z,
-            self.yaw,
-            self.pitch,
-            self.distance,
-            self.fov_y_degrees,
-        ]
+        self.camera_rig.pose()
     }
 
     #[wasm_bindgen(js_name = view)]
     pub fn view(&mut self, preset: &str) {
-        if let Some((target, yaw, pitch, distance, fov)) =
-            crate::math::parse_camera_pose_command(preset)
-        {
-            self.camera_placed = true;
-            self.target = Vec3::new(target[0], target[1], target[2]);
-            self.yaw = yaw;
-            self.pitch = pitch;
-            self.distance = distance;
-            self.fov_y_degrees = fov;
-            self.update_camera();
-            return;
+        if !self.camera_rig.apply_view(preset) {
+            self.fit();
         }
-        match preset {
-            "top" => {
-                self.yaw = -std::f32::consts::FRAC_PI_2;
-                self.pitch = 1.56;
-                self.target = self.bounds_center;
-                self.fov_y_degrees = FOV_Y_DEGREES;
-            }
-            "bottom" => {
-                self.yaw = std::f32::consts::FRAC_PI_2;
-                self.pitch = -1.56;
-                self.target = self.bounds_center;
-                self.fov_y_degrees = FOV_Y_DEGREES;
-            }
-            "isometric" => {
-                self.yaw = 0.78;
-                self.pitch = 0.55;
-                self.target = self.bounds_center;
-                self.fov_y_degrees = FOV_Y_DEGREES;
-            }
-            _ => return self.fit(),
-        }
-        self.camera_placed = true;
-        self.update_camera();
     }
 
     #[wasm_bindgen(js_name = orbit)]
     pub fn orbit(&mut self, delta_x: f32, delta_y: f32) {
-        self.camera_placed = true;
-        self.yaw -= delta_x * 0.006;
-        self.pitch = (self.pitch + delta_y * 0.006).clamp(-1.55, 1.55);
-        self.update_camera();
+        self.camera_rig.orbit(delta_x, delta_y);
     }
 
     #[wasm_bindgen(js_name = pan)]
     pub fn pan(&mut self, delta_x: f32, delta_y: f32) {
-        let delta = camera_pan_delta(
-            self.yaw,
-            self.pitch,
-            self.distance,
-            self.fov_y_degrees,
-            self.height as f32,
-            delta_x,
-            delta_y,
-        );
-        if delta == [0.0; 3] {
-            return;
-        }
-        let target = self.target + Vec3::from(delta);
-        let offset = target - self.bounds_center;
-        let magnitude = offset.magnitude();
-        if !magnitude.is_finite() {
-            return;
-        }
-        let limit = self.bounds_radius.max(1.0) * 50.0;
-        self.target = if magnitude > limit {
-            self.bounds_center + offset * (limit / magnitude)
-        } else {
-            target
-        };
-        self.camera_placed = true;
-        self.update_camera();
+        self.camera_rig.pan(delta_x, delta_y);
     }
 
     #[wasm_bindgen(js_name = zoom)]
     pub fn zoom(&mut self, factor: f32) {
-        if factor.is_finite() && factor > 0.0 {
-            self.camera_placed = true;
-            self.distance = (self.distance * factor)
-                .clamp(self.bounds_radius * 0.08, self.bounds_radius * 100.0);
-            self.update_camera();
-        }
+        self.camera_rig.zoom(factor);
     }
 
     #[wasm_bindgen(js_name = setHandles)]
     pub fn set_handles(&mut self, value: JsValue) -> Result<u32, JsValue> {
         let handles: Vec<HandleInput> =
             serde_wasm_bindgen::from_value(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        if handles.is_empty() && self.handles.is_empty() {
+        if handles.is_empty() && self.scene.handles.is_empty() {
             return Ok(0);
         }
         let mut uploaded_count = 0;
-        let mut previous = std::mem::take(&mut self.handles);
+        let mut previous = std::mem::take(&mut self.scene.handles);
         let mut next = Vec::with_capacity(handles.len());
         for handle in handles {
             if !handle.length.is_finite() || handle.length <= 0.0 {
@@ -1947,14 +2125,14 @@ impl Renderer {
             };
             next.push(item);
         }
-        self.handles = next;
+        self.scene.handles = next;
         self.apply_handle_state();
         Ok(uploaded_count)
     }
 
     #[wasm_bindgen(js_name = pointOnPlane)]
     pub fn point_on_plane(&self, x: f32, y: f32, z: f32) -> Float32Array {
-        let (origin, direction) = self.ray(x, y);
+        let (origin, direction) = self.camera_rig.ray(x, y);
         match crate::math::intersect_horizontal_plane(
             [origin.x, origin.y, origin.z],
             [direction.x, direction.y, direction.z],
@@ -1969,11 +2147,11 @@ impl Renderer {
     /// `[x0_px, y0_px, vis0, ...]`.
     #[wasm_bindgen(js_name = projectPoints)]
     pub fn project_points(&self, coords: &[f32]) -> Float32Array {
-        let view_projection = self.camera.projection() * self.camera.view();
+        let view_projection = self.camera_rig.camera.projection() * self.camera_rig.camera.view();
         let projected = crate::math::project_points_with_matrix(
             view_projection,
-            self.width as f32,
-            self.height as f32,
+            self.camera_rig.width as f32,
+            self.camera_rig.height as f32,
             coords,
         );
         Float32Array::from(projected.as_slice())
@@ -1981,11 +2159,11 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = pick)]
     pub fn pick(&self, x: f32, y: f32) -> Option<String> {
-        let (origin, direction) = self.ray(x, y);
-        let (view, amount) = (&self.state.view, self.state.explode_amount);
-        let mut hits = PickHits::new(self.section_clip);
+        let (origin, direction) = self.camera_rig.ray(x, y);
+        let (view, amount) = (&self.scene.state.view, self.scene.state.explode_amount);
+        let mut hits = PickHits::new(self.scene.section_clip);
         // Handles win outright; their tie order is the index among visible handles.
-        for (order, object) in self.handles.iter().filter(|o| o.visible).enumerate() {
+        for (order, object) in self.scene.handles.iter().filter(|o| o.visible).enumerate() {
             let offset = exploded_view_offset(view, object.explode, amount);
             let Some(ray) = LocalRay::new(origin, direction, object.world_transform(), offset)
             else {
@@ -2016,23 +2194,15 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = dispose)]
     pub fn dispose(&mut self) {
-        self.objects.clear();
-        self.batches.clear();
-        self.handles.clear();
-        self.proxies.clear();
-        self.live_highlights.clear();
-        self.transient_board = None;
-        self.supersample = None;
-        self.light.clear_shadow_map();
-        self.ground.clear_scene();
-        self.directional_shadow_key = None;
-        self.desired_directional_shadow_key = None;
-        self.directional_shadow_dirty = false;
-        // Cached Programs hold cloned Contexts. Empty the cache to break that
-        // ownership cycle before the renderer's final Context is dropped.
-        if let Ok(mut programs) = self.context.programs.write() {
-            programs.clear();
-        }
+        self.scene.objects.clear();
+        self.scene.batches.clear();
+        self.scene.handles.clear();
+        self.live_preview.proxies.clear();
+        self.live_preview.live_highlights.clear();
+        self.live_preview.transient_board = None;
+        self.lighting.clear_shadows();
+        self.lighting.ground.clear_scene();
+        self.gpu.dispose();
     }
 }
 
@@ -2309,21 +2479,24 @@ fn fit_refreshes_display_only_when_clearing_focus() {
         .dyn_into::<HtmlCanvasElement>()
         .unwrap();
     let mut renderer = Renderer::new(canvas).unwrap();
-    renderer.bounds_center = Vec3::new(1.0, 2.0, 3.0);
+    renderer.camera_rig.bounds_center = Vec3::new(1.0, 2.0, 3.0);
     for focused in [false, true] {
-        renderer.yaw = -1.0;
-        renderer.ambient.intensity = 0.99;
+        renderer.camera_rig.yaw = -1.0;
+        renderer.lighting.ambient.intensity = 0.99;
         if focused {
-            renderer.focused_ids.push("previous-focus".into());
+            renderer.scene.focused_ids.push("previous-focus".into());
         }
 
         renderer.fit();
 
-        assert_eq!(renderer.target, renderer.bounds_center);
-        assert_eq!(renderer.yaw, 0.78);
-        assert!(renderer.focused_ids.is_empty());
         assert_eq!(
-            renderer.ambient.intensity,
+            renderer.camera_rig.target,
+            renderer.camera_rig.bounds_center
+        );
+        assert_eq!(renderer.camera_rig.yaw, 0.78);
+        assert!(renderer.scene.focused_ids.is_empty());
+        assert_eq!(
+            renderer.lighting.ambient.intensity,
             if focused { 0.36 } else { 0.99 }
         );
     }

@@ -8,24 +8,28 @@ impl Renderer {
     /// accepted/authored placement) and sync only changed transforms.
     pub(in crate::wasm) fn set_object_poses(&mut self, pose_for: impl Fn(&str) -> Option<Mat4>) {
         let mut changed = false;
-        for item in self.objects.iter_mut().chain(&mut self.proxies) {
+        for item in self
+            .scene
+            .objects
+            .iter_mut()
+            .chain(&mut self.live_preview.proxies)
+        {
             let next = pose_for(&item.id).unwrap_or_else(Mat4::identity);
             if item.pose != next {
                 item.pose = next;
-                sync_transform(item, &self.state);
+                sync_transform(item, &self.scene.state);
                 changed |= scene::is_keycap_body_id(&item.id);
             }
         }
         {
-            let env = BatchStateEnv {
-                context: &self.context,
-                edge_template: &self.edge_template,
-                state: &self.state,
-                focused_ids: &self.focused_ids,
-                clip: self.section_clip,
-                live_highlights: &self.live_highlights,
-            };
-            for batch in &mut self.batches {
+            let env = BatchStateEnv::from_parts(
+                &self.gpu,
+                &self.scene.state,
+                &self.scene.focused_ids,
+                &self.live_preview.live_highlights,
+                self.scene.section_clip,
+            );
+            for batch in &mut self.scene.batches {
                 let mut batch_pose_changed = false;
                 for member in &mut batch.members {
                     if !member.active {
@@ -53,24 +57,23 @@ impl Renderer {
     /// single clear path shared by `null`, `setScene` and `resetView`.
     pub(in crate::wasm) fn clear_live_preview(&mut self) {
         self.set_object_poses(|_| None);
-        self.transient_board = None;
-        self.transient_board_fingerprint = None;
-        self.proxies.clear();
+        self.live_preview.clear_transient_board();
+        self.live_preview.proxies.clear();
         // Nothing to un-tint when no highlight was ever applied (Layout
         // drags stay at zero tint overhead).
-        if !self.live_highlights.is_empty() {
-            self.live_highlights.clear();
+        if !self.live_preview.live_highlights.is_empty() {
+            self.live_preview.live_highlights.clear();
             self.refresh_live_tints();
         }
-        self.live_preview_active = false;
+        self.live_preview.live_preview_active = false;
     }
 
     /// Swap in a validated proxy set, reusing the GPU upload of any proxy
     /// whose mesh fingerprint is unchanged (so resending the gesture's
     /// proxies each frame still uploads once).
     pub(in crate::wasm) fn replace_proxies(&mut self, objects: Vec<SceneObject>) {
-        let mut previous = std::mem::take(&mut self.proxies);
-        self.proxies = objects
+        let mut previous = std::mem::take(&mut self.live_preview.proxies);
+        self.live_preview.proxies = objects
             .into_iter()
             .map(|object| {
                 let fingerprint = mesh_fingerprint(&object);
@@ -88,15 +91,14 @@ impl Renderer {
                 }
             })
             .collect();
-        let env = BatchStateEnv {
-            context: &self.context,
-            edge_template: &self.edge_template,
-            state: &self.state,
-            focused_ids: &self.focused_ids,
-            clip: self.section_clip,
-            live_highlights: &self.live_highlights,
-        };
-        for item in &mut self.proxies {
+        let env = BatchStateEnv::from_parts(
+            &self.gpu,
+            &self.scene.state,
+            &self.scene.focused_ids,
+            &self.live_preview.live_highlights,
+            self.scene.section_clip,
+        );
+        for item in &mut self.live_preview.proxies {
             sync_item_visibility_edges_and_state(item, &env, false);
         }
     }
@@ -105,29 +107,29 @@ impl Renderer {
     /// rescanning the scene for the section plane (per-frame tint updates).
     pub(in crate::wasm) fn refresh_live_tints(&mut self) {
         for item in self
+            .scene
             .objects
             .iter_mut()
-            .chain(self.transient_board.iter_mut().flatten())
-            .chain(&mut self.proxies)
+            .chain(self.live_preview.transient_board.iter_mut().flatten())
+            .chain(&mut self.live_preview.proxies)
         {
-            let highlight = self.live_highlights.get(&item.id).copied();
+            let highlight = self.live_preview.live_highlights.get(&item.id).copied();
             apply_object_state(
                 item,
-                &self.state,
-                &self.focused_ids,
-                self.section_clip,
+                &self.scene.state,
+                &self.scene.focused_ids,
+                self.scene.section_clip,
                 highlight,
             );
         }
-        let env = BatchStateEnv {
-            context: &self.context,
-            edge_template: &self.edge_template,
-            state: &self.state,
-            focused_ids: &self.focused_ids,
-            clip: self.section_clip,
-            live_highlights: &self.live_highlights,
-        };
-        for batch in &mut self.batches {
+        let env = BatchStateEnv::from_parts(
+            &self.gpu,
+            &self.scene.state,
+            &self.scene.focused_ids,
+            &self.live_preview.live_highlights,
+            self.scene.section_clip,
+        );
+        for batch in &mut self.scene.batches {
             batch.apply_state(&env, false);
         }
     }
@@ -138,13 +140,12 @@ impl Renderer {
         &mut self,
         outline: TransientBoardOutlineInput,
     ) -> Result<(), JsValue> {
-        let Some(base) = self.board_base.as_ref() else {
-            self.transient_board = None;
-            self.transient_board_fingerprint = None;
+        let Some(base) = self.scene.board_base.as_ref() else {
+            self.live_preview.clear_transient_board();
             return Ok(());
         };
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        self.state.theme.hash(&mut hash);
+        self.scene.state.theme.hash(&mut hash);
         outline.keep_holes.hash(&mut hash);
         for contour in &outline.contours {
             contour.hole.hash(&mut hash);
@@ -154,7 +155,7 @@ impl Renderer {
             }
         }
         let fingerprint = hash.finish();
-        if self.transient_board_fingerprint == Some(fingerprint) {
+        if self.live_preview.transient_board_fingerprint == Some(fingerprint) {
             return Ok(());
         }
         let mut contour_refs = outline
@@ -171,7 +172,7 @@ impl Renderer {
             base.thickness,
             base.pcb_transform,
             &base.board_style,
-            &self.state.theme,
+            &self.scene.state.theme,
         )?;
         push_data(&mut built, "pcb", body_mesh, BOARD_BODY_COLOR, 0.78, 0.0);
         if let Some(body) = built.objects.last_mut() {
@@ -183,7 +184,7 @@ impl Renderer {
                 &mut built,
                 "pcb-selection",
                 stroke,
-                board_selection_color(&self.state.theme),
+                board_selection_color(&self.scene.state.theme),
                 0.45,
                 0.15,
             );
@@ -199,19 +200,18 @@ impl Renderer {
                 self.upload(object, fingerprint)
             })
             .collect::<Vec<_>>();
-        let env = BatchStateEnv {
-            context: &self.context,
-            edge_template: &self.edge_template,
-            state: &self.state,
-            focused_ids: &self.focused_ids,
-            clip: self.section_clip,
-            live_highlights: &self.live_highlights,
-        };
+        let env = BatchStateEnv::from_parts(
+            &self.gpu,
+            &self.scene.state,
+            &self.scene.focused_ids,
+            &self.live_preview.live_highlights,
+            self.scene.section_clip,
+        );
         for item in &mut objects {
             sync_item_visibility_edges_and_state(item, &env, true);
         }
-        self.transient_board = Some(objects);
-        self.transient_board_fingerprint = Some(fingerprint);
+        self.live_preview.transient_board = Some(objects);
+        self.live_preview.transient_board_fingerprint = Some(fingerprint);
         Ok(())
     }
 }
