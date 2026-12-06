@@ -325,6 +325,23 @@ impl Document {
 
 pub(super) fn read(bytes: &[u8]) -> Check<Source> {
     let d = Document::new(bytes)?;
+    reject_unsupported_classes(&d)?;
+    let (placement, placement_error_per_radius, child_origin) = occurrence_placement(&d)?;
+    check_length_units(&d)?;
+    let solid_ids = d.ids("MANIFOLD_SOLID_BREP");
+    let faces = face_census(&d, &solid_ids)?;
+    let precision = declared_precision(&d, &solid_ids)?;
+    Ok(Source {
+        faces,
+        solids: solid_ids.len(),
+        precision,
+        placement,
+        placement_error_per_radius,
+        child_origin,
+    })
+}
+
+fn reject_unsupported_classes(d: &Document) -> Check<()> {
     for name in [
         "BREP_WITH_VOIDS",
         "BREP_WITH_VOIDS_AND_SHELL_BASED_SURFACE_MODEL",
@@ -346,6 +363,16 @@ pub(super) fn read(bytes: &[u8]) -> Check<Source> {
     {
         return Err("unsupported source placement");
     }
+    Ok(())
+}
+
+fn is_millimetre(unit: &[P]) -> bool {
+    matches!((&unit[0], &unit[1]), (P::Enumeration(a), P::Enumeration(b)) if a == "MILLI" && b == "METRE")
+}
+
+/// Validates the optional single assembly occurrence and returns its exact
+/// placement, placement error per radius and child origin (identity without one).
+fn occurrence_placement(d: &Document) -> Check<([Q; 16], Q, Point)> {
     let instances = d.ids("NEXT_ASSEMBLY_USAGE_OCCURRENCE");
     let transforms = d.ids("ITEM_DEFINED_TRANSFORMATION");
     let links = d.ids("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
@@ -353,76 +380,89 @@ pub(super) fn read(bytes: &[u8]) -> Check<Source> {
     {
         return Err("unsupported source occurrence graph");
     }
-    let mut source_placement =
-        std::array::from_fn(|i| if i % 5 == 0 { Q::one() } else { Q::zero() });
-    let mut source_placement_error = Q::zero();
-    let mut child_origin = std::array::from_fn(|_| Q::zero());
-    if let Some(&id) = transforms.first() {
-        let a = d.record(id, "ITEM_DEFINED_TRANSFORMATION", 4)?;
-        let link = d.record(links[0], "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION", 2)?;
-        let relation = reference(&link[0])?;
-        if reference(
-            &d.record(
-                relation,
-                "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
-                1,
-            )?[0],
-        )? != id
-        {
-            return Err("source transform ownership");
-        }
-        let relation = d.record(relation, "REPRESENTATION_RELATIONSHIP", 4)?;
-        let child = reference(&relation[2])?;
-        let parent = reference(&relation[3])?;
-        let child_items = refs(&d.record(child, "SHAPE_REPRESENTATION", 3)?[1])?;
-        let parent_items = refs(&d.record(parent, "SHAPE_REPRESENTATION", 3)?[1])?;
-        if !child_items.contains(&reference(&a[2])?) || !parent_items.contains(&reference(&a[3])?) {
-            return Err("source frame representation order");
-        }
-        let pds = d.record(reference(&link[1])?, "PRODUCT_DEFINITION_SHAPE", 3)?;
-        if reference(&pds[2])? != instances[0] {
-            return Err("source instance ownership");
-        }
-        let instance = d.record(instances[0], "NEXT_ASSEMBLY_USAGE_OCCURRENCE", 6)?;
-        for (rep, pd) in [
-            (parent, reference(&instance[3])?),
-            (child, reference(&instance[4])?),
-        ] {
-            let matches = d
-                .ids("SHAPE_DEFINITION_REPRESENTATION")
-                .into_iter()
-                .filter(|&i| {
-                    d.record(i, "SHAPE_DEFINITION_REPRESENTATION", 2)
-                        .and_then(|r| {
-                            Ok(reference(&r[1])? == rep
-                                && reference(
-                                    &d.record(reference(&r[0])?, "PRODUCT_DEFINITION_SHAPE", 3)?[2],
-                                )? == pd)
-                        })
-                        .unwrap_or(false)
-                })
-                .count();
-            if matches != 1 {
-                return Err("source representation product ownership");
-            }
-        }
-        for brep in d.ids("ADVANCED_BREP_SHAPE_REPRESENTATION") {
-            let count = d
-                .ids("SHAPE_REPRESENTATION_RELATIONSHIP")
-                .into_iter()
-                .filter(|&i| {
-                    d.record(i, "SHAPE_REPRESENTATION_RELATIONSHIP", 4)
-                        .and_then(|r| Ok(reference(&r[2])? == child && reference(&r[3])? == brep))
-                        .unwrap_or(false)
-                })
-                .count();
-            if count != 1 {
-                return Err("source definition representation ownership");
-            }
-        }
-        (source_placement, source_placement_error, child_origin) =
-            placement(d.frame(reference(&a[2])?)?, d.frame(reference(&a[3])?)?)?;
+    let Some(&id) = transforms.first() else {
+        return Ok((
+            std::array::from_fn(|i| if i % 5 == 0 { Q::one() } else { Q::zero() }),
+            Q::zero(),
+            std::array::from_fn(|_| Q::zero()),
+        ));
+    };
+    let a = d.record(id, "ITEM_DEFINED_TRANSFORMATION", 4)?;
+    let link = d.record(links[0], "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION", 2)?;
+    let relation = reference(&link[0])?;
+    if reference(
+        &d.record(
+            relation,
+            "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
+            1,
+        )?[0],
+    )? != id
+    {
+        return Err("source transform ownership");
     }
+    let relation = d.record(relation, "REPRESENTATION_RELATIONSHIP", 4)?;
+    let child = reference(&relation[2])?;
+    let parent = reference(&relation[3])?;
+    let child_items = refs(&d.record(child, "SHAPE_REPRESENTATION", 3)?[1])?;
+    let parent_items = refs(&d.record(parent, "SHAPE_REPRESENTATION", 3)?[1])?;
+    if !child_items.contains(&reference(&a[2])?) || !parent_items.contains(&reference(&a[3])?) {
+        return Err("source frame representation order");
+    }
+    let pds = d.record(reference(&link[1])?, "PRODUCT_DEFINITION_SHAPE", 3)?;
+    if reference(&pds[2])? != instances[0] {
+        return Err("source instance ownership");
+    }
+    check_product_ownership(d, instances[0], parent, child)?;
+    check_brep_ownership(d, child)?;
+    placement(d.frame(reference(&a[2])?)?, d.frame(reference(&a[3])?)?)
+}
+
+fn check_product_ownership(d: &Document, instance: u64, parent: u64, child: u64) -> Check<()> {
+    let instance = d.record(instance, "NEXT_ASSEMBLY_USAGE_OCCURRENCE", 6)?;
+    for (rep, pd) in [
+        (parent, reference(&instance[3])?),
+        (child, reference(&instance[4])?),
+    ] {
+        let matches = d
+            .ids("SHAPE_DEFINITION_REPRESENTATION")
+            .into_iter()
+            .filter(|&i| {
+                d.record(i, "SHAPE_DEFINITION_REPRESENTATION", 2)
+                    .and_then(|r| {
+                        Ok(reference(&r[1])? == rep
+                            && reference(
+                                &d.record(reference(&r[0])?, "PRODUCT_DEFINITION_SHAPE", 3)?[2],
+                            )? == pd)
+                    })
+                    .unwrap_or(false)
+            })
+            .count();
+        if matches != 1 {
+            return Err("source representation product ownership");
+        }
+    }
+    Ok(())
+}
+
+fn check_brep_ownership(d: &Document, child: u64) -> Check<()> {
+    for brep in d.ids("ADVANCED_BREP_SHAPE_REPRESENTATION") {
+        let count = d
+            .ids("SHAPE_REPRESENTATION_RELATIONSHIP")
+            .into_iter()
+            .filter(|&i| {
+                d.record(i, "SHAPE_REPRESENTATION_RELATIONSHIP", 4)
+                    .and_then(|r| Ok(reference(&r[2])? == child && reference(&r[3])? == brep))
+                    .unwrap_or(false)
+            })
+            .count();
+        if count != 1 {
+            return Err("source definition representation ownership");
+        }
+    }
+    Ok(())
+}
+
+fn check_length_units(d: &Document) -> Check<()> {
     for rep in d
         .ids("SHAPE_REPRESENTATION")
         .into_iter()
@@ -442,17 +482,20 @@ pub(super) fn read(bytes: &[u8]) -> Check<Source> {
         if lengths.len() != 1 {
             return Err("source length unit assignment");
         }
-        let r = d.record(lengths[0], "SI_UNIT", 2)?;
-        if !matches!((&r[0],&r[1]),(P::Enumeration(a),P::Enumeration(b)) if a=="MILLI" && b=="METRE")
-        {
+        if !is_millimetre(d.record(lengths[0], "SI_UNIT", 2)?) {
             return Err("unsupported source units");
         }
     }
-    let solid_ids = d.ids("MANIFOLD_SOLID_BREP");
+    Ok(())
+}
+
+/// Collects every planar face of every closed shell, proving each shell edge is
+/// used exactly twice in opposite directions and that no face or shell is orphaned.
+fn face_census(d: &Document, solid_ids: &[u64]) -> Check<Vec<Face>> {
     let mut faces = Vec::new();
     let mut shell_ids = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    for &solid in &solid_ids {
+    for &solid in solid_ids {
         let shell = reference(&d.record(solid, "MANIFOLD_SOLID_BREP", 2)?[1])?;
         if !shell_ids.insert(shell) {
             return Err("shared source shell unsupported");
@@ -462,53 +505,7 @@ pub(super) fn read(bytes: &[u8]) -> Check<Source> {
             if !seen.insert(id) {
                 return Err("duplicate source face use");
             }
-            let a = d.record(id, "ADVANCED_FACE", 4)?;
-            let support = reference(&a[2])?;
-            let plane = d.record(support, "PLANE", 2)?;
-            let frame = d.frame(reference(&plane[1])?)?;
-            if norm2(&frame[1]).is_zero() || norm2(&cross(&frame[1], &frame[2])).is_zero() {
-                return Err("source plane axes");
-            }
-            let bounds = refs(&a[1])?;
-            for &bound in &bounds {
-                let r = d
-                    .record(bound, "FACE_OUTER_BOUND", 3)
-                    .or_else(|_| d.record(bound, "FACE_BOUND", 3))?;
-                for oe in refs(&d.record(reference(&r[1])?, "EDGE_LOOP", 2)?[1])? {
-                    let e = d.record(oe, "ORIENTED_EDGE", 5)?;
-                    let use_ = shell_edges.entry(reference(&e[3])?).or_default();
-                    use_.0 += 1;
-                    use_.1 += if flag(&e[4])? == flag(&r[2])? { 1 } else { -1 };
-                }
-            }
-            let mut loops = Vec::new();
-            let outer = bounds
-                .iter()
-                .filter(|&&i| d.record(i, "FACE_OUTER_BOUND", 3).is_ok())
-                .copied()
-                .collect::<Vec<_>>();
-            if outer.len() != 1 {
-                return Err("source outer loop");
-            }
-            for bound in
-                std::iter::once(outer[0]).chain(bounds.into_iter().filter(|i| *i != outer[0]))
-            {
-                let points = d.loop_points(bound)?;
-                if points
-                    .iter()
-                    .any(|p| !dot(&sub(p, &frame[0]), &frame[1]).is_zero())
-                {
-                    return Err("inconsistent source plane");
-                }
-                loops.push(points);
-            }
-            faces.push(Face {
-                solid,
-                shell: 0,
-                id,
-                support,
-                loops,
-            });
+            faces.push(source_face(d, solid, id, &mut shell_edges)?);
         }
         if shell_edges
             .values()
@@ -523,6 +520,65 @@ pub(super) fn read(bytes: &[u8]) -> Check<Source> {
     {
         return Err("incomplete source census");
     }
+    Ok(faces)
+}
+
+fn source_face(
+    d: &Document,
+    solid: u64,
+    id: u64,
+    shell_edges: &mut BTreeMap<u64, (usize, i32)>,
+) -> Check<Face> {
+    let a = d.record(id, "ADVANCED_FACE", 4)?;
+    let support = reference(&a[2])?;
+    let plane = d.record(support, "PLANE", 2)?;
+    let frame = d.frame(reference(&plane[1])?)?;
+    if norm2(&frame[1]).is_zero() || norm2(&cross(&frame[1], &frame[2])).is_zero() {
+        return Err("source plane axes");
+    }
+    let bounds = refs(&a[1])?;
+    for &bound in &bounds {
+        let r = d
+            .record(bound, "FACE_OUTER_BOUND", 3)
+            .or_else(|_| d.record(bound, "FACE_BOUND", 3))?;
+        for oe in refs(&d.record(reference(&r[1])?, "EDGE_LOOP", 2)?[1])? {
+            let e = d.record(oe, "ORIENTED_EDGE", 5)?;
+            let use_ = shell_edges.entry(reference(&e[3])?).or_default();
+            use_.0 += 1;
+            use_.1 += if flag(&e[4])? == flag(&r[2])? { 1 } else { -1 };
+        }
+    }
+    let mut loops = Vec::new();
+    let outer = bounds
+        .iter()
+        .filter(|&&i| d.record(i, "FACE_OUTER_BOUND", 3).is_ok())
+        .copied()
+        .collect::<Vec<_>>();
+    if outer.len() != 1 {
+        return Err("source outer loop");
+    }
+    for bound in std::iter::once(outer[0]).chain(bounds.into_iter().filter(|i| *i != outer[0])) {
+        let points = d.loop_points(bound)?;
+        if points
+            .iter()
+            .any(|p| !dot(&sub(p, &frame[0]), &frame[1]).is_zero())
+        {
+            return Err("inconsistent source plane");
+        }
+        loops.push(points);
+    }
+    Ok(Face {
+        solid,
+        shell: 0,
+        id,
+        support,
+        loops,
+    })
+}
+
+/// The coarsest declared millimetre uncertainty over all B-rep representations,
+/// which must together represent every solid exactly once.
+fn declared_precision(d: &Document, solid_ids: &[u64]) -> Check<Q> {
     let mut precision = Q::zero();
     let mut represented = BTreeSet::new();
     for id in d.ids("ADVANCED_BREP_SHAPE_REPRESENTATION") {
@@ -549,9 +605,7 @@ pub(super) fn read(bytes: &[u8]) -> Check<Source> {
         for u in uncertainty {
             let r = d.record(u, "UNCERTAINTY_MEASURE_WITH_UNIT", 4)?;
             let unit = reference(&r[1])?;
-            let unit = d.record(unit, "SI_UNIT", 2)?;
-            if !matches!((&unit[0],&unit[1]),(P::Enumeration(a),P::Enumeration(b)) if a=="MILLI" && b=="METRE")
-            {
+            if !is_millimetre(d.record(unit, "SI_UNIT", 2)?) {
                 return Err("source precision units");
             }
             let numbers = &d.numbers[&u];
@@ -568,14 +622,7 @@ pub(super) fn read(bytes: &[u8]) -> Check<Source> {
     if represented != solid_ids.iter().copied().collect() {
         return Err("source representation census");
     }
-    Ok(Source {
-        faces,
-        solids: solid_ids.len(),
-        precision,
-        placement: source_placement,
-        placement_error_per_radius: source_placement_error,
-        child_origin,
-    })
+    Ok(precision)
 }
 
 fn area(r: &[Point], axis: usize) -> Q {
@@ -611,6 +658,28 @@ fn overlap(a: &Triangle, b: &Triangle, axis: usize) -> bool {
 // Paired vertices then give both surface directions by barycentric interpolation.
 pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> {
     let ring = &loops[0];
+    let (n, axis) = projection_axis(ring)?;
+    let loops = oriented_simple_loops(loops, axis)?;
+    let source_edges = loops
+        .iter()
+        .flat_map(|r| r.iter().zip(r.iter().cycle().skip(1)).take(r.len()))
+        .collect::<Vec<_>>();
+    let (snap, maximum) = snap_vertices(actual, &loops, &source_edges, &ring[0], &n, axis)?;
+    let triangles = snapped_triangles(actual, &snap, axis)?;
+    check_boundary_coverage(&triangles, &source_edges)?;
+    let expected: Q = loops.iter().map(|r| area(r, axis)).sum();
+    let covered: Q = triangles
+        .iter()
+        .map(|t| orient(&t[0], &t[1], &t[2], axis))
+        .sum();
+    if expected <= Q::zero() || expected != covered {
+        return Err("source face area mismatch");
+    }
+    Ok(maximum)
+}
+
+/// The outer ring's exact area normal and its dominant projection axis.
+fn projection_axis(ring: &[Point]) -> Check<(Point, usize)> {
     let n = ring
         .iter()
         .zip(ring.iter().cycle().skip(1))
@@ -624,6 +693,11 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
     if n[axis].is_zero() {
         return Err("source zero area");
     }
+    Ok((n, axis))
+}
+
+/// Orients the outer ring positively and holes negatively, rejecting self crossings.
+fn oriented_simple_loops(loops: &[Vec<Point>], axis: usize) -> Check<Vec<Vec<Point>>> {
     let mut loops = loops.to_vec();
     for (index, r) in loops.iter_mut().enumerate() {
         if area(r, axis).is_negative() != (index > 0) {
@@ -646,28 +720,46 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
             }
         }
     }
-    let mut edges_in = BTreeMap::<(Point, Point), (usize, i32)>::new();
-    for t in actual {
+    Ok(loops)
+}
+
+/// Counts each undirected triangle edge and sums its orientation (+1 along the
+/// sorted key, -1 against it).
+fn edge_uses<'a>(
+    triangles: impl IntoIterator<Item = &'a Triangle>,
+) -> BTreeMap<(Point, Point), (usize, i32)> {
+    let mut uses = BTreeMap::<(Point, Point), (usize, i32)>::new();
+    for t in triangles {
         for (a, b) in edges(t) {
             let (key, direction) = if a < b {
                 ((a.clone(), b.clone()), 1)
             } else {
                 ((b.clone(), a.clone()), -1)
             };
-            let e = edges_in.entry(key).or_default();
+            let e = uses.entry(key).or_default();
             e.0 += 1;
             e.1 += direction;
         }
     }
-    let boundary_vertices = edges_in
+    uses
+}
+
+/// Projects every triangle vertex onto the source plane, snapping boundary
+/// vertices onto the source boundary; returns the snap map and the largest
+/// squared displacement.
+fn snap_vertices(
+    actual: &[Triangle],
+    loops: &[Vec<Point>],
+    source_edges: &[(&Point, &Point)],
+    origin: &Point,
+    n: &Point,
+    axis: usize,
+) -> Check<(BTreeMap<Point, Point>, Q)> {
+    let boundary_vertices = edge_uses(actual)
         .iter()
         .filter(|(_, v)| v.0 == 1)
         .flat_map(|((a, b), _)| [a.clone(), b.clone()])
         .collect::<BTreeSet<_>>();
-    let source_edges = loops
-        .iter()
-        .flat_map(|r| r.iter().zip(r.iter().cycle().skip(1)).take(r.len()))
-        .collect::<Vec<_>>();
     let mut maximum = Q::zero();
     let mut snap = BTreeMap::new();
     let corner_tolerance = decimal("1e-16")?;
@@ -676,10 +768,10 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
             continue;
         }
         let mut projected = p.clone();
-        projected[axis] = &ring[0][axis]
+        projected[axis] = &origin[axis]
             - (0..3)
                 .filter(|&i| i != axis)
-                .map(|i| &n[i] * (&p[i] - &ring[0][i]))
+                .map(|i| &n[i] * (&p[i] - &origin[i]))
                 .sum::<Q>()
                 / &n[axis];
         if boundary_vertices.contains(p) {
@@ -703,6 +795,15 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
         maximum = maximum.max(norm2(&sub(p, &projected)));
         snap.insert(p.clone(), projected);
     }
+    Ok((snap, maximum))
+}
+
+/// Snapped triangles, uniformly re-wound positive about `axis`, with disjoint interiors.
+fn snapped_triangles(
+    actual: &[Triangle],
+    snap: &BTreeMap<Point, Point>,
+    axis: usize,
+) -> Check<Vec<Triangle>> {
     let mut triangles = actual
         .iter()
         .map(|t| t.each_ref().map(|p| snap[p].clone()))
@@ -726,21 +827,15 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
             }
         }
     }
-    let mut emitted = BTreeMap::<(Point, Point), (usize, i32)>::new();
-    for t in &triangles {
-        for (a, b) in edges(t) {
-            let (key, dir) = if a < b {
-                ((a.clone(), b.clone()), 1)
-            } else {
-                ((b.clone(), a.clone()), -1)
-            };
-            let e = emitted.entry(key).or_default();
-            e.0 += 1;
-            e.1 += dir;
-        }
-    }
+    Ok(triangles)
+}
+
+/// Interior edges must be used twice in opposite directions; every remaining
+/// edge must lie on one source edge, and those pieces must tile each source edge
+/// exactly once from parameter 0 to 1.
+fn check_boundary_coverage(triangles: &[Triangle], source_edges: &[(&Point, &Point)]) -> Check<()> {
     let mut coverage = vec![Vec::<(Q, Q)>::new(); source_edges.len()];
-    for ((a, b), (count, direction)) in emitted {
+    for ((a, b), (count, direction)) in edge_uses(triangles) {
         if count == 2 && direction == 0 {
             continue;
         }
@@ -784,13 +879,5 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
             return Err("incomplete source boundary");
         }
     }
-    let expected: Q = loops.iter().map(|r| area(r, axis)).sum();
-    let covered: Q = triangles
-        .iter()
-        .map(|t| orient(&t[0], &t[1], &t[2], axis))
-        .sum();
-    if expected <= Q::zero() || expected != covered {
-        return Err("source face area mismatch");
-    }
-    Ok(maximum)
+    Ok(())
 }
