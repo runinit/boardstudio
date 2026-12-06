@@ -437,6 +437,7 @@ name = "boardstudio-web"
 version = "0.1.0"
 dependencies = [
  "boardstudio-application",
+ "boardstudio-model",
  "boardstudio-web-case",
  "boardstudio-web-catalogue",
  "boardstudio-web-host",
@@ -506,15 +507,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardstudio-web-dom"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "boardstudio-web-host"
 version = "0.1.0"
 dependencies = [
  "boardstudio-core-kernel",
  "boardstudio-model",
- "boardstudio-web-ui-primitives",
+ "boardstudio-web-dom",
  "boardstudio-web-worker-host",
- "dioxus",
- "dioxus-web",
  "futures-channel",
  "futures-util",
  "gloo-timers",
@@ -603,11 +612,12 @@ name = "boardstudio-web-runtime"
 version = "0.1.0"
 dependencies = [
  "boardstudio-application",
+ "boardstudio-core-artifact",
+ "boardstudio-core-engine",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
  "boardstudio-model",
  "boardstudio-web-host",
- "boardstudio_core",
  "futures-channel",
  "futures-executor",
  "futures-task",
@@ -639,13 +649,12 @@ dependencies = [
 name = "boardstudio-web-ui-primitives"
 version = "0.1.0"
 dependencies = [
+ "boardstudio-web-dom",
  "dioxus",
  "dioxus-primitives",
  "dioxus-web",
- "js-sys",
  "strum",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
 ]
 
