@@ -103,13 +103,11 @@ fn triangle_lower(a: &FTriangle, b: &FTriangle) -> f64 {
         if d.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        let project = |p: FPoint| {
+        let dot_d = |p: FPoint| {
             (0..3)
                 .map(|i| Interval::point(p[i]).mul(Interval::point(d[i])))
                 .fold(Interval::point(0.0), Interval::add)
         };
-        let pa = a.map(project);
-        let pb = b.map(project);
         let range = |p: [Interval; 3]| Interval {
             lo: p.into_iter().map(|x| x.lo).fold(f64::INFINITY, f64::min),
             hi: p
@@ -117,15 +115,12 @@ fn triangle_lower(a: &FTriangle, b: &FTriangle) -> f64 {
                 .map(|x| x.hi)
                 .fold(f64::NEG_INFINITY, f64::max),
         };
-        let ra = range(pa);
-        let rb = range(pb);
+        let ra = range(a.map(dot_d));
+        let rb = range(b.map(dot_d));
         let gap = rb.sub(ra).lo.max(ra.sub(rb).lo).max(0.0);
-        let norm = (0..3)
-            .map(|i| Interval::point(d[i]).mul(Interval::point(d[i])))
-            .fold(Interval::point(0.0), Interval::add);
         let candidate = Interval::point(gap)
             .mul(Interval::point(gap))
-            .div_positive(norm)
+            .div_positive(dot_d(d))
             .lo;
         if candidate.is_finite() {
             lower = lower.max(candidate.max(0.0));
@@ -201,15 +196,18 @@ impl Ord for Pending {
             .then_with(|| self.pair.cmp(&b.pair))
     }
 }
-fn split(a: &Tree, b: &Tree, p: [usize; 2]) -> Vec<[usize; 2]> {
+fn split(a: &Tree, b: &Tree, p: [usize; 2]) -> Option<[[usize; 2]; 2]> {
     match (a.nodes[p[0]].children, b.nodes[p[1]].children) {
-        (Some(x), _) => x.map(|i| [i, p[1]]).to_vec(),
-        (None, Some(x)) => x.map(|i| [p[0], i]).to_vec(),
-        _ => Vec::new(),
+        (Some(x), _) => Some(x.map(|i| [i, p[1]])),
+        (None, Some(x)) => Some(x.map(|i| [p[0], i])),
+        _ => None,
     }
 }
 fn exact_triangle(t: &FTriangle) -> Check<Triangle> {
     Ok([point(t[0])?, point(t[1])?, point(t[2])?])
+}
+fn exact_lower(value: &Q) -> Check<f64> {
+    Ok(-super::exact::upper(&(-value.clone()))?)
 }
 fn bracket(lower: f64, upper: &Q) -> Check<[f64; 2]> {
     Ok([
@@ -223,13 +221,16 @@ fn within_width(mm: [f64; 2], width: f64) -> bool {
     exact().unwrap_or(false)
 }
 
-pub(super) fn distance(
+fn approx_within_width(lower: f64, approximate_upper: f64, width: f64) -> bool {
+    lower.is_finite() && lower > 0.0 && approximate_upper - lower.sqrt().next_down() <= width
+}
+
+fn validate_distance_inputs(
     a: &[FTriangle],
     b: &[FTriangle],
     seed: [usize; 2],
-    sources: Option<[&QualifiedSurface; 2]>,
     limits: Limits,
-) -> Check<Distance> {
+) -> Check<Q> {
     if limits.max_triangles == 0
         || limits.max_node_pairs == 0
         || limits.max_exact_pairs == 0
@@ -256,12 +257,19 @@ pub(super) fn distance(
         a.get(seed[0]).ok_or("invalid seed index")?,
         b.get(seed[1]).ok_or("invalid seed index")?,
     );
-    let mut upper = distance2(&exact_triangle(x)?, &exact_triangle(y)?)?;
+    distance2(&exact_triangle(x)?, &exact_triangle(y)?)
+}
+
+fn search_distance(
+    [a, b]: [&[FTriangle]; 2],
+    [ta, tb]: [&Tree; 2],
+    seed: [usize; 2],
+    mut upper: Q,
+    limits: Limits,
+) -> Check<([f64; 2], [usize; 2], usize, usize)> {
     let mut witness = seed;
     let mut exact_pairs = 1;
     let mut node_pairs = 0;
-    let ta = Tree::new(a)?;
-    let tb = Tree::new(b)?;
     let mut queue = BinaryHeap::new();
     let initial = [ta.root, tb.root];
     queue.push(Pending {
@@ -277,20 +285,14 @@ pub(super) fn distance(
             break [0.0, 0.0];
         }
         let approximate_upper = upper.to_f64().ok_or("query range")?.sqrt().next_up();
-        if lower.is_finite()
-            && lower > 0.0
-            && approximate_upper - lower.sqrt().next_down() <= limits.numerical_width_mm
-        {
+        if approx_within_width(lower, approximate_upper, limits.numerical_width_mm) {
             let mm = bracket(lower, &upper)?;
             if within_width(mm, limits.numerical_width_mm) {
                 break mm;
             }
         }
         let Some(p) = queue.pop() else {
-            break bracket(
-                finalized_lower.min(-super::exact::upper(&(-upper.clone()))?),
-                &upper,
-            )?;
+            break bracket(finalized_lower.min(exact_lower(&upper)?), &upper)?;
         };
         node_pairs += 1;
         if node_pairs > limits.max_node_pairs {
@@ -299,12 +301,11 @@ pub(super) fn distance(
         if rational(p.lower)? > upper {
             continue;
         }
-        let children = split(&ta, &tb, p.pair);
-        if !children.is_empty() {
-            for child in children {
+        if let Some(children) = split(ta, tb, p.pair) {
+            for pair in children {
                 queue.push(Pending {
-                    lower: box_lower(ta.nodes[child[0]].bounds, tb.nodes[child[1]].bounds),
-                    pair: child,
+                    lower: box_lower(ta.nodes[pair[0]].bounds, tb.nodes[pair[1]].bounds),
+                    pair,
                 });
             }
             continue;
@@ -315,8 +316,7 @@ pub(super) fn distance(
         if rational(lower)? > upper {
             continue;
         }
-        if lower > 0.0 && approximate_upper - lower.sqrt().next_down() <= limits.numerical_width_mm
-        {
+        if approx_within_width(lower, approximate_upper, limits.numerical_width_mm) {
             finalized_lower = finalized_lower.min(lower);
             continue;
         }
@@ -325,13 +325,27 @@ pub(super) fn distance(
             return Err("exact pair cap");
         }
         let exact = distance2(&exact_triangle(&a[i])?, &exact_triangle(&b[j])?)?;
-        let lower = (-super::exact::upper(&(-exact.clone()))?).max(0.0);
-        finalized_lower = finalized_lower.min(lower);
+        finalized_lower = finalized_lower.min(exact_lower(&exact)?.max(0.0));
         if exact < upper {
             upper = exact;
             witness = [i, j];
         }
     };
+    Ok((mm, witness, exact_pairs, node_pairs))
+}
+
+pub(super) fn distance(
+    a: &[FTriangle],
+    b: &[FTriangle],
+    seed: [usize; 2],
+    sources: Option<[&QualifiedSurface; 2]>,
+    limits: Limits,
+) -> Check<Distance> {
+    let upper = validate_distance_inputs(a, b, seed, limits)?;
+    let ta = Tree::new(a)?;
+    let tb = Tree::new(b)?;
+    let (mm, witness, exact_pairs, mut node_pairs) =
+        search_distance([a, b], [&ta, &tb], seed, upper, limits)?;
     if !within_width(mm, limits.numerical_width_mm) {
         return Err("numerical refinement unavailable");
     }
@@ -384,8 +398,7 @@ fn contact_boxes(
         if box_lower(ta.nodes[p[0]].bounds, tb.nodes[p[1]].bounds) > cutoff2 {
             continue;
         }
-        let children = split(ta, tb, p);
-        if !children.is_empty() {
+        if let Some(children) = split(ta, tb, p) {
             queue.extend(children);
             continue;
         }

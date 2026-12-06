@@ -767,158 +767,198 @@ fn check_shell_count(shell_count: usize, allow_multi_shell: bool) -> Result<(), 
     Ok(())
 }
 
-fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
-    let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
+fn validated_circle(center: [f64; 2], radius: f64, id: &str, label: &str) -> Result<Ring, String> {
+    let ring = circle(center, radius, id);
+    contours::validate(&ring).map_err(|e| format!("{label} '{id}': {e}"))?;
+    Ok(ring)
+}
 
+fn lower_body_op(
+    op: &BodyOp,
+    extrude_outer_rings: &mut Vec<Ring>,
+    constrained_unions: &mut Vec<(String, Ring)>,
+) -> Result<Feature, String> {
+    op.validate()?;
+    let make = |ring, low, high, add, cone, profile| Feature {
+        id: op.id().to_owned(),
+        ring,
+        low,
+        high,
+        add,
+        cone,
+        profile,
+    };
+    match op {
+        BodyOp::Extrude {
+            id,
+            outer,
+            holes,
+            z_min,
+            z_max,
+            ..
+        } => {
+            let outer_ring = contours::exact_ring_to_ring(outer, id, false)?;
+            extrude_outer_rings.push(outer_ring.clone());
+            let mut rings = Vec::with_capacity(1 + holes.len());
+            rings.push((outer_ring.clone(), true));
+            for (h_idx, hole) in holes.iter().enumerate() {
+                let h = contours::exact_ring_to_ring(hole, &format!("{id}:hole{h_idx}"), true)?;
+                rings.push((h, false));
+            }
+            let profile = from_rings(rings).map_err(|e| format!("Extrude '{id}': {e}"))?;
+            Ok(make(outer_ring, *z_min, *z_max, true, None, Some(profile)))
+        }
+        BodyOp::UnionPrism {
+            id,
+            ring,
+            z_min,
+            z_max,
+            allow_exterior,
+            ..
+        } => {
+            let ring = contours::exact_ring_to_ring(ring, id, false)?;
+            if !allow_exterior {
+                constrained_unions.push((id.clone(), ring.clone()));
+            }
+            Ok(make(ring, *z_min, *z_max, true, None, None))
+        }
+        BodyOp::SubtractPrism {
+            id,
+            ring,
+            z_min,
+            z_max,
+            ..
+        } => Ok(make(
+            contours::exact_ring_to_ring(ring, id, false)?,
+            *z_min,
+            *z_max,
+            false,
+            None,
+            None,
+        )),
+        BodyOp::UnionCylinder {
+            id,
+            at,
+            radius,
+            z_min,
+            z_max,
+            ..
+        }
+        | BodyOp::SubtractCylinder {
+            id,
+            at,
+            radius,
+            z_min,
+            z_max,
+            ..
+        } => {
+            let add = matches!(op, BodyOp::UnionCylinder { .. });
+            let label = if add {
+                "UnionCylinder"
+            } else {
+                "SubtractCylinder"
+            };
+            if *radius <= contours::POSITION_EPS {
+                return Err(format!("{label} '{id}' radius must be positive"));
+            }
+            let ring = validated_circle([at.x, at.y], *radius, id, label)?;
+            Ok(make(ring, *z_min, *z_max, add, None, None))
+        }
+        BodyOp::SubtractCone {
+            id,
+            at,
+            r_bottom,
+            r_top,
+            z_min,
+            z_max,
+            ..
+        } => {
+            if *r_bottom <= contours::POSITION_EPS || *r_top <= contours::POSITION_EPS {
+                return Err(format!(
+                    "SubtractCone '{id}' requires positive distinct r_bottom and r_top"
+                ));
+            }
+            let max_ring =
+                validated_circle([at.x, at.y], r_bottom.max(*r_top), id, "SubtractCone")?;
+            validated_circle([at.x, at.y], r_bottom.min(*r_top), id, "SubtractCone")?;
+            Ok(make(
+                max_ring,
+                *z_min,
+                *z_max,
+                false,
+                Some(([at.x, at.y], *r_bottom, *r_top)),
+                None,
+            ))
+        }
+        BodyOp::StepRabbet {
+            id,
+            ring,
+            z_min,
+            z_max,
+            inset,
+            ..
+        } => {
+            let ring = contours::exact_ring_to_ring(ring, id, false)?;
+            let inner = contours::offset_ring(&ring, -inset.abs(), id)?;
+            if inner.is_empty() {
+                return Err(format!(
+                    "StepRabbet '{id}' inset {inset} collapses the contour"
+                ));
+            }
+            let cutter = if *inset > 0.0 {
+                let base = from_rings(vec![(ring.clone(), true)])?;
+                contours::subtract_profile(&base, &inner)?
+            } else {
+                inner
+            };
+            Ok(make(ring, *z_min, *z_max, false, None, Some(cutter)))
+        }
+        BodyOp::ClipPlane { id, .. } | BodyOp::CrossBore { id, .. } => Err(format!(
+            "3D op '{id}' cannot appear inside 2.5D layered ops"
+        )),
+    }
+}
+
+fn validate_constrained_unions(
+    constrained_unions: Vec<(String, Ring)>,
+    extrude_outer_rings: &[Ring],
+) -> Result<(), String> {
+    if constrained_unions.is_empty() {
+        return Ok(());
+    }
+    // Constrained unions (`allow_exterior == false`) must stay inside the 2D footprint
+    // formed by the union of all `Extrude` outers in this body.
+    if extrude_outer_rings.is_empty() {
+        return Err(format!(
+            "UnionPrism '{}' with allow_exterior=false requires at least one Extrude op",
+            constrained_unions[0].0
+        ));
+    }
+    let mut extrude_outers = Vec::new();
+    for outer in extrude_outer_rings {
+        extrude_outers = union(&extrude_outers, outer)?;
+    }
+    for (id, ring) in constrained_unions {
+        let prism = from_rings(vec![(ring, true)])?;
+        if !contours::subtract_profile(&prism, &extrude_outers)?.is_empty() {
+            return Err(format!(
+                "UnionPrism '{id}' extends outside body exterior with allow_exterior=false"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>), String> {
     let mut features = Vec::with_capacity(layered_ops.len());
     let mut spans = Vec::with_capacity(layered_ops.len());
     let mut extrude_outer_rings = Vec::new();
     let mut constrained_unions = Vec::new();
-
     for op in layered_ops {
-        op.validate()?;
-        let (id, low, high, ring, add, cone, profile) = match op {
-            BodyOp::Extrude {
-                id,
-                outer,
-                holes,
-                z_min,
-                z_max,
-                ..
-            } => {
-                let outer_ring = contours::exact_ring_to_ring(outer, id, false)?;
-                extrude_outer_rings.push(outer_ring.clone());
-                let mut rings = Vec::with_capacity(1 + holes.len());
-                rings.push((outer_ring.clone(), true));
-                for (h_idx, hole) in holes.iter().enumerate() {
-                    let h = contours::exact_ring_to_ring(hole, &format!("{id}:hole{h_idx}"), true)?;
-                    rings.push((h, false));
-                }
-                let profile = from_rings(rings).map_err(|e| format!("Extrude '{id}': {e}"))?;
-                (id, *z_min, *z_max, outer_ring, true, None, Some(profile))
-            }
-            BodyOp::UnionPrism {
-                id,
-                ring,
-                z_min,
-                z_max,
-                allow_exterior,
-                ..
-            } => {
-                let ring = contours::exact_ring_to_ring(ring, id, false)?;
-                if !allow_exterior {
-                    constrained_unions.push((id.clone(), ring.clone()));
-                }
-                (id, *z_min, *z_max, ring, true, None, None)
-            }
-            BodyOp::SubtractPrism {
-                id,
-                ring,
-                z_min,
-                z_max,
-                ..
-            } => {
-                let ring = contours::exact_ring_to_ring(ring, id, false)?;
-                (id, *z_min, *z_max, ring, false, None, None)
-            }
-            BodyOp::UnionCylinder {
-                id,
-                at,
-                radius,
-                z_min,
-                z_max,
-                ..
-            }
-            | BodyOp::SubtractCylinder {
-                id,
-                at,
-                radius,
-                z_min,
-                z_max,
-                ..
-            } => {
-                let add = matches!(op, BodyOp::UnionCylinder { .. });
-                let label = if add {
-                    "UnionCylinder"
-                } else {
-                    "SubtractCylinder"
-                };
-                if *radius <= contours::POSITION_EPS {
-                    return Err(format!("{label} '{id}' radius must be positive"));
-                }
-                let ring = circle([at.x, at.y], *radius, id);
-                contours::validate(&ring).map_err(|e| format!("{label} '{id}': {e}"))?;
-                (id, *z_min, *z_max, ring, add, None, None)
-            }
-            BodyOp::SubtractCone {
-                id,
-                at,
-                r_bottom,
-                r_top,
-                z_min,
-                z_max,
-                ..
-            } => {
-                if *r_bottom <= contours::POSITION_EPS || *r_top <= contours::POSITION_EPS {
-                    return Err(format!(
-                        "SubtractCone '{id}' requires positive distinct r_bottom and r_top"
-                    ));
-                }
-                let max_ring = circle([at.x, at.y], r_bottom.max(*r_top), id);
-                let min_ring = circle([at.x, at.y], r_bottom.min(*r_top), id);
-                contours::validate(&max_ring).map_err(|e| format!("SubtractCone '{id}': {e}"))?;
-                contours::validate(&min_ring).map_err(|e| format!("SubtractCone '{id}': {e}"))?;
-                (
-                    id,
-                    *z_min,
-                    *z_max,
-                    max_ring,
-                    false,
-                    Some(([at.x, at.y], *r_bottom, *r_top)),
-                    None,
-                )
-            }
-            BodyOp::StepRabbet {
-                id,
-                ring,
-                z_min,
-                z_max,
-                inset,
-                ..
-            } => {
-                let ring = contours::exact_ring_to_ring(ring, id, false)?;
-                let inner = contours::offset_ring(&ring, -inset.abs(), id)?;
-                if inner.is_empty() {
-                    return Err(format!(
-                        "StepRabbet '{id}' inset {inset} collapses the contour"
-                    ));
-                }
-                let cutter = if *inset > 0.0 {
-                    let base = from_rings(vec![(ring.clone(), true)])?;
-                    contours::subtract_profile(&base, &inner)?
-                } else {
-                    inner
-                };
-                (id, *z_min, *z_max, ring, false, None, Some(cutter))
-            }
-            BodyOp::ClipPlane { id, .. } | BodyOp::CrossBore { id, .. } => {
-                return Err(format!(
-                    "3D op '{id}' cannot appear inside 2.5D layered ops"
-                ));
-            }
-        };
-        features.push(Feature {
-            id: id.clone(),
-            ring,
-            low,
-            high,
-            add,
-            cone,
-            profile,
-        });
-        spans.push([low, high]);
+        let feature = lower_body_op(op, &mut extrude_outer_rings, &mut constrained_unions)?;
+        spans.push([feature.low, feature.high]);
+        features.push(feature);
     }
-
     let heights = snap_spans(&mut spans, false);
     for (feature, &[low, high]) in features.iter_mut().zip(&spans) {
         if high <= low {
@@ -927,30 +967,13 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         feature.low = low;
         feature.high = high;
     }
+    validate_constrained_unions(constrained_unions, &extrude_outer_rings)?;
+    Ok((features, heights))
+}
 
-    // Constrained unions (`allow_exterior == false`) must stay inside the 2D footprint
-    // formed by the union of all `Extrude` outers in this body.
-    if !constrained_unions.is_empty() {
-        if extrude_outer_rings.is_empty() {
-            return Err(format!(
-                "UnionPrism '{}' with allow_exterior=false requires at least one Extrude op",
-                constrained_unions[0].0
-            ));
-        }
-        let mut extrude_outers = Vec::new();
-        for outer in &extrude_outer_rings {
-            extrude_outers = union(&extrude_outers, outer)?;
-        }
-        for (id, ring) in constrained_unions {
-            let prism = from_rings(vec![(ring, true)])?;
-            if !contours::subtract_profile(&prism, &extrude_outers)?.is_empty() {
-                return Err(format!(
-                    "UnionPrism '{id}' extends outside body exterior with allow_exterior=false"
-                ));
-            }
-        }
-    }
-
+fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
+    let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
+    let (features, heights) = lower_layered_ops(layered_ops)?;
     let (bands, _) = sweep_bands(&SweepConfig {
         heights: &heights,
         initial: None,

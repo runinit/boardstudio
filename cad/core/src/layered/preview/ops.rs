@@ -65,6 +65,107 @@ struct FeatureOp {
     operation: Operation,
 }
 
+enum TaperRegion {
+    Skip,
+    Owner(Vec<PreviewRing>),
+}
+
+fn check_active_cones(
+    active_cones: &[ActiveCone],
+    ring: &PreviewRing,
+    subtract: bool,
+) -> Option<()> {
+    for cone in active_cones {
+        if !cone.permits(ring, subtract)? {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn taper_region_holes(
+    holes: &[PreviewRing],
+    small: &PreviewRing,
+    large: &PreviewRing,
+    center: [f64; 2],
+) -> Option<TaperRegion> {
+    let mut keep = vec![];
+    for hole in holes {
+        if disjoint(hole, large) {
+            keep.push(hole.clone());
+            continue;
+        }
+        let overlap = pair(hole, large, BooleanOp::And)?;
+        if matches!(overlap.result_info, BooleanResultInfo::Disjoint) {
+            keep.push(hole.clone());
+        } else if matches!(overlap.result_info, BooleanResultInfo::Pline2InsidePline1)
+            || hole.same_path(large)
+        {
+            // The cone can still belong to a separate material
+            // island inside this void, such as a bored boss.
+            return Some(TaperRegion::Skip);
+        } else if !hole.is_coaxial(center) {
+            return None;
+        } else {
+            // Coaxial cone bores use the exact hole radius instead of the
+            // padded bounding-box fit so preview matches the exact kernel.
+            let [hx0, hy0, hx1, hy1] = hole.bounds();
+            let [sx0, sy0, sx1, sy1] = small.bounds();
+            let hole_radius = (hx1 - hx0).max(hy1 - hy0) / 2.;
+            let cone_radius = (sx1 - sx0).max(sy1 - sy0) / 2.;
+            if hole_radius > cone_radius {
+                return None;
+            }
+        }
+    }
+    Some(TaperRegion::Owner(keep))
+}
+
+fn apply_taper(
+    result: &mut Profile,
+    active_cones: &mut Vec<ActiveCone>,
+    cone: Cone,
+    span: [f64; 2],
+    band: [f64; 2],
+    z: f64,
+) -> Option<()> {
+    let [r0, r1] = band.map(|end| cone.radius(end, span));
+    let small = PreviewRing::circle(cone.center, r0.min(r1), None)?;
+    let large = PreviewRing::circle(cone.center, r0.max(r1), None)?;
+    check_active_cones(active_cones, &large, false)?;
+    let steps = circle_steps(cone.radii[0].max(cone.radii[1]))?;
+    let section = PreviewRing::circle(cone.center, cone.radius(z, span), Some(steps))?;
+    let mut owner = None;
+    let mut overlaps_exterior = false;
+    for (i, region) in result.iter().enumerate() {
+        if disjoint(region.outer(), &large) {
+            continue;
+        }
+        let overlap = pair(region.outer(), &large, BooleanOp::And)?;
+        overlaps_exterior |= !overlap.pos_plines.is_empty();
+        if !matches!(overlap.result_info, BooleanResultInfo::Pline2InsidePline1) {
+            if !overlap.pos_plines.is_empty() {
+                return None;
+            }
+            continue;
+        }
+        if let TaperRegion::Owner(keep) =
+            taper_region_holes(region.holes(), &small, &large, cone.center)?
+            && owner.replace((i, keep)).is_some()
+        {
+            return None;
+        }
+    }
+    if let Some((i, mut holes)) = owner {
+        holes.push(section);
+        *result[i].holes_mut() = holes;
+        active_cones.push(ActiveCone { small, large });
+    } else if overlaps_exterior {
+        return None;
+    }
+    Some(())
+}
+
 fn apply(
     mut result: Profile,
     features: &[FeatureOp],
@@ -77,97 +178,27 @@ fn apply(
         if !active {
             continue;
         }
-        let check = |ring: &PreviewRing, subtract| {
-            for cone in &active_cones {
-                if !cone.permits(ring, subtract)? {
-                    return None;
-                }
-            }
-            Some(())
-        };
         match &feature.operation {
             Operation::Add(profile) => {
                 for region in profile {
                     for ring in region.rings() {
-                        check(ring, false)?;
+                        check_active_cones(&active_cones, ring, false)?;
                     }
                     region::union_region_into(&mut result, region.clone()).ok()?;
                 }
             }
             Operation::Cut(profile) => {
                 for ring in profile.iter().flat_map(PreviewRegion::rings) {
-                    check(ring, true)?;
+                    check_active_cones(&active_cones, ring, true)?;
                 }
                 result = region::subtract_profile(&result, profile).ok()?;
             }
             Operation::Bore(ring) => {
-                check(ring, true)?;
+                check_active_cones(&active_cones, ring, true)?;
                 result = region::difference_profile(&result, ring).ok()?;
             }
             Operation::Taper(cone) => {
-                let [r0, r1] = band.map(|end| cone.radius(end, feature.span));
-                let small = PreviewRing::circle(cone.center, r0.min(r1), None)?;
-                let large = PreviewRing::circle(cone.center, r0.max(r1), None)?;
-                check(&large, false)?;
-                let steps = circle_steps(cone.radii[0].max(cone.radii[1]))?;
-                let section =
-                    PreviewRing::circle(cone.center, cone.radius(z, feature.span), Some(steps))?;
-                let mut owner = None;
-                let mut overlaps_exterior = false;
-                'regions: for (i, region) in result.iter().enumerate() {
-                    if disjoint(region.outer(), &large) {
-                        continue;
-                    }
-                    let overlap = pair(region.outer(), &large, BooleanOp::And)?;
-                    overlaps_exterior |= !overlap.pos_plines.is_empty();
-                    if !matches!(overlap.result_info, BooleanResultInfo::Pline2InsidePline1) {
-                        if !overlap.pos_plines.is_empty() {
-                            return None;
-                        }
-                        continue;
-                    }
-                    let mut keep = vec![];
-                    for hole in region.holes() {
-                        if disjoint(hole, &large) {
-                            keep.push(hole.clone());
-                            continue;
-                        }
-                        let overlap = pair(hole, &large, BooleanOp::And)?;
-                        if matches!(overlap.result_info, BooleanResultInfo::Disjoint) {
-                            keep.push(hole.clone());
-                        } else if matches!(
-                            overlap.result_info,
-                            BooleanResultInfo::Pline2InsidePline1
-                        ) || hole.same_path(&large)
-                        {
-                            // The cone can still belong to a separate material
-                            // island inside this void, such as a bored boss.
-                            continue 'regions;
-                        } else if !hole.is_coaxial(cone.center) {
-                            return None;
-                        } else {
-                            // Coaxial cone bores use the exact hole radius instead of the
-                            // padded bounding-box fit so preview matches the exact kernel.
-                            let [hx0, hy0, hx1, hy1] = hole.bounds();
-                            let [sx0, sy0, sx1, sy1] = small.bounds();
-                            let hole_radius = (hx1 - hx0).max(hy1 - hy0) / 2.;
-                            let cone_radius = (sx1 - sx0).max(sy1 - sy0) / 2.;
-                            if hole_radius > cone_radius {
-                                return None;
-                            }
-                        }
-                    }
-                    if owner.replace((i, keep)).is_some() {
-                        return None;
-                    }
-                }
-                if let Some((i, mut holes)) = owner {
-                    holes.push(section);
-                    *result[i].holes_mut() = holes;
-                    active_cones.push(ActiveCone { small, large });
-                } else if overlaps_exterior {
-                    return None;
-                }
+                apply_taper(&mut result, &mut active_cones, *cone, feature.span, band, z)?;
             }
         }
     }
@@ -389,25 +420,22 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                 z_min,
                 z_max,
                 ..
-            } => {
-                let ring = PreviewRing::circle([at.x, at.y], *radius, None)?;
-                (
-                    z_min,
-                    z_max,
-                    Operation::Add(vec![PreviewRegion::filled(ring)]),
-                )
             }
-            BodyOp::SubtractCylinder {
+            | BodyOp::SubtractCylinder {
                 at,
                 radius,
                 z_min,
                 z_max,
                 ..
-            } => (
-                z_min,
-                z_max,
-                Operation::Bore(PreviewRing::circle([at.x, at.y], *radius, None)?),
-            ),
+            } => {
+                let ring = PreviewRing::circle([at.x, at.y], *radius, None)?;
+                let operation = if matches!(op, BodyOp::UnionCylinder { .. }) {
+                    Operation::Add(vec![PreviewRegion::filled(ring)])
+                } else {
+                    Operation::Bore(ring)
+                };
+                (z_min, z_max, operation)
+            }
             BodyOp::SubtractCone {
                 at,
                 r_bottom,
