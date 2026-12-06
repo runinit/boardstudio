@@ -97,7 +97,7 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(release["actions"], [{"type": "pointerUp", "button": 0}])
 
     def test_case_live_setup_enables_live_preview_and_gasket_before_generation(self):
-        for settings in ("closed", "guide", "open"):
+        for settings in ("closed", "guide", "open", "build_open"):
             with self.subTest(settings=settings):
                 smoke = drag.Smoke(Mock())
                 initial = {"revision": 3}
@@ -123,7 +123,9 @@ class DragBrowserTests(unittest.TestCase):
                     expected.append("Open Case workspace")
                 if settings in ("closed", "guide"):
                     expected.append("Open full case settings")
-                expected += ["Build", '[aria-label="Live preview"]',
+                if settings != "build_open":
+                    expected.append("Build")
+                expected += ['[aria-label="Live preview"]',
                              "Gasket", "Update preview", "Build"]
                 self.assertEqual(events, expected)
                 self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])

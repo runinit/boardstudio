@@ -444,6 +444,10 @@ class Smoke:
         and open the Build settings. Always waits for the entry probe so a
         still-rendering workspace switcher is never misread as absent."""
         probe = """(() => {
+            const live = document.querySelector('[aria-label="Live preview"]');
+            if (live && live.getClientRects().length && !live.closest('[inert]')) {
+                return 'build_open';
+            }
             const buttons = [...document.querySelectorAll('button,[role="button"]')]
                 .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
             if (buttons.some(button => button.getAttribute('aria-label') === 'Apply Recessed Tray preset')) {
@@ -464,11 +468,12 @@ class Smoke:
         if settings == "closed":
             self.button("Open Case workspace")
             settings = wait_for(
-                lambda: (state if (state := self.evaluate(probe)) in ("guide", "open") else None),
+                lambda: (state if (state := self.evaluate(probe)) in ("guide", "open", "build_open") else None),
                 "Auto Case or Setup Guide settings")
         if settings == "guide":
             self.button("Open full case settings")
-        self.button("Build")
+        if settings != "build_open":
+            self.button("Build")
 
     def prepare_collision(self):
         self.enter_case_settings()
