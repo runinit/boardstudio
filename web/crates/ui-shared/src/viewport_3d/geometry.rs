@@ -1,6 +1,6 @@
 use boardstudio_model::model::{
-    BoardReference, Contour, Matrix, PartKind, PcbModel, PcbPreview, ProjectDoc, Side, Transform,
-    Vec2,
+    BoardReference, Contour, KeycapBoardSettings, KeycapConfiguration, Matrix, Part,
+    PartDefinition, PartKind, PcbModel, PcbPreview, Pose2, ProjectDoc, Side, Transform, Vec2,
 };
 use boardstudio_web_host::renderer_host::{LegendDecal, SceneMeshEntry};
 use serde_json::{Value, json};
@@ -280,249 +280,337 @@ pub(super) fn procedural_layout_geometry(
     scene_transforms: Option<&[Transform]>,
     filter: &ProceduralLayoutFilter<'_>,
 ) -> (Vec<SceneMeshEntry>, Vec<LegendDecal>) {
-    let ProceduralLayoutFilter {
-        board_id,
-        thickness,
-        theme,
-        transient,
-        skip_component_part_ids,
-        skip_keycap_part_ids,
-    } = *filter;
-    let visible = boardstudio_web_ui_model::tree::board_visible_parts(document, board_id);
-    let mut definitions: HashMap<&str, _> = HashMap::with_capacity(document.definitions.len());
-    for definition in &document.definitions {
-        definitions.insert(definition.id.as_str(), definition);
-    }
-    let mut transforms: HashMap<&str, _> =
-        HashMap::with_capacity(scene_transforms.map_or(0, |transforms| transforms.len()));
-    for transform in scene_transforms.into_iter().flatten() {
-        transforms.insert(transform.id.as_str(), transform.pose);
-    }
-    let reference = enabled_board_reference(document, board_id).map(|reference| {
-        (
-            reference.pose.at,
-            reference.pose.rotation,
-            reference.elevation as f32,
-        )
-    });
-    let board_top = thickness as f32;
-    let housing_color = procedural_housing_color(theme);
-    let default_keycap_color = procedural_keycap_color(theme);
-    let keycap_config = document.keycaps.as_ref();
-    let board_keycap_settings = keycap_config.and_then(|config| config.boards.get(board_id));
-    // Pre-index matrices once: the switch branch below used to scan every
-    // matrix and allocate a `format!` prefix per part (`O(P*M)` per frame).
-    let matrix_part_slots: usize = document
-        .matrices
-        .iter()
-        .map(|matrix| matrix.part_ids.len())
-        .sum();
-    let mut matrix_by_part: HashMap<&str, &Matrix> = HashMap::with_capacity(matrix_part_slots);
-    for matrix in &document.matrices {
-        for part_id in &matrix.part_ids {
-            matrix_by_part.insert(part_id.as_str(), matrix);
-        }
-    }
-    let part_matrix = |part_id: &str| {
-        matrix_by_part.get(part_id).copied().or_else(|| {
-            document
-                .matrices
-                .iter()
-                .find(|matrix| matrix_prefix_hit(part_id, &matrix.id))
-        })
-    };
-    let entry = |part: &boardstudio_model::model::Part,
-                 color: &str,
-                 (positions, normals): (Vec<f32>, Vec<f32>)| {
-        SceneMeshEntry {
-            id: part.id.clone(),
-            name: Some(part.reference.clone()),
-            color: Some(color.to_owned()),
-            explosion_group: None,
-            positions: Rc::from(positions),
-            normals: Rc::from(normals),
-            colors: None,
-            lines: None,
-            edge_starts: None,
-            edge_ends: None,
-        }
-    };
-    let prism = |placement, near, far, z_range| {
-        let mut mesh = (Vec::with_capacity(108), Vec::with_capacity(108));
-        push_tapered_prism(&mut mesh.0, &mut mesh.1, placement, near, far, z_range);
-        mesh
-    };
+    let visible = boardstudio_web_ui_model::tree::board_visible_parts(document, filter.board_id);
+    let layout = ProceduralLayout::new(document, scene_transforms, filter);
     let mut entries = Vec::with_capacity(visible.len() * 2);
     // Each part emits at most one legend decal.
     let mut decals = Vec::with_capacity(visible.len());
     for part in visible {
-        let posed = transforms.get(part.id.as_str()).copied();
-        if transient && posed.is_none() {
+        let posed = layout.transforms.get(part.id.as_str()).copied();
+        if filter.transient && posed.is_none() {
             continue;
         }
-        let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
+        let Some(definition) = layout.definitions.get(part.definition_id.as_str()).copied() else {
             continue;
         };
         let pose = posed.unwrap_or(part.pose);
-        let placement = PrismPlacement {
-            center: pose.at,
-            rotation_deg: pose.rotation,
-            reference,
-        };
-        let dir = if part.side == Side::Back { -1.0 } else { 1.0 };
-        let z_base = if part.side == Side::Back {
-            0.0
-        } else {
-            board_top
+        let seat = ProceduralSeat {
+            placement: PrismPlacement {
+                center: pose.at,
+                rotation_deg: pose.rotation,
+                reference: layout.reference,
+            },
+            dir: if part.side == Side::Back { -1.0 } else { 1.0 },
+            z_base: if part.side == Side::Back {
+                0.0
+            } else {
+                layout.board_top
+            },
         };
         if definition.kind == PartKind::Switch {
-            let matrix = part_matrix(part.id.as_str());
-            let matrix_settings =
-                keycap_config.and_then(|config| matrix.and_then(|m| config.matrices.get(&m.id)));
-            let key_settings = keycap_config.and_then(|config| config.keys.get(&part.id));
-            let profile = key_settings
-                .and_then(|s| s.profile)
-                .or_else(|| matrix_settings.and_then(|s| s.profile));
-            let row_index = part
-                .id
-                .split('/')
-                .find_map(|s| {
-                    s.strip_prefix('r')
-                        .and_then(|s| s.split('c').next())
-                        .and_then(|s| s.parse::<u32>().ok())
-                })
-                .unwrap_or(0)
-                .min(4) as u8;
-            let first_row = matrix_settings.map_or(1, |s| s.first_row);
-            let row = key_settings
-                .and_then(|s| s.row)
-                .unwrap_or_else(|| first_row.saturating_add(row_index).min(5));
-            let shape = procedural_keycap_shape(profile, row);
-            if !skip_component_part_ids.contains(part.id.as_str()) {
-                entries.push(entry(
-                    part,
-                    housing_color,
-                    prism(
-                        placement,
-                        (
-                            boardstudio_model::courtyard::SWITCH_BODY_MM as f32,
-                            boardstudio_model::courtyard::SWITCH_BODY_MM as f32,
-                        ),
-                        (13.2, 13.2),
-                        (z_base, z_base + dir * shape.base_lift),
-                    ),
-                ));
-            }
-            if !skip_keycap_part_ids.contains(part.id.as_str()) {
-                let cap =
-                    keycap_display_size(part, Some(definition), key_settings.and_then(|s| s.units));
-                let bw = (cap.x as f32 - 0.9).max(6.0);
-                let bd = (cap.y as f32 - 0.9).max(6.0);
-                // Same role palette as the 2D Keycaps view and the CAD `KeycapSpec`.
-                let role_colors = board_keycap_settings.map(|board| {
-                    resolve_keycap_colors(
-                        &board.color,
-                        &board.legend_color,
-                        key_settings.and_then(|s| s.color.as_deref()),
-                        key_role(document, board_id, &part.id),
-                    )
-                });
-                let cap_color = role_colors
-                    .as_ref()
-                    .map(|colors| colors.cap.as_str())
-                    .or(key_settings.and_then(|s| s.color.as_deref()))
-                    .unwrap_or(default_keycap_color);
-                let mut mesh = (Vec::with_capacity(324), Vec::with_capacity(324));
-                let top = push_keycap_mesh(
-                    &mut mesh.0,
-                    &mut mesh.1,
-                    placement,
-                    (bw, bd),
-                    (
-                        z_base + dir * shape.base_lift,
-                        z_base + dir * (shape.base_lift + shape.height),
-                    ),
-                    shape,
-                );
-                let mut cap = entry(part, cap_color, mesh);
-                cap.id = format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id);
-                if let Some(legend) = procedural_legend(document, board_id, &part.id, key_settings)
-                {
-                    let ink = legend_color(
-                        role_colors.as_ref().map(|colors| colors.legend.as_str()),
-                        cap_color,
-                    );
-                    decals.push(procedural_decal(
-                        cap.id.clone(),
-                        legend.into_owned(),
-                        ink.to_owned(),
-                        &top,
-                        placement,
-                    ));
-                }
-                entries.push(cap);
-            }
-        } else if !skip_component_part_ids.contains(part.id.as_str())
+            layout.push_switch(part, definition, seat, &mut entries, &mut decals);
+        } else if !filter.skip_component_part_ids.contains(part.id.as_str())
             && definition.kind != PartKind::Utility
             && !part.is_visual_only()
         {
-            let courtyard = definition.effective_courtyard(part.keycap);
-            let (min_x, max_x, min_y, max_y) = courtyard.points.iter().fold(
-                (
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                ),
-                |(x0, x1, y0, y1), p| (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y)),
-            );
-            // Seat the prism on the courtyard centroid (mirrored on the back
-            // face, like pads and delivered models) so asymmetric footprints
-            // align with their pads instead of the pose origin.
-            let center = if min_x.is_finite() && min_y.is_finite() {
-                boardstudio_core_kernel::geometry::part_to_world(
-                    Vec2 {
-                        x: (min_x + max_x) * 0.5,
-                        y: (min_y + max_y) * 0.5,
-                    },
-                    &pose,
-                    part.side.clone(),
-                )
-            } else {
-                pose.at
-            };
-            let placement = PrismPlacement {
-                center,
-                ..placement
-            };
-            let w = if min_x.is_finite() {
-                (max_x - min_x).clamp(2.0, 60.0) as f32
-            } else {
-                8.0
-            };
-            let d = if min_y.is_finite() {
-                (max_y - min_y).clamp(2.0, 60.0) as f32
-            } else {
-                8.0
-            };
-            let h = match definition.kind {
-                PartKind::Encoder => 6.0,
-                PartKind::Controller => 3.6,
-                _ => 2.4,
-            };
-            entries.push(entry(
-                part,
-                housing_color,
-                prism(
-                    placement,
-                    (w, d),
-                    (w * 0.96, d * 0.96),
-                    (z_base, z_base + dir * h),
-                ),
-            ));
+            entries.push(layout.component_body(part, definition, &pose, seat));
         }
     }
     (entries, decals)
+}
+
+/// Where one part's procedural meshes sit: its prism placement, the face it
+/// extrudes from (`z_base`) and the extrusion direction (`-1.0` on the back).
+#[derive(Clone, Copy)]
+struct ProceduralSeat {
+    placement: PrismPlacement,
+    dir: f32,
+    z_base: f32,
+}
+
+/// Per-document lookups and theme colors shared by every part
+/// `procedural_layout_geometry` emits.
+struct ProceduralLayout<'a> {
+    document: &'a ProjectDoc,
+    filter: &'a ProceduralLayoutFilter<'a>,
+    definitions: HashMap<&'a str, &'a PartDefinition>,
+    transforms: HashMap<&'a str, Pose2>,
+    reference: Option<(Vec2, f64, f32)>,
+    board_top: f32,
+    housing_color: &'static str,
+    default_keycap_color: &'static str,
+    keycap_config: Option<&'a KeycapConfiguration>,
+    board_keycap_settings: Option<&'a KeycapBoardSettings>,
+    matrix_by_part: HashMap<&'a str, &'a Matrix>,
+}
+
+impl<'a> ProceduralLayout<'a> {
+    fn new(
+        document: &'a ProjectDoc,
+        scene_transforms: Option<&'a [Transform]>,
+        filter: &'a ProceduralLayoutFilter<'a>,
+    ) -> Self {
+        let mut definitions: HashMap<&str, _> = HashMap::with_capacity(document.definitions.len());
+        for definition in &document.definitions {
+            definitions.insert(definition.id.as_str(), definition);
+        }
+        let mut transforms: HashMap<&str, _> =
+            HashMap::with_capacity(scene_transforms.map_or(0, |transforms| transforms.len()));
+        for transform in scene_transforms.into_iter().flatten() {
+            transforms.insert(transform.id.as_str(), transform.pose);
+        }
+        let reference = enabled_board_reference(document, filter.board_id).map(|reference| {
+            (
+                reference.pose.at,
+                reference.pose.rotation,
+                reference.elevation as f32,
+            )
+        });
+        let keycap_config = document.keycaps.as_ref();
+        // Pre-index matrices once: the switch branch below used to scan every
+        // matrix and allocate a `format!` prefix per part (`O(P*M)` per frame).
+        let matrix_part_slots: usize = document
+            .matrices
+            .iter()
+            .map(|matrix| matrix.part_ids.len())
+            .sum();
+        let mut matrix_by_part: HashMap<&str, &Matrix> = HashMap::with_capacity(matrix_part_slots);
+        for matrix in &document.matrices {
+            for part_id in &matrix.part_ids {
+                matrix_by_part.insert(part_id.as_str(), matrix);
+            }
+        }
+        Self {
+            document,
+            filter,
+            definitions,
+            transforms,
+            reference,
+            board_top: filter.thickness as f32,
+            housing_color: procedural_housing_color(filter.theme),
+            default_keycap_color: procedural_keycap_color(filter.theme),
+            keycap_config,
+            board_keycap_settings: keycap_config
+                .and_then(|config| config.boards.get(filter.board_id)),
+            matrix_by_part,
+        }
+    }
+
+    fn part_matrix(&self, part_id: &str) -> Option<&'a Matrix> {
+        self.matrix_by_part.get(part_id).copied().or_else(|| {
+            self.document
+                .matrices
+                .iter()
+                .find(|matrix| matrix_prefix_hit(part_id, &matrix.id))
+        })
+    }
+
+    /// A switch's housing prism and procedural keycap (plus its legend decal),
+    /// each skipped when a delivered model or CAD keycap covers the part.
+    fn push_switch(
+        &self,
+        part: &Part,
+        definition: &PartDefinition,
+        ProceduralSeat {
+            placement,
+            dir,
+            z_base,
+        }: ProceduralSeat,
+        entries: &mut Vec<SceneMeshEntry>,
+        decals: &mut Vec<LegendDecal>,
+    ) {
+        let (document, board_id) = (self.document, self.filter.board_id);
+        let matrix = self.part_matrix(part.id.as_str());
+        let matrix_settings = self
+            .keycap_config
+            .and_then(|config| matrix.and_then(|m| config.matrices.get(&m.id)));
+        let key_settings = self
+            .keycap_config
+            .and_then(|config| config.keys.get(&part.id));
+        let profile = key_settings
+            .and_then(|s| s.profile)
+            .or_else(|| matrix_settings.and_then(|s| s.profile));
+        let row_index = part
+            .id
+            .split('/')
+            .find_map(|s| {
+                s.strip_prefix('r')
+                    .and_then(|s| s.split('c').next())
+                    .and_then(|s| s.parse::<u32>().ok())
+            })
+            .unwrap_or(0)
+            .min(4) as u8;
+        let first_row = matrix_settings.map_or(1, |s| s.first_row);
+        let row = key_settings
+            .and_then(|s| s.row)
+            .unwrap_or_else(|| first_row.saturating_add(row_index).min(5));
+        let shape = procedural_keycap_shape(profile, row);
+        if !self
+            .filter
+            .skip_component_part_ids
+            .contains(part.id.as_str())
+        {
+            entries.push(procedural_entry(
+                part,
+                self.housing_color,
+                procedural_prism(
+                    placement,
+                    (
+                        boardstudio_model::courtyard::SWITCH_BODY_MM as f32,
+                        boardstudio_model::courtyard::SWITCH_BODY_MM as f32,
+                    ),
+                    (13.2, 13.2),
+                    (z_base, z_base + dir * shape.base_lift),
+                ),
+            ));
+        }
+        if self.filter.skip_keycap_part_ids.contains(part.id.as_str()) {
+            return;
+        }
+        let cap = keycap_display_size(part, Some(definition), key_settings.and_then(|s| s.units));
+        let bw = (cap.x as f32 - 0.9).max(6.0);
+        let bd = (cap.y as f32 - 0.9).max(6.0);
+        // Same role palette as the 2D Keycaps view and the CAD `KeycapSpec`.
+        let role_colors = self.board_keycap_settings.map(|board| {
+            resolve_keycap_colors(
+                &board.color,
+                &board.legend_color,
+                key_settings.and_then(|s| s.color.as_deref()),
+                key_role(document, board_id, &part.id),
+            )
+        });
+        let cap_color = role_colors
+            .as_ref()
+            .map(|colors| colors.cap.as_str())
+            .or(key_settings.and_then(|s| s.color.as_deref()))
+            .unwrap_or(self.default_keycap_color);
+        let mut mesh = (Vec::with_capacity(324), Vec::with_capacity(324));
+        let top = push_keycap_mesh(
+            &mut mesh.0,
+            &mut mesh.1,
+            placement,
+            (bw, bd),
+            (
+                z_base + dir * shape.base_lift,
+                z_base + dir * (shape.base_lift + shape.height),
+            ),
+            shape,
+        );
+        let mut cap = procedural_entry(part, cap_color, mesh);
+        cap.id = format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id);
+        if let Some(legend) = procedural_legend(document, board_id, &part.id, key_settings) {
+            let ink = legend_color(
+                role_colors.as_ref().map(|colors| colors.legend.as_str()),
+                cap_color,
+            );
+            decals.push(procedural_decal(
+                cap.id.clone(),
+                legend.into_owned(),
+                ink.to_owned(),
+                &top,
+                placement,
+            ));
+        }
+        entries.push(cap);
+    }
+
+    /// A non-switch component placeholder prism sized from its courtyard.
+    fn component_body(
+        &self,
+        part: &Part,
+        definition: &PartDefinition,
+        pose: &Pose2,
+        ProceduralSeat {
+            placement,
+            dir,
+            z_base,
+        }: ProceduralSeat,
+    ) -> SceneMeshEntry {
+        let courtyard = definition.effective_courtyard(part.keycap);
+        let (min_x, max_x, min_y, max_y) = courtyard.points.iter().fold(
+            (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(x0, x1, y0, y1), p| (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y)),
+        );
+        // Seat the prism on the courtyard centroid (mirrored on the back
+        // face, like pads and delivered models) so asymmetric footprints
+        // align with their pads instead of the pose origin.
+        let center = if min_x.is_finite() && min_y.is_finite() {
+            boardstudio_core_kernel::geometry::part_to_world(
+                Vec2 {
+                    x: (min_x + max_x) * 0.5,
+                    y: (min_y + max_y) * 0.5,
+                },
+                pose,
+                part.side.clone(),
+            )
+        } else {
+            pose.at
+        };
+        let placement = PrismPlacement {
+            center,
+            ..placement
+        };
+        let w = if min_x.is_finite() {
+            (max_x - min_x).clamp(2.0, 60.0) as f32
+        } else {
+            8.0
+        };
+        let d = if min_y.is_finite() {
+            (max_y - min_y).clamp(2.0, 60.0) as f32
+        } else {
+            8.0
+        };
+        let h = match definition.kind {
+            PartKind::Encoder => 6.0,
+            PartKind::Controller => 3.6,
+            _ => 2.4,
+        };
+        procedural_entry(
+            part,
+            self.housing_color,
+            procedural_prism(
+                placement,
+                (w, d),
+                (w * 0.96, d * 0.96),
+                (z_base, z_base + dir * h),
+            ),
+        )
+    }
+}
+
+fn procedural_entry(
+    part: &Part,
+    color: &str,
+    (positions, normals): (Vec<f32>, Vec<f32>),
+) -> SceneMeshEntry {
+    SceneMeshEntry {
+        id: part.id.clone(),
+        name: Some(part.reference.clone()),
+        color: Some(color.to_owned()),
+        explosion_group: None,
+        positions: Rc::from(positions),
+        normals: Rc::from(normals),
+        colors: None,
+        lines: None,
+        edge_starts: None,
+        edge_ends: None,
+    }
+}
+
+fn procedural_prism(
+    placement: PrismPlacement,
+    near: (f32, f32),
+    far: (f32, f32),
+    z_range: (f32, f32),
+) -> (Vec<f32>, Vec<f32>) {
+    let mut mesh = (Vec::with_capacity(108), Vec::with_capacity(108));
+    push_tapered_prism(&mut mesh.0, &mut mesh.1, placement, near, far, z_range);
+    mesh
 }
 
 #[cfg(test)]
