@@ -331,7 +331,6 @@ pub fn Viewport3D(
     let Some(view) = source.view(model_rows.as_ref(), workspace) else {
         return rsx! { p { role: "alert", "3D preview source is no longer current." } };
     };
-    let matching_preview = view.preview;
     let matching_model_rows = view.model_rows;
     let board_style = match view.context {
         ViewerCanvasContext::Layout
@@ -357,59 +356,24 @@ pub fn Viewport3D(
             source,
             inputs: inputs.clone(),
         });
-    let cached = projection_cache
-        .borrow()
-        .as_ref()
-        .and_then(|cache| cache.current_projection(&inputs, &owner));
-    let projection = if let Some(cached) = cached {
-        cached
-    } else {
-        let key = warm_scene_key(
-            &source,
-            view.identity,
-            &theme,
+    let projection = match resolve_projection(
+        &projection_cache,
+        &owner,
+        &source,
+        &view,
+        inputs,
+        SceneProjectionInput {
+            theme: &theme,
             board_style,
-            matching_model_rows,
-            keycaps_preview.as_deref(),
-        );
-        let projected = owner.next(view.identity).and_then(|identity| {
-            let payload = warm_projection(key, |warm_scene_key| {
-                let _span =
-                    boardstudio_web_runtime::perf::PerfSpan::new("bs:viewport_project_scene");
-                project_source(
-                    &source,
-                    &identity,
-                    SceneProjectionInput {
-                        theme: &theme,
-                        board_style,
-                        preview: matching_preview.map(Rc::as_ref),
-                        model_rows: matching_model_rows,
-                        keycaps_preview: keycaps_preview.as_deref(),
-                        warm_scene_key,
-                    },
-                )
-            })?;
-            Ok(RendererSceneProjection {
-                identity,
-                payload,
-                case_pcb_ready: case.map(|_| matching_preview.is_some()),
-            })
-        });
-        let projection = match projected {
-            Ok(projection) => Rc::new(projection),
-            Err(error) => {
-                projection_cache.borrow_mut().take();
-                return rsx! { p { role: "alert", "3D preview unavailable: {error}" } };
-            }
-        };
-        *projection_cache.borrow_mut() = Some(ProjectionCache {
-            _source: source.clone(),
-            _preview: matching_preview.cloned(),
-            _models: matching_model_rows.cloned(),
-            inputs,
-            projection: projection.clone(),
-        });
-        projection
+            preview: view.preview.map(Rc::as_ref),
+            model_rows: matching_model_rows,
+            keycaps_preview: keycaps_preview.as_deref(),
+            warm_scene_key: None,
+        },
+        case.map(|_| view.preview.is_some()),
+    ) {
+        Ok(projection) => projection,
+        Err(error) => return rsx! { p { role: "alert", "3D preview unavailable: {error}" } },
     };
     let current_source = SourceGuard({
         let runtime = runtime.clone();
@@ -423,95 +387,23 @@ pub fn Viewport3D(
                     .is_none_or(|preview| runtime.scope().as_ref() == Some(&preview.scope))
         })
     });
+    let assembly = view.cad.and_then(|scene| scene.mechanical.as_deref());
     let generated_layers = projection
         .payload
         .layers
         .iter()
         .filter(|(id, _)| id != "pcb")
         .cloned();
-    let stack = view.cad.and_then(|scene| scene.mechanical.as_ref());
     let assembly_layers = assembly_layers_with_descriptors(
         generated_layers,
-        stack.into_iter().flat_map(|assembly| {
-            assembly
-                .part_descriptors
-                .iter()
-                .map(|descriptor| (descriptor.id.clone(), descriptor.label.clone()))
-                .chain(
-                    assembly
-                        .stack
-                        .iter()
-                        .filter(|layer| {
-                            !assembly
-                                .part_descriptors
-                                .iter()
-                                .any(|descriptor| descriptor.id == layer.id)
-                        })
-                        .map(|layer| {
-                            let label = if layer.id == "battery" {
-                                "Battery".to_owned()
-                            } else {
-                                layer.id.clone()
-                            };
-                            (layer.id.clone(), label)
-                        }),
-                )
-        }),
+        assembly.into_iter().flat_map(assembly_part_rows),
     );
-    let selectable_layers = {
-        let mut layers = vec!["pcb".to_owned()];
-        if let Some(scene) = view.cad.map(Rc::as_ref) {
-            if let Some(assembly) = &scene.mechanical {
-                layers.extend(assembly.part_descriptors.iter().map(|d| d.id.clone()));
-                layers.extend(
-                    assembly
-                        .stack
-                        .iter()
-                        .filter(|layer| !assembly.part_descriptors.iter().any(|d| d.id == layer.id))
-                        .map(|layer| layer.id.clone()),
-                );
-                if !assembly.gasket_supports.is_empty() {
-                    layers.push("gaskets".to_owned());
-                }
-            }
-            layers.extend(
-                scene
-                    .result
-                    .bodies
-                    .iter()
-                    .filter(|body| body.id.starts_with("gasket:"))
-                    .map(|body| body.id.clone()),
-            );
-        }
-        layers
-    };
-    let component_layers = physical_component_layers(view.models, matching_model_rows);
-    let module_model_errors = matching_model_rows
-        .into_iter()
-        .flat_map(|rows| rows.failures.iter())
-        .filter(|failure| failure.reference.starts_with("module-model/"))
-        .map(|failure| format!("{}: {}", failure.reference, failure.reason))
-        .collect::<Vec<_>>();
-    let base_message = case.and_then(|case| case.gesture_message.clone());
-    let gesture_message = if module_model_errors.is_empty() {
-        base_message
-    } else {
-        Some(match base_message {
-            Some(existing) if !existing.is_empty() => {
-                format!(
-                    "{existing} · Mounted-module model: {}",
-                    module_model_errors.join("; ")
-                )
-            }
-            _ => format!("Mounted-module model: {}", module_model_errors.join("; ")),
-        })
-    };
     let stage_overlay = overlay;
     let overlay = ViewerOverlayConfig {
         layers: projection.payload.layers.clone(),
         assembly_layers,
-        component_layers,
-        selectable_layers,
+        component_layers: physical_component_layers(view.models, matching_model_rows),
+        selectable_layers: selectable_layers(view.cad.map(Rc::as_ref)),
         selected_layer,
         selected_reference: case.and_then(|case| case.selected_reference.clone()),
         display,
@@ -519,35 +411,177 @@ pub fn Viewport3D(
         edit_labels: case.map_or_else(Vec::new, |case| case.edit_labels.clone()),
         toolbar_leading: parts_toolbar,
         handles: case.map(|case| case.handles.clone()).unwrap_or_default(),
-        gesture_message,
+        gesture_message: gesture_message(
+            case.and_then(|case| case.gesture_message.clone()),
+            matching_model_rows,
+        ),
     };
     rsx! { MountedCanvas {
-            projection,
-            overlay,
-            selected_ids,
-            canvas_context: view.context,
-            theme,
-            owner,
-            current_source,
-            on_signal,
-            on_display_change,
-            handle_projection,
-            edit_mode: case.and_then(|case| case.edit_mode),
-            handle_preview: case.and_then(|case| case.handle_preview.clone()),
-            focus_request,
-            external_transient,
-            hide_inline_toolbar,
-            connect_stage_bridge,
-            enable_hover,
-            bridge,
-            stage_overlay,
-            morph_tween,
-            on_morph_settled,
-            on_first_frame,
-            live_preview: live_preview.filter(|_| {
-                matches!(source, ViewportSource::Layout(..) | ViewportSource::Case(_))
-            }),
+        projection,
+        overlay,
+        selected_ids,
+        canvas_context: view.context,
+        theme,
+        owner,
+        current_source,
+        on_signal,
+        on_display_change,
+        handle_projection,
+        edit_mode: case.and_then(|case| case.edit_mode),
+        handle_preview: case.and_then(|case| case.handle_preview.clone()),
+        focus_request,
+        external_transient,
+        hide_inline_toolbar,
+        connect_stage_bridge,
+        enable_hover,
+        bridge,
+        stage_overlay,
+        morph_tween,
+        on_morph_settled,
+        on_first_frame,
+        live_preview: live_preview.filter(|_| {
+            matches!(source, ViewportSource::Layout(..) | ViewportSource::Case(_))
+        }),
     } }
+}
+
+/// The cached projection while `inputs` and the owner's identity are
+/// unchanged; otherwise a fresh (or warm-pooled) projection under the next
+/// renderer sequence, recorded as the new cache entry. A failed projection
+/// clears the cache.
+fn resolve_projection(
+    projection_cache: &RefCell<Option<ProjectionCache>>,
+    owner: &ViewerOwner,
+    source: &ViewportSource,
+    view: &SourceView<'_>,
+    inputs: ProjectionInputs,
+    scene: SceneProjectionInput<'_>,
+    case_pcb_ready: Option<bool>,
+) -> Result<Rc<RendererSceneProjection>, String> {
+    let cached = projection_cache
+        .borrow()
+        .as_ref()
+        .and_then(|cache| cache.current_projection(&inputs, owner));
+    if let Some(cached) = cached {
+        return Ok(cached);
+    }
+    let key = warm_scene_key(
+        source,
+        view.identity,
+        scene.theme,
+        scene.board_style,
+        scene.model_rows,
+        scene.keycaps_preview,
+    );
+    let projected = owner.next(view.identity).and_then(|identity| {
+        let payload = warm_projection(key, |warm_scene_key| {
+            let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:viewport_project_scene");
+            project_source(
+                source,
+                &identity,
+                SceneProjectionInput {
+                    warm_scene_key,
+                    ..scene
+                },
+            )
+        })?;
+        Ok(RendererSceneProjection {
+            identity,
+            payload,
+            case_pcb_ready,
+        })
+    });
+    let projection = match projected {
+        Ok(projection) => Rc::new(projection),
+        Err(error) => {
+            projection_cache.borrow_mut().take();
+            return Err(error);
+        }
+    };
+    *projection_cache.borrow_mut() = Some(ProjectionCache {
+        _source: source.clone(),
+        _preview: view.preview.cloned(),
+        _models: view.model_rows.cloned(),
+        inputs,
+        projection: projection.clone(),
+    });
+    Ok(projection)
+}
+
+/// Configured assembly parts as `(id, label)`: part descriptors first, then
+/// stack layers no descriptor covers.
+fn assembly_part_rows(
+    assembly: &boardstudio_model::model::MechanicalAssembly,
+) -> impl Iterator<Item = (String, String)> + '_ {
+    assembly
+        .part_descriptors
+        .iter()
+        .map(|descriptor| (descriptor.id.clone(), descriptor.label.clone()))
+        .chain(
+            assembly
+                .stack
+                .iter()
+                .filter(|layer| {
+                    !assembly
+                        .part_descriptors
+                        .iter()
+                        .any(|descriptor| descriptor.id == layer.id)
+                })
+                .map(|layer| {
+                    let label = if layer.id == "battery" {
+                        "Battery".to_owned()
+                    } else {
+                        layer.id.clone()
+                    };
+                    (layer.id.clone(), label)
+                }),
+        )
+}
+
+fn selectable_layers(scene: Option<&CadScene>) -> Vec<String> {
+    let mut layers = vec!["pcb".to_owned()];
+    if let Some(scene) = scene {
+        if let Some(assembly) = &scene.mechanical {
+            layers.extend(assembly_part_rows(assembly).map(|(id, _)| id));
+            if !assembly.gasket_supports.is_empty() {
+                layers.push("gaskets".to_owned());
+            }
+        }
+        layers.extend(
+            scene
+                .result
+                .bodies
+                .iter()
+                .filter(|body| body.id.starts_with("gasket:"))
+                .map(|body| body.id.clone()),
+        );
+    }
+    layers
+}
+
+/// The case gesture message with any mounted-module model failures appended.
+fn gesture_message(
+    base_message: Option<String>,
+    model_rows: Option<&ModelDeliveryRows>,
+) -> Option<String> {
+    let module_model_errors = model_rows
+        .into_iter()
+        .flat_map(|rows| rows.failures.iter())
+        .filter(|failure| failure.reference.starts_with("module-model/"))
+        .map(|failure| format!("{}: {}", failure.reference, failure.reason))
+        .collect::<Vec<_>>();
+    if module_model_errors.is_empty() {
+        return base_message;
+    }
+    Some(match base_message {
+        Some(existing) if !existing.is_empty() => {
+            format!(
+                "{existing} · Mounted-module model: {}",
+                module_model_errors.join("; ")
+            )
+        }
+        _ => format!("Mounted-module model: {}", module_model_errors.join("; ")),
+    })
 }
 
 /// Immediate synchronous Layout snapshot built directly from `ProjectDoc` + `SceneDelta`

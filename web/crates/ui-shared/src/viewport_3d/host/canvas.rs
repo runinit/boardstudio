@@ -70,89 +70,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let morph_token = use_hook(|| Rc::new(Cell::new(0_u64)));
     let last_morph_id = use_hook(|| Rc::new(Cell::new(None::<u64>)));
 
-    let bridge_token = use_hook(|| {
-        bridge.as_ref().map(|bridge| {
-            let dispatch = {
-                let host = host.clone();
-                let bridge = bridge.clone();
-                let morph_token = morph_token.clone();
-                Rc::new(move |command: Viewport3dCommand| {
-                    let mut status = status;
-                    let action = viewport_command_action(command);
-                    if let Some(host) = host.borrow().as_ref() {
-                        match action(host) {
-                            Ok(()) => {
-                                morph_token.set(morph_token.get().wrapping_add(1));
-                                bridge.bump_camera_revision();
-                            }
-                            Err(error) => {
-                                let _ = status.try_write().map(|mut cur| *cur = error);
-                            }
-                        }
-                    }
-                })
-            };
-            let project_points = {
-                let host = host.clone();
-                Rc::new(move |points: &[[f32; 3]]| {
-                    host.borrow()
-                        .as_ref()
-                        .and_then(|host| host.project_points(points).ok())
-                        .unwrap_or_else(|| {
-                            vec![
-                                ProjectedPoint {
-                                    x: 0.0,
-                                    y: 0.0,
-                                    visible: false,
-                                };
-                                points.len()
-                            ]
-                        })
-                })
-            };
-            let canvas_css_size = {
-                let host = host.clone();
-                Rc::new(move || {
-                    host.borrow()
-                        .as_ref()
-                        .map_or((0.0, 0.0), |host| host.canvas_css_size())
-                })
-            };
-            let pick_at_client = {
-                let host = host.clone();
-                Rc::new(move |client_x: f64, client_y: f64| {
-                    host.borrow()
-                        .as_ref()
-                        .and_then(|host| host.pick_at_client(client_x, client_y).ok().flatten())
-                })
-            };
-            let point_on_plane_at_client = {
-                let host = host.clone();
-                Rc::new(move |client_x: f64, client_y: f64, z: f32| {
-                    host.borrow().as_ref().and_then(|host| {
-                        host.point_on_plane_at_client(client_x, client_y, z)
-                            .ok()
-                            .flatten()
-                    })
-                })
-            };
-            bridge.register_viewport(Viewport3dQueries {
-                dispatch,
-                project_points,
-                canvas_css_size,
-                pick_at_client,
-                point_on_plane_at_client,
-            })
-        })
-    });
-    use_drop({
-        let bridge = bridge.clone();
-        move || {
-            if let (Some(bridge), Some(token)) = (bridge, bridge_token) {
-                bridge.unregister(token);
-            }
-        }
-    });
+    use_bridge_registration(bridge.as_ref(), &host, &morph_token, status);
 
     let interaction = Rc::new(ViewportInteraction {
         host: host.clone(),
@@ -186,20 +104,24 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     };
     let mount_host = use_renderer_mount(
         &interaction,
-        &props.projection,
-        props.canvas_context,
-        // Snapshot of the incoming display state for the warm-reuse check:
-        // identical tuples to the scene/display effect below keep one owner.
-        (
-            props.overlay.display.clone(),
-            props.overlay.selected_layer.clone(),
-            props.selected_ids.clone(),
-            props.theme.clone(),
-            transient(),
-        ),
+        MountInputs {
+            projection: props.projection.clone(),
+            source: interaction.source.clone(),
+            context: props.canvas_context,
+            // Snapshot of the incoming display state for the warm-reuse check:
+            // identical tuples to the scene/display effect below keep one owner.
+            display: (
+                props.overlay.display.clone(),
+                props.overlay.selected_layer.clone(),
+                props.selected_ids.clone(),
+                props.theme.clone(),
+                transient(),
+            ),
+            morph_tween: props.morph_tween,
+            morph,
+        },
         mounted,
         submitted.clone(),
-        (props.morph_tween, morph),
     );
     use_renderer_updates(&props, transient(), mounted(), &interaction, submitted);
     use_effect(use_reactive((&props.canvas_context, &mounted()), {
@@ -247,19 +169,9 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     });
     let camera = use_callback({
         let bridge = bridge.clone();
-        let morph_token = morph_token.clone();
         move |command: Viewport3dCommand| {
-            let action = viewport_command_action(command);
-            if let Some(host) = host.borrow().as_ref() {
-                match action(host) {
-                    Ok(()) => {
-                        morph_token.set(morph_token.get().wrapping_add(1));
-                        if let Some(bridge) = &bridge {
-                            bridge.bump_camera_revision();
-                        }
-                    }
-                    Err(error) => status.set(error),
-                }
+            if let Err(error) = run_camera_command(&host, command, &morph_token, bridge.as_ref()) {
+                status.set(error);
             }
         }
     });
@@ -293,6 +205,122 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
                     },
                 }
         }
+    }
+}
+
+type HostSlot = Rc<RefCell<Option<Rc<RendererPageHost>>>>;
+
+/// Runs one camera command on the attached host. A successful command yields
+/// any running morph and bumps the bridge camera revision.
+fn run_camera_command(
+    host: &RefCell<Option<Rc<RendererPageHost>>>,
+    command: Viewport3dCommand,
+    morph_token: &Cell<u64>,
+    bridge: Option<&Viewport3dControlBridge>,
+) -> Result<(), String> {
+    let action = viewport_command_action(command);
+    if let Some(host) = host.borrow().as_ref() {
+        action(host)?;
+        morph_token.set(morph_token.get().wrapping_add(1));
+        if let Some(bridge) = bridge {
+            bridge.bump_camera_revision();
+        }
+    }
+    Ok(())
+}
+
+/// Registers this canvas's queries on `bridge` once, at first render, and
+/// unregisters exactly that token when the canvas drops. Embedded viewers pass
+/// `None` (no explicit bridge, `connect_stage_bridge: false`) and never register.
+fn use_bridge_registration(
+    bridge: Option<&Viewport3dControlBridge>,
+    host: &HostSlot,
+    morph_token: &Rc<Cell<u64>>,
+    status: Signal<String>,
+) {
+    let bridge_token = use_hook(|| {
+        bridge.map(|bridge| {
+            bridge.register_viewport(viewport_queries(bridge, host, morph_token, status))
+        })
+    });
+    use_drop({
+        let bridge = bridge.cloned();
+        move || {
+            if let (Some(bridge), Some(token)) = (bridge, bridge_token) {
+                bridge.unregister(token);
+            }
+        }
+    });
+}
+
+/// The host-backed camera queries a stage bridge forwards to this canvas.
+fn viewport_queries(
+    bridge: &Viewport3dControlBridge,
+    host: &HostSlot,
+    morph_token: &Rc<Cell<u64>>,
+    status: Signal<String>,
+) -> Viewport3dQueries {
+    let dispatch = {
+        let host = host.clone();
+        let bridge = bridge.clone();
+        let morph_token = morph_token.clone();
+        Rc::new(move |command: Viewport3dCommand| {
+            let mut status = status;
+            if let Err(error) = run_camera_command(&host, command, &morph_token, Some(&bridge)) {
+                let _ = status.try_write().map(|mut cur| *cur = error);
+            }
+        })
+    };
+    let project_points = {
+        let host = host.clone();
+        Rc::new(move |points: &[[f32; 3]]| {
+            host.borrow()
+                .as_ref()
+                .and_then(|host| host.project_points(points).ok())
+                .unwrap_or_else(|| {
+                    vec![
+                        ProjectedPoint {
+                            x: 0.0,
+                            y: 0.0,
+                            visible: false,
+                        };
+                        points.len()
+                    ]
+                })
+        })
+    };
+    let canvas_css_size = {
+        let host = host.clone();
+        Rc::new(move || {
+            host.borrow()
+                .as_ref()
+                .map_or((0.0, 0.0), |host| host.canvas_css_size())
+        })
+    };
+    let pick_at_client = {
+        let host = host.clone();
+        Rc::new(move |client_x: f64, client_y: f64| {
+            host.borrow()
+                .as_ref()
+                .and_then(|host| host.pick_at_client(client_x, client_y).ok().flatten())
+        })
+    };
+    let point_on_plane_at_client = {
+        let host = host.clone();
+        Rc::new(move |client_x: f64, client_y: f64, z: f32| {
+            host.borrow().as_ref().and_then(|host| {
+                host.point_on_plane_at_client(client_x, client_y, z)
+                    .ok()
+                    .flatten()
+            })
+        })
+    };
+    Viewport3dQueries {
+        dispatch,
+        project_points,
+        canvas_css_size,
+        pick_at_client,
+        point_on_plane_at_client,
     }
 }
 
@@ -331,32 +359,31 @@ impl MorphCallbacks {
     }
 }
 
+/// `(display, selected layer, selected ids, theme, transient)` as forwarded to
+/// `display_state`.
+type DisplayInputs = (CaseDisplay, String, Vec<String>, String, TransientView);
+
+/// The latest render inputs, refreshed every render, that a pending mount and
+/// the renderer status reporter read when they run.
+#[derive(Clone)]
+struct MountInputs {
+    projection: Rc<RendererSceneProjection>,
+    source: SourceGuard,
+    context: ViewerCanvasContext,
+    display: DisplayInputs,
+    morph_tween: Option<crate::viewport_3d::camera::CameraMorphTween>,
+    morph: MorphCallbacks,
+}
+
 fn use_renderer_mount(
     interaction: &Rc<ViewportInteraction>,
-    projection: &Rc<RendererSceneProjection>,
-    canvas_context: ViewerCanvasContext,
-    display_inputs: (CaseDisplay, String, Vec<String>, String, TransientView),
-    mut mounted: Signal<bool>,
+    inputs: MountInputs,
+    mounted: Signal<bool>,
     submitted: Rc<Cell<u64>>,
-    morph: (
-        Option<crate::viewport_3d::camera::CameraMorphTween>,
-        MorphCallbacks,
-    ),
 ) -> impl Fn(MountedEvent) + 'static {
     let runtime = use_context::<Rc<Runtime>>();
-    let mut status = interaction.status;
-    let on_signal = interaction.on_signal;
-    let latest = || {
-        (
-            projection.clone(),
-            interaction.source.clone(),
-            canvas_context,
-            display_inputs.clone(),
-            morph,
-        )
-    };
-    let live = use_hook(|| Rc::new(RefCell::new(latest())));
-    *live.borrow_mut() = latest();
+    let live = use_hook(|| Rc::new(RefCell::new(inputs.clone())));
+    *live.borrow_mut() = inputs;
 
     use_drop({
         let interaction = interaction.clone();
@@ -376,207 +403,380 @@ fn use_renderer_mount(
             return;
         };
         *interaction.canvas.borrow_mut() = Some(element.clone());
-        let has_morph = live.borrow().4.0.is_some();
-        // A mount whose exact scene is already parked reattaches instantly when
-        // the renderer module is cached: skip the cold-mount first-paint
-        // debounce. Read from the mount-time projection snapshot; the acquire
-        // path in `finish_mount` re-matches authoritatively.
-        let has_warm_canvas = {
-            let live_ref = live.borrow();
-            let projection = &live_ref.0;
-            projection
-                .payload
-                .warm_scene_key
-                .as_deref()
-                .is_some_and(boardstudio_web_host::renderer_host::has_parked_scene)
-                || projection
-                    .case_scene()
-                    .is_some_and(boardstudio_web_host::renderer_host::has_parked_case_scene)
-        };
-        let owner = interaction.owner.clone();
-        let interaction = interaction.clone();
-        let live = live.clone();
-        let submitted = submitted.clone();
-        let runtime = runtime.clone();
-        let pending_at_mount = live
-            .borrow()
-            .0
-            .payload
-            .meshes
-            .base_scene
-            .as_ref()
-            .is_some_and(|base| base.board_meshes_pending());
-        let waiting_scene = live.clone();
-        let finish_mount = move |loaded: Result<RendererModule, String>| {
-            if !interaction.owner.active.get() {
-                return;
-            }
-            let (projection, _, live_context, display_inputs, (tween, _)) = live.borrow().clone();
-            if runtime.scope().as_ref() != Some(&projection.identity.scope) {
-                return;
-            }
-            let identity = projection.identity.clone();
-            let report = {
-                let owner = Rc::downgrade(&interaction.owner);
-                let pointer = interaction.pointer.clone();
-                let canvas = interaction.canvas.clone();
-                let bridge = interaction.bridge.clone();
-                let morph_token = interaction.morph_token.clone();
-                let live = live.clone();
-                Rc::new(move |event| {
-                    let mut mounted = mounted;
-                    let mut status = status;
-                    let Some(owner) = owner.upgrade().filter(|owner| owner.active.get()) else {
-                        return;
-                    };
-                    let (projection, source, _, _, (tween, morph)) = live.borrow().clone();
-                    match event {
-                        RendererStatus::ContextRestored => {
-                            mounted.set(true);
-                            status.set("3D preview ready.".into());
-                            if let Some(bridge) = &bridge {
-                                bridge.bump_camera_revision();
-                            }
-                        }
-                        RendererStatus::ContextLost => {
-                            mounted.set(false);
-                            status.set("WebGL context lost. Waiting for 3D recovery…".into());
-                            if let Some(tween) = tween {
-                                morph_token.set(morph_token.get().wrapping_add(1));
-                                morph.release(tween.id);
-                            }
-                            if let Some((identity, id)) = cancel_handle_capture(&pointer, &canvas) {
-                                owner.emit(
-                                    on_signal,
-                                    &identity,
-                                    ViewerSignalKind::HandleGesture {
-                                        phase: HandleGesturePhase::Cancel,
-                                        handle_id: id,
-                                        point: None,
-                                    },
-                                    (),
-                                );
-                            }
-                        }
-                        RendererStatus::Resized => {
-                            if (source.0)()
-                                && let Some(bridge) = &bridge
-                            {
-                                bridge.bump_camera_revision();
-                            }
-                        }
-                        RendererStatus::Error(error) if (source.0)() => {
-                            status.set(error.clone());
-                            owner.emit(
-                                on_signal,
-                                &projection.identity,
-                                ViewerSignalKind::Failed(error),
-                                (),
-                            );
-                        }
-                        RendererStatus::Error(_) => {}
-                    }
-                })
-            };
-            let initial_pose_cmd = tween.map(|tween| {
-                crate::viewport_3d::camera::encode_renderer_pose_command(
-                    tween.from.unwrap_or(tween.to),
-                )
-            });
-            let initial_display_state = display_state(
-                &display_inputs.0,
-                &display_inputs.1,
-                &display_inputs.2,
-                &display_inputs.3,
-                display_inputs.4,
+        let (has_morph, has_warm_canvas, pending_at_mount) = {
+            let inputs = live.borrow();
+            let projection = &inputs.projection;
+            (
+                inputs.morph_tween.is_some(),
+                // A mount whose exact scene is already parked reattaches instantly when
+                // the renderer module is cached: skip the cold-mount first-paint
+                // debounce. Read from the mount-time projection snapshot; the acquire
+                // path in `finish_mount` re-matches authoritatively.
+                projection
+                    .payload
+                    .warm_scene_key
+                    .as_deref()
+                    .is_some_and(boardstudio_web_host::renderer_host::has_parked_scene)
+                    || projection
+                        .case_scene()
+                        .is_some_and(boardstudio_web_host::renderer_host::has_parked_case_scene),
+                projection
+                    .payload
+                    .meshes
+                    .base_scene
+                    .as_ref()
+                    .is_some_and(|base| base.board_meshes_pending()),
             )
-            .ok();
-            match loaded.and_then(|module| {
-                let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:canvas_init");
-                RendererPageHost::acquire_pooled_with_meshes(
-                    &module,
-                    element,
-                    canvas_attributes(live_context),
-                    boardstudio_web_host::renderer_host::PooledSceneRequest {
-                        input: projection.payload.input.clone(),
-                        meshes: Some(&projection.payload.meshes),
-                        sequence: identity.renderer_sequence,
-                        scene_key: projection.payload.warm_scene_key.clone(),
-                        case_scene: projection.case_scene(),
-                        initial_pose: initial_pose_cmd.as_deref(),
-                        initial_display_state,
-                    },
-                    report,
-                )
-            }) {
-                Ok(host) => {
-                    let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:canvas_post_init");
-                    // A warm scene reuse changes nothing the bridge
-                    // subscribers can see (camera, scene and display state are
-                    // preserved), so it reports ready without a revision bump;
-                    // the scene/display effect below bumps exactly once when it
-                    // actually uploads something new.
-                    let warm_reuse = host.reused_initial_scene();
-                    if host.scene_key() == projection.payload.warm_scene_key {
-                        *interaction.applied.borrow_mut() = Some(identity.clone());
-                    }
-                    *interaction.host.borrow_mut() = Some(Rc::new(host));
-                    submitted.set(identity.renderer_sequence);
-                    mounted.set(true);
-                    status.set("3D preview ready.".into());
-                    if !warm_reuse && let Some(bridge) = &interaction.bridge {
-                        bridge.bump_camera_revision();
-                    }
-                }
-                Err(error) => {
-                    let (_, _, _, _, (tween, morph)) = live.borrow().clone();
-                    if let Some(tween) = tween {
-                        morph.release(tween.id);
-                    }
-                    status.set(format!("3D preview unavailable: {error}"));
-                    interaction.owner.emit(
-                        on_signal,
-                        &identity,
-                        ViewerSignalKind::Failed(error),
-                        (),
-                    );
-                }
-            }
+        };
+        let mount = PendingMount {
+            interaction: interaction.clone(),
+            live: live.clone(),
+            runtime: runtime.clone(),
+            element,
+            mounted,
+            submitted: submitted.clone(),
         };
         if !pending_at_mount
             && (has_morph || has_warm_canvas)
             && let Some(module) = cached_renderer_module()
         {
-            finish_mount(Ok(module));
+            mount.finish_mount(Ok(module));
         } else {
-            spawn(async move {
-                if !has_morph && !has_warm_canvas {
-                    boardstudio_web_runtime::platform::yield_for_paint().await;
-                    #[cfg(target_arch = "wasm32")]
-                    if !boardstudio_web_host::renderer_host::has_parked_scratch_canvas() {
-                        boardstudio_web_runtime::platform::sleep(25).await;
-                    }
-                    if !owner.active.get() {
-                        return;
-                    }
-                }
-                let loaded = match cached_renderer_module() {
-                    Some(module) => Ok(module),
-                    None => renderer_module().await,
+            spawn(mount.load(!has_morph && !has_warm_canvas));
+        }
+    }
+}
+
+/// One canvas attachment waiting on the renderer module (and pending board
+/// meshes) before it acquires a pooled host.
+struct PendingMount {
+    interaction: Rc<ViewportInteraction>,
+    live: Rc<RefCell<MountInputs>>,
+    runtime: Rc<Runtime>,
+    element: crate::dom::Element,
+    mounted: Signal<bool>,
+    submitted: Rc<Cell<u64>>,
+}
+
+impl PendingMount {
+    async fn load(self, debounce: bool) {
+        let owner = self.interaction.owner.clone();
+        if debounce {
+            boardstudio_web_runtime::platform::yield_for_paint().await;
+            #[cfg(target_arch = "wasm32")]
+            if !boardstudio_web_host::renderer_host::has_parked_scratch_canvas() {
+                boardstudio_web_runtime::platform::sleep(25).await;
+            }
+            if !owner.active.get() {
+                return;
+            }
+        }
+        let loaded = match cached_renderer_module() {
+            Some(module) => Ok(module),
+            None => renderer_module().await,
+        };
+        // Module loading and the worker mesh build can run together. Recheck
+        // the latest projection after each wait, in case the source changed.
+        if loaded.is_ok() {
+            while owner.active.get() {
+                let base = self
+                    .live
+                    .borrow()
+                    .projection
+                    .payload
+                    .meshes
+                    .base_scene
+                    .clone();
+                let Some(base) = base.filter(|base| base.board_meshes_pending()) else {
+                    break;
                 };
-                // Module loading and the worker mesh build can run together. Recheck
-                // the latest projection after each wait, in case the source changed.
-                if loaded.is_ok() {
-                    while owner.active.get() {
-                        let base = waiting_scene.borrow().0.payload.meshes.base_scene.clone();
-                        let Some(base) = base.filter(|base| base.board_meshes_pending()) else {
-                            break;
-                        };
-                        base.wait_for_board_meshes().await;
-                    }
+                base.wait_for_board_meshes().await;
+            }
+        }
+        self.finish_mount(loaded);
+    }
+
+    fn finish_mount(self, loaded: Result<RendererModule, String>) {
+        let Self {
+            interaction,
+            live,
+            runtime,
+            element,
+            mut mounted,
+            submitted,
+        } = self;
+        if !interaction.owner.active.get() {
+            return;
+        }
+        let inputs = live.borrow().clone();
+        let projection = &inputs.projection;
+        if runtime.scope().as_ref() != Some(&projection.identity.scope) {
+            return;
+        }
+        let mut status = interaction.status;
+        let identity = projection.identity.clone();
+        let report = renderer_status_reporter(&interaction, &live, mounted);
+        let initial_pose_cmd = inputs.morph_tween.map(|tween| {
+            crate::viewport_3d::camera::encode_renderer_pose_command(tween.from.unwrap_or(tween.to))
+        });
+        let (display, layer, selected_ids, theme, transient) = &inputs.display;
+        let initial_display_state =
+            display_state(display, layer, selected_ids, theme, *transient).ok();
+        match loaded.and_then(|module| {
+            let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:canvas_init");
+            RendererPageHost::acquire_pooled_with_meshes(
+                &module,
+                element,
+                canvas_attributes(inputs.context),
+                boardstudio_web_host::renderer_host::PooledSceneRequest {
+                    input: projection.payload.input.clone(),
+                    meshes: Some(&projection.payload.meshes),
+                    sequence: identity.renderer_sequence,
+                    scene_key: projection.payload.warm_scene_key.clone(),
+                    case_scene: projection.case_scene(),
+                    initial_pose: initial_pose_cmd.as_deref(),
+                    initial_display_state,
+                },
+                report,
+            )
+        }) {
+            Ok(host) => {
+                let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:canvas_post_init");
+                // A warm scene reuse changes nothing the bridge
+                // subscribers can see (camera, scene and display state are
+                // preserved), so it reports ready without a revision bump;
+                // the scene/display effect below bumps exactly once when it
+                // actually uploads something new.
+                let warm_reuse = host.reused_initial_scene();
+                if host.scene_key() == projection.payload.warm_scene_key {
+                    *interaction.applied.borrow_mut() = Some(identity.clone());
                 }
-                finish_mount(loaded);
-            });
+                *interaction.host.borrow_mut() = Some(Rc::new(host));
+                submitted.set(identity.renderer_sequence);
+                mounted.set(true);
+                status.set("3D preview ready.".into());
+                if !warm_reuse && let Some(bridge) = &interaction.bridge {
+                    bridge.bump_camera_revision();
+                }
+            }
+            Err(error) => {
+                let (tween, morph) = {
+                    let live = live.borrow();
+                    (live.morph_tween, live.morph)
+                };
+                if let Some(tween) = tween {
+                    morph.release(tween.id);
+                }
+                status.set(format!("3D preview unavailable: {error}"));
+                interaction.owner.emit(
+                    interaction.on_signal,
+                    &identity,
+                    ViewerSignalKind::Failed(error),
+                    (),
+                );
+            }
+        }
+    }
+}
+
+/// Renderer status callback for one pooled host attachment. Holds the owner
+/// weakly so a parked host never keeps a dropped viewer alive.
+fn renderer_status_reporter(
+    interaction: &ViewportInteraction,
+    live: &Rc<RefCell<MountInputs>>,
+    mounted: Signal<bool>,
+) -> Rc<dyn Fn(RendererStatus)> {
+    let owner = Rc::downgrade(&interaction.owner);
+    let pointer = interaction.pointer.clone();
+    let canvas = interaction.canvas.clone();
+    let bridge = interaction.bridge.clone();
+    let morph_token = interaction.morph_token.clone();
+    let status = interaction.status;
+    let on_signal = interaction.on_signal;
+    let live = live.clone();
+    Rc::new(move |event| {
+        let mut mounted = mounted;
+        let mut status = status;
+        let Some(owner) = owner.upgrade().filter(|owner| owner.active.get()) else {
+            return;
+        };
+        let (projection, source, tween, morph) = {
+            let live = live.borrow();
+            (
+                live.projection.clone(),
+                live.source.clone(),
+                live.morph_tween,
+                live.morph,
+            )
+        };
+        match event {
+            RendererStatus::ContextRestored => {
+                mounted.set(true);
+                status.set("3D preview ready.".into());
+                if let Some(bridge) = &bridge {
+                    bridge.bump_camera_revision();
+                }
+            }
+            RendererStatus::ContextLost => {
+                mounted.set(false);
+                status.set("WebGL context lost. Waiting for 3D recovery…".into());
+                if let Some(tween) = tween {
+                    morph_token.set(morph_token.get().wrapping_add(1));
+                    morph.release(tween.id);
+                }
+                if let Some((identity, id)) = cancel_handle_capture(&pointer, &canvas) {
+                    owner.emit(
+                        on_signal,
+                        &identity,
+                        ViewerSignalKind::HandleGesture {
+                            phase: HandleGesturePhase::Cancel,
+                            handle_id: id,
+                            point: None,
+                        },
+                        (),
+                    );
+                }
+            }
+            RendererStatus::Resized => {
+                if (source.0)()
+                    && let Some(bridge) = &bridge
+                {
+                    bridge.bump_camera_revision();
+                }
+            }
+            RendererStatus::Error(error) if (source.0)() => {
+                status.set(error.clone());
+                owner.emit(
+                    on_signal,
+                    &projection.identity,
+                    ViewerSignalKind::Failed(error),
+                    (),
+                );
+            }
+            RendererStatus::Error(_) => {}
+        }
+    })
+}
+
+/// What this canvas last forwarded to its renderer host.
+#[derive(Default)]
+struct AppliedRendererState {
+    // Re-sending an identical display state must not bump `camera_revision`:
+    // Layout's projected rail subscribes to it, so an unconditional bump re-renders
+    // the stage and re-runs this effect in a loop while a selection is active.
+    display: RefCell<Option<serde_json::Value>>,
+    // Rust-level fingerprints of the last forwarded display/handles inputs.
+    // `display_state`/`handles_value` build fresh `serde_json::Value` trees on
+    // every call, so gate them on `PartialEq` first and skip the allocation
+    // (and the host round-trip) when nothing changed.
+    display_inputs: RefCell<Option<DisplayInputs>>,
+    // A parked canvas starts its new lease with resetView. The mounted effect
+    // replays the active pose even when the warm payload skipped setScene.
+    live_preview: RefCell<Option<Rc<LivePreviewBuffers>>>,
+    handles: RefCell<Option<serde_json::Value>>,
+    handles_inputs: RefCell<Option<Vec<ViewportHandle>>>,
+}
+
+impl AppliedRendererState {
+    /// Uploads `projection`'s scene once per renderer sequence.
+    fn submit_scene(
+        &self,
+        host: &RendererPageHost,
+        projection: &RendererSceneProjection,
+        interaction: &ViewportInteraction,
+        submitted: &Cell<u64>,
+    ) -> Result<(), String> {
+        let identity = &projection.identity;
+        if submitted.get() >= identity.renderer_sequence {
+            return Ok(());
+        }
+        submitted.set(identity.renderer_sequence);
+        let key = &projection.payload.warm_scene_key;
+        if key.is_some() && host.scene_key() == *key {
+            // The renderer already holds this exact warm payload.
+            *interaction.applied.borrow_mut() = Some(identity.clone());
+        } else if host.submit_scene_with_meshes_keyed(
+            projection.payload.input.clone(),
+            Some(&projection.payload.meshes),
+            identity.renderer_sequence,
+            projection.payload.warm_scene_key.clone(),
+            projection.case_scene(),
+        )? {
+            *interaction.applied.borrow_mut() = Some(identity.clone());
+            // Full scenes and body patches both clear the live preview.
+            self.live_preview.borrow_mut().take();
+            self.handles.borrow_mut().take();
+            // Live drag frames keep the camera, so they must not
+            // re-render every camera subscriber per pointer move.
+            if !projection.payload.transient
+                && let Some(bridge) = &interaction.bridge
+            {
+                bridge.bump_camera_revision();
+            }
+        } else {
+            interaction.applied.borrow_mut().take();
+        }
+        Ok(())
+    }
+
+    fn apply_display(
+        &self,
+        host: &RendererPageHost,
+        inputs: DisplayInputs,
+        bridge: Option<&Viewport3dControlBridge>,
+    ) -> Result<(), String> {
+        if self.display_inputs.borrow().as_ref() == Some(&inputs) {
+            return Ok(());
+        }
+        let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_display");
+        let (display, layer, selected_ids, theme, transient) = &inputs;
+        let state = display_state(display, layer, selected_ids, theme, *transient)?;
+        let previous = self.display.borrow().clone();
+        if previous.as_ref() != Some(&state) {
+            if host.display_matches(&state) {
+                // Warm reuse preserved the exact renderer state:
+                // seed the tracking without a `setState` upload
+                // (and without a camera revision bump) so the
+                // first effect run after mount is a no-op.
+                *self.display.borrow_mut() = Some(state.clone());
+            } else {
+                host.set_display_state(state.clone())?;
+                *self.display.borrow_mut() = Some(state.clone());
+                // A selection highlight changes no geometry or camera pose.
+                if !only_selection_changed(previous.as_ref(), &state)
+                    && let Some(bridge) = bridge
+                {
+                    bridge.bump_camera_revision();
+                }
+            }
+        }
+        *self.display_inputs.borrow_mut() = Some(inputs);
+        Ok(())
+    }
+
+    fn apply_handles(
+        &self,
+        host: &RendererPageHost,
+        handles: Vec<ViewportHandle>,
+    ) -> Result<(), String> {
+        if self.handles_inputs.borrow().as_ref() == Some(&handles) {
+            return Ok(());
+        }
+        let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_handles");
+        let handles_value = handles_value(&handles)?;
+        if self.handles.borrow().as_ref() != Some(&handles_value) {
+            host.set_handles(handles_value.clone())?;
+            *self.handles.borrow_mut() = Some(handles_value);
+        }
+        *self.handles_inputs.borrow_mut() = Some(handles);
+        Ok(())
+    }
+
+    fn same_live_preview(&self, live_preview: Option<&Rc<LivePreviewBuffers>>) -> bool {
+        match (&*self.live_preview.borrow(), live_preview) {
+            (Some(previous), Some(current)) => Rc::ptr_eq(previous, current) || previous == current,
+            (None, None) => true,
+            _ => false,
         }
     }
 }
@@ -588,7 +788,6 @@ fn use_renderer_updates(
     interaction: &Rc<ViewportInteraction>,
     submitted: Rc<Cell<u64>>,
 ) {
-    let mut status = interaction.status;
     let board_projection = use_memo(use_reactive((&props.projection,), |(projection,)| {
         projection
     }));
@@ -600,24 +799,7 @@ fn use_renderer_updates(
             }
         }
     });
-    // Re-sending an identical display state must not bump `camera_revision`:
-    // Layout's projected rail subscribes to it, so an unconditional bump re-renders
-    // the stage and re-runs this effect in a loop while a selection is active.
-    let applied_display = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
-    // Rust-level fingerprints of the last forwarded display/handles inputs.
-    // `display_state`/`handles_value` build fresh `serde_json::Value` trees on
-    // every call, so gate them on `PartialEq` first and skip the allocation
-    // (and the host round-trip) when nothing changed.
-    let applied_display_inputs = use_hook(|| {
-        Rc::new(RefCell::new(
-            None::<(CaseDisplay, String, Vec<String>, String, TransientView)>,
-        ))
-    });
-    // A parked canvas starts its new lease with resetView. The mounted effect
-    // replays the active pose even when the warm payload skipped setScene.
-    let applied_live_preview = use_hook(|| Rc::new(RefCell::new(None::<Rc<LivePreviewBuffers>>)));
-    let applied_handles = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
-    let applied_handles_inputs = use_hook(|| Rc::new(RefCell::new(None::<Vec<ViewportHandle>>)));
+    let applied = use_hook(|| Rc::new(AppliedRendererState::default()));
     // Keep paired inputs together within the eight-dependency `use_reactive` limit.
     let selection = (
         props.overlay.selected_layer.clone(),
@@ -640,7 +822,7 @@ fn use_renderer_updates(
         {
             let interaction = interaction.clone();
             let submitted = submitted.clone();
-            let applied_live_preview = applied_live_preview.clone();
+            let applied = applied.clone();
             move |(
                 projection,
                 handle_projection,
@@ -676,89 +858,26 @@ fn use_renderer_updates(
                     return;
                 };
                 let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_updates");
-                let identity = &projection.identity;
-                let result = (|| {
-                    if submitted.get() < identity.renderer_sequence {
-                        submitted.set(identity.renderer_sequence);
-                        let key = &projection.payload.warm_scene_key;
-                        if key.is_some() && host.scene_key() == *key {
-                            // The renderer already holds this exact warm payload.
-                            *interaction.applied.borrow_mut() = Some(identity.clone());
-                        } else if host.submit_scene_with_meshes_keyed(
-                            projection.payload.input.clone(),
-                            Some(&projection.payload.meshes),
-                            identity.renderer_sequence,
-                            projection.payload.warm_scene_key.clone(),
-                            projection.case_scene(),
-                        )? {
-                            *interaction.applied.borrow_mut() = Some(identity.clone());
-                            // Full scenes and body patches both clear the live preview.
-                            applied_live_preview.borrow_mut().take();
-                            applied_handles.borrow_mut().take();
-                            // Live drag frames keep the camera, so they must not
-                            // re-render every camera subscriber per pointer move.
-                            if !projection.payload.transient
-                                && let Some(bridge) = &interaction.bridge
-                            {
-                                bridge.bump_camera_revision();
-                            }
+                // Live preview frames are forwarded by the dedicated effect
+                // below; scene acceptance above already cleared the tracked
+                // slot so a stale drag frame can never replay onto a scene.
+                let result = applied
+                    .submit_scene(&host, &projection, &interaction, &submitted)
+                    .and_then(|()| {
+                        applied.apply_display(
+                            &host,
+                            (display, layer, selected_ids, theme, transient),
+                            interaction.bridge.as_ref(),
+                        )
+                    })
+                    .and_then(|()| {
+                        let handles = if interaction.can_select() {
+                            handles
                         } else {
-                            interaction.applied.borrow_mut().take();
-                        }
-                    }
-                    // Live preview frames are forwarded by the dedicated effect
-                    // below; scene acceptance above already cleared the tracked
-                    // slot so a stale drag frame can never replay onto a scene.
-                    let display_inputs = (
-                        display.clone(),
-                        layer.clone(),
-                        selected_ids.clone(),
-                        theme.clone(),
-                        transient,
-                    );
-                    if applied_display_inputs.borrow().as_ref() != Some(&display_inputs) {
-                        let _span =
-                            boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_display");
-                        let state =
-                            display_state(&display, &layer, &selected_ids, &theme, transient)?;
-                        let previous = applied_display.borrow().clone();
-                        if previous.as_ref() != Some(&state) {
-                            if host.display_matches(&state) {
-                                // Warm reuse preserved the exact renderer state:
-                                // seed the tracking without a `setState` upload
-                                // (and without a camera revision bump) so the
-                                // first effect run after mount is a no-op.
-                                *applied_display.borrow_mut() = Some(state.clone());
-                            } else {
-                                host.set_display_state(state.clone())?;
-                                *applied_display.borrow_mut() = Some(state.clone());
-                                // A selection highlight changes no geometry or camera pose.
-                                if !only_selection_changed(previous.as_ref(), &state)
-                                    && let Some(bridge) = &interaction.bridge
-                                {
-                                    bridge.bump_camera_revision();
-                                }
-                            }
-                        }
-                        *applied_display_inputs.borrow_mut() = Some(display_inputs);
-                    }
-                    let handles = if interaction.can_select() {
-                        handles
-                    } else {
-                        Vec::new()
-                    };
-                    if applied_handles_inputs.borrow().as_ref() != Some(&handles) {
-                        let _span =
-                            boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_handles");
-                        let handles_value = handles_value(&handles)?;
-                        if applied_handles.borrow().as_ref() != Some(&handles_value) {
-                            host.set_handles(handles_value.clone())?;
-                            *applied_handles.borrow_mut() = Some(handles_value);
-                        }
-                        *applied_handles_inputs.borrow_mut() = Some(handles.clone());
-                    }
-                    Ok(())
-                })();
+                            Vec::new()
+                        };
+                        applied.apply_handles(&host, handles)
+                    });
                 if let Err(error) = result {
                     interaction.fail(error);
                 }
@@ -772,20 +891,11 @@ fn use_renderer_updates(
         (&props.projection, &props.live_preview, &mounted),
         {
             let interaction = interaction.clone();
-            let submitted = submitted.clone();
-            let applied_live_preview = applied_live_preview.clone();
             move |(projection, live_preview, mounted)| {
-                if !mounted || !interaction.current() {
-                    return;
-                }
-                let same_preview = match (&*applied_live_preview.borrow(), &live_preview) {
-                    (Some(previous), Some(current)) => {
-                        Rc::ptr_eq(previous, current) || previous == current
-                    }
-                    (None, None) => true,
-                    _ => false,
-                };
-                if same_preview {
+                if !mounted
+                    || !interaction.current()
+                    || applied.same_live_preview(live_preview.as_ref())
+                {
                     return;
                 }
                 let Some(host) = interaction.host.borrow().clone() else {
@@ -799,7 +909,7 @@ fn use_renderer_updates(
                     return;
                 }
                 if let Err(error) = host.set_live_preview(live_preview.as_deref()).map(|()| {
-                    *applied_live_preview.borrow_mut() = live_preview.clone();
+                    *applied.live_preview.borrow_mut() = live_preview.clone();
                 }) {
                     interaction.fail(error);
                 }
@@ -814,35 +924,43 @@ fn use_renderer_updates(
                 if !mounted || !interaction.current() || !interaction.can_select() {
                     return;
                 }
-                let Some(host) = interaction.host.borrow().clone() else {
-                    return;
-                };
-                let identity = &projection.identity;
-                let request = request.filter(|request| {
-                    request.scope == identity.scope
-                        && request.snapshot_token == identity.snapshot_token
-                        && request.revision == identity.revision
-                        && !request.target_ids.is_empty()
-                });
-                let ids = request
-                    .as_ref()
-                    .map_or(&[][..], |request| request.target_ids.as_slice());
-                match host.focus_objects(ids) {
-                    Ok(false) => {
-                        status.set("Finding geometry is not available in this 3D scene.".into())
-                    }
-                    Ok(true) => {
-                        if !ids.is_empty()
-                            && let Some(bridge) = &interaction.bridge
-                        {
-                            bridge.bump_camera_revision();
-                        }
-                    }
-                    Err(error) => interaction.fail(error),
+                if let Some(host) = interaction.host.borrow().clone() {
+                    focus_request(&host, &interaction, &projection.identity, request);
                 }
             }
         },
     ));
+}
+
+/// Frames the current request's targets (or clears focus when the request
+/// belongs to another identity).
+fn focus_request(
+    host: &RendererPageHost,
+    interaction: &ViewportInteraction,
+    identity: &ViewerIdentity,
+    request: Option<ViewerFocusRequest>,
+) {
+    let mut status = interaction.status;
+    let request = request.filter(|request| {
+        request.scope == identity.scope
+            && request.snapshot_token == identity.snapshot_token
+            && request.revision == identity.revision
+            && !request.target_ids.is_empty()
+    });
+    let ids = request
+        .as_ref()
+        .map_or(&[][..], |request| request.target_ids.as_slice());
+    match host.focus_objects(ids) {
+        Ok(false) => status.set("Finding geometry is not available in this 3D scene.".into()),
+        Ok(true) => {
+            if !ids.is_empty()
+                && let Some(bridge) = &interaction.bridge
+            {
+                bridge.bump_camera_revision();
+            }
+        }
+        Err(error) => interaction.fail(error),
+    }
 }
 
 fn use_morph_controller(
