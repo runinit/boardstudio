@@ -258,6 +258,9 @@ pub(super) fn use_workbench_appearance() -> (Signal<bool>, LayerVisibility) {
         if p == "system" { sys_app() } else { p }
     });
     use_context_provider(|| ResolvedAppearance(resolved));
+    use_hook(|| {
+        apply_document_appearance_and_theme(&resolved.peek(), &theme.peek());
+    });
     let _appearance_guard = use_hook(|| {
         Rc::new(
             web_sys::window()
@@ -271,13 +274,7 @@ pub(super) fn use_workbench_appearance() -> (Signal<bool>, LayerVisibility) {
         )
     });
     use_effect(use_reactive((&resolved(), &theme()), move |(eff, th)| {
-        if let Some(root) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.document_element())
-        {
-            let _ = root.set_attribute("data-appearance", eff);
-            let _ = root.set_attribute("data-theme", th);
-        }
+        apply_document_appearance_and_theme(eff, th);
     }));
     use_hook(|| {
         if let Some(d) = web_sys::window().and_then(|w| w.document()) {
@@ -285,6 +282,30 @@ pub(super) fn use_workbench_appearance() -> (Signal<bool>, LayerVisibility) {
         }
     });
     (pref_warn, layers)
+}
+
+fn apply_document_appearance_and_theme(appearance: &str, theme: &str) {
+    use wasm_bindgen::JsCast;
+
+    let Some(root) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    else {
+        return;
+    };
+    let normalized_appearance = if appearance == "dark" {
+        "dark"
+    } else {
+        "light"
+    };
+    let normalized_theme = panels::normalize_workbench_theme(theme);
+    let _ = root.set_attribute("data-appearance", normalized_appearance);
+    let _ = root.set_attribute("data-theme", normalized_theme);
+    if let Some(html) = root.dyn_ref::<web_sys::HtmlElement>() {
+        let _ = html
+            .style()
+            .set_property("color-scheme", normalized_appearance);
+    }
 }
 
 fn read_system_appearance() -> &'static str {

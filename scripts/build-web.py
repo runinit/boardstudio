@@ -44,7 +44,7 @@ PAGE_CARGO = ["cargo", "build", "--locked", "--target", "wasm32-unknown-unknown"
 # `boardstudio:v2:theme` key; theme defaults to `original`) and
 # web/src/presentation/workbench.rs (`data-appearance`/`data-theme` on
 # <html>; Original is the value before either attribute is set). The <style>
-# rules match `--canvas` across all four Theme x Appearance matrices so first
+# rules match `--canvas` across all six Theme x Appearance matrices so first
 # paint never flashes the wrong desk while keeping runtime switching via CSS
 # custom properties and `data-*` attributes uninhibited (no inline background).
 FIRST_PAINT_THEME_HEAD = (
@@ -56,7 +56,7 @@ FIRST_PAINT_THEME_HEAD = (
     't=localStorage.getItem("boardstudio:v2:workbench-theme")}catch(e){}'
     'if(a!=="light"&&a!=="dark"){a=(window.matchMedia'
     '&&window.matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light"}'
-    'if(t!=="original"&&t!=="shadcn"){t="original"}'
+    'if(t!=="original"&&t!=="shadcn"&&t!=="aubergine"){t="original"}'
     'd.setAttribute("data-appearance",a);d.setAttribute("data-theme",t);'
     'd.style.colorScheme=a;'
     "}catch(e){}"
@@ -66,6 +66,8 @@ FIRST_PAINT_THEME_HEAD = (
     'html[data-appearance="dark"]{background:#181B21}'
     'html[data-theme="shadcn"]{background:oklch(0.965 0 0)}'
     'html[data-theme="shadcn"][data-appearance="dark"]{background:oklch(0.15 0 0)}'
+    'html[data-theme="aubergine"]{background:#eeeae8}'
+    'html[data-theme="aubergine"][data-appearance="dark"]{background:#201b21}'
     "</style>"
 )
 

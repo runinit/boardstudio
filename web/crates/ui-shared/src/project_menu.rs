@@ -51,14 +51,30 @@ pub fn ThemePicker(#[props(default)] open: Option<Signal<bool>>) -> Element {
                 DropdownMenuSeparator {}
                 div { role: "group", aria_label: "Theme",
                     DropdownMenuLabel { "Theme" }
-                    for (index, (value, label)) in [("original", "Original"), ("shadcn", "shadcn")].into_iter().enumerate() {
+                    for (index, (value, label)) in [
+                        ("original", "Original"),
+                        ("shadcn", "shadcn"),
+                        ("aubergine", "Aubergine"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
                         DropdownMenuItem { value, index: index + 3, role: "menuitemradio", aria_checked: theme() == value,
                             on_select: move |value| {
-                                crate::panels::write_workbench_theme_preference(preference_warning, value);
-                                theme.set(value);
+                                let normalized = crate::panels::normalize_workbench_theme(value);
+                                crate::panels::write_workbench_theme_preference(preference_warning, normalized);
+                                theme.set(normalized);
                             },
-                            span { class: "inline-flex size-4", if theme() == value { Check {} } }
-                            "{label}"
+                            span { class: "inline-flex size-4 shrink-0", if theme() == value { Check {} } }
+                            span { class: "flex-1", "{label}" }
+                            span {
+                                class: "theme-swatches",
+                                "data-palette": value,
+                                "aria-hidden": "true",
+                                i {}
+                                i {}
+                                i {}
+                            }
                         }
                     }
                 }

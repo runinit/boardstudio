@@ -77,15 +77,22 @@
   cursor: pointer;
 }
 
-.layout-toolbar-control:hover:enabled,
-.layout-toolbar-control[aria-expanded='true'],
-.layout-toolbar-control[aria-pressed='true'] {
+.layout-toolbar-control:hover:enabled:not([aria-pressed='true']):not([data-state='on']):not([aria-expanded='true']) {
+  background: var(--hover-surface);
+  color: var(--foreground);
+}
+
+.layout-toolbar-control[aria-expanded='true'] {
   background: var(--selected);
   color: var(--selected-foreground);
 }
 
-.layout-toolbar-control[aria-pressed='true'] {
-  border-color: var(--selected-foreground);
+.layout-toolbar-control:is([aria-pressed='true'], [data-state='on']) {
+  background: var(--choice-fill);
+  color: var(--choice-ink);
+  border-color: transparent;
+  box-shadow: none;
+  font-weight: 650;
 }
 
 .layout-toolbar-control:disabled {
@@ -184,22 +191,20 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .layout-toolbar-shelf {
-    transition: grid-template-rows 150ms ease-in, display 150ms allow-discrete;
-  }
-
-  .layout-toolbar-shelf[data-open='true'] {
-    transition: grid-template-rows 220ms cubic-bezier(.22,1,.36,1), display 220ms allow-discrete;
-  }
-
-  @starting-style {
-    .layout-toolbar-shelf[data-open='true'] {
-      grid-template-rows: 0fr;
-    }
-  }
-
   .layout-toolbar-chevron {
     transition: transform 220ms cubic-bezier(.22,1,.36,1);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .layout-toolbar-control {
+      transition: transform 100ms cubic-bezier(.22,1,.36,1);
+      touch-action: manipulation;
+    }
+
+    .layout-toolbar-control:active:not(:focus-visible):not(:disabled) {
+      transform: scale(.98);
+      transition-duration: 0ms;
+    }
   }
 }
 
@@ -290,9 +295,16 @@
   height: 12px;
 }
 
-.handle-rail :is(.rail-front, button:hover, button[aria-pressed='true'], button[aria-expanded='true']):enabled {
+.handle-rail button:hover:not(.rail-front):not([aria-pressed='true']):not([aria-expanded='true']):enabled {
+  background: var(--hover-surface);
+  color: var(--foreground);
+}
+
+.handle-rail :is(.rail-front, button[aria-pressed='true'], button[aria-expanded='true']):enabled {
   background: var(--selected);
   color: var(--selected-foreground);
+  box-shadow: none;
+  font-weight: 650;
 }
 
 .handle-rail .rail-front[data-rail-drag='true']:enabled {
@@ -485,5 +497,15 @@
       grid-template-columns: minmax(0, 0fr);
       opacity: 0;
     }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout-toolbar-control,
+  .layout-toolbar-chevron,
+  .handle-rail .rail-shelf,
+  .handle-rail .rail-options,
+  .handle-rail .rail-stack svg {
+    transition: none;
   }
 }

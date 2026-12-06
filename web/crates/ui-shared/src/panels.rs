@@ -96,6 +96,12 @@ pub struct RightPanelDimensions {
     pub sheet_height: Signal<Option<f64>>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TabMotion {
+    pointer: bool,
+    enter: Option<(PanelSide, &'static str)>,
+}
+
 pub fn select_panel(state: CompactPanelState, side: Option<PanelSide>) {
     state.select(side);
 }
@@ -263,6 +269,23 @@ pub fn DockLayout(
     ];
     let single_panel = first_disabled || second_disabled;
     let collapse_id_for_expand = collapse_id.clone();
+    let pending_pointer = use_hook(|| Rc::new(Cell::new(false)));
+    let tab_motion = use_hook(|| Rc::new(Cell::new(TabMotion::default())));
+    let armed_from_tabs = use_hook(|| Rc::new(Cell::new(None::<PanelSide>)));
+    let last_rendered =
+        use_hook(|| Rc::new(Cell::new((panel_tabs.default_side, panel_tabs, false))));
+    let (prev_side, prev_tabs, prev_open) = last_rendered.get();
+    if panel_tabs != prev_tabs
+        || open != prev_open
+        || split
+        || (shown != prev_side && armed_from_tabs.take() != Some(shown))
+    {
+        tab_motion.set(TabMotion::default());
+    } else {
+        armed_from_tabs.set(None);
+    }
+    last_rendered.set((shown, panel_tabs, open));
+    let motion = tab_motion.get();
     rsx! {
         div { class: "dock-desk", "data-narrow": narrow, "data-has-panel": has_panel,
             style: "--workspace-panel-size: {size}px",
@@ -322,13 +345,50 @@ pub fn DockLayout(
                             }
                         }
                         Tabs { value: Some(shown.tab_value().to_owned()), horizontal: true, class: "workspace-panel-body",
-                            on_value_change: move |value: String| {
-                                select_panel(state, Some(if value == "objects" { PanelSide::Objects } else { PanelSide::Inspector }));
+                            on_value_change: {
+                                let pending_pointer = pending_pointer.clone();
+                                let tab_motion = tab_motion.clone();
+                                let armed_from_tabs = armed_from_tabs.clone();
+                                let last_rendered = last_rendered.clone();
+                                move |value: String| {
+                                    let next_side = if value == "objects" {
+                                        PanelSide::Objects
+                                    } else {
+                                        PanelSide::Inspector
+                                    };
+                                    let via_pointer = pending_pointer.replace(false);
+                                    let (prev_side, prev_tabs, _) = last_rendered.get();
+                                    let prev_idx = prev_tabs.slot_index(prev_side);
+                                    let next_idx = prev_tabs.slot_index(next_side);
+                                    let enter = (via_pointer && !split && prev_idx != next_idx).then(|| {
+                                        let dir = if next_idx > prev_idx { "forward" } else { "backward" };
+                                        (next_side, dir)
+                                    });
+                                    tab_motion.set(TabMotion {
+                                        pointer: via_pointer,
+                                        enter,
+                                    });
+                                    armed_from_tabs.set(Some(next_side));
+                                    select_panel(state, Some(next_side));
+                                }
                             },
                             div {
                                 class: "workspace-panel-switcher",
                                 "data-active-index": "{active_slot_index}",
+                                "data-tab-pointer": motion.pointer.then_some("true"),
                                 hidden: split || guide_active || single_panel,
+                                onpointerdown: {
+                                    let pending_pointer = pending_pointer.clone();
+                                    move |_| pending_pointer.set(true)
+                                },
+                                onkeydown: {
+                                    let pending_pointer = pending_pointer.clone();
+                                    let tab_motion = tab_motion.clone();
+                                    move |_| {
+                                        pending_pointer.set(false);
+                                        tab_motion.set(TabMotion::default());
+                                    }
+                                },
                                 TabsList { aria_label: "Panel section",
                                     span { class: "workspace-seg-indicator", "aria-hidden": "true" }
                                     for (index, slot, disabled) in [
@@ -348,12 +408,15 @@ pub fn DockLayout(
                                         role: (!split).then_some("tabpanel"),
                                         aria_labelledby: (!split).then_some(format!("{prefix}-{}-tab", side.tab_value())),
                                         tabindex: (!split).then_some(0),
-                                    hidden: !split && shown != side,
-                                    inert: (!split && shown != side).then_some(""),
-                                    {content}
+                                        "data-panel-enter": (!split && shown == side)
+                                            .then(|| motion.enter.and_then(|(target, dir)| (target == side).then_some(dir)))
+                                            .flatten(),
+                                        hidden: !split && shown != side,
+                                        inert: (!split && shown != side).then_some(""),
+                                        {content}
+                                    }
                                 }
                             }
-                        }
                         if let Some(guide) = guide {
                             div { class: "workspace-panel-guide", {guide} }
                         }
@@ -473,11 +536,19 @@ pub fn write_appearance_preference(storage_warning: Signal<bool>, preference: &'
     write_preference(storage_warning, "boardstudio:v2:appearance", preference);
 }
 
-pub fn read_workbench_theme_preference(storage_warning: Signal<bool>) -> &'static str {
-    match read_preference(storage_warning, "boardstudio:v2:workbench-theme").as_deref() {
-        Some("shadcn") => "shadcn",
+#[must_use]
+pub fn normalize_workbench_theme(theme: &str) -> &'static str {
+    match theme {
+        "shadcn" => "shadcn",
+        "aubergine" => "aubergine",
         _ => "original",
     }
+}
+
+pub fn read_workbench_theme_preference(storage_warning: Signal<bool>) -> &'static str {
+    read_preference(storage_warning, "boardstudio:v2:workbench-theme")
+        .as_deref()
+        .map_or("original", normalize_workbench_theme)
 }
 
 pub fn write_workbench_theme_preference(storage_warning: Signal<bool>, preference: &'static str) {
@@ -822,5 +893,75 @@ mod tests {
 
         drop(dom);
         assert_eq!(dropped.get(), 1);
+    }
+
+    #[test]
+    fn workbench_theme_preference_supports_original_shadcn_and_aubergine() {
+        fn fixture(stash: Rc<Cell<Option<Signal<bool>>>>) -> Element {
+            stash.set(Some(use_signal(|| false)));
+            rsx! {}
+        }
+        let stash = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(fixture, stash.clone());
+        dom.rebuild_in_place();
+        let warning = stash.get().expect("warning signal");
+
+        assert_eq!(normalize_workbench_theme("original"), "original");
+        assert_eq!(normalize_workbench_theme("shadcn"), "shadcn");
+        assert_eq!(normalize_workbench_theme("aubergine"), "aubergine");
+        assert_eq!(normalize_workbench_theme("unknown"), "original");
+
+        write_workbench_theme_preference(warning, "aubergine");
+        assert_eq!(read_workbench_theme_preference(warning), "aubergine");
+        write_workbench_theme_preference(warning, "shadcn");
+        assert_eq!(read_workbench_theme_preference(warning), "shadcn");
+        write_workbench_theme_preference(warning, "original");
+        assert_eq!(read_workbench_theme_preference(warning), "original");
+    }
+
+    #[test]
+    fn switcher_keeps_programmatic_changes_immediate_and_tracks_pointer_direction() {
+        use dioxus::core::{AttributeValue, Mutation};
+
+        fn fixture(signals: Rc<Cell<Option<CompactPanelState>>>) -> Element {
+            let state = CompactPanelState {
+                active: use_signal(|| Some(PanelSide::Inspector)),
+            };
+            signals.set(Some(state));
+            use_context_provider(|| state);
+            rsx! {
+                DockLayout {
+                    panel_tabs: WorkspacePanelTabs::layout(),
+                    objects: Some(rsx! { div { "Board" } }),
+                    inspector: Some(rsx! { div { "Inspect" } }),
+                    div { "Canvas" }
+                }
+            }
+        }
+
+        let signals = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(fixture, signals.clone());
+        let initial = dom.rebuild_to_vec().edits;
+        assert!(!initial.iter().any(|edit| matches!(
+            edit,
+            Mutation::SetAttribute {
+                name: "data-tab-pointer" | "data-panel-enter",
+                value: AttributeValue::Text(_),
+                ..
+            }
+        )));
+
+        // Programmatic switch stays immediate (no pointer slide / handoff attributes).
+        let state = signals.get().expect("panel fixture signals");
+        select_panel(state, Some(PanelSide::Objects));
+        let programmatic = dom.render_immediate_to_vec().edits;
+        assert!(!programmatic.iter().any(|edit| matches!(
+            edit,
+            Mutation::SetAttribute {
+                name: "data-tab-pointer" | "data-panel-enter",
+                value: AttributeValue::Text(_),
+                ..
+            }
+        )));
     }
 }

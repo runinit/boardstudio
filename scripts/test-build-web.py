@@ -685,6 +685,20 @@ class BuildWebTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=patch_fields):
                 BUILD.validate_offline_manifest(valid | patch_fields)
 
+    def test_first_paint_theme_head_supports_all_six_matrices(self):
+        head = BUILD.FIRST_PAINT_THEME_HEAD
+        for theme in ("original", "shadcn", "aubergine"):
+            self.assertIn(f'"{theme}"', head)
+        for rule in (
+            "html{background:#E9EEF2}",
+            'html[data-appearance="dark"]{background:#181B21}',
+            'html[data-theme="shadcn"]{background:oklch(0.965 0 0)}',
+            'html[data-theme="shadcn"][data-appearance="dark"]{background:oklch(0.15 0 0)}',
+            'html[data-theme="aubergine"]{background:#eeeae8}',
+            'html[data-theme="aubergine"][data-appearance="dark"]{background:#201b21}',
+        ):
+            self.assertIn(rule, head)
+
     def test_inject_first_paint_head_targets_stylesheets_and_stays_idempotent(self):
         dx_html = ("<!DOCTYPE html><html><head>"
                    '<meta charset="UTF-8"><link rel="stylesheet" href="assets/tailwind.css">'
