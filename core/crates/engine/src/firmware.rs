@@ -261,18 +261,26 @@ fn clear_configured_thq_encoder_gates(request: &mut FirmwareRequest) -> bool {
 }
 
 pub fn generate(request: &FirmwareRequest) -> Result<FirmwarePackage, String> {
-    // An encoder-only board uses its push inputs as the primary direct scanner.
-    fn normalize_push_only(half: &mut FirmwareRequest) {
-        if half.mode == FirmwareScanMode::Direct
-            && half.direct_pins.is_empty()
-            && !half.auxiliary_pins.is_empty()
-        {
-            half.direct_pins = std::mem::take(&mut half.auxiliary_pins);
-            for key in &mut half.keys {
-                key.row = 0;
-            }
+    let (request, used_designer_encoder_configuration) = normalize_request(request)?;
+    let files = emit_files(&request)?;
+    let warnings = firmware_warnings(&request, used_designer_encoder_configuration);
+    Ok(FirmwarePackage { files, warnings })
+}
+
+// An encoder-only board uses its push inputs as the primary direct scanner.
+fn normalize_push_only(half: &mut FirmwareRequest) {
+    if half.mode == FirmwareScanMode::Direct
+        && half.direct_pins.is_empty()
+        && !half.auxiliary_pins.is_empty()
+    {
+        half.direct_pins = std::mem::take(&mut half.auxiliary_pins);
+        for key in &mut half.keys {
+            key.row = 0;
         }
     }
+}
+
+fn normalize_request(request: &FirmwareRequest) -> Result<(FirmwareRequest, bool), String> {
     let mut normalized = request.clone();
     encoders::prepare(&mut normalized)?;
     let used_designer_encoder_configuration = clear_configured_thq_encoder_gates(&mut normalized);
@@ -300,21 +308,24 @@ pub fn generate(request: &FirmwareRequest) -> Result<FirmwarePackage, String> {
     if let Some(half) = &mut normalized.peripheral {
         normalize_push_only(half);
     }
-    let request = &normalized;
-    validate_half(request)?;
-    let transport = request.transport.as_ref().map(|mode| match mode {
-        SplitTransport::Wireless => "wireless",
-        SplitTransport::WiredUart => "wired-uart",
-    });
-    if transport.is_some() && request.peripheral.is_none() {
+    validate_half(&normalized)?;
+    if normalized.transport.is_some() && normalized.peripheral.is_none() {
         return Err("split firmware requires a distinct peripheral plan".into());
     }
-    if let Some(peripheral) = request.peripheral.as_deref() {
-        if peripheral.peripheral.is_some() || peripheral.transport != request.transport {
+    if let Some(peripheral) = normalized.peripheral.as_deref() {
+        if peripheral.peripheral.is_some() || peripheral.transport != normalized.transport {
             return Err("Both halves must use the same split transport".into());
         }
         validate_half(peripheral)?;
     }
+    Ok((normalized, used_designer_encoder_configuration))
+}
+
+fn emit_files(request: &FirmwareRequest) -> Result<BTreeMap<String, String>, String> {
+    let transport = request.transport.as_ref().map(|mode| match mode {
+        SplitTransport::Wireless => "wireless",
+        SplitTransport::WiredUart => "wired-uart",
+    });
     let local_rows = |half: &FirmwareRequest| {
         (if half.mode == FirmwareScanMode::Direct {
             1
@@ -426,8 +437,7 @@ pub fn generate(request: &FirmwareRequest) -> Result<FirmwarePackage, String> {
                     .unwrap_or_default()
             ),
         );
-    }
-    if transport.is_none() {
+    } else {
         files.insert(
             "config/boards/shields/boardstudio/boardstudio.conf".into(),
             request.peripheral_config.join("\n"),
@@ -445,6 +455,13 @@ pub fn generate(request: &FirmwareRequest) -> Result<FirmwarePackage, String> {
             }
         }
     }
+    Ok(files)
+}
+
+fn firmware_warnings(
+    request: &FirmwareRequest,
+    used_designer_encoder_configuration: bool,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     if used_designer_encoder_configuration {
         warnings.push("THQ rotary timing and the EC11 driver are designer-supplied digital configuration. Physical detents, quadrature direction, continuity, and operation remain unverified.".into());
@@ -460,7 +477,7 @@ pub fn generate(request: &FirmwareRequest) -> Result<FirmwarePackage, String> {
     }) {
         warnings.push("VIK EC11 carrier firmware support exports rotation only. Its unconnected click contact and onboard SK6812 LEDs are not configured.".into());
     }
-    Ok(FirmwarePackage { files, warnings })
+    warnings
 }
 
 fn overlay(
