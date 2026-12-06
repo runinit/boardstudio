@@ -623,8 +623,9 @@ struct AcceptedCase<'a> {
 
 /// Caller contours, replaced by the kernel fallback outline when the document
 /// carries no board outline of its own. Returns the effective contours plus
-/// the fallback finding to seed the assembly diagnostics with (empty when the
-/// caller contours stand, or already match the projected fallback).
+/// the fallback finding to seed the assembly diagnostics with (emitted when a
+/// fallback outline exists and either caller contours are empty or they match
+/// the projected fallback).
 fn effective_contours<'a>(
     document: &ProjectDoc,
     contours: &'a [Contour],
@@ -762,31 +763,6 @@ fn resolve_outline<'doc, 'a>(
     })
 }
 
-/// Placement phase: keepout/part placement for the resolved contours,
-/// followed by the speculative bezel-expansion probe. Returns the winning
-/// frame contours, placement geometry, and probe floor.
-fn prepare_and_probe_placement<'doc>(
-    resolver: &mut MechanicalResolver<'doc>,
-    board: &'doc Board,
-    contours: &[Contour],
-    frame_contours: Vec<Contour>,
-    base_board_contours: Option<&[Contour]>,
-    proposals: Option<&mut ClosureProposalCache>,
-) -> (Vec<Contour>, PlacementGeometry, f64) {
-    let base_diagnostics = resolver.result.diagnostics.clone();
-    let placement = resolver.prepare_placement(board, contours, &frame_contours);
-    stages::run_bezel_probe(
-        resolver,
-        board,
-        contours,
-        frame_contours,
-        placement,
-        base_board_contours,
-        base_diagnostics,
-        proposals,
-    )
-}
-
 /// Battery and datum phase: resolve the battery space, solve the canonical
 /// enclosure datums against the occupied/component floor, and report
 /// inconsistent datums. Returns the datums plus battery foam exclusions, or
@@ -883,34 +859,6 @@ fn check_mounts_clearances_and_bosses(
     resolver.collect_suspension_bosses(datums.pcb_bottom, datums.floor_z)
 }
 
-/// Foam phase: resolve plate and bottom foam contours against their
-/// clearances (battery foam exclusions join the bottom clearances first).
-fn resolve_foam_layers(
-    resolver: &mut MechanicalResolver<'_>,
-    plate_contours: &[Contour],
-    plate_foam_clearances: &[Contour],
-    contours: &[Contour],
-    bottom_foam_clearances: &mut Vec<Contour>,
-    foam_exclusions: Vec<Contour>,
-) -> (Vec<Contour>, Vec<Contour>) {
-    let plate_foam_contours = resolver.resolve_foam(
-        plate_contours,
-        plate_foam_clearances,
-        "plate-foam-clearance",
-        "plate-foam",
-        resolver.config.plate_foam_thickness,
-    );
-    bottom_foam_clearances.extend(foam_exclusions);
-    let bottom_foam_contours = resolver.resolve_foam(
-        contours,
-        bottom_foam_clearances,
-        "bottom-foam-clearance",
-        "bottom-foam",
-        resolver.config.bottom_foam_thickness,
-    );
-    (plate_foam_contours, bottom_foam_contours)
-}
-
 /// Compiler output carried from architecture compilation into the joint,
 /// port, and finalization phases.
 struct CompiledPhase {
@@ -927,7 +875,6 @@ struct CompiledPhase {
 fn compile_architecture(
     resolver: &mut MechanicalResolver<'_>,
     ctx: &compilers::CompileContext<'_>,
-    auto_openings: &[ports::AutoPort],
 ) -> CompiledPhase {
     let mut compiled = compilers::select_compiler(resolver.config).compile(ctx);
     compilers::attachments::compile_attachments(ctx, &mut compiled);
@@ -938,7 +885,7 @@ fn compile_architecture(
         .map(|(id, _)| id.clone())
         .collect();
     let fillet_ops = std::mem::take(&mut compiled.fillet_ops);
-    let mut all_auto_ports = auto_openings.to_vec();
+    let mut all_auto_ports = ctx.auto_openings.to_vec();
     all_auto_ports.extend(extra_ports.iter().cloned());
     resolver.result.case.bodies = compiled.bodies;
     resolver.result.stack.extend(compiled.stack);
@@ -974,21 +921,19 @@ fn compile_architecture(
 }
 
 /// Joint, port, module-geometry, exact-shell, and sculpting phase. Returns
-/// the compiled joints whose PCB requirements finalization consumes.
-#[allow(clippy::too_many_arguments)]
+/// the compiled PCB requirements that finalization consumes.
 fn compile_joints_ports_and_modules(
     resolver: &mut MechanicalResolver<'_>,
     ctx: &compilers::CompileContext<'_>,
-    joint_specs: &[joints::JointSpec],
-    all_auto_ports: &[ports::AutoPort],
-    extra_ports: &[ports::AutoPort],
+    compiled_phase: &mut CompiledPhase,
     gasket: bool,
     modules: Vec<crate::model::ResolvedModule>,
-    pending_exact_shells: Vec<(String, Vec<BodyOp>)>,
-    fillet_ops: &mut compilers::exact_lowering::FilletOps,
-) -> joints::CompiledJoints {
-    let mut compiled_joints =
-        joints::compile_joints(joint_specs, &resolver.result.case.bodies, resolver.config);
+) -> Vec<joints::CompiledPcbRequirement> {
+    let mut compiled_joints = joints::compile_joints(
+        &compiled_phase.joints,
+        &resolver.result.case.bodies,
+        resolver.config,
+    );
     joints::apply_compiled_joints(&mut resolver.result.case.bodies, &compiled_joints);
     resolver
         .result
@@ -1003,14 +948,14 @@ fn compile_joints_ports_and_modules(
     if !resolver.result.generation_blocked {
         ports::fit_openings(
             &mut resolver.result.case.bodies,
-            all_auto_ports,
+            &compiled_phase.all_auto_ports,
             &resolver.config.attachments.port_inserts,
             gasket,
             &mut resolver.result.diagnostics,
         );
         ports::apply_extra_ports(
             &mut resolver.result.case.bodies,
-            extra_ports,
+            &compiled_phase.extra_ports,
             &resolver.config.attachments.port_inserts,
             gasket,
             &mut resolver.result.diagnostics,
@@ -1025,7 +970,7 @@ fn compile_joints_ports_and_modules(
     resolver.attach_module_case_geometry(modules);
     let lowering_findings = compilers::two_piece::lower_pending_exact_shells(
         &mut resolver.result.case.bodies,
-        pending_exact_shells,
+        std::mem::take(&mut compiled_phase.pending_exact_shells),
     );
     for finding in lowering_findings {
         if finding.severity == Severity::Error {
@@ -1038,7 +983,8 @@ fn compile_joints_ports_and_modules(
             shell.body.effective_role(),
             BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
         ) && shell.body.pcb_source.is_none()
-            && let Err(message) = compilers::exact_lowering::ensure_ops_shell(shell, fillet_ops)
+            && let Err(message) =
+                compilers::exact_lowering::ensure_ops_shell(shell, &mut compiled_phase.fillet_ops)
         {
             resolver.result.generation_blocked = true;
             resolver.result.diagnostics.push(Finding {
@@ -1054,9 +1000,9 @@ fn compile_joints_ports_and_modules(
         ctx,
         &mut resolver.result.case.bodies,
         &mut resolver.result.diagnostics,
-        fillet_ops,
+        &mut compiled_phase.fillet_ops,
     );
-    compiled_joints
+    compiled_joints.pcb_requirements
 }
 
 /// Finalization phase: assembly preparation/DFM/descriptors, then plate
@@ -1067,20 +1013,19 @@ fn compile_joints_ports_and_modules(
 fn finalize_and_publish_plate(
     resolver: &mut MechanicalResolver<'_>,
     contours: &[Contour],
-    compiled_joints: &joints::CompiledJoints,
+    pcb_requirements: &[joints::CompiledPcbRequirement],
     component_volumes: &[(String, CaseOpening)],
     part_volume_count: usize,
     retain_preparation: bool,
     now_ms: &impl Fn() -> f64,
     stage4_start: f64,
     timings: &mut MechanicalStageTimings,
-    fillet_ops: &mut compilers::exact_lowering::FilletOps,
-    exact_shell_ids: &[String],
+    compiled_phase: &mut CompiledPhase,
 ) -> Option<PreparedCaseAssemblyIR> {
     let mut prepared = construction::finalize_assembly(
         resolver,
         contours,
-        &compiled_joints.pcb_requirements,
+        pcb_requirements,
         &component_volumes[..part_volume_count],
         retain_preparation,
         now_ms,
@@ -1091,8 +1036,8 @@ fn finalize_and_publish_plate(
     let plate_start = now_ms();
     resolver.finalize_plate(component_volumes);
     let publish_ops = |body: &mut CaseBody| {
-        fillet_ops.apply(body);
-        if exact_shell_ids.contains(&body.id) {
+        compiled_phase.fillet_ops.apply(body);
+        if compiled_phase.exact_shell_ids.contains(&body.id) {
             // Sampled contours need the tool radius for DFM. The published
             // exact rings carry it in their arcs.
             body.cavity_corner_radius = None;
@@ -1162,12 +1107,16 @@ fn resolve_inner(
     };
     let contours = resolved_outline.contours();
     let base_board_contours = resolved_outline.base_board_contours();
-    let (frame_contours, placement, floor_z) = prepare_and_probe_placement(
+    let base_diagnostics = resolver.result.diagnostics.clone();
+    let placement = resolver.prepare_placement(board, contours, &frame_contours);
+    let (frame_contours, placement, floor_z) = stages::run_bezel_probe(
         &mut resolver,
         board,
         contours,
         frame_contours,
+        placement,
         base_board_contours,
+        base_diagnostics,
         proposals.as_deref_mut(),
     );
     let PlacementGeometry {
@@ -1239,13 +1188,20 @@ fn resolve_inner(
         &datums,
     );
     let plate_contours = resolver.result.plate_contours.clone();
-    let (plate_foam_contours, bottom_foam_contours) = resolve_foam_layers(
-        &mut resolver,
+    let plate_foam_contours = resolver.resolve_foam(
         &plate_contours,
         &plate_foam_clearances,
+        "plate-foam-clearance",
+        "plate-foam",
+        resolver.config.plate_foam_thickness,
+    );
+    bottom_foam_clearances.extend(foam_exclusions);
+    let bottom_foam_contours = resolver.resolve_foam(
         contours,
-        &mut bottom_foam_clearances,
-        foam_exclusions,
+        &bottom_foam_clearances,
+        "bottom-foam-clearance",
+        "bottom-foam",
+        resolver.config.bottom_foam_thickness,
     );
 
     // Stage 2: Architecture Compilation.
@@ -1273,21 +1229,17 @@ fn resolve_inner(
         suspension_bosses: &suspension_bosses,
         prior_blocked,
     };
-    let mut compiled_phase = compile_architecture(&mut resolver, &ctx, &auto_openings);
+    let mut compiled_phase = compile_architecture(&mut resolver, &ctx);
 
     // Stage 3: Joint Compilation, Ports, and Module Case Geometry.
     let stage3_start = now_ms();
     let compile_ms = (stage3_start - stage2_start).max(0.0);
-    let compiled_joints = compile_joints_ports_and_modules(
+    let pcb_requirements = compile_joints_ports_and_modules(
         &mut resolver,
         &ctx,
-        &compiled_phase.joints,
-        &compiled_phase.all_auto_ports,
-        &compiled_phase.extra_ports,
+        &mut compiled_phase,
         gasket,
         modules.modules,
-        std::mem::take(&mut compiled_phase.pending_exact_shells),
-        &mut compiled_phase.fillet_ops,
     );
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
@@ -1301,15 +1253,14 @@ fn resolve_inner(
     let prepared = finalize_and_publish_plate(
         &mut resolver,
         contours,
-        &compiled_joints,
+        &pcb_requirements,
         &component_volumes,
         part_volume_count,
         retain_preparation,
         &now_ms,
         stage4_start,
         &mut timings,
-        &mut compiled_phase.fillet_ops,
-        &compiled_phase.exact_shell_ids,
+        &mut compiled_phase,
     );
     // Plate finalization updates separate contours and findings. The case IR
     // that finalization prepared is the one returned with the assembly.

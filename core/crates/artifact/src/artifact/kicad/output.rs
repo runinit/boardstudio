@@ -692,16 +692,16 @@ fn emit_board_parts(
         let definition = definitions
             .get(part.definition_id.as_str())
             .ok_or_else(|| validation(format!("Missing part or definition: {part_id}")))?;
-        let scope = format!("{}:part:{part_id}", board.id);
         if is_generated(definition) {
             let forms = &results[generated_result_index];
             generated_result_index += 1;
             emit_generated_part(forms, part, definition, &plan.model_paths, &mut out)?;
             continue;
         }
+        let scope = format!("{}:part:{part_id}", board.id);
         if is_imported(definition) {
             out.footprints
-                .push(emit_imported_part(plan, part, definition, &scope, nets)?);
+                .push(emit_imported_part(plan, part, definition, scope, nets)?);
             continue;
         }
         emit_authored_part(plan, part, definition, &scope, nets, diagnostics, &mut out)?;
@@ -739,7 +739,7 @@ fn emit_imported_part(
     plan: &ExportPlan,
     part: &Part,
     definition: &PartDefinition,
-    scope: &str,
+    scope: String,
     nets: &BoardNetLookup<'_>,
 ) -> Result<String, ArtifactError> {
     let doc = &plan.captured_document;
@@ -783,7 +783,7 @@ fn emit_imported_part(
                 placement: Some(part.pose),
                 side: part.side.clone(),
                 pad_nets,
-                uuid_scope: scope.to_owned(),
+                uuid_scope: scope,
                 model_forms: managed_model_forms(definition, &plan.model_paths)?,
             },
         )?,

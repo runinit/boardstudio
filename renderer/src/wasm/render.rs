@@ -670,8 +670,12 @@ impl Renderer {
                 batch.base_transform = batch.base_transform * delta;
                 batch.render_object.base_transform = batch.base_transform;
             }
-            let (batch_target_explode, split_indices) =
-                batch.plan_patch_splits(&self.mechanical_stack, stack_ranks, pcb_explode);
+            let (batch_target_explode, split_indices) = batch
+                .refresh_member_groups_and_plan_splits(
+                    &self.mechanical_stack,
+                    stack_ranks,
+                    pcb_explode,
+                );
             if !split_indices.is_empty() {
                 let batch_lines = batch.render_object.lines.as_ref().map(|l| &l.geometry);
                 for (m_idx, member_explode) in split_indices {
@@ -2311,7 +2315,7 @@ impl MeshBatch {
         }
     }
 
-    fn plan_patch_splits(
+    fn refresh_member_groups_and_plan_splits(
         &mut self,
         mechanical_stack: &[StackLayerInput],
         stack_ranks: &HashMap<String, i32>,
