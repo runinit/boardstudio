@@ -25,7 +25,7 @@ Follow Waves 0–4 (`789cbbea8`, `scripts/check.py quick` green) by systematical
 | --- | --- | --- | --- |
 | **Wave 5** | `layout-core`, `web/crates/case`, `core/crates/kernel` (+ `artifact` UUID dedup) | Done | `103693419`, `f4a4b2b7f`, `43bf54fcf`, `48b83438d`, `95b5e409f` |
 | **Wave 6** | `web/crates/workspaces`, `web/crates/runtime`, `footprints` | Done | `dd1dce367`, `b4ab4d9d4`, `a2cf4fbb6`, `805cec080` |
-| **Wave 7** | `cad/core`, `core/crates/mechanical`, `renderer` (+ CAD provider refresh) | Done | `f5cce11f5`, `cf94fb511`, `49a7040cc`, `7397a3081` |
+| **Wave 7** | `cad/core`, `core/crates/mechanical`, `renderer` (+ CAD provider refresh) | Done | `f5cce11f5`, `cf94fb511`, `49a7040cc`, `7397a3081`, `39ac2a9f6` |
 
 ---
 
