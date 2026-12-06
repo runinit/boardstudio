@@ -1,0 +1,522 @@
+use super::super::*;
+use std::collections::HashMap;
+
+pub(super) struct BatchStateEnv<'a> {
+    pub(super) context: &'a three_d::core::Context,
+    pub(super) edge_template: &'a Rc<EdgeTemplate>,
+    pub(super) state: &'a DisplayState,
+    pub(super) focused_ids: &'a [String],
+    pub(super) clip: Option<Vec4>,
+    pub(super) live_highlights: &'a HashMap<String, Srgba>,
+}
+
+impl Renderer {
+    /// Dark line material shared by edge and wire overlays.
+    pub(super) fn line_material(context: &three_d::core::Context) -> PhysicalMaterial {
+        let mut material = PhysicalMaterial::new_opaque(
+            context,
+            &CpuMaterial {
+                albedo: Srgba::new(30, 42, 48, 255),
+                roughness: 1.0,
+                ..CpuMaterial::default()
+            },
+        );
+        material.render_states.cull = Cull::None;
+        material
+    }
+
+    /// Apply current display state only to interactive editing handles without
+    /// scanning scene objects, updating section planes, or rebuilding shadows.
+    pub(in crate::wasm) fn apply_handle_state(&mut self) {
+        let env = BatchStateEnv {
+            context: &self.context,
+            edge_template: &self.edge_template,
+            state: &self.state,
+            focused_ids: &self.focused_ids,
+            clip: self.section_clip,
+            live_highlights: &self.live_highlights,
+        };
+        for item in &mut self.handles {
+            sync_item_visibility_edges_and_state(item, &env, false);
+        }
+    }
+
+    pub(in crate::wasm) fn apply_state(&mut self) {
+        self.apply_state_inner(true);
+    }
+
+    /// Same visibility/colour/edge refresh as `apply_state` without touching
+    /// shadow maps: selection- and colour-only `setState` packets keep cached
+    /// uploads.
+    pub(in crate::wasm) fn apply_state_no_shadows(&mut self) {
+        self.apply_state_inner(false);
+    }
+
+    fn has_any_renderables(&self) -> bool {
+        !self.objects.is_empty()
+            || !self.batches.is_empty()
+            || !self.handles.is_empty()
+            || self.transient_board.is_some()
+            || !self.proxies.is_empty()
+    }
+
+    fn apply_lighting_and_ground_theme(&mut self) {
+        let dark = self.state.theme == "dark";
+        self.ambient.intensity = if dark { 0.28 } else { 0.36 };
+        self.light.intensity = if dark { 1.95 } else { 2.35 };
+        self.fill.intensity = if dark { 0.48 } else { 0.58 };
+        self.rim.intensity = if dark { 0.58 } else { 0.45 };
+        self.ground.apply_theme(
+            &self.state.theme,
+            &self.state.view,
+            self.state.explode_amount,
+        );
+    }
+
+    fn update_all_visibility(&mut self) {
+        for item in self
+            .objects
+            .iter_mut()
+            .chain(&mut self.handles)
+            .chain(self.transient_board.iter_mut().flatten())
+            .chain(&mut self.proxies)
+        {
+            item.visible = object_visible(item, &self.state, &self.focused_ids);
+        }
+        for batch in &mut self.batches {
+            batch.update_member_visibility(&self.state, &self.focused_ids);
+        }
+    }
+
+    fn update_section_clip(&mut self) -> Option<Vec4> {
+        let clip = if self.state.view == "section" {
+            let (equation, center, radius) = self.section_equation();
+            let rotation = match self.state.section_plane.as_str() {
+                "XY" => Mat4::identity(),
+                "XZ" => Mat4::from_angle_x(three_d::degrees(90.)),
+                _ => Mat4::from_angle_y(three_d::degrees(90.)),
+            };
+            self.section_plane.geometry.set_transformation(
+                Mat4::from_translation(center) * rotation * Mat4::from_scale(radius),
+            );
+            Some(equation)
+        } else {
+            None
+        };
+        self.section_clip = clip;
+        clip
+    }
+
+    fn apply_scene_item_states(&mut self, clip: Option<Vec4>) {
+        let _edges_span = PerfSpan::new("bs:apply_state_edges");
+        for item in self
+            .objects
+            .iter_mut()
+            .chain(self.transient_board.iter_mut().flatten())
+        {
+            ensure_edges(&self.context, &self.edge_template, item, &self.state, true);
+            let highlight = self.live_highlights.get(&item.id).copied();
+            apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
+        }
+        {
+            let env = BatchStateEnv {
+                context: &self.context,
+                edge_template: &self.edge_template,
+                state: &self.state,
+                focused_ids: &self.focused_ids,
+                clip,
+                live_highlights: &self.live_highlights,
+            };
+            for batch in &mut self.batches {
+                batch.apply_state(&env, false);
+            }
+        }
+        for item in self.handles.iter_mut().chain(&mut self.proxies) {
+            ensure_edges(&self.context, &self.edge_template, item, &self.state, false);
+            let highlight = self.live_highlights.get(&item.id).copied();
+            apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
+        }
+    }
+
+    fn apply_state_inner(&mut self, update_shadows: bool) {
+        self.apply_lighting_and_ground_theme();
+        if !self.has_any_renderables() {
+            self.section_clip = None;
+            self.sync_legends();
+            if update_shadows {
+                self.state_dirty = false;
+                if self.directional_shadow_key.is_some()
+                    || self.desired_directional_shadow_key.is_some()
+                    || self.ground.has_scene_shadow()
+                {
+                    self.update_shadows();
+                }
+            }
+            return;
+        }
+        if update_shadows {
+            self.state_dirty = false;
+        }
+        self.update_all_visibility();
+        let clip = self.update_section_clip();
+        self.apply_scene_item_states(clip);
+        self.sync_legends();
+        if update_shadows {
+            let _shadows_span = PerfSpan::new("bs:apply_state_shadows");
+            self.update_shadows();
+        }
+    }
+}
+
+pub(super) fn sync_item_visibility_edges_and_state(
+    item: &mut RenderObject,
+    env: &BatchStateEnv<'_>,
+    is_scene_object: bool,
+) {
+    item.visible = object_visible(item, env.state, env.focused_ids);
+    ensure_edges(
+        env.context,
+        env.edge_template,
+        item,
+        env.state,
+        is_scene_object,
+    );
+    let highlight = env.live_highlights.get(&item.id).copied();
+    apply_object_state(item, env.state, env.focused_ids, env.clip, highlight);
+}
+
+pub(super) fn solid_material(
+    context: &three_d::core::Context,
+    item: &SceneObject,
+) -> PhysicalMaterial {
+    material_from_parts(
+        context,
+        item.color,
+        item.roughness,
+        item.metallic,
+        item.has_vertex_colors(),
+    )
+}
+
+pub(super) fn update_reused_material(
+    context: &three_d::core::Context,
+    old: &mut RenderObject,
+    item: &SceneObject,
+    fingerprint: MeshFingerprint,
+) {
+    if old.fingerprint.material != fingerprint.material {
+        let material = solid_material(context, item);
+        old.base_color = material.albedo;
+        old.object.material.physical = material;
+        old.fingerprint = fingerprint;
+    }
+}
+
+pub(in crate::wasm) fn shows_all_edges(state: &DisplayState) -> bool {
+    matches!(state.mode.as_str(), "hybrid" | "wireframe") || state.show_hidden
+}
+
+pub(in crate::wasm) fn displays_edges(
+    item: &RenderObject,
+    state: &DisplayState,
+    is_scene_object: bool,
+) -> bool {
+    // Wireframe always shows edges; an explicitly selected body shows its own.
+    if state.mode == "wireframe" {
+        return true;
+    }
+    if is_scene_object && !state.selected_layer.is_empty() && item.id == state.selected_layer {
+        return true;
+    }
+    // Curved sculpted keycap bodies have no meaningful crease edges: skip
+    // their extraction in hybrid mode (42 Cherry keycaps dominate edge time).
+    if state.mode == "hybrid"
+        && (super::super::scene::is_keycap_body_id(&item.id)
+            || item.groups.iter().any(|g| g == "Keycaps"))
+    {
+        return false;
+    }
+    shows_all_edges(state)
+}
+
+pub(super) fn ensure_edges(
+    context: &three_d::core::Context,
+    template: &Rc<EdgeTemplate>,
+    item: &mut RenderObject,
+    state: &DisplayState,
+    is_scene_object: bool,
+) {
+    if !item.visible || !item.edges_pending || !displays_edges(item, state, is_scene_object) {
+        return;
+    }
+    let _edges_span = PerfSpan::new("bs:body_edges");
+    item.edges_pending = false;
+    let edge_instances = match &item.precomputed_edges {
+        Some(edges) => {
+            if edges.starts.is_empty() {
+                return;
+            }
+            EdgeInstances::from_split(
+                context,
+                template,
+                &edges.starts,
+                &edges.ends,
+                edges.bounds.or(item.local_aabb),
+            )
+        }
+        None => {
+            let generated = edge_segments_from_triangles(item.triangles());
+            if generated.is_empty() {
+                return;
+            }
+            EdgeInstances::new(context, template, &generated, item.local_aabb)
+        }
+    };
+    let edge_material = Renderer::line_material(context);
+    item.edges = Some(Gm::new(
+        edge_instances,
+        SectionMaterial {
+            physical: edge_material,
+            section: None,
+            depth_only: false,
+        },
+    ));
+}
+
+/// Place `item` at its exploded-view offset times its live pose and base transform.
+pub(super) fn sync_transform(item: &mut RenderObject, state: &DisplayState) {
+    let transform = Mat4::from_translation(Vec3::new(
+        0.,
+        0.,
+        exploded_view_offset(&state.view, item.explode, state.explode_amount),
+    )) * item.world_transform();
+    item.object.geometry.set_transformation(transform);
+    if let Some(edges) = &mut item.edges {
+        edges.geometry.set_transformation(transform);
+    }
+    if let Some(lines) = &mut item.lines {
+        lines.geometry.transformation = transform;
+    }
+}
+
+pub(super) fn object_visible(
+    item: &RenderObject,
+    state: &DisplayState,
+    focused_ids: &[String],
+) -> bool {
+    member_visible(&item.id, &item.groups, state, focused_ids)
+}
+
+pub(super) fn member_visible(
+    id: &str,
+    groups: &[String],
+    state: &DisplayState,
+    focused_ids: &[String],
+) -> bool {
+    if id == "pcb-selection"
+        && state.selected_layer != "pcb"
+        && !focused_ids.iter().any(|f| f == id)
+    {
+        return false;
+    }
+    focused_ids.iter().any(|f| f == id)
+        || !state.hidden.iter().any(|g| {
+            g == "Assembly"
+                || g == id
+                || groups.contains(g)
+                || (g == "Gaskets"
+                    && (id.starts_with("gasket:") || id.starts_with("gasket-handle:")))
+                || (id.starts_with("gasket-handle:")
+                    && g == &format!("{}:lower", id.replacen("gasket-handle:", "gasket:", 1)))
+        })
+}
+
+pub(super) fn resolve_albedo<S: AsRef<str>>(
+    id: &str,
+    groups: &[S],
+    base_color: Srgba,
+    state: &DisplayState,
+    highlight: Option<Srgba>,
+) -> (Srgba, bool) {
+    let color = if state.colors.is_empty() {
+        None
+    } else {
+        state
+            .colors
+            .get(id)
+            .or_else(|| {
+                groups
+                    .iter()
+                    .find_map(|group| state.colors.get(group.as_ref()))
+            })
+            .or_else(|| {
+                id.starts_with("gasket:")
+                    .then(|| state.colors.get("Gaskets"))
+                    .flatten()
+            })
+    };
+    let albedo = color
+        .and_then(|value| hex_rgb(value))
+        .map(|rgb| Srgba::new(rgb[0], rgb[1], rgb[2], base_color.a))
+        .unwrap_or(base_color);
+    let viewer_selected = !state.selected_ids.is_empty()
+        && state
+            .selected_ids
+            .iter()
+            .any(|sel| sel == id || groups.iter().any(|g| g.as_ref() == sel));
+    let final_albedo = if let Some(tint) = highlight {
+        tint
+    } else if viewer_selected {
+        selection_tint(albedo, &state.theme)
+    } else {
+        albedo
+    };
+    (final_albedo, viewer_selected)
+}
+
+pub(super) fn material_from_parts(
+    context: &three_d::core::Context,
+    color: Srgba,
+    roughness: f32,
+    metallic: f32,
+    has_vertex_colors: bool,
+) -> PhysicalMaterial {
+    let cpu = CpuMaterial {
+        albedo: if has_vertex_colors {
+            Srgba::WHITE
+        } else {
+            color
+        },
+        roughness,
+        metallic,
+        ..CpuMaterial::default()
+    };
+    let mut material = if color.a < 255 {
+        PhysicalMaterial::new_transparent(context, &cpu)
+    } else {
+        PhysicalMaterial::new_opaque(context, &cpu)
+    };
+    material.render_states.cull = Cull::Back;
+    material
+}
+
+pub(super) fn make_world_lines(
+    context: &three_d::core::Context,
+    gl: &WebGl2RenderingContext,
+    vertex_shader: &str,
+    points: &[Vec3],
+    aabb: AxisAlignedBoundingBox,
+) -> Gm<WorldLines, SectionMaterial> {
+    let normals = vec![Vec3::new(0.0, 0.0, 1.0); points.len()];
+    let line_material = Renderer::line_material(context);
+    Gm::new(
+        WorldLines {
+            context: context.clone(),
+            gl: gl.clone(),
+            positions: VertexBuffer::new_with_data(context, points),
+            normals: VertexBuffer::new_with_data(context, &normals),
+            vertex_count: points.len() as u32,
+            aabb,
+            transformation: Mat4::identity(),
+            vertex_shader: vertex_shader.to_owned(),
+        },
+        SectionMaterial {
+            physical: line_material,
+            section: None,
+            depth_only: false,
+        },
+    )
+}
+
+pub(super) fn apply_batch_render_object_state(
+    item: &mut RenderObject,
+    albedo: Srgba,
+    selected: bool,
+    state: &DisplayState,
+    clip: Option<Vec4>,
+) {
+    item.object.material.physical.albedo = albedo;
+    let edge_depth_test = if state.show_hidden {
+        three_d::DepthTest::Always
+    } else {
+        three_d::DepthTest::LessOrEqual
+    };
+    sync_transform(item, state);
+    item.object.material.section = clip;
+    item.object.material.depth_only = state.mode == "wireframe";
+    if item.edges.is_none() && item.lines.is_none() {
+        return;
+    }
+    let line_emissive = line_emissive_color(selected, state);
+    if let Some(edges) = &mut item.edges {
+        edges.material.physical.render_states.depth_test = edge_depth_test;
+        edges.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
+        edges.material.section = clip;
+        edges.material.physical.albedo = Srgba::BLACK;
+        edges.material.physical.emissive = line_emissive;
+    }
+    if let Some(lines) = &mut item.lines {
+        lines.material.section = clip;
+        lines.material.physical.render_states.depth_test = edge_depth_test;
+        lines.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
+        lines.material.physical.albedo = Srgba::BLACK;
+        lines.material.physical.emissive = line_emissive;
+    }
+}
+
+fn line_emissive_color(selected: bool, state: &DisplayState) -> Srgba {
+    if selected {
+        if state.theme == "dark" {
+            Srgba::new(154, 173, 255, 255)
+        } else {
+            Srgba::new(56, 88, 214, 255)
+        }
+    } else if state.mode == "wireframe" {
+        if state.theme == "dark" {
+            Srgba::new(180, 205, 215, 255)
+        } else {
+            Srgba::new(48, 62, 76, 255)
+        }
+    } else if state.theme == "dark" {
+        Srgba::new(72, 82, 98, 255)
+    } else {
+        Srgba::new(136, 150, 166, 255)
+    }
+}
+
+/// Colour, selection, live highlight tint, section clip and placement of one
+/// object under the current display state. A live tint wins over selection,
+/// which wins over the saved colour.
+pub(super) fn apply_object_state(
+    item: &mut RenderObject,
+    state: &DisplayState,
+    focused_ids: &[String],
+    clip: Option<Vec4>,
+    highlight: Option<Srgba>,
+) {
+    let (final_albedo, viewer_selected) =
+        resolve_albedo(&item.id, &item.groups, item.base_color, state, highlight);
+    let selected = viewer_selected
+        || (!state.selected_layer.is_empty() && item.id == state.selected_layer)
+        || focused_ids.contains(&item.id);
+    apply_batch_render_object_state(item, final_albedo, selected, state, clip);
+}
+
+/// Blend `base` toward the 2D workbench blue selection accent (`--primary` /
+/// `--geometry-key`: `#3858D6` light, `#9AADFF` dark) so selected parts read
+/// crisply against both light and dark studio backgrounds.
+fn selection_tint(base: Srgba, theme: &str) -> Srgba {
+    let (accent, weight): ([u8; 3], f32) = if theme == "dark" {
+        ([154, 173, 255], 0.36)
+    } else {
+        ([76, 110, 238], 0.30)
+    };
+    let keep = 1.0 - weight;
+    let mix = |from: u8, to: u8| (f32::from(from) * keep + f32::from(to) * weight).round() as u8;
+    Srgba::new(
+        mix(base.r, accent[0]),
+        mix(base.g, accent[1]),
+        mix(base.b, accent[2]),
+        base.a,
+    )
+}
