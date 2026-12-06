@@ -239,6 +239,7 @@ impl TemplateBufferKey {
 }
 
 struct TemplateScan<'a> {
+    key: TemplateBufferKey,
     count: usize,
     first: &'a SceneMeshEntry,
     geometry_hash: Option<u64>,
@@ -273,37 +274,63 @@ fn hash_f32_slice(values: &[f32]) -> u64 {
     hash.finish()
 }
 
-fn set_entry_metadata(
+type MeshBufferCache = HashMap<*const [f32], Float32Array>;
+type MeshTemplates = HashMap<TemplateBufferKey, (u32, bool)>;
+
+fn mesh_array(source: &Rc<[f32]>, buffers: Option<&mut MeshBufferCache>) -> Float32Array {
+    match buffers {
+        Some(buffers) => buffers
+            .entry(Rc::as_ptr(source))
+            .or_insert_with(|| Float32Array::from(source.as_ref()))
+            .clone(),
+        None => Float32Array::from(source.as_ref()),
+    }
+}
+
+fn set_mesh_geometry(
     keys: &MeshJsKeys,
-    obj: &Object,
+    mesh: &Object,
+    entry: &SceneMeshEntry,
+    mut typed_array: impl FnMut(&Rc<[f32]>) -> Float32Array,
+) -> Result<(), JsValue> {
+    Reflect::set(mesh, &keys.positions, &typed_array(&entry.positions))?;
+    Reflect::set(mesh, &keys.normals, &typed_array(&entry.normals))?;
+    if let Some(colors) = &entry.colors {
+        Reflect::set(mesh, &keys.colors, &typed_array(colors))?;
+    }
+    Ok(())
+}
+
+fn mesh_object(
+    keys: &MeshJsKeys,
+    mesh: &Object,
     entry: &SceneMeshEntry,
     include_lines: bool,
-    typed_array: &mut impl FnMut(&Rc<[f32]>) -> Float32Array,
-) -> Result<(), JsValue> {
-    if let Some(name) = &entry.name {
-        Reflect::set(obj, &keys.name, &JsValue::from_str(name))?;
-    }
-    if let Some(color) = &entry.color {
-        Reflect::set(obj, &keys.color, &JsValue::from_str(color))?;
-    }
-    if let Some(explosion_group) = &entry.explosion_group {
-        Reflect::set(
-            obj,
-            &keys.explosion_group,
-            &JsValue::from_str(explosion_group),
-        )?;
+    mut typed_array: impl FnMut(&Rc<[f32]>) -> Float32Array,
+) -> Result<JsValue, JsValue> {
+    let obj = Object::new();
+    Reflect::set(&obj, &keys.id, &JsValue::from_str(&entry.id))?;
+    Reflect::set(&obj, &keys.mesh, mesh)?;
+    for (key, value) in [
+        (&keys.name, &entry.name),
+        (&keys.color, &entry.color),
+        (&keys.explosion_group, &entry.explosion_group),
+    ] {
+        if let Some(value) = value {
+            Reflect::set(&obj, key, &JsValue::from_str(value))?;
+        }
     }
     if include_lines && let Some(lines) = &entry.lines {
-        Reflect::set(obj, &keys.lines, &typed_array(lines))?;
+        Reflect::set(&obj, &keys.lines, &typed_array(lines))?;
     }
     // Precomputed edges ride beside `mesh` like `lines`, on both full and
     // template-instance bodies: template dedup never drops them, since each
     // instance carries its own halves (case bodies never share templates).
     if let (Some(starts), Some(ends)) = (&entry.edge_starts, &entry.edge_ends) {
-        Reflect::set(obj, &keys.edge_starts, &typed_array(starts))?;
-        Reflect::set(obj, &keys.edge_ends, &typed_array(ends))?;
+        Reflect::set(&obj, &keys.edge_starts, &typed_array(starts))?;
+        Reflect::set(&obj, &keys.edge_ends, &typed_array(ends))?;
     }
-    Ok(())
+    Ok(obj.into())
 }
 
 fn template_instance_to_js(
@@ -312,21 +339,12 @@ fn template_instance_to_js(
     include_lines: bool,
     mut shared_buffers: Option<&mut HashMap<*const [f32], Float32Array>>,
 ) -> Result<JsValue, JsValue> {
-    let mut typed_array = |source: &Rc<[f32]>| match shared_buffers.as_deref_mut() {
-        Some(buffers) => buffers
-            .entry(Rc::as_ptr(source))
-            .or_insert_with(|| Float32Array::from(source.as_ref()))
-            .clone(),
-        None => Float32Array::from(source.as_ref()),
-    };
     MESH_JS_KEYS.with(|keys| {
         let mesh = Object::new();
         Reflect::set(&mesh, &keys.template_id, &JsValue::from(template_id))?;
-        let obj = Object::new();
-        Reflect::set(&obj, &keys.id, &JsValue::from_str(&entry.id))?;
-        Reflect::set(&obj, &keys.mesh, &mesh)?;
-        set_entry_metadata(keys, &obj, entry, include_lines, &mut typed_array)?;
-        Ok(obj.into())
+        mesh_object(keys, &mesh, entry, include_lines, |source| {
+            mesh_array(source, shared_buffers.as_deref_mut())
+        })
     })
 }
 
@@ -335,13 +353,7 @@ pub(super) fn mesh_entry_to_js(
     geometry_hash: Option<u64>,
     mut model_buffers: Option<&mut HashMap<*const [f32], Float32Array>>,
 ) -> Result<JsValue, JsValue> {
-    let mut typed_array = |source: &Rc<[f32]>| match model_buffers.as_deref_mut() {
-        Some(buffers) => buffers
-            .entry(Rc::as_ptr(source))
-            .or_insert_with(|| Float32Array::from(source.as_ref()))
-            .clone(),
-        None => Float32Array::from(source.as_ref()),
-    };
+    let mut typed_array = |source: &Rc<[f32]>| mesh_array(source, model_buffers.as_deref_mut());
     MESH_JS_KEYS.with(|keys| {
         let mesh = Object::new();
         if let Some(hash) = geometry_hash {
@@ -350,16 +362,8 @@ pub(super) fn mesh_entry_to_js(
             // does not survive JS f64 numbers.
             Reflect::set(&mesh, &keys.geometry_hash, &JsValue::from(hash))?;
         }
-        Reflect::set(&mesh, &keys.positions, &typed_array(&entry.positions))?;
-        Reflect::set(&mesh, &keys.normals, &typed_array(&entry.normals))?;
-        if let Some(colors) = &entry.colors {
-            Reflect::set(&mesh, &keys.colors, &typed_array(colors))?;
-        }
-        let obj = Object::new();
-        Reflect::set(&obj, &keys.id, &JsValue::from_str(&entry.id))?;
-        Reflect::set(&obj, &keys.mesh, &mesh)?;
-        set_entry_metadata(keys, &obj, entry, true, &mut typed_array)?;
-        Ok(obj.into())
+        set_mesh_geometry(keys, &mesh, entry, &mut typed_array)?;
+        mesh_object(keys, &mesh, entry, true, typed_array)
     })
 }
 
@@ -392,10 +396,7 @@ struct PackedTemplates {
 /// transport: it matched a template, carries no per-instance `lines` (either
 /// it has none or the template owns them), has no precomputed edges, and has
 /// no NUL byte in the `\0`-joined `id`/`name` strings.
-fn packable_template_id(
-    entry: &SceneMeshEntry,
-    templates_by_key: &HashMap<TemplateBufferKey, (u32, bool)>,
-) -> Option<u32> {
+fn packable_template_id(entry: &SceneMeshEntry, templates_by_key: &MeshTemplates) -> Option<u32> {
     let (template_id, template_owns_lines) = templates_by_key.get(&TemplateBufferKey::of(entry))?;
     if entry.lines.is_some() && !template_owns_lines {
         return None;
@@ -416,20 +417,25 @@ fn packable_template_id(
 
 fn collect_packable<'a>(
     entries: &'a [SceneMeshEntry],
-    template_ids: &[Option<u32>],
+    retained: &[bool],
+    templates: &MeshTemplates,
 ) -> Vec<PackableTemplate<'a>> {
-    entries
+    let mut packed: Vec<_> = entries
         .iter()
-        .zip(template_ids.iter())
         .enumerate()
-        .filter_map(|(index, (entry, template_id))| {
-            template_id.map(|template_id| PackableTemplate {
+        .filter(|(index, _)| retained.get(*index) != Some(&true))
+        .filter_map(|(index, entry)| {
+            Some(PackableTemplate {
                 slot: index as u32,
-                template_id,
+                template_id: packable_template_id(entry, templates)?,
                 entry,
             })
         })
-        .collect()
+        .collect();
+    if packed.len() < 2 {
+        packed.clear();
+    }
+    packed
 }
 
 fn intern_table_string<'a>(
@@ -492,13 +498,6 @@ fn pack_templates(packed: &[PackableTemplate<'_>]) -> PackedTemplates {
 }
 
 fn packed_templates_to_js(keys: &MeshJsKeys, packed: &PackedTemplates) -> Result<JsValue, JsValue> {
-    let strings = |table: &[String]| {
-        let array = Array::new_with_length(table.len() as u32);
-        for (index, value) in table.iter().enumerate() {
-            array.set(index as u32, JsValue::from_str(value));
-        }
-        array
-    };
     let object = Object::new();
     Reflect::set(&object, &keys.count, &JsValue::from(packed.count))?;
     Reflect::set(
@@ -513,7 +512,11 @@ fn packed_templates_to_js(keys: &MeshJsKeys, packed: &PackedTemplates) -> Result
     )?;
     Reflect::set(&object, &keys.ids, &JsValue::from_str(&packed.ids))?;
     Reflect::set(&object, &keys.names, &JsValue::from_str(&packed.names))?;
-    Reflect::set(&object, &keys.color_table, &strings(&packed.color_table))?;
+    Reflect::set(
+        &object,
+        &keys.color_table,
+        &string_table_to_js(&packed.color_table),
+    )?;
     Reflect::set(
         &object,
         &keys.color_indices,
@@ -522,7 +525,7 @@ fn packed_templates_to_js(keys: &MeshJsKeys, packed: &PackedTemplates) -> Result
     Reflect::set(
         &object,
         &keys.explosion_group_table,
-        &strings(&packed.explosion_group_table),
+        &string_table_to_js(&packed.explosion_group_table),
     )?;
     Reflect::set(
         &object,
@@ -562,15 +565,11 @@ fn pack_board_models(models: &[PcbModel]) -> Option<PackedBoardModels> {
     let mut sides = Vec::with_capacity(models.len());
     let mut transforms = Vec::with_capacity(models.len() * 12);
     for model in models {
-        path_indices.push(match path_index.get(model.path.as_str()) {
-            Some(found) => *found,
-            None => {
-                let next = path_table.len() as u32;
-                path_table.push(model.path.clone());
-                path_index.insert(model.path.as_str(), next);
-                next
-            }
-        });
+        path_indices.push(intern_table_string(
+            &mut path_table,
+            &mut path_index,
+            &model.path,
+        ));
         // Exhaustive on purpose: a future `Side` variant fails closed at
         // compile time instead of being silently coerced to front/back.
         sides.push(match model.side {
@@ -611,12 +610,16 @@ fn pack_board_models(models: &[PcbModel]) -> Option<PackedBoardModels> {
     })
 }
 
+fn string_table_to_js(table: &[String]) -> Array {
+    let array = Array::new_with_length(table.len() as u32);
+    for (index, value) in table.iter().enumerate() {
+        array.set(index as u32, JsValue::from_str(value));
+    }
+    array
+}
+
 fn attach_packed_board_models(board: &Object, packed: &PackedBoardModels) -> Result<(), JsValue> {
     MESH_JS_KEYS.with(|keys| {
-        let path_table = Array::new_with_length(packed.path_table.len() as u32);
-        for (index, path) in packed.path_table.iter().enumerate() {
-            path_table.set(index as u32, JsValue::from_str(path));
-        }
         let object = Object::new();
         Reflect::set(&object, &keys.count, &JsValue::from(packed.count))?;
         Reflect::set(&object, &keys.ids, &JsValue::from_str(&packed.ids))?;
@@ -625,7 +628,11 @@ fn attach_packed_board_models(board: &Object, packed: &PackedBoardModels) -> Res
             &keys.references,
             &JsValue::from_str(&packed.references),
         )?;
-        Reflect::set(&object, &keys.path_table, &path_table)?;
+        Reflect::set(
+            &object,
+            &keys.path_table,
+            &string_table_to_js(&packed.path_table),
+        )?;
         Reflect::set(
             &object,
             &keys.path_indices,
@@ -747,6 +754,77 @@ pub(super) fn scene_packet(
     Ok(packet.into())
 }
 
+fn scan_mesh_templates<'a>(
+    meshes: &'a SceneMeshBuffers,
+    retained_models: &[bool],
+) -> Vec<TemplateScan<'a>> {
+    let bodies = meshes
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(idx, entry)| (entry, meshes.body_hashes.get(idx).copied().flatten()));
+    let models = meshes.models.iter().enumerate().filter_map(|(idx, entry)| {
+        (retained_models.get(idx) != Some(&true)).then_some((entry, None))
+    });
+    let mut scans: Vec<TemplateScan<'_>> = Vec::new();
+    let mut indices = HashMap::new();
+    for (entry, hash) in bodies.chain(models) {
+        if entry.positions.is_empty() {
+            continue;
+        }
+        let key = TemplateBufferKey::of(entry);
+        let index = *indices.entry(key).or_insert(scans.len());
+        if let Some(scan) = scans.get_mut(index) {
+            scan.count += 1;
+            scan.geometry_hash = scan.geometry_hash.or(hash);
+            scan.all_share_lines = scan.all_share_lines
+                && same_opt_f32_slice(scan.first.lines.as_ref(), entry.lines.as_ref());
+        } else {
+            scans.push(TemplateScan {
+                key,
+                count: 1,
+                first: entry,
+                geometry_hash: hash,
+                all_share_lines: true,
+            });
+        }
+    }
+    scans
+}
+
+fn attach_mesh_templates(
+    packet: &Object,
+    keys: &MeshJsKeys,
+    scans: Vec<TemplateScan<'_>>,
+    shared_buffers: &mut MeshBufferCache,
+) -> Result<MeshTemplates, JsValue> {
+    let mut templates = MeshTemplates::new();
+    let templates_js = Array::new();
+    for scan in scans.into_iter().filter(|scan| scan.count >= 2) {
+        let template_id = templates.len() as u32;
+        let entry = scan.first;
+        let hash = scan
+            .geometry_hash
+            .unwrap_or_else(|| hash_f32_slice(&entry.positions));
+        let template = Object::new();
+        Reflect::set(&template, &keys.id, &JsValue::from(template_id))?;
+        Reflect::set(&template, &keys.geometry_hash, &JsValue::from(hash))?;
+        set_mesh_geometry(keys, &template, entry, |source| {
+            mesh_array(source, Some(shared_buffers))
+        })?;
+        let lines = entry.lines.as_ref().filter(|_| scan.all_share_lines);
+        if let Some(lines) = lines {
+            Reflect::set(&template, &keys.lines, &Float32Array::from(lines.as_ref()))?;
+        }
+        templates_js.push(&template);
+        templates.insert(scan.key, (template_id, lines.is_some()));
+    }
+    if !templates.is_empty() {
+        Reflect::set(packet, &keys.mesh_templates, &templates_js)?;
+    }
+    Ok(templates)
+}
+
 fn attach_mesh_buffers(
     packet: &Object,
     meshes: &SceneMeshBuffers,
@@ -756,185 +834,58 @@ fn attach_mesh_buffers(
     // address cannot be recycled while building this packet. JS owns each copy
     // and the renderer reads it synchronously without mutating or transferring it.
     let mut shared_buffers = HashMap::new();
-    let mut scan_order: Vec<TemplateBufferKey> = Vec::new();
-    let mut scans: HashMap<TemplateBufferKey, TemplateScan<'_>> = HashMap::new();
-    fn record_entry<'a>(
-        entry: &'a SceneMeshEntry,
-        hash: Option<u64>,
-        scan_order: &mut Vec<TemplateBufferKey>,
-        scans: &mut HashMap<TemplateBufferKey, TemplateScan<'a>>,
-    ) {
-        if entry.positions.is_empty() {
-            return;
-        }
-        let key = TemplateBufferKey::of(entry);
-        match scans.get_mut(&key) {
-            Some(scan) => {
-                scan.count += 1;
-                scan.geometry_hash = scan.geometry_hash.or(hash);
-                if scan.all_share_lines {
-                    scan.all_share_lines =
-                        same_opt_f32_slice(scan.first.lines.as_ref(), entry.lines.as_ref());
-                }
-            }
-            None => {
-                scan_order.push(key);
-                scans.insert(
-                    key,
-                    TemplateScan {
-                        count: 1,
-                        first: entry,
-                        geometry_hash: hash,
-                        all_share_lines: true,
-                    },
-                );
-            }
-        }
-    }
-    for (idx, entry) in meshes.bodies.iter().enumerate() {
-        let hash = meshes.body_hashes.get(idx).copied().flatten();
-        record_entry(entry, hash, &mut scan_order, &mut scans);
-    }
-    for (idx, entry) in meshes.models.iter().enumerate() {
-        if retained_models.get(idx) != Some(&true) {
-            record_entry(entry, None, &mut scan_order, &mut scans);
-        }
-    }
-
-    let mut templates_by_key: HashMap<TemplateBufferKey, (u32, bool)> = HashMap::new();
-    let templates_js = Array::new();
+    let scans = scan_mesh_templates(meshes, retained_models);
     MESH_JS_KEYS.with(|keys| -> Result<(), JsValue> {
-        let mut next_id = 0_u32;
-        for key in scan_order {
-            let Some(scan) = scans.get(&key) else {
-                continue;
-            };
-            if scan.count < 2 {
-                continue;
+        let templates = attach_mesh_templates(packet, keys, scans, &mut shared_buffers)?;
+        // Pack pure template instances (2+ per array) into `packedTemplateBodies`
+        // / `packedTemplateModels`; the sparse `bodies`/`models` arrays keep only
+        // the remaining items in their original relative order, and strictly
+        // increasing `slots` recover the exact combined `scene_order`.
+        // `collect_packable` inherits index order, so `slots` is strictly increasing.
+        let packed_bodies = collect_packable(&meshes.bodies, &[], &templates);
+        let packed_models = collect_packable(&meshes.models, retained_models, &templates);
+        for (key, packed) in [
+            (&keys.packed_template_bodies, &packed_bodies),
+            (&keys.packed_template_models, &packed_models),
+        ] {
+            if !packed.is_empty() {
+                let payload = packed_templates_to_js(keys, &pack_templates(packed))?;
+                Reflect::set(packet, key, &payload)?;
             }
-            let template_id = next_id;
-            next_id += 1;
-            let entry = scan.first;
-            let hash = scan
-                .geometry_hash
-                .unwrap_or_else(|| hash_f32_slice(&entry.positions));
-            let template_obj = Object::new();
-            Reflect::set(&template_obj, &keys.id, &JsValue::from(template_id))?;
-            Reflect::set(&template_obj, &keys.geometry_hash, &JsValue::from(hash))?;
-            let pos_arr = shared_buffers
-                .entry(Rc::as_ptr(&entry.positions))
-                .or_insert_with(|| Float32Array::from(entry.positions.as_ref()))
-                .clone();
-            let norm_arr = shared_buffers
-                .entry(Rc::as_ptr(&entry.normals))
-                .or_insert_with(|| Float32Array::from(entry.normals.as_ref()))
-                .clone();
-            Reflect::set(&template_obj, &keys.positions, &pos_arr)?;
-            Reflect::set(&template_obj, &keys.normals, &norm_arr)?;
-            if let Some(colors) = &entry.colors {
-                let col_arr = shared_buffers
-                    .entry(Rc::as_ptr(colors))
-                    .or_insert_with(|| Float32Array::from(colors.as_ref()))
-                    .clone();
-                Reflect::set(&template_obj, &keys.colors, &col_arr)?;
+        }
+        let mut instance = |entry: &SceneMeshEntry, hash| {
+            if let Some(&(template_id, owns_lines)) = templates.get(&TemplateBufferKey::of(entry)) {
+                template_instance_to_js(entry, template_id, !owns_lines, Some(&mut shared_buffers))
+            } else {
+                mesh_entry_to_js(entry, hash, Some(&mut shared_buffers))
             }
-            let template_owns_lines = scan.all_share_lines && entry.lines.is_some();
-            if template_owns_lines && let Some(lines) = &entry.lines {
-                let line_arr = Float32Array::from(lines.as_ref());
-                Reflect::set(&template_obj, &keys.lines, &line_arr)?;
-            }
-            templates_js.push(&template_obj);
-            templates_by_key.insert(key, (template_id, template_owns_lines));
-        }
-        if templates_js.length() > 0 {
-            Reflect::set(packet, &keys.mesh_templates, &templates_js)?;
-        }
-        Ok(())
-    })?;
-
-    // Pack pure template instances (2+ per array) into `packedTemplateBodies`
-    // / `packedTemplateModels`; the sparse `bodies`/`models` arrays keep only
-    // the remaining items in their original relative order, and strictly
-    // increasing `slots` recover the exact combined `scene_order`.
-    let body_templates: Vec<Option<u32>> = meshes
-        .bodies
-        .iter()
-        .map(|entry| packable_template_id(entry, &templates_by_key))
-        .collect();
-    let pack_bodies = body_templates.iter().flatten().count() >= 2;
-    let model_templates: Vec<Option<u32>> = meshes
-        .models
-        .iter()
-        .enumerate()
-        .map(|(idx, entry)| {
-            (retained_models.get(idx) != Some(&true))
-                .then(|| packable_template_id(entry, &templates_by_key))
-                .flatten()
-        })
-        .collect();
-    let pack_models = model_templates.iter().flatten().count() >= 2;
-    MESH_JS_KEYS.with(|keys| -> Result<(), JsValue> {
-        if pack_bodies {
-            // `collect_packable` inherits index order, so `slots` is strictly increasing.
-            let packed = collect_packable(&meshes.bodies, &body_templates);
-            Reflect::set(
-                packet,
-                &keys.packed_template_bodies,
-                &packed_templates_to_js(keys, &pack_templates(&packed))?,
-            )?;
-        }
-        if pack_models {
-            let packed = collect_packable(&meshes.models, &model_templates);
-            Reflect::set(
-                packet,
-                &keys.packed_template_models,
-                &packed_templates_to_js(keys, &pack_templates(&packed))?,
-            )?;
-        }
+        };
         let bodies = Array::new();
+        let mut packed_bodies = packed_bodies.into_iter().peekable();
         for (idx, entry) in meshes.bodies.iter().enumerate() {
-            if pack_bodies && body_templates[idx].is_some() {
-                continue;
+            if packed_bodies
+                .next_if(|item| item.slot as usize == idx)
+                .is_none()
+            {
+                let hash = meshes.body_hashes.get(idx).copied().flatten();
+                bodies.push(&instance(entry, hash)?);
             }
-            let key = TemplateBufferKey::of(entry);
-            let value =
-                if let Some(&(template_id, template_owns_lines)) = templates_by_key.get(&key) {
-                    template_instance_to_js(
-                        entry,
-                        template_id,
-                        !template_owns_lines,
-                        Some(&mut shared_buffers),
-                    )?
-                } else {
-                    let hash = meshes.body_hashes.get(idx).copied().flatten();
-                    mesh_entry_to_js(entry, hash, Some(&mut shared_buffers))?
-                };
-            bodies.push(&value);
         }
         Reflect::set(packet, &keys.bodies, &bodies)?;
         let models = Array::new();
+        let mut packed_models = packed_models.into_iter().peekable();
         for (idx, entry) in meshes.models.iter().enumerate() {
-            let value = if retained_models.get(idx) == Some(&true) {
+            if retained_models.get(idx) == Some(&true) {
                 let stub = Object::new();
                 Reflect::set(&stub, &keys.id, &JsValue::from_str(&entry.id))?;
                 Reflect::set(&stub, &keys.retain, &JsValue::TRUE)?;
-                stub.into()
-            } else if pack_models && model_templates[idx].is_some() {
-                continue;
-            } else {
-                let key = TemplateBufferKey::of(entry);
-                if let Some(&(template_id, template_owns_lines)) = templates_by_key.get(&key) {
-                    template_instance_to_js(
-                        entry,
-                        template_id,
-                        !template_owns_lines,
-                        Some(&mut shared_buffers),
-                    )?
-                } else {
-                    mesh_entry_to_js(entry, None, Some(&mut shared_buffers))?
-                }
-            };
-            models.push(&value);
+                models.push(&stub);
+            } else if packed_models
+                .next_if(|item| item.slot as usize == idx)
+                .is_none()
+            {
+                models.push(&instance(entry, None)?);
+            }
         }
         Reflect::set(packet, &keys.models, &models)?;
         Ok(())
@@ -955,6 +906,25 @@ impl CaseSceneBase {
         if let Some(object) = self.object.get() {
             return Ok(object.clone());
         }
+        // Pack 625-model boards into `board.packedModels` (typed arrays + joined
+        // strings) instead of JSON-serializing every `PcbModel`; `None` keeps
+        // the standard `board.models` array (empty or NUL-containing rows).
+        let packed_models = pack_board_models(&self.preview.models);
+        let models = if packed_models.is_some() {
+            &[][..]
+        } else {
+            &self.preview.models
+        };
+        let (object, board) = self.board_metadata(models)?;
+        if let Some(packed) = &packed_models {
+            attach_packed_board_models(&board, packed).map_err(js_error)?;
+        }
+        self.attach_board_contours(&board).map_err(js_error)?;
+        attach_board_source(&board, self.board_source()?).map_err(js_error)?;
+        Ok(self.object.get_or_init(|| object).clone())
+    }
+
+    fn board_metadata(&self, models: &[PcbModel]) -> Result<(Object, Object), String> {
         #[derive(serde::Serialize)]
         struct BoardMeta<'a> {
             models: &'a [PcbModel],
@@ -973,27 +943,9 @@ impl CaseSceneBase {
             module_bodies: [(); 0],
             reference: Option<Reference>,
         }
-        // Pack 2D point rings directly into Float32Arrays instead of
-        // JSON-serializing tens of thousands of `{x, y}` objects.
-        let pack_ring = |points: &[Vec2]| -> Float32Array {
-            let mut flat = Vec::with_capacity(points.len() * 2);
-            for p in points {
-                flat.push(p.x as f32);
-                flat.push(p.y as f32);
-            }
-            Float32Array::from(flat.as_slice())
-        };
-        // Pack 625-model boards into `board.packedModels` (typed arrays + joined
-        // strings) instead of JSON-serializing every `PcbModel`; `None` keeps
-        // the standard `board.models` array (empty or NUL-containing rows).
-        let packed_models = pack_board_models(&self.preview.models);
         let json = serde_json::to_string(&BaseMeta {
             board: BoardMeta {
-                models: if packed_models.is_some() {
-                    &[]
-                } else {
-                    &self.preview.models
-                },
+                models,
                 revision: 0,
                 thickness: self.preview.thickness,
             },
@@ -1012,67 +964,71 @@ impl CaseSceneBase {
             .map_err(js_error)?
             .dyn_into::<Object>()
             .map_err(|_| "Renderer base scene board must be an object")?;
-        if let Some(packed) = &packed_models {
-            attach_packed_board_models(&board, packed).map_err(js_error)?;
-        }
+        Ok((object, board))
+    }
 
+    fn attach_board_contours(&self, board: &Object) -> Result<(), JsValue> {
         let contours = self.contours();
         let js_contours = Array::new_with_length(contours.len() as u32);
         for (i, contour) in contours.iter().enumerate() {
             let entry = Object::new();
-            Reflect::set(&entry, &"hole".into(), &contour.hole.into()).map_err(js_error)?;
-            Reflect::set(&entry, &"points".into(), &pack_ring(&contour.points))
-                .map_err(js_error)?;
+            Reflect::set(&entry, &"hole".into(), &contour.hole.into())?;
+            Reflect::set(&entry, &"points".into(), &pack_ring(&contour.points))?;
             js_contours.set(i as u32, entry.into());
         }
-        Reflect::set(&board, &"contours".into(), &js_contours).map_err(js_error)?;
-
-        match self.board_source()? {
-            CaseBoardSource::Prebuilt(meshes) => {
-                let prebuilt = Object::new();
-                Reflect::set(&prebuilt, &"key".into(), &meshes.key.as_str().into())
-                    .map_err(js_error)?;
-                Reflect::set(&prebuilt, &"buffer".into(), &meshes.buffer).map_err(js_error)?;
-                Reflect::set(&board, &"prebuilt".into(), &prebuilt).map_err(js_error)?;
-            }
-            CaseBoardSource::Surfaces(preview) => {
-                let js_holes = Array::new_with_length(preview.holes.len() as u32);
-                for (i, hole) in preview.holes.iter().enumerate() {
-                    js_holes.set(i as u32, pack_ring(hole).into());
-                }
-                Reflect::set(&board, &"holes".into(), &js_holes).map_err(js_error)?;
-
-                let js_surfaces = Array::new_with_length(preview.surfaces.len() as u32);
-                for (i, surface) in preview.surfaces.iter().enumerate() {
-                    let entry = Object::new();
-                    Reflect::set(&entry, &"layer".into(), &surface.layer.as_str().into())
-                        .map_err(js_error)?;
-                    Reflect::set(&entry, &"width".into(), &surface.width.into())
-                        .map_err(js_error)?;
-                    Reflect::set(&entry, &"filled".into(), &surface.filled.into())
-                        .map_err(js_error)?;
-                    if !surface.text.is_empty() {
-                        Reflect::set(&entry, &"text".into(), &surface.text.as_str().into())
-                            .map_err(js_error)?;
-                    }
-                    if surface.rotation != 0.0 {
-                        Reflect::set(&entry, &"rotation".into(), &surface.rotation.into())
-                            .map_err(js_error)?;
-                    }
-                    if surface.text_size != 0.0 {
-                        Reflect::set(&entry, &"textSize".into(), &surface.text_size.into())
-                            .map_err(js_error)?;
-                    }
-                    Reflect::set(&entry, &"points".into(), &pack_ring(&surface.points))
-                        .map_err(js_error)?;
-                    js_surfaces.set(i as u32, entry.into());
-                }
-                Reflect::set(&board, &"surfaces".into(), &js_surfaces).map_err(js_error)?;
-            }
-        }
-
-        Ok(self.object.get_or_init(|| object).clone())
+        Reflect::set(board, &"contours".into(), &js_contours)?;
+        Ok(())
     }
+}
+
+// Pack 2D point rings directly into Float32Arrays instead of
+// JSON-serializing tens of thousands of `{x, y}` objects.
+fn pack_ring(points: &[Vec2]) -> Float32Array {
+    let mut flat = Vec::with_capacity(points.len() * 2);
+    for p in points {
+        flat.push(p.x as f32);
+        flat.push(p.y as f32);
+    }
+    Float32Array::from(flat.as_slice())
+}
+
+fn attach_board_source(board: &Object, source: CaseBoardSource<'_>) -> Result<(), JsValue> {
+    match source {
+        CaseBoardSource::Prebuilt(meshes) => {
+            let prebuilt = Object::new();
+            Reflect::set(&prebuilt, &"key".into(), &meshes.key.as_str().into())?;
+            Reflect::set(&prebuilt, &"buffer".into(), &meshes.buffer)?;
+            Reflect::set(board, &"prebuilt".into(), &prebuilt)?;
+        }
+        CaseBoardSource::Surfaces(preview) => {
+            let js_holes = Array::new_with_length(preview.holes.len() as u32);
+            for (i, hole) in preview.holes.iter().enumerate() {
+                js_holes.set(i as u32, pack_ring(hole).into());
+            }
+            Reflect::set(board, &"holes".into(), &js_holes)?;
+
+            let js_surfaces = Array::new_with_length(preview.surfaces.len() as u32);
+            for (i, surface) in preview.surfaces.iter().enumerate() {
+                let entry = Object::new();
+                Reflect::set(&entry, &"layer".into(), &surface.layer.as_str().into())?;
+                Reflect::set(&entry, &"width".into(), &surface.width.into())?;
+                Reflect::set(&entry, &"filled".into(), &surface.filled.into())?;
+                if !surface.text.is_empty() {
+                    Reflect::set(&entry, &"text".into(), &surface.text.as_str().into())?;
+                }
+                if surface.rotation != 0.0 {
+                    Reflect::set(&entry, &"rotation".into(), &surface.rotation.into())?;
+                }
+                if surface.text_size != 0.0 {
+                    Reflect::set(&entry, &"textSize".into(), &surface.text_size.into())?;
+                }
+                Reflect::set(&entry, &"points".into(), &pack_ring(&surface.points))?;
+                js_surfaces.set(i as u32, entry.into());
+            }
+            Reflect::set(board, &"surfaces".into(), &js_surfaces)?;
+        }
+    }
+    Ok(())
 }
 
 /// Convert a JSON packet into plain JS objects (not ES `Map`s) so `Object.assign`
