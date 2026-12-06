@@ -37,7 +37,7 @@ pub(super) fn view_controls(
 pub(super) fn sample_content(
     recipe_pending: bool,
     matching_sample: Option<Result<Rc<crate::parts_preview::PartsPreviewSnapshot>, String>>,
-    view_controls: Element,
+    view_controls: &Element,
 ) -> Element {
     rsx! {
         if recipe_pending {
@@ -50,7 +50,7 @@ pub(super) fn sample_content(
                     p { "{error}" }
                 }
             },
-            Some(Ok(preview)) => rsx! { PartsSampleViewer { preview, view_controls } },
+            Some(Ok(preview)) => rsx! { PartsSampleViewer { preview, view_controls: view_controls.clone() } },
         }}
     }
 }

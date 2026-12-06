@@ -5,7 +5,7 @@ use crate::matrix_transform_operation::{
     attachment_component_choices, column_angle,
 };
 use crate::objects::{TreeContext, stop_space_pan};
-use boardstudio_model::model::{MatrixAnchor, MatrixSplayAffect, Mirror, PartDefinition, Vec2};
+use boardstudio_model::model::{MatrixSplayAffect, Mirror, Vec2};
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{
     ChoiceRow, PanelAccordion, PanelSection, SubSection,
@@ -13,9 +13,16 @@ use boardstudio_web_ui_shared::inspector_primitives::{
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
 
-use super::MatrixTransformController;
 use super::anchor::{AnchorPick, anchor_controls};
 use super::controls::{SelectionDeleteControl, action, number, toggle};
+use super::{MatrixTransformController, MatrixTransformProjection};
+
+struct SectionCtx<'a> {
+    controller: &'a MatrixTransformController,
+    error: Signal<Option<String>>,
+    key_size_slot: Option<Element>,
+    relations_slot: Option<Element>,
+}
 
 #[component]
 pub fn MatrixTransformInspector(
@@ -37,111 +44,27 @@ pub fn MatrixTransformInspector(
     let Some(projection) = controller.projection() else {
         return rsx! {};
     };
+    let ctx = SectionCtx {
+        controller: &controller,
+        error,
+        key_size_slot,
+        relations_slot,
+    };
     let anchor_pick = AnchorPick {
         pending: anchor_pick_pending,
         on_pick: on_pick_anchor,
         on_cancel: on_cancel_anchor_pick,
         on_navigate: on_navigate_anchor_part,
     };
-    use MatrixTransformFields as F;
     let content = match &projection.fields {
-        F::Matrix {
-            origin,
-            rotation,
-            mirror,
-            mirror_y_locked,
-            anchor,
-            ..
-        } => render_matrix_section(
-            &controller,
-            &projection.owner,
-            *origin,
-            *rotation,
-            *mirror,
-            *mirror_y_locked,
-            anchor.as_ref(),
-            anchor_pick,
-            error,
-            key_size_slot,
-            relations_slot,
-        ),
-        F::Row {
-            offset,
-            shift,
-            bend,
-            padding,
-            pitch,
-            ..
-        } => render_row_section(
-            &controller,
-            *offset,
-            *shift,
-            *bend,
-            *padding,
-            *pitch,
-            error,
-            key_size_slot,
-            relations_slot,
-        ),
-        F::Column {
-            offset,
-            stagger,
-            spread,
-            pitch,
-            splay_angle,
-            rotation,
-            splay_origin,
-            custom_origin,
-            convert,
-            ..
-        } => render_column_section(
-            &controller,
-            *offset,
-            *stagger,
-            *spread,
-            *pitch,
-            *splay_angle,
-            *rotation,
-            *splay_origin,
-            *custom_origin,
-            convert.is_ok(),
-            on_pick_splay_origin,
-            error,
-            key_size_slot,
-            relations_slot,
-        ),
-        F::Key {
-            enabled,
-            definition_id,
-            choices,
-            offset,
-            rotation,
-            shift,
-            bend,
-            half_exception,
-            mirror_target,
-            assemblies_local,
-            assemblies,
-            component_choices,
-            ..
-        } => render_key_section(
-            &controller,
-            *enabled,
-            definition_id,
-            choices,
-            *offset,
-            *rotation,
-            *shift,
-            *bend,
-            half_exception.as_ref().map(|ex| ex.omitted),
-            *mirror_target,
-            *assemblies_local,
-            assemblies,
-            component_choices,
-            error,
-            key_size_slot,
-            relations_slot,
-        ),
+        MatrixTransformFields::Matrix { .. } => {
+            render_matrix_section(ctx, &projection, anchor_pick)
+        }
+        MatrixTransformFields::Row { .. } => render_row_section(ctx, &projection.fields),
+        MatrixTransformFields::Column { .. } => {
+            render_column_section(ctx, &projection.fields, on_pick_splay_origin)
+        }
+        MatrixTransformFields::Key { .. } => render_key_section(ctx, &projection.fields),
     };
     rsx! {
         div { class: "grid min-w-0", aria_label: "Matrix transform properties", onkeydown: stop_space_pan,
@@ -151,105 +74,110 @@ pub fn MatrixTransformInspector(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_matrix_section(
-    controller: &MatrixTransformController,
-    owner: &super::MatrixTransformInspectorOwner,
-    origin: Vec2,
-    rotation: f64,
-    mirror: Option<Mirror>,
-    mirror_y_locked: bool,
-    anchor: Option<&MatrixAnchor>,
+    mut ctx: SectionCtx<'_>,
+    projection: &MatrixTransformProjection,
     anchor_pick: AnchorPick,
-    mut error: Signal<Option<String>>,
-    key_size_slot: Option<Element>,
-    relations_slot: Option<Element>,
 ) -> Element {
+    let MatrixTransformFields::Matrix {
+        origin,
+        rotation,
+        mirror,
+        mirror_y_locked,
+        anchor,
+        ..
+    } = &projection.fields
+    else {
+        return rsx! {};
+    };
     let mut options = vec![(None, "None".to_owned()), (Some(Mirror::X), "X".to_owned())];
-    if !mirror_y_locked || mirror == Some(Mirror::Y) {
+    if !*mirror_y_locked || *mirror == Some(Mirror::Y) {
         options.push((Some(Mirror::Y), "Y".to_owned()));
     }
-    let edit = controller.clone();
+    let edit = ctx.controller.clone();
     rsx! {
         PanelSection { title: "Transform".to_owned(),
             div { class: "od-field-row",
-                {number(controller, Field::OriginX, "Origin X", "mm", origin.x, error)}
-                {number(controller, Field::OriginY, "Origin Y", "mm", origin.y, error)}
+                {number(ctx.controller, Field::OriginX, "Origin X", "mm", origin.x, ctx.error)}
+                {number(ctx.controller, Field::OriginY, "Origin Y", "mm", origin.y, ctx.error)}
             }
             div { class: "od-field-row",
-                {number(controller, Field::MatrixRotation, "Rotation", "°", rotation, error)}
-                SelectField::<Option<Mirror>> { label: "Mirror", value: mirror, options, on_commit: move |n| error.set(edit.edit(Field::MatrixMirror, Value::Mirror(n)).err()) }
+                {number(ctx.controller, Field::MatrixRotation, "Rotation", "°", *rotation, ctx.error)}
+                SelectField::<Option<Mirror>> { label: "Mirror", value: *mirror, options, on_commit: move |n| ctx.error.set(edit.edit(Field::MatrixMirror, Value::Mirror(n)).err()) }
             }
         }
-        {anchor_controls(controller, owner, anchor, error, anchor_pick)}
-        {relations_slot}
-        {key_size_slot}
+        {anchor_controls(ctx.controller, &projection.owner, anchor.as_ref(), ctx.error, anchor_pick)}
+        {ctx.relations_slot}
+        {ctx.key_size_slot}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_row_section(
-    controller: &MatrixTransformController,
-    offset: Vec2,
-    shift: Vec2,
-    bend: f64,
-    padding: Option<f64>,
-    pitch: f64,
-    error: Signal<Option<String>>,
-    key_size_slot: Option<Element>,
-    relations_slot: Option<Element>,
-) -> Element {
+fn render_row_section(ctx: SectionCtx<'_>, fields: &MatrixTransformFields) -> Element {
+    let MatrixTransformFields::Row {
+        offset,
+        shift,
+        bend,
+        padding,
+        pitch,
+        ..
+    } = fields
+    else {
+        return rsx! {};
+    };
     rsx! {
         PanelSection { title: "Row layout".to_owned(),
             div { class: "od-field-row",
-                {number(controller, Field::RowShiftX, "Shift X", "mm", shift.x, error)}
-                {number(controller, Field::RowShiftY, "Shift Y", "mm", shift.y, error)}
+                {number(ctx.controller, Field::RowShiftX, "Shift X", "mm", shift.x, ctx.error)}
+                {number(ctx.controller, Field::RowShiftY, "Shift Y", "mm", shift.y, ctx.error)}
             }
             div { class: "od-field-row",
-                {number(controller, Field::RowBend, "Bend", "°", bend, error)}
-                {number(controller, Field::RowPadding, "Padding", "mm", padding.unwrap_or(pitch), error)}
+                {number(ctx.controller, Field::RowBend, "Bend", "°", *bend, ctx.error)}
+                {number(ctx.controller, Field::RowPadding, "Padding", "mm", padding.unwrap_or(*pitch), ctx.error)}
             }
         }
-        {key_size_slot}
-        {relations_slot}
+        {ctx.key_size_slot}
+        {ctx.relations_slot}
         PanelAccordion { title: "Offsets & actions".to_owned(), default_open: false,
             div { class: "od-field-row",
-                {number(controller, Field::RowOffsetX, "Offset X", "mm", offset.x, error)}
-                {number(controller, Field::RowOffsetY, "Offset Y", "mm", offset.y, error)}
+                {number(ctx.controller, Field::RowOffsetX, "Offset X", "mm", offset.x, ctx.error)}
+                {number(ctx.controller, Field::RowOffsetY, "Offset Y", "mm", offset.y, ctx.error)}
             }
             div { class: "flex flex-wrap gap-2",
-                {action(controller, Field::RowOffsetReset, "Reset offsets", Value::Offset(Vec2::default()), error)}
-                SelectionDeleteControl { controller: controller.clone() }
+                {action(ctx.controller, Field::RowOffsetReset, "Reset offsets", Value::Offset(Vec2::default()), ctx.error)}
+                SelectionDeleteControl { controller: ctx.controller.clone() }
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_column_section(
-    controller: &MatrixTransformController,
-    offset: Vec2,
-    stagger: f64,
-    spread: Option<f64>,
-    pitch: f64,
-    splay_angle: f64,
-    rotation: f64,
-    splay_origin: Vec2,
-    custom_origin: bool,
-    can_convert_offset: bool,
+    mut ctx: SectionCtx<'_>,
+    fields: &MatrixTransformFields,
     on_pick_splay_origin: EventHandler<()>,
-    mut error: Signal<Option<String>>,
-    key_size_slot: Option<Element>,
-    relations_slot: Option<Element>,
 ) -> Element {
-    let (mut affect, edit) = (controller.splay_affect, controller.clone());
+    let MatrixTransformFields::Column {
+        offset,
+        stagger,
+        spread,
+        pitch,
+        splay_angle,
+        rotation,
+        splay_origin,
+        custom_origin,
+        convert,
+        ..
+    } = fields
+    else {
+        return rsx! {};
+    };
+    let (mut affect, edit) = (ctx.controller.splay_affect, ctx.controller.clone());
     rsx! {
         PanelSection { title: "Stagger & spread".to_owned(),
             div { class: "od-field-row",
-                {number(controller, Field::ColumnStagger, "Stagger", "mm", stagger, error)}
-                {number(controller, Field::ColumnSplay, "Splay", "°", column_angle(splay_angle, rotation, &affect()), error)}
+                {number(ctx.controller, Field::ColumnStagger, "Stagger", "mm", *stagger, ctx.error)}
+                {number(ctx.controller, Field::ColumnSplay, "Splay", "°", column_angle(*splay_angle, *rotation, &affect()), ctx.error)}
             }
-            {number(controller, Field::ColumnSpread, "Spread", "mm", spread.unwrap_or(pitch), error)}
+            {number(ctx.controller, Field::ColumnSpread, "Spread", "mm", spread.unwrap_or(*pitch), ctx.error)}
             SubSection { title: "Splay affects".to_owned(),
                 ChoiceRow::<MatrixSplayAffect> {
                     aria_label: "Splay affects".to_owned(),
@@ -262,84 +190,84 @@ fn render_column_section(
                 }
             }
         }
-        {key_size_slot}
-        {relations_slot}
+        {ctx.key_size_slot}
+        {ctx.relations_slot}
         PanelAccordion { title: "Offsets & splay origin".to_owned(), default_open: false,
             div { class: "od-field-row",
-                {number(controller, Field::ColumnOffsetX, "Offset X", "mm", offset.x, error)}
-                {number(controller, Field::ColumnOffsetY, "Offset Y", "mm", offset.y, error)}
+                {number(ctx.controller, Field::ColumnOffsetX, "Offset X", "mm", offset.x, ctx.error)}
+                {number(ctx.controller, Field::ColumnOffsetY, "Offset Y", "mm", offset.y, ctx.error)}
             }
-            ToggleField { label: "Custom splay origin", checked: custom_origin, on_commit: move |n| error.set(edit.edit(Field::SplayOriginMode, Value::OriginMode(n)).err()) }
-            if custom_origin {
+            ToggleField { label: "Custom splay origin", checked: *custom_origin, on_commit: move |n| ctx.error.set(edit.edit(Field::SplayOriginMode, Value::OriginMode(n)).err()) }
+            if *custom_origin {
                 div { class: "od-field-row",
-                    {number(controller, Field::SplayOriginX, "Origin X", "mm", splay_origin.x, error)}
-                    {number(controller, Field::SplayOriginY, "Origin Y", "mm", splay_origin.y, error)}
+                    {number(ctx.controller, Field::SplayOriginX, "Origin X", "mm", splay_origin.x, ctx.error)}
+                    {number(ctx.controller, Field::SplayOriginY, "Origin Y", "mm", splay_origin.y, ctx.error)}
                 }
                 Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| on_pick_splay_origin.call(()), "Pick origin" }
             }
             div { class: "flex flex-wrap gap-2 pt-1",
-                {action(controller, Field::ColumnOffsetReset, "Reset offsets", Value::Offset(Vec2::default()), error)}
-                if can_convert_offset { {action(controller, Field::ColumnOffsetConvert, "Convert to stagger", Value::Number(0.0), error)} }
-                SelectionDeleteControl { controller: controller.clone() }
+                {action(ctx.controller, Field::ColumnOffsetReset, "Reset offsets", Value::Offset(Vec2::default()), ctx.error)}
+                if convert.is_ok() { {action(ctx.controller, Field::ColumnOffsetConvert, "Convert to stagger", Value::Number(0.0), ctx.error)} }
+                SelectionDeleteControl { controller: ctx.controller.clone() }
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_key_section(
-    controller: &MatrixTransformController,
-    enabled: bool,
-    definition_id: &str,
-    choices: &[(String, String)],
-    offset: Vec2,
-    rotation: f64,
-    shift: Vec2,
-    bend: f64,
-    half_exception_omitted: Option<bool>,
-    mirror_target: bool,
-    assemblies_local: bool,
-    assemblies: &[(String, String)],
-    component_choices: &[PartDefinition],
-    mut error: Signal<Option<String>>,
-    key_size_slot: Option<Element>,
-    relations_slot: Option<Element>,
-) -> Element {
-    let edit = controller.clone();
+fn render_key_section(mut ctx: SectionCtx<'_>, fields: &MatrixTransformFields) -> Element {
+    let MatrixTransformFields::Key {
+        enabled,
+        definition_id,
+        choices,
+        offset,
+        rotation,
+        shift,
+        bend,
+        half_exception,
+        mirror_target,
+        assemblies_local,
+        assemblies,
+        component_choices,
+        ..
+    } = fields
+    else {
+        return rsx! {};
+    };
+    let edit = ctx.controller.clone();
     rsx! {
         PanelSection { title: "Position & rotation".to_owned(),
             div { class: "od-field-row",
-                {number(controller, Field::KeyOffsetX, "Local X", "mm", offset.x, error)}
-                {number(controller, Field::KeyOffsetY, "Local Y", "mm", offset.y, error)}
+                {number(ctx.controller, Field::KeyOffsetX, "Local X", "mm", offset.x, ctx.error)}
+                {number(ctx.controller, Field::KeyOffsetY, "Local Y", "mm", offset.y, ctx.error)}
             }
-            {number(controller, Field::KeyRotation, "Rotation", "°", rotation, error)}
-            {toggle(controller, Field::KeyEnabled, "Enabled", enabled, error)}
+            {number(ctx.controller, Field::KeyRotation, "Rotation", "°", *rotation, ctx.error)}
+            {toggle(ctx.controller, Field::KeyEnabled, "Enabled", *enabled, ctx.error)}
         }
-        {key_size_slot}
-        {relations_slot}
+        {ctx.key_size_slot}
+        {ctx.relations_slot}
         PanelAccordion { title: "Shift, bend & assembly".to_owned(), default_open: false,
-            if let Some(omitted) = half_exception_omitted { {toggle(controller, Field::KeyOmit, "Omit mirrored key", omitted, error)} }
+            if let Some(ex) = half_exception { {toggle(ctx.controller, Field::KeyOmit, "Omit mirrored key", ex.omitted, ctx.error)} }
             div { class: "od-field-row",
-                {number(controller, Field::KeyShiftX, "Shift X", "mm", shift.x, error)}
-                {number(controller, Field::KeyShiftY, "Shift Y", "mm", shift.y, error)}
+                {number(ctx.controller, Field::KeyShiftX, "Shift X", "mm", shift.x, ctx.error)}
+                {number(ctx.controller, Field::KeyShiftY, "Shift Y", "mm", shift.y, ctx.error)}
             }
-            {number(controller, Field::KeyBend, "Bend", "°", bend, error)}
-            SelectField::<String> { label: "Key assembly", value: definition_id.to_owned(), options: choices.to_vec(), on_commit: move |n| error.set(edit.edit(Field::KeyAssembly, Value::Text(n)).err()) }
-            if mirror_target && assemblies_local { {action(controller, Field::KeyAssembliesLocal, "Use mirrored components", Value::Bool(false), error)} }
+            {number(ctx.controller, Field::KeyBend, "Bend", "°", *bend, ctx.error)}
+            SelectField::<String> { label: "Key assembly", value: definition_id.clone(), options: choices.clone(), on_commit: move |n| ctx.error.set(edit.edit(Field::KeyAssembly, Value::Text(n)).err()) }
+            if *mirror_target && *assemblies_local { {action(ctx.controller, Field::KeyAssembliesLocal, "Use mirrored components", Value::Bool(false), ctx.error)} }
             for (index, (id, def)) in assemblies.iter().enumerate() {
                 div { key: "{id}", class: "grid gap-1.5",
                     SelectField::<String> {
                         label: format!("Replace {id}"), value: def.to_owned(),
                         options: attachment_component_choices(component_choices, def),
-                        on_commit: { let (c, mut next) = (controller.clone(), assemblies.to_vec()); move |v| { next[index].1 = v; error.set(c.edit(Field::KeyAttached, Value::Attached(next.clone())).err()); } },
+                        on_commit: { let (c, mut next) = (ctx.controller.clone(), assemblies.clone()); move |v| { next[index].1 = v; ctx.error.set(c.edit(Field::KeyAttached, Value::Attached(next.clone())).err()); } },
                     }
-                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: { let (c, mut rem) = (controller.clone(), assemblies.to_vec()); rem.remove(index); move |_| error.set(c.edit(Field::KeyAttached, Value::Attached(rem.clone())).err()) }, "Remove {id}" }
+                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: { let (c, mut rem) = (ctx.controller.clone(), assemblies.clone()); rem.remove(index); move |_| ctx.error.set(c.edit(Field::KeyAttached, Value::Attached(rem.clone())).err()) }, "Remove {id}" }
                 }
             }
             div { class: "flex flex-wrap gap-2 pt-1",
-                {action(controller, Field::KeyTransformReset, "Reset local transform", Value::CellTransform { offset: Vec2::default(), rotation: 0.0 }, error)}
-                {action(controller, Field::KeyAddAnchoredMatrix, "Add anchored matrix", Value::Text(String::new()), error)}
-                SelectionDeleteControl { controller: controller.clone() }
+                {action(ctx.controller, Field::KeyTransformReset, "Reset local transform", Value::CellTransform { offset: Vec2::default(), rotation: 0.0 }, ctx.error)}
+                {action(ctx.controller, Field::KeyAddAnchoredMatrix, "Add anchored matrix", Value::Text(String::new()), ctx.error)}
+                SelectionDeleteControl { controller: ctx.controller.clone() }
             }
         }
     }

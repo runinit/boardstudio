@@ -55,23 +55,20 @@ pub(super) fn use_layout_host_contexts() -> HostContexts {
         objects::use_layout_workspace_state(adapter.selected_context, workspace, input.menu);
     use_context_provider(|| layout_state);
 
-    let canvas_navigation = try_use_context::<CanvasNavigationState>().unwrap_or_else(|| {
-        let nav = use_canvas_navigation_state();
-        use_context_provider(|| nav.clone());
-        nav
-    });
+    let fallback_nav = use_canvas_navigation_state();
+    let canvas_navigation = try_use_context::<CanvasNavigationState>().unwrap_or(fallback_nav);
+    use_context_provider(|| canvas_navigation.clone());
     let svg = try_use_context::<ActiveSvgSurface>();
+    let fallback_anchor = use_hook(|| Rc::new(RefCell::new(None::<OwnedTreeCellAnchor>)));
     let tree_cell_anchor = try_use_context::<TreeCellAnchorSlot>()
         .map(|slot| slot.0)
-        .unwrap_or_else(|| use_hook(|| Rc::new(RefCell::new(None::<OwnedTreeCellAnchor>))));
+        .unwrap_or(fallback_anchor);
 
+    let fallback_guide = use_signal(|| None::<SetupGuidePreferences>);
     let guide_preferences = try_use_context::<SetupGuidePreferencesSignal>()
         .map(|sig| sig.0)
-        .unwrap_or_else(|| {
-            let sig = use_signal(|| None::<SetupGuidePreferences>);
-            use_context_provider(|| SetupGuidePreferencesSignal(sig));
-            sig
-        });
+        .unwrap_or(fallback_guide);
+    use_context_provider(|| SetupGuidePreferencesSignal(guide_preferences));
 
     let parts_state = try_use_context::<PartsWorkspaceState>();
     let fallback_parts_query = use_signal(String::new);

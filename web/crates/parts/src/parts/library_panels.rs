@@ -169,7 +169,7 @@ pub fn PartsLibraryPanel(
             apply_to_key,
             controller_placement_enabled,
             placement_busy,
-            placement_error,
+            placement_error: placement_error.as_deref(),
             on_place_controller,
             on_place_component,
             on_place_assembly,

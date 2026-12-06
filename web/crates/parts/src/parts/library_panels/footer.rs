@@ -59,7 +59,7 @@ pub(super) struct CatalogFooter<'a> {
     pub(super) apply_to_key: bool,
     pub(super) controller_placement_enabled: bool,
     pub(super) placement_busy: bool,
-    pub(super) placement_error: Option<String>,
+    pub(super) placement_error: Option<&'a str>,
     pub(super) on_place_controller: EventHandler<String>,
     pub(super) on_place_component: EventHandler<crate::part_placement::ComponentPlacementAction>,
     pub(super) on_place_assembly: EventHandler<crate::objects::MatrixPlacementSource>,
@@ -88,7 +88,7 @@ impl CatalogFooter<'_> {
                 }
             }
         });
-        let error = self.placement_error.clone().map(|message| {
+        let error = self.placement_error.map(|message| {
             rsx! { Alert { variant: AlertVariant::Destructive, "{message}" } }
         });
         if let Some(preset_id) = active_assembly {

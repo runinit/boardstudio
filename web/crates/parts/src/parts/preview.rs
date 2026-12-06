@@ -183,7 +183,7 @@ pub fn PartsPreviewPanel(
     let sample_ready = matching_sample.as_ref().is_some_and(Result::is_ok);
     let content_3d = mode
         .shows_3d()
-        .then(|| sample_content(recipe_pending, matching_sample, view_controls.clone()));
+        .then(|| sample_content(recipe_pending, matching_sample, &view_controls));
     let content_2d = mode.shows_2d().then(|| {
         footprint_content(
             &definition,
@@ -213,7 +213,7 @@ pub fn PartsPreviewPanel(
         section { class: "relative order-2 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl bg-card shadow-sm [section[aria-roledescription=carousel]_&]:order-none [section[aria-roledescription=carousel]_&]:min-h-[260px] [section[aria-roledescription=carousel]_&]:h-[320px] [section[aria-roledescription=carousel]_&]:p-3 [section[aria-roledescription=carousel]_&]:bg-canvas", "aria-label": "Parts footprint preview",
             h2 { class: "display-font flex-none min-h-[72px] m-0 pt-5 pr-[120px] pb-5 pl-4 text-[17px] font-normal [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:p-0 [section[aria-roledescription=carousel]_&]:text-base", "{heading}" }
             if !mode.shows_3d() || recipe_pending || sample_failed {
-                div { class: "absolute right-3 top-3 z-10 [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:my-2 [section[aria-roledescription=carousel]_&]:self-start", {view_controls.clone()} }
+                div { class: "absolute right-3 top-3 z-10 [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:my-2 [section[aria-roledescription=carousel]_&]:self-start", {view_controls} }
             }
             if let Some(draft) = generator_draft.as_ref() {
                 match &draft.status {
