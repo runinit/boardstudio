@@ -144,26 +144,6 @@ pub(crate) struct CaseActions {
 }
 
 impl CaseActions {
-    /// Reactive identity: data fields plus O(1) `Rc::ptr_eq` on
-    /// `current_scene`. Signal handles and stable `use_callback` callbacks are
-    /// intentionally excluded: `generation_enabled` already mirrors the live
-    /// preview toggle and callbacks are recreated identically each render.
-    fn reactive_eq(&self, other: &Self) -> bool {
-        self.generation_owner == other.generation_owner
-            && self.generation_ready == other.generation_ready
-            && self.generation_busy == other.generation_busy
-            && self.saved == other.saved
-            && self.generation_enabled == other.generation_enabled
-            && self.has_reusable_result == other.has_reusable_result
-            && self.mechanical_exports == other.mechanical_exports
-            && self.export_current == other.export_current
-            && self.title == other.title
-            && match (&self.current_scene, &other.current_scene) {
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
-    }
     fn build_badge(&self) -> (String, StatusBadgeTone) {
         let (label, tone) = if self.generation_busy {
             ("Generating…", StatusBadgeTone::Neutral)
@@ -181,8 +161,25 @@ impl CaseActions {
 }
 
 impl PartialEq for CaseActions {
+    /// Reactive identity: data fields plus O(1) `Rc::ptr_eq` on
+    /// `current_scene`. Signal handles and stable `use_callback` callbacks are
+    /// intentionally excluded: `generation_enabled` already mirrors the live
+    /// preview toggle and callbacks are recreated identically each render.
     fn eq(&self, other: &Self) -> bool {
-        self.reactive_eq(other)
+        self.generation_owner == other.generation_owner
+            && self.generation_ready == other.generation_ready
+            && self.generation_busy == other.generation_busy
+            && self.saved == other.saved
+            && self.generation_enabled == other.generation_enabled
+            && self.has_reusable_result == other.has_reusable_result
+            && self.mechanical_exports == other.mechanical_exports
+            && self.export_current == other.export_current
+            && self.title == other.title
+            && match (&self.current_scene, &other.current_scene) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 

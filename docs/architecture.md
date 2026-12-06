@@ -11,19 +11,30 @@ presentation calls typed methods and reads accepted state.
 
 | Location | Responsibility |
 | --- | --- |
-| `core/` | Document validation, typed edits, resolved geometry, artifacts and portable archives |
-| `core/crates/engine/` | In-process `CoreEngine` (`dispatch.rs`: `open`, `apply_edit`, `commit_edit`, electrical handoff review) |
+| `core/` (`boardstudio_core`) | Facade for split core crates, shared integration fixtures, and JSON wire boundary tooling behind `wire-json` |
+| `core/crates/model/` | Canonical format-9 `ProjectDoc`, document-format admission, operations and wire types |
+| `core/crates/kernel/` | Geometry, matrix and outline resolution |
+| `core/crates/kicad-source/` | KiCad source handling |
+| `core/crates/mechanical-base/` | Shared mechanical inputs, placement and geometry routines |
+| `core/crates/mechanical-compilers/` | Compilers for mechanical features and mounting geometry |
+| `core/crates/mechanical/` | Mechanical resolution and assembly orchestration |
 | `core/crates/mirrored-half/` | Pure derived projector (`project_document`) plus `MirroredPair` mechanical validation and transitions |
-| `core/crates/model/` | Canonical format-8 `ProjectDoc`, document-format admission, operations and wire types |
+| `core/crates/artifact/` | Artifact generation and export preparation |
+| `core/crates/engine/` | In-process `CoreEngine` (`dispatch.rs`), typed edits, electrical handoff review and portable archives |
 | `application/` | `Session`: owns the `CoreEngine`, executes synchronous typed commands returning `CommandOutcome<T>` + `DirtySlices`, and emits host-owned async `Effect`s |
-| `web/src/` (`boardstudio-web` bin) | Page shell (`presentation.rs`, downward `presentation/editor/` canvas/camera/selection layer, `presentation/` workspaces), worker entry points (`lib.rs`: `cad-worker`, `service-worker`) |
-| `web/crates/runtime/` | `Runtime`: drives a real `Session`, runs browser effects (`runtime.rs`, `runtime/effects.rs`), model delivery, presentation-independent operations; no Dioxus. The real `Runtime` compiles natively behind the `platform` ports (in-memory or unavailable backends); `runtime::test_support` holds the shared test fixtures |
-| `web/crates/host/` | Browser storage, CAD worker clients, renderer host; IndexedDB and persistence contracts |
-| `web/crates/worker-host/` | Packaged worker surfaces: CAD worker client/jobs, offline manifest policy, renderer host page |
+| `web/src/` (`boardstudio-web` bin) | Dioxus page shell (`main.rs`, `shell.rs`, `shell/router.rs`) |
+| `web/crates/runtime/` | `Runtime` drives a real `Session`, runs browser effects (`runtime.rs`, `runtime/effects.rs`), and handles model delivery and presentation-independent operations. Native builds use the `platform` ports with in-memory or unavailable backends. `runtime::test_support` holds the shared test fixtures |
+| `web/crates/dom` (`boardstudio-web-dom`) | Leaf DOM facade for browser and inert native backends, including element types, RAII listeners, observers and storage helpers |
+| `web/crates/host/` (`boardstudio-web-host`) | Browser storage, IndexedDB persistence, CAD worker clients and renderer host |
+| `web/crates/ui-primitives/` (`boardstudio-web-ui-primitives`) | Shared Dioxus UI primitives and event adapters over the DOM facade |
+| `web/crates/worker-host/` (`boardstudio-web-worker-host`) | Shared worker implementations and contracts for CAD jobs, accepted mechanical requests and offline manifest policy |
+| `web/crates/cad-worker/` (`boardstudio-cad-worker`) | Packaged CAD worker WASM entry point |
+| `web/crates/mechanical-worker/` (`boardstudio-mechanical-worker`) | Packaged accepted-mechanical worker WASM entry point |
+| `web/crates/offline-worker/` (`boardstudio-offline-worker`) | Packaged offline service worker WASM entry point |
 | `web/crates/layout-core/` | Unified `CanvasInteraction` pointer/keyboard state machine and canvas projection |
 | `web/crates/ui-model/` | UI vocabulary shared by presentation code: tree contexts, selection, workspace and view state |
 | `web/crates/ui-shared/` | Shared UI below all workspaces: declarative `inspector_fields`, RAII `DomEventListener`, unified `<Viewport3D />` (`viewport_3d/`), panels, canvas layers, layout camera, footprint graphics, model import |
-| `web/crates/catalogue/` | Bundled component catalogue loading, generator normalization, physical setup proposals; no Dioxus |
+| `web/crates/catalogue/` | Bundled component catalogue loading, generator normalization and physical setup proposals |
 | `web/crates/workspaces/`, `case/`, `parts/`, `pcb/`, `layout/` | Workspace features (no sideways `-> case` deps): Library, Keymap editor, and keycap fit/settings/3D `<Viewport3D />` assembly viewer; Case viewport overlays and mechanical settings; Parts browser and generators; PCB wiring and physical setup; Layout objects tree, outlines, placement, setup guide |
 | `renderer/` | GPU scene rendering, picking and camera behavior |
 | `cad/` | CAD provider bindings and the pure-Rust CAD WASM kernel |
@@ -35,10 +46,10 @@ presentation calls typed methods and reads accepted state.
 ## Document core and session
 
 `ProjectDoc` is the canonical format-9 document
-(`core/crates/model/src/model/document.rs`,
-[`document_format.rs`](../core/crates/model/src/document_format.rs)):
-`format` is `"boardstudio/v2"` and `formatVersion` is `9`; anything else is
-refused at the storage/archive boundary. `MirroredPair` records the mechanical
+(`core/crates/model/src/model/document.rs`). The storage and archive boundaries
+require `format: "boardstudio/v2"` and `formatVersion: 9`.
+[`document_format.rs`](../core/crates/model/src/document_format.rs) defines the
+current version. `MirroredPair` records the mechanical
 link between halves; `mirrored-half` validates every pair
 (`validate_pairs`: distinct boards or same-board layouts, finite mapping,
 independent ownership) and derives the editable geometry with the pure
@@ -64,13 +75,24 @@ to the accepted snapshot, scope and selection.
 
 ## Runtime composition
 
+Wave 8 puts the shared DOM facade in `boardstudio-web-dom`, a leaf crate with
+no Dioxus dependency. `boardstudio-web-host` and
+`boardstudio-web-ui-primitives` both depend on it. UI primitives owns the
+Dioxus event adapters. Host, catalogue and runtime have no Dioxus dependency
+in their production dependency trees.
+
+Production builds of the page and runtime depend directly on split core
+crates. The page uses `boardstudio-model`, and runtime uses
+`boardstudio-core-artifact` and `boardstudio-core-engine` directly. The page
+suite uses the `boardstudio_core` facade as a dev dependency. JSON wire
+envelopes are enabled through `wire-json` for test and importer tooling.
+
 `Runtime` (`web/crates/runtime/src/runtime.rs`) wraps a real `Session` with
 direct typed entry points (`commit`, `commit_with`, `undo`, `redo`,
 `select_parts`, `navigate`, `set_camera`, `preview_edit`, `clear_preview`,
-`open_project`, `scope`, `scope_epoch`, `model`) and calls stateless
-`boardstudio_core::artifact::*` functions directly (JSON wire envelopes stay
-behind `wire-json` for native tests and Python importer tooling). Effect
-execution lives in `runtime/effects.rs`, skipping microtask spawning when a
+`open_project`, `scope`, `scope_epoch`, `model`) and calls stateless functions
+from `boardstudio-core-artifact`. Effect execution lives in
+`runtime/effects.rs`, skipping microtask spawning when a
 synchronous command emits no effects. A single `subscribe(Rc<dyn Fn(DirtySlices)>)`
 callback delivers exact dirty-slice bitmasks so the shell can update durability
 badges on `DirtySlices::DURABILITY` without re-rendering the workbench.
@@ -97,7 +119,7 @@ reimplementing gestures.
 ## Offline policy
 
 One service worker serves every route from a validated manifest
-(`web/src/service_worker.rs`, `OfflineManifest` in
+(`web/crates/offline-worker/src/service_worker.rs`, `OfflineManifest` in
 `web/crates/worker-host/src/offline.rs`). Install caches the shell manifest
 (`shell_assets`, always including `index.html`) with a single `addAll`; fetch
 serves shell and cached assets first and only stores responses whose URL
@@ -115,8 +137,8 @@ older same-scope caches on activation.
 workspace `cargo test` (lib, bins and integration targets) plus the CAD and
 KiCad provider suites, so pure controller, projection and layout tests run as
 plain `#[test]`. `typecheck` pins the page binary for `wasm32`; `lint` runs
-Clippy over the workspace and again for `wasm32` across the page, host,
-worker-host, runtime, UI and workspace crates. `browser` stays narrow:
+Clippy over the workspace and again for `wasm32` across the page, DOM, host,
+worker, runtime, UI and workspace crates. `browser` stays narrow:
 the drag smoke test, the CAD browser suite, provider checks and the
 packaged-page suite (`scripts/run-wasm-tests.py --all --depth 1`), which owns
 every `#[wasm_bindgen_test]` in `web/src/page_suite_tests/` (the host and
