@@ -210,237 +210,11 @@ pub fn build_board_local_geometry_with_hooks(
         }
     };
 
-    let mut print_layers: Vec<(BoardPrintLayerGeometry, Vec<u32>)> = Vec::new();
-    if board_style != "layout" && !input.surfaces.is_empty() {
-        let clipper = SurfaceClipper::new(&contour_refs, input.holes);
-        let mut fill_tessellator = FillTessellator::new();
-        let mut stroke_tessellator = StrokeTessellator::new();
-        // One scratch lyon buffer for every surface tessellation and clip.
-        let mut fill_buffers = VertexBuffers::new();
-        // Tessellated+clipped x/y by exact ring bits. F.Cu/F.Mask (and backs)
-        // share identical pad rings, so each unique ring pays lyon + clip
-        // once; z/normal/color apply per layer at reuse. Texts stay out:
-        // refdes strings are unique per part and never hit.
-        let mut ring_cache: std::collections::HashMap<RingCacheKey, RingCacheEntry, FxBuildHasher> =
-            std::collections::HashMap::with_hasher(FxBuildHasher);
-        let mut surfaces_ms = 0.0_f64;
-        let mut clip_ms = 0.0_f64;
-        let mut text_ms = 0.0_f64;
-        let mut append_ms = 0.0_f64;
-        let surfaces_origin = hooks.now();
-
-        for surface in input.surfaces {
-            let kind = if surface.layer.ends_with(".Cu") {
-                "Copper"
-            } else if surface.layer.ends_with(".Mask") {
-                "Mask"
-            } else if surface.layer.ends_with(".SilkS") {
-                "Silkscreen"
-            } else {
-                continue;
-            };
-            let back = surface.layer.starts_with("B.");
-            let points = surface.points;
-            // Large filled copper polygons are normally covered by solder mask.
-            // Keep them under the green board color so they do not paint a whole
-            // copper zone gold over traces, pads, and silkscreen.
-            let covered_copper =
-                kind == "Copper" && surface.filled && polygon_area(points) >= board_area * 0.08;
-            let layer_offset = match kind {
-                "Copper" if covered_copper => 0.02,
-                "Copper" => 0.04,
-                "Mask" => 0.06,
-                _ => 0.08,
-            };
-            let z = if back {
-                -layer_offset
-            } else {
-                input.thickness + layer_offset
-            };
-            let normal = if back {
-                [0.0, 0.0, -1.0]
-            } else {
-                [0.0, 0.0, 1.0]
-            };
-
-            let t0 = hooks.now();
-            let has_text = !surface.text.is_empty();
-            // Raw bit key: identical bits are identical lyon input, hence
-            // identical x/y output. The clip-state token keeps pre/post
-            // index-promotion results apart on large outlines.
-            let cache_key = (!has_text).then(|| RingCacheKey {
-                points: points
-                    .iter()
-                    .map(|point| [point[0].to_bits(), point[1].to_bits()])
-                    .collect(),
-                filled: surface.filled,
-                width_bits: surface.width.to_bits(),
-                back,
-                indexed: clipper.clip_state_token(),
-            });
-            let cached = cache_key.as_ref().and_then(|key| ring_cache.get(key));
-            let hit = cached.is_some();
-            let mut fast_clipped = hit;
-            let mut geometry = if let Some(entry) = cached {
-                MeshData {
-                    positions: entry
-                        .xy
-                        .iter()
-                        .map(|point| [point[0], point[1], z])
-                        .collect(),
-                    normals: vec![normal; entry.xy.len()],
-                    indices: entry.indices.clone(),
-                    colors: None,
-                }
-            } else if has_text {
-                text_mesh(
-                    surface.text,
-                    surface.points.first().copied().unwrap_or_default(),
-                    surface.text_size.max(0.1),
-                    surface.rotation,
-                    back,
-                    z,
-                )?
-            } else if surface.filled {
-                if let Some(mesh) = clipper.try_tessellate_filled_with_holes(
-                    points,
-                    z,
-                    normal,
-                    &mut fill_tessellator,
-                    &mut fill_buffers,
-                )? {
-                    fast_clipped = true;
-                    mesh
-                } else {
-                    surface_mesh_into(&mut fill_tessellator, &mut fill_buffers, points, z, normal)?
-                }
-            } else {
-                stroke_mesh_into(
-                    &mut stroke_tessellator,
-                    &mut fill_buffers,
-                    points,
-                    surface.width,
-                    z,
-                    normal,
-                )?
-            };
-            let t1 = hooks.now();
-            if t0 >= 0.0 && t1 >= t0 {
-                if has_text {
-                    text_ms += t1 - t0;
-                } else {
-                    surfaces_ms += t1 - t0;
-                }
-            }
-
-            let color = srgba_bytes(if covered_copper {
-                [0.14, 0.40, 0.25, 1.0]
-            } else {
-                match kind {
-                    "Silkscreen" => [0.93, 0.92, 0.85, 1.0],
-                    "Mask" | "Copper" => [0.76, 0.58, 0.22, 1.0],
-                    _ => [0.10, 0.30, 0.21, 1.0],
-                }
-            });
-
-            if !fast_clipped {
-                let c0 = hooks.now();
-                clipper.clip_with_tessellator(
-                    &mut geometry,
-                    &mut fill_tessellator,
-                    &mut fill_buffers,
-                )?;
-                let c1 = hooks.now();
-                if c0 >= 0.0 && c1 >= c0 {
-                    clip_ms += c1 - c0;
-                }
-            }
-            if !hit && let Some(key) = cache_key {
-                ring_cache.insert(
-                    key,
-                    RingCacheEntry {
-                        xy: geometry
-                            .positions
-                            .iter()
-                            .map(|point| [point[0], point[1]])
-                            .collect(),
-                        indices: geometry.indices.clone(),
-                    },
-                );
-            }
-
-            let a0 = hooks.now();
-            if let Some((target, target_indices)) = print_layers
-                .iter_mut()
-                .find(|(o, _)| o.kind == kind && o.layer == surface.layer && o.color == color)
-            {
-                append_mesh(
-                    &mut target.positions,
-                    &mut target.normals,
-                    target_indices,
-                    geometry,
-                );
-            } else {
-                let (roughness, metallic) = if kind == "Copper" || kind == "Mask" {
-                    (0.35, 0.65)
-                } else {
-                    (0.8, 0.0)
-                };
-                let mut positions = Vec::new();
-                let mut normals = Vec::new();
-                let mut indices = Vec::new();
-                append_mesh(&mut positions, &mut normals, &mut indices, geometry);
-                print_layers.push((
-                    BoardPrintLayerGeometry {
-                        kind: kind.to_owned(),
-                        layer: surface.layer.to_owned(),
-                        color,
-                        roughness,
-                        metallic,
-                        positions,
-                        normals,
-                        flat_normal: None,
-                        indices: None,
-                        aabb: None,
-                    },
-                    indices,
-                ));
-            }
-            let a1 = hooks.now();
-            if a0 >= 0.0 && a1 >= a0 {
-                append_ms += a1 - a0;
-            }
-        }
-
-        if surfaces_origin >= 0.0 {
-            hooks.measure_range(
-                "bs:board_surfaces",
-                surfaces_origin,
-                surfaces_origin + surfaces_ms,
-            );
-            hooks.measure_range("bs:board_clip", surfaces_origin, surfaces_origin + clip_ms);
-            hooks.measure_range("bs:board_text", surfaces_origin, surfaces_origin + text_ms);
-            hooks.measure_range(
-                "bs:board_append",
-                surfaces_origin,
-                surfaces_origin + append_ms,
-            );
-        }
-    }
-
-    let print_layers = print_layers
-        .into_iter()
-        .map(|(mut layer, indices)| {
-            layer.indices = omit_sequential_indices(layer.positions.len(), indices);
-            layer.aabb = positions_aabb(&layer.positions);
-            layer.flat_normal = flat_normal_bits(&layer.normals);
-            if layer.flat_normal.is_some() {
-                layer.normals.clear();
-                layer.normals.shrink_to_fit();
-            }
-            layer
-        })
-        .collect();
+    let print_layers = if board_style == "layout" || input.surfaces.is_empty() {
+        Vec::new()
+    } else {
+        build_print_layers(input, &contour_refs, board_area, hooks)?
+    };
 
     let (feature_edge_starts, feature_edge_ends) = {
         let t0 = hooks.now();
@@ -479,6 +253,229 @@ pub fn build_board_local_geometry_with_hooks(
     })
 }
 
+fn build_print_layers(
+    input: &BoardGeometryInput<'_>,
+    contours: &[BoardContour<'_>],
+    board_area: f32,
+    hooks: &impl BoardPerfHooks,
+) -> Result<Vec<BoardPrintLayerGeometry>, String> {
+    let mut tessellator = SurfaceTessellator {
+        clipper: SurfaceClipper::new(contours, input.holes),
+        fill: FillTessellator::new(),
+        stroke: StrokeTessellator::new(),
+        // One scratch lyon buffer for every surface tessellation and clip.
+        buffers: VertexBuffers::new(),
+    };
+    // Tessellated+clipped x/y by exact ring bits. F.Cu/F.Mask (and backs)
+    // share identical pad rings, so each unique ring pays lyon + clip
+    // once; z/normal/color apply per layer at reuse. Texts stay out:
+    // refdes strings are unique per part and never hit.
+    let mut ring_cache: std::collections::HashMap<RingCacheKey, RingCacheEntry, FxBuildHasher> =
+        std::collections::HashMap::with_hasher(FxBuildHasher);
+    let mut print_layers: Vec<BoardPrintLayerGeometry> = Vec::new();
+    let mut surfaces_ms = 0.0;
+    let mut clip_ms = 0.0;
+    let mut text_ms = 0.0;
+    let mut append_ms = 0.0;
+    let surfaces_origin = hooks.now();
+    let record_elapsed = |start, total: &mut f64| {
+        let end = hooks.now();
+        if start >= 0.0 && end >= start {
+            *total += end - start;
+        }
+    };
+
+    for surface in input.surfaces {
+        let copper = surface.layer.ends_with(".Cu");
+        let points = surface.points;
+        // Large filled copper polygons are normally covered by solder mask.
+        // Keep them under the green board color so they do not paint a whole
+        // copper zone gold over traces, pads, and silkscreen.
+        let covered_copper = copper && surface.filled && polygon_area(points) >= board_area * 0.08;
+        let (kind, layer_offset) = if copper {
+            ("Copper", if covered_copper { 0.02 } else { 0.04 })
+        } else if surface.layer.ends_with(".Mask") {
+            ("Mask", 0.06)
+        } else if surface.layer.ends_with(".SilkS") {
+            ("Silkscreen", 0.08)
+        } else {
+            continue;
+        };
+        let back = surface.layer.starts_with("B.");
+        let (z, normal) = if back {
+            (-layer_offset, [0.0, 0.0, -1.0])
+        } else {
+            (input.thickness + layer_offset, [0.0, 0.0, 1.0])
+        };
+
+        let t0 = hooks.now();
+        let has_text = !surface.text.is_empty();
+        // Raw bit key: identical bits are identical lyon input, hence
+        // identical x/y output. The clip-state token keeps pre/post
+        // index-promotion results apart on large outlines.
+        let cache_key = (!has_text).then(|| RingCacheKey {
+            points: points
+                .iter()
+                .map(|point| [point[0].to_bits(), point[1].to_bits()])
+                .collect(),
+            filled: surface.filled,
+            width_bits: surface.width.to_bits(),
+            back,
+            indexed: tessellator.clipper.clip_state_token(),
+        });
+        let cached = cache_key.as_ref().and_then(|key| ring_cache.get(key));
+        let (mut geometry, fast_clipped) = if let Some(entry) = cached {
+            let mesh = MeshData {
+                positions: entry.xy.iter().map(|&[x, y]| [x, y, z]).collect(),
+                normals: vec![normal; entry.xy.len()],
+                indices: entry.indices.clone(),
+                colors: None,
+            };
+            (mesh, true)
+        } else {
+            tessellator.tessellate(surface, z, normal, back)?
+        };
+        let tessellation_ms = if has_text {
+            &mut text_ms
+        } else {
+            &mut surfaces_ms
+        };
+        record_elapsed(t0, tessellation_ms);
+
+        let color = srgba_bytes(match kind {
+            "Copper" if covered_copper => [0.14, 0.40, 0.25, 1.0],
+            "Silkscreen" => [0.93, 0.92, 0.85, 1.0],
+            "Mask" | "Copper" => [0.76, 0.58, 0.22, 1.0],
+            _ => [0.10, 0.30, 0.21, 1.0],
+        });
+        if !fast_clipped {
+            let c0 = hooks.now();
+            tessellator.clipper.clip_with_tessellator(
+                &mut geometry,
+                &mut tessellator.fill,
+                &mut tessellator.buffers,
+            )?;
+            record_elapsed(c0, &mut clip_ms);
+        }
+        if cached.is_none()
+            && let Some(key) = cache_key
+        {
+            ring_cache.insert(
+                key,
+                RingCacheEntry {
+                    xy: geometry.positions.iter().map(|&[x, y, _]| [x, y]).collect(),
+                    indices: geometry.indices.clone(),
+                },
+            );
+        }
+
+        let a0 = hooks.now();
+        if let Some(layer) = print_layers.iter_mut().find(|layer| {
+            layer.kind == kind && layer.layer == surface.layer && layer.color == color
+        }) {
+            let offset = layer.positions.len() as u32;
+            layer.positions.extend(geometry.positions);
+            layer.normals.extend(geometry.normals);
+            layer
+                .indices
+                .get_or_insert_default()
+                .extend(geometry.indices.into_iter().map(|index| offset + index));
+        } else {
+            let (roughness, metallic) = if kind == "Copper" || kind == "Mask" {
+                (0.35, 0.65)
+            } else {
+                (0.8, 0.0)
+            };
+            print_layers.push(BoardPrintLayerGeometry {
+                kind: kind.to_owned(),
+                layer: surface.layer.to_owned(),
+                color,
+                roughness,
+                metallic,
+                positions: geometry.positions,
+                normals: geometry.normals,
+                flat_normal: None,
+                indices: Some(geometry.indices),
+                aabb: None,
+            });
+        }
+        record_elapsed(a0, &mut append_ms);
+    }
+
+    if surfaces_origin >= 0.0 {
+        for (name, elapsed) in [
+            ("bs:board_surfaces", surfaces_ms),
+            ("bs:board_clip", clip_ms),
+            ("bs:board_text", text_ms),
+            ("bs:board_append", append_ms),
+        ] {
+            hooks.measure_range(name, surfaces_origin, surfaces_origin + elapsed);
+        }
+    }
+    for layer in &mut print_layers {
+        layer.indices = layer
+            .indices
+            .take()
+            .and_then(|indices| omit_sequential_indices(layer.positions.len(), indices));
+        layer.aabb = positions_aabb(&layer.positions);
+        layer.flat_normal = flat_normal_bits(&layer.normals);
+        if layer.flat_normal.is_some() {
+            layer.normals.clear();
+            layer.normals.shrink_to_fit();
+        }
+    }
+    Ok(print_layers)
+}
+
+struct SurfaceTessellator {
+    clipper: SurfaceClipper,
+    fill: FillTessellator,
+    stroke: StrokeTessellator,
+    buffers: VertexBuffers<[f32; 2], u32>,
+}
+
+impl SurfaceTessellator {
+    fn tessellate(
+        &mut self,
+        surface: &BoardSurfaceInput<'_>,
+        z: f32,
+        normal: [f32; 3],
+        back: bool,
+    ) -> Result<(MeshData, bool), String> {
+        let mesh = if !surface.text.is_empty() {
+            text_mesh(
+                surface.text,
+                surface.points.first().copied().unwrap_or_default(),
+                surface.text_size.max(0.1),
+                surface.rotation,
+                back,
+                z,
+            )?
+        } else if surface.filled {
+            if let Some(mesh) = self.clipper.try_tessellate_filled_with_holes(
+                surface.points,
+                z,
+                normal,
+                &mut self.fill,
+                &mut self.buffers,
+            )? {
+                return Ok((mesh, true));
+            }
+            surface_mesh_into(&mut self.fill, &mut self.buffers, surface.points, z, normal)?
+        } else {
+            stroke_mesh_into(
+                &mut self.stroke,
+                &mut self.buffers,
+                surface.points,
+                surface.width,
+                z,
+                normal,
+            )?
+        };
+        Ok((mesh, false))
+    }
+}
+
 /// Tessellated+clipped x/y for one exact input ring on one board side.
 /// Triangle winding depends on the side normal (`+Z` vs `-Z`), so `back` is
 /// part of the key; z and color still apply per layer on the same side.
@@ -507,18 +504,6 @@ fn omit_sequential_indices(positions_len: usize, indices: Vec<u32>) -> Option<Ve
     } else {
         Some(indices)
     }
-}
-
-fn append_mesh(
-    target_positions: &mut Vec<[f32; 3]>,
-    target_normals: &mut Vec<[f32; 3]>,
-    target_indices: &mut Vec<u32>,
-    mesh: MeshData,
-) {
-    let offset = target_positions.len() as u32;
-    target_positions.extend(mesh.positions);
-    target_normals.extend(mesh.normals);
-    target_indices.extend(mesh.indices.into_iter().map(|index| offset + index));
 }
 
 pub fn board_input_fingerprint(

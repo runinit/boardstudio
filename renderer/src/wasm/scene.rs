@@ -721,36 +721,47 @@ fn interleave_packed_items<T>(
     Ok(combined)
 }
 
-pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
+impl SceneInput {
+    fn hides(&self, id: &str) -> bool {
+        self.hidden.iter().any(|entry| entry == id)
+    }
+
+    fn layer_color(&self, id: &str, base: [f32; 4]) -> [f32; 4] {
+        if self.selected_layer == id {
+            board_selection_color(&self.theme)
+        } else {
+            base
+        }
+    }
+}
+
+pub(super) fn build_scene(mut input: SceneInput) -> Result<BuiltScene, JsValue> {
     let mut output = BuiltScene::empty();
     output.revision = input.revision;
     output.keep_camera = input.keep_camera;
-    let templates = if input.mesh_templates.is_empty() {
-        None
-    } else {
-        Some(build_scene_templates(input.mesh_templates)?)
+    let mesh_templates = std::mem::take(&mut input.mesh_templates);
+    let templates = (!mesh_templates.is_empty())
+        .then(|| build_scene_templates(mesh_templates))
+        .transpose()?;
+    let template_mesh = |template_id| MeshInput {
+        template_id: Some(template_id),
+        ..MeshInput::default()
     };
     let models = interleave_packed_items(
-        input.models,
-        input.packed_template_models,
+        std::mem::take(&mut input.models),
+        input.packed_template_models.take(),
         "packedTemplateModels",
         templates.as_ref(),
         |id, _name, _color, _explosion_group, template_id| LoadedModelInput {
             id,
-            mesh: MeshInput {
-                template_id: Some(template_id),
-                positions: Vec::new(),
-                normals: Vec::new(),
-                colors: None,
-                geometry_hash: None,
-            },
+            mesh: template_mesh(template_id),
             lines: None,
             retain: false,
         },
     )?;
     let bodies = interleave_packed_items(
-        input.bodies,
-        input.packed_template_bodies,
+        std::mem::take(&mut input.bodies),
+        input.packed_template_bodies.take(),
         "packedTemplateBodies",
         templates.as_ref(),
         |id, name, color, explosion_group, template_id| BodyInput {
@@ -758,13 +769,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             id,
             name,
             explosion_group,
-            mesh: MeshInput {
-                template_id: Some(template_id),
-                positions: Vec::new(),
-                normals: Vec::new(),
-                colors: None,
-                geometry_hash: None,
-            },
+            mesh: template_mesh(template_id),
             lines: None,
             edge_starts: None,
             edge_ends: None,
@@ -773,154 +778,25 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
     // Stack height ranks are computed once; per-object explode lookups below
     // reuse them instead of re-sorting heights per body.
     let stack_ranks = precompute_stack_ranks(&input.mechanical_stack);
-    if let Some(mut board) = input.board {
+    let pcb_index = stack_index_with_ranks(&stack_ranks, "pcb");
+    if let Some(mut board) = input.board.take() {
         if let Some(packed_models) = board.packed_models.take() {
             board.models.extend(unpack_board_models(packed_models)?);
         }
-        let hidden = |id: &str| input.hidden.iter().any(|entry| entry == id);
-        let explode_z = if input.view == "exploded" {
-            explode_offset(stack_index_with_ranks(&stack_ranks, "pcb"))
-        } else {
-            0.0
-        };
-        let pcb_z_shift = if input.mechanical_stack.is_empty() {
-            0.0
-        } else {
-            -board.thickness
-        };
-        let pcb_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, explode_z))
-            * physical_pcb_transform(
-                input.reference.as_ref().map(|reference| {
-                    (
-                        [reference.pose.at.x, reference.pose.at.y],
-                        reference.pose.rotation,
-                        reference.elevation,
-                    )
-                }),
-                board.thickness,
-                !input.mechanical_stack.is_empty(),
-            );
-        if !hidden("PCB") {
-            let cached = cached_board_meshes(&board, &input.board_style, &input.theme)?;
-            output.board_base = Some(BoardBaseContext {
-                pcb_transform,
-                pcb_z_shift,
-                thickness: board.thickness,
-                holes: cached.holes.clone(),
-                explode: explode_offset(stack_index_with_ranks(&stack_ranks, "pcb")),
-                board_style: input.board_style.clone(),
-            });
-            let selection_color = srgba(board_selection_color(&input.theme));
-            output.objects.extend(
-                std::iter::once(&cached.board_body)
-                    .chain(
-                        cached
-                            .print_layers
-                            .iter()
-                            .filter(|layer| !hidden(&layer.groups[1])),
-                    )
-                    .cloned()
-                    .chain(cached.selection_strokes.iter().cloned().map(|mut object| {
-                        object.color = selection_color;
-                        if let Some(fp) = &mut object.cached_fingerprint {
-                            fp.material[0] = u32::from_le_bytes([
-                                selection_color.r,
-                                selection_color.g,
-                                selection_color.b,
-                                selection_color.a,
-                            ]);
-                        }
-                        object
-                    }))
-                    .map(|mut object| {
-                        object.base_transform = pcb_transform;
-                        object.pcb_placed = true;
-                        object
-                    }),
-            );
-        }
+        let pcb_transform = append_pcb_meshes(&mut output, &input, &board, pcb_index)?;
         // Models and module bodies keep board-local vertices under the shared
         // `pcb_transform`, so a `pcbZShift` body patch moves their meshes,
         // edges, lines and pick rays in lockstep with the board.
-        let board_models: std::collections::HashMap<&str, &PcbModelInput> = board
-            .models
-            .iter()
-            .map(|model| (model.id.as_str(), model))
-            .collect();
-        for loaded in models {
-            if hidden("Models") || hidden(&loaded.id) {
-                continue;
-            }
-            if let Some(&model) = board_models.get(loaded.id.as_str()) {
-                let keycap = model.path.to_ascii_lowercase().contains("keycap");
-                if keycap && hidden("Keycaps") {
-                    continue;
-                }
-                let back = model.side == "back";
-                let model_transform = pcb_model_transform(
-                    [
-                        model.pose.at.x,
-                        model.pose.at.y,
-                        if back { 0.0 } else { board.thickness },
-                    ],
-                    model.pose.rotation,
-                    back,
-                    [model.offset.x, model.offset.y, model.offset.z],
-                    [model.rotation.x, model.rotation.y, model.rotation.z],
-                    [model.scale.x, model.scale.y, model.scale.z],
-                );
-                let color = if input.selected_layer == model.reference {
-                    board_selection_color(&input.theme)
-                } else {
-                    [0.70, 0.73, 0.77, 1.0]
-                };
-                let mut object = if loaded.retain {
-                    empty_object(&model.reference, color, 0.55, 0.12)
-                } else {
-                    mesh_object(
-                        &model.reference,
-                        loaded.mesh,
-                        model_transform,
-                        color,
-                        0.55,
-                        0.12,
-                        templates.as_ref(),
-                    )?
-                };
-                if !loaded.retain
-                    && let Some(lines) = loaded.lines
-                {
-                    push_transformed_lines(&mut object.lines, lines, model_transform)?;
-                    if let Some(tpl) = &mut object.template {
-                        tpl.has_instance_lines = true;
-                    }
-                }
-                object.base_transform = pcb_transform;
-                object.pcb_placed = true;
-                object.groups = vec!["Models".into(), loaded.id.clone()];
-                if keycap {
-                    object.groups.push("Keycaps".into());
-                }
-                // Print objects may be merged by batch_surfaces below.
-                if is_print_layer(&object.groups) {
-                    if loaded.retain {
-                        return Err("Cannot retain a batched model".into());
-                    }
-                } else {
-                    let cols: [[f32; 4]; 4] = model_transform.into();
-                    let c = object.color;
-                    object.model = Some(ModelPlacement {
-                        row_id: loaded.id,
-                        transform: cols.map(|col| col.map(f32::to_bits)),
-                        color: [c.r, c.g, c.b, c.a],
-                    });
-                    object.retain_model = loaded.retain;
-                }
-                output.objects.push(object);
-            }
-        }
-        for body in input.module_bodies {
-            if hidden(&body.id) {
+        append_board_models(
+            &mut output.objects,
+            &input,
+            &board,
+            models,
+            pcb_transform,
+            templates.as_ref(),
+        )?;
+        for body in std::mem::take(&mut input.module_bodies) {
+            if input.hides(&body.id) {
                 continue;
             }
             let mut mesh = module_body_mesh(&body).map_err(|error| JsValue::from_str(&error))?;
@@ -931,11 +807,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 &mut mesh,
                 Mat4::from_translation(Vec3::new(0.0, 0.0, body.z)),
             );
-            let color = if input.selected_layer == body.id {
-                board_selection_color(&input.theme)
-            } else {
-                [0.28, 0.49, 0.40, 1.0]
-            };
+            let color = input.layer_color(&body.id, [0.28, 0.49, 0.40, 1.0]);
             push_data(&mut output, &body.id, mesh, color, 0.72, 0.0);
             if let Some(obj) = output.objects.last_mut() {
                 obj.base_transform = pcb_transform;
@@ -956,110 +828,12 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 output.objects.push(object);
             }
         }
-        if let Some(battery) = input.battery
-            && !hidden("battery")
+        if let Some(battery) = &input.battery
+            && !input.hides("battery")
         {
-            let offset = if input.view == "exploded" {
-                explode_offset(stack_index_with_ranks(&stack_ranks, "battery"))
-            } else {
-                0.0
-            };
-            let center_z = input
-                .mechanical_stack
-                .iter()
-                .find(|layer| layer.id == "battery")
-                .map_or(-battery.size.z / 2.0, |layer| {
-                    layer.z + layer.thickness / 2.0
-                })
-                + offset;
-            let mut box_geometry = box_data([battery.size.x, battery.size.y, battery.size.z]);
-            translate_mesh(
-                &mut box_geometry,
-                Mat4::from_translation(Vec3::new(battery.at.x, battery.at.y, center_z)),
-            );
-            let pouch_color = if input.selected_layer == "battery" {
-                board_selection_color(&input.theme)
-            } else {
-                [0.76, 0.43, 0.24, 1.0]
-            };
-            push_data(&mut output, "battery", box_geometry, pouch_color, 0.7, 0.02);
-            // The cable leaves the cell edge nearest its exit, behind a lighter
-            // pouch seal strip, and ends in a JST-PH-sized connector so the cell's
-            // orientation reads at a glance.
-            let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
-            let (dx, dy) = (
-                battery.cable_exit.x - battery.at.x,
-                battery.cable_exit.y - battery.at.y,
-            );
-            let along_x = dx.abs() * hy >= dy.abs() * hx;
-            let (sign, edge, seal_size, plug_size) = if along_x {
-                (
-                    dx.signum(),
-                    [
-                        battery.at.x + dx.signum() * hx,
-                        battery.at.y + dy.clamp(-hy, hy),
-                    ],
-                    [2.0, (battery.size.y - 1.0).max(0.5), battery.size.z + 0.2],
-                    [4.5, 6.0, 3.0],
-                )
-            } else {
-                (
-                    dy.signum(),
-                    [
-                        battery.at.x + dx.clamp(-hx, hx),
-                        battery.at.y + dy.signum() * hy,
-                    ],
-                    [(battery.size.x - 1.0).max(0.5), 2.0, battery.size.z + 0.2],
-                    [6.0, 4.5, 3.0],
-                )
-            };
-            let mut seal = box_data(seal_size);
-            let inset = sign * 1.0;
-            translate_mesh(
-                &mut seal,
-                Mat4::from_translation(if along_x {
-                    Vec3::new(battery.at.x + sign * hx - inset, battery.at.y, center_z)
-                } else {
-                    Vec3::new(battery.at.x, battery.at.y + sign * hy - inset, center_z)
-                }),
-            );
-            push_data(
-                &mut output,
-                "battery",
-                seal,
-                [0.9, 0.74, 0.56, 1.0],
-                0.6,
-                0.02,
-            );
-            let exit = [battery.cable_exit.x, battery.cable_exit.y];
-            if (exit[0] - edge[0]).hypot(exit[1] - edge[1]) > 1e-3 {
-                let cable = stroke_mesh(&[edge, exit], 0.45, center_z, [0.0, 0.0, 1.0])
-                    .map_err(|error| JsValue::from_str(&error))?;
-                push_data(
-                    &mut output,
-                    "battery",
-                    cable,
-                    [0.81, 0.25, 0.22, 1.0],
-                    0.72,
-                    0.0,
-                );
-            }
-            let mut plug = box_data(plug_size);
-            translate_mesh(
-                &mut plug,
-                Mat4::from_translation(Vec3::new(exit[0], exit[1], center_z)),
-            );
-            push_data(
-                &mut output,
-                "battery",
-                plug,
-                [0.93, 0.91, 0.86, 1.0],
-                0.55,
-                0.0,
-            );
+            append_battery(&mut output, &input, battery, &stack_ranks)?;
         }
     }
-    let pcb_index = stack_index_with_ranks(&stack_ranks, "pcb");
     for object in output
         .objects
         .iter_mut()
@@ -1086,6 +860,228 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
     output.legend_atlas = input.legend_atlas;
     output.legend_decals = input.legend_decals;
     Ok(output)
+}
+
+fn append_pcb_meshes(
+    output: &mut BuiltScene,
+    input: &SceneInput,
+    board: &BoardInput,
+    pcb_index: i32,
+) -> Result<Mat4, JsValue> {
+    let explode_z = if input.view == "exploded" {
+        explode_offset(pcb_index)
+    } else {
+        0.0
+    };
+    let has_stack = !input.mechanical_stack.is_empty();
+    let pcb_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, explode_z))
+        * physical_pcb_transform(
+            input.reference.as_ref().map(|reference| {
+                (
+                    [reference.pose.at.x, reference.pose.at.y],
+                    reference.pose.rotation,
+                    reference.elevation,
+                )
+            }),
+            board.thickness,
+            has_stack,
+        );
+    if input.hides("PCB") {
+        return Ok(pcb_transform);
+    }
+    let cached = cached_board_meshes(board, &input.board_style, &input.theme)?;
+    output.board_base = Some(BoardBaseContext {
+        pcb_transform,
+        pcb_z_shift: if has_stack { -board.thickness } else { 0.0 },
+        thickness: board.thickness,
+        holes: cached.holes.clone(),
+        explode: explode_offset(pcb_index),
+        board_style: input.board_style.clone(),
+    });
+    let selection_color = srgba(board_selection_color(&input.theme));
+    let print_layers = cached
+        .print_layers
+        .iter()
+        .filter(|layer| !input.hides(&layer.groups[1]));
+    output.objects.extend(
+        std::iter::once(&cached.board_body)
+            .chain(print_layers)
+            .cloned()
+            .chain(cached.selection_strokes.iter().cloned().map(|mut object| {
+                object.color = selection_color;
+                if let Some(fp) = &mut object.cached_fingerprint {
+                    fp.material[0] = u32::from_le_bytes([
+                        selection_color.r,
+                        selection_color.g,
+                        selection_color.b,
+                        selection_color.a,
+                    ]);
+                }
+                object
+            }))
+            .map(|mut object| {
+                object.base_transform = pcb_transform;
+                object.pcb_placed = true;
+                object
+            }),
+    );
+    Ok(pcb_transform)
+}
+
+fn append_board_models(
+    objects: &mut Vec<SceneObject>,
+    input: &SceneInput,
+    board: &BoardInput,
+    models: Vec<LoadedModelInput>,
+    pcb_transform: Mat4,
+    templates: Option<&std::collections::HashMap<u32, Rc<SceneMeshTemplate>>>,
+) -> Result<(), JsValue> {
+    let board_models: std::collections::HashMap<&str, &PcbModelInput> = board
+        .models
+        .iter()
+        .map(|model| (model.id.as_str(), model))
+        .collect();
+    for loaded in models {
+        if input.hides("Models") || input.hides(&loaded.id) {
+            continue;
+        }
+        let Some(&model) = board_models.get(loaded.id.as_str()) else {
+            continue;
+        };
+        let keycap = model.path.to_ascii_lowercase().contains("keycap");
+        if keycap && input.hides("Keycaps") {
+            continue;
+        }
+        let back = model.side == "back";
+        let z = if back { 0.0 } else { board.thickness };
+        let model_transform = pcb_model_transform(
+            [model.pose.at.x, model.pose.at.y, z],
+            model.pose.rotation,
+            back,
+            [model.offset.x, model.offset.y, model.offset.z],
+            [model.rotation.x, model.rotation.y, model.rotation.z],
+            [model.scale.x, model.scale.y, model.scale.z],
+        );
+        let color = input.layer_color(&model.reference, [0.70, 0.73, 0.77, 1.0]);
+        let mut object = if loaded.retain {
+            empty_object(&model.reference, color, 0.55, 0.12)
+        } else {
+            mesh_object(
+                &model.reference,
+                loaded.mesh,
+                model_transform,
+                color,
+                0.55,
+                0.12,
+                templates,
+            )?
+        };
+        if !loaded.retain
+            && let Some(lines) = loaded.lines
+        {
+            push_transformed_lines(&mut object.lines, lines, model_transform)?;
+            if let Some(tpl) = &mut object.template {
+                tpl.has_instance_lines = true;
+            }
+        }
+        object.base_transform = pcb_transform;
+        object.pcb_placed = true;
+        object.groups = vec!["Models".into(), loaded.id.clone()];
+        if keycap {
+            object.groups.push("Keycaps".into());
+        }
+        // Print objects may be merged by batch_surfaces below.
+        if is_print_layer(&object.groups) {
+            if loaded.retain {
+                return Err("Cannot retain a batched model".into());
+            }
+        } else {
+            let cols: [[f32; 4]; 4] = model_transform.into();
+            let c = object.color;
+            object.model = Some(ModelPlacement {
+                row_id: loaded.id,
+                transform: cols.map(|col| col.map(f32::to_bits)),
+                color: [c.r, c.g, c.b, c.a],
+            });
+            object.retain_model = loaded.retain;
+        }
+        objects.push(object);
+    }
+    Ok(())
+}
+
+fn append_battery(
+    output: &mut BuiltScene,
+    input: &SceneInput,
+    battery: &BatteryInput,
+    stack_ranks: &std::collections::HashMap<String, i32>,
+) -> Result<(), JsValue> {
+    let offset = if input.view == "exploded" {
+        explode_offset(stack_index_with_ranks(stack_ranks, "battery"))
+    } else {
+        0.0
+    };
+    let center_z = input
+        .mechanical_stack
+        .iter()
+        .find(|layer| layer.id == "battery")
+        .map_or(-battery.size.z / 2.0, |layer| {
+            layer.z + layer.thickness / 2.0
+        })
+        + offset;
+    let push_box = |output: &mut BuiltScene, size, at: [f32; 2], color, roughness, metallic| {
+        let [x, y] = at;
+        let mut mesh = box_data(size);
+        let transform = Mat4::from_translation(Vec3::new(x, y, center_z));
+        translate_mesh(&mut mesh, transform);
+        push_data(output, "battery", mesh, color, roughness, metallic);
+    };
+    let (x, y) = (battery.at.x, battery.at.y);
+    push_box(
+        output,
+        [battery.size.x, battery.size.y, battery.size.z],
+        [x, y],
+        input.layer_color("battery", [0.76, 0.43, 0.24, 1.0]),
+        0.7,
+        0.02,
+    );
+    // The cable leaves the cell edge nearest its exit, behind a lighter
+    // pouch seal strip, and ends in a JST-PH-sized connector so the cell's
+    // orientation reads at a glance.
+    let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
+    let exit = [battery.cable_exit.x, battery.cable_exit.y];
+    let (dx, dy) = (exit[0] - x, exit[1] - y);
+    let along_x = dx.abs() * hy >= dy.abs() * hx;
+    let sign = if along_x { dx.signum() } else { dy.signum() };
+    let seal_height = battery.size.z + 0.2;
+    let (edge, seal_size, plug_size) = if along_x {
+        (
+            [x + sign * hx, y + dy.clamp(-hy, hy)],
+            [2.0, (battery.size.y - 1.0).max(0.5), seal_height],
+            [4.5, 6.0, 3.0],
+        )
+    } else {
+        (
+            [x + dx.clamp(-hx, hx), y + sign * hy],
+            [(battery.size.x - 1.0).max(0.5), 2.0, seal_height],
+            [6.0, 4.5, 3.0],
+        )
+    };
+    let inset = sign * 1.0;
+    let seal_at = if along_x {
+        [edge[0] - inset, y]
+    } else {
+        [x, edge[1] - inset]
+    };
+    let seal_color = [0.9, 0.74, 0.56, 1.0];
+    push_box(output, seal_size, seal_at, seal_color, 0.6, 0.02);
+    if (exit[0] - edge[0]).hypot(exit[1] - edge[1]) > 1e-3 {
+        let cable = stroke_mesh(&[edge, exit], 0.45, center_z, [0.0, 0.0, 1.0])
+            .map_err(|error| JsValue::from_str(&error))?;
+        push_data(output, "battery", cable, [0.81, 0.25, 0.22, 1.0], 0.72, 0.0);
+    }
+    push_box(output, plug_size, exit, [0.93, 0.91, 0.86, 1.0], 0.55, 0.0);
+    Ok(())
 }
 
 fn module_body_mesh(body: &ModuleBodyInput) -> Result<MeshData, String> {
