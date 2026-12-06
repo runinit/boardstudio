@@ -68,6 +68,37 @@ pub struct BodyDetails<'a> {
     pub gasket_groove_depth: Option<f64>,
 }
 
+/// Vertical frame of a case body, derived once from its kind and dimensions.
+#[derive(Clone, Copy)]
+struct BodyFrame {
+    base: f64,
+    wall_height: f64,
+    stock: ZSpan,
+    cavity_span: ZSpan,
+}
+
+impl BodyFrame {
+    fn new(body: &CaseBody) -> Self {
+        let base = body.z.unwrap_or(0.0);
+        let wall_height = if body.kind == CaseKind::Plate {
+            0.0
+        } else {
+            body.wall_height.unwrap_or(0.0)
+        };
+        let cavity_base = if body.kind == CaseKind::Tray {
+            base + body.thickness
+        } else {
+            base
+        };
+        Self {
+            base,
+            wall_height,
+            stock: ZSpan::new(base, base + body.thickness + wall_height),
+            cavity_span: ZSpan::new(cavity_base, cavity_base + wall_height),
+        }
+    }
+}
+
 impl<'a> BodyDetails<'a> {
     /// Read supports and seats independently of the body's planar regions.
     pub fn read_features(body: &'a CaseBody) -> impl Iterator<Item = FeatureDetail<'a>> {
@@ -148,21 +179,23 @@ impl<'a> BodyDetails<'a> {
     /// CAD still consumes the original op sequence.
     pub fn new(part: &'a PreparedCaseIR) -> Self {
         let body = &part.body;
-        let base = body.z.unwrap_or(0.0);
-        let wall_height = if body.kind == CaseKind::Plate {
-            0.0
-        } else {
-            body.wall_height.unwrap_or(0.0)
-        };
-        let stock = ZSpan::new(base, base + body.thickness + wall_height);
-        let cavity_base = if body.kind == CaseKind::Tray {
-            base + body.thickness
-        } else {
-            base
-        };
-        let cavity_span = ZSpan::new(cavity_base, cavity_base + wall_height);
-        let mut details = Self {
-            stock,
+        let frame = BodyFrame::new(body);
+        if body.ops.is_empty() {
+            return Self::from_source_regions(part, frame);
+        }
+        let mut details = Self::unpopulated(part, frame);
+        details.infer_slab_regions(body, frame);
+        details.read_lowered_ops(body, frame);
+        details.attach_blind_bores();
+        details
+    }
+
+    /// Source footprints and body features, before any cavities, mounts or
+    /// openings are attached.
+    fn unpopulated(part: &'a PreparedCaseIR, frame: BodyFrame) -> Self {
+        let body = &part.body;
+        Self {
+            stock: frame.stock,
             regions: part
                 .regions
                 .iter()
@@ -176,86 +209,102 @@ impl<'a> BodyDetails<'a> {
             features: Self::read_features(body).collect(),
             openings: Vec::new(),
             gasket_groove_depth: body.gasket.as_ref().map(|gasket| gasket.depth),
-        };
-        if body.ops.is_empty() {
-            for (region, source) in details.regions.iter_mut().zip(&part.regions) {
-                region
-                    .cavities
-                    .extend(source.cavities.iter().map(|points| Cavity {
-                        points: Cow::Borrowed(points),
-                        span: cavity_span,
-                        corner_radius: body.cavity_corner_radius,
-                    }));
-                region.mounts.extend(source.mounts.iter().map(|mount| {
-                    let boss = mount
-                        .boss_diameter
-                        .zip(mount.height)
-                        .filter(|_| mount.kind == MountKind::Boss)
-                        .map(|(diameter, height)| {
-                            let low = if body.kind == CaseKind::Lid {
-                                base + wall_height - height
-                            } else {
-                                base + body.thickness
-                            };
-                            RoundSection {
-                                diameter,
-                                span: ZSpan::new(low, low + height),
-                            }
-                        });
-                    MountDetail {
-                        id: &mount.id,
-                        at: mount.at,
-                        bore: Some(RoundSection {
-                            diameter: mount.hole_diameter,
-                            span: stock,
-                        }),
-                        boss,
-                    }
-                }));
-            }
-            details
-                .openings
-                .extend(
-                    body.openings
-                        .iter()
-                        .flatten()
-                        .enumerate()
-                        .map(|(i, opening)| OpeningDetail {
-                            opening: Cow::Borrowed(opening),
-                            semantic: body.feature_semantics.get(&format!("opening:{i}")).copied(),
-                        }),
-                );
-            return details;
         }
+    }
 
-        // Self-contained tray and lid ops can omit source contours. The slab
-        // extrusions at the exterior face supply their footprint and through cuts.
-        if details.regions.is_empty() && wall_height > 0.0 {
-            let lid = body.kind == CaseKind::Lid;
-            details.regions.extend(body.ops.iter().filter_map(|op| {
-                let BodyOp::Extrude {
-                    outer,
-                    holes,
-                    z_min,
-                    z_max,
-                    ..
-                } = op
-                else {
-                    return None;
-                };
-                let distance_to_face = if lid {
-                    (z_max - stock.high).abs()
-                } else {
-                    (z_min - stock.low).abs()
-                };
-                (distance_to_face < Z_EPSILON).then(|| RegionDetails {
-                    outer: Cow::Owned(sample(outer)),
-                    holes: Cow::Owned(holes.iter().map(sample).collect()),
-                    cavities: Vec::new(),
-                    mounts: Vec::new(),
-                })
+    /// Bodies without lowered ops carry their cavities, mounts and openings
+    /// directly on the source regions.
+    fn from_source_regions(part: &'a PreparedCaseIR, frame: BodyFrame) -> Self {
+        let body = &part.body;
+        let mut details = Self::unpopulated(part, frame);
+        for (region, source) in details.regions.iter_mut().zip(&part.regions) {
+            region
+                .cavities
+                .extend(source.cavities.iter().map(|points| Cavity {
+                    points: Cow::Borrowed(points),
+                    span: frame.cavity_span,
+                    corner_radius: body.cavity_corner_radius,
+                }));
+            region.mounts.extend(source.mounts.iter().map(|mount| {
+                let boss = mount
+                    .boss_diameter
+                    .zip(mount.height)
+                    .filter(|_| mount.kind == MountKind::Boss)
+                    .map(|(diameter, height)| {
+                        let low = if body.kind == CaseKind::Lid {
+                            frame.base + frame.wall_height - height
+                        } else {
+                            frame.base + body.thickness
+                        };
+                        RoundSection {
+                            diameter,
+                            span: ZSpan::new(low, low + height),
+                        }
+                    });
+                MountDetail {
+                    id: &mount.id,
+                    at: mount.at,
+                    bore: Some(RoundSection {
+                        diameter: mount.hole_diameter,
+                        span: frame.stock,
+                    }),
+                    boss,
+                }
             }));
         }
+        details.openings.extend(
+            body.openings
+                .iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, opening)| OpeningDetail {
+                    opening: Cow::Borrowed(opening),
+                    semantic: body.feature_semantics.get(&format!("opening:{i}")).copied(),
+                }),
+        );
+        details
+    }
+
+    /// Self-contained tray and lid ops can omit source contours. The slab
+    /// extrusions at the exterior face supply their footprint and through cuts.
+    fn infer_slab_regions(&mut self, body: &CaseBody, frame: BodyFrame) {
+        if !(self.regions.is_empty() && frame.wall_height > 0.0) {
+            return;
+        }
+        let lid = body.kind == CaseKind::Lid;
+        self.regions.extend(body.ops.iter().filter_map(|op| {
+            let BodyOp::Extrude {
+                outer,
+                holes,
+                z_min,
+                z_max,
+                ..
+            } = op
+            else {
+                return None;
+            };
+            let distance_to_face = if lid {
+                (z_max - frame.stock.high).abs()
+            } else {
+                (z_min - frame.stock.low).abs()
+            };
+            (distance_to_face < Z_EPSILON).then(|| RegionDetails {
+                outer: Cow::Owned(sample(outer)),
+                holes: Cow::Owned(holes.iter().map(sample).collect()),
+                cavities: Vec::new(),
+                mounts: Vec::new(),
+            })
+        }));
+    }
+
+    /// Attach cavities, gasket grooves, openings and mounts from lowered ops.
+    fn read_lowered_ops(&mut self, body: &'a CaseBody, frame: BodyFrame) {
+        let BodyFrame {
+            wall_height,
+            stock,
+            cavity_span,
+            ..
+        } = frame;
         for op in &body.ops {
             match op {
                 BodyOp::SubtractPrism {
@@ -267,15 +316,14 @@ impl<'a> BodyDetails<'a> {
                 } if id.starts_with("cavity:")
                     || *semantic == Some(FeatureSemantic::AcousticCavity) =>
                 {
-                    details.add_cavity(ring, ZSpan::new(*z_min, *z_max), body.cavity_corner_radius);
+                    self.add_cavity(ring, ZSpan::new(*z_min, *z_max), body.cavity_corner_radius);
                 }
                 BodyOp::SubtractPrism {
                     id, z_min, z_max, ..
                 } if id.starts_with("gasket-groove:") => {
                     let depth = z_max - z_min;
-                    details.gasket_groove_depth = Some(
-                        details
-                            .gasket_groove_depth
+                    self.gasket_groove_depth = Some(
+                        self.gasket_groove_depth
                             .map_or(depth, |other| depth.max(other)),
                     );
                 }
@@ -290,7 +338,7 @@ impl<'a> BodyDetails<'a> {
                     && (body.kind != CaseKind::Tray || *z_min > stock.low + Z_EPSILON) =>
                 {
                     for hole in holes {
-                        details.add_cavity(
+                        self.add_cavity(
                             hole,
                             ZSpan::new(*z_min, *z_max),
                             body.cavity_corner_radius,
@@ -304,7 +352,7 @@ impl<'a> BodyDetails<'a> {
                     z_max,
                     semantic,
                 } if id.starts_with("opening:") => {
-                    details.openings.push(OpeningDetail {
+                    self.openings.push(OpeningDetail {
                         opening: Cow::Owned(CaseOpening {
                             points: sample(ring),
                             z: *z_min,
@@ -325,7 +373,7 @@ impl<'a> BodyDetails<'a> {
                         .strip_prefix("boss:")
                         .or_else(|| id.strip_prefix("blind-boss:"))
                     {
-                        details.add_mount(
+                        self.add_mount(
                             id,
                             *at,
                             RoundSection {
@@ -345,7 +393,7 @@ impl<'a> BodyDetails<'a> {
                     semantic,
                 } => {
                     if let Some(id) = mount_bore_id(id, *semantic) {
-                        details.add_mount(
+                        self.add_mount(
                             id,
                             *at,
                             RoundSection {
@@ -359,15 +407,18 @@ impl<'a> BodyDetails<'a> {
                 _ => {}
             }
         }
-        // Lowering omits the through-drill for blind receivers. Keep the seat
-        // as a feature and use its bounded bore for the boss checks as well.
-        for mount in details
+    }
+
+    /// Lowering omits the through-drill for blind receivers. Keep the seat
+    /// as a feature and use its bounded bore for the boss checks as well.
+    fn attach_blind_bores(&mut self) {
+        for mount in self
             .regions
             .iter_mut()
             .flat_map(|region| &mut region.mounts)
         {
             if mount.boss.is_some() && mount.bore.is_none() {
-                mount.bore = details
+                mount.bore = self
                     .features
                     .iter()
                     .filter_map(|feature| blind_bore(feature, mount.at))
@@ -375,7 +426,6 @@ impl<'a> BodyDetails<'a> {
                     .map(|(_, section)| section);
             }
         }
-        details
     }
 
     fn add_cavity(&mut self, ring: &ExactRing, span: ZSpan, corner_radius: Option<f64>) {
