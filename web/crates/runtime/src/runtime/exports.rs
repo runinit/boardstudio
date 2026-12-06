@@ -75,15 +75,6 @@ fn record_preview_timings(slot: usize, timings: &CadTimingReport, rtt_start: f64
     }
 }
 
-/// Bind the accepted snapshot and scope for an export entry point, or return.
-macro_rules! export_scope {
-    ($this:ident; $snapshot:ident, $scope:ident, $alert:expr) => {
-        let Some(($snapshot, $scope)) = $this.require_accepted_scope($alert) else {
-            return;
-        };
-    };
-}
-
 impl Runtime {
     /// Boot one CAD helper during Case idle prefetch, after the primary has
     /// finished booting and the resolved assembly has parallel work.
@@ -150,10 +141,11 @@ impl Runtime {
     }
 
     pub fn export_keycaps_stl(self: &Rc<Self>) {
-        export_scope!(self; snapshot,
-            scope,
-            Some("Select a board before exporting keycaps.")
-        );
+        let Some((snapshot, scope)) =
+            self.require_accepted_scope(Some("Select a board before exporting keycaps."))
+        else {
+            return;
+        };
         if let Err(error) = self.ensure_keycaps_source_current(&snapshot, &scope) {
             return self.alert(error);
         }
@@ -165,10 +157,11 @@ impl Runtime {
     }
 
     pub fn export_mechanical_package(self: &Rc<Self>, package_scope: MechanicalPackageScope) {
-        export_scope!(self; snapshot,
-            scope,
-            Some("Select a physical board before exporting the mechanical assembly.")
-        );
+        let Some((snapshot, scope)) = self.require_accepted_scope(Some(
+            "Select a physical board before exporting the mechanical assembly.",
+        )) else {
+            return;
+        };
         if snapshot.scene.revision != snapshot.document.revision {
             return self.alert(
                 "The selected board is still resolving; export the current revision again.",
@@ -213,10 +206,11 @@ impl Runtime {
     }
 
     pub fn export_footprints(self: &Rc<Self>) {
-        export_scope!(self; snapshot,
-            scope,
-            Some("Open a project before exporting its footprint library.")
-        );
+        let Some((snapshot, scope)) = self.require_accepted_scope(Some(
+            "Open a project before exporting its footprint library.",
+        )) else {
+            return;
+        };
         if snapshot.document.definitions.is_empty() {
             return self.alert("Add a component definition before exporting footprints.");
         }
@@ -224,7 +218,11 @@ impl Runtime {
     }
 
     pub fn export_kicad_board(self: &Rc<Self>, draft: bool) {
-        export_scope!(self; snapshot, scope, Some("Select a board before KiCad export."));
+        let Some((snapshot, scope)) =
+            self.require_accepted_scope(Some("Select a board before KiCad export."))
+        else {
+            return;
+        };
         let board_exists = snapshot
             .document
             .boards
@@ -243,7 +241,9 @@ impl Runtime {
     }
 
     pub fn export_project_copy(self: &Rc<Self>) {
-        export_scope!(self; snapshot, scope, None);
+        let Some((snapshot, scope)) = self.require_accepted_scope(None) else {
+            return;
+        };
         self.start_export(
             ExportKind::ProjectCopy {
                 embed_used_models: self.embed_used_models(),
@@ -254,10 +254,11 @@ impl Runtime {
     }
 
     pub fn export_board_outline(self: &Rc<Self>, format: OutlineExportFormat) {
-        export_scope!(self; snapshot,
-            scope,
-            Some("Select a board before outline export.")
-        );
+        let Some((snapshot, scope)) =
+            self.require_accepted_scope(Some("Select a board before outline export."))
+        else {
+            return;
+        };
         if let Err(error) = outline_geometry(&snapshot, &scope) {
             return self.alert(error);
         }
@@ -325,17 +326,18 @@ impl Runtime {
                 exact: true,
             }),
             Err(CadJobError::Cancelled) => Vec::new(),
-            Err(error) => {
-                let (reason, blocked) = match error {
-                    CadJobError::Blocked(reason) => (reason, true),
-                    CadJobError::Failed(reason) | CadJobError::Stale(reason) => (reason, false),
-                    CadJobError::Cancelled => return Vec::new(),
-                };
+            Err(CadJobError::Blocked(reason)) => self.complete(Completion::GenerationFailed {
+                job_id,
+                scope,
+                reason,
+                blocked: true,
+            }),
+            Err(CadJobError::Failed(reason) | CadJobError::Stale(reason)) => {
                 self.complete(Completion::GenerationFailed {
                     job_id,
                     scope,
                     reason,
-                    blocked,
+                    blocked: false,
                 })
             }
         }

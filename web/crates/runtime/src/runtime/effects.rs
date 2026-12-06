@@ -19,8 +19,6 @@ pub(super) const SESSION_SLICES: DirtySlices = DirtySlices::DOCUMENT
     .union(DirtySlices::DURABILITY)
     .union(DirtySlices::INTERACTION);
 
-// Both targets use the same typed Session facade. The browser receiver owns
-// the Rc needed by its asynchronous effect executor.
 impl Runtime {
     /// Resolve against the current accepted snapshot and return the in-memory result.
     pub fn commit(

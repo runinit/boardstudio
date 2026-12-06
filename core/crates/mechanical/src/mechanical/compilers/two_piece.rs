@@ -240,11 +240,12 @@ fn add_blind_closure_seats(
     for mount in closures {
         let (semantic, hardware) =
             mounts::receiver_hardware(ctx.config, "top-case", mount.hole_diameter, 0.0, seat_depth);
-        require_land(
-            seat_depth >= hardware.thread_diameter * 0.75,
-            "blind-receiver",
-            || "The bezel needs more stock above the seam for blind closure screws.",
-        )?;
+        if seat_depth < hardware.thread_diameter * 0.75 {
+            return Err((
+                "blind-receiver",
+                "The bezel needs more stock above the seam for blind closure screws.".into(),
+            ));
+        }
         let id = format!("seat:{}", mount.id);
         top.body.feature_semantics.insert(id.clone(), semantic);
         top.body
@@ -295,7 +296,7 @@ fn solid_contour(points: Vec<Vec2>) -> Contour {
     }
 }
 
-pub(super) fn case_ir(
+fn case_ir(
     ctx: &CompileContext<'_>,
     id: &str,
     name: &str,
@@ -361,7 +362,7 @@ fn build_shells(
         || "The parting seam must be above the case floor and below the top of the bezel.",
     )?;
     require_land(
-        !integrated || seam <= d.plate_bottom,
+        !(integrated && seam > d.plate_bottom),
         "parting-seam",
         || {
             format!(
@@ -371,17 +372,17 @@ fn build_shells(
         },
     )?;
     require_land(
-        mode != PlateMount::Top || top_z > d.plate_top,
+        !(mode == PlateMount::Top && top_z <= d.plate_top),
         "plate-mount-receiver",
         || "Top Mount has a zero-depth receiver. Raise bezel_top_height above the plate top.",
     )?;
     require_land(
-        mode != PlateMount::Top || seam <= d.plate_top,
+        !(mode == PlateMount::Top && seam > d.plate_top),
         "parting-seam",
         || "The Top Mount parting seam must stay at or below the upper bearing pads.",
     )?;
     require_land(
-        mode != PlateMount::Bottom || top_z > mounts::head_pocket_ceiling(d.plate_top),
+        !(mode == PlateMount::Bottom && top_z <= mounts::head_pocket_ceiling(d.plate_top)),
         "plate-mount-head-clearance",
         || "Raise bezel_top_height to enclose the plate screw heads and their 0.40 mm clearance.",
     )?;
@@ -752,7 +753,7 @@ fn closures_and_joints(
         None => placement::closures(config, ctx.contours, outer, ctx.keepouts, wall_height),
     };
     require_land(
-        !precise || !closure_anchors.is_none() || !closures.is_empty(),
+        !precise || closure_anchors.is_some() || !closures.is_empty(),
         "closure-land",
         || "No outboard shell closure sites fit around the plate and PCB.",
     )?;
