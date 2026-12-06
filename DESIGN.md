@@ -18,6 +18,14 @@ colors:
   shadcn-dark-card: 'oklch(0.205 0 0)'
   shadcn-dark-primary: 'oklch(0.922 0 0)'
   shadcn-dark-primary-foreground: 'oklch(0.205 0 0)'
+  aubergine-light-background: '#eeeae8'
+  aubergine-light-card: '#fffcfa'
+  aubergine-light-primary: '#704a70'
+  aubergine-light-primary-foreground: '#ffffff'
+  aubergine-dark-background: '#201b21'
+  aubergine-dark-card: '#2c252c'
+  aubergine-dark-primary: '#d6b5d3'
+  aubergine-dark-primary-foreground: '#261c26'
 typography:
   original-sans: "'Google Sans Flex', system-ui, sans-serif"
   original-display: "'Cal Sans', 'Google Sans Flex', sans-serif"
@@ -43,9 +51,8 @@ except Case (which is always a centered 3D assembly preview) switches seamlessly
 between 2D and 3D, with 3D visually aligned to 2D and supporting direct layout
 editing with full tool parity.
 
-Original and shadcn are two Themes, each with light and dark Appearances
-(palette refinement is deferred while shell v2 and typography lock down).
-Both use the same shell and control metrics. The shipped Rust/Dioxus components
+Original, shadcn, and Aubergine are three Themes, each with light and dark Appearances.
+All three use the same shell and control metrics. The shipped Rust/Dioxus components
 and [Tailwind source](web/tailwind.css) are the implementation reference;
 the [theme contract](docs/plans/rust-ui-migration/theme-contract.md) explains
 the design choices. Document defaults and shared finding outlines live in
@@ -77,6 +84,7 @@ stroke, not the shared shell metrics.
 | --- | --- | --- | --- |
 | Original (default) | Slate desk, white or charcoal card, blue primary | Google Sans Flex / Cal Sans | 10px / 1.5 |
 | shadcn | Neutral oklch desk and cards, neutral primary | Google Sans Flex / Cal Sans | 0.625rem / 2 |
+| Aubergine | Warm stone desk, cream or plum-charcoal card, plum primary | Google Sans Flex / Cal Sans | 10px / 1.5 |
 
 Appearance is light, dark or system; system follows the browser's color-scheme
 preference. The Settings/Theme menu offers separate Appearance and Theme
@@ -101,8 +109,14 @@ bootstrap, so only packaged builds guarantee a flash-free first paint.
   `primary-foreground`; hover treatments retain that pairing.
 - **Selection surface:** `selected` and `selected-foreground` mark selected
   workspaces, catalog and tree rows, and objects; shadcn aliases them to its quiet `accent`.
-  The default Toggle Group uses a `background` fill for its active item. Focus
-  keeps a Theme-colored ring. The separate `selection` and
+  `selection-edge` adds the compact 2px bottom filter/tab bar or 3px left tree/blocker
+  marker (`--selection-edge`).
+- **Solid-selection mode controls & neutral hover:** `choice-fill` and `choice-ink`
+  give active mode choices, segmented view switches, toolbar tools, and option toggle
+  pills a firm solid fill (`--choice-fill` / `--choice-ink`), distinct from quiet filter
+  and navigation selections (`--selected` + `--selection-edge`). Inactive controls use
+  neutral `--hover-surface` on hover rather than pre-tinting with selection blue/plum.
+  Focus keeps a Theme-colored ring. The separate `selection` and
   `selection-foreground` roles style text highlights (orange in shadcn). Input
   and Combobox text highlights use `primary` instead.
 
@@ -149,11 +163,12 @@ lighting are separate from those CSS values.
 ### Known implementation limitations
 
 Token names alone do not guarantee contrast across composited states, geometry
-or 3D materials. Every Theme x Appearance matrix (Original/shadcn x
-light/dark) is verified by the hermetic `scripts/check-theme-contrast.py` gate
-(stdlib only; wired into `check.py repo`): body and status text pairs must
+or 3D materials. Every Theme x Appearance matrix (Original/shadcn/Aubergine x
+light/dark — 6 matrices total) is verified by the hermetic `scripts/check-theme-contrast.py` gate
+(stdlib only; wired into `check.py repo`): body, `--choice-ink`/`--choice-fill`,
+search placeholder (`--muted-foreground` on `--field`), and status text pairs must
 reach WCAG AA 4.5:1 and interactive focus rings, strong rules, and control
-edges (`--ring`, `--border-strong`, `--input`, `--keycap-rule` against
+edges (`--ring`, `--border-strong`, `--input`, `--selection-edge`, `--keycap-rule` against
 adjacent surfaces) must reach 3.0:1. Strong/control edges were darkened and a
 few shadcn fills now pair with dark text (following the existing shadcn-dark
 pattern) to meet those floors while keeping each Theme's hues, radii, and token
@@ -500,10 +515,15 @@ on the dimmed half.
 
 ### Motion and browser surfaces
 
-The primary motion timing token is `220ms cubic-bezier(.22,1,.36,1)` (`180–240ms`
-for common state changes). The Layout toolbar shelf and selection handle rail
-use a shorter `150ms` ease-in exit. Reserve longer movement for spatial context
-such as camera fits, and keep direct canvas manipulation immediate.
+BoardStudio uses **Spatial** as its single production motion mode (no user-facing
+motion switcher in Settings). State changes via keyboard navigation or
+`@media (prefers-reduced-motion: reduce)` are immediate, while pointer-initiated
+interactions use crisp spatial cues (`150ms cubic-bezier(.22,1,.36,1)` indicator
+slide and 4px directional content handoff on mounted `hidden` + `inert` dock tabs,
+`150ms` `translateY(-4px)→0` toolbar shelf reveal, and `100ms` fine-pointer active
+press `scale(0.98)`). Reserve longer movement (`220ms cubic-bezier(.22,1,.36,1)`)
+for panel track docking or spatial context such as camera fits, and keep direct
+canvas manipulation immediate.
 
 Apply `prefers-reduced-motion` across both CSS and 3D (suppressing nonessential
 slides, pulses, and camera tweening). Closed shelves, inactive tabs, and

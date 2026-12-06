@@ -23,10 +23,13 @@ TEXT_PAIRS = (
     ("secondary-foreground", "secondary"), ("muted-foreground", "muted"),
     ("muted-foreground", "background"), ("muted-foreground", "card"),
     ("foreground", "field", "card"), ("foreground", "field", "background"),
+    ("muted-foreground", "field", "card"), ("muted-foreground", "field", "background"),
+    ("foreground", "hover-surface"),
     ("accent-foreground", "accent"),
     ("destructive-foreground", "destructive"), ("success-foreground", "success"),
     ("warning-foreground", "warning"), ("info-foreground", "info"),
     ("selected-foreground", "selected"), ("selection-foreground", "selection"),
+    ("choice-ink", "choice-fill"),
     ("keycap-ink", "keycap-face"), ("geometry-label", "geometry-body"),
     ("surface-foreground", "surface"),
 )
@@ -34,7 +37,7 @@ UI_PAIRS = (
     ("ring", "background"), ("ring", "card"),
     ("border-strong", "background"), ("border-strong", "card"),
     ("input", "background"), ("input", "card"),
-    ("primary", "background"),
+    ("primary", "background"), ("selection-edge", "selected"),
     ("keycap-rule", "keycap-face"), ("geometry-board", "canvas"),
     ("geometry-key", "canvas"), ("geometry-part", "canvas"),
 )
@@ -43,18 +46,26 @@ PREPAINT_CANVAS_SELECTORS = {
     "original x dark": r'html\[data-appearance="dark"\]\{background:([^}]+)\}',
     "shadcn x light": r'html\[data-theme="shadcn"\]\{background:([^}]+)\}',
     "shadcn x dark": r'html\[data-theme="shadcn"\]\[data-appearance="dark"\]\{background:([^}]+)\}',
+    "aubergine x light": r'html\[data-theme="aubergine"\]\{background:([^}]+)\}',
+    "aubergine x dark": r'html\[data-theme="aubergine"\]\[data-appearance="dark"\]\{background:([^}]+)\}',
 }
 SHARED, BASE = ":root", ":root, [data-theme=original]"
-ORIG_DARK, SHADCN, SHADCN_DARK = (
-    ":root[data-appearance=dark]", "[data-theme=shadcn]",
-    "[data-theme=shadcn][data-appearance=dark]")
-# Cascade order per matrix; the original dark block outranks shadcn light, and
-# the shadcn dark block (same specificity, later source) outranks both.
+ORIG_DARK, SHADCN, SHADCN_DARK, AUBERGINE, AUBERGINE_DARK = (
+    ":root[data-appearance=dark]",
+    "[data-theme=shadcn]",
+    "[data-theme=shadcn][data-appearance=dark]",
+    "[data-theme=aubergine]",
+    "[data-theme=aubergine][data-appearance=dark]",
+)
+# Cascade order per matrix; the original dark block outranks theme light blocks,
+# and each theme dark block (same specificity, later source) outranks both.
 MATRICES = {
     "original x light": (SHARED, BASE),
     "original x dark": (SHARED, BASE, ORIG_DARK),
     "shadcn x light": (SHARED, BASE, SHADCN),
     "shadcn x dark": (SHARED, BASE, SHADCN, ORIG_DARK, SHADCN_DARK),
+    "aubergine x light": (SHARED, BASE, AUBERGINE),
+    "aubergine x dark": (SHARED, BASE, AUBERGINE, ORIG_DARK, AUBERGINE_DARK),
 }
 
 
@@ -166,10 +177,25 @@ def _check_prepaint_canvas(tokens_by_matrix: dict[str, dict[str, str]]) -> list[
     return failures
 
 
+def _check_cascade_order(css: str) -> list[str]:
+    failures = []
+    orig_dark_at = css.find(ORIG_DARK)
+    for dark_selector in (SHADCN_DARK, AUBERGINE_DARK):
+        theme_dark_at = css.find(dark_selector)
+        if orig_dark_at < 0 or theme_dark_at < 0:
+            failures.append(f"missing cascade selector: {dark_selector}")
+        elif theme_dark_at < orig_dark_at:
+            failures.append(f"{dark_selector} must appear after {ORIG_DARK} in source order")
+    return failures
+
+
 def main() -> int:
     css = CSS.read_text()
-    blocks = {selector: _block(css, selector) for selector in (SHARED, BASE, ORIG_DARK, SHADCN, SHADCN_DARK)}
-    failures, summary, tokens_by_matrix = [], [], {}
+    blocks = {
+        selector: _block(css, selector)
+        for selector in (SHARED, BASE, ORIG_DARK, SHADCN, SHADCN_DARK, AUBERGINE, AUBERGINE_DARK)
+    }
+    failures, summary, tokens_by_matrix = _check_cascade_order(css), [], {}
     for name, selectors in MATRICES.items():
         merged = {}
         for selector in selectors:

@@ -15,7 +15,8 @@
 
 /* Theme tokens (docs/plans/rust-ui-migration/theme-contract.md). Appearance is data-appearance on <html>, Theme is data-theme;
    Original is also the value before either attribute is set. Each Theme's dark block must repeat every token its own light block
-   and the Original dark block set: `:root[data-appearance=dark]` outranks `[data-theme=shadcn]`. */
+   and the Original dark block set: `:root[data-appearance=dark]` outranks `[data-theme=shadcn]` and `[data-theme=aubergine]`, so
+   their dark blocks must follow `:root[data-appearance=dark]` in source order (equal specificity). */
 @custom-variant dark (&:where([data-appearance=dark], [data-appearance=dark] *));
 
 /* Shared by both Themes: metrics (section 5) and aliases that follow other tokens. */
@@ -46,6 +47,7 @@
   --slider-track: #dce3ef; --scrollbar-thumb: #9aaabc; --scrollbar-track: #f7f8fa;
   --surface: #edf0f8; --surface-foreground: #182331;
   --canvas: #E9EEF2; --selected: #E9EDFF; --selected-foreground: #253EAC; --field: #f7f8fa;
+  --choice-fill: #59678e; --choice-ink: #ffffff; --selection-edge: #3858d6; --hover-surface: #e8ebef;
   --border-strong: #75828f; --toolbar: #edf0f8; --toolbar-border: #c1cad6;
   --geometry-outline: #596C86; --geometry-fill: #ddebe5; --geometry-fill-muted: #e2e9f2; --geometry-key: #3858D6;
   --geometry-part: #8E5AA5; --geometry-label: #182331; --geometry-body: #f7f9fc; --geometry-board: #397568;
@@ -74,6 +76,7 @@
   --slider-track: #343B48; --scrollbar-thumb: #66717F; --scrollbar-track: #20242D;
   --surface: #2C323D; --surface-foreground: #EDF1F7;
   --canvas: #181B21; --selected: #303B56; --selected-foreground: #D5DDFF; --field: #20242D;
+  --choice-fill: #aebde4; --choice-ink: #172132; --selection-edge: #aebcff; --hover-surface: #3b414c;
   --border-strong: #929ca8; --toolbar: #2C323D; --toolbar-border: #454E5E;
   --geometry-outline: #8995A5; --geometry-fill: #18352d; --geometry-fill-muted: #223041; --geometry-key: #9AADFF;
   --geometry-part: #B98CD1; --geometry-label: #EDF1F7; --geometry-body: #252A32; --geometry-board: #6AB99D;
@@ -105,6 +108,7 @@
   --slider-track: oklch(0.9 0 0); --scrollbar-thumb: #ccc; --scrollbar-track: #f0f0f0;
   --surface: oklch(0.98 0 0); --surface-foreground: oklch(0.145 0 0);
   --canvas: oklch(0.965 0 0); --selected: var(--accent); --selected-foreground: var(--accent-foreground); --field: transparent;
+  --choice-fill: #606069; --choice-ink: #ffffff; --selection-edge: #52525b; --hover-surface: #ededee;
   --border-strong: oklch(0.6 0 0); --toolbar: oklch(0.985 0 0); --toolbar-border: oklch(0.922 0 0);
   --geometry-outline: oklch(0.45 0 0); --geometry-fill: oklch(0.95 0.04 160); --geometry-fill-muted: oklch(0.95 0.01 250);
   --geometry-key: oklch(0.55 0.2 260); --geometry-part: oklch(0.55 0.2 305); --geometry-label: oklch(0.145 0 0);
@@ -141,11 +145,54 @@
   --slider-track: oklch(0.25 0 0); --scrollbar-thumb: #555; --scrollbar-track: #222;
   --surface: oklch(0.22 0 0); --surface-foreground: oklch(0.708 0 0);
   --canvas: oklch(0.15 0 0); --selected: var(--accent); --selected-foreground: var(--accent-foreground); --field: oklch(1 0 0 / 5%);
+  --choice-fill: #bebec5; --choice-ink: #18181b; --selection-edge: #bcbcc4; --hover-surface: #38383d;
   --border-strong: oklch(0.6 0 0); --toolbar: oklch(0.25 0 0); --toolbar-border: oklch(1 0 0 / 15%);
   --geometry-outline: oklch(0.7 0 0); --geometry-fill: oklch(0.28 0.05 160); --geometry-fill-muted: oklch(0.26 0.02 250);
   --geometry-key: oklch(0.75 0.14 260); --geometry-part: oklch(0.75 0.14 305); --geometry-label: oklch(0.985 0 0);
   --geometry-body: oklch(0.24 0 0); --geometry-board: oklch(0.72 0.12 165);
   --grid-small: oklch(0.22 0 0); --grid-large: oklch(0.32 0 0);
+}
+
+/* Aubergine: warm stone/plum palette, light then dark (placed after :root[data-appearance=dark] for exact cascade parity). */
+[data-theme=aubergine] {
+  --background: #eeeae8; --foreground: #29232a;
+  --card: #fffcfa; --card-foreground: #29232a;
+  --primary: #704a70; --primary-foreground: #ffffff; --primary-dark: #563656; --primary-light: #f1e8f0;
+  --secondary: #f1ecea; --secondary-foreground: #29232a;
+  --muted: #f5f0ee; --muted-foreground: #655963;
+  --accent: #e9e1e5; --accent-foreground: #29232a;
+  --border: #e3dadc; --input: #81727d; --ring: #704a70;
+  --info: #704a70; --info-foreground: #ffffff; --info-light: #f1e8f0; --info-dark: #543454;
+  --selection: #f1e8f0; --selection-foreground: #543454;
+  --surface: #f1ecea; --surface-foreground: #29232a;
+  --canvas: #eeeae8; --selected: #f1e8f0; --selected-foreground: #543454; --field: #f7f2f0;
+  --choice-fill: #795e76; --choice-ink: #ffffff; --selection-edge: #704a70; --hover-surface: #eee9e8;
+  --border-strong: #81727d; --toolbar: #f1ecea; --toolbar-border: #d6cbd1;
+  --grid-small: #dfd9d8; --grid-large: #bdb1b7;
+}
+[data-theme=aubergine][data-appearance=dark] {
+  --background: #201b21; --foreground: #f3ecf1;
+  --card: #2c252c; --card-foreground: #f3ecf1;
+  --primary: #d6b5d3; --primary-foreground: #261c26; --primary-dark: #e1c7df; --primary-light: #493b48;
+  --secondary: #352e35; --secondary-foreground: #f3ecf1;
+  --muted: #272128; --muted-foreground: #c8bac5;
+  --accent: #443a43; --accent-foreground: #f3ecf1;
+  --border: #493e48; --input: #9b8b98; --ring: #d6b5d3;
+  --destructive: #ff8389; --destructive-foreground: #1B1E25; --destructive-light: #491217; --destructive-dark: #ff8389;
+  --success: #6ab99d; --success-foreground: #101725; --success-light: #18352d; --success-dark: #6ab99d;
+  --warning: #F4BA68; --warning-foreground: #1B1E25; --warning-light: #332A1D; --warning-dark: #F4BA68;
+  --info: #d6b5d3; --info-foreground: #261c26; --info-light: #493b48; --info-dark: #f5e6f2;
+  --selection: #493b48; --selection-foreground: #f5e6f2;
+  --slider-track: #343B48; --scrollbar-thumb: #66717F; --scrollbar-track: #272128;
+  --surface: #352e35; --surface-foreground: #f3ecf1;
+  --canvas: #201b21; --selected: #493b48; --selected-foreground: #f5e6f2; --field: #272128;
+  --choice-fill: #c7abc4; --choice-ink: #271f27; --selection-edge: #d6b5d3; --hover-surface: #403740;
+  --border-strong: #aa9aa7; --toolbar: #352e35; --toolbar-border: #584b56;
+  --geometry-outline: #8995A5; --geometry-fill: #18352d; --geometry-fill-muted: #223041; --geometry-key: #9AADFF;
+  --geometry-part: #B98CD1; --geometry-label: #f3ecf1; --geometry-body: #252A32; --geometry-board: #6AB99D;
+  --grid-small: #302830; --grid-large: #514450;
+  --theme-shadow-sm: 0 2px 8px rgb(0 0 0 / 28%);
+  --theme-shadow-md: 0 8px 28px rgb(0 0 0 / 38%);
 }
 
 /* The app has no Tailwind preflight: this is the part of it that copied components need. */
@@ -207,6 +254,10 @@
   --color-canvas: var(--canvas);
   --color-selected: var(--selected);
   --color-selected-foreground: var(--selected-foreground);
+  --color-choice-fill: var(--choice-fill);
+  --color-choice-ink: var(--choice-ink);
+  --color-selection-edge: var(--selection-edge);
+  --color-hover-surface: var(--hover-surface);
   --color-field: var(--field);
   --color-border-strong: var(--border-strong);
   --color-toolbar: var(--toolbar);

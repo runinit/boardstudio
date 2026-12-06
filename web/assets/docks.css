@@ -179,8 +179,8 @@
 }
 
 .toolbar-history-btn:hover:not(:disabled) {
-  background: var(--selected);
-  color: var(--selected-foreground);
+  background: var(--hover-surface);
+  color: var(--foreground);
 }
 
 .toolbar-history-btn:focus-visible {
@@ -208,7 +208,7 @@
   pointer-events: none;
   border-radius: 0 0 13px 13px;
   background: var(--toolbar);
-  transition: grid-template-rows 150ms ease-in, display 150ms allow-discrete;
+  transition: none;
 }
 
 .toolbar-shelf[hidden] {
@@ -220,13 +220,6 @@
   pointer-events: auto;
   border-bottom: 1px solid var(--toolbar-border);
   box-shadow: var(--theme-shadow-sm);
-  transition: grid-template-rows 220ms cubic-bezier(.22, 1, .36, 1), display 220ms allow-discrete;
-}
-
-@starting-style {
-  .toolbar-shelf.is-open {
-    grid-template-rows: 0fr;
-  }
 }
 
 .toolbar-shelf-scroll {
@@ -235,13 +228,11 @@
   overflow-y: hidden;
   scrollbar-width: thin;
   opacity: 0;
-  transition: opacity 150ms ease-in;
+  transition: none;
 }
 
 .toolbar-shelf.is-open .toolbar-shelf-scroll {
   opacity: 1;
-  transition-duration: 220ms;
-  transition-timing-function: cubic-bezier(.22, 1, .36, 1);
 }
 
 .toolbar-shelf-items {
@@ -476,8 +467,8 @@
 
 :is(.workspace-library-button, .workspace-panel-collapse)[data-slot]:hover,
 .workspace-theme-control [data-slot="dropdown-menu-trigger"]:hover {
-  background: var(--selected);
-  color: var(--selected-foreground);
+  background: var(--hover-surface);
+  color: var(--foreground);
 }
 
 .dock-desk[data-narrow="true"] :is(.workspace-library-button, .workspace-panel-collapse)[data-slot],
@@ -513,7 +504,8 @@
 }
 
 .workspace-project-selector .header-project-trigger:hover {
-  background: var(--selected);
+  background: var(--hover-surface);
+  color: var(--foreground);
 }
 
 .header-project-name {
@@ -624,8 +616,21 @@
   width: calc(50% - 2px);
   border-radius: 5px;
   background: var(--selected);
+  box-shadow: none;
   pointer-events: none;
   transform: translateX(0);
+  transition: none;
+}
+
+.workspace-seg-indicator::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  left: 30%;
+  width: 40%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--selection-edge);
 }
 
 .workspace-panel-switcher[data-active-index="1"] .workspace-seg-indicator {
@@ -652,6 +657,7 @@
 .workspace-panel-switcher [data-slot="tabs-trigger"][data-state="active"] {
   background: transparent;
   color: var(--selected-foreground);
+  font-weight: 700;
   box-shadow: none;
 }
 
@@ -787,7 +793,11 @@
   cursor: pointer;
 }
 
-.objects-add-btn:hover,
+.objects-add-btn:hover:not([aria-expanded="true"]) {
+  background: var(--hover-surface);
+  color: var(--foreground);
+}
+
 .objects-add-btn[aria-expanded="true"] {
   background: var(--selected);
   color: var(--selected-foreground);
@@ -831,7 +841,7 @@
 }
 
 .objects-tree-disclosure:hover {
-  background: var(--muted);
+  background: var(--hover-surface);
   color: var(--foreground);
 }
 
@@ -865,13 +875,21 @@ button.objects-tree-item {
   cursor: pointer;
 }
 
-.objects-tree-item:hover {
-  background: var(--muted);
+.objects-tree-item:hover:not(.is-selected):not([aria-selected="true"]):not([aria-current="true"]):not([aria-pressed="true"]) {
+  background: var(--hover-surface);
+  color: var(--foreground);
 }
 
-.objects-tree-item.is-selected {
-  background: var(--selected);
+.objects-tree-item:is(.is-selected, [aria-selected="true"], [aria-current="true"], [aria-pressed="true"]) {
+  background-color: var(--selected);
   color: var(--selected-foreground);
+  background-image: linear-gradient(var(--selection-edge), var(--selection-edge));
+  background-size: 3px 16px;
+  background-repeat: no-repeat;
+  background-position: left center;
+  padding-left: 8px;
+  box-shadow: none;
+  font-weight: 650;
 }
 
 .objects-tree-glyph {
@@ -889,8 +907,7 @@ button.objects-tree-item {
   height: 14px;
 }
 
-.objects-tree-item.is-selected .objects-tree-glyph,
-.objects-tree-item.is-selected .objects-tree-meta {
+.objects-tree-item:is(.is-selected, [aria-selected="true"], [aria-current="true"], [aria-pressed="true"]) :is(.objects-tree-glyph, .objects-tree-meta) {
   color: var(--selected-foreground);
 }
 
@@ -1070,7 +1087,8 @@ button.objects-tree-item {
   box-shadow: none;
 }
 
-.od-choice-row :is(button, [data-slot="toggle-group-item"]):hover:not(:disabled) {
+.od-choice-row :is(button, [data-slot="toggle-group-item"]):hover:not(:disabled):not([aria-pressed="true"]):not([data-state="on"]) {
+  background: var(--hover-surface);
   color: var(--foreground);
 }
 
@@ -1080,9 +1098,81 @@ button.objects-tree-item {
 }
 
 .od-choice-row :is(button[aria-pressed="true"], [data-slot="toggle-group-item"][data-state="on"], [data-slot="toggle-group-item"][aria-pressed="true"]) {
-  background: var(--card);
+  background: var(--choice-fill);
+  color: var(--choice-ink);
+  border-color: transparent;
+  box-shadow: none;
+  font-weight: 650;
+}
+
+:is(.od-choice-row.is-filter, .od-choice-row[data-choice-style="filter"], .od-choice-row.od-choice-filter) :is(button[aria-pressed="true"], [data-slot="toggle-group-item"][data-state="on"], [data-slot="toggle-group-item"][aria-pressed="true"]),
+.od-choice-row button:is([data-partcategory], [data-netfilter])[aria-pressed="true"] {
+  background-color: var(--selected);
   color: var(--selected-foreground);
-  box-shadow: var(--theme-shadow-sm);
+  background-image: linear-gradient(var(--selection-edge), var(--selection-edge));
+  background-size: 40% 2px;
+  background-repeat: no-repeat;
+  background-position: center bottom;
+  box-shadow: none;
+  font-weight: 700;
+}
+
+:is(.od-toggle-pills, .qs-toggles) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+:is(.od-toggle-pills, .qs-toggles) button {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+:is(.od-toggle-pills, .qs-toggles) button:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: var(--hover-surface);
+  color: var(--foreground);
+}
+
+:is(.od-toggle-pills, .qs-toggles) button[aria-pressed="true"] {
+  background: var(--choice-fill);
+  color: var(--choice-ink);
+  border-color: transparent;
+  box-shadow: none;
+  font-weight: 650;
+}
+
+:is(.od-toggle-pills, .qs-toggles) button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+:is(.od-toggle-pills, .qs-toggles) button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+[data-slot="toggle-group"] [data-slot="toggle-group-item"]:hover:not(:disabled):not([data-state="on"]):not([aria-pressed="true"]) {
+  background: var(--hover-surface);
+  color: var(--foreground);
+}
+
+[data-slot="toggle-group"] [data-slot="toggle-group-item"]:is([data-state="on"], [aria-pressed="true"]) {
+  background: var(--choice-fill);
+  color: var(--choice-ink);
+  box-shadow: none;
+  font-weight: 650;
 }
 
 .od-kv {
@@ -1176,6 +1266,22 @@ button.objects-tree-item {
   font-size: 12px;
 }
 
+.od-finding-row.is-selectable:hover:not(.is-selected):not([aria-current="true"]):not([aria-current="location"]):not([aria-current="step"]),
+button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([aria-current="location"]):not([aria-current="step"]) {
+  background: var(--hover-surface);
+}
+
+.od-finding-row:is(.is-selected, [aria-current="true"], [aria-current="location"], [aria-current="step"], [aria-pressed="true"]) {
+  background-color: var(--selected);
+  color: var(--selected-foreground);
+  background-image: linear-gradient(var(--selection-edge), var(--selection-edge));
+  background-size: 3px 16px;
+  background-repeat: no-repeat;
+  background-position: left center;
+  padding-left: 11px;
+  box-shadow: none;
+}
+
 .od-finding-row svg {
   width: 15px;
   height: 15px;
@@ -1193,6 +1299,10 @@ button.objects-tree-item {
   font-size: 12px;
   font-weight: 600;
   color: var(--foreground);
+}
+
+.od-finding-row:is(.is-selected, [aria-current="true"], [aria-current="location"], [aria-current="step"], [aria-pressed="true"]) strong {
+  color: var(--selected-foreground);
 }
 
 .od-finding-row p {
@@ -1235,15 +1345,22 @@ button.objects-tree-item {
   color: var(--muted-foreground);
 }
 
-.od-pin-row [data-slot="toggle-group-item"][data-state="on"] {
-  border-color: var(--primary);
-  background: var(--selected);
-  color: var(--selected-foreground);
+.od-pin-row [data-slot="toggle-group-item"]:hover:not(:disabled):not([data-state="on"]):not([aria-pressed="true"]) {
+  background: var(--hover-surface);
+  color: var(--foreground);
+}
+
+.od-pin-row [data-slot="toggle-group-item"]:is([data-state="on"], [aria-pressed="true"]) {
+  border-color: transparent;
+  background: var(--choice-fill);
+  color: var(--choice-ink);
+  font-weight: 650;
 }
 
 @media (max-width: 960px) {
   .dock-inspector [data-slot="collapsible-trigger"],
   .od-choice-row :is(button, [data-slot="toggle-group-item"]),
+  :is(.od-toggle-pills, .qs-toggles) button,
   .od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="toggle-group-item"]) {
     min-height: var(--control-touch);
   }
@@ -1260,14 +1377,25 @@ button.objects-tree-item {
   font-size: 12px;
 }
 
-.od-net-row:hover {
-  background: var(--muted);
+.od-net-row:hover:not(.is-selected):not([aria-current="true"]):not([aria-current="location"]):not([aria-pressed="true"]) {
+  background: var(--hover-surface);
 }
 
-.od-net-row.is-selected {
-  background: var(--selected);
+.od-net-row:is(.is-selected, [aria-current="true"], [aria-current="location"], [aria-pressed="true"]),
+.placement-blocker[aria-current="true"] {
+  background-color: var(--selected);
   color: var(--selected-foreground);
-  outline: 1px solid var(--primary);
+  background-image: linear-gradient(var(--selection-edge), var(--selection-edge));
+  background-size: 3px 16px;
+  background-repeat: no-repeat;
+  background-position: left center;
+  padding-left: 9px;
+  box-shadow: none;
+  font-weight: 650;
+}
+
+.od-net-row:is(.is-selected, [aria-current="true"], [aria-current="location"], [aria-pressed="true"]):focus-visible {
+  outline: 2px solid var(--ring);
   outline-offset: -1px;
 }
 
@@ -1280,8 +1408,8 @@ button.objects-tree-item {
   color: var(--foreground);
 }
 
-.od-net-row.is-selected strong,
-.od-net-row.is-selected span {
+.od-net-row:is(.is-selected, [aria-current="true"], [aria-current="location"], [aria-pressed="true"]) strong,
+.od-net-row:is(.is-selected, [aria-current="true"], [aria-current="location"], [aria-pressed="true"]) span {
   color: var(--selected-foreground);
 }
 
@@ -1476,15 +1604,19 @@ button.objects-tree-item {
   cursor: pointer;
 }
 
-.od-crumb:hover {
-  background: var(--selected);
-  color: var(--selected-foreground);
+.od-crumb:hover:not(.is-current) {
+  background: var(--hover-surface);
+  color: var(--foreground);
 }
 
 .od-crumb.is-current {
-  background: var(--selected);
+  background-color: var(--selected);
   color: var(--selected-foreground);
-  border-color: var(--selected-foreground);
+  border-color: transparent;
+  background-image: linear-gradient(var(--selection-edge), var(--selection-edge));
+  background-repeat: no-repeat;
+  background-position: center bottom;
+  background-size: 55% 2px;
 }
 
 .od-crumb:focus-visible {
@@ -1796,15 +1928,20 @@ button.objects-tree-item {
   cursor: pointer;
 }
 
-.od-preset:hover {
+.od-preset:hover:not(.is-active):not([aria-pressed="true"]) {
+  background: var(--hover-surface);
   border-color: var(--border-strong);
 }
 
 .od-preset.is-active,
 .od-preset[aria-pressed="true"] {
-  border-color: var(--primary);
-  background: var(--selected);
+  border-color: var(--border);
+  background-color: var(--selected);
   color: var(--selected-foreground);
+  background-image: linear-gradient(var(--selection-edge), var(--selection-edge));
+  background-repeat: no-repeat;
+  background-size: 32px 3px;
+  background-position: center bottom;
 }
 
 .od-preset > span:first-child {
@@ -1847,6 +1984,7 @@ button.objects-tree-item {
 }
 
 .od-swatch {
+  position: relative;
   width: 22px;
   height: 22px;
   min-width: 22px;
@@ -1857,11 +1995,66 @@ button.objects-tree-item {
   cursor: pointer;
 }
 
+.od-swatch:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
 .od-swatch.is-active,
 .od-swatch[aria-pressed="true"] {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
 }
+
+.od-swatch:is(.is-active, [aria-pressed="true"]):not(:has(> *))::after {
+  content: "✓";
+  position: absolute;
+  display: grid;
+  place-items: center;
+  right: -3px;
+  bottom: -3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: #182331;
+  font: 700 11px/1 system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.theme-swatches {
+  display: inline-flex;
+  gap: 3px;
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.theme-swatches i {
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+}
+
+.theme-swatches[data-palette="original"] i:nth-child(1) { background: #e9eef2; }
+.theme-swatches[data-palette="original"] i:nth-child(2) { background: #ffffff; }
+.theme-swatches[data-palette="original"] i:nth-child(3) { background: #3858d6; }
+.theme-swatches[data-palette="shadcn"] i:nth-child(1) { background: #fafafa; }
+.theme-swatches[data-palette="shadcn"] i:nth-child(2) { background: #e4e4e7; }
+.theme-swatches[data-palette="shadcn"] i:nth-child(3) { background: #3f3f46; }
+.theme-swatches[data-palette="aubergine"] i:nth-child(1) { background: #eeeae8; }
+.theme-swatches[data-palette="aubergine"] i:nth-child(2) { background: #fffcfa; }
+.theme-swatches[data-palette="aubergine"] i:nth-child(3) { background: #704a70; }
+[data-appearance="dark"] .theme-swatches[data-palette="original"] i:nth-child(1) { background: #181b21; }
+[data-appearance="dark"] .theme-swatches[data-palette="original"] i:nth-child(2) { background: #242831; }
+[data-appearance="dark"] .theme-swatches[data-palette="original"] i:nth-child(3) { background: #9aadff; }
+[data-appearance="dark"] .theme-swatches[data-palette="shadcn"] i:nth-child(1) { background: #09090b; }
+[data-appearance="dark"] .theme-swatches[data-palette="shadcn"] i:nth-child(2) { background: #3f3f46; }
+[data-appearance="dark"] .theme-swatches[data-palette="shadcn"] i:nth-child(3) { background: #e4e4e7; }
+[data-appearance="dark"] .theme-swatches[data-palette="aubergine"] i:nth-child(1) { background: #201b21; }
+[data-appearance="dark"] .theme-swatches[data-palette="aubergine"] i:nth-child(2) { background: #493b48; }
+[data-appearance="dark"] .theme-swatches[data-palette="aubergine"] i:nth-child(3) { background: #d6b5d3; }
 
 .od-swatch-custom {
   display: inline-flex;
@@ -1958,8 +2151,8 @@ button.objects-tree-item {
 }
 
 .od-stepper button:hover:not(:disabled) {
-  background: var(--selected);
-  color: var(--selected-foreground);
+  background: var(--hover-surface);
+  color: var(--foreground);
 }
 
 .od-stepper button:disabled {
@@ -2046,6 +2239,7 @@ button.objects-tree-item {
   .od-swatch,
   .dock-inspector [data-slot="collapsible-trigger"],
   .od-choice-row :is(button, [data-slot="toggle-group-item"]),
+  :is(.od-toggle-pills, .qs-toggles) button,
   .od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="toggle-group-item"]),
   .workspace-save-trigger[data-slot],
   .dock-pane .od-catalog-footer [data-slot="button"]:not(.rounded-full),
@@ -2091,8 +2285,85 @@ button.objects-tree-item {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .workspace-seg-indicator {
-    transition: transform var(--panel-motion);
+  .workspace-panel-switcher[data-tab-pointer="true"] .workspace-seg-indicator {
+    transition: transform 150ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .workspace-panel-column[data-panel-enter] {
+    animation: od-panel-enter 150ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+  .workspace-panel-column[data-panel-enter="forward"] {
+    --panel-slide-from: 4px;
+  }
+  .workspace-panel-column[data-panel-enter="backward"] {
+    --panel-slide-from: -4px;
+  }
+  @keyframes od-panel-enter {
+    from {
+      transform: translateX(var(--panel-slide-from));
+      opacity: 0.94;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+  .toolbar-shelf[data-shelf-pointer="true"] {
+    transition: grid-template-rows 150ms cubic-bezier(.22, 1, .36, 1), display 150ms allow-discrete;
+  }
+  .toolbar-shelf[data-shelf-pointer="true"] .toolbar-shelf-scroll {
+    transform: translateY(-4px);
+    transition: transform 150ms cubic-bezier(.22, 1, .36, 1), opacity 150ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .toolbar-shelf.is-open[data-shelf-pointer="true"] .toolbar-shelf-scroll {
+    transform: translateY(0);
+  }
+  .toolbar-shelf[data-shelf-pointer="true"] .toolbar-shelf-items.is-switching {
+    animation: od-shelf-switch 150ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+  @keyframes od-shelf-switch {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @starting-style {
+    .toolbar-shelf.is-open[data-shelf-pointer="true"] {
+      grid-template-rows: 0fr;
+    }
+    .toolbar-shelf.is-open[data-shelf-pointer="true"] .toolbar-shelf-scroll {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+  @media (hover: hover) and (pointer: fine) {
+    :is(
+      .od-choice-row :is(button, [data-slot="toggle-group-item"]),
+      :is(.od-toggle-pills, .qs-toggles) button,
+      .od-pin-row [data-slot="toggle-group-item"],
+      [data-slot="toggle-group"] [data-slot="toggle-group-item"],
+      .workspace-panel-footer #m1-tab-Export[data-slot="button"],
+      .od-stepper button,
+      .objects-add-btn
+    ) {
+      transition: transform 100ms cubic-bezier(.22, 1, .36, 1);
+      touch-action: manipulation;
+    }
+    :is(
+      .od-choice-row :is(button, [data-slot="toggle-group-item"]),
+      :is(.od-toggle-pills, .qs-toggles) button,
+      .od-pin-row [data-slot="toggle-group-item"],
+      [data-slot="toggle-group"] [data-slot="toggle-group-item"],
+      .workspace-panel-footer #m1-tab-Export[data-slot="button"],
+      .od-stepper button,
+      .objects-add-btn
+    ):active:not(:focus-visible):not(:disabled) {
+      transform: scale(.98);
+      transition-duration: 0ms;
+    }
   }
   .od-disclosure > summary svg {
     transition: transform var(--panel-motion);
@@ -2141,12 +2412,6 @@ button.objects-tree-item {
   }
   .panel-resize-handle::before {
     transition: background-color 220ms cubic-bezier(.22,1,.36,1);
-  }
-  .workspace-panel-footer #m1-tab-Export[data-slot="button"] {
-    transition: transform 120ms cubic-bezier(.22,1,.36,1), background-color 160ms cubic-bezier(.22,1,.36,1);
-  }
-  .workspace-panel-footer #m1-tab-Export[data-slot="button"]:active {
-    transform: scale(.97);
   }
 }
 
@@ -2545,14 +2810,15 @@ button.objects-tree-item {
 @media (hover: hover) {
   .case-option-card:not(:disabled):not([aria-pressed="true"]):hover {
     border-color: var(--border-strong);
-    background: color-mix(in srgb, var(--foreground) 5%, var(--card));
+    background: var(--hover-surface);
   }
 }
 
 .case-option-card[aria-pressed="true"] {
-  border-color: var(--primary);
+  border-color: var(--border);
   background: var(--selected);
   color: var(--selected-foreground);
+  box-shadow: none;
 }
 
 .case-option-card:focus-visible {
@@ -2853,17 +3119,26 @@ button.objects-tree-item {
   .project-card-actions,
   .workspace-panel-track,
   .workspace-seg-indicator,
+  .workspace-panel-column[data-panel-enter],
   .od-disclosure > summary svg,
   .od-panel-accordion > summary .od-accordion-chevron,
   .od-panel-accordion::details-content,
   .od-accordion-content,
   .od-progress i,
   .panel-resize-handle::before,
+  .od-choice-row :is(button, [data-slot="toggle-group-item"]),
+  :is(.od-toggle-pills, .qs-toggles) button,
+  .od-pin-row [data-slot="toggle-group-item"],
+  [data-slot="toggle-group"] [data-slot="toggle-group-item"],
   .workspace-panel-footer #m1-tab-Export[data-slot="button"],
+  .od-stepper button,
+  .objects-add-btn,
   .toolbar-shelf,
+  .toolbar-shelf[data-shelf-pointer="true"],
   .toolbar-shelf.is-open,
   .toolbar-shelf-scroll,
-  .toolbar-shelf.is-open .toolbar-shelf-scroll {
+  .toolbar-shelf[data-shelf-pointer="true"] .toolbar-shelf-scroll,
+  .toolbar-shelf-items.is-switching {
     transition: none;
     animation: none;
   }

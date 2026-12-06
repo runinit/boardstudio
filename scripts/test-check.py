@@ -281,6 +281,30 @@ class CheckTests(unittest.TestCase):
                 )
                 self.assertEqual(check.no_raw_launch(), 1)
 
+    def test_theme_contrast_gate_covers_all_six_matrices_and_cascade(self):
+        ctc = importlib.import_module("check-theme-contrast")
+        self.assertEqual(
+            set(ctc.MATRICES),
+            {
+                "original x light",
+                "original x dark",
+                "shadcn x light",
+                "shadcn x dark",
+                "aubergine x light",
+                "aubergine x dark",
+            },
+        )
+        self.assertIn(("choice-ink", "choice-fill"), ctc.TEXT_PAIRS)
+        self.assertIn(("muted-foreground", "field", "card"), ctc.TEXT_PAIRS)
+        self.assertIn(("muted-foreground", "field", "background"), ctc.TEXT_PAIRS)
+        self.assertEqual(ctc.main(), 0)
+        broken = (
+            "[data-theme=aubergine][data-appearance=dark]{}\n"
+            ":root[data-appearance=dark]{}\n"
+            "[data-theme=shadcn][data-appearance=dark]{}\n"
+        )
+        self.assertTrue(ctc._check_cascade_order(broken))
+
     def test_invalid_inherited_lock_is_refused_with_only_python(self):
         env = dict(os.environ, BOARDSTUDIO_BUILD_LOCK_FD="2")
         result = subprocess.run(["python3", "scripts/check.py", "repo"], cwd=check.ROOT,
