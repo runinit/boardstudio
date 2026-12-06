@@ -215,6 +215,16 @@ class QuickPlanTests(unittest.TestCase):
         self.assertIn("boardstudio-web-host", host_plan["lint"][2])
         self.assertNotIn("boardstudio-web-worker-host", host_plan["lint"][2])
 
+        # Editing a WASM-capable presentation crate in WEB_WASM_LIB_LINT_PACKAGES
+        # explicitly lints that crate under wasm32 (`--lib --bins --tests --no-deps`).
+        layout_plan = self.plan(["web/crates/layout/src/lib.rs"])
+        wasm_cmds = [cmd for cmd in layout_plan["lint"] if "wasm32-unknown-unknown" in cmd]
+        self.assertEqual(len(wasm_cmds), 1)
+        self.assertIn("boardstudio-web-layout", wasm_cmds[0])
+        self.assertIn("--lib", wasm_cmds[0])
+        self.assertIn("--bins", wasm_cmds[0])
+        self.assertIn("--tests", wasm_cmds[0])
+
     def test_changed_files_come_from_git_and_include_untracked_files(self):
         def fake(args, **kwargs):
             outputs = {"merge-base": "abc\n", "diff": "a.rs\nb.rs\n", "ls-files": "c.rs\n"}

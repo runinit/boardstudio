@@ -17,8 +17,35 @@ DIRECTORY_ENV = "BOARDSTUDIO_WASM_BINDGEN_DIR"
 TEST_RUNNER = "wasm-bindgen-test-runner"
 
 
+_WASM_OPT_MIN_VERSION = 117
+_WASM_OPT_VALID_CACHE: dict[tuple[str, int], bool] = {}
+
+
+def _valid_wasm_opt(path: Path) -> bool:
+    if not (path.is_file() and os.access(path, os.X_OK)):
+        return False
+    try:
+        resolved = path.resolve()
+        cache_key = (str(resolved), resolved.stat().st_mtime_ns)
+    except OSError:
+        return False
+    if cache_key in _WASM_OPT_VALID_CACHE:
+        return _WASM_OPT_VALID_CACHE[cache_key]
+    ok = False
+    try:
+        ver = subprocess.run([str(resolved), "--version"], capture_output=True, text=True)
+        match = re.search(r"wasm-opt version (\d+)", ver.stdout + ver.stderr)
+        if ver.returncode == 0 and match and int(match.group(1)) >= _WASM_OPT_MIN_VERSION:
+            helptext = subprocess.run([str(resolved), "--help"], capture_output=True, text=True)
+            ok = helptext.returncode == 0 and "--low-memory-unused" in (helptext.stdout + helptext.stderr)
+    except OSError:
+        ok = False
+    _WASM_OPT_VALID_CACHE[cache_key] = ok
+    return ok
+
+
 def find_wasm_opt(*, prefer_dx: bool = True) -> Path | None:
-    """Locate an executable `wasm-opt`, preferring Dioxus's newer Binaryen over wasm-pack's cache."""
+    """Locate a validated `wasm-opt` (>= 117 with `--low-memory-unused`), preferring Dioxus's Binaryen."""
     candidates: list[Path] = []
     if prefer_dx:
         dx_tools = Path.home() / ".local/share/.dx/tools"
@@ -29,7 +56,7 @@ def find_wasm_opt(*, prefer_dx: bool = True) -> Path | None:
                  or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / ".wasm-pack")
     candidates.extend(sorted(cache.glob("wasm-opt-*/bin/wasm-opt"), reverse=True))
     for path in candidates:
-        if path.is_file() and os.access(path, os.X_OK):
+        if _valid_wasm_opt(path):
             return path
     return None
 

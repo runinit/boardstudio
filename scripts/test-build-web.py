@@ -751,6 +751,108 @@ class BuildWebTests(unittest.TestCase):
         for route, site in (("subpath", "site-subpath/boardstudio"), ("root", "site-root")):
             self.assertEqual((root / "output" / site / "index.html").read_text(), route)
 
+    def test_bind_and_opt_provider_hashes_full_output_tree_including_snippets(self):
+        root = self.root
+        artifact = self.write("target/wasm32-unknown-unknown/wasm-check/boardstudio_renderer.wasm", b"one")
+        bindgen = self.write("bindgen", b"tool")
+        output = root / "renderer-pkg"
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            if command[0] == str(bindgen):
+                (output / "snippets/mod-1").mkdir(parents=True, exist_ok=True)
+                (output / "boardstudio_renderer_wasm.js").write_text("import './snippets/mod-1/inline0.js';")
+                (output / "boardstudio_renderer_wasm_bg.wasm").write_bytes(b"bound")
+                (output / "snippets/mod-1/inline0.js").write_text("export function f() {}")
+
+        with patch.object(BUILD, "WEB", root / "web"), patch.object(BUILD, "run", side_effect=fake_run):
+            BUILD.bind_and_opt_provider("boardstudio_renderer_wasm", output, artifact, bindgen)
+            BUILD.bind_and_opt_provider("boardstudio_renderer_wasm", output, artifact, bindgen)
+            self.assertEqual(len(calls), 1)
+            # Deleting a nested snippet must invalidate the stamp and regenerate cleanly.
+            (output / "snippets/mod-1/inline0.js").unlink()
+            (output / "stale-extra.js").write_text("stale")
+            BUILD.bind_and_opt_provider("boardstudio_renderer_wasm", output, artifact, bindgen)
+            self.assertEqual(len(calls), 2)
+            self.assertTrue((output / "snippets/mod-1/inline0.js").is_file())
+            self.assertFalse((output / "stale-extra.js").exists())
+
+    def test_reuse_page_prefers_most_recent_dx_build_over_older_plain_page(self):
+        root = self.root
+        page_target = root / "web/target/page"
+        dx_public = root / "target/dx/boardstudio-web/release/web/public"
+        tools = (Path("tw"), Path("bindgen"), "dx", Path("wasm-opt"))
+
+        def fake_plain(route, _tools, public, **_kw):
+            public.mkdir(parents=True, exist_ok=True)
+            (public / "index.html").write_text("plain-older")
+
+        def fake_dx(command, *, cwd=BUILD.ROOT, env=None):
+            if command[0] == "dx":
+                dx_public.mkdir(parents=True, exist_ok=True)
+                (dx_public / "index.html").write_text("dx-newer")
+
+        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+             patch.object(BUILD, "PAGE_TARGET", page_target), \
+             patch.object(BUILD, "prepare_runtime_providers", return_value=False), \
+             patch.object(BUILD, "cargo_page_artifact", return_value=root / "page.wasm"), \
+             patch.object(BUILD, "plain_page", side_effect=fake_plain), \
+             patch.object(BUILD, "run", side_effect=fake_dx), \
+             patch.object(BUILD, "_stage_provider_entries"), \
+             patch.object(BUILD, "embed_offline_worker"):
+            # 1) Plain release build first
+            with patch.object(BUILD, "release_page_tools", return_value=tools):
+                BUILD.build(root / "out1", release=True, prepare_providers=False)
+            # 2) Later dx fallback build (tool temporarily absent)
+            with patch.object(BUILD, "release_page_tools", return_value=None):
+                BUILD.build(root / "out2", release=True, prepare_providers=False)
+            # 3) Tool returns and --reuse-page is requested: must reuse newer dx build!
+            with patch.object(BUILD, "release_page_tools", return_value=tools):
+                BUILD.build(root / "out3", release=True, prepare_providers=False, reuse_page=True)
+        self.assertIn("dx-newer", (root / "out3/site-subpath/boardstudio/index.html").read_text())
+
+    def test_bench_keeps_providers_on_release_profile_separate_from_wasm_bench_page(self):
+        root = self.root
+        bindgen = self.write("bindgen", b"tool")
+        wasm_opt = self.write("wasm-opt", b"opt")
+        artifacts = {
+            pkg: self.write(f"target/{pkg}.wasm", pkg.encode())
+            for _, _, pkg, _ in BUILD.root_wasm_providers()
+        }
+        batch_calls = []
+
+        def fake_batch(packages, *, profile, env=None):
+            batch_calls.append((list(packages), profile))
+            return {pkg: artifacts[pkg] for pkg in packages}
+
+        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+             patch.object(BUILD, "check_jobs", return_value=1), \
+             patch.object(BUILD, "locked_wasm_bindgen", return_value=bindgen), \
+             patch.object(BUILD, "find_wasm_opt", return_value=wasm_opt), \
+             patch.object(BUILD, "cargo_wasm_batch", side_effect=fake_batch), \
+             patch.object(BUILD, "bind_and_opt_provider"), \
+             patch.object(BUILD, "run"), patch.object(BUILD, "bake_bundled_step"), \
+             patch.object(BUILD, "_stage_provider_entries"):
+            included = BUILD.prepare_runtime_providers(
+                fast=False,
+                page_route="subpath",
+                page_tools_tuple=(Path("tw"), bindgen, "dx"),
+                page_public=root / "public",
+                cargo_profile="wasm-bench",
+                wasm_opt=wasm_opt,
+            )
+        self.assertFalse(included)
+        self.assertEqual(len(batch_calls), 1)
+        self.assertEqual(batch_calls[0][1], "release")
+        self.assertNotIn("boardstudio-web", batch_calls[0][0])
+
+    def test_sigterm_handler_unwinds_without_acquiring_active_lock(self):
+        with BUILD._ACTIVE_LOCK:
+            with self.assertRaises(SystemExit) as ctx:
+                BUILD._stop_on_sigterm(15, None)
+        self.assertEqual(ctx.exception.code, 143)
+
 
 if __name__ == "__main__":
     unittest.main()

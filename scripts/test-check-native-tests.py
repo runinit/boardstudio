@@ -201,10 +201,20 @@ class VerifyTests(unittest.TestCase):
             self.assertEqual(guard.verify([output], full=True, baseline_path=Path(directory) / "missing"),
                              (True, False))
 
-    def test_no_binary_output(self):
+    def test_no_binary_output_fails_closed_for_full_update_and_unrecognized_text(self):
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(guard.verify([], full=True), (True, False))
+            self.assertEqual(guard.verify([], full=True), (False, False))
             self.assertEqual(guard.verify([], full=True, update=True), (False, False))
+            self.assertEqual(guard.verify(["unrecognized runner noise\n"], full=False), (False, False))
+            self.assertEqual(guard.verify(["unrecognized runner noise\n"], full=True), (False, False))
+            self.assertEqual(guard.verify([], full=False), (True, False))
+            zero_run = (
+                "     Running unittests src/lib.rs (target/debug/deps/boardstudio_core-0123456789abcdef)\n"
+                "running 0 tests\n\n"
+                "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+            )
+            self.assertEqual(guard.verify([zero_run], full=True), (False, False))
+            self.assertEqual(guard.verify([zero_run], full=False), (True, False))
 
 
 NEXTEST_OUTPUT = """\

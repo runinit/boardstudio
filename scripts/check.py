@@ -101,6 +101,15 @@ WEB_WASM_LINT_PACKAGES = (
     "boardstudio-web-runtime", "boardstudio-web-ui-primitives",
 )
 
+# Presentation and renderer crates whose lib/test targets compile cleanly on wasm32
+# (their `examples/` use host-only `dioxus_web` fixtures, so they lint with `--lib --tests`).
+WEB_WASM_LIB_LINT_PACKAGES = (
+    "boardstudio-web-ui-model", "boardstudio-web-ui-shared", "boardstudio-web-catalogue",
+    "boardstudio-web-layout-core", "boardstudio-web-layout", "boardstudio-web-parts",
+    "boardstudio-web-case", "boardstudio-web-pcb", "boardstudio-web-workspaces",
+    "boardstudio-renderer",
+)
+
 BROWSER_PREBUILDS = [PAGE_TEST_BUILD]
 
 
@@ -203,9 +212,12 @@ def has_nextest() -> bool:
 
 def resolve_native_test_command(command: Command) -> Command:
     if command[:2] == ["cargo", "test"] and has_nextest():
+        # Full `--workspace` runs must fail closed if zero tests are discovered;
+        # scoped `-p` quick runs allow zero-test crates (e.g., cdylib workers).
+        no_tests = ["--no-tests=pass"] if "--workspace" not in command else []
         return [
             "cargo", "nextest", "run", *command[2:],
-            "--no-tests=pass", "--status-level", "skip", "--show-progress", "none", "--color", "never",
+            *no_tests, "--status-level", "skip", "--show-progress", "none", "--color", "never",
         ]
     return command
 
@@ -742,7 +754,19 @@ def quick_lint(selection: "check_quick.Selection") -> list[Command]:
             "--locked", "--all-targets", "--no-deps", "--", "-D", "warnings",
         ])
     wasm_names = [pkg for pkg in WEB_WASM_LINT_PACKAGES if pkg in selection.packages]
-    if wasm_names:
+    wasm_lib_names = [pkg for pkg in WEB_WASM_LIB_LINT_PACKAGES if pkg in selection.packages]
+    if wasm_lib_names:
+        # Combine affected `WEB_WASM_LINT_PACKAGES` and presentation/renderer crates into
+        # one invocation so `boardstudio-web`'s wasm32 feature pins unify across the batch
+        # (avoiding a separate dependency graph rebuild) while skipping host-only examples.
+        combined = list(dict.fromkeys([*wasm_names, *wasm_lib_names]))
+        commands.append([
+            "cargo", "clippy", "--profile", "lint",
+            *[arg for pkg in combined for arg in ("--package", pkg)],
+            "--target", "wasm32-unknown-unknown", "--lib", "--bins", "--tests", "--locked", "--no-deps",
+            "--", "-D", "warnings",
+        ])
+    elif wasm_names:
         commands.append([
             "cargo", "clippy", "--profile", "lint",
             *[arg for pkg in wasm_names for arg in ("--package", pkg)],

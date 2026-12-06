@@ -157,7 +157,10 @@ function processTask(cad, task) {
 
 async function runTasksInPool(tasks) {
   const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  const maxWorkers = process.env.BOARDSTUDIO_CHECK_JOBS === '1' ? 1 : Math.max(1, cpuCount);
+  const parsedJobs = Number.parseInt(process.env.BOARDSTUDIO_CHECK_JOBS || '', 10);
+  const maxWorkers = Number.isFinite(parsedJobs) && parsedJobs > 0
+    ? Math.min(parsedJobs, Math.max(1, cpuCount))
+    : Math.max(1, cpuCount);
   const workerCount = Math.min(maxWorkers, tasks.length);
   if (workerCount <= 1) {
     const cad = await loadProvider(binding, true);
@@ -197,30 +200,34 @@ async function runTasksInPool(tasks) {
       worker.postMessage(task);
     };
 
-    for (let i = 0; i < workerCount; i++) {
-      const worker = new Worker(__filename, { workerData: { binding } });
-      workers.push(worker);
-      worker.on('message', message => {
-        if (failed) return;
-        if (!message.ok) {
-          abortAll(new Error(`bundled STEP ${message.mode} failed for ${message.file}: ${message.error}`));
-          return;
-        }
-        results[message.result.index] = message.result;
-        completed += 1;
-        if (completed === tasks.length) {
-          Promise.allSettled(workers.map(w => w.terminate())).finally(() => resolve(results));
-        } else {
-          dispatch(worker);
-        }
-      });
-      worker.on('error', error => abortAll(error));
-      worker.on('exit', code => {
-        if (!failed && completed < tasks.length && code !== 0) {
-          abortAll(new Error(`bundled STEP worker exited unexpectedly with code ${code}`));
-        }
-      });
-      dispatch(worker);
+    try {
+      for (let i = 0; i < workerCount; i++) {
+        const worker = new Worker(__filename, { workerData: { binding } });
+        workers.push(worker);
+        worker.on('message', message => {
+          if (failed) return;
+          if (!message.ok) {
+            abortAll(new Error(`bundled STEP ${message.mode} failed for ${message.file}: ${message.error}`));
+            return;
+          }
+          results[message.result.index] = message.result;
+          completed += 1;
+          if (completed === tasks.length) {
+            Promise.allSettled(workers.map(w => w.terminate())).finally(() => resolve(results));
+          } else {
+            dispatch(worker);
+          }
+        });
+        worker.on('error', error => abortAll(error));
+        worker.on('exit', code => {
+          if (!failed && completed < tasks.length && code !== 0) {
+            abortAll(new Error(`bundled STEP worker exited unexpectedly with code ${code}`));
+          }
+        });
+        dispatch(worker);
+      }
+    } catch (error) {
+      abortAll(error);
     }
   });
 }

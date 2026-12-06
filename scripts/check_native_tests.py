@@ -264,15 +264,23 @@ def verify(outputs: list[str], *, full: bool, update: bool = False,
            baseline_path: Path | None = None) -> tuple[bool, bool]:
     """Compares a passing run with the baseline. Returns (ok, baseline_written)."""
     run = collect(outputs)
-    if not run.binaries:
+    parsed_launches = launches(outputs)
+    has_text = any(output.strip() for output in outputs)
+    if not parsed_launches:
+        if full or update or has_text:
+            print("check: native tests: no recognized test runner receipt in output", file=sys.stderr)
+            return False, False
         print("check: native tests: no test binary output to inspect; guard skipped", file=sys.stderr)
-        return not update, False
-    for launch in launches(outputs):
+        return True, False
+    for launch in parsed_launches:
         if (launch.summary is None or launch.announced is None
                 or launch.summary[0] != "ok" or launch.summary[2] != 0
                 or launch.announced != sum(launch.summary[1:4])):
             print(f"check: native tests: {launch.name}: incomplete or failed test summary", file=sys.stderr)
             return False, False
+    if full and run.count() == 0:
+        print("check: native tests: full run executed zero tests", file=sys.stderr)
+        return False, False
     if baseline_path is None or (not baseline_path.exists() and not update):
         print(f"check: native tests: {run.count()} test(s) executed across {len(run.binaries)} binaries")
         return True, False

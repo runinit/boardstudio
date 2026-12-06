@@ -151,6 +151,8 @@ jobs:
       - run: rustup toolchain install
       - run: python3 -c 'import sys, tomllib; assert sys.version_info >= (3, 11), sys.version'
       - uses: ./.github/actions/web-tools
+        with:
+          test-css: 'true'
       # wasm-pack's own tool cache (wasm-bindgen CLI and test runner, wasm-opt).
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

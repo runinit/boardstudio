@@ -235,14 +235,19 @@ class CheckTests(unittest.TestCase):
 
     def test_native_test_command_uses_nextest_when_available_and_falls_back_to_cargo_test(self):
         cmd = check.CARGO_TESTS[0]
+        scoped = ["cargo", "test", "--locked", "-p", "boardstudio-cad-worker"]
         with patch.object(check, "has_nextest", return_value=True):
             resolved = check.resolve_native_test_command(cmd)
             self.assertEqual(resolved[:3], ["cargo", "nextest", "run"])
             self.assertIn("--workspace", resolved)
-            self.assertIn("--no-tests=pass", resolved)
+            self.assertNotIn("--no-tests=pass", resolved)
             self.assertTrue(check.is_native_test_command(resolved))
+            resolved_scoped = check.resolve_native_test_command(scoped)
+            self.assertEqual(resolved_scoped[:3], ["cargo", "nextest", "run"])
+            self.assertIn("--no-tests=pass", resolved_scoped)
         with patch.object(check, "has_nextest", return_value=False):
             self.assertEqual(check.resolve_native_test_command(cmd), cmd)
+            self.assertEqual(check.resolve_native_test_command(scoped), scoped)
             self.assertTrue(check.is_native_test_command(cmd))
 
     def test_release_passes_wasm_budget_only_when_env_is_set(self):

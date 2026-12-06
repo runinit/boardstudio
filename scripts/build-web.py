@@ -631,6 +631,23 @@ def release_provider_stamp(name):
     return WEB / "target/providers" / ("." + name + ".release.json")
 
 
+def _record_last_page(route: str, tag: str, public: Path) -> None:
+    pointer = PAGE_TARGET / f".last-page-{route}-{tag}.json"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text(json.dumps({"public": str(public.resolve()), "route": route, "tag": tag}))
+
+
+def _read_last_page(route: str, tag: str) -> Path | None:
+    pointer = PAGE_TARGET / f".last-page-{route}-{tag}.json"
+    try:
+        data = json.loads(pointer.read_text())
+        if data.get("route") == route and data.get("tag") == tag and isinstance(data.get("public"), str):
+            return Path(data["public"])
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
 def bind_and_opt_provider(name: str, output: Path, artifact: Path, bindgen: Path, *,
                           wasm_opt: Path | None = None,
                           opt_flags: tuple[str, ...] = ("-Oz", "--low-memory-unused")) -> None:
@@ -648,16 +665,24 @@ def bind_and_opt_provider(name: str, output: Path, artifact: Path, bindgen: Path
     key = digest.hexdigest()
     products = (output / (name + ".js"), output / (name + "_bg.wasm"))
 
-    def product_hashes():
-        return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in products}
+    def output_tree_hashes():
+        if not output.is_dir():
+            return {}
+        return {
+            path.relative_to(output).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(output.rglob("*"))
+            if path.is_file()
+        }
 
     if stamp.is_file() and all(path.is_file() for path in products) and stamp_matches(
-            stamp, lambda: {"key": key, "outputs": product_hashes()}):
+            stamp, lambda: {"key": key, "outputs": output_tree_hashes()}):
         if wasm_opt is not None:
             print(f"build-web: reusing release {name} (unchanged WASM, tools and outputs)", flush=True)
         return
     stamp.unlink(missing_ok=True)
     other_stamp.unlink(missing_ok=True)
+    if output.exists():
+        shutil.rmtree(output)
     output.mkdir(parents=True, exist_ok=True)
     run([str(bindgen), *args, str(artifact)], env={**os.environ, "RAYON_NUM_THREADS": "1"})
     if not all(path.is_file() for path in products):
@@ -666,7 +691,7 @@ def bind_and_opt_provider(name: str, output: Path, artifact: Path, bindgen: Path
         bound_wasm = output / (name + "_bg.wasm")
         run([str(wasm_opt), *opt_flags, str(bound_wasm), "-o", str(bound_wasm)])
     stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(json.dumps({"key": key, "outputs": product_hashes()}))
+    stamp.write_text(json.dumps({"key": key, "outputs": output_tree_hashes()}))
 
 
 def wasm_pack_tools() -> list[str]:
@@ -820,8 +845,11 @@ def prepare_runtime_providers(fast=False, *, page_route: str | None = None,
                 run(command)
         bake_bundled_step()
 
+    provider_profile = "wasm-check" if fast else "release"
+    page_profile = cargo_profile or provider_profile
     include_page = (use_batched and page_route is not None
-                    and page_tools_tuple is not None and page_public is not None)
+                    and page_tools_tuple is not None and page_public is not None
+                    and page_profile == provider_profile)
 
     def run_root_lane(lane_env):
         if use_batched:
@@ -829,9 +857,8 @@ def prepare_runtime_providers(fast=False, *, page_route: str | None = None,
             packages = [pkg for _, _, pkg, _ in providers]
             if include_page:
                 packages.append("boardstudio-web")
-            profile = cargo_profile or ("wasm-check" if fast else "release")
             cargo_env = route_cargo_env(page_route if include_page else None, lane_env)
-            artifacts = cargo_wasm_batch(packages, profile=profile, env=cargo_env)
+            artifacts = cargo_wasm_batch(packages, profile=provider_profile, env=cargo_env)
             post_jobs = [
                 (lambda n=name, out=output, art=artifacts[pkg]:
                  bind_and_opt_provider(n, out, art, bindgen, wasm_opt=opt_tool))
@@ -899,7 +926,8 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
     def build_dx_route(route: str, *, env=None) -> Path:
         public = ROOT / f"target/dx/boardstudio-web/{profile}/web/public"
         dx_route = public.parent / ".boardstudio-route"
-        route_tag = f"{route}:{'bench' if bench else profile}"
+        tag = "bench" if bench else profile
+        route_tag = f"{route}:{tag}"
         dx_route.unlink(missing_ok=True)
         if public.exists():
             shutil.rmtree(public)
@@ -909,6 +937,7 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
         else:
             run(command, cwd=WEB)
         dx_route.write_text(route_tag)
+        _record_last_page(route, tag, public)
         return public
 
     if plain_tools and IN_OVERLAP_ENV not in os.environ:
@@ -925,6 +954,7 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
                 wasm_opt=plain_wasm_opt,
             ):
                 built_routes.add(routes[0])
+                _record_last_page(routes[0], "bench" if bench else profile, plain_public(routes[0]))
         elif release and not plain_tools and not reuse_page and routes:
             def build_first_release_route(lane_env):
                 build_dx_route(routes[0], env=lane_env)
@@ -936,23 +966,31 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
 
     for route in routes:
         dx_public = ROOT / f"target/dx/boardstudio-web/{profile}/web/public"
-        route_tag = f"{route}:{'bench' if bench else profile}"
+        tag = "bench" if bench else profile
+        route_tag = f"{route}:{tag}"
         if reuse_page:
-            candidate_plain = plain_public(route) if plain_tools else None
-            if candidate_plain is not None and (candidate_plain / "index.html").is_file():
-                public = candidate_plain
-            else:
+            recorded = _read_last_page(route, tag)
+            dx_route = dx_public.parent / ".boardstudio-route"
+            dx_valid = (dx_public / "index.html").is_file() and dx_route.is_file() and dx_route.read_text() == route_tag
+            candidate_plain = plain_public(route)
+            plain_valid = (candidate_plain / "index.html").is_file()
+            if recorded is not None and recorded == dx_public.resolve() and dx_valid:
                 public = dx_public
-                dx_route = public.parent / ".boardstudio-route"
-                if not (public / "index.html").is_file() or not (
-                        dx_route.is_file() and dx_route.read_text() == route_tag):
-                    raise FileNotFoundError(f"--reuse-page needs a prior {route_tag} page build at {public}")
+            elif recorded is not None and recorded == candidate_plain.resolve() and plain_valid:
+                public = candidate_plain
+            elif plain_tools and plain_valid:
+                public = candidate_plain
+            elif dx_valid:
+                public = dx_public
+            else:
+                raise FileNotFoundError(f"--reuse-page needs a prior {route_tag} page build at {dx_public}")
             print(f"build-web: reusing page {public}", flush=True)
         elif plain_tools:
             public = plain_public(route)
             if route not in built_routes:
                 artifact = cargo_page_artifact(profile=cargo_profile, route=route if release else None)
                 plain_page(route, plain_tools, public, artifact=artifact, wasm_opt=plain_wasm_opt)
+                _record_last_page(route, tag, public)
         else:
             public = dx_public
             if route not in built_routes:
@@ -1003,11 +1041,15 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"build-web: {error}", file=sys.stderr)
         return error.returncode if isinstance(error, subprocess.CalledProcessError) else 1
+    except BaseException:
+        _signal_active(signal.SIGTERM)
+        raise
     return 0
 
 
 def _stop_on_sigterm(signum, _frame):
-    _signal_active(signal.SIGTERM)
+    # Never acquire locks inside a signal handler: unwind via SystemExit so
+    # `_run_popen`, `_run_concurrent_lanes`, and `main` clean up children safely.
     raise SystemExit(128 + signum)
 
 
