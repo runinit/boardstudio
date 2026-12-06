@@ -1,5 +1,19 @@
 use super::*;
-use crate::mechanical_pair::reviewed_fingerprint;
+
+mod request;
+mod scene;
+mod source;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use request::plan_patch;
+use request::use_settings_request;
+use scene::SceneAssemblies;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use source::SETTINGS_RESOLVES;
+use source::{
+    AcceptedResolution, SnapshotKey, accepted_current, use_accepted_resolution,
+    use_admission_ready, use_projected_source,
+};
 
 /// The accepted snapshot a request was rendered from; stale requests are refused.
 /// The request scope with its snapshot token and revision, backed directly by
@@ -198,23 +212,6 @@ impl MechanicalSettingsState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct SnapshotKey {
-    scope: Scope,
-    token: SnapshotToken,
-    revision: u64,
-}
-
-impl SnapshotKey {
-    fn accepted(&self, runtime: &Runtime) -> Option<AcceptedSnapshot> {
-        // Read-only projection: clone only the accepted snapshot, not the
-        // whole `ReadModel`.
-        let accepted = runtime.with_model(|model| model.accepted.clone())?;
-        (accepted.token == self.token && accepted.document.revision == self.revision)
-            .then_some(accepted)
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum MechanicalState {
     Auto,
@@ -243,209 +240,6 @@ impl PartialEq for Source {
             && self.auto_ports == other.auto_ports
             && self.hole_loaded == other.hole_loaded
             && self.part_mounting == other.part_mounting
-    }
-}
-
-fn project_source(
-    runtime: &Runtime,
-    store: boardstudio_web_ui_model::AppStore,
-    key: &SnapshotKey,
-) -> Option<Source> {
-    let accepted = key.accepted(runtime)?;
-    let captured = captured_case_inputs_cached(&accepted, &key.scope).ok()?;
-    let effective = &captured.0;
-    let resolved = store.resolved_document_or(&accepted);
-    let configuration = effective.mechanical.clone().map(Rc::new);
-    let instance_id = key.scope.instance_id.as_deref();
-    let stored = &accepted.document;
-    let mechanical_state = if let Some(id) = instance_id {
-        let hardware = stored.hardware.as_ref()?;
-        let instance = hardware
-            .instances
-            .iter()
-            .find(|instance| instance.id == id)?;
-        if instance.mechanical.is_some()
-            || (configuration.is_some()
-                && instance.construction_ownership == MechanicalConstructionOwnership::Legacy
-                && (hardware.shared_construction.is_some()
-                    || hardware
-                        .instances
-                        .iter()
-                        .any(|member| member.mechanical.is_some())))
-        {
-            MechanicalState::Authored
-        } else if instance.mechanical_disabled || stored.mechanical_disabled {
-            MechanicalState::Disabled
-        } else {
-            MechanicalState::Auto
-        }
-    } else if stored.mechanical.is_some() {
-        MechanicalState::Authored
-    } else if stored.mechanical_disabled {
-        MechanicalState::Disabled
-    } else {
-        MechanicalState::Auto
-    };
-    let configuration = if instance_id.is_none() {
-        stored
-            .mechanical
-            .as_ref()
-            .filter(|config| config.board_id != key.scope.board_id)
-            .map(|config| Rc::new(config.clone()))
-            .or(configuration)
-    } else {
-        configuration
-    };
-    let outline_available = boardstudio_model::case_readiness::case_outline_available(
-        &resolved,
-        &accepted.scene,
-        &key.scope.board_id,
-    );
-    let configuration =
-        configuration.filter(|_| mechanical_state != MechanicalState::Auto || outline_available);
-    let preview = (mechanical_state == MechanicalState::Disabled)
-        .then(|| {
-            default_configuration(stored, &key.scope.board_id)
-                .ok()
-                .map(Rc::new)
-        })
-        .flatten();
-    Some(Source {
-        part_mounting: configuration
-            .as_ref()
-            .map_or_else(Vec::new, |config| {
-                part_mounting::part_mounting_rows(effective, &config.board_id)
-            })
-            .into(),
-        auto_ports: configuration
-            .as_ref()
-            .map_or_else(Vec::new, |config| auto_port_rows(effective, config))
-            .into(),
-        mechanical_state,
-        hole_loaded: false,
-        preview,
-        configuration,
-    })
-}
-
-struct AcceptedResolution {
-    settled: bool,
-    current: Option<Rc<MechanicalAssembly>>,
-    previous: Option<Rc<MechanicalAssembly>>,
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-thread_local! {
-    pub(super) static SETTINGS_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn use_accepted_resolution(
-    key: &Option<SnapshotKey>,
-    runtime: &Rc<Runtime>,
-    _workspace: Signal<Workspace>,
-) -> AcceptedResolution {
-    let runtime = runtime.clone();
-    let resolution = use_memo(use_reactive((key,), move |(key,)| {
-        let key = key?;
-        let accepted = key.accepted(&runtime)?;
-        #[cfg(test)]
-        SETTINGS_RESOLVES.with(|count| count.set(count.get() + 1));
-        runtime
-            .resolve_accepted_mechanical_settings(accepted, key.scope)
-            .ok()
-            .map(|(assembly, _)| assembly)
-    }))();
-    AcceptedResolution {
-        settled: true,
-        current: resolution,
-        previous: None,
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn use_accepted_resolution(
-    key: &Option<SnapshotKey>,
-    runtime: &Rc<Runtime>,
-    workspace: Signal<Workspace>,
-) -> AcceptedResolution {
-    let mut deferred = use_signal(|| None::<(SnapshotKey, Option<Rc<MechanicalAssembly>>)>);
-    let previous = use_hook(|| {
-        Rc::new(std::cell::RefCell::new(
-            None::<(Scope, Rc<MechanicalAssembly>)>,
-        ))
-    });
-    let warm = use_memo(use_reactive((key,), {
-        let runtime = runtime.clone();
-        move |(key,)| {
-            let key = key?;
-            let accepted = key.accepted(&runtime)?;
-            try_resolved_mechanical_cached(&accepted, &key.scope).map(|(assembly, _)| assembly)
-        }
-    }))();
-    let pending_key = key.as_ref().filter(|_| warm.is_none()).cloned();
-    let task = use_hook(|| Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>)));
-    let runtime = runtime.clone();
-    use_effect(use_reactive((&pending_key,), move |(pending_key,)| {
-        if let Some(task) = task.take() {
-            task.cancel();
-        }
-        let Some(key) = pending_key else {
-            return;
-        };
-        let runtime = runtime.clone();
-        task.set(Some(spawn(async move {
-            boardstudio_web_runtime::platform::yield_for_paint().await;
-            if *workspace.peek() != Workspace::Case || runtime.scope().as_ref() != Some(&key.scope)
-            {
-                return;
-            }
-            let Some(accepted) = key.accepted(&runtime) else {
-                return;
-            };
-            let assembly = runtime
-                .request_accepted_mechanical_settings(accepted, key.scope.clone())
-                .await
-                .ok();
-            if *workspace.peek() == Workspace::Case
-                && runtime.scope().as_ref() == Some(&key.scope)
-                && key.accepted(&runtime).is_some()
-            {
-                deferred.set(Some((key, assembly)));
-            }
-        })));
-    }));
-    let Some(key) = key else {
-        *previous.borrow_mut() = None;
-        return AcceptedResolution {
-            settled: false,
-            current: None,
-            previous: None,
-        };
-    };
-    // A completed miss also unblocks legacy admission, which can have no assembly.
-    let settled = warm.map(Some).or_else(|| {
-        deferred
-            .read()
-            .as_ref()
-            .filter(|(resolved, _)| resolved == key)
-            .map(|(_, assembly)| assembly.clone())
-    });
-    let current = settled.clone().flatten();
-    if let Some(assembly) = &current {
-        *previous.borrow_mut() = Some((key.scope.clone(), assembly.clone()));
-    }
-    let mut previous = previous.borrow_mut();
-    if previous
-        .as_ref()
-        .is_some_and(|(scope, _)| !scope.same_location(&key.scope))
-    {
-        previous.take();
-    }
-    AcceptedResolution {
-        settled: settled.is_some(),
-        current,
-        previous: previous.as_ref().map(|(_, assembly)| assembly.clone()),
     }
 }
 
@@ -479,42 +273,9 @@ pub fn use_mechanical_settings(
         crate::workspace::use_case_instance_current(store, store.instance_selection)();
     let request_sequence = case_state.request_sequence();
     let mut feedback = case_state.feedback();
-    let mut hole = use_signal(|| None::<Rc<PartDefinition>>);
-    let mut hole_error = use_signal(|| None::<String>);
-    let mut hole_loading = use_signal(|| false);
-    let retry_hole = use_callback(move |()| {
-        if *hole_loading.peek() || hole.peek().is_some() {
-            return;
-        }
-        hole_loading.set(true);
-        hole_error.set(None);
-        spawn(async move {
-            #[cfg(target_arch = "wasm32")]
-            boardstudio_web_runtime::platform::yield_for_paint().await;
-            match parts::load_mounting_hole_definition().await {
-                Ok(definition) => hole.set(Some(definition)),
-                Err(error) => hole_error.set(Some(error)),
-            }
-            hole_loading.set(false);
-        });
-    });
-    use_effect(move || retry_hole.call(()));
+    let hole = use_mounting_hole();
 
-    // Read-only projection: clone only the accepted snapshot plus the active
-    // board/instance ids, not the whole `ReadModel`.
-    let current = runtime.with_model(|model| {
-        model
-            .accepted
-            .clone()
-            .zip(runtime.scope())
-            .filter(|(accepted, scope)| {
-                scope.session_epoch == accepted.session_epoch
-                    && scope.document_id == accepted.document.id
-                    && scope.board_id == model.active_board_id
-                    && scope.instance_id == model.active_instance_id
-                    && accepted.scene.revision == accepted.document.revision
-            })
-    });
+    let current = accepted_current(&runtime);
     let feedback_scope = current.as_ref().map(|(_, scope)| scope.clone());
     use_effect(use_reactive((&feedback_scope,), move |_| {
         if !feedback.peek().is_empty() {
@@ -534,12 +295,9 @@ pub fn use_mechanical_settings(
         current: resolution,
         previous: previous_resolution,
     } = use_accepted_resolution(&key, &runtime, workspace);
-    let mut source = use_memo(use_reactive((&key,), {
-        let runtime = runtime.clone();
-        move |(key,)| project_source(&runtime, store, &key?)
-    }))();
+    let mut source = use_projected_source(&runtime, store, &key);
 
-    let hole_loaded = hole().is_some();
+    let hole_loaded = (hole.definition)().is_some();
     if let Some(source) = source.as_mut() {
         source.hole_loaded = hole_loaded;
     }
@@ -552,150 +310,27 @@ pub fn use_mechanical_settings(
             .is_some_and(|config| config.board_id == scope.board_id)
     });
     let admission_key = key.as_ref().filter(|_| resolution_settled).cloned();
-    let admission_ready = use_memo(use_reactive((&admission_key, &configured), {
-        let runtime = runtime.clone();
-        move |(key, configured)| {
-            let Some(key) = key else {
-                return false;
-            };
-            let Some(accepted) = key.accepted(&runtime) else {
-                return false;
-            };
-            let resolved = store.resolved_document_or(&accepted);
-            crate::case_generation_admission::is_ready_for_snapshot(
-                &accepted, &resolved, &key.scope, configured,
-            )
-        }
-    }))();
+    let admission_ready = use_admission_ready(&runtime, store, &admission_key, configured);
 
-    let saved = editable_revision.is_some();
-    let admitted = in_case && instance_current;
-    let editable = admitted && saved && quiet_model;
-
-    let scene = runtime.cad_scene();
-    let exact_scene = current.as_ref().and_then(|(accepted, scope)| {
-        scene.clone().filter(|scene| {
-            scene.is_exact() && scene.scope == *scope && scene.token == accepted.token
-        })
-    });
-    let display_scene = current.as_ref().and_then(|(_, scope)| {
-        scene.clone().filter(|scene| {
-            crate::case_generation_lifecycle::same_owner_completed_scene_for_display(
-                scene.fidelity,
-                &scene.scope,
-                scope,
-            )
-        })
-    });
-    let previous_geometry = current
-        .as_ref()
-        .zip(display_scene.as_ref())
-        .is_some_and(|((accepted, _), scene)| scene.token != accepted.token)
-        || (resolution.is_none() && previous_resolution.is_some());
-    let current_assembly = resolution.clone().or_else(|| {
-        exact_scene
-            .as_ref()
-            .and_then(|scene| scene.mechanical.clone())
-    });
-    let display_assembly = display_scene
-        .as_ref()
-        .and_then(|scene| scene.mechanical.clone())
-        .or(previous_resolution);
+    let gate = EditGate {
+        in_case,
+        admitted: in_case && instance_current,
+        saved: editable_revision.is_some(),
+        quiet: quiet_model,
+    };
+    let assemblies = SceneAssemblies::project(
+        current.as_ref(),
+        runtime.cad_scene(),
+        resolution.clone(),
+        previous_resolution,
+    );
     let internal_gasket = configuration
         .as_ref()
         .is_some_and(|config| config.internal_gasket.is_some());
-    let rows = project_scene_rows(
-        display_assembly.as_deref(),
-        current_assembly.as_deref(),
-        internal_gasket,
-        previous_geometry,
-    )
-    .unwrap_or_default();
-    let suggested: Rc<[Mount]> = current_assembly
-        .as_ref()
-        .map(|assembly| assembly.suggested_mounts.clone())
-        .unwrap_or_default()
-        .into();
-    let suggested_suspension: Rc<[Mount]> = current_assembly
-        .as_ref()
-        .map(|assembly| assembly.suggested_suspension_mounts.clone())
-        .unwrap_or_default()
-        .into();
-    let commit: ScopedCommit = use_scoped_commit(runtime.clone());
-    // Stable across renders: `commit`, `hole` and `feedback` are hook-owned
-    // handles, and the body re-reads live runtime state per request.
-    let on_request = use_callback({
-        let runtime = runtime.clone();
-        move |request: MechanicalSettingsRequest| {
-            let field = Some(request.field_id.as_str());
-            let result = (|| {
-                // Read-only projection: clone only the accepted snapshot,
-                // not the whole `ReadModel`.
-                let accepted = runtime
-                    .with_model(|model| model.accepted.clone())
-                    .ok_or("No accepted keyboard.")?;
-                if matches!(
-                    request.edit,
-                    MechanicalSettingsEdit::Change(MechanicalSettingsPatch::InitializeClosures)
-                ) {
-                    if !request.identity.matches_snapshot(&accepted) {
-                        return Err(
-                            "The keyboard changed; review the settings and try again.".into()
-                        );
-                    }
-                    let hole_def = hole
-                        .peek()
-                        .clone()
-                        .ok_or("Mounting-hole catalogue definition is not loaded yet.")?;
-                    runtime
-                        .sync_pcb_mount_requirements(
-                            request.identity.scope.clone(),
-                            accepted.token,
-                            accepted.document.revision,
-                            (*hole_def).clone(),
-                        )
-                        .map(|_| ())?;
-                    return Ok(());
-                }
-                let resolver = plan_patch(&request, hole.peek().clone(), &accepted)?;
-                let scoped = request.identity.clone();
-                let scope = request.identity.scope.clone();
-                let (live, stale) = if is_reviewed_link(&request.edit) {
-                    // Reviewed link/mirror actions stay admitted across unrelated
-                    // edits: document-scoped commit, fingerprint already checked.
-                    (
-                        LiveOwner::document(Some(&scope)),
-                        "The Case scope changed since this pair action was submitted; review it again.",
-                    )
-                } else {
-                    (
-                        LiveOwner::snapshot(Some(&scope)),
-                        "The keyboard changed; review the settings and try again.",
-                    )
-                };
-                commit
-                    .commit_or_report(&scoped, live, stale, "mechanical-settings", field, || {
-                        resolver
-                    })
-                    .map(|_| ())
-            })();
-            let (state, message) = match result {
-                Ok(_) => (MechanicalSettingsFeedbackState::Landed, None),
-                Err(message) => (MechanicalSettingsFeedbackState::Failed, Some(message)),
-            };
-            if runtime.scope().as_ref() == Some(&request.identity.scope) {
-                feedback.set(Rc::from([MechanicalSettingsFeedback {
-                    request_id: request.request_id,
-                    field_id: request.field_id,
-                    state,
-                    message,
-                }]));
-            }
-        }
-    });
+    let on_request = use_settings_request(&runtime, hole.definition, feedback);
 
     let generation_ready = current.as_ref().is_some_and(|(accepted, _)| {
-        admitted
+        gate.admitted
             && (!configured
                 || resolution.as_ref().is_some_and(|assembly| {
                     !assembly.generation_blocked
@@ -724,85 +359,20 @@ pub fn use_mechanical_settings(
         }
     });
 
-    let active = current.filter(|_| in_case).zip(source).map(|((accepted, scope), source)| {
-        let mismatch = configuration
-            .as_ref()
-            .filter(|config| config.board_id != scope.board_id)
-            .map(|config| {
-                accepted
-                    .document
-                    .boards
-                    .iter()
-                    .find(|board| board.id == config.board_id)
-                    .map_or_else(|| config.board_id.clone(), |board| board.name.clone())
-            });
-        let supports = current_assembly
-            .as_deref()
-            .or(display_assembly.as_deref())
-            .into_iter()
-            .flat_map(|assembly| assembly.gasket_supports.iter());
-        let supports_previous = current_assembly.is_none() && previous_geometry;
-        let gasket_supports: Vec<_> = supports
-            .cloned()
-            .map(|support| MechanicalGasketSupportRow {
-                support,
-                is_previous: supports_previous,
-            })
-            .collect();
-        let identity = ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision);
-        let disabled_reason = (!editable)
-            .then(|| {
-                if !in_case {
-                    "Mechanical settings are available in the Case workspace."
-                } else if !admitted {
-                    "Wait for physical assembly selection before changing mechanical settings."
-                } else if !saved {
-                    "Wait for the accepted document to finish opening or recover it before editing mechanical settings."
-                } else {
-                    "Finish or cancel the active edit before changing mechanical settings."
-                }
-                .to_owned()
-            })
-            .or_else(|| {
-                mismatch.as_ref().map(|_| {
-                    "Show the configured board before changing its mechanical settings.".to_owned()
-                })
-            });
-        let status = MechanicalEditStatus {
-            identity,
-            editable: editable && mismatch.is_none(),
-            disabled_reason,
-            mismatch,
-            transport: accepted
-                .document
-                .hardware
-                .as_ref()
-                .map_or(HardwareTransport::None, |hardware| hardware.transport),
-            request_sequence,
-            on_request,
-        };
-        let scene_data = MechanicalSceneData {
-            layers: rows.layers.into(),
-            gasket_supports: gasket_supports.into(),
-            fit_parts: rows.fit_parts.into(),
-            fit_parts_resolved: current_assembly.is_some(),
-            hardware_mounts: rows.hardware_mounts.into(),
-            suggested_mounts: suggested,
-            suggested_suspension_mounts: suggested_suspension,
-            findings: current_assembly
-                .as_ref()
-                .map(|assembly| assembly.diagnostics.clone())
-                .unwrap_or_default()
-                .into(),
-            quick_fixes: current_assembly
-                .as_ref()
-                .map(|assembly| assembly.dfm_quick_fixes.clone())
-                .unwrap_or_default()
-                .into(),
-            assembly: current_assembly.clone(),
-        };
-        (status, source, extract_profile_port.clone(), scene_data)
-    });
+    let active = current
+        .filter(|_| in_case)
+        .zip(source)
+        .map(|((accepted, scope), source)| {
+            let status = gate.status(
+                &accepted,
+                &scope,
+                configuration.as_deref(),
+                request_sequence,
+                on_request,
+            );
+            let scene_data = assemblies.scene_data(internal_gasket);
+            (status, source, extract_profile_port.clone(), scene_data)
+        });
 
     let (status, source_data, extract_profile, scene_data) = match active {
         Some((status, source, extract, scene)) => {
@@ -818,12 +388,110 @@ pub fn use_mechanical_settings(
         extract_profile,
         scene: scene_data,
         feedback,
-        hole_error: hole_error(),
-        retry_hole,
+        hole_error: (hole.error)(),
+        retry_hole: hole.retry,
         resolution_settled,
-        hole: hole(),
+        hole: (hole.definition)(),
         on_select_layer,
         on_show_finding,
+    }
+}
+
+/// Mounting-hole catalogue definition, loaded after paint and retryable.
+struct MountingHole {
+    definition: Signal<Option<Rc<PartDefinition>>>,
+    error: Signal<Option<String>>,
+    retry: EventHandler<()>,
+}
+
+fn use_mounting_hole() -> MountingHole {
+    let mut hole = use_signal(|| None::<Rc<PartDefinition>>);
+    let mut hole_error = use_signal(|| None::<String>);
+    let mut hole_loading = use_signal(|| false);
+    let retry_hole = use_callback(move |()| {
+        if *hole_loading.peek() || hole.peek().is_some() {
+            return;
+        }
+        hole_loading.set(true);
+        hole_error.set(None);
+        spawn(async move {
+            #[cfg(target_arch = "wasm32")]
+            boardstudio_web_runtime::platform::yield_for_paint().await;
+            match parts::load_mounting_hole_definition().await {
+                Ok(definition) => hole.set(Some(definition)),
+                Err(error) => hole_error.set(Some(error)),
+            }
+            hole_loading.set(false);
+        });
+    });
+    use_effect(move || retry_hole.call(()));
+    MountingHole {
+        definition: hole,
+        error: hole_error,
+        retry: retry_hole,
+    }
+}
+
+/// Whether the panel may submit edits this render, and why not.
+#[derive(Clone, Copy)]
+struct EditGate {
+    in_case: bool,
+    admitted: bool,
+    saved: bool,
+    quiet: bool,
+}
+
+impl EditGate {
+    fn status(
+        self,
+        accepted: &AcceptedSnapshot,
+        scope: &Scope,
+        configuration: Option<&MechanicalConfiguration>,
+        request_sequence: CopyValue<u64>,
+        on_request: EventHandler<MechanicalSettingsRequest>,
+    ) -> MechanicalEditStatus {
+        let mismatch = configuration
+            .filter(|config| config.board_id != scope.board_id)
+            .map(|config| {
+                accepted
+                    .document
+                    .boards
+                    .iter()
+                    .find(|board| board.id == config.board_id)
+                    .map_or_else(|| config.board_id.clone(), |board| board.name.clone())
+            });
+        let editable = self.admitted && self.saved && self.quiet;
+        let disabled_reason = (!editable)
+            .then(|| {
+                if !self.in_case {
+                    "Mechanical settings are available in the Case workspace."
+                } else if !self.admitted {
+                    "Wait for physical assembly selection before changing mechanical settings."
+                } else if !self.saved {
+                    "Wait for the accepted document to finish opening or recover it before editing mechanical settings."
+                } else {
+                    "Finish or cancel the active edit before changing mechanical settings."
+                }
+                .to_owned()
+            })
+            .or_else(|| {
+                mismatch.as_ref().map(|_| {
+                    "Show the configured board before changing its mechanical settings.".to_owned()
+                })
+            });
+        MechanicalEditStatus {
+            identity: ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision),
+            editable: editable && mismatch.is_none(),
+            disabled_reason,
+            mismatch,
+            transport: accepted
+                .document
+                .hardware
+                .as_ref()
+                .map_or(HardwareTransport::None, |hardware| hardware.transport),
+            request_sequence,
+            on_request,
+        }
     }
 }
 
@@ -848,93 +516,4 @@ fn extract_port(runtime: &Rc<Runtime>) -> MechanicalProfileExtractionPort {
             runtime.extract_mechanical_profile(source, mappings, 0.005)
         })
     }))
-}
-
-/// Whether `edit` is a reviewed link/mirror pair action: admitted by its
-/// reviewed fingerprint across unrelated edits instead of the snapshot.
-pub(super) fn is_reviewed_link(edit: &MechanicalSettingsEdit) -> bool {
-    let change = match edit {
-        MechanicalSettingsEdit::Change(change) => change,
-        MechanicalSettingsEdit::Reviewed { change, .. } => change,
-    };
-    matches!(
-        change,
-        MechanicalSettingsPatch::RejoinFeatureMember { .. }
-            | MechanicalSettingsPatch::LinkMirrorPair { .. }
-    )
-}
-
-/// Validate the request against the accepted snapshot and plan its resolver.
-/// Reviewed link/mirror pair actions admit their reviewed fingerprint across
-/// unrelated edits; every other patch requires the exact snapshot the panel was
-/// projected from, checked via [`ScopedOwner::matches_snapshot`].
-pub(super) fn plan_patch(
-    request: &MechanicalSettingsRequest,
-    hole: Option<Rc<PartDefinition>>,
-    accepted: &AcceptedSnapshot,
-) -> Result<EditResolver, String> {
-    let identity = &request.identity;
-    let (change, review) = match &request.edit {
-        MechanicalSettingsEdit::Change(change) => (change, None),
-        MechanicalSettingsEdit::Reviewed {
-            change,
-            fingerprint,
-        } => (change, Some(fingerprint)),
-    };
-    if is_reviewed_link(&request.edit) {
-        let current =
-            reviewed_fingerprint(&accepted.document, &accepted.scene.board_contours, change)?;
-        if review != Some(&current) {
-            return Err(
-                "The reviewed inputs changed since this pair action was submitted; review it again."
-                    .into(),
-            );
-        }
-    } else if !identity.matches_snapshot(accepted) {
-        return Err("The keyboard changed; review the settings and try again.".into());
-    }
-    let (target, owner) = match &identity.scope.instance_id {
-        Some(id) => (
-            MechanicalTarget::Instance {
-                instance_id: id.clone(),
-            },
-            id.clone(),
-        ),
-        None => (
-            MechanicalTarget::Board {
-                board_id: identity.scope.board_id.clone(),
-            },
-            identity.scope.board_id.clone(),
-        ),
-    };
-    // The mounting-hole template travels only with edits Core projects into
-    // generated PCB holes. Ordinary settings edits carry `None` so they can
-    // never adopt holes as a side effect; adoption runs through closure
-    // actions and `Runtime::sync_pcb_mount_requirements`.
-    let mounting_hole = requires_projection(change)
-        .then_some(hole)
-        .flatten()
-        .map(|definition| Box::new((*definition).clone()));
-    let edit = MechanicalEdit {
-        target,
-        change: change.clone(),
-        mounting_hole,
-    };
-    let resolver = EditResolver::new("mechanical-settings", move |accepted: &AcceptedSnapshot| {
-        match evaluate_edit(&accepted.document, &accepted.scene.board_contours, &edit) {
-            Ok(MechanicalEditDisposition::Unchanged) => return Resolution::Unchanged,
-            Ok(MechanicalEditDisposition::Retire) => {
-                return Resolution::Retire("The mechanical target is no longer available.".into());
-            }
-            // A malformed value stays a Core edit error: submitting lets Core report it.
-            Ok(MechanicalEditDisposition::Changed) | Err(_) => {}
-        }
-        Resolution::submit(
-            vec![owner.clone()],
-            EditOperation::ApplyMechanicalEdit {
-                edit: Box::new(edit.clone()),
-            },
-        )
-    });
-    Ok(resolver)
 }
