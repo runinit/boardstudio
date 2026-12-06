@@ -150,20 +150,30 @@ impl View<'_> {
         }
     }
 
+    pub(super) fn key_highlight(&self, matrix_id: &str, row: u32, column: u32) -> Vec<String> {
+        self.member_of(matrix_id, row, column)
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn is_local_part(&self, matrix_id: &str, row: u32, column: u32) -> bool {
+        self.member_of(matrix_id, row, column)
+            .is_some_and(|member| {
+                self.exception(MirroredItemKind::Part, member)
+                    == Some(MirroredExceptionState::Local)
+            })
+    }
+
     /// The anchor frame item for row/column/key chains: the anchor key this
     /// matrix follows, with its Follow subset. `None` when unanchored.
     pub(super) fn anchor_frame_item(&self) -> Option<RelationItem> {
         let anchor = self.matrix.anchor.as_ref()?;
-        let highlight: Vec<String> = self
-            .member_of(&anchor.matrix_id, anchor.row, anchor.column)
-            .map(str::to_owned)
-            .into_iter()
-            .collect();
         Some(item(
             "Anchor frame",
             Self::anchor_key_text(anchor),
             Some(self.anchor_target(anchor)),
-            highlight,
+            self.key_highlight(&anchor.matrix_id, anchor.row, anchor.column),
         ))
     }
 
@@ -194,10 +204,7 @@ impl View<'_> {
                         row: part.row,
                         column: part.column,
                     }),
-                    self.member_of(&part.matrix_id, part.row, part.column)
-                        .map(str::to_owned)
-                        .into_iter()
-                        .collect(),
+                    self.key_highlight(&part.matrix_id, part.row, part.column),
                 )
             })
             .collect()
@@ -276,38 +283,8 @@ impl View<'_> {
             .layouts
             .iter()
             .find(|layout| layout.matrix_ids.contains(&self.matrix.id))?;
-        for pair in &self.document.mirrored_pairs {
-            let (
-                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(source_id),
-                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(dest_id),
-            ) = (&pair.source, &pair.destination)
-            else {
-                continue;
-            };
-            let prefix = boardstudio_model::mirrored_half::mirrored_matrix_id_prefix(&pair.id);
-            let (partner_layout_id, partner_matrix_id) = if owner.id == *source_id {
-                (dest_id.as_str(), format!("{prefix}{}", self.matrix.id))
-            } else if owner.id == *dest_id {
-                let Some(source_matrix_id) = self.matrix.id.strip_prefix(&prefix) else {
-                    continue;
-                };
-                (source_id.as_str(), source_matrix_id.to_owned())
-            } else {
-                continue;
-            };
-            if let Some(partner_layout) = self
-                .document
-                .layouts
-                .iter()
-                .find(|layout| layout.id == partner_layout_id)
-                && let Some(partner_matrix) = self
-                    .document
-                    .matrices
-                    .iter()
-                    .find(|matrix| matrix.id == partner_matrix_id)
-            {
-                return Some((partner_layout, partner_matrix));
-            }
+        if let Some(pair_partner) = self.mirrored_pair_partner(&owner.id) {
+            return Some(pair_partner);
         }
         let partner = match &owner.mirror_link {
             Some(link) => self
@@ -327,6 +304,46 @@ impl View<'_> {
             link.and_then(|link| link.partner_matrix(&self.matrix.id)) == Some(matrix.id.as_str())
         })?;
         Some((partner, matrix))
+    }
+
+    fn mirrored_pair_partner(
+        &self,
+        owner_id: &str,
+    ) -> Option<(&boardstudio_model::model::Layout, &Matrix)> {
+        for pair in &self.document.mirrored_pairs {
+            let (
+                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(source_id),
+                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(dest_id),
+            ) = (&pair.source, &pair.destination)
+            else {
+                continue;
+            };
+            let prefix = boardstudio_model::mirrored_half::mirrored_matrix_id_prefix(&pair.id);
+            let (partner_layout_id, partner_matrix_id) = if owner_id == *source_id {
+                (dest_id.as_str(), format!("{prefix}{}", self.matrix.id))
+            } else if owner_id == *dest_id {
+                let Some(source_matrix_id) = self.matrix.id.strip_prefix(&prefix) else {
+                    continue;
+                };
+                (source_id.as_str(), source_matrix_id.to_owned())
+            } else {
+                continue;
+            };
+            let partner_layout = self
+                .document
+                .layouts
+                .iter()
+                .find(|layout| layout.id == partner_layout_id)?;
+            if let Some(partner_matrix) = self
+                .document
+                .matrices
+                .iter()
+                .find(|matrix| matrix.id == partner_matrix_id)
+            {
+                return Some((partner_layout, partner_matrix));
+            }
+        }
+        None
     }
 
     pub(super) fn column_context(&self, column: u32) -> TreeContext {
@@ -534,14 +551,27 @@ impl View<'_> {
     }
 
     pub(super) fn matrix(&self) -> MatrixRelations {
-        let matrix = self.matrix;
         let keys = self.all_keys();
+        let all = self.members(|_, _| true);
+        let mut structure = self.matrix_frame_structure(&keys, &all);
+        self.push_matrix_anchor_items(&mut structure, &all);
+        self.push_matrix_dependants_and_overlay(&mut structure, &all);
+        self.push_matrix_layout_structure(&mut structure, &keys, &all);
+        MatrixRelations {
+            structure,
+            departures: self.matrix_departures(),
+            constraints: self.constraints_touching(&all),
+            selection_note: None,
+        }
+    }
+
+    fn matrix_frame_structure(&self, keys: &[AggregatedKey], all: &[String]) -> Vec<RelationItem> {
+        let matrix = self.matrix;
         let size = key_state_summary(keys.iter().map(|key| key.state), |enabled| {
             format!("{} × {}, {} keys", matrix.rows, matrix.columns, enabled)
         });
-        let all = self.members(|_, _| true);
         let mut structure = vec![
-            item("Matrix", size, None, all.clone()),
+            item("Matrix", size, None, all.to_vec()),
             item(
                 "Pitch",
                 format!("{} × {} mm", mm(matrix.pitch.x), mm(matrix.pitch.y)),
@@ -571,87 +601,80 @@ impl View<'_> {
             Some(Mirror::Y) => structure.push(item("Mirror", "Y".into(), None, vec![])),
             _ => {}
         }
+        structure
+    }
+
+    fn push_matrix_anchor_items(&self, structure: &mut Vec<RelationItem>, all: &[String]) {
         // The anchor frame comes first in kernel order: an anchored matrix
         // derives its world frame from its anchor key, then follows it. An
         // aggregate anchor derives one combined frame from N part poses, so
         // the chain names one entry per part from Core-published values only.
-        if let Some(anchor) = &matrix.anchor {
-            let matrix_context = Some(TreeContext::Matrix {
-                matrix_id: matrix.id.clone(),
-            });
-            match anchor.aggregate.as_ref() {
-                None => {
-                    structure.push(parameter(
-                        "Anchor",
-                        Self::anchor_key_text(anchor),
-                        matrix_context,
-                        all.clone(),
-                    ));
-                    let mut follows = Self::anchor_key_text(anchor);
-                    if let Some(member) =
-                        self.member_of(&anchor.matrix_id, anchor.row, anchor.column)
-                        && self.exception(MirroredItemKind::Part, member)
-                            == Some(MirroredExceptionState::Local)
-                    {
-                        follows.push_str("; the anchor key is Local and holds its final pose");
-                    }
-                    structure.push(item(
-                        "Follows",
-                        follows,
-                        Some(self.anchor_target(anchor)),
-                        self.member_of(&anchor.matrix_id, anchor.row, anchor.column)
-                            .map(str::to_owned)
-                            .into_iter()
-                            .collect(),
-                    ));
-                }
-                Some(aggregate) => {
-                    let members: Vec<String> = aggregate
-                        .parts
-                        .iter()
-                        .filter_map(|part| self.member_of(&part.matrix_id, part.row, part.column))
-                        .map(str::to_owned)
-                        .collect();
-                    if let Some(kind_text) = Self::aggregate_kind_text(anchor) {
-                        structure.push(parameter("Anchor", kind_text, matrix_context, all.clone()));
-                    }
-                    for part in &aggregate.parts {
-                        structure.push(item(
-                            "Anchor part",
-                            Self::anchor_part_text(&part.matrix_id, part.row, part.column),
-                            Some(TreeContext::Key {
-                                matrix_id: part.matrix_id.clone(),
-                                row: part.row,
-                                column: part.column,
-                            }),
-                            self.member_of(&part.matrix_id, part.row, part.column)
-                                .map(str::to_owned)
-                                .into_iter()
-                                .collect(),
-                        ));
-                    }
-                    let mut follows = Self::follow_text(&anchor.follow);
-                    let mut local: Vec<String> = aggregate
-                        .parts
-                        .iter()
-                        .filter(|part| {
-                            self.member_of(&part.matrix_id, part.row, part.column)
-                                .is_some_and(|member| {
-                                    self.exception(MirroredItemKind::Part, member)
-                                        == Some(MirroredExceptionState::Local)
-                                })
-                        })
-                        .map(|part| Self::anchor_part_text(&part.matrix_id, part.row, part.column))
-                        .collect();
-                    local.sort();
-                    local.dedup();
-                    for text in local {
-                        follows.push_str(&format!("; {text} is Local and holds its final pose"));
-                    }
-                    structure.push(item("Follows", follows, None, members));
-                }
+        let Some(anchor) = &self.matrix.anchor else {
+            return;
+        };
+        let matrix_context = Some(TreeContext::Matrix {
+            matrix_id: self.matrix.id.clone(),
+        });
+        let Some(aggregate) = anchor.aggregate.as_ref() else {
+            structure.push(parameter(
+                "Anchor",
+                Self::anchor_key_text(anchor),
+                matrix_context,
+                all.to_vec(),
+            ));
+            let mut follows = Self::anchor_key_text(anchor);
+            if self.is_local_part(&anchor.matrix_id, anchor.row, anchor.column) {
+                follows.push_str("; the anchor key is Local and holds its final pose");
             }
+            structure.push(item(
+                "Follows",
+                follows,
+                Some(self.anchor_target(anchor)),
+                self.key_highlight(&anchor.matrix_id, anchor.row, anchor.column),
+            ));
+            return;
+        };
+        if let Some(kind_text) = Self::aggregate_kind_text(anchor) {
+            structure.push(parameter("Anchor", kind_text, matrix_context, all.to_vec()));
         }
+        for part in &aggregate.parts {
+            structure.push(item(
+                "Anchor part",
+                Self::anchor_part_text(&part.matrix_id, part.row, part.column),
+                Some(TreeContext::Key {
+                    matrix_id: part.matrix_id.clone(),
+                    row: part.row,
+                    column: part.column,
+                }),
+                self.key_highlight(&part.matrix_id, part.row, part.column),
+            ));
+        }
+        let members: Vec<String> = aggregate
+            .parts
+            .iter()
+            .filter_map(|part| self.member_of(&part.matrix_id, part.row, part.column))
+            .map(str::to_owned)
+            .collect();
+        let mut follows = Self::follow_text(&anchor.follow);
+        let mut local: Vec<String> = aggregate
+            .parts
+            .iter()
+            .filter(|part| self.is_local_part(&part.matrix_id, part.row, part.column))
+            .map(|part| Self::anchor_part_text(&part.matrix_id, part.row, part.column))
+            .collect();
+        local.sort();
+        local.dedup();
+        for text in local {
+            follows.push_str(&format!("; {text} is Local and holds its final pose"));
+        }
+        structure.push(item("Follows", follows, None, members));
+    }
+
+    fn push_matrix_dependants_and_overlay(
+        &self,
+        structure: &mut Vec<RelationItem>,
+        all: &[String],
+    ) {
         for dependant in self.dependants() {
             structure.push(item(
                 "Followed by",
@@ -662,12 +685,12 @@ impl View<'_> {
                 self.scene_members(&dependant.id),
             ));
         }
-        match self.exception(MirroredItemKind::Matrix, &matrix.id) {
+        match self.exception(MirroredItemKind::Matrix, &self.matrix.id) {
             Some(MirroredExceptionState::Local) => structure.push(item(
                 "Local matrix",
                 "keeps its own dimensions and layout; its anchor stays detached".into(),
                 None,
-                all.clone(),
+                all.to_vec(),
             )),
             Some(MirroredExceptionState::Omitted) => structure.push(item(
                 "Omitted matrix",
@@ -677,83 +700,75 @@ impl View<'_> {
             )),
             None => {}
         }
+    }
+
+    fn push_matrix_layout_structure(
+        &self,
+        structure: &mut Vec<RelationItem>,
+        keys: &[AggregatedKey],
+        all: &[String],
+    ) {
+        let matrix = self.matrix;
+        let uniform_across = |count: u32, format: &dyn Fn(u32) -> String| {
+            uniform_or_varies((0..count).map(format).collect())
+        };
         // Shared values across the matrix, or "Varies" when members disagree.
         // No per-key value is presented as universal.
-        let spreads: Vec<String> = (1..matrix.columns)
-            .map(|column| self.spread_text(column))
-            .collect();
         structure.push(item(
             "Column spread",
             if matrix.columns <= 1 {
                 "no spread (single column)".to_owned()
             } else {
-                uniform_or_varies(spreads)
+                uniform_or_varies((1..matrix.columns).map(|c| self.spread_text(c)).collect())
             },
             None,
-            all.clone(),
+            all.to_vec(),
         ));
         structure.push(item(
             "Column stagger",
-            uniform_or_varies(
-                (0..matrix.columns)
-                    .map(|column| format!("{} mm", mm(self.stagger(column))))
-                    .collect(),
-            ),
+            uniform_across(matrix.columns, &|c| format!("{} mm", mm(self.stagger(c)))),
             None,
-            all.clone(),
+            all.to_vec(),
         ));
         structure.push(item(
             "Column splay",
-            uniform_or_varies(
-                (0..matrix.columns)
-                    .map(|column| format!("{}°", mm(self.column_turn(column).0)))
-                    .collect(),
-            ),
+            uniform_across(matrix.columns, &|c| {
+                format!("{}°", mm(self.column_turn(c).0))
+            }),
             None,
-            all.clone(),
+            all.to_vec(),
         ));
         structure.push(item(
             "Column rotation",
-            uniform_or_varies(
-                (0..matrix.columns)
-                    .map(|column| format!("{}°", mm(self.column_turn(column).1)))
-                    .collect(),
-            ),
+            uniform_across(matrix.columns, &|c| {
+                format!("{}°", mm(self.column_turn(c).1))
+            }),
             None,
-            all.clone(),
+            all.to_vec(),
         ));
-        let paddings: Vec<String> = (1..matrix.rows).map(|row| self.padding_text(row)).collect();
         structure.push(item(
             "Row padding",
             if matrix.rows <= 1 {
                 "no padding (single row)".to_owned()
             } else {
-                uniform_or_varies(paddings)
+                uniform_or_varies((1..matrix.rows).map(|r| self.padding_text(r)).collect())
             },
             None,
-            all.clone(),
+            all.to_vec(),
         ));
         structure.push(item(
             "Row shift",
-            uniform_or_varies(
-                (0..matrix.rows)
-                    .map(|row| offset_text(self.row_stored_shift(row)))
-                    .collect(),
-            ),
+            uniform_across(matrix.rows, &|r| offset_text(self.row_stored_shift(r))),
             None,
-            all.clone(),
+            all.to_vec(),
         ));
         structure.push(item(
             "Row bend",
-            uniform_or_varies(
-                (0..matrix.rows)
-                    .map(|row| bend_text(self.row_stored_bend(row)))
-                    .collect(),
-            ),
+            uniform_across(matrix.rows, &|r| bend_text(self.row_stored_bend(r))),
             None,
-            all.clone(),
+            all.to_vec(),
         ));
-        push_key_carry_items(&mut structure, &keys, &all);
+        push_key_carry_items(structure, keys, all);
         for column in 0..matrix.columns {
             let members = self.members(|_, c| c == column);
             if self.stagger(column) != 0.0 {
@@ -777,8 +792,10 @@ impl View<'_> {
             Some((layout, _)) => item("Linked half", layout.name.clone(), None, vec![]),
             None => item("Linked half", "Independent".into(), None, vec![]),
         });
+    }
 
-        let mut departures = Vec::new();
+    fn matrix_departures(&self) -> Vec<Departure> {
+        let matrix = self.matrix;
         let rows = (0..matrix.rows)
             .filter(|row| self.row_offset(*row) != ZERO)
             .count();
@@ -800,27 +817,21 @@ impl View<'_> {
             .iter()
             .filter(|companion| companion.mode == MatrixCompanionMode::Authored)
             .count();
-        for (parameter, count) in [
+        [
             ("Rows with an offset", rows),
             ("Columns with an offset", columns),
             ("Keys with a local offset or rotation", local),
             ("Authored companions", authored),
-        ] {
-            if count > 0 {
-                departures.push(Departure {
-                    parameter: parameter.to_owned(),
-                    value: count.to_string(),
-                    target: None,
-                    highlight: vec![],
-                    actions: vec![],
-                });
-            }
-        }
-        MatrixRelations {
-            structure,
-            departures,
-            constraints: self.constraints_touching(&all),
-            selection_note: None,
-        }
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(parameter, count)| Departure {
+            parameter: parameter.to_owned(),
+            value: count.to_string(),
+            target: None,
+            highlight: vec![],
+            actions: vec![],
+        })
+        .collect()
     }
 }

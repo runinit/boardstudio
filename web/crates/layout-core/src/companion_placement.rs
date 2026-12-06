@@ -43,6 +43,259 @@ fn item_tweak(pair: &MirroredPair, source_id: &str) -> Option<MirroredCompanionT
     }
 }
 
+enum SelectionScope<'a> {
+    Matrix {
+        matrix_id: &'a str,
+        row: Option<u32>,
+        column: Option<u32>,
+    },
+    Component {
+        matrix_id: Option<&'a str>,
+        row: Option<u32>,
+        column: Option<u32>,
+    },
+}
+
+struct PairMatch<'a> {
+    pair: &'a MirroredPair,
+    targets: Vec<CompanionPlacementTarget>,
+    eligible: Vec<CompanionLink>,
+    disabled_reason: Option<&'static str>,
+}
+
+fn selection_scope(context: &objects::TreeContext) -> Option<SelectionScope<'_>> {
+    match context {
+        objects::TreeContext::Matrix { matrix_id } => Some(SelectionScope::Matrix {
+            matrix_id: matrix_id.as_str(),
+            row: None,
+            column: None,
+        }),
+        objects::TreeContext::Row { matrix_id, row } => Some(SelectionScope::Matrix {
+            matrix_id: matrix_id.as_str(),
+            row: Some(*row),
+            column: None,
+        }),
+        objects::TreeContext::Column { matrix_id, column } => Some(SelectionScope::Matrix {
+            matrix_id: matrix_id.as_str(),
+            row: None,
+            column: Some(*column),
+        }),
+        objects::TreeContext::Key {
+            matrix_id,
+            row,
+            column,
+        } => Some(SelectionScope::Matrix {
+            matrix_id: matrix_id.as_str(),
+            row: Some(*row),
+            column: Some(*column),
+        }),
+        objects::TreeContext::Component {
+            matrix_id,
+            row,
+            column,
+            ..
+        } => Some(SelectionScope::Component {
+            matrix_id: matrix_id.as_deref(),
+            row: *row,
+            column: *column,
+        }),
+        _ => None,
+    }
+}
+
+/// The selection may name the derived mirror side: resolve to the
+/// authored source matrix and keep pairs that project it.
+fn pair_source_matrix<'a>(
+    document: &'a ProjectDoc,
+    pair: &MirroredPair,
+    selected_matrix_id: &str,
+) -> Option<&'a boardstudio_model::model::Matrix> {
+    let source_matrix_id =
+        match mirrored_half::pair_matrix_derivation(document, pair, selected_matrix_id) {
+            Some((source, _)) => source.to_owned(),
+            None => selected_matrix_id.to_owned(),
+        };
+    document
+        .matrices
+        .iter()
+        .find(|matrix| matrix.id == source_matrix_id)
+        .filter(|matrix| mirrored_half::owns_matrix(document, &pair.source, matrix))
+}
+
+fn item_targets(links: &[CompanionLink]) -> Vec<CompanionPlacementTarget> {
+    links
+        .iter()
+        .map(|link| CompanionPlacementTarget::Item {
+            item_kind: MirroredItemKind::Part,
+            mirror_id: link.mirror_id.clone(),
+        })
+        .collect()
+}
+
+fn match_matrix_pair<'a>(
+    document: &ProjectDoc,
+    pair: &'a MirroredPair,
+    matrix_id: &str,
+    row: Option<u32>,
+    column: Option<u32>,
+) -> Option<PairMatch<'a>> {
+    pair_source_matrix(document, pair, matrix_id)?;
+    let (eligible, disabled_reason) =
+        companion_links_for_selection(document, pair, matrix_id, row, column);
+    if eligible.is_empty() && disabled_reason.is_none() {
+        return None;
+    }
+    let targets = match (row, column) {
+        (Some(_), Some(_)) => item_targets(&eligible),
+        (Some(row), None) => vec![CompanionPlacementTarget::Row {
+            matrix_id: matrix_id.to_owned(),
+            row,
+        }],
+        (None, Some(column)) => vec![CompanionPlacementTarget::Column {
+            matrix_id: matrix_id.to_owned(),
+            column,
+        }],
+        (None, None) => vec![CompanionPlacementTarget::Matrix {
+            matrix_id: matrix_id.to_owned(),
+        }],
+    };
+    Some(PairMatch {
+        pair,
+        targets,
+        eligible,
+        disabled_reason,
+    })
+}
+
+fn resolve_pair_part_source<'a>(
+    document: &'a ProjectDoc,
+    pair: &'a MirroredPair,
+    part_id: &'a str,
+) -> Option<&'a str> {
+    if let Some((source_id, _)) = mirrored_half::pair_derivation(document, pair, part_id) {
+        Some(source_id)
+    } else if mirrored_half::owns_part(document, &pair.source, part_id) {
+        Some(part_id)
+    } else {
+        None
+    }
+}
+
+fn match_component_pair<'a>(
+    document: &ProjectDoc,
+    pair: &'a MirroredPair,
+    selected_parts: &[String],
+    matrix_id: Option<&str>,
+    row: Option<u32>,
+    column: Option<u32>,
+) -> Option<PairMatch<'a>> {
+    let mut eligible = Vec::new();
+    let mut targets = Vec::new();
+    let mut disabled_reason = None;
+    for part_id in selected_parts {
+        let Some(source_id) = resolve_pair_part_source(document, pair, part_id) else {
+            continue;
+        };
+        if let Some(reason) = boardstudio_core_mirrored_half::companion_placement_disabled_reason(
+            document, &pair.id, source_id,
+        ) {
+            disabled_reason = Some(reason);
+            continue;
+        }
+        if !is_matrix_companion(document, pair, source_id) {
+            continue;
+        }
+        let mirror_id = mirrored_half::mirrored_part_id(document, pair, source_id);
+        if !eligible
+            .iter()
+            .any(|existing: &CompanionLink| existing.mirror_id == mirror_id)
+        {
+            eligible.push(CompanionLink {
+                source_id: source_id.to_owned(),
+                mirror_id: mirror_id.clone(),
+            });
+            targets.push(CompanionPlacementTarget::Item {
+                item_kind: MirroredItemKind::Part,
+                mirror_id,
+            });
+        }
+    }
+    if let (Some(matrix_id), Some(row), Some(column)) = (matrix_id, row, column)
+        && targets.is_empty()
+    {
+        let (cell_links, cell_reason) =
+            companion_links_for_selection(document, pair, matrix_id, Some(row), Some(column));
+        eligible = cell_links;
+        targets.extend(item_targets(&eligible));
+        disabled_reason = disabled_reason.or(cell_reason);
+    }
+    if targets.is_empty() && disabled_reason.is_none() {
+        return None;
+    }
+    Some(PairMatch {
+        pair,
+        targets,
+        eligible,
+        disabled_reason,
+    })
+}
+
+fn build_companion_projection(
+    model: &ReadModel,
+    document: &ProjectDoc,
+    snapshot_token: boardstudio_application::SnapshotToken,
+    selected: &objects::ScopedTreeContext,
+    context_generation: u64,
+    matched: &PairMatch<'_>,
+) -> inspector::CompanionPlacementProjection {
+    let default_mode = pair_default_mode(document, matched.pair);
+    let modes: Vec<_> = if matched.eligible.is_empty() {
+        vec![default_mode]
+    } else {
+        matched
+            .eligible
+            .iter()
+            .map(|link| {
+                if item_tweak(matched.pair, &link.source_id).is_some() {
+                    MirroredCompanionMode::LiteralMirrorWithTweak
+                } else {
+                    default_mode
+                }
+            })
+            .collect()
+    };
+    let first_mode = modes.first().copied();
+    let mixed_mode = modes.iter().any(|mode| Some(*mode) != first_mode);
+    let tweaks: Vec<_> = matched
+        .eligible
+        .iter()
+        .map(|link| item_tweak(matched.pair, &link.source_id))
+        .collect();
+    let first_tweak = tweaks.first().copied().unwrap_or(None);
+    let mixed_tweak = tweaks.iter().any(|tweak| *tweak != first_tweak);
+    inspector::CompanionPlacementProjection {
+        owner: inspector::CompanionPlacementOwner {
+            scope: selected.scope.clone(),
+            context: selected.clone(),
+            selected_part_ids: model.selected_part_ids.clone(),
+            snapshot_token,
+            revision: document.revision,
+            context_generation,
+        },
+        pair_id: matched.pair.id.clone(),
+        targets: matched.targets.clone(),
+        mode: if mixed_mode { None } else { first_mode },
+        mixed_mode,
+        tweak: if mixed_tweak { None } else { first_tweak },
+        mixed_tweak,
+        disabled_reason: if matched.eligible.is_empty() {
+            matched.disabled_reason
+        } else {
+            None
+        },
+    }
+}
+
 pub fn companion_placement_projection(
     model: &ReadModel,
     selected: Option<&objects::ScopedTreeContext>,
@@ -54,200 +307,41 @@ pub fn companion_placement_projection(
     }
     let snapshot = model.accepted.as_ref()?;
     let document = &snapshot.document;
-    let component_context = matches!(&selected.context, objects::TreeContext::Component { .. });
-    let (matrix_id, row, column) = match &selected.context {
-        objects::TreeContext::Matrix { matrix_id } => (Some(matrix_id.as_str()), None, None),
-        objects::TreeContext::Row { matrix_id, row } => {
-            (Some(matrix_id.as_str()), Some(*row), None)
-        }
-        objects::TreeContext::Column { matrix_id, column } => {
-            (Some(matrix_id.as_str()), None, Some(*column))
-        }
-        objects::TreeContext::Key {
-            matrix_id,
-            row,
-            column,
-        } => (Some(matrix_id.as_str()), Some(*row), Some(*column)),
-        objects::TreeContext::Component {
-            matrix_id,
-            row,
-            column,
-            ..
-        } => (matrix_id.as_deref(), *row, *column),
-        _ => return None,
-    };
-
-    let mut matches = Vec::new();
-    for pair in &document.mirrored_pairs {
-        if let Some(matrix_id) = matrix_id.filter(|_| !component_context) {
-            // The selection may name the derived mirror side: resolve to the
-            // authored source matrix and keep pairs that project it.
-            let source_matrix_id =
-                match mirrored_half::pair_matrix_derivation(document, pair, matrix_id) {
-                    Some((source, _)) => source.to_owned(),
-                    None => matrix_id.to_owned(),
-                };
-            let Some(source_matrix) = document
-                .matrices
-                .iter()
-                .find(|matrix| matrix.id == source_matrix_id)
-            else {
-                continue;
-            };
-            if !mirrored_half::owns_matrix(document, &pair.source, source_matrix) {
-                continue;
-            }
-            let (target, key) = match (row, column) {
-                (Some(row), Some(column)) => (None, Some((row, column))),
-                (Some(row), None) => (
-                    Some(CompanionPlacementTarget::Row {
-                        matrix_id: matrix_id.to_owned(),
-                        row,
-                    }),
-                    None,
-                ),
-                (None, Some(column)) => (
-                    Some(CompanionPlacementTarget::Column {
-                        matrix_id: matrix_id.to_owned(),
-                        column,
-                    }),
-                    None,
-                ),
-                (None, None) => (
-                    Some(CompanionPlacementTarget::Matrix {
-                        matrix_id: matrix_id.to_owned(),
-                    }),
-                    None,
-                ),
-            };
-            let (eligible, disabled_reason) =
-                companion_links_for_selection(document, pair, matrix_id, row, column);
-            if eligible.is_empty() && disabled_reason.is_none() {
-                continue;
-            }
-            let targets = if key.is_some() {
-                eligible
-                    .iter()
-                    .map(|link| CompanionPlacementTarget::Item {
-                        item_kind: MirroredItemKind::Part,
-                        mirror_id: link.mirror_id.clone(),
-                    })
-                    .collect()
-            } else {
-                target.into_iter().collect()
-            };
-            matches.push((pair, targets, eligible, disabled_reason));
-        } else {
-            let selected_parts = &model.selected_part_ids;
-            let mut eligible = Vec::new();
-            let mut targets = Vec::new();
-            let mut disabled_reason = None;
-            for part_id in selected_parts {
-                let source_id = if let Some((source_id, _)) =
-                    mirrored_half::pair_derivation(document, pair, part_id)
-                {
-                    source_id
-                } else if mirrored_half::owns_part(document, &pair.source, part_id) {
-                    part_id.as_str()
-                } else {
-                    continue;
-                };
-                if let Some(reason) =
-                    boardstudio_core_mirrored_half::companion_placement_disabled_reason(
-                        document, &pair.id, source_id,
-                    )
-                {
-                    disabled_reason = Some(reason);
-                    continue;
-                }
-                if !is_matrix_companion(document, pair, source_id) {
-                    continue;
-                }
-                let mirror_id = mirrored_half::mirrored_part_id(document, pair, source_id);
-                if !eligible
-                    .iter()
-                    .any(|existing: &CompanionLink| existing.mirror_id == mirror_id)
-                {
-                    eligible.push(CompanionLink {
-                        source_id: source_id.to_owned(),
-                        mirror_id: mirror_id.clone(),
-                    });
-                    targets.push(CompanionPlacementTarget::Item {
-                        item_kind: MirroredItemKind::Part,
-                        mirror_id,
-                    });
-                }
-            }
-            if let (Some(matrix_id), Some(row), Some(column)) = (matrix_id, row, column)
-                && targets.is_empty()
-            {
-                let (cell_links, cell_reason) = companion_links_for_selection(
-                    document,
-                    pair,
-                    matrix_id,
-                    Some(row),
-                    Some(column),
-                );
-                eligible = cell_links;
-                targets.extend(eligible.iter().map(|link| CompanionPlacementTarget::Item {
-                    item_kind: MirroredItemKind::Part,
-                    mirror_id: link.mirror_id.clone(),
-                }));
-                disabled_reason = disabled_reason.or(cell_reason);
-            }
-            if !targets.is_empty() || disabled_reason.is_some() {
-                matches.push((pair, targets, eligible, disabled_reason));
-            }
-        }
-    }
-    let [(pair, targets, eligible, disabled_reason)] = matches.as_slice() else {
+    let scope = selection_scope(&selected.context)?;
+    let matches: Vec<_> = document
+        .mirrored_pairs
+        .iter()
+        .filter_map(|pair| match scope {
+            SelectionScope::Matrix {
+                matrix_id,
+                row,
+                column,
+            } => match_matrix_pair(document, pair, matrix_id, row, column),
+            SelectionScope::Component {
+                matrix_id,
+                row,
+                column,
+            } => match_component_pair(
+                document,
+                pair,
+                &model.selected_part_ids,
+                matrix_id,
+                row,
+                column,
+            ),
+        })
+        .collect();
+    let [matched] = matches.as_slice() else {
         return None;
     };
-    let default_mode = pair_default_mode(document, pair);
-    let modes: Vec<_> = if eligible.is_empty() {
-        vec![default_mode]
-    } else {
-        eligible
-            .iter()
-            .map(|link| {
-                if item_tweak(pair, &link.source_id).is_some() {
-                    MirroredCompanionMode::LiteralMirrorWithTweak
-                } else {
-                    default_mode
-                }
-            })
-            .collect()
-    };
-    let first_mode = modes.first().copied();
-    let mixed_mode = modes.iter().any(|mode| Some(*mode) != first_mode);
-    let tweaks: Vec<_> = eligible
-        .iter()
-        .map(|link| item_tweak(pair, &link.source_id))
-        .collect();
-    let first_tweak = tweaks.first().copied().unwrap_or(None);
-    let mixed_tweak = tweaks.iter().any(|tweak| *tweak != first_tweak);
-    let snapshot_token = snapshot.token;
-    Some(inspector::CompanionPlacementProjection {
-        owner: inspector::CompanionPlacementOwner {
-            scope: selected.scope.clone(),
-            context: selected.clone(),
-            selected_part_ids: model.selected_part_ids.clone(),
-            snapshot_token,
-            revision: document.revision,
-            context_generation,
-        },
-        pair_id: pair.id.clone(),
-        targets: targets.clone(),
-        mode: if mixed_mode { None } else { first_mode },
-        mixed_mode,
-        tweak: if mixed_tweak { None } else { first_tweak },
-        mixed_tweak,
-        disabled_reason: if eligible.is_empty() {
-            *disabled_reason
-        } else {
-            None
-        },
-    })
+    Some(build_companion_projection(
+        model,
+        document,
+        snapshot.token,
+        selected,
+        context_generation,
+        matched,
+    ))
 }
 
 pub fn companion_links_for_selection(
@@ -257,19 +351,7 @@ pub fn companion_links_for_selection(
     row: Option<u32>,
     column: Option<u32>,
 ) -> (Vec<CompanionLink>, Option<&'static str>) {
-    // The selection may name the derived mirror side: resolve to the
-    // authored source matrix and keep pairs that project it.
-    let source_matrix_id =
-        match mirrored_half::pair_matrix_derivation(document, pair, selected_matrix_id) {
-            Some((source, _)) => source.to_owned(),
-            None => selected_matrix_id.to_owned(),
-        };
-    let Some(matrix) = document
-        .matrices
-        .iter()
-        .find(|matrix| matrix.id == source_matrix_id)
-        .filter(|matrix| mirrored_half::owns_matrix(document, &pair.source, matrix))
-    else {
+    let Some(matrix) = pair_source_matrix(document, pair, selected_matrix_id) else {
         return (Vec::new(), None);
     };
     let mut links = Vec::new();

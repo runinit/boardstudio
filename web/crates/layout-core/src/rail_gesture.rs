@@ -162,15 +162,21 @@ pub fn placement_current(matrix: &Matrix, parameter: PlacementParameter) -> Plac
     }
 }
 
+fn format_mm2(point: Vec2) -> String {
+    format!("X {:.2}, Y {:.2} mm", point.x, point.y)
+}
+
+fn delta_mm2(start: Vec2, end: Vec2) -> FeedbackDelta {
+    FeedbackDelta::Mm2(end.x - start.x, end.y - start.y)
+}
+
 /// The committed value text for a placement result ("Spread 28.57 mm" is the name plus this).
 pub fn format_placement_value(value: PlacementValue) -> String {
     match value {
         PlacementValue::Stagger(v) | PlacementValue::Spread(v) | PlacementValue::Padding(v) => {
             format!("{v:.2} mm")
         }
-        PlacementValue::Offset(v) | PlacementValue::Shift(v) => {
-            format!("X {:.2}, Y {:.2} mm", v.x, v.y)
-        }
+        PlacementValue::Offset(v) | PlacementValue::Shift(v) => format_mm2(v),
         PlacementValue::Bend(v) => format!("{v:.1}°"),
     }
 }
@@ -181,9 +187,7 @@ fn placement_delta(start: PlacementValue, end: PlacementValue) -> FeedbackDelta 
         (V::Stagger(a), V::Stagger(b))
         | (V::Spread(a), V::Spread(b))
         | (V::Padding(a), V::Padding(b)) => FeedbackDelta::Mm(b - a),
-        (V::Offset(a), V::Offset(b)) | (V::Shift(a), V::Shift(b)) => {
-            FeedbackDelta::Mm2(b.x - a.x, b.y - a.y)
-        }
+        (V::Offset(a), V::Offset(b)) | (V::Shift(a), V::Shift(b)) => delta_mm2(a, b),
         (V::Bend(a), V::Bend(b)) => FeedbackDelta::Deg(b - a),
         _ => FeedbackDelta::Text(String::new()),
     }
@@ -340,6 +344,244 @@ fn set_matrix(matrix: Matrix) -> EditOperation {
     }
 }
 
+fn set_matrix_origin(matrix: &Matrix, origin: Vec2) -> EditOperation {
+    let mut next = matrix.clone();
+    next.origin = origin;
+    set_matrix(next)
+}
+
+fn set_matrix_rotation(matrix: &Matrix, rotation: f64) -> EditOperation {
+    let mut next = matrix.clone();
+    next.rotation = Some(rotation);
+    set_matrix(next)
+}
+
+fn sample_placement(
+    matrix: &Matrix,
+    parameter: PlacementParameter,
+    basis: &SceneBasis,
+    input: &RailInput<'_>,
+) -> RailPreview {
+    let snap = input.drag_snap(
+        matrix.pitch,
+        matches!(parameter, PlacementParameter::Stagger { .. }),
+        basis,
+    );
+    let start = placement_current(matrix, parameter);
+    let end = gesture_value(basis, parameter, start, input.world_delta, snap);
+    RailPreview {
+        operation: placement_operation(&matrix.id, parameter, end),
+        value: format_placement_value(end),
+        delta: placement_delta(start, end),
+        guide: None,
+    }
+}
+
+fn sample_origin_splay(
+    matrix: &Matrix,
+    column: u32,
+    swing: bool,
+    column_base: Vec2,
+    start_origin: Vec2,
+    input: &RailInput<'_>,
+) -> RailPreview {
+    let (world, guide) = snap_world_origin(input.point, matrix, column_base, input);
+    let change = if swing {
+        MatrixSplayChange::OriginSwing { world: Some(world) }
+    } else {
+        MatrixSplayChange::Origin { world: Some(world) }
+    };
+    RailPreview {
+        operation: EditOperation::SetMatrixSplay {
+            matrix_id: matrix.id.clone(),
+            column,
+            change,
+        },
+        value: format_mm2(world),
+        delta: delta_mm2(start_origin, world),
+        guide,
+    }
+}
+
+fn sample_splay_angle(
+    matrix: &Matrix,
+    column: u32,
+    origin: Vec2,
+    start_angle: f64,
+    affect: &MatrixSplayAffect,
+    input: &RailInput<'_>,
+) -> RailPreview {
+    let start = stored_angle(matrix, column, affect);
+    let turned = sweep(origin, start_angle, input.point, mirrored(matrix));
+    let angle = if input.alt {
+        start + turned
+    } else {
+        (start + turned).round()
+    };
+    RailPreview {
+        operation: EditOperation::SetMatrixSplay {
+            matrix_id: matrix.id.clone(),
+            column,
+            change: MatrixSplayChange::Angle {
+                angle,
+                affect: affect.clone(),
+            },
+        },
+        value: format!("{angle:.1}°"),
+        delta: FeedbackDelta::Deg(angle - start),
+        guide: None,
+    }
+}
+
+fn sample_matrix_move(
+    matrix: &Matrix,
+    anchor: Option<MatrixDragAnchor>,
+    input: &RailInput<'_>,
+) -> Option<RailPreview> {
+    let origin = solve_matrix_origin(matrix, anchor, input.world_delta);
+    // A drag outside every Follow direction changes nothing.
+    (origin != matrix.origin).then(|| RailPreview {
+        operation: set_matrix_origin(matrix, origin),
+        value: format_mm2(origin),
+        delta: delta_mm2(matrix.origin, origin),
+        guide: None,
+    })
+}
+
+fn sample_matrix_rotate(
+    matrix: &Matrix,
+    anchor: Option<MatrixDragAnchor>,
+    center: Vec2,
+    start_angle: f64,
+    input: &RailInput<'_>,
+) -> Option<RailPreview> {
+    let current = matrix.rotation.unwrap_or(0.0);
+    let rotation = solve_matrix_rotation(
+        current,
+        anchor.is_none_or(|a| a.follow.rotation),
+        sweep(center, start_angle, input.point, mirrored(matrix)),
+    )?;
+    let rotation = if input.alt {
+        rotation
+    } else {
+        rotation.round()
+    };
+    Some(RailPreview {
+        operation: set_matrix_rotation(matrix, rotation),
+        value: format!("{rotation:.1}°"),
+        delta: FeedbackDelta::Deg(rotation - current),
+        guide: None,
+    })
+}
+
+fn sweep_part_rotation(
+    center: Vec2,
+    start_angle: f64,
+    start_rotation: f64,
+    input: &RailInput<'_>,
+) -> (f64, String, FeedbackDelta) {
+    let rotation = round_half(
+        start_rotation + sweep(center, start_angle, input.point, false),
+        input.alt,
+    );
+    (
+        rotation,
+        format!("{rotation:.1}°"),
+        FeedbackDelta::Deg(rotation - start_rotation),
+    )
+}
+
+fn part_axis_parameter(
+    axis: PartAxis,
+    anchor: &PartAnchor,
+) -> Option<(PlacementParameter, PlacementValue)> {
+    match axis {
+        PartAxis::Spread => Some((
+            PlacementParameter::ColumnSpread {
+                column: anchor.column,
+            },
+            PlacementValue::Spread(anchor.spread),
+        )),
+        PartAxis::Stagger => Some((
+            PlacementParameter::Stagger {
+                column: anchor.column,
+            },
+            PlacementValue::Stagger(anchor.stagger),
+        )),
+        PartAxis::Offset => Some((
+            PlacementParameter::ColumnOffset {
+                column: anchor.column,
+            },
+            PlacementValue::Offset(anchor.offset),
+        )),
+        PartAxis::Rotation => None,
+    }
+}
+
+fn part_anchor_value_change(end: PlacementValue) -> Option<PartAnchorValueChange> {
+    match end {
+        PlacementValue::Spread(v) => Some(PartAnchorValueChange::Spread(v)),
+        PlacementValue::Stagger(v) => Some(PartAnchorValueChange::Stagger(v)),
+        PlacementValue::Offset(v) => Some(PartAnchorValueChange::Offset(v)),
+        _ => None,
+    }
+}
+
+fn sample_part_value(
+    part_id: &str,
+    axis: PartAxis,
+    anchor: &PartAnchor,
+    base_rotation: f64,
+    center: Vec2,
+    start_angle: f64,
+    input: &RailInput<'_>,
+) -> Option<RailPreview> {
+    let (value, delta, change) = if let Some((parameter, start)) = part_axis_parameter(axis, anchor)
+    {
+        let basis = part_placement_basis(base_rotation, anchor.splay);
+        let snap = input.drag_snap(input.pitch, matches!(axis, PartAxis::Stagger), &basis);
+        let end = gesture_value(&basis, parameter, start, input.world_delta, snap);
+        let change = part_anchor_value_change(end)?;
+        (
+            format_placement_value(end),
+            placement_delta(start, end),
+            change,
+        )
+    } else {
+        let (rotation, value, delta) =
+            sweep_part_rotation(center, start_angle, anchor.rotation, input);
+        (value, delta, PartAnchorValueChange::Rotation(rotation))
+    };
+    Some(RailPreview {
+        operation: EditOperation::SetPartAnchorValues {
+            part_id: part_id.to_owned(),
+            change,
+        },
+        value,
+        delta,
+        guide: None,
+    })
+}
+
+fn sample_part_rotate(
+    part_id: &str,
+    center: Vec2,
+    start_angle: f64,
+    start_rotation: f64,
+    input: &RailInput<'_>,
+) -> RailPreview {
+    let (rotation, value, delta) = sweep_part_rotation(center, start_angle, start_rotation, input);
+    RailPreview {
+        operation: EditOperation::SetPartRotation {
+            part_id: part_id.to_owned(),
+            rotation,
+        },
+        value,
+        delta,
+        guide: None,
+    }
+}
+
 impl RailGesture {
     /// The matrix or part this gesture edits.
     pub fn target_id(&self) -> &str {
@@ -355,33 +597,12 @@ impl RailGesture {
 
     /// The preview a pointer sample proposes, or `None` when it proposes nothing.
     pub fn sample(&self, input: &RailInput<'_>) -> Option<RailPreview> {
-        let preview = |operation, value: String, delta| {
-            Some(RailPreview {
-                operation,
-                value,
-                delta,
-                guide: None,
-            })
-        };
         match self {
             Self::Placement {
                 matrix,
                 parameter,
                 basis,
-            } => {
-                let snap = input.drag_snap(
-                    matrix.pitch,
-                    matches!(parameter, PlacementParameter::Stagger { .. }),
-                    basis,
-                );
-                let start = placement_current(matrix, *parameter);
-                let end = gesture_value(basis, *parameter, start, input.world_delta, snap);
-                preview(
-                    placement_operation(&matrix.id, *parameter, end),
-                    format_placement_value(end),
-                    placement_delta(start, end),
-                )
-            }
+            } => Some(sample_placement(matrix, *parameter, basis, input)),
             Self::Splay {
                 matrix,
                 column,
@@ -390,112 +611,32 @@ impl RailGesture {
                 swing,
                 affect,
                 column_base,
-            } => {
-                if *swing {
-                    let (world, guide) =
-                        snap_world_origin(input.point, matrix, *column_base, input);
-                    let delta = FeedbackDelta::Mm2(world.x - origin.x, world.y - origin.y);
-                    let operation = EditOperation::SetMatrixSplay {
-                        matrix_id: matrix.id.clone(),
-                        column: *column,
-                        change: MatrixSplayChange::OriginSwing { world: Some(world) },
-                    };
-                    return Some(RailPreview {
-                        operation,
-                        value: format!("X {:.2}, Y {:.2} mm", world.x, world.y),
-                        delta,
-                        guide,
-                    });
-                }
-                let start = stored_angle(matrix, *column, affect);
-                let turned = sweep(*origin, *start_angle, input.point, mirrored(matrix));
-                let angle = if input.alt {
-                    start + turned
-                } else {
-                    (start + turned).round()
-                };
-                let operation = EditOperation::SetMatrixSplay {
-                    matrix_id: matrix.id.clone(),
-                    column: *column,
-                    change: MatrixSplayChange::Angle {
-                        angle,
-                        affect: affect.clone(),
-                    },
-                };
-                Some(RailPreview {
-                    operation,
-                    value: format!("{angle:.1}°"),
-                    delta: FeedbackDelta::Deg(angle - start),
-                    guide: None,
-                })
-            }
+            } => Some(if *swing {
+                sample_origin_splay(matrix, *column, true, *column_base, *origin, input)
+            } else {
+                sample_splay_angle(matrix, *column, *origin, *start_angle, affect, input)
+            }),
             Self::Origin {
                 matrix,
                 column,
                 swing,
                 column_base,
                 start_origin,
-            } => {
-                let (world, guide) = snap_world_origin(input.point, matrix, *column_base, input);
-                let change = if *swing {
-                    MatrixSplayChange::OriginSwing { world: Some(world) }
-                } else {
-                    MatrixSplayChange::Origin { world: Some(world) }
-                };
-                let operation = EditOperation::SetMatrixSplay {
-                    matrix_id: matrix.id.clone(),
-                    column: *column,
-                    change,
-                };
-                Some(RailPreview {
-                    operation,
-                    value: format!("X {:.2}, Y {:.2} mm", world.x, world.y),
-                    delta: FeedbackDelta::Mm2(world.x - start_origin.x, world.y - start_origin.y),
-                    guide,
-                })
-            }
-            Self::MatrixMove { matrix, anchor } => {
-                let origin = solve_matrix_origin(matrix, *anchor, input.world_delta);
-                // A drag outside every Follow direction changes nothing.
-                (origin != matrix.origin).then(|| {
-                    let mut next = matrix.clone();
-                    next.origin = origin;
-                    RailPreview {
-                        operation: set_matrix(next),
-                        value: format!("X {:.2}, Y {:.2} mm", origin.x, origin.y),
-                        delta: FeedbackDelta::Mm2(
-                            origin.x - matrix.origin.x,
-                            origin.y - matrix.origin.y,
-                        ),
-                        guide: None,
-                    }
-                })
-            }
+            } => Some(sample_origin_splay(
+                matrix,
+                *column,
+                *swing,
+                *column_base,
+                *start_origin,
+                input,
+            )),
+            Self::MatrixMove { matrix, anchor } => sample_matrix_move(matrix, *anchor, input),
             Self::MatrixRotate {
                 matrix,
                 anchor,
                 center,
                 start_angle,
-            } => {
-                let rotation = solve_matrix_rotation(
-                    matrix.rotation.unwrap_or(0.0),
-                    anchor.is_none_or(|a| a.follow.rotation),
-                    sweep(*center, *start_angle, input.point, mirrored(matrix)),
-                )?;
-                let rotation = if input.alt {
-                    rotation
-                } else {
-                    rotation.round()
-                };
-                let mut next = matrix.clone();
-                next.rotation = Some(rotation);
-                Some(RailPreview {
-                    operation: set_matrix(next),
-                    value: format!("{rotation:.1}°"),
-                    delta: FeedbackDelta::Deg(rotation - matrix.rotation.unwrap_or(0.0)),
-                    guide: None,
-                })
-            }
+            } => sample_matrix_rotate(matrix, *anchor, *center, *start_angle, input),
             Self::PartValue {
                 part_id,
                 axis,
@@ -503,87 +644,27 @@ impl RailGesture {
                 base_rotation,
                 center,
                 start_angle,
-            } => {
-                let (value, delta, change) = match axis {
-                    PartAxis::Rotation => {
-                        let rotation = round_half(
-                            anchor.rotation + sweep(*center, *start_angle, input.point, false),
-                            input.alt,
-                        );
-                        (
-                            format!("{rotation:.1}°"),
-                            FeedbackDelta::Deg(rotation - anchor.rotation),
-                            PartAnchorValueChange::Rotation(rotation),
-                        )
-                    }
-                    axis => {
-                        let basis = part_placement_basis(*base_rotation, anchor.splay);
-                        let snap =
-                            input.drag_snap(input.pitch, matches!(axis, PartAxis::Stagger), &basis);
-                        let (parameter, start) = match axis {
-                            PartAxis::Spread => (
-                                PlacementParameter::ColumnSpread {
-                                    column: anchor.column,
-                                },
-                                PlacementValue::Spread(anchor.spread),
-                            ),
-                            PartAxis::Stagger => (
-                                PlacementParameter::Stagger {
-                                    column: anchor.column,
-                                },
-                                PlacementValue::Stagger(anchor.stagger),
-                            ),
-                            _ => (
-                                PlacementParameter::ColumnOffset {
-                                    column: anchor.column,
-                                },
-                                PlacementValue::Offset(anchor.offset),
-                            ),
-                        };
-                        let end = gesture_value(&basis, parameter, start, input.world_delta, snap);
-                        let change = match end {
-                            PlacementValue::Spread(v) => PartAnchorValueChange::Spread(v),
-                            PlacementValue::Stagger(v) => PartAnchorValueChange::Stagger(v),
-                            PlacementValue::Offset(v) => PartAnchorValueChange::Offset(v),
-                            _ => return None,
-                        };
-                        (
-                            format_placement_value(end),
-                            placement_delta(start, end),
-                            change,
-                        )
-                    }
-                };
-                Some(RailPreview {
-                    operation: EditOperation::SetPartAnchorValues {
-                        part_id: part_id.clone(),
-                        change,
-                    },
-                    value,
-                    delta,
-                    guide: None,
-                })
-            }
+            } => sample_part_value(
+                part_id,
+                *axis,
+                anchor,
+                *base_rotation,
+                *center,
+                *start_angle,
+                input,
+            ),
             Self::PartRotate {
                 part_id,
                 center,
                 start_angle,
                 start_rotation,
-            } => {
-                let rotation = round_half(
-                    start_rotation + sweep(*center, *start_angle, input.point, false),
-                    input.alt,
-                );
-                Some(RailPreview {
-                    operation: EditOperation::SetPartRotation {
-                        part_id: part_id.clone(),
-                        rotation,
-                    },
-                    value: format!("{rotation:.1}°"),
-                    delta: FeedbackDelta::Deg(rotation - start_rotation),
-                    guide: None,
-                })
-            }
+            } => Some(sample_part_rotate(
+                part_id,
+                *center,
+                *start_angle,
+                *start_rotation,
+                input,
+            )),
         }
     }
 }
@@ -689,11 +770,7 @@ impl RailNudge {
             }
             Self::MatrixMove { anchor } => {
                 let origin = solve_matrix_origin(matrix, *anchor, delta);
-                (origin != matrix.origin).then(|| {
-                    let mut next = matrix.clone();
-                    next.origin = origin;
-                    set_matrix(next)
-                })
+                (origin != matrix.origin).then(|| set_matrix_origin(matrix, origin))
             }
             Self::MatrixRotate => {
                 if delta.x == 0.0 {
@@ -704,9 +781,7 @@ impl RailNudge {
                     matrix.anchor.as_ref().is_none_or(|a| a.follow.rotation),
                     degrees,
                 )?;
-                let mut next = matrix.clone();
-                next.rotation = Some(rotation);
-                Some(set_matrix(next))
+                Some(set_matrix_rotation(matrix, rotation))
             }
         }
     }
