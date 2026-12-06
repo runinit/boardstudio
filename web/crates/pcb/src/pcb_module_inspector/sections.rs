@@ -1,10 +1,8 @@
-use super::types::{ConstituentAction, ModuleDraftCtx, SupportDraft, vik_signals};
+use super::types::{ModuleDraftCtx, SupportDraft, vik_signals};
 use boardstudio_model::model::{
-    Board, EditOperation, EmbeddedCircuit, MechanicalPcbHole, ModuleAttachment, ModuleConnection,
-    ModuleDefinition, ModuleSupport, ModuleSupportGeometry, PhysicalBoardInstance, Side, VikRole,
-    VikSignal,
+    MechanicalPcbHole, ModuleAttachment, ModuleConnection, ModuleDefinition, ModuleSupport,
+    ModuleSupportGeometry, MountedModule, ProjectDoc, Side, VikRole, VikSignal,
 };
-use boardstudio_web_ui_model::state::ComponentPlacementAction;
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
 };
@@ -31,12 +29,20 @@ pub(super) struct SupportsSectionInput {
 
 pub(super) fn render_placement_fields(
     ctx: ModuleDraftCtx,
-    boards: Vec<Board>,
-    instances: Vec<PhysicalBoardInstance>,
-    instance_options: Vec<(String, String)>,
+    draft: &MountedModule,
+    document: &ProjectDoc,
 ) -> Element {
-    let draft = ctx.draft();
     let editable = ctx.editable;
+    let instances = document
+        .hardware
+        .as_ref()
+        .map(|hardware| hardware.instances.clone())
+        .unwrap_or_default();
+    let instance_options: Vec<_> = instances
+        .iter()
+        .filter(|instance| instance.board_id == draft.host_board_id)
+        .map(|instance| (instance.id.clone(), instance.name.clone()))
+        .collect();
     rsx! {
         SelectField::<String> {
             label: "Host board",
@@ -55,7 +61,7 @@ pub(super) fn render_placement_fields(
                     }
                 });
             },
-            options: boards
+            options: document.boards
                 .iter()
                 .map(|board| (board.id.clone(), board.name.clone()))
                 .collect(),
@@ -69,17 +75,13 @@ pub(super) fn render_placement_fields(
                 ctx.edit(|value| value.host_instance_id = (!id.is_empty()).then_some(id));
             },
             options: std::iter::once((String::new(), "Board-wide".into()))
-                .chain(
-                    instance_options
-                        .iter()
-                        .map(|(id, name)| (id.clone(), name.clone())),
-                )
+                .chain(instance_options)
                 .collect(),
         }
         SelectField::<Side> {
             label: "Mounted face",
             aria_label: "Module host face",
-            value: draft.host_face,
+            value: draft.host_face.clone(),
             disabled: !editable,
             on_commit: move |next| ctx.edit(|value| value.host_face = next),
             options: vec![(Side::Front, "Front".into()), (Side::Back, "Back".into())],
@@ -87,7 +89,7 @@ pub(super) fn render_placement_fields(
         SelectField::<Side> {
             label: "Facing face",
             aria_label: "Module facing face",
-            value: draft.facing_face,
+            value: draft.facing_face.clone(),
             disabled: !editable,
             on_commit: move |next| ctx.edit(|value| value.facing_face = next),
             options: vec![(Side::Front, "Front".into()), (Side::Back, "Back".into())],
@@ -137,7 +139,11 @@ pub(super) fn render_placement_fields(
     }
 }
 
-pub(super) fn render_supports_section(ctx: ModuleDraftCtx, input: SupportsSectionInput) -> Element {
+pub(super) fn render_supports_section(
+    ctx: ModuleDraftCtx,
+    draft: &MountedModule,
+    input: SupportsSectionInput,
+) -> Element {
     let SupportsSectionInput {
         support_section,
         support_kind,
@@ -149,7 +155,6 @@ pub(super) fn render_supports_section(ctx: ModuleDraftCtx, input: SupportsSectio
     let mut feedback = ctx.feedback;
     let has_source_mounts = !source_mounts.is_empty();
     let add_source_mounts = source_mounts.clone();
-    let draft = ctx.draft();
 
     rsx! {
         section {
@@ -253,7 +258,9 @@ pub(super) fn render_supports_section(ctx: ModuleDraftCtx, input: SupportsSectio
                         feedback.set("Support dimensions must be finite; outer diameter must exceed the hole, the hole must clear the source drill, and height must be positive.".into());
                         return;
                     }
-                    if ctx.draft().mount_supports.iter().any(|support| support.mount_id == mount.source_id) {
+                    if ctx.draft().is_some_and(|draft| {
+                        draft.mount_supports.iter().any(|support| support.mount_id == mount.source_id)
+                    }) {
                         feedback.set("This source mounting hole already has a support. Remove it before adding another.".into());
                         return;
                     }
@@ -278,7 +285,11 @@ pub(super) fn render_supports_section(ctx: ModuleDraftCtx, input: SupportsSectio
     }
 }
 
-pub(super) fn render_vik_section(ctx: ModuleDraftCtx, input: VikSectionInput) -> Element {
+pub(super) fn render_vik_section(
+    ctx: ModuleDraftCtx,
+    draft: &MountedModule,
+    input: VikSectionInput,
+) -> Element {
     let VikSectionInput {
         connectors,
         automatic_connector_id,
@@ -287,8 +298,7 @@ pub(super) fn render_vik_section(ctx: ModuleDraftCtx, input: VikSectionInput) ->
         module_ports,
     } = input;
     let editable = ctx.editable;
-    let draft = ctx.draft();
-    let available_connectors = connectors.clone();
+    let has_connectors = !connectors.is_empty();
     let automatic_connector_id_for_toggle = automatic_connector_id.clone();
 
     rsx! {
@@ -301,7 +311,7 @@ pub(super) fn render_vik_section(ctx: ModuleDraftCtx, input: VikSectionInput) ->
                     if checked {
                         ctx.edit(|value| {
                             value.connection = Some(ModuleConnection {
-                                host_connector_part_id: if available_connectors.is_empty()
+                                host_connector_part_id: if !has_connectors
                                     && automatic_connector_can_be_created
                                 {
                                     automatic_connector_id_for_toggle.clone()
@@ -323,7 +333,7 @@ pub(super) fn render_vik_section(ctx: ModuleDraftCtx, input: VikSectionInput) ->
                     }
                 }
             }
-            if let Some(connection) = draft.connection {
+            if let Some(connection) = &draft.connection {
                 SelectField::<String> {
                     label: "Host connector",
                     aria_label: "Module host connector",
@@ -472,132 +482,6 @@ pub(super) fn render_vik_section(ctx: ModuleDraftCtx, input: VikSectionInput) ->
                         });
                     },
                 }
-            }
-        }
-    }
-}
-
-pub(super) struct CircuitCopySectionInput {
-    pub(super) editable: bool,
-    pub(super) circuit_nets: Vec<String>,
-    pub(super) host_nets: Vec<(String, String)>,
-    pub(super) joins: Signal<BTreeMap<String, String>>,
-    pub(super) embedded_circuits: Vec<EmbeddedCircuit>,
-    pub(super) feedback: Signal<String>,
-}
-
-pub(super) fn render_circuit_copy_section(
-    input: CircuitCopySectionInput,
-    embed: impl FnMut(Event<MouseData>) + Clone + 'static,
-    submit: impl Fn(&str, EditOperation) -> Result<boardstudio_application::AcceptedSnapshot, String>
-    + Clone
-    + 'static,
-) -> Element {
-    let CircuitCopySectionInput {
-        editable,
-        circuit_nets,
-        host_nets,
-        mut joins,
-        embedded_circuits,
-        mut feedback,
-    } = input;
-    rsx! {
-        DisclosureCard { title: "Use circuit on PCB", default_open: true,
-            p { "Creates an independent, editable copy. Choose host nets for explicit joins; other nets remain local to this copy." }
-            for port in circuit_nets {
-                SelectField::<String> {
-                    key: "{port}",
-                    label: format!("{} joins", port.to_uppercase()),
-                    aria_label: format!("Circuit {port} host net"),
-                    value: "{joins.read().get(&port).cloned().unwrap_or_default()}",
-                    disabled: !editable,
-                    on_commit: move |net_id: String| {
-                        joins.with_mut(|value| {
-                            if net_id.is_empty() {
-                                value.remove(&port);
-                            } else {
-                                value.insert(port.clone(), net_id);
-                            }
-                        });
-                    },
-                    options: std::iter::once((String::new(), "Separate local net".into()))
-                        .chain(host_nets.iter().map(|(id, name)| (id.clone(), name.clone())))
-                        .collect(),
-                }
-            }
-            Button { class: TOUCH_CLS, disabled: !editable, onclick: embed, "Copy circuit to PCB" }
-            for circuit in &embedded_circuits {
-                div { key: "{circuit.id}",
-                    span {
-                        "{circuit.part_ids.len()} components · {circuit.id.rsplit('/').next().unwrap_or(&circuit.id)}"
-                    }
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        class: TOUCH_CLS,
-                        aria_label: "Remove copy {circuit.id}",
-                        disabled: !editable,
-                        onclick: {
-                            let circuit_id = circuit.id.clone();
-                            let submit = submit.clone();
-                            move |_| {
-                                let result = submit(
-                                    "remove-embedded-circuit",
-                                    EditOperation::RemoveEmbeddedCircuit {
-                                        id: circuit_id.clone(),
-                                    },
-                                );
-                                feedback.set(result.err().unwrap_or_default());
-                            }
-                        },
-                        "Remove copy"
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn render_constituents_section(
-    editable: bool,
-    has_circuit: bool,
-    constituent_actions: Vec<ConstituentAction>,
-    on_place_component: EventHandler<ComponentPlacementAction>,
-) -> Element {
-    rsx! {
-        DisclosureCard { title: "Individual components", default_open: true,
-            p { "Place available source footprints independently. Component heights and assembly completeness need separate review." }
-            if has_circuit {
-                for constituent in constituent_actions {
-                    div { key: "{constituent.reference}-{constituent.index}",
-                        div {
-                            strong { "{constituent.reference} · {constituent.name}" }
-                            small {
-                                if constituent.purchased {
-                                    "Purchased assembly · footprint and external contacts only"
-                                } else {
-                                    "{constituent.footprint}"
-                                }
-                            }
-                        }
-                        Button {
-                            variant: ButtonVariant::Secondary,
-                            class: TOUCH_CLS,
-                            disabled: !editable || constituent.source_definition.is_none(),
-                            aria_label: "Place {constituent.reference}",
-                            onclick: move |_| {
-                                if let Some(definition) = constituent.source_definition.clone() {
-                                    on_place_component.call(ComponentPlacementAction::AddSourceObject {
-                                        module_definition_id: constituent.module_definition_id.clone(),
-                                        definition,
-                                    });
-                                }
-                            },
-                            "Place"
-                        }
-                    }
-                }
-            } else {
-                p { "This module has no editable component circuit source." }
             }
         }
     }

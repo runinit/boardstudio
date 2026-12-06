@@ -1,6 +1,6 @@
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope};
-use boardstudio_model::model::{EditOperation, MountedModule, PartDefinition, VikSignal};
+use boardstudio_model::model::{EditOperation, MountedModule, VikSignal};
 use boardstudio_web_ui_model::{
     state::ComponentPlacementAction,
     tree::{ScopedTreeContext, TreeContext},
@@ -35,47 +35,30 @@ pub(super) struct SupportDraft {
     pub(super) height: Option<f64>,
 }
 
-#[derive(Clone)]
-pub(super) struct ConstituentAction {
-    pub(super) index: usize,
-    pub(super) reference: String,
-    pub(super) name: String,
-    pub(super) footprint: String,
-    pub(super) purchased: bool,
-    pub(super) module_definition_id: String,
-    pub(super) source_definition: Option<PartDefinition>,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct ModuleDraftCtx {
     pub(super) changes: Signal<Option<MountedModule>>,
-    pub(super) accepted: Memo<MountedModule>,
+    pub(super) accepted: Memo<Option<MountedModule>>,
     pub(super) feedback: Signal<String>,
     pub(super) editable: bool,
 }
 
 impl ModuleDraftCtx {
-    pub(super) fn draft(self) -> MountedModule {
-        (self.changes)().unwrap_or_else(|| self.accepted.read().clone())
+    pub(super) fn draft(self) -> Option<MountedModule> {
+        (self.changes)().or_else(|| self.accepted.read().clone())
     }
 
-    pub(super) fn edit(self, edit: impl FnOnce(&mut MountedModule)) {
-        edit_module_draft(self.changes, self.accepted, edit);
-    }
-}
-
-/// Mark actual user changes independently of their value. Accepted projection and
-/// helper settlement writes do not go through this path.
-pub(super) fn edit_module_draft(
-    mut changes: Signal<Option<MountedModule>>,
-    accepted: Memo<MountedModule>,
-    edit: impl FnOnce(&mut MountedModule),
-) {
-    let before = changes().unwrap_or_else(|| accepted.read().clone());
-    let mut next = before.clone();
-    edit(&mut next);
-    if next != before {
-        changes.set(Some(next));
+    /// Mark actual user changes independently of their value. Accepted projection and
+    /// helper settlement writes do not go through this path.
+    pub(super) fn edit(mut self, edit: impl FnOnce(&mut MountedModule)) {
+        let Some(before) = self.draft() else {
+            return;
+        };
+        let mut next = before.clone();
+        edit(&mut next);
+        if next != before {
+            self.changes.set(Some(next));
+        }
     }
 }
 

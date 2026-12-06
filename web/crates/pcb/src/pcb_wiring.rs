@@ -6,14 +6,16 @@
 use boardstudio_application::{AcceptedSnapshot, EditResolver};
 use boardstudio_core_mechanical_base::electrical::{ElectricalMode, ElectricalPlan};
 
-use boardstudio_model::model::{Board, Net, PartDefinition, PartKind, ProjectDoc};
+use boardstudio_model::model::{
+    Board, ElectricalBoardConfiguration, Net, PartDefinition, PartKind, ProjectDoc,
+};
 use boardstudio_web_ui_model::{
     AppStore, PtrArc, PtrRc, Workspace, ZMK_TARGET_VERSION, tree, use_app_store,
 };
 use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, DisclosureCard, FindingCard, PanelAccordion, PanelSection, RelationCard,
-    RelationLine, StatusBadgeTone, SummaryCard, SummaryLine,
+    ChoiceRow, PanelAccordion, PanelSection, RelationCard, RelationLine, StatusBadgeTone,
+    SummaryCard, SummaryLine,
 };
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
@@ -24,6 +26,7 @@ pub use boardstudio_web_ui_model::wiring::{
     PcbWiringResolution, PcbWiringSource, WiringPlanIdentity,
 };
 
+mod board_actions;
 mod connections;
 mod mode;
 mod part_connections;
@@ -147,6 +150,17 @@ fn board_controller_choices(
         .collect()
 }
 
+fn selected_controller<'a>(
+    configuration: Option<&ElectricalBoardConfiguration>,
+    plan: Option<&ElectricalPlan>,
+    choices: &'a [(String, String, String)],
+) -> Option<&'a (String, String, String)> {
+    let id = configuration
+        .and_then(|item| item.controller_part_id.as_deref())
+        .or_else(|| plan.and_then(|plan| plan.controller_part_id.as_deref()))?;
+    choices.iter().find(|(choice, _, _)| choice == id)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NetCategory {
     All,
@@ -182,7 +196,7 @@ fn BoardWiring(
     inspector: PcbWiringInspectorProps,
     on_resolve: Callback<()>,
     board_failure: boardstudio_web_ui_shared::scoped_commit::ScopedCommit,
-    mut remap_feedback: Signal<Option<(String, Result<(), String>)>>,
+    remap_feedback: Signal<Option<(String, Result<(), String>)>>,
     selected_part_section: Option<Element>,
     show_position: bool,
 ) -> Element {
@@ -255,31 +269,10 @@ fn BoardWiring(
     let notice = wiring_resolution_notice(&props.resolution, &props.source.identity);
     let pending = matches!(notice, WiringResolutionNotice::Pending);
     let mode = mode::board_mode(document, &board_id);
-    let chosen_controller_id = configuration
-        .and_then(|item| item.controller_part_id.as_deref())
-        .or_else(|| plan.and_then(|plan| plan.controller_part_id.as_deref()))
-        .filter(|id| {
-            controller_choices
-                .iter()
-                .any(|(choice, _, _)| choice == *id)
-        });
-    let controller_label = chosen_controller_id
-        .and_then(|id| {
-            controller_choices
-                .iter()
-                .find(|(choice, _, _)| choice == id)
-                .map(|(_, full, _)| full.as_str())
-        })
-        .unwrap_or("No controller placed");
-    let controller_short = chosen_controller_id
-        .and_then(|id| {
-            controller_choices
-                .iter()
-                .find(|(choice, _, _)| choice == id)
-                .map(|(_, _, short)| short.as_str())
-        })
-        .unwrap_or("No controller");
-    let used_pins = plan.map(used_pins).unwrap_or_default();
+    let controller = selected_controller(configuration, plan, &controller_choices);
+    let controller_label = controller.map_or("No controller placed", |(_, full, _)| full.as_str());
+    let controller_short = controller.map_or("No controller", |(_, _, short)| short.as_str());
+    let used_pins = plan.map_or(0, used_pin_count);
     let free_pins = plan.map(|plan| plan.free_pins.as_slice()).unwrap_or(&[]);
     let existing_connections =
         plan.and_then(|plan| connections::existing_connection_review(&props.source.document, plan));
@@ -287,7 +280,7 @@ fn BoardWiring(
         .as_ref()
         .map(|review| review.names().join(", "))
         .unwrap_or_default();
-    let handoff = configuration.and_then(|item| item.protected_handoff.clone());
+    let handoff = configuration.and_then(|item| item.protected_handoff.as_ref());
     let apply_enabled = mode::apply_plan(&props.source, &props.resolution, false).is_some();
     let on_choose_controller = props.on_choose_controller;
     let board_failure_message = board_failure.error();
@@ -299,7 +292,7 @@ fn BoardWiring(
             .filter(|d| d.severity == "error")
             .count()
     });
-    let (status_badge, status_tone) = if chosen_controller_id.is_none() {
+    let (status_badge, status_tone) = if controller.is_none() {
         ("Controller needed".to_owned(), StatusBadgeTone::Warn)
     } else if error_count > 0 {
         (
@@ -328,7 +321,7 @@ fn BoardWiring(
     } else {
         ("Resolving…".to_owned(), StatusBadgeTone::Neutral)
     };
-    let summary_subtitle = if chosen_controller_id.is_none() {
+    let summary_subtitle = if controller.is_none() {
         "Place a controller to map matrix rows, columns, and peripherals automatically.".to_owned()
     } else if diag_count > 0 || apply_enabled {
         "Most connections are mapped automatically. Only the items below need a decision."
@@ -348,7 +341,7 @@ fn BoardWiring(
         .into_iter()
         .map(tree::matrix_key_count)
         .sum();
-    let firmware_ready = chosen_controller_id.is_some() && plan.is_some() && error_count == 0;
+    let firmware_ready = controller.is_some() && plan.is_some() && error_count == 0;
     let mut workspace_signal = store.workspace;
 
     rsx! {
@@ -367,10 +360,10 @@ fn BoardWiring(
                     label: "Wiring mode".to_owned(),
                     value: mode_display_label(mode).to_owned(),
                 }
-                if plan.is_some() && chosen_controller_id.is_some() {
+                if plan.is_some() && controller.is_some() {
                     SummaryLine {
                         label: "Pin budget".to_owned(),
-                        value: format!("{} used · {} free", used_pins.len(), free_pins.len()),
+                        value: format!("{} used · {} free", used_pins, free_pins.len()),
                     }
                 }
                 Button {
@@ -378,7 +371,7 @@ fn BoardWiring(
                     button_type: "button",
                     class: "mt-2 justify-self-start",
                     onclick: move |_| on_choose_controller.call(()),
-                    if chosen_controller_id.is_some() { "Change controller" } else { "Add controller" }
+                    if controller.is_some() { "Change controller" } else { "Add controller" }
                 }
             }
 
@@ -459,42 +452,7 @@ fn BoardWiring(
                     WiringResolutionNotice::Waiting => rsx! {},
                 }
                 if let Some(plan) = plan.filter(|plan| !plan.diagnostics.is_empty()) {
-                    {
-                        let visible_count = plan.diagnostics.len().min(3);
-                        let overflow_count = plan.diagnostics.len().saturating_sub(visible_count);
-                        rsx! {
-                            div { class: "grid gap-1.5",
-                                for (index, diagnostic) in plan.diagnostics.iter().take(visible_count).enumerate() {
-                                    FindingCard {
-                                        key: "{index}",
-                                        title: diagnostic_title(&diagnostic.severity, &diagnostic.message).to_owned(),
-                                        message: diagnostic.message.clone(),
-                                        is_error: diagnostic.severity == "error",
-                                    }
-                                }
-                            }
-                            if overflow_count > 0 {
-                                DisclosureCard {
-                                    title: if overflow_count == 1 {
-                                        "Show 1 more diagnostic".to_owned()
-                                    } else {
-                                        format!("Show {overflow_count} more diagnostics")
-                                    },
-                                    default_open: false,
-                                    div { class: "grid gap-1.5",
-                                        for (index, diagnostic) in plan.diagnostics.iter().skip(visible_count).enumerate() {
-                                            FindingCard {
-                                                key: "more-{index}",
-                                                title: diagnostic_title(&diagnostic.severity, &diagnostic.message).to_owned(),
-                                                message: diagnostic.message.clone(),
-                                                is_error: diagnostic.severity == "error",
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    {board_actions::diagnostics(plan)}
                 }
                 if let Some(review) = &existing_connections {
                     boardstudio_web_ui_shared::inspector_primitives::ItemCard {
@@ -521,49 +479,7 @@ fn BoardWiring(
                     }
                 }
                 if handoff.is_some() || remap.is_some() {
-                    div { aria_label: "Protected handoff",
-                        boardstudio_web_ui_shared::inspector_primitives::ItemCard {
-                            title: "Protected handoff",
-                        if let Some(handoff) = &handoff {
-                            p { class: "od-hint", "Pins protected by PCB handoff at revision {handoff.revision}." }
-                            DisclosureCard { default_open: false, title: "Review PCB remap",
-                                p { class: "od-hint", "Changing a protected assignment creates a new hardware revision." }
-                                Button {
-                                    variant: ButtonVariant::Secondary,
-                                    class: TOUCH_CLS,
-                                    onclick: {
-                                        let source = source.clone();
-                                        let fingerprint = handoff.fingerprint.clone();
-                                        let board_id = board_id.clone();
-                                        move |_| {
-                                            let runtime = store.runtime();
-                                            let Some(snapshot) = current_snapshot(&runtime, &source)
-                                                .filter(|_| guard_current(store, &runtime))
-                                            else {
-                                                return;
-                                            };
-                                            let result = runtime
-                                                .review_electrical_remap(
-                                                    snapshot.document.revision,
-                                                    board_id.clone(),
-                                                    fingerprint.clone(),
-                                                )
-                                                .map(|_| ());
-                                            remap_feedback.set(Some((board_id.clone(), result)));
-                                        }
-                                    },
-                                    "Start a new PCB revision"
-                                }
-                            }
-                        }
-                        if let Some((_, result)) = &remap {
-                            match result {
-                                Ok(()) => rsx! { p { class: "od-hint", role: "status", "New PCB revision started. Regenerate PCB and firmware before export." } },
-                                Err(message) => rsx! { Alert { variant: AlertVariant::Destructive, "{message}" } },
-                            }
-                        }
-                        }
-                    }
+                    {board_actions::protected_handoff(store, source, handoff, remap, remap_feedback)}
                 }
             }
 
@@ -721,26 +637,15 @@ pub fn PcbNetsPanel(
         .hardware
         .as_ref()
         .and_then(|hw| hw.boards.iter().find(|b| &b.board_id == board_id));
-    let chosen_controller_id = configuration
-        .and_then(|item| item.controller_part_id.as_deref())
-        .or_else(|| plan.and_then(|p| p.controller_part_id.as_deref()))
-        .filter(|id| {
-            controller_choices
-                .iter()
-                .any(|(choice, _, _)| choice == *id)
-        });
-    let (controller_full, controller_short) = chosen_controller_id
-        .and_then(|id| {
-            controller_choices
-                .iter()
-                .find(|(choice, _, _)| choice == id)
-                .map(|(_, full, short)| (full.clone(), short.clone()))
-        })
-        .unwrap_or_else(|| ("No controller placed".to_owned(), "Unassigned".to_owned()));
-    let used = plan.map(used_pins).map_or(0, |pins| pins.len());
+    let controller = selected_controller(configuration, plan, &controller_choices);
+    let (controller_full, controller_short) = controller.map_or_else(
+        || ("No controller placed".to_owned(), "Unassigned".to_owned()),
+        |(_, full, short)| (full.clone(), short.clone()),
+    );
+    let used = plan.map_or(0, used_pin_count);
     let free = plan.map_or(0, |p| p.free_pins.len());
     let total_pins = used + free;
-    let has_controller = chosen_controller_id.is_some();
+    let has_controller = controller.is_some();
     let progress_pct =
         (has_controller && total_pins > 0).then(|| ((used * 100) / total_pins).min(100) as u8);
 
@@ -867,43 +772,12 @@ fn mode_display_label(mode: ElectricalMode) -> &'static str {
     }
 }
 
-fn diagnostic_title(severity: &str, message: &str) -> &'static str {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("controller") {
-        "Controller required"
-    } else if lower.contains("diode") {
-        "Missing diode"
-    } else if lower.contains("terminal") {
-        "Switch terminals"
-    } else if lower.contains("gpio") || lower.contains("pin") {
-        "Pin budget"
-    } else if lower.contains("ratline") {
-        "Unrouted ratlines"
-    } else if severity == "error" {
-        "Wiring error"
-    } else {
-        "Wiring warning"
-    }
-}
-
-fn used_pins(plan: &ElectricalPlan) -> Vec<String> {
+fn used_pin_count(plan: &ElectricalPlan) -> usize {
     let scan_pins = match plan.mode {
-        ElectricalMode::Matrix => plan
-            .row_pins
-            .iter()
-            .chain(plan.column_pins.iter())
-            .cloned()
-            .collect::<Vec<_>>(),
-        ElectricalMode::Direct => plan
-            .assignments
-            .iter()
-            .map(|assignment| assignment.column_pin.clone())
-            .collect(),
+        ElectricalMode::Matrix => plan.row_pins.len() + plan.column_pins.len(),
+        ElectricalMode::Direct => plan.assignments.len(),
     };
-    scan_pins
-        .into_iter()
-        .chain(plan.peripheral_terminals.values().cloned())
-        .collect()
+    scan_pins + plan.peripheral_terminals.len()
 }
 
 fn part_net_resolver(
