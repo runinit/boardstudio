@@ -84,8 +84,11 @@ in their production dependency trees.
 Production builds of the page and runtime depend directly on split core
 crates. The page uses `boardstudio-model`, and runtime uses
 `boardstudio-core-artifact` and `boardstudio-core-engine` directly. The page
-suite uses the `boardstudio_core` facade as a dev dependency. JSON wire
-envelopes are enabled through `wire-json` for test and importer tooling.
+suite uses the `boardstudio_core` facade as a dev dependency. The `wire-json`
+feature gates the JSON request/reply entry points (`CoreEngine::request` and
+`boardstudio_core_artifact::artifact::request`) for test and importer tooling,
+while portable `.bsproj` archive packing/unpacking continues to pass JSON
+metadata through `boardstudio_core_engine::archive::request` unconditionally.
 
 `Runtime` (`web/crates/runtime/src/runtime.rs`) wraps a real `Session` with
 direct typed entry points (`commit`, `commit_with`, `undo`, `redo`,
