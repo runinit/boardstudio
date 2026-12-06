@@ -238,7 +238,7 @@ impl PreviewState {
             self.cached_keycaps_cad_preview.borrow_mut().clear();
             self.keycaps_fingerprint_cache.borrow_mut().clear();
             self.keycaps_resolution_cache.borrow_mut().clear();
-            CadWorkerPool::close_slot(&workers.keycaps_preview_worker);
+            workers.close_keycaps_preview_worker();
             previews_changed |= self.cad_scene.borrow_mut().take().is_some();
             self.case_body_mesh_cache.borrow_mut().clear();
             workers.close_case_workers();

@@ -116,17 +116,21 @@ pub(super) struct CadWorkerPool {
     keycaps_preview_generation: Cell<u64>,
     active_keycaps_preview: Cell<Option<u64>>,
     dispatched_keycaps_preview: Cell<Option<u64>>,
-    pub(super) keycaps_preview_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
+    keycaps_preview_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
     export_slot: Rc<RefCell<ExportWorkerSlot>>,
     pub(super) latest_firmware_export: Cell<Option<OperationId>>,
     pub(super) exports: RefCell<BTreeMap<OperationId, ExportState>>,
 }
 
 impl CadWorkerPool {
-    pub(super) fn close_slot<K>(slot: &RefCell<Option<(K, Rc<CadWorker>)>>) {
+    fn close_slot<K>(slot: &RefCell<Option<(K, Rc<CadWorker>)>>) {
         if let Some((_, worker)) = slot.borrow_mut().take() {
             worker.close();
         }
+    }
+
+    pub(super) fn close_keycaps_preview_worker(&self) {
+        Self::close_slot(&self.keycaps_preview_worker);
     }
 
     pub(super) fn case_preview_slot_states(&self, scope: &Scope) -> Vec<WorkerSlotState> {
