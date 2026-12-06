@@ -21,147 +21,142 @@ pub(super) const SESSION_SLICES: DirtySlices = DirtySlices::DOCUMENT
 
 // Both targets use the same typed Session facade. The browser receiver owns
 // the Rc needed by its asynchronous effect executor.
-macro_rules! typed_commands {
-    ($this:ident, $($receiver:tt)+) => {
-        /// Resolve against the current accepted snapshot and return the in-memory result.
-        pub fn commit(
-            $($receiver)+,
-            label: &str,
-            resolver: EditResolver,
-        ) -> Result<AcceptedSnapshot, String> {
-            $this.commit_with(label, |accepted| resolver.resolve(accepted))
-        }
-
-        pub fn commit_with(
-            $($receiver)+,
-            label: &str,
-            resolve: impl FnOnce(&AcceptedSnapshot) -> Resolution,
-        ) -> Result<AcceptedSnapshot, String> {
-            $this.apply_sync(|session| session.commit_edit(label, resolve))
-                .map(CommitOutcome::snapshot)
-        }
-
-        pub fn undo($($receiver)+) -> Result<AcceptedSnapshot, String> {
-            $this.apply_sync(Session::undo)
-        }
-
-        pub fn redo($($receiver)+) -> Result<AcceptedSnapshot, String> {
-            $this.apply_sync(Session::redo)
-        }
-
-        pub fn review_electrical_remap(
-            $($receiver)+,
-            base_revision: u64,
-            board_id: String,
-            expected_fingerprint: String,
-        ) -> Result<AcceptedSnapshot, String> {
-            $this.apply_sync(|session| {
-                session.review_electrical_remap(base_revision, board_id, expected_fingerprint)
-            })
-        }
-
-        pub fn preview_edit(
-            $($receiver)+,
-            transaction_id: String,
-            target_ids: Vec<String>,
-            operation: EditOperation,
-        ) -> Result<(), String> {
-            $this.apply_sync(|session| session.preview_edit(transaction_id, target_ids, operation))
-        }
-
-        pub fn clear_preview(
-            $($receiver)+,
-            token: SnapshotToken,
-            revision: u64,
-            board_id: &str,
-            transaction_id: &str,
-        ) -> bool {
-            $this.apply_sync(|session| session.clear_preview(token, revision, board_id, transaction_id))
-                .unwrap_or(false)
-        }
-
-        pub fn select_parts(
-            $($receiver)+,
-            part_ids: Vec<String>,
-            range_part_ids: Vec<String>,
-            mode: SelectionMode,
-        ) -> Result<(), String> {
-            $this.apply_sync(|session| session.select_parts(part_ids, range_part_ids, mode))
-        }
-
-        pub fn select_matrix_cell(
-            $($receiver)+,
-            selection: MatrixCellSelection,
-        ) -> Result<bool, String> {
-            $this.apply_sync(|session| session.select_matrix_cell(selection))
-        }
-
-        pub fn navigate(
-            $($receiver)+,
-            board_id: String,
-            instance_id: Option<String>,
-        ) -> Result<(), String> {
-            $this.apply_sync(|session| session.navigate(board_id, instance_id))
-        }
-
-        pub fn set_camera($($receiver)+, center: Vec2, zoom: f64) -> Result<(), String> {
-            $this.apply_sync(|session| session.set_camera(center, zoom))
-        }
-
-        pub fn cancel_generation($($receiver)+) {
-            let _ = $this.apply_sync(Session::cancel_generation);
-        }
-
-        pub fn begin_gesture($($receiver)+, req: GestureBegin) -> bool {
-            $this.apply_sync(|session| session.begin_gesture(req)).unwrap_or(false)
-        }
-
-        pub fn gesture_sample(
-            $($receiver)+,
-            pointer_id: i64,
-            positions: Vec<Position>,
-            pixels_per_world: Option<f64>,
-            alt: bool,
-        ) {
-            let _ = $this.apply_sync(|session| {
-                session.gesture_sample(pointer_id, positions, pixels_per_world, alt)
-            });
-        }
-
-        pub fn gesture_frame($($receiver)+, generation: u64) {
-            let _ = $this.apply_sync(|session| session.gesture_frame(generation));
-        }
-
-        pub fn gesture_end(
-            $($receiver)+,
-            pointer_id: i64,
-            final_positions: Vec<Position>,
-            pixels_per_world: Option<f64>,
-            alt: bool,
-        ) -> Result<GestureEndOutcome, String> {
-            $this.apply_sync(|session| {
-                session.gesture_end(pointer_id, final_positions, pixels_per_world, alt)
-            })
-        }
-
-        pub fn gesture_cancel($($receiver)+, pointer_id: i64) {
-            let _ = $this.apply_sync(|session| session.gesture_cancel(pointer_id));
-        }
-
-        pub fn retry_save($($receiver)+) {
-            let operation_id = $this.operation();
-            $this.apply_async(|session| session.retry_save_op(operation_id));
-        }
-
-        pub fn close($($receiver)+) {
-            let operation_id = $this.operation();
-            $this.apply_async(|session| session.close_session(operation_id));
-        }
-    };
-}
-
 impl Runtime {
-    typed_commands!(self, self: &Rc<Self>);
+    /// Resolve against the current accepted snapshot and return the in-memory result.
+    pub fn commit(
+        self: &Rc<Self>,
+        label: &str,
+        resolver: EditResolver,
+    ) -> Result<AcceptedSnapshot, String> {
+        self.commit_with(label, |accepted| resolver.resolve(accepted))
+    }
+
+    pub fn commit_with(
+        self: &Rc<Self>,
+        label: &str,
+        resolve: impl FnOnce(&AcceptedSnapshot) -> Resolution,
+    ) -> Result<AcceptedSnapshot, String> {
+        self.apply_sync(|session| session.commit_edit(label, resolve))
+            .map(CommitOutcome::snapshot)
+    }
+
+    pub fn undo(self: &Rc<Self>) -> Result<AcceptedSnapshot, String> {
+        self.apply_sync(Session::undo)
+    }
+
+    pub fn redo(self: &Rc<Self>) -> Result<AcceptedSnapshot, String> {
+        self.apply_sync(Session::redo)
+    }
+
+    pub fn review_electrical_remap(
+        self: &Rc<Self>,
+        base_revision: u64,
+        board_id: String,
+        expected_fingerprint: String,
+    ) -> Result<AcceptedSnapshot, String> {
+        self.apply_sync(|session| {
+            session.review_electrical_remap(base_revision, board_id, expected_fingerprint)
+        })
+    }
+
+    pub fn preview_edit(
+        self: &Rc<Self>,
+        transaction_id: String,
+        target_ids: Vec<String>,
+        operation: EditOperation,
+    ) -> Result<(), String> {
+        self.apply_sync(|session| session.preview_edit(transaction_id, target_ids, operation))
+    }
+
+    pub fn clear_preview(
+        self: &Rc<Self>,
+        token: SnapshotToken,
+        revision: u64,
+        board_id: &str,
+        transaction_id: &str,
+    ) -> bool {
+        self.apply_sync(|session| session.clear_preview(token, revision, board_id, transaction_id))
+            .unwrap_or(false)
+    }
+
+    pub fn select_parts(
+        self: &Rc<Self>,
+        part_ids: Vec<String>,
+        range_part_ids: Vec<String>,
+        mode: SelectionMode,
+    ) -> Result<(), String> {
+        self.apply_sync(|session| session.select_parts(part_ids, range_part_ids, mode))
+    }
+
+    pub fn select_matrix_cell(
+        self: &Rc<Self>,
+        selection: MatrixCellSelection,
+    ) -> Result<bool, String> {
+        self.apply_sync(|session| session.select_matrix_cell(selection))
+    }
+
+    pub fn navigate(
+        self: &Rc<Self>,
+        board_id: String,
+        instance_id: Option<String>,
+    ) -> Result<(), String> {
+        self.apply_sync(|session| session.navigate(board_id, instance_id))
+    }
+
+    pub fn set_camera(self: &Rc<Self>, center: Vec2, zoom: f64) -> Result<(), String> {
+        self.apply_sync(|session| session.set_camera(center, zoom))
+    }
+
+    pub fn cancel_generation(self: &Rc<Self>) {
+        let _ = self.apply_sync(Session::cancel_generation);
+    }
+
+    pub fn begin_gesture(self: &Rc<Self>, req: GestureBegin) -> bool {
+        self.apply_sync(|session| session.begin_gesture(req))
+            .unwrap_or(false)
+    }
+
+    pub fn gesture_sample(
+        self: &Rc<Self>,
+        pointer_id: i64,
+        positions: Vec<Position>,
+        pixels_per_world: Option<f64>,
+        alt: bool,
+    ) {
+        let _ = self.apply_sync(|session| {
+            session.gesture_sample(pointer_id, positions, pixels_per_world, alt)
+        });
+    }
+
+    pub fn gesture_frame(self: &Rc<Self>, generation: u64) {
+        let _ = self.apply_sync(|session| session.gesture_frame(generation));
+    }
+
+    pub fn gesture_end(
+        self: &Rc<Self>,
+        pointer_id: i64,
+        final_positions: Vec<Position>,
+        pixels_per_world: Option<f64>,
+        alt: bool,
+    ) -> Result<GestureEndOutcome, String> {
+        self.apply_sync(|session| {
+            session.gesture_end(pointer_id, final_positions, pixels_per_world, alt)
+        })
+    }
+
+    pub fn gesture_cancel(self: &Rc<Self>, pointer_id: i64) {
+        let _ = self.apply_sync(|session| session.gesture_cancel(pointer_id));
+    }
+
+    pub fn retry_save(self: &Rc<Self>) {
+        let operation_id = self.operation();
+        self.apply_async(|session| session.retry_save_op(operation_id));
+    }
+
+    pub fn close(self: &Rc<Self>) {
+        let operation_id = self.operation();
+        self.apply_async(|session| session.close_session(operation_id));
+    }
 
     pub fn start_generation(self: &Rc<Self>, scope: Scope) -> bool {
         let operation_id = self.operation();
@@ -173,7 +168,7 @@ impl Runtime {
         let admitted = step
             .effects
             .iter()
-            .any(|effect| matches!(effect, Effect::RunGeneration { .. }));
+            .any(|e| matches!(e, Effect::RunGeneration { .. }));
         self.apply_step(step, before);
         admitted
     }
@@ -258,11 +253,7 @@ impl Runtime {
 
     fn session_identity(&self) -> (u64, Option<SnapshotToken>) {
         let session = self.session.borrow();
-        let token = session
-            .read_model()
-            .accepted
-            .as_ref()
-            .map(|snapshot| snapshot.token);
+        let token = session.read_model().accepted.as_ref().map(|s| s.token);
         (session.scope_epoch(), token)
     }
 
@@ -270,7 +261,6 @@ impl Runtime {
         if effects.is_empty() {
             return;
         }
-        let this = self.clone();
         let mut effects = VecDeque::from(effects);
         #[cfg(any(test, feature = "test-support"))]
         let finished = self.test.in_process_adapters.borrow().as_ref().map(|_| {
@@ -278,8 +268,8 @@ impl Runtime {
             self.test.in_process_drives.borrow_mut().push(receive);
             finished
         });
-        let task = this.clone();
-        this.scheduler.spawn(async move {
+        let task = self.clone();
+        self.scheduler.spawn(async move {
             while let Some(effect) = effects.pop_front() {
                 effects.extend(task.run(effect).await);
             }
@@ -300,198 +290,195 @@ impl Runtime {
                 document,
                 save_attempt_id,
                 ..
-            } => {
-                let assets: BTreeMap<String, Vec<u8>> = self
-                    .storage
-                    .assets
-                    .borrow()
-                    .iter()
-                    .filter(|(hash, _)| document.assets.iter().any(|a| &a.sha256 == *hash))
-                    .map(|(h, b)| (h.clone(), b.clone()))
-                    .collect();
-                let persistence = self.storage.persistence.borrow().clone();
-                let expected = persistence.observed_token(&document.id);
-                let result = match persistence
-                    .save_document(&document, &assets, expected.as_ref())
-                    .await
-                {
-                    Ok(_) => {
-                        self.storage
-                            .assets
-                            .borrow_mut()
-                            .retain(|hash, _| !assets.contains_key(hash));
-                        SaveResult::Committed
-                    }
-                    Err(error) => SaveResult::Aborted(error.to_string()),
-                };
-                return self.complete(Completion::Persist {
-                    save_attempt_id,
-                    result,
-                });
-            }
+            } => return self.run_persist_effect(document, save_attempt_id).await,
             Effect::Settled {
                 operation_id,
                 outcome,
                 ..
-            } => {
-                let observed = self
-                    .operation_outcomes
-                    .settle(operation_id, outcome.clone());
-                let lease = self.workers.exports.borrow_mut().remove(&operation_id);
-                let kind = lease.as_ref().map(|state| &state.kind);
-                let current = lease
-                    .as_ref()
-                    .is_none_or(|lease| self.snapshot_current(lease.token, &lease.scope))
-                    && (!matches!(kind, Some(ExportKind::Firmware))
-                        || self.workers.latest_firmware_export.get() == Some(operation_id));
-                if current {
-                    if outcome == TerminalOutcome::Superseded && observed {
-                        self.notify_dirty(DirtySlices::STATUS);
-                    }
-                    if let Some(report) = terminal_report(outcome, kind) {
-                        self.apply_report(report);
-                    }
-                }
-            }
-            Effect::CapturePointer { pointer_id } => {
-                self.pointer_effect(true, pointer_id);
-            }
-            Effect::ReleasePointer { pointer_id } => {
-                self.pointer_effect(false, pointer_id);
-            }
-            Effect::RequestFrame { generation } => {
-                self.request_frame(generation);
-            }
-            Effect::CancelFrame { generation } => {
-                self.cancel_frame(generation);
-            }
+            } => self.handle_settled_effect(operation_id, outcome),
+            Effect::CapturePointer { pointer_id } => self.pointer_effect(true, pointer_id),
+            Effect::ReleasePointer { pointer_id } => self.pointer_effect(false, pointer_id),
+            Effect::RequestFrame { generation } => self.request_frame(generation),
+            Effect::CancelFrame { generation } => self.cancel_frame(generation),
             Effect::RunExport {
                 operation_id,
                 scope,
                 snapshot,
-            } => {
-                let kind = self
-                    .workers
-                    .exports
-                    .borrow()
-                    .get(&operation_id)
-                    .map(|state| state.kind.clone());
-                let result = async {
-                    let kind = kind.ok_or("Export is no longer active.")?;
-                    self.require_export_current(operation_id, &snapshot, &scope)?;
-                    self.apply_report(RuntimeReport::status("Export started.").transient());
-                    let name = &snapshot.document.name;
-                    let mut token = snapshot.token;
-                    let zip = |bytes, suffix: &str| {
-                        (
-                            bytes,
-                            format!("{name}-{suffix}.zip"),
-                            Some("application/zip"),
-                        )
-                    };
-                    let (bytes, filename, media_type) = match &kind {
-                        ExportKind::BoardOutline { dxf } => {
-                            use boardstudio_model::model::{
-                                OutlineExportFormat, OutlineExportRequest,
-                            };
-                            let (format, extension, media) = if *dxf {
-                                (OutlineExportFormat::Dxf, "dxf", "application/dxf")
-                            } else {
-                                (OutlineExportFormat::Svg, "svg", "image/svg+xml")
-                            };
-                            let (board, contours) =
-                                super::exports::outline_geometry(&snapshot, &scope)?;
-                            let filename = format!("{name}.{extension}");
-                            let file = boardstudio_core::artifact::outline::export_outline(
-                                OutlineExportRequest {
-                                    filename: filename.clone(),
-                                    board: board.clone(),
-                                    contours: contours.to_vec(),
-                                    format,
-                                },
-                            )
-                            .map_err(|error| error.message)?;
-                            (file.content.into_bytes(), filename, Some(media))
-                        }
-                        ExportKind::ProjectCopy { embed_used_models } => (
-                            self.pack_archive(operation_id, &snapshot, &scope, *embed_used_models)
-                                .await?,
-                            crate::archive_export::archive_filename(name),
-                            None,
-                        ),
-                        ExportKind::Mechanical {
-                            filename,
-                            package_scope,
-                        } => (
-                            self.mechanical_package_bytes(
-                                operation_id,
-                                &snapshot,
-                                &scope,
-                                *package_scope,
-                            )
-                            .await?,
-                            filename.clone(),
-                            Some("application/zip"),
-                        ),
-                        ExportKind::PcbHandoff { draft } => {
-                            let (bytes, accepted) = self
-                                .pcb_handoff_bytes(operation_id, &snapshot, &scope, *draft)
-                                .await?;
-                            token = accepted;
-                            zip(
-                                bytes,
-                                if *draft {
-                                    "draft-pcb-handoff"
-                                } else {
-                                    "pcb-handoff"
-                                },
-                            )
-                        }
-                        ExportKind::KeycapsStl => zip(
-                            self.keycaps_stl_bytes(operation_id, &snapshot, &scope)
-                                .await?,
-                            "keycaps",
-                        ),
-                        ExportKind::Footprints => zip(
-                            self.footprint_export_bytes(operation_id, &snapshot, &scope)
-                                .await?,
-                            "footprints",
-                        ),
-                        ExportKind::Firmware => {
-                            zip(self.firmware_bytes(operation_id, &snapshot, &scope)?, "zmk")
-                        }
-                    };
-                    if !self.export_current(operation_id, token, &scope) {
-                        return Err("Export scope changed before delivery.".into());
-                    }
-                    self.deliver_export(&bytes, &filename, media_type)?;
-                    if matches!(kind, ExportKind::BoardOutline { .. }) {
-                        self.apply_report(
-                            RuntimeReport::status(format!("Saved {filename}.")).transient(),
-                        );
-                    }
-                    Ok(token)
-                }
-                .await;
-                return self.complete(Completion::Export {
-                    operation_id,
-                    result: result.map(|token| (token, scope)),
-                });
-            }
+            } => return self.run_export_effect(operation_id, scope, snapshot).await,
             Effect::RunGeneration {
                 job_id,
                 scope,
                 snapshot,
                 ..
             } => return self.generate(job_id, scope, snapshot).await,
-            Effect::CancelJob { job_id } => {
-                self.workers.cancel_generation_job(job_id);
-            }
-            Effect::CancelExport { operation_id } => {
-                self.workers.cancel_export(operation_id);
-            }
+            Effect::CancelJob { job_id } => self.workers.cancel_generation_job(job_id),
+            Effect::CancelExport { operation_id } => self.workers.cancel_export(operation_id),
         }
         Vec::new()
+    }
+
+    /// Persistence family: save the document and its referenced assets.
+    async fn run_persist_effect(
+        self: &Rc<Self>,
+        document: std::sync::Arc<ProjectDoc>,
+        save_attempt_id: boardstudio_application::SaveAttemptId,
+    ) -> Vec<Effect> {
+        let assets: BTreeMap<String, Vec<u8>> = self
+            .storage
+            .assets
+            .borrow()
+            .iter()
+            .filter(|(hash, _)| document.assets.iter().any(|a| &a.sha256 == *hash))
+            .map(|(h, b)| (h.clone(), b.clone()))
+            .collect();
+        let persistence = self.storage.persistence.borrow().clone();
+        let expected = persistence.observed_token(&document.id);
+        let result = match persistence
+            .save_document(&document, &assets, expected.as_ref())
+            .await
+        {
+            Ok(_) => {
+                self.storage
+                    .assets
+                    .borrow_mut()
+                    .retain(|hash, _| !assets.contains_key(hash));
+                SaveResult::Committed
+            }
+            Err(error) => SaveResult::Aborted(error.to_string()),
+        };
+        self.complete(Completion::Persist {
+            save_attempt_id,
+            result,
+        })
+    }
+
+    /// Settled family: release the export lease and report terminal outcomes.
+    fn handle_settled_effect(&self, operation_id: OperationId, outcome: TerminalOutcome) {
+        let observed = self
+            .operation_outcomes
+            .settle(operation_id, outcome.clone());
+        let lease = self.workers.exports.borrow_mut().remove(&operation_id);
+        let kind = lease.as_ref().map(|state| &state.kind);
+        let current = lease
+            .as_ref()
+            .is_none_or(|lease| self.snapshot_current(lease.token, &lease.scope))
+            && (!matches!(kind, Some(ExportKind::Firmware))
+                || self.workers.latest_firmware_export.get() == Some(operation_id));
+        if current {
+            if outcome == TerminalOutcome::Superseded && observed {
+                self.notify_dirty(DirtySlices::STATUS);
+            }
+            if let Some(report) = terminal_report(outcome, kind) {
+                self.apply_report(report);
+            }
+        }
+    }
+
+    /// Export family: build bytes for the leased kind, verify currency, and
+    /// deliver them. PCB handoff may advance the delivery token past its
+    /// wiring commit.
+    async fn run_export_effect(
+        self: &Rc<Self>,
+        operation_id: OperationId,
+        scope: Scope,
+        snapshot: AcceptedSnapshot,
+    ) -> Vec<Effect> {
+        let kind = self
+            .workers
+            .exports
+            .borrow()
+            .get(&operation_id)
+            .map(|s| s.kind.clone());
+        let result = async {
+            let kind = kind.ok_or("Export is no longer active.")?;
+            self.require_export_current(operation_id, &snapshot, &scope)?;
+            self.apply_report(RuntimeReport::status("Export started.").transient());
+            let name = &snapshot.document.name;
+            let mut token = snapshot.token;
+            let zip = |bytes, suffix: &str| {
+                (
+                    bytes,
+                    format!("{name}-{suffix}.zip"),
+                    Some("application/zip"),
+                )
+            };
+            let (bytes, filename, media_type) = match &kind {
+                ExportKind::BoardOutline { dxf } => {
+                    use boardstudio_model::model::{OutlineExportFormat, OutlineExportRequest};
+                    let (format, extension, media) = if *dxf {
+                        (OutlineExportFormat::Dxf, "dxf", "application/dxf")
+                    } else {
+                        (OutlineExportFormat::Svg, "svg", "image/svg+xml")
+                    };
+                    let (board, contours) = super::exports::outline_geometry(&snapshot, &scope)?;
+                    let filename = format!("{name}.{extension}");
+                    let file =
+                        boardstudio_core::artifact::outline::export_outline(OutlineExportRequest {
+                            filename: filename.clone(),
+                            board: board.clone(),
+                            contours: contours.to_vec(),
+                            format,
+                        })
+                        .map_err(|error| error.message)?;
+                    (file.content.into_bytes(), filename, Some(media))
+                }
+                ExportKind::ProjectCopy { embed_used_models } => (
+                    self.pack_archive(operation_id, &snapshot, &scope, *embed_used_models)
+                        .await?,
+                    crate::archive_export::archive_filename(name),
+                    None,
+                ),
+                ExportKind::Mechanical {
+                    filename,
+                    package_scope,
+                } => (
+                    self.mechanical_package_bytes(operation_id, &snapshot, &scope, *package_scope)
+                        .await?,
+                    filename.clone(),
+                    Some("application/zip"),
+                ),
+                ExportKind::PcbHandoff { draft } => {
+                    let (bytes, accepted) = self
+                        .pcb_handoff_bytes(operation_id, &snapshot, &scope, *draft)
+                        .await?;
+                    token = accepted;
+                    zip(
+                        bytes,
+                        if *draft {
+                            "draft-pcb-handoff"
+                        } else {
+                            "pcb-handoff"
+                        },
+                    )
+                }
+                ExportKind::KeycapsStl => zip(
+                    self.keycaps_stl_bytes(operation_id, &snapshot, &scope)
+                        .await?,
+                    "keycaps",
+                ),
+                ExportKind::Footprints => zip(
+                    self.footprint_export_bytes(operation_id, &snapshot, &scope)
+                        .await?,
+                    "footprints",
+                ),
+                ExportKind::Firmware => {
+                    zip(self.firmware_bytes(operation_id, &snapshot, &scope)?, "zmk")
+                }
+            };
+            if !self.export_current(operation_id, token, &scope) {
+                return Err("Export scope changed before delivery.".into());
+            }
+            self.deliver_export(&bytes, &filename, media_type)?;
+            if matches!(kind, ExportKind::BoardOutline { .. }) {
+                self.apply_report(RuntimeReport::status(format!("Saved {filename}.")).transient());
+            }
+            Ok(token)
+        }
+        .await;
+        self.complete(Completion::Export {
+            operation_id,
+            result: result.map(|token| (token, scope)),
+        })
     }
 }
 

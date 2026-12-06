@@ -5,11 +5,84 @@ use crate::case_generation_lifecycle::CaseSceneFidelity;
 use boardstudio_core_kernel::case::readers::body_work;
 use boardstudio_model::model::BodyRole;
 use boardstudio_web_host::cad_jobs::{
-    CadReplyOutcome, body_geometry_fingerprint, format_body_digest,
+    CadBodyMesh, CadReplyOutcome, CadTimingReport, body_geometry_fingerprint, format_body_digest,
 };
 use std::{future::poll_fn, task::Poll};
 
 const CASE_BODY_MESH_CACHE_CAPACITY: usize = 64;
+
+type BodyMeshCache = std::collections::VecDeque<CachedCaseBodyMesh>;
+type PreviewMesh = (usize, Option<[u8; 32]>, CadBodyMesh, bool);
+type PreviewMiss<'a> = (usize, Option<[u8; 32]>, &'a PreparedCaseIR);
+type PlannedPreviewBatch = (
+    Vec<(usize, Option<[u8; 32]>)>,
+    Vec<PreparedCaseIR>,
+    Vec<String>,
+);
+
+/// Close a failed preview worker and surface its error as a job failure.
+fn preview_worker_failed(worker: &CadWorker, error: impl std::fmt::Display) -> CadJobError {
+    worker.close();
+    CadJobError::Failed(error.to_string())
+}
+
+fn preview_cache_position(cache: &BodyMeshCache, scope: &Scope, fp: [u8; 32]) -> Option<usize> {
+    cache
+        .iter()
+        .position(|entry| entry.scope.same_location(scope) && entry.fingerprint == fp)
+}
+
+/// Record one CAD preview duration under the shared `bs:cad_*` naming scheme.
+fn record_preview_duration(slot: usize, segment: &str, start: f64, duration_ms: f64) {
+    crate::perf::record_duration(&format!("bs:cad_{segment}:w{slot}"), start, duration_ms);
+}
+
+/// Emit per-body CAD timing segments anchored at the request round-trip start.
+fn record_preview_timings(slot: usize, timings: &CadTimingReport, rtt_start: f64, rtt_end: f64) {
+    if !(rtt_start >= 0.0 && rtt_end >= rtt_start) {
+        return;
+    }
+    let mut cursor = rtt_start;
+    let emit = |cursor: &mut f64, segment: &str, dur: f64| -> (f64, f64) {
+        let start = *cursor;
+        if dur > 0.0 {
+            let end = (*cursor + dur).min(rtt_end);
+            let clamped = (end - *cursor).max(0.0);
+            record_preview_duration(slot, segment, *cursor, clamped);
+            *cursor = end;
+            (start, clamped)
+        } else {
+            (start, 0.0)
+        }
+    };
+    for body in &timings.bodies {
+        let body_start = cursor;
+        for (segment, dur) in [
+            ("pre", body.pre_ms),
+            ("fast", body.fast_ms),
+            ("build", body.build_ms),
+        ] {
+            emit(&mut cursor, segment, dur);
+        }
+        let (tess_start, tess_dur) = emit(&mut cursor, "tessellate", body.tessellate_ms);
+        if body.tessellate_retries > 0 {
+            record_preview_duration(slot, "tessellate_retry", tess_start, tess_dur);
+        }
+        let body_dur = (cursor - body_start).max(0.0);
+        if body_dur > 0.0 {
+            record_preview_duration(slot, "body_total", body_start, body_dur);
+        }
+    }
+}
+
+/// Bind the accepted snapshot and scope for an export entry point, or return.
+macro_rules! export_scope {
+    ($this:ident; $snapshot:ident, $scope:ident, $alert:expr) => {
+        let Some(($snapshot, $scope)) = $this.require_accepted_scope($alert) else {
+            return;
+        };
+    };
+}
 
 impl Runtime {
     /// Boot one CAD helper during Case idle prefetch, after the primary has
@@ -77,11 +150,10 @@ impl Runtime {
     }
 
     pub fn export_keycaps_stl(self: &Rc<Self>) {
-        let Some((snapshot, scope)) =
-            self.require_accepted_scope(Some("Select a board before exporting keycaps."))
-        else {
-            return;
-        };
+        export_scope!(self; snapshot,
+            scope,
+            Some("Select a board before exporting keycaps.")
+        );
         if let Err(error) = self.ensure_keycaps_source_current(&snapshot, &scope) {
             return self.alert(error);
         }
@@ -93,11 +165,10 @@ impl Runtime {
     }
 
     pub fn export_mechanical_package(self: &Rc<Self>, package_scope: MechanicalPackageScope) {
-        let Some((snapshot, scope)) = self.require_accepted_scope(Some(
-            "Select a physical board before exporting the mechanical assembly.",
-        )) else {
-            return;
-        };
+        export_scope!(self; snapshot,
+            scope,
+            Some("Select a physical board before exporting the mechanical assembly.")
+        );
         if snapshot.scene.revision != snapshot.document.revision {
             return self.alert(
                 "The selected board is still resolving; export the current revision again.",
@@ -142,11 +213,10 @@ impl Runtime {
     }
 
     pub fn export_footprints(self: &Rc<Self>) {
-        let Some((snapshot, scope)) = self.require_accepted_scope(Some(
-            "Open a project before exporting its footprint library.",
-        )) else {
-            return;
-        };
+        export_scope!(self; snapshot,
+            scope,
+            Some("Open a project before exporting its footprint library.")
+        );
         if snapshot.document.definitions.is_empty() {
             return self.alert("Add a component definition before exporting footprints.");
         }
@@ -154,11 +224,7 @@ impl Runtime {
     }
 
     pub fn export_kicad_board(self: &Rc<Self>, draft: bool) {
-        let Some((snapshot, scope)) =
-            self.require_accepted_scope(Some("Select a board before KiCad export."))
-        else {
-            return;
-        };
+        export_scope!(self; snapshot, scope, Some("Select a board before KiCad export."));
         let board_exists = snapshot
             .document
             .boards
@@ -177,9 +243,7 @@ impl Runtime {
     }
 
     pub fn export_project_copy(self: &Rc<Self>) {
-        let Some((snapshot, scope)) = self.require_accepted_scope(None) else {
-            return;
-        };
+        export_scope!(self; snapshot, scope, None);
         self.start_export(
             ExportKind::ProjectCopy {
                 embed_used_models: self.embed_used_models(),
@@ -190,11 +254,10 @@ impl Runtime {
     }
 
     pub fn export_board_outline(self: &Rc<Self>, format: OutlineExportFormat) {
-        let Some((snapshot, scope)) =
-            self.require_accepted_scope(Some("Select a board before outline export."))
-        else {
-            return;
-        };
+        export_scope!(self; snapshot,
+            scope,
+            Some("Select a board before outline export.")
+        );
         if let Err(error) = outline_geometry(&snapshot, &scope) {
             return self.alert(error);
         }
@@ -261,21 +324,20 @@ impl Runtime {
                 scope,
                 exact: true,
             }),
-            Err(CadJobError::Blocked(reason)) => self.complete(Completion::GenerationFailed {
-                job_id,
-                scope,
-                reason,
-                blocked: true,
-            }),
-            Err(CadJobError::Failed(reason) | CadJobError::Stale(reason)) => {
+            Err(CadJobError::Cancelled) => Vec::new(),
+            Err(error) => {
+                let (reason, blocked) = match error {
+                    CadJobError::Blocked(reason) => (reason, true),
+                    CadJobError::Failed(reason) | CadJobError::Stale(reason) => (reason, false),
+                    CadJobError::Cancelled => return Vec::new(),
+                };
                 self.complete(Completion::GenerationFailed {
                     job_id,
                     scope,
                     reason,
-                    blocked: false,
+                    blocked,
                 })
             }
-            Err(CadJobError::Cancelled) => Vec::new(),
         }
     }
     pub(super) async fn generate_current(
@@ -342,54 +404,113 @@ impl Runtime {
                 "Case assembly requires at least one body".into(),
             ));
         }
-        let slot_states = self.workers.case_preview_slot_states(scope);
-        let startup_ms = self.workers.observed_cad_startup_ms();
-        let mut misses = Vec::new();
-        let mut meshes = Vec::with_capacity(prepared.bodies.len());
-        {
-            let mut cache = self.previews.case_body_mesh_cache.borrow_mut();
-            for (index, body) in prepared.bodies.iter().enumerate() {
-                let fingerprint = body_geometry_fingerprint(body);
-                let hit_pos = fingerprint.and_then(|fingerprint| {
-                    cache.iter().position(|entry| {
-                        entry.scope.same_location(scope) && entry.fingerprint == fingerprint
-                    })
-                });
-                if let Some(pos) = hit_pos
-                    && let Some(entry) = cache.remove(pos)
-                {
-                    let mut mesh = entry.mesh.clone();
-                    mesh.id.clone_from(&body.body.id);
-                    mesh.name.clone_from(&body.body.name);
-                    meshes.push((index, None, mesh, entry.fast_preview));
-                    cache.push_back(entry);
-                } else {
-                    misses.push((index, fingerprint, body));
+        let (mut meshes, misses) = self.preview_cache_partition(scope, prepared);
+        // Materialize the planner's slot assignments into per-worker batches.
+        let miss_bodies = misses.iter().map(|(_, _, body)| *body).collect::<Vec<_>>();
+        let batches = plan_preview_batches(
+            &miss_bodies,
+            &self.workers.case_preview_slot_states(scope),
+            self.workers.observed_cad_startup_ms(),
+        )
+        .into_iter()
+        .map(|slot_indices| {
+            let mut batch: PlannedPreviewBatch = (
+                Vec::with_capacity(slot_indices.len()),
+                Vec::with_capacity(slot_indices.len()),
+                Vec::with_capacity(slot_indices.len()),
+            );
+            for miss_idx in slot_indices {
+                if let Some(&(body_index, fingerprint, body)) = misses.get(miss_idx) {
+                    let digest = fingerprint.map(format_body_digest).ok_or_else(|| {
+                        CadJobError::Failed("body geometry is not fingerprintable".into())
+                    })?;
+                    batch.0.push((body_index, fingerprint));
+                    batch.1.push(body.clone());
+                    batch.2.push(digest);
                 }
             }
-        }
-        let miss_bodies = misses.iter().map(|(_, _, body)| *body).collect::<Vec<_>>();
-        let planned_slots = plan_preview_batches(&miss_bodies, &slot_states, startup_ms);
-        let batches = planned_slots
-            .into_iter()
-            .map(|slot_indices| {
-                let mut indices = Vec::with_capacity(slot_indices.len());
-                let mut bodies = Vec::with_capacity(slot_indices.len());
-                let mut body_digests = Vec::with_capacity(slot_indices.len());
-                for miss_idx in slot_indices {
-                    if let Some(&(body_index, fingerprint, body)) = misses.get(miss_idx) {
-                        let digest = fingerprint.map(format_body_digest).ok_or_else(|| {
-                            CadJobError::Failed("body geometry is not fingerprintable".into())
-                        })?;
-                        indices.push((body_index, fingerprint));
-                        bodies.push(body.clone());
-                        body_digests.push(digest);
+            Ok(batch)
+        })
+        .collect::<Result<Vec<_>, CadJobError>>()?;
+        meshes.extend(
+            self.dispatch_preview_batches(scope, job, identity, prepared, batches, guard)
+                .await?,
+        );
+        meshes.sort_unstable_by_key(|(index, ..)| *index);
+        let mut result = CadResult {
+            revision: prepared.revision,
+            bodies: Vec::with_capacity(meshes.len()),
+            ..CadResult::default()
+        };
+        let mut cache = self.previews.case_body_mesh_cache.borrow_mut();
+        for (_, fingerprint, mesh, fast_preview) in meshes {
+            if let Some(fingerprint) = fingerprint {
+                let existing = preview_cache_position(&cache, scope, fingerprint);
+                match existing {
+                    // Identical geometry can be dispatched to different workers in one turn.
+                    Some(index) if fast_preview && !cache[index].fast_preview => {}
+                    existing => {
+                        if let Some(index) = existing {
+                            cache.remove(index);
+                        }
+                        cache.push_back(CachedCaseBodyMesh {
+                            scope: scope.clone(),
+                            fingerprint,
+                            mesh: mesh.clone(),
+                            fast_preview,
+                        });
+                        if cache.len() > CASE_BODY_MESH_CACHE_CAPACITY {
+                            cache.pop_front();
+                        }
                     }
                 }
-                Ok((indices, bodies, body_digests))
-            })
-            .collect::<Result<Vec<_>, CadJobError>>()?;
+            }
+            if fast_preview {
+                result.preview_body_ids.push(mesh.id.clone());
+            }
+            result.bodies.push(mesh);
+        }
+        Ok(result)
+    }
 
+    /// Partition bodies into cached meshes (MRU-refreshed) and cache misses.
+    fn preview_cache_partition<'a>(
+        &self,
+        scope: &Scope,
+        prepared: &'a PreparedCaseAssemblyIR,
+    ) -> (Vec<PreviewMesh>, Vec<PreviewMiss<'a>>) {
+        let mut misses = Vec::new();
+        let mut meshes = Vec::with_capacity(prepared.bodies.len());
+        let mut cache = self.previews.case_body_mesh_cache.borrow_mut();
+        for (index, body) in prepared.bodies.iter().enumerate() {
+            let fingerprint = body_geometry_fingerprint(body);
+            let hit_pos = fingerprint.and_then(|fp| preview_cache_position(&cache, scope, fp));
+            if let Some(pos) = hit_pos
+                && let Some(entry) = cache.remove(pos)
+            {
+                let mut mesh = entry.mesh.clone();
+                mesh.id.clone_from(&body.body.id);
+                mesh.name.clone_from(&body.body.name);
+                meshes.push((index, None, mesh, entry.fast_preview));
+                cache.push_back(entry);
+            } else {
+                misses.push((index, fingerprint, body));
+            }
+        }
+        (meshes, misses)
+    }
+
+    /// Dispatch planned batches to preview workers and drain them cooperatively.
+    async fn dispatch_preview_batches(
+        &self,
+        scope: &Scope,
+        job: &str,
+        identity: &CadSnapshotIdentity,
+        prepared: &PreparedCaseAssemblyIR,
+        batches: Vec<PlannedPreviewBatch>,
+        guard: &impl Fn() -> Result<(), CadJobError>,
+    ) -> Result<Vec<PreviewMesh>, CadJobError> {
+        let mut meshes = Vec::new();
         let failed = Cell::new(false);
         let mut tasks = batches
             .into_iter()
@@ -405,17 +526,13 @@ impl Runtime {
                         .workers
                         .case_preview_worker(scope, slot)
                         .map_err(CadJobError::Failed)?;
-                    worker.ready().await.map_err(|error| {
-                        worker.close();
-                        CadJobError::Failed(error.to_string())
-                    })?;
+                    worker
+                        .ready()
+                        .await
+                        .map_err(|error| preview_worker_failed(&worker, error))?;
                     if let Some((start, duration_ms)) = worker.take_ready_timing() {
                         self.workers.record_cad_startup_ms(duration_ms);
-                        crate::perf::record_duration(
-                            &format!("bs:cad_worker_ready:w{slot}"),
-                            start,
-                            duration_ms,
-                        );
+                        record_preview_duration(slot, "worker_ready", start, duration_ms);
                     }
                     guard()?;
                     if failed.get() {
@@ -433,55 +550,13 @@ impl Runtime {
                     );
                     request.body_digests = body_digests;
                     let rtt_start = crate::perf::now();
-                    let reply = worker.request(&request).await.map_err(|error| {
-                        worker.close();
-                        CadJobError::Failed(error.to_string())
-                    })?;
+                    let reply = worker
+                        .request(&request)
+                        .await
+                        .map_err(|error| preview_worker_failed(&worker, error))?;
                     let rtt_end = crate::perf::now();
-                    if let Some(timings) = reply.timings.as_ref()
-                        && rtt_start >= 0.0
-                        && rtt_end >= rtt_start
-                    {
-                        let mut cursor = rtt_start;
-                        let emit = |cursor: &mut f64, segment: &str, dur: f64| -> (f64, f64) {
-                            let start = *cursor;
-                            if dur > 0.0 {
-                                let end = (*cursor + dur).min(rtt_end);
-                                let clamped = (end - *cursor).max(0.0);
-                                crate::perf::record_duration(
-                                    &format!("bs:cad_{segment}:w{slot}"),
-                                    *cursor,
-                                    clamped,
-                                );
-                                *cursor = end;
-                                (start, clamped)
-                            } else {
-                                (start, 0.0)
-                            }
-                        };
-                        for body in &timings.bodies {
-                            let body_start = cursor;
-                            emit(&mut cursor, "pre", body.pre_ms);
-                            emit(&mut cursor, "fast", body.fast_ms);
-                            emit(&mut cursor, "build", body.build_ms);
-                            let (tess_start, tess_dur) =
-                                emit(&mut cursor, "tessellate", body.tessellate_ms);
-                            if body.tessellate_retries > 0 {
-                                crate::perf::record_duration(
-                                    &format!("bs:cad_tessellate_retry:w{slot}"),
-                                    tess_start,
-                                    tess_dur,
-                                );
-                            }
-                            let body_dur = (cursor - body_start).max(0.0);
-                            if body_dur > 0.0 {
-                                crate::perf::record_duration(
-                                    &format!("bs:cad_body_total:w{slot}"),
-                                    body_start,
-                                    body_dur,
-                                );
-                            }
-                        }
+                    if let Some(timings) = reply.timings.as_ref() {
+                        record_preview_timings(slot, timings, rtt_start, rtt_end);
                     }
                     guard()?;
                     // A correlated provider refusal leaves the worker and its cache usable.
@@ -521,10 +596,10 @@ impl Runtime {
                     }
                 }
             }
-            if tasks.iter().any(Option::is_some) {
-                Poll::Pending
-            } else {
+            if tasks.iter().all(Option::is_none) {
                 Poll::Ready(())
+            } else {
+                Poll::Pending
             }
         })
         .await;
@@ -532,55 +607,18 @@ impl Runtime {
             return Err(error);
         }
         guard()?;
-        meshes.sort_unstable_by_key(|(index, ..)| *index);
-        let mut result = CadResult {
-            revision: prepared.revision,
-            bodies: Vec::with_capacity(meshes.len()),
-            ..CadResult::default()
-        };
-        let mut cache = self.previews.case_body_mesh_cache.borrow_mut();
-        for (_, fingerprint, mesh, fast_preview) in meshes {
-            if let Some(fingerprint) = fingerprint {
-                let existing = cache.iter().position(|entry| {
-                    entry.scope.same_location(scope) && entry.fingerprint == fingerprint
-                });
-                match existing {
-                    // Identical geometry can be dispatched to different workers in one turn.
-                    Some(index) if fast_preview && !cache[index].fast_preview => {}
-                    existing => {
-                        if let Some(index) = existing {
-                            cache.remove(index);
-                        }
-                        cache.push_back(CachedCaseBodyMesh {
-                            scope: scope.clone(),
-                            fingerprint,
-                            mesh: mesh.clone(),
-                            fast_preview,
-                        });
-                        if cache.len() > CASE_BODY_MESH_CACHE_CAPACITY {
-                            cache.pop_front();
-                        }
-                    }
-                }
-            }
-            if fast_preview {
-                result.preview_body_ids.push(mesh.id.clone());
-            }
-            result.bodies.push(mesh);
-        }
-        Ok(result)
+        Ok(meshes)
     }
+
     pub(super) fn require_export_current(
         &self,
         operation_id: OperationId,
         snapshot: &AcceptedSnapshot,
         scope: &Scope,
     ) -> Result<(), String> {
-        if self.export_current(operation_id, snapshot.token, scope) {
-            Ok(())
-        } else {
-            Err("Export lease is no longer current.".into())
-        }
+        self.export_current(operation_id, snapshot.token, scope)
+            .then_some(())
+            .ok_or_else(|| "Export lease is no longer current.".to_owned())
     }
 }
 
@@ -658,49 +696,39 @@ pub(super) fn plan_preview_batches(
             .then_with(|| a.0.cmp(&b.0))
     });
 
-    let has_warm_slot = slot_states
-        .iter()
-        .any(|state| matches!(state, WorkerSlotState::Ready | WorkerSlotState::Warming));
-    let has_ready_slot = slot_states.contains(&WorkerSlotState::Ready);
-    let cold_startup_ms = if has_warm_slot {
+    let readiness_rank: Vec<u8> = (0..capacity)
+        .map(|slot| match slot_states.get(slot).copied() {
+            Some(WorkerSlotState::Ready) => 0,
+            Some(WorkerSlotState::Warming) => 1,
+            Some(WorkerSlotState::Cold) | None => 2,
+        })
+        .collect();
+    let has_ready_slot = readiness_rank.contains(&0);
+    let cold_startup_ms = if readiness_rank.iter().any(|rank| *rank < 2) {
         startup_ms * 2.0
     } else {
         startup_ms
     };
     let mut loads = (0..capacity)
-        .map(|slot| match slot_states.get(slot).copied() {
-            Some(WorkerSlotState::Ready) => 0.0,
-            Some(WorkerSlotState::Warming) if !has_ready_slot => 0.0,
-            Some(WorkerSlotState::Warming | WorkerSlotState::Cold) | None => cold_startup_ms,
+        .map(|slot| match readiness_rank[slot] {
+            0 => 0.0,
+            1 if !has_ready_slot => 0.0,
+            _ => cold_startup_ms,
         })
         .collect::<Vec<_>>();
-    let readiness_rank = |slot: usize| match slot_states.get(slot).copied() {
-        Some(WorkerSlotState::Ready) => 0u8,
-        Some(WorkerSlotState::Warming) => 1u8,
-        Some(WorkerSlotState::Cold) | None => 2u8,
-    };
 
     const LOAD_EPSILON: f64 = 1e-9;
     for (idx, cost, affinity) in order {
-        let mut best_slot = 0usize;
-        for slot in 1..capacity {
-            let best_load = loads[best_slot];
-            let cand_load = loads[slot];
-            let better = if (cand_load - best_load).abs() > LOAD_EPSILON {
-                cand_load < best_load
-            } else {
-                let best_key = (
-                    readiness_rank(best_slot),
-                    usize::from(best_slot != affinity),
-                    best_slot,
-                );
-                let cand_key = (readiness_rank(slot), usize::from(slot != affinity), slot);
-                cand_key < best_key
-            };
-            if better {
-                best_slot = slot;
-            }
-        }
+        let slot_key = |slot: usize| (readiness_rank[slot], usize::from(slot != affinity), slot);
+        let best_slot = (0..capacity)
+            .min_by(|&a, &b| {
+                if (loads[a] - loads[b]).abs() > LOAD_EPSILON {
+                    loads[a].total_cmp(&loads[b])
+                } else {
+                    slot_key(a).cmp(&slot_key(b))
+                }
+            })
+            .unwrap_or(0);
         loads[best_slot] += cost;
         batches[best_slot].push(idx);
     }
