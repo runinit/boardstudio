@@ -11,7 +11,9 @@
 //! - upstream's variants and spacing are kept as classes; the `Outline` variant's borders are removed and
 //! -   the group is filled (`bg-muted`), cards style (theme contract section 8); focus rings kept;
 //! - `ToggleGroupAction` (a link styled as an item) is dropped: nothing in the mapping uses it.
-//! - ticket 008 requires `aria_label` and supplies the group role.
+//! - ticket 008 requires `aria_label` and supplies the group role;
+//! - the `on` item uses the solid `--choice-fill`/`--choice-ink` selection tokens and hover is the
+//!   neutral `--hover-surface` (selected items keep their fill on hover).
 
 use dioxus::prelude::*;
 use dioxus_primitives::toggle_group::{self, ToggleItemProps};
@@ -57,7 +59,7 @@ pub fn ToggleGroup(
 #[component]
 pub fn ToggleItem(props: ToggleItemProps) -> Element {
     let base = attributes!(button {
-        class: "inline-flex flex-1 gap-2 justify-center items-center px-2 min-w-0 h-control-compact rounded-sm text-sm font-medium whitespace-nowrap bg-transparent shadow-none outline-none focus:z-10 focus-visible:z-10 disabled:opacity-50 disabled:pointer-events-none data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 [&_svg]:shrink-0 transition-[color,box-shadow] hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+        class: "inline-flex flex-1 gap-2 justify-center items-center px-2 min-w-0 h-control-compact rounded-sm text-sm font-medium whitespace-nowrap bg-transparent shadow-none outline-none focus:z-10 focus-visible:z-10 disabled:opacity-50 disabled:pointer-events-none data-[state=on]:bg-(--choice-fill) data-[state=on]:text-(--choice-ink) data-[state=on]:shadow-none [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 [&_svg]:shrink-0 transition-[color,box-shadow] hover:not-data-[state=on]:bg-(--hover-surface) hover:not-data-[state=on]:text-foreground focus-visible:ring-ring/50 focus-visible:ring-[3px]",
         "data-slot": "toggle-group-item",
     });
     let merged = merge_attributes(vec![base, props.attributes]);

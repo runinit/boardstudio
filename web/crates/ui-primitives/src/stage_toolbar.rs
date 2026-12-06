@@ -147,6 +147,37 @@ pub fn stage_view_shelf(
     }
 }
 
+/// What activated a control, for Spatial motion: pointer activations animate,
+/// keyboard (and synthesized) activations apply immediately.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActivationSource {
+    Pointer,
+    #[default]
+    Keyboard,
+}
+
+impl ActivationSource {
+    /// Classify a click by its real `MouseEvent.detail` (`0` for keyboard or
+    /// programmatic clicks, and always natively).
+    #[must_use]
+    pub fn of_click(event: &MouseEvent) -> Self {
+        if dom::mouse_click_from_pointer(event) {
+            Self::Pointer
+        } else {
+            Self::Keyboard
+        }
+    }
+
+    /// `data-activation` attribute value.
+    #[must_use]
+    pub const fn attr_value(self) -> &'static str {
+        match self {
+            Self::Pointer => "pointer",
+            Self::Keyboard => "keyboard",
+        }
+    }
+}
+
 /// Toggle one toolbar group: clicking an open group closes it; clicking another
 /// switches directly to the new group.
 #[must_use]
@@ -251,7 +282,19 @@ pub fn render_stage_toolbar(cfg: StageToolbarConfig) -> StageToolbarParts {
                                     "aria-description": description,
                                     aria_expanded: expanded,
                                     aria_controls: shelf_id,
-                                    onclick: move |_| on_toggle.call(id),
+                                    // Stamp the activation source on the trigger before the
+                                    // toggle re-renders, so CSS can run the Spatial handoff
+                                    // for pointer clicks and stay immediate for keyboard.
+                                    onclick: move |event: MouseEvent| {
+                                        if let Some(trigger) = dom::get_element_by_id(trigger_id) {
+                                            dom::set_attribute(
+                                                &trigger,
+                                                "data-activation",
+                                                ActivationSource::of_click(&event).attr_value(),
+                                            );
+                                        }
+                                        on_toggle.call(id);
+                                    },
                                     span { "{label}" }
                                     crate::ui::icons::ChevronRight { class: "layout-toolbar-chevron" }
                                 }
@@ -310,5 +353,12 @@ mod tests {
             Some("camera")
         );
         assert_eq!(toggle_stage_group(Some("camera"), "camera"), None);
+    }
+
+    #[test]
+    fn activation_source_attr_values() {
+        assert_eq!(ActivationSource::default(), ActivationSource::Keyboard);
+        assert_eq!(ActivationSource::Pointer.attr_value(), "pointer");
+        assert_eq!(ActivationSource::Keyboard.attr_value(), "keyboard");
     }
 }
