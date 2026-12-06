@@ -13,6 +13,8 @@ const HEADER: &[u8] = b"BoardStudio binary STL; units=mm; watertight=true";
 type Vertex = [f32; 3];
 type VertexKey = [u32; 3];
 type Triangle = [Vertex; 3];
+/// Quantized triangle and its unit normal.
+type Facet = (Triangle, Vertex);
 const EDGE_ERROR: &str = "STL body has open, non-manifold, or inconsistently oriented f32 edges";
 const VERTEX_ERROR: &str = "STL body has a non-manifold f32 vertex";
 
@@ -27,6 +29,40 @@ pub fn export_stl_with_report(
     options: ExportMeshOptions,
 ) -> Result<(Vec<u8>, StlVerificationReport), String> {
     tessellation::validate_options(options)?;
+    let QuantizedMesh {
+        facets,
+        bounds_mm,
+        volume_mm3,
+    } = quantized_mesh(model, options)?;
+    validate_manifold(
+        facets
+            .iter()
+            .map(|&(vertices, _)| vertices.map(|v| v.map(f32::to_bits))),
+        facets.len(),
+    )?;
+    let (bytes, triangles) = binary_stl(facets)?;
+    Ok((
+        bytes,
+        StlVerificationReport {
+            triangles,
+            bounds_mm,
+            volume_cm3: volume_mm3 / 1000.,
+            watertight_f32: true,
+            manifold_f32: true,
+            deflection_mm: options.deflection_mm,
+        },
+    ))
+}
+
+/// Quantized f32 facets with their bounds and total signed volume.
+struct QuantizedMesh {
+    facets: Vec<Facet>,
+    bounds_mm: [[f64; 3]; 2],
+    volume_mm3: f64,
+}
+
+/// Tessellates and places every shell, quantizing to f32 facets with their normals.
+fn quantized_mesh(model: &ExactModel, options: ExportMeshOptions) -> Result<QuantizedMesh, String> {
     let pose = model.tessellation_pose()?;
     let mut facets = Vec::new();
     let mut bounds_mm = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
@@ -77,13 +113,15 @@ pub fn export_stl_with_report(
     if !volume_mm3.is_finite() {
         return Err("STL body has non-finite signed f32 volume".into());
     }
-    validate_manifold(
-        facets
-            .iter()
-            .map(|&(vertices, _)| vertices.map(|v| v.map(f32::to_bits))),
-        facets.len(),
-    )?;
+    Ok(QuantizedMesh {
+        facets,
+        bounds_mm,
+        volume_mm3,
+    })
+}
 
+/// Serializes facets as binary STL, returning the bytes and the triangle count.
+fn binary_stl(facets: Vec<Facet>) -> Result<(Vec<u8>, u32), String> {
     let triangles = u32::try_from(facets.len()).map_err(|_| "STL body has too many triangles")?;
     let byte_count = facets
         .len()
@@ -110,17 +148,7 @@ pub fn export_stl_with_report(
         }
         bytes.extend_from_slice(&record);
     }
-    Ok((
-        bytes,
-        StlVerificationReport {
-            triangles,
-            bounds_mm,
-            volume_cm3: volume_mm3 / 1000.,
-            watertight_f32: true,
-            manifold_f32: true,
-            deflection_mm: options.deflection_mm,
-        },
-    ))
+    Ok((bytes, triangles))
 }
 
 fn canonical_f32(value: f64) -> f32 {

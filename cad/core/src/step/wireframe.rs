@@ -13,6 +13,7 @@ use step_p21::ast::{Exchange, Parameter};
 
 // The original typed point/vector frame and scalar trim are retained. An
 // endpoint-pair line would lose that frame when q - p cancels at a large origin.
+#[derive(Clone)]
 struct SourceLine {
     _basis_id: u64,
     _interval: (f64, f64),
@@ -147,44 +148,8 @@ impl Wireframe {
                 return Err("invalid wireframe representation unit".into());
             }
             if !result._sets.contains_key(set_id) {
-                let parameters =
-                    record_parameters(named_record(&records, *set_id, "GEOMETRIC_CURVE_SET")?, 2)?;
-                let Parameter::List(elements) = &parameters[1] else {
-                    return Err("source curve set lacks its member SET".into());
-                };
-                if elements.is_empty() {
-                    return Err("source curve set is empty".into());
-                }
-                let mut ids = Vec::new();
-                let mut seen = HashSet::new();
-                for element in elements {
-                    let curve_id = reference(element)?;
-                    if !seen.insert(curve_id) {
-                        return Err("source curve set repeats a member".into());
-                    }
-                    if let std::collections::hash_map::Entry::Vacant(entry) =
-                        result._members.entry(curve_id)
-                    {
-                        let member = curve_set_member(&records, curve_id)
-                            .map_err(|error| format!("source curve #{curve_id}: {error}"))?;
-                        if let CurveSetMember::Line(ref line) = member {
-                            result._definitions.insert(
-                                curve_id,
-                                SourceLine {
-                                    _basis_id: line._basis_id,
-                                    _interval: line._interval,
-                                    _sense_agreement: line._sense_agreement,
-                                    endpoints: line.endpoints,
-                                },
-                            );
-                        }
-                        entry.insert(member);
-                    }
-                    ids.push(curve_id);
-                }
-                result._sets.insert(*set_id, ids);
+                result.retain_curve_set(&records, *set_id)?;
             }
-            let world = *placement * Matrix4::from_scale(factor);
             let owner = precision
                 .iter()
                 .find(|owner| owner.representation_id == *representation_id)
@@ -194,44 +159,91 @@ impl Wireframe {
             if uncertainty.is_some_and(|bound| !bound.is_finite()) {
                 return Err("nonfinite placed wireframe declaration".into());
             }
-            for curve_id in &result._sets[set_id] {
-                match &result._members[curve_id] {
-                    CurveSetMember::Line(line) => {
-                        let endpoints = line.endpoints.map(|p| world.transform_point(p));
-                        let rendered = render_segment(endpoints)?;
-                        let index = result.occurrences.len();
-                        result.occurrences.push(CurveOccurrence {
-                            _curve_id: *curve_id,
-                            _set_id: *set_id,
-                            _representation_id: *representation_id,
-                            _mm_per_unit: factor,
-                            _placement: *placement,
-                            _declared_uncertainty_mm: uncertainty,
-                        });
-                        result.segments.push(endpoints);
-                        result.render_positions.extend(rendered);
-                        result._segment_occurrences.push(index);
-                    }
-                    CurveSetMember::Point(point) => {
-                        let placed = world.transform_point(*point);
-                        if ![placed.x, placed.y, placed.z]
-                            .iter()
-                            .all(|v| v.is_finite() && (*v as f32).is_finite())
-                        {
-                            return Err("nonfinite placed source point coordinate".into());
-                        }
-                        result.points.push(placed);
-                    }
-                }
-                result.retained_ids.insert(*curve_id);
-            }
-            result.retained_ids.insert(*set_id);
-            result.retained_ids.insert(*representation_id);
+            result.place_curve_set(*set_id, *placement, *representation_id, factor, uncertainty)?;
         }
         if curve_sets.iter().any(|id| !result._sets.contains_key(id)) {
             return Err("unreferenced source curve set was not traversed".into());
         }
         Ok(result)
+    }
+
+    /// Validates a `GEOMETRIC_CURVE_SET` and retains its members, sharing member
+    /// definitions already read through another set.
+    fn retain_curve_set(&mut self, records: &SourceRecords<'_>, set_id: u64) -> Result<(), String> {
+        let parameters =
+            record_parameters(named_record(records, set_id, "GEOMETRIC_CURVE_SET")?, 2)?;
+        let Parameter::List(elements) = &parameters[1] else {
+            return Err("source curve set lacks its member SET".into());
+        };
+        if elements.is_empty() {
+            return Err("source curve set is empty".into());
+        }
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        for element in elements {
+            let curve_id = reference(element)?;
+            if !seen.insert(curve_id) {
+                return Err("source curve set repeats a member".into());
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = self._members.entry(curve_id)
+            {
+                let member = curve_set_member(records, curve_id)
+                    .map_err(|error| format!("source curve #{curve_id}: {error}"))?;
+                if let CurveSetMember::Line(line) = &member {
+                    self._definitions.insert(curve_id, line.clone());
+                }
+                entry.insert(member);
+            }
+            ids.push(curve_id);
+        }
+        self._sets.insert(set_id, ids);
+        Ok(())
+    }
+
+    /// Places every member of one retained curve set in world millimetres.
+    fn place_curve_set(
+        &mut self,
+        set_id: u64,
+        placement: Matrix4,
+        representation_id: u64,
+        factor: f64,
+        uncertainty: Option<f64>,
+    ) -> Result<(), String> {
+        let world = placement * Matrix4::from_scale(factor);
+        for curve_id in &self._sets[&set_id] {
+            match &self._members[curve_id] {
+                CurveSetMember::Line(line) => {
+                    let endpoints = line.endpoints.map(|p| world.transform_point(p));
+                    let rendered = render_segment(endpoints)?;
+                    let index = self.occurrences.len();
+                    self.occurrences.push(CurveOccurrence {
+                        _curve_id: *curve_id,
+                        _set_id: set_id,
+                        _representation_id: representation_id,
+                        _mm_per_unit: factor,
+                        _placement: placement,
+                        _declared_uncertainty_mm: uncertainty,
+                    });
+                    self.segments.push(endpoints);
+                    self.render_positions.extend(rendered);
+                    self._segment_occurrences.push(index);
+                }
+                CurveSetMember::Point(point) => {
+                    let placed = world.transform_point(*point);
+                    if ![placed.x, placed.y, placed.z]
+                        .iter()
+                        .all(|v| v.is_finite() && (*v as f32).is_finite())
+                    {
+                        return Err("nonfinite placed source point coordinate".into());
+                    }
+                    self.points.push(placed);
+                }
+            }
+            self.retained_ids.insert(*curve_id);
+        }
+        self.retained_ids.insert(set_id);
+        self.retained_ids.insert(representation_id);
+        Ok(())
     }
 
     pub(super) fn is_empty(&self) -> bool {
